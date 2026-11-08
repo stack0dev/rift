@@ -1,0 +1,1953 @@
+//! Type and effect checking in two phases.
+//!
+//! `resolve_iface` turns one definition's signature into an `Iface`. It reads only the
+//! headers (name, kind, arity) of the types it names, so all signatures resolve in parallel.
+//!
+//! `check_body` checks one function body. It reads only the `Iface`s of what the body
+//! uses, so all bodies check in parallel, and an edit to one body re-checks only that body.
+//!
+//! Both phases record which symbols they read (`Deps`) so the store knows what to
+//! re-check after an edit.
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::diag::{Diag, Edit, Repair};
+use crate::span::Span;
+
+pub type SymbolId = u32;
+pub type ModuleId = u32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IntKind {
+    I32,
+    I64,
+    U8,
+    U32,
+    U64,
+}
+
+impl IntKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            IntKind::I32 => "I32",
+            IntKind::I64 => "I64",
+            IntKind::U8 => "U8",
+            IntKind::U32 => "U32",
+            IntKind::U64 => "U64",
+        }
+    }
+
+    fn signed(self) -> bool {
+        matches!(self, IntKind::I32 | IntKind::I64)
+    }
+
+    /// The largest literal that fits.
+    fn max(self) -> u64 {
+        match self {
+            IntKind::I32 => i32::MAX as u64,
+            IntKind::I64 => i64::MAX as u64,
+            IntKind::U8 => u8::MAX as u64,
+            IntKind::U32 => u32::MAX as u64,
+            IntKind::U64 => u64::MAX,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Unit,
+    Bool,
+    Text,
+    F64,
+    Int(IntKind),
+    Named(SymbolId, Vec<Ty>),
+    Option(Box<Ty>),
+    Result(Box<Ty>, Box<Ty>),
+    List(Box<Ty>),
+    /// The n-th type parameter of the enclosing definition.
+    Param(u32),
+    /// A type that failed to resolve. It matches everything, so one mistake gives one error.
+    Error,
+}
+
+impl Ty {
+    fn is_numeric(&self) -> bool {
+        matches!(self, Ty::Int(_) | Ty::F64)
+    }
+}
+
+pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
+    match t {
+        Ty::Param(i) => args.get(*i as usize).cloned().unwrap_or(Ty::Error),
+        Ty::Named(id, a) => Ty::Named(*id, a.iter().map(|x| subst(x, args)).collect()),
+        Ty::Option(x) => Ty::Option(Box::new(subst(x, args))),
+        Ty::Result(a, b) => Ty::Result(Box::new(subst(a, args)), Box::new(subst(b, args))),
+        Ty::List(x) => Ty::List(Box::new(subst(x, args))),
+        other => other.clone(),
+    }
+}
+
+pub fn compatible(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Error, _) | (_, Ty::Error) => true,
+        (Ty::Named(x, xa), Ty::Named(y, ya)) => {
+            x == y && xa.len() == ya.len() && xa.iter().zip(ya).all(|(p, q)| compatible(p, q))
+        }
+        (Ty::Option(x), Ty::Option(y)) | (Ty::List(x), Ty::List(y)) => compatible(x, y),
+        (Ty::Result(a1, b1), Ty::Result(a2, b2)) => compatible(a1, a2) && compatible(b1, b2),
+        _ => a == b,
+    }
+}
+
+pub const EFFECT_NAMES: [&str; 6] = ["io", "net", "fs", "clock", "random", "env"];
+
+/// A set of effects, one bit per entry in `EFFECT_NAMES`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Effects(pub u8);
+
+impl Effects {
+    pub fn from_name(name: &str) -> Option<Effects> {
+        EFFECT_NAMES
+            .iter()
+            .position(|e| *e == name)
+            .map(|i| Effects(1 << i))
+    }
+
+    pub fn contains(self, other: Effects) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub fn names(self) -> Vec<&'static str> {
+        (0..EFFECT_NAMES.len())
+            .filter(|i| self.0 & (1 << i) != 0)
+            .map(|i| EFFECT_NAMES[i])
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnSig {
+    pub tparams: Vec<Box<str>>,
+    pub params: Vec<(Box<str>, Ty)>,
+    pub ret: Ty,
+    pub effects: Effects,
+}
+
+/// A resolved signature: everything a caller or user of the definition can rely on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Iface {
+    Nominal {
+        inner: Ty,
+    },
+    Record {
+        params: Vec<Box<str>>,
+        fields: Vec<(Box<str>, Ty)>,
+    },
+    Union {
+        params: Vec<Box<str>>,
+        variants: Vec<(Box<str>, Vec<Ty>)>,
+    },
+    Function(FnSig),
+}
+
+/// What other definitions see before signatures resolve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Header {
+    pub module: ModuleId,
+    pub name: Box<str>,
+    pub shape: Shape,
+}
+
+#[derive(Debug, Default)]
+pub struct Modules {
+    pub by_name: HashMap<Box<str>, ModuleId>,
+    pub names: Vec<Box<str>>,
+    pub items: Vec<HashMap<Box<str>, SymbolId>>,
+}
+
+impl Modules {
+    pub fn intern(&mut self, name: &str) -> ModuleId {
+        if let Some(&id) = self.by_name.get(name) {
+            return id;
+        }
+        let id = self.names.len() as ModuleId;
+        self.names.push(name.into());
+        self.by_name.insert(name.into(), id);
+        self.items.push(HashMap::new());
+        id
+    }
+
+    pub fn get(&self, name: &str) -> Option<ModuleId> {
+        self.by_name.get(name).copied()
+    }
+
+    pub fn lookup(&self, module: ModuleId, name: &str) -> Option<SymbolId> {
+        self.items[module as usize].get(name).copied()
+    }
+}
+
+/// Read-only program state shared by every checking thread.
+pub struct Env<'a> {
+    pub modules: &'a Modules,
+    pub headers: &'a [Option<Header>],
+    /// Empty while signatures resolve.
+    pub ifaces: &'a [Option<Iface>],
+    pub prelude: Option<ModuleId>,
+}
+
+/// Where a definition lives.
+pub struct Scope<'a> {
+    pub module: ModuleId,
+    pub imports: &'a [Box<str>],
+    /// Offset in the file preamble where a new `import` line goes.
+    pub import_insert: u32,
+}
+
+/// The symbols a phase read, and the names it looked for but did not find.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Deps {
+    pub syms: Vec<SymbolId>,
+    pub missing: Vec<(ModuleId, Box<str>)>,
+}
+
+impl Deps {
+    fn finish(&mut self) {
+        self.syms.sort_unstable();
+        self.syms.dedup();
+        self.missing.sort_unstable();
+        self.missing.dedup();
+    }
+}
+
+enum Found {
+    Sym(SymbolId),
+    Missing,
+    /// The module part was wrong. The diagnostic is already reported.
+    ModuleError,
+}
+
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, ca) in a.chars().enumerate() {
+        cur[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != *cb);
+            cur[j + 1] = (prev[j] + cost).min(prev[j + 1] + 1).min(cur[j] + 1);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// The closest candidate within a few edits, if any.
+pub fn suggest<'b>(target: &str, cands: impl IntoIterator<Item = &'b str>) -> Option<&'b str> {
+    let limit = match target.chars().count() {
+        0..=2 => 1,
+        3..=5 => 2,
+        _ => 3,
+    };
+    let mut best: Option<(usize, &str)> = None;
+    for c in cands {
+        if c == target {
+            continue;
+        }
+        let d = edit_distance(target, c);
+        if d <= limit && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, c));
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
+fn replace_repair(span: Span, with: &str) -> Repair {
+    Repair::new(
+        "replace_name",
+        format!("Replace with `{with}`"),
+        vec![Edit::def(span, with)],
+    )
+}
+
+const BUILTIN_TYPES: [&str; 12] = [
+    "Unit", "Bool", "Text", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result", "List",
+];
+
+struct Resolver<'a> {
+    env: &'a Env<'a>,
+    scope: &'a Scope<'a>,
+    diags: Vec<Diag>,
+    deps: Deps,
+}
+
+impl<'a> Resolver<'a> {
+    fn new(env: &'a Env<'a>, scope: &'a Scope<'a>) -> Self {
+        Resolver {
+            env,
+            scope,
+            diags: Vec::new(),
+            deps: Deps::default(),
+        }
+    }
+
+    fn err(&mut self, d: Diag) {
+        self.diags.push(d);
+    }
+
+    fn header(&self, id: SymbolId) -> Option<&'a Header> {
+        self.env.headers.get(id as usize).and_then(|h| h.as_ref())
+    }
+
+    /// Reads another definition's resolved signature and records the dependency, so an
+    /// edit to that signature re-checks this body.
+    fn iface(&mut self, id: SymbolId) -> Option<&'a Iface> {
+        self.deps.syms.push(id);
+        self.env.ifaces.get(id as usize).and_then(|i| i.as_ref())
+    }
+
+    fn module_ref(&mut self, m: &Ident) -> Option<ModuleId> {
+        let imported = self.scope.imports.iter().any(|i| **i == *m.text);
+        match self.env.modules.get(&m.text) {
+            Some(id) if imported => Some(id),
+            Some(_) => {
+                let at = self.scope.import_insert as usize;
+                self.err(
+                    Diag::error(
+                        "NAM004",
+                        format!("module `{}` is not imported", m.text),
+                        m.span,
+                    )
+                    .repair(Repair::new(
+                        "add_import",
+                        format!("Import module `{}`", m.text),
+                        vec![Edit::preamble(
+                            Span::new(at, at),
+                            format!("\nimport {}", m.text),
+                        )],
+                    )),
+                );
+                None
+            }
+            None => {
+                let names = self.env.modules.names.iter().map(|n| &**n);
+                let mut d = Diag::error("NAM004", format!("unknown module `{}`", m.text), m.span);
+                if let Some(s) = suggest(&m.text, names) {
+                    d = d.repair(replace_repair(m.span, s));
+                }
+                self.err(d);
+                None
+            }
+        }
+    }
+
+    fn lookup(&mut self, module: Option<&Ident>, name: &Ident) -> Found {
+        let modules = self.env.modules;
+        match module {
+            None => {
+                if let Some(id) = modules.lookup(self.scope.module, &name.text) {
+                    self.deps.syms.push(id);
+                    return Found::Sym(id);
+                }
+                // A later definition with this name in this module would win, so record it.
+                self.deps
+                    .missing
+                    .push((self.scope.module, name.text.clone()));
+                if let Some(p) = self.env.prelude
+                    && let Some(id) = modules.lookup(p, &name.text)
+                {
+                    self.deps.syms.push(id);
+                    return Found::Sym(id);
+                }
+                Found::Missing
+            }
+            Some(m) => {
+                let Some(mid) = self.module_ref(m) else {
+                    return Found::ModuleError;
+                };
+                match modules.lookup(mid, &name.text) {
+                    Some(id) => {
+                        self.deps.syms.push(id);
+                        Found::Sym(id)
+                    }
+                    None => {
+                        self.deps.missing.push((mid, name.text.clone()));
+                        let items = modules.items[mid as usize].keys().map(|k| &**k);
+                        let mut d = Diag::error(
+                            "NAM001",
+                            format!("module `{}` has no item `{}`", m.text, name.text),
+                            name.span,
+                        );
+                        if let Some(s) = suggest(&name.text, items) {
+                            d = d.repair(replace_repair(name.span, s));
+                        }
+                        self.err(d);
+                        Found::ModuleError
+                    }
+                }
+            }
+        }
+    }
+
+    /// Names of items in this module and the prelude that satisfy `keep`.
+    fn visible_items(&self, keep: impl Fn(&Header) -> bool) -> Vec<String> {
+        let modules = self.env.modules;
+        let mut out = Vec::new();
+        let mut scan = |m: ModuleId| {
+            for (name, id) in &modules.items[m as usize] {
+                if self.header(*id).is_some_and(&keep) {
+                    out.push(name.to_string());
+                }
+            }
+        };
+        scan(self.scope.module);
+        if let Some(p) = self.env.prelude
+            && p != self.scope.module
+        {
+            scan(p);
+        }
+        out
+    }
+
+    fn resolve_type(&mut self, te: &TypeExpr, tparams: &[Box<str>]) -> Ty {
+        if te.module.is_none() {
+            let n = &*te.name.text;
+            let builtin = match n {
+                "Unit" => Some((Ty::Unit, 0)),
+                "Bool" => Some((Ty::Bool, 0)),
+                "Text" => Some((Ty::Text, 0)),
+                "F64" => Some((Ty::F64, 0)),
+                "I32" => Some((Ty::Int(IntKind::I32), 0)),
+                "I64" => Some((Ty::Int(IntKind::I64), 0)),
+                "U8" => Some((Ty::Int(IntKind::U8), 0)),
+                "U32" => Some((Ty::Int(IntKind::U32), 0)),
+                "U64" => Some((Ty::Int(IntKind::U64), 0)),
+                "Option" | "List" => Some((Ty::Error, 1)),
+                "Result" => Some((Ty::Error, 2)),
+                _ => None,
+            };
+            if let Some((base, arity)) = builtin {
+                if te.args.len() != arity {
+                    self.err(Diag::error(
+                        "TYP003",
+                        format!(
+                            "`{n}` takes {arity} type argument(s), but {} were given",
+                            te.args.len()
+                        ),
+                        te.span,
+                    ));
+                    return Ty::Error;
+                }
+                let mut args: Vec<Ty> = te
+                    .args
+                    .iter()
+                    .map(|a| self.resolve_type(a, tparams))
+                    .collect();
+                return match n {
+                    "Option" => Ty::Option(Box::new(args.remove(0))),
+                    "List" => Ty::List(Box::new(args.remove(0))),
+                    "Result" => {
+                        let ok = args.remove(0);
+                        Ty::Result(Box::new(ok), Box::new(args.remove(0)))
+                    }
+                    _ => base,
+                };
+            }
+            if let Some(i) = tparams.iter().position(|p| **p == *n) {
+                if !te.args.is_empty() {
+                    self.err(Diag::error(
+                        "TYP003",
+                        format!("type parameter `{n}` takes no type arguments"),
+                        te.span,
+                    ));
+                }
+                return Ty::Param(i as u32);
+            }
+        }
+        match self.lookup(te.module.as_ref(), &te.name) {
+            Found::Sym(id) => match self.header(id).map(|h| h.shape) {
+                Some(Shape::Type(arity)) => {
+                    if te.args.len() != arity {
+                        self.err(Diag::error(
+                            "TYP003",
+                            format!(
+                                "type `{}` takes {arity} type argument(s), but {} were given",
+                                te.name.text,
+                                te.args.len()
+                            ),
+                            te.span,
+                        ));
+                        return Ty::Error;
+                    }
+                    Ty::Named(
+                        id,
+                        te.args
+                            .iter()
+                            .map(|a| self.resolve_type(a, tparams))
+                            .collect(),
+                    )
+                }
+                Some(Shape::Function) => {
+                    self.err(Diag::error(
+                        "NAM003",
+                        format!("`{}` is a function, not a type", te.name.text),
+                        te.name.span,
+                    ));
+                    Ty::Error
+                }
+                None => Ty::Error,
+            },
+            Found::Missing => {
+                let mut cands = self.visible_items(|h| matches!(h.shape, Shape::Type(_)));
+                cands.extend(BUILTIN_TYPES.iter().map(|s| s.to_string()));
+                cands.extend(tparams.iter().map(|s| s.to_string()));
+                let mut d = Diag::error(
+                    "NAM003",
+                    format!("unknown type `{}`", te.name.text),
+                    te.name.span,
+                );
+                if let Some(s) = suggest(&te.name.text, cands.iter().map(|s| s.as_str())) {
+                    d = d.repair(replace_repair(te.name.span, s));
+                }
+                self.err(d);
+                Ty::Error
+            }
+            Found::ModuleError => Ty::Error,
+        }
+    }
+
+    fn check_name(&mut self, n: &Ident, what: &str, upper: bool) {
+        let ok = if upper {
+            is_upper_camel(&n.text)
+        } else {
+            is_lower_snake(&n.text)
+        };
+        if !ok {
+            let style = if upper {
+                "UpperCamelCase"
+            } else {
+                "lower_snake_case"
+            };
+            self.err(Diag::error(
+                "NAM005",
+                format!("{what} names use {style}: `{}`", n.text),
+                n.span,
+            ));
+        }
+    }
+
+    fn param_names(&mut self, params: &[Ident]) -> Vec<Box<str>> {
+        let mut out: Vec<Box<str>> = Vec::new();
+        for p in params {
+            self.check_name(p, "type parameter", true);
+            if out.contains(&p.text) {
+                self.err(Diag::error(
+                    "NAM002",
+                    format!("type parameter `{}` is listed twice", p.text),
+                    p.span,
+                ));
+            }
+            out.push(p.text.clone());
+        }
+        out
+    }
+}
+
+/// Resolves one definition's signature.
+pub fn resolve_iface<'a>(
+    def: &'a Def,
+    env: &'a Env<'a>,
+    scope: &'a Scope<'a>,
+) -> (Option<Iface>, Vec<Diag>, Deps) {
+    let mut r = Resolver::new(env, scope);
+    let iface = match &def.kind {
+        DefKind::Nominal { inner } => {
+            r.check_name(&def.name, "type", true);
+            Iface::Nominal {
+                inner: r.resolve_type(inner, &[]),
+            }
+        }
+        DefKind::Record { params, fields } => {
+            r.check_name(&def.name, "type", true);
+            let ps = r.param_names(params);
+            let mut out: Vec<(Box<str>, Ty)> = Vec::new();
+            for (n, t) in fields {
+                r.check_name(n, "field", false);
+                if out.iter().any(|(m, _)| *m == n.text) {
+                    r.err(Diag::error(
+                        "NAM002",
+                        format!("field `{}` is listed twice", n.text),
+                        n.span,
+                    ));
+                }
+                let ty = r.resolve_type(t, &ps);
+                out.push((n.text.clone(), ty));
+            }
+            Iface::Record {
+                params: ps,
+                fields: out,
+            }
+        }
+        DefKind::Union { params, variants } => {
+            r.check_name(&def.name, "type", true);
+            let ps = r.param_names(params);
+            let mut out: Vec<(Box<str>, Vec<Ty>)> = Vec::new();
+            for (n, payload) in variants {
+                r.check_name(n, "variant", true);
+                if out.iter().any(|(m, _)| *m == n.text) {
+                    r.err(Diag::error(
+                        "NAM002",
+                        format!("variant `{}` is listed twice", n.text),
+                        n.span,
+                    ));
+                }
+                let tys = payload.iter().map(|t| r.resolve_type(t, &ps)).collect();
+                out.push((n.text.clone(), tys));
+            }
+            if out.is_empty() {
+                r.err(Diag::error(
+                    "TYP012",
+                    "a union needs at least one variant",
+                    def.name.span,
+                ));
+            }
+            Iface::Union {
+                params: ps,
+                variants: out,
+            }
+        }
+        DefKind::Function(f) => {
+            r.check_name(&def.name, "function", false);
+            if f.is_extern && Some(scope.module) != env.prelude {
+                r.err(Diag::error(
+                    "EXT001",
+                    "only the prelude can declare `extern` functions",
+                    def.name.span,
+                ));
+            }
+            let tps = r.param_names(&f.tparams);
+            let mut params: Vec<(Box<str>, Ty)> = Vec::new();
+            for (n, t) in &f.params {
+                r.check_name(n, "parameter", false);
+                if params.iter().any(|(m, _)| *m == n.text) {
+                    r.err(Diag::error(
+                        "NAM002",
+                        format!("parameter `{}` is listed twice", n.text),
+                        n.span,
+                    ));
+                }
+                let ty = r.resolve_type(t, &tps);
+                params.push((n.text.clone(), ty));
+            }
+            let ret = r.resolve_type(&f.ret, &tps);
+            let mut effects = Effects::default();
+            for e in &f.effects {
+                match Effects::from_name(&e.text) {
+                    Some(bit) if effects.contains(bit) => {
+                        r.err(Diag::error(
+                            "EFF003",
+                            format!("effect `{}` is listed twice", e.text),
+                            e.span,
+                        ));
+                    }
+                    Some(bit) => effects.0 |= bit.0,
+                    None => {
+                        let mut d =
+                            Diag::error("EFF002", format!("unknown effect `{}`", e.text), e.span)
+                                .note(format!("the effects are: {}", EFFECT_NAMES.join(", ")));
+                        if let Some(s) = suggest(&e.text, EFFECT_NAMES) {
+                            d = d.repair(replace_repair(e.span, s));
+                        }
+                        r.err(d);
+                    }
+                }
+            }
+            Iface::Function(FnSig {
+                tparams: tps,
+                params,
+                ret,
+                effects,
+            })
+        }
+    };
+    r.deps.finish();
+    (Some(iface), r.diags, r.deps)
+}
+
+struct Local<'a> {
+    name: &'a str,
+    ty: Ty,
+    mutable: bool,
+    /// The `const` keyword, so a repair can change it to `var`.
+    const_kw: Option<Span>,
+}
+
+/// What a `match` can match on.
+enum Scrutinee<'a> {
+    Union {
+        id: SymbolId,
+        args: Vec<Ty>,
+        variants: &'a [(Box<str>, Vec<Ty>)],
+    },
+    Option(Ty),
+    Result(Ty, Ty),
+    /// The scrutinee already has an error.
+    Unknown,
+    Other(Ty),
+}
+
+struct BodyCk<'a> {
+    env: &'a Env<'a>,
+    r: Resolver<'a>,
+    f: &'a FnDef,
+    sig: &'a FnSig,
+    fn_name: &'a str,
+    text: &'a str,
+    locals: Vec<Local<'a>>,
+    reported_effects: u8,
+}
+
+/// Checks one function body against the signatures it uses. `text` is the definition's
+/// source, used only to indent repair text.
+pub fn check_body<'a>(
+    def: &'a Def,
+    sig: &'a FnSig,
+    env: &'a Env<'a>,
+    scope: &'a Scope<'a>,
+    text: &'a str,
+) -> (Vec<Diag>, Deps) {
+    let DefKind::Function(f) = &def.kind else {
+        return (Vec::new(), Deps::default());
+    };
+    let mut ck = BodyCk {
+        env,
+        r: Resolver::new(env, scope),
+        f,
+        sig,
+        fn_name: &def.name.text,
+        text,
+        locals: Vec::new(),
+        reported_effects: 0,
+    };
+    for (i, (p, _)) in f.params.iter().enumerate() {
+        let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
+        ck.locals.push(Local {
+            name: &p.text,
+            ty,
+            mutable: false,
+            const_kw: None,
+        });
+    }
+    for &e in &f.requires {
+        ck.expect_expr(e, &Ty::Bool);
+    }
+    if let Some(body) = &f.body {
+        let returns = ck.block(body);
+        if !returns && sig.ret != Ty::Unit && sig.ret != Ty::Error {
+            let end = body.span.end as usize;
+            let msg = format!(
+                "`{}` can reach its end without returning a `{}`",
+                def.name.text,
+                ck.show(&sig.ret)
+            );
+            ck.r.err(Diag::error("RET001", msg, Span::new(end - 1, end)));
+        }
+    }
+    if !f.ensures.is_empty() {
+        ck.locals.push(Local {
+            name: "result",
+            ty: sig.ret.clone(),
+            mutable: false,
+            const_kw: None,
+        });
+        for &e in &f.ensures {
+            ck.expect_expr(e, &Ty::Bool);
+        }
+    }
+    ck.r.deps.finish();
+    (ck.r.diags, ck.r.deps)
+}
+
+impl<'a> BodyCk<'a> {
+    fn err(&mut self, d: Diag) {
+        self.r.err(d);
+    }
+
+    fn ex(&self, id: ExprId) -> &'a Expr {
+        &self.f.exprs[id.0 as usize]
+    }
+
+    fn local(&self, name: &str) -> Option<&Local<'a>> {
+        self.locals.iter().rev().find(|l| l.name == name)
+    }
+
+    fn show(&self, t: &Ty) -> String {
+        match t {
+            Ty::Unit => "Unit".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Text => "Text".into(),
+            Ty::F64 => "F64".into(),
+            Ty::Int(k) => k.name().into(),
+            Ty::Named(id, args) => {
+                let name = self
+                    .r
+                    .header(*id)
+                    .map_or("?".to_string(), |h| h.name.to_string());
+                if args.is_empty() {
+                    name
+                } else {
+                    let shown: Vec<String> = args.iter().map(|a| self.show(a)).collect();
+                    format!("{name}<{}>", shown.join(", "))
+                }
+            }
+            Ty::Option(x) => format!("Option<{}>", self.show(x)),
+            Ty::Result(a, b) => format!("Result<{}, {}>", self.show(a), self.show(b)),
+            Ty::List(x) => format!("List<{}>", self.show(x)),
+            Ty::Param(i) => self
+                .sig
+                .tparams
+                .get(*i as usize)
+                .map_or(format!("T{i}"), |s| s.to_string()),
+            Ty::Error => "?".into(),
+        }
+    }
+
+    /// The name of a union as code in this module must write it.
+    fn qualified(&self, id: SymbolId) -> String {
+        let Some(h) = self.r.header(id) else {
+            return "?".into();
+        };
+        if h.module == self.r.scope.module || Some(h.module) == self.env.prelude {
+            h.name.to_string()
+        } else {
+            format!("{}.{}", self.env.modules.names[h.module as usize], h.name)
+        }
+    }
+
+    fn expect_ty(&mut self, expected: &Ty, actual: &Ty, span: Span) {
+        if !compatible(expected, actual) {
+            let msg = format!(
+                "expected `{}`, found `{}`",
+                self.show(expected),
+                self.show(actual)
+            );
+            let mut d = Diag::error("TYP001", msg, span);
+            if expected.is_numeric() && actual.is_numeric() {
+                d = d.note("Rift has no implicit conversions between number types");
+            }
+            self.err(d);
+        }
+    }
+
+    fn expect_expr(&mut self, id: ExprId, expected: &Ty) {
+        let t = self.expr(id, Some(expected));
+        self.expect_ty(expected, &t, self.ex(id).span);
+    }
+
+    /// Checks call arguments when the callee is unknown, so errors inside them still show.
+    fn args_unknown(&mut self, args: &[ExprId]) {
+        for &a in args {
+            self.expr(a, None);
+        }
+    }
+
+    fn unknown_name(&mut self, n: &Ident) {
+        let mut cands: Vec<String> = self.locals.iter().map(|l| l.name.to_string()).collect();
+        cands.extend(self.r.visible_items(|_| true));
+        cands.extend(["Some", "None", "Ok", "Err"].iter().map(|s| s.to_string()));
+        let mut d = Diag::error("NAM001", format!("unknown name `{}`", n.text), n.span);
+        if let Some(s) = suggest(&n.text, cands.iter().map(|s| s.as_str())) {
+            d = d.repair(replace_repair(n.span, s));
+        }
+        let modules = self.env.modules;
+        for (mi, items) in modules.items.iter().enumerate() {
+            if mi as ModuleId != self.r.scope.module && items.contains_key(&*n.text) {
+                let m = &modules.names[mi];
+                d = d.note(format!(
+                    "module `{m}` defines `{}`; write `{m}.{}`",
+                    n.text, n.text
+                ));
+                break;
+            }
+        }
+        self.err(d);
+    }
+
+    fn require_effects(&mut self, need: Effects, callee: &str, span: Span) {
+        let missing = need.0 & !self.sig.effects.0 & !self.reported_effects;
+        if missing == 0 {
+            return;
+        }
+        self.reported_effects |= missing;
+        let names = Effects(missing).names().join(", ");
+        let f = self.f;
+        let edit = match (f.effects_close, f.effects.last()) {
+            (_, Some(last)) => Edit::def(
+                Span::new(last.span.end as usize, last.span.end as usize),
+                format!(", {names}"),
+            ),
+            (Some(close), None) => Edit::def(
+                Span::new(close.start as usize, close.start as usize),
+                format!("{names} "),
+            ),
+            (None, None) => {
+                let at = f.effects_insert as usize;
+                Edit::def(Span::new(at, at), format!("\neffects {{ {names} }}"))
+            }
+        };
+        let msg = format!(
+            "`{callee}` uses effect `{names}`, which `{}` does not declare",
+            self.fn_name
+        );
+        self.err(Diag::error("EFF001", msg, span).repair(Repair::new(
+            "add_effect",
+            format!("Add `{names}` to the effects of `{}`", self.fn_name),
+            vec![edit],
+        )));
+    }
+
+    fn is_literal(&self, id: ExprId) -> bool {
+        match &self.ex(id).kind {
+            ExprKind::Int(_) | ExprKind::Float(_) => true,
+            ExprKind::Unary(UnOp::Neg, x) => self.is_literal(*x),
+            _ => false,
+        }
+    }
+
+    /// Checks both operands of a binary operator. A literal takes its type from the other side.
+    fn operands(&mut self, l: ExprId, r: ExprId, expected: Option<&Ty>) -> (Ty, Ty) {
+        if self.is_literal(l) && !self.is_literal(r) {
+            let rt = self.expr(r, expected);
+            let lt = self.expr(l, Some(&rt));
+            (lt, rt)
+        } else {
+            let lt = self.expr(l, expected);
+            let rt = self.expr(r, Some(&lt));
+            (lt, rt)
+        }
+    }
+
+    fn comparable(&mut self, t: &Ty) -> bool {
+        match t {
+            Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => true,
+            Ty::Named(id, _) => match self.r.iface(*id) {
+                Some(Iface::Nominal { inner }) => self.comparable(inner),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// `T` or `module.T` written where a value is expected, for union variants.
+    fn type_path(&self, base: ExprId) -> Option<(Option<&'a Ident>, &'a Ident)> {
+        match &self.ex(base).kind {
+            ExprKind::Name(t) if is_upper(&t.text) && self.local(&t.text).is_none() => {
+                Some((None, t))
+            }
+            ExprKind::Field(inner, t) if is_upper(&t.text) => match &self.ex(*inner).kind {
+                ExprKind::Name(m) if !is_upper(&m.text) && self.local(&m.text).is_none() => {
+                    Some((Some(m), t))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn expr(&mut self, id: ExprId, expected: Option<&Ty>) -> Ty {
+        let e = self.ex(id);
+        match &e.kind {
+            ExprKind::Int(v) => {
+                let kind = match expected {
+                    Some(Ty::Int(k)) => *k,
+                    _ => IntKind::I64,
+                };
+                if *v > kind.max() {
+                    self.err(Diag::error(
+                        "TYP010",
+                        format!("literal `{v}` does not fit in `{}`", kind.name()),
+                        e.span,
+                    ));
+                }
+                Ty::Int(kind)
+            }
+            ExprKind::Float(_) => Ty::F64,
+            ExprKind::Text(_) => Ty::Text,
+            ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::Name(n) => self.name_expr(n, expected),
+            ExprKind::Field(base, name) => {
+                if let Some((module, tname)) = self.type_path(*base) {
+                    return self.variant(e.span, module, tname, name, None, expected);
+                }
+                if let ExprKind::Name(m) = &self.ex(*base).kind
+                    && self.local(&m.text).is_none()
+                    && !is_upper(&m.text)
+                {
+                    // `module.item` used as a value.
+                    if let Found::Sym(_) = self.r.lookup(Some(m), name) {
+                        let msg = format!(
+                            "`{}.{}` is a function; call it with `{}.{}(...)`",
+                            m.text, name.text, m.text, name.text
+                        );
+                        self.err(Diag::error("TYP004", msg, e.span));
+                    }
+                    return Ty::Error;
+                }
+                let bt = self.expr(*base, None);
+                self.field_of(&bt, name)
+            }
+            ExprKind::Call {
+                callee,
+                targs,
+                args,
+            } => self.call(e.span, *callee, targs, args, expected),
+            ExprKind::Record { ty, fields } => self.record(e.span, ty, fields),
+            ExprKind::Unary(UnOp::Neg, x) => {
+                if let ExprKind::Int(v) = self.ex(*x).kind {
+                    let kind = match expected {
+                        Some(Ty::Int(k)) => *k,
+                        _ => IntKind::I64,
+                    };
+                    if !kind.signed() {
+                        let msg = format!("`{}` cannot hold a negative value", kind.name());
+                        self.err(Diag::error("TYP010", msg, e.span));
+                    } else if v > kind.max() + 1 {
+                        let msg = format!("literal `-{v}` does not fit in `{}`", kind.name());
+                        self.err(Diag::error("TYP010", msg, e.span));
+                    }
+                    return Ty::Int(kind);
+                }
+                let t = self.expr(*x, expected);
+                match &t {
+                    Ty::Error | Ty::F64 => t,
+                    Ty::Int(k) if k.signed() => t,
+                    _ => {
+                        let msg = format!("`-` does not apply to `{}`", self.show(&t));
+                        self.err(Diag::error("TYP008", msg, e.span));
+                        Ty::Error
+                    }
+                }
+            }
+            ExprKind::Unary(UnOp::Not, x) => {
+                self.expect_expr(*x, &Ty::Bool);
+                Ty::Bool
+            }
+            ExprKind::Binary(op, l, r) => self.binary(e.span, *op, *l, *r, expected),
+        }
+    }
+
+    fn name_expr(&mut self, n: &'a Ident, expected: Option<&Ty>) -> Ty {
+        if let Some(l) = self.local(&n.text) {
+            return l.ty.clone();
+        }
+        match &*n.text {
+            "None" => {
+                return match expected {
+                    Some(Ty::Option(t)) => Ty::Option(t.clone()),
+                    _ => {
+                        let msg = "cannot tell the type of `None` here; give the variable a type, for example `const x: Option<I64> = None`";
+                        self.err(Diag::error("TYP007", msg, n.span));
+                        Ty::Error
+                    }
+                };
+            }
+            "Some" | "Ok" | "Err" => {
+                self.err(Diag::error(
+                    "TYP004",
+                    format!("`{0}` needs a value: `{0}(x)`", n.text),
+                    n.span,
+                ));
+                return Ty::Error;
+            }
+            _ => {}
+        }
+        match self.r.lookup(None, n) {
+            Found::Sym(id) => {
+                let msg = match self.r.header(id).map(|h| h.shape) {
+                    Some(Shape::Function) => {
+                        format!(
+                            "`{0}` is a function, and functions are not values; call it with `{0}(...)`",
+                            n.text
+                        )
+                    }
+                    _ => format!("`{}` is a type, not a value", n.text),
+                };
+                self.err(Diag::error("TYP004", msg, n.span));
+                Ty::Error
+            }
+            Found::Missing => {
+                self.unknown_name(n);
+                Ty::Error
+            }
+            Found::ModuleError => Ty::Error,
+        }
+    }
+
+    fn field_of(&mut self, bt: &Ty, name: &Ident) -> Ty {
+        let shown = self.show(bt);
+        match bt {
+            Ty::Error => Ty::Error,
+            Ty::Named(id, args) => match self.r.iface(*id) {
+                Some(Iface::Record { fields, .. }) => {
+                    match fields.iter().find(|(n, _)| **n == *name.text) {
+                        Some((_, t)) => subst(t, args),
+                        None => {
+                            let msg = format!("record `{shown}` has no field `{}`", name.text);
+                            let mut d = Diag::error("TYP005", msg, name.span);
+                            if let Some(s) = suggest(&name.text, fields.iter().map(|(n, _)| &**n)) {
+                                d = d.repair(replace_repair(name.span, s));
+                            }
+                            self.err(d);
+                            Ty::Error
+                        }
+                    }
+                }
+                Some(Iface::Nominal { inner }) => {
+                    if &*name.text == "value" {
+                        inner.clone()
+                    } else {
+                        let msg = format!("`{shown}` is a nominal type; its only field is `value`");
+                        self.err(
+                            Diag::error("TYP005", msg, name.span)
+                                .repair(replace_repair(name.span, "value")),
+                        );
+                        Ty::Error
+                    }
+                }
+                Some(Iface::Union { .. }) => {
+                    let msg =
+                        format!("`{shown}` is a union and has no fields; read it with `match`");
+                    self.err(Diag::error("TYP005", msg, name.span));
+                    Ty::Error
+                }
+                _ => Ty::Error,
+            },
+            _ => {
+                self.err(Diag::error(
+                    "TYP005",
+                    format!("`{shown}` has no fields"),
+                    name.span,
+                ));
+                Ty::Error
+            }
+        }
+    }
+
+    fn call(
+        &mut self,
+        span: Span,
+        callee: ExprId,
+        targs: &'a [TypeExpr],
+        args: &'a [ExprId],
+        expected: Option<&Ty>,
+    ) -> Ty {
+        match &self.ex(callee).kind {
+            ExprKind::Name(n) => {
+                if self.local(&n.text).is_some() {
+                    self.err(Diag::error(
+                        "TYP004",
+                        format!("`{}` is a variable, not a function", n.text),
+                        n.span,
+                    ));
+                    self.args_unknown(args);
+                    return Ty::Error;
+                }
+                match &*n.text {
+                    "Some" | "Ok" | "Err" => return self.builtin_ctor(span, n, args, expected),
+                    _ => {}
+                }
+                match self.r.lookup(None, n) {
+                    Found::Sym(id) => self.call_symbol(id, n, span, targs, args),
+                    Found::Missing => {
+                        self.unknown_name(n);
+                        self.args_unknown(args);
+                        Ty::Error
+                    }
+                    Found::ModuleError => {
+                        self.args_unknown(args);
+                        Ty::Error
+                    }
+                }
+            }
+            ExprKind::Field(base, name) => {
+                if let Some((module, tname)) = self.type_path(*base) {
+                    return self.variant(span, module, tname, name, Some(args), expected);
+                }
+                if let ExprKind::Name(m) = &self.ex(*base).kind
+                    && self.local(&m.text).is_none()
+                    && !is_upper(&m.text)
+                {
+                    return match self.r.lookup(Some(m), name) {
+                        Found::Sym(id) => self.call_symbol(id, name, span, targs, args),
+                        _ => {
+                            self.args_unknown(args);
+                            Ty::Error
+                        }
+                    };
+                }
+                let msg = "only functions can be called, and Rift has no methods; write `f(x)`, not `x.f()`";
+                self.err(Diag::error("TYP004", msg, span));
+                self.args_unknown(args);
+                Ty::Error
+            }
+            _ => {
+                self.err(Diag::error("TYP004", "only functions can be called", span));
+                self.args_unknown(args);
+                Ty::Error
+            }
+        }
+    }
+
+    fn call_symbol(
+        &mut self,
+        id: SymbolId,
+        name: &Ident,
+        span: Span,
+        targs: &'a [TypeExpr],
+        args: &'a [ExprId],
+    ) -> Ty {
+        match self.r.iface(id) {
+            Some(Iface::Function(sig)) => {
+                if targs.len() != sig.tparams.len() {
+                    let msg = format!(
+                        "`{}` takes {} type argument(s), but {} were given",
+                        name.text,
+                        sig.tparams.len(),
+                        targs.len()
+                    );
+                    let d = Diag::error("TYP003", msg, span)
+                        .note("Rift does not infer type arguments in calls; write them, for example `first<I64>(items)`");
+                    self.err(d);
+                    self.args_unknown(args);
+                    return Ty::Error;
+                }
+                let tys: Vec<Ty> = targs
+                    .iter()
+                    .map(|t| self.r.resolve_type(t, &self.sig.tparams))
+                    .collect();
+                if args.len() != sig.params.len() {
+                    let params: Vec<String> = sig
+                        .params
+                        .iter()
+                        .map(|(n, t)| format!("{n}: {}", self.show(&subst(t, &tys))))
+                        .collect();
+                    let msg = format!(
+                        "`{}` takes {} argument(s), but {} were given",
+                        name.text,
+                        sig.params.len(),
+                        args.len()
+                    );
+                    self.err(Diag::error("TYP002", msg, span).note(format!(
+                        "signature: {}({})",
+                        name.text,
+                        params.join(", ")
+                    )));
+                    self.args_unknown(args);
+                } else {
+                    for (a, (_, pt)) in args.iter().zip(&sig.params) {
+                        self.expect_expr(*a, &subst(pt, &tys));
+                    }
+                }
+                self.require_effects(sig.effects, &name.text, span);
+                subst(&sig.ret, &tys)
+            }
+            Some(Iface::Nominal { inner }) => {
+                if args.len() == 1 {
+                    self.expect_expr(args[0], inner);
+                } else {
+                    let msg = format!(
+                        "`{}` takes one value, of type `{}`",
+                        name.text,
+                        self.show(inner)
+                    );
+                    self.err(Diag::error("TYP002", msg, span));
+                    self.args_unknown(args);
+                }
+                Ty::Named(id, Vec::new())
+            }
+            Some(Iface::Record { .. }) => {
+                let msg = format!(
+                    "`{0}` is a record; build it with `{0} {{ field: value }}`",
+                    name.text
+                );
+                self.err(Diag::error("TYP004", msg, span));
+                self.args_unknown(args);
+                Ty::Error
+            }
+            Some(Iface::Union { .. }) => {
+                let msg = format!(
+                    "`{0}` is a union; build a value with `{0}.Variant(...)`",
+                    name.text
+                );
+                self.err(Diag::error("TYP004", msg, span));
+                self.args_unknown(args);
+                Ty::Error
+            }
+            None => {
+                self.args_unknown(args);
+                Ty::Error
+            }
+        }
+    }
+
+    fn builtin_ctor(
+        &mut self,
+        span: Span,
+        n: &Ident,
+        args: &'a [ExprId],
+        expected: Option<&Ty>,
+    ) -> Ty {
+        if args.len() != 1 {
+            self.err(Diag::error(
+                "TYP002",
+                format!("`{}` takes one value", n.text),
+                span,
+            ));
+            self.args_unknown(args);
+            return Ty::Error;
+        }
+        let a = args[0];
+        match (&*n.text, expected) {
+            ("Some", Some(Ty::Option(t))) => {
+                self.expect_expr(a, t);
+                Ty::Option(t.clone())
+            }
+            ("Some", _) => Ty::Option(Box::new(self.expr(a, None))),
+            ("Ok", Some(Ty::Result(t, e))) => {
+                self.expect_expr(a, t);
+                Ty::Result(t.clone(), e.clone())
+            }
+            ("Err", Some(Ty::Result(t, e))) => {
+                self.expect_expr(a, e);
+                Ty::Result(t.clone(), e.clone())
+            }
+            _ => {
+                let msg = format!(
+                    "cannot tell the full `Result` type of `{}(...)` here; give the variable a type, for example `const r: Result<I64, Text> = ...`",
+                    n.text
+                );
+                self.err(Diag::error("TYP007", msg, span));
+                self.expr(a, None);
+                Ty::Error
+            }
+        }
+    }
+
+    fn variant(
+        &mut self,
+        span: Span,
+        module: Option<&'a Ident>,
+        tname: &'a Ident,
+        vname: &'a Ident,
+        args: Option<&'a [ExprId]>,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let given = args.unwrap_or(&[]);
+        let id = match self.r.lookup(module, tname) {
+            Found::Sym(id) => id,
+            Found::Missing => {
+                self.err(Diag::error(
+                    "NAM003",
+                    format!("unknown type `{}`", tname.text),
+                    tname.span,
+                ));
+                self.args_unknown(given);
+                return Ty::Error;
+            }
+            Found::ModuleError => {
+                self.args_unknown(given);
+                return Ty::Error;
+            }
+        };
+        let Some(Iface::Union { params, variants }) = self.r.iface(id) else {
+            if self.r.iface(id).is_some() {
+                let msg = format!(
+                    "`{}` is not a union, so `{}.{}` means nothing",
+                    tname.text, tname.text, vname.text
+                );
+                self.err(Diag::error("TYP004", msg, span));
+            }
+            self.args_unknown(given);
+            return Ty::Error;
+        };
+        let Some(idx) = variants.iter().position(|(n, _)| **n == *vname.text) else {
+            let msg = format!("union `{}` has no variant `{}`", tname.text, vname.text);
+            let mut d = Diag::error("MAT002", msg, vname.span);
+            if let Some(s) = suggest(&vname.text, variants.iter().map(|(n, _)| &**n)) {
+                d = d.repair(replace_repair(vname.span, s));
+            }
+            self.err(d);
+            self.args_unknown(given);
+            return Ty::Error;
+        };
+        let targs = if params.is_empty() {
+            Vec::new()
+        } else {
+            match expected {
+                Some(Ty::Named(eid, a)) if *eid == id => a.clone(),
+                _ => {
+                    let msg = format!(
+                        "cannot tell the type arguments of `{}` here; give the variable a type, for example `const x: {}<I64> = ...`",
+                        tname.text, tname.text
+                    );
+                    self.err(Diag::error("TYP007", msg, span));
+                    self.args_unknown(given);
+                    return Ty::Error;
+                }
+            }
+        };
+        let payload = &variants[idx].1;
+        let path = format!("{}.{}", tname.text, vname.text);
+        match args {
+            None if !payload.is_empty() => {
+                let msg = format!(
+                    "`{path}` takes {} value(s); write `{path}(...)`",
+                    payload.len()
+                );
+                self.err(Diag::error("TYP002", msg, span));
+            }
+            Some(_) if payload.is_empty() => {
+                let msg = format!("`{path}` takes no values; write `{path}`");
+                self.err(Diag::error("TYP002", msg, span));
+                self.args_unknown(given);
+            }
+            Some(a) if a.len() != payload.len() => {
+                let msg = format!(
+                    "`{path}` takes {} value(s), but {} were given",
+                    payload.len(),
+                    a.len()
+                );
+                self.err(Diag::error("TYP002", msg, span));
+                self.args_unknown(given);
+            }
+            Some(a) => {
+                for (x, t) in a.iter().zip(payload) {
+                    self.expect_expr(*x, &subst(t, &targs));
+                }
+            }
+            None => {}
+        }
+        Ty::Named(id, targs)
+    }
+
+    fn record(&mut self, span: Span, ty: &'a TypeExpr, fields: &'a [(Ident, ExprId)]) -> Ty {
+        let t = self.r.resolve_type(ty, &self.sig.tparams);
+        let (id, args) = match &t {
+            Ty::Named(id, args) => (*id, args.clone()),
+            other => {
+                if *other != Ty::Error {
+                    let msg = format!("`{}` is not a record", self.show(other));
+                    self.err(Diag::error("TYP004", msg, ty.span));
+                }
+                for (_, v) in fields {
+                    self.expr(*v, None);
+                }
+                return Ty::Error;
+            }
+        };
+        let Some(Iface::Record { fields: decl, .. }) = self.r.iface(id) else {
+            if self.r.iface(id).is_some() {
+                let msg = format!("`{}` is not a record", ty.name.text);
+                self.err(Diag::error("TYP004", msg, ty.span));
+            }
+            for (_, v) in fields {
+                self.expr(*v, None);
+            }
+            return Ty::Error;
+        };
+        let mut seen = vec![false; decl.len()];
+        for (n, v) in fields {
+            match decl.iter().position(|(d, _)| **d == *n.text) {
+                Some(i) => {
+                    if seen[i] {
+                        self.err(Diag::error(
+                            "NAM002",
+                            format!("field `{}` is given twice", n.text),
+                            n.span,
+                        ));
+                    }
+                    seen[i] = true;
+                    self.expect_expr(*v, &subst(&decl[i].1, &args));
+                }
+                None => {
+                    let msg = format!("record `{}` has no field `{}`", ty.name.text, n.text);
+                    let mut d = Diag::error("TYP005", msg, n.span);
+                    if let Some(s) = suggest(&n.text, decl.iter().map(|(n, _)| &**n)) {
+                        d = d.repair(replace_repair(n.span, s));
+                    }
+                    self.err(d);
+                    self.expr(*v, None);
+                }
+            }
+        }
+        let missing: Vec<&str> = decl
+            .iter()
+            .zip(&seen)
+            .filter(|(_, s)| !**s)
+            .map(|((n, _), _)| &**n)
+            .collect();
+        if !missing.is_empty() {
+            let msg = format!(
+                "`{}` is missing field(s): {}",
+                ty.name.text,
+                missing.join(", ")
+            );
+            self.err(Diag::error("TYP006", msg, span));
+        }
+        t
+    }
+
+    fn binary(&mut self, span: Span, op: BinOp, l: ExprId, r: ExprId, expected: Option<&Ty>) -> Ty {
+        let sym = op.symbol();
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                let exp =
+                    expected.filter(|t| t.is_numeric() || (**t == Ty::Text && op == BinOp::Add));
+                let (lt, rt) = self.operands(l, r, exp);
+                if lt == Ty::Error || rt == Ty::Error {
+                    return Ty::Error;
+                }
+                if !(lt.is_numeric() || (lt == Ty::Text && op == BinOp::Add)) {
+                    let msg = format!("`{sym}` does not apply to `{}`", self.show(&lt));
+                    self.err(Diag::error("TYP008", msg, span));
+                    return Ty::Error;
+                }
+                if lt != rt {
+                    let msg = format!(
+                        "both sides of `{sym}` need the same type; found `{}` and `{}`",
+                        self.show(&lt),
+                        self.show(&rt)
+                    );
+                    self.err(
+                        Diag::error("TYP008", msg, span).note("Rift has no implicit conversions"),
+                    );
+                    return Ty::Error;
+                }
+                lt
+            }
+            BinOp::Eq | BinOp::Ne => {
+                let (lt, rt) = self.operands(l, r, None);
+                if lt == Ty::Error || rt == Ty::Error {
+                    return Ty::Bool;
+                }
+                if !self.comparable(&lt) {
+                    let msg = format!(
+                        "values of type `{}` cannot be compared with `{sym}`",
+                        self.show(&lt)
+                    );
+                    self.err(Diag::error("TYP008", msg, span));
+                } else if !compatible(&lt, &rt) {
+                    let msg = format!(
+                        "cannot compare `{}` with `{}`",
+                        self.show(&lt),
+                        self.show(&rt)
+                    );
+                    self.err(Diag::error("TYP008", msg, span));
+                }
+                Ty::Bool
+            }
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                let (lt, rt) = self.operands(l, r, None);
+                if lt == Ty::Error || rt == Ty::Error {
+                    return Ty::Bool;
+                }
+                if !lt.is_numeric() || lt != rt {
+                    let msg = format!(
+                        "`{sym}` needs two numbers of the same type; found `{}` and `{}`",
+                        self.show(&lt),
+                        self.show(&rt)
+                    );
+                    self.err(Diag::error("TYP008", msg, span));
+                }
+                Ty::Bool
+            }
+            BinOp::And | BinOp::Or => {
+                self.expect_expr(l, &Ty::Bool);
+                self.expect_expr(r, &Ty::Bool);
+                Ty::Bool
+            }
+        }
+    }
+
+    fn bind(&mut self, name: &'a Ident, ty: Ty, mutable: bool, const_kw: Option<Span>) {
+        if &*name.text == "_" {
+            return;
+        }
+        self.r.check_name(name, "variable", false);
+        if self.local(&name.text).is_some() {
+            let msg = format!(
+                "`{}` is already defined in this function; choose another name",
+                name.text
+            );
+            self.err(Diag::error("NAM006", msg, name.span));
+        }
+        self.locals.push(Local {
+            name: &name.text,
+            ty,
+            mutable,
+            const_kw,
+        });
+    }
+
+    /// Returns true when every path through the block returns.
+    fn block(&mut self, b: &'a Block) -> bool {
+        let mark = self.locals.len();
+        let mut returns = false;
+        for s in &b.stmts {
+            if returns {
+                self.err(Diag::error(
+                    "RET002",
+                    "this code never runs; a `return` comes before it",
+                    s.span(),
+                ));
+                break;
+            }
+            returns = self.stmt(s);
+        }
+        self.locals.truncate(mark);
+        returns
+    }
+
+    fn stmt(&mut self, s: &'a Stmt) -> bool {
+        match s {
+            Stmt::Let {
+                name,
+                ty,
+                value,
+                mutable,
+                span,
+            } => {
+                let declared = ty
+                    .as_ref()
+                    .map(|t| self.r.resolve_type(t, &self.sig.tparams));
+                let vt = self.expr(*value, declared.as_ref());
+                let ty = match declared {
+                    Some(d) => {
+                        self.expect_ty(&d, &vt, self.ex(*value).span);
+                        d
+                    }
+                    None => vt,
+                };
+                let kw =
+                    (!mutable).then(|| Span::new(span.start as usize, span.start as usize + 5));
+                self.bind(name, ty, *mutable, kw);
+                false
+            }
+            Stmt::Assign { target, value, .. } => {
+                let Some(local) = self.local(&target.text) else {
+                    self.unknown_name(target);
+                    self.expr(*value, None);
+                    return false;
+                };
+                let (ty, mutable, kw) = (local.ty.clone(), local.mutable, local.const_kw);
+                if !mutable {
+                    let msg = format!(
+                        "`{}` is a constant; declare it with `var` to change it",
+                        target.text
+                    );
+                    let mut d = Diag::error("TYP009", msg, target.span);
+                    if let Some(kw) = kw {
+                        d = d.repair(Repair::new(
+                            "make_var",
+                            format!("Declare `{}` with `var`", target.text),
+                            vec![Edit::def(kw, "var")],
+                        ));
+                    }
+                    self.err(d);
+                }
+                self.expect_expr(*value, &ty);
+                false
+            }
+            Stmt::If {
+                cond, then, els, ..
+            } => {
+                self.expect_expr(*cond, &Ty::Bool);
+                let t = self.block(then);
+                let e = match els.as_deref() {
+                    Some(Else::Block(b)) => self.block(b),
+                    Some(Else::If(s)) => self.stmt(s),
+                    None => false,
+                };
+                t && e
+            }
+            Stmt::While { cond, body, .. } => {
+                self.expect_expr(*cond, &Ty::Bool);
+                self.block(body);
+                false
+            }
+            Stmt::Match {
+                scrut,
+                arms,
+                close,
+                span,
+            } => self.match_stmt(*scrut, arms, *close, *span),
+            Stmt::Return { value, span } => {
+                let ret = &self.sig.ret;
+                match value {
+                    Some(v) => self.expect_expr(*v, ret),
+                    None if *ret != Ty::Unit && *ret != Ty::Error => {
+                        let msg = format!("`return` needs a value of type `{}`", self.show(ret));
+                        self.err(Diag::error("TYP001", msg, *span));
+                    }
+                    None => {}
+                }
+                true
+            }
+            Stmt::Expr { expr, span } => {
+                let is_call = matches!(self.ex(*expr).kind, ExprKind::Call { .. });
+                let t = self.expr(*expr, None);
+                if !is_call {
+                    self.err(Diag::error(
+                        "TYP011",
+                        "this expression does nothing; only a call can stand alone",
+                        *span,
+                    ));
+                } else if t != Ty::Unit && t != Ty::Error {
+                    let msg = format!(
+                        "the result of this call (`{}`) is unused; use it, or write `const _ = ...`",
+                        self.show(&t)
+                    );
+                    self.err(Diag::error("TYP011", msg, *span));
+                }
+                false
+            }
+        }
+    }
+
+    fn scrutinee(&mut self, t: Ty) -> Scrutinee<'a> {
+        match t {
+            Ty::Error => Scrutinee::Unknown,
+            Ty::Option(x) => Scrutinee::Option(*x),
+            Ty::Result(a, b) => Scrutinee::Result(*a, *b),
+            Ty::Named(id, args) => match self.r.iface(id) {
+                Some(Iface::Union { variants, .. }) => Scrutinee::Union { id, args, variants },
+                Some(_) => Scrutinee::Other(Ty::Named(id, args)),
+                None => Scrutinee::Unknown,
+            },
+            other => Scrutinee::Other(other),
+        }
+    }
+
+    /// Resolves a pattern to (case index, payload types).
+    fn pattern_case(
+        &mut self,
+        sc: &Scrutinee<'a>,
+        path: &'a [Ident],
+        span: Span,
+    ) -> Option<(usize, Vec<Ty>)> {
+        let last = path.last().expect("a pattern path is not empty");
+        match sc {
+            Scrutinee::Unknown => None,
+            Scrutinee::Other(t) => {
+                let msg = format!(
+                    "cannot match on `{}`; `match` works on unions, `Option`, and `Result`",
+                    self.show(t)
+                );
+                self.err(Diag::error("MAT002", msg, span));
+                None
+            }
+            Scrutinee::Option(t) => match (path.len(), &*last.text) {
+                (1, "Some") => Some((0, vec![t.clone()])),
+                (1, "None") => Some((1, Vec::new())),
+                _ => {
+                    self.err(Diag::error(
+                        "MAT002",
+                        "the cases of `Option` are `Some(x)` and `None`",
+                        span,
+                    ));
+                    None
+                }
+            },
+            Scrutinee::Result(t, e) => match (path.len(), &*last.text) {
+                (1, "Ok") => Some((0, vec![t.clone()])),
+                (1, "Err") => Some((1, vec![e.clone()])),
+                _ => {
+                    self.err(Diag::error(
+                        "MAT002",
+                        "the cases of `Result` are `Ok(x)` and `Err(e)`",
+                        span,
+                    ));
+                    None
+                }
+            },
+            Scrutinee::Union { id, args, variants } => {
+                let qual = self.qualified(*id);
+                let named = match path.len() {
+                    2 => Some(self.r.lookup(None, &path[0])),
+                    3 => Some(self.r.lookup(Some(&path[0]), &path[1])),
+                    _ => None,
+                };
+                match named {
+                    Some(Found::Sym(found)) if found == *id => {}
+                    Some(Found::ModuleError) => return None,
+                    Some(_) => {
+                        let msg =
+                            format!("this pattern names a different type; the value is a `{qual}`");
+                        self.err(Diag::error("MAT002", msg, span));
+                        return None;
+                    }
+                    // A bare variant name. Report it, but still count the case as covered
+                    // when the variant exists, so one mistake gives one error.
+                    None if path.len() == 1 && variants.iter().any(|(n, _)| **n == *last.text) => {
+                        let full = format!("{qual}.{}", last.text);
+                        let msg = format!("write the union name in the pattern: `{full}`");
+                        let fix = Repair::new(
+                            "qualify_pattern",
+                            format!("Write `{full}`"),
+                            vec![Edit::def(last.span, full)],
+                        );
+                        self.err(Diag::error("MAT005", msg, span).repair(fix));
+                    }
+                    None => {
+                        let msg = format!("this pattern does not name a case of `{qual}`");
+                        self.err(Diag::error("MAT002", msg, span));
+                        return None;
+                    }
+                }
+                match variants.iter().position(|(n, _)| **n == *last.text) {
+                    Some(i) => Some((i, variants[i].1.iter().map(|t| subst(t, args)).collect())),
+                    None => {
+                        let msg = format!("union `{qual}` has no variant `{}`", last.text);
+                        let mut d = Diag::error("MAT002", msg, last.span);
+                        if let Some(s) = suggest(&last.text, variants.iter().map(|(n, _)| &**n)) {
+                            d = d.repair(replace_repair(last.span, s));
+                        }
+                        self.err(d);
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where to insert new match arms before the closing `}` at `close`, and the
+    /// indentation of that `}`. Arms go on their own lines.
+    fn arm_insertion(&self, close: u32) -> (usize, &'a str, bool) {
+        let text = self.text;
+        let close = (close as usize).min(text.len());
+        let line_start = text[..close].rfind('\n').map_or(0, |i| i + 1);
+        let line = &text[line_start..];
+        let indent = &line[..line.len() - line.trim_start().len()];
+        if text[line_start..close].trim().is_empty() {
+            (line_start, indent, false)
+        } else {
+            (close, indent, true)
+        }
+    }
+
+    fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> bool {
+        let st = self.expr(scrut, None);
+        let sc = self.scrutinee(st);
+        let cases: Vec<(String, usize)> = match &sc {
+            Scrutinee::Union { id, variants, .. } => {
+                let q = self.qualified(*id);
+                variants
+                    .iter()
+                    .map(|(n, p)| (format!("{q}.{n}"), p.len()))
+                    .collect()
+            }
+            Scrutinee::Option(_) => vec![("Some".into(), 1), ("None".into(), 0)],
+            Scrutinee::Result(..) => vec![("Ok".into(), 1), ("Err".into(), 1)],
+            _ => Vec::new(),
+        };
+        let mut covered = vec![false; cases.len()];
+        let mut wild = false;
+        let mut all_return = !arms.is_empty();
+        for arm in arms {
+            let mark = self.locals.len();
+            match &arm.pat.kind {
+                PatKind::Wild => {
+                    if wild || (!covered.is_empty() && covered.iter().all(|c| *c)) {
+                        self.err(Diag::error(
+                            "MAT003",
+                            "this case is already covered",
+                            arm.pat.span,
+                        ));
+                    }
+                    wild = true;
+                }
+                PatKind::Ctor { path, binds } => {
+                    let case = self.pattern_case(&sc, path, arm.pat.span);
+                    let tys = case.map(|(idx, tys)| {
+                        if covered[idx] || wild {
+                            self.err(Diag::error(
+                                "MAT003",
+                                "this case is already covered",
+                                arm.pat.span,
+                            ));
+                        }
+                        covered[idx] = true;
+                        tys
+                    });
+                    match tys {
+                        Some(tys) => {
+                            if binds.len() != tys.len() {
+                                let msg = format!(
+                                    "this case has {} value(s), but the pattern binds {}",
+                                    tys.len(),
+                                    binds.len()
+                                );
+                                self.err(Diag::error("MAT004", msg, arm.pat.span));
+                            }
+                            for (i, b) in binds.iter().enumerate() {
+                                self.bind(b, tys.get(i).cloned().unwrap_or(Ty::Error), false, None);
+                            }
+                        }
+                        None => {
+                            for b in binds {
+                                self.bind(b, Ty::Error, false, None);
+                            }
+                        }
+                    }
+                }
+            }
+            all_return &= self.block(&arm.body);
+            self.locals.truncate(mark);
+        }
+        let missing: Vec<&(String, usize)> = cases
+            .iter()
+            .zip(&covered)
+            .filter(|(_, c)| !**c)
+            .map(|(m, _)| m)
+            .collect();
+        if !wild && !missing.is_empty() {
+            let (at, indent, needs_newline) = self.arm_insertion(close.start);
+            let arm_indent = format!("{indent}  ");
+            let mut text = String::new();
+            if needs_newline {
+                text.push('\n');
+            }
+            for (name, n) in &missing {
+                let binds = if *n == 0 {
+                    String::new()
+                } else {
+                    format!("({})", vec!["_"; *n].join(", "))
+                };
+                text.push_str(&format!(
+                    "{arm_indent}{name}{binds} => {{\n{arm_indent}}}\n"
+                ));
+            }
+            if needs_newline {
+                text.push_str(indent);
+            }
+            let names: Vec<&str> = missing.iter().map(|(n, _)| n.as_str()).collect();
+            let at = Span::new(at, at);
+            let msg = format!("`match` does not cover: {}", names.join(", "));
+            let fix = Repair::new(
+                "add_match_arms",
+                format!("Add arms for {}", names.join(", ")),
+                vec![Edit::def(at, text)],
+            );
+            self.err(
+                Diag::error(
+                    "MAT001",
+                    msg,
+                    Span::new(span.start as usize, span.start as usize + 5),
+                )
+                .repair(fix),
+            );
+            return false;
+        }
+        all_return
+    }
+}

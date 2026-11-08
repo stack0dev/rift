@@ -1,0 +1,18 @@
+[package]
+name = "rift"
+version = "0.0.1"
+edition = "2024"
+description = "Stack0 Rift: a programming language for AI agents with immediate compile times"
+license = "UNLICENSED"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rift"
+path = "src/main.rs"
+
+[profile.release]
+debug = false
+codegen-units = 16

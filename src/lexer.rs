@@ -1,0 +1,274 @@
+use std::hash::{Hash, Hasher};
+
+use crate::diag::Diag;
+use crate::span::Span;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kw {
+    Module,
+    Import,
+    Type,
+    Function,
+    Extern,
+    Record,
+    Union,
+    Nominal,
+    Effects,
+    Requires,
+    Ensures,
+    Const,
+    Var,
+    If,
+    Else,
+    Match,
+    While,
+    Return,
+    True,
+    False,
+}
+
+impl Kw {
+    fn from_str(s: &str) -> Option<Kw> {
+        Some(match s {
+            "module" => Kw::Module,
+            "import" => Kw::Import,
+            "type" => Kw::Type,
+            "function" => Kw::Function,
+            "extern" => Kw::Extern,
+            "record" => Kw::Record,
+            "union" => Kw::Union,
+            "nominal" => Kw::Nominal,
+            "effects" => Kw::Effects,
+            "requires" => Kw::Requires,
+            "ensures" => Kw::Ensures,
+            "const" => Kw::Const,
+            "var" => Kw::Var,
+            "if" => Kw::If,
+            "else" => Kw::Else,
+            "match" => Kw::Match,
+            "while" => Kw::While,
+            "return" => Kw::Return,
+            "true" => Kw::True,
+            "false" => Kw::False,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tok {
+    Ident,
+    Int,
+    Float,
+    Text,
+    Kw(Kw),
+    LBrace,
+    RBrace,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    EqEq,
+    Ne,
+    Eq,
+    Comma,
+    Colon,
+    Semi,
+    Dot,
+    Arrow,
+    FatArrow,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    AndAnd,
+    OrOr,
+    Bang,
+    Eof,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Token {
+    pub tok: Tok,
+    pub span: Span,
+    /// True when a newline separates this token from the previous one.
+    /// A newline ends an expression, so `f\n(x)` is two statements.
+    pub nl_before: bool,
+}
+
+/// Lexes one chunk. The token list always ends with `Tok::Eof`.
+pub fn lex(text: &str) -> (Vec<Token>, Vec<Diag>) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut toks = Vec::with_capacity(len / 4 + 1);
+    let mut diags = Vec::new();
+    let mut i = 0;
+    let mut nl = true;
+    while i < len {
+        let b = bytes[i];
+        match b {
+            b'\n' => {
+                nl = true;
+                i += 1;
+                continue;
+            }
+            b' ' | b'\t' | b'\r' => {
+                i += 1;
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let start = i;
+        let tok = if b.is_ascii_alphabetic() || b == b'_' {
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            Kw::from_str(&text[start..i]).map_or(Tok::Ident, Tok::Kw)
+        } else if b.is_ascii_digit() {
+            while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(|c| c.is_ascii_digit()) {
+                i += 1;
+                while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                Tok::Float
+            } else {
+                Tok::Int
+            }
+        } else if b == b'"' {
+            i += 1;
+            let mut closed = false;
+            while i < len {
+                match bytes[i] {
+                    b'\\' => i += 2,
+                    b'"' => {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                    b'\n' => break,
+                    _ => i += 1,
+                }
+            }
+            i = i.min(len);
+            if !closed {
+                diags.push(Diag::error(
+                    "SYN002",
+                    "unterminated text literal; close it with `\"` on the same line",
+                    Span::new(start, i),
+                ));
+            }
+            Tok::Text
+        } else {
+            let next_is = |c: u8| bytes.get(i + 1) == Some(&c);
+            let (tok, n) = match b {
+                b'{' => (Tok::LBrace, 1),
+                b'}' => (Tok::RBrace, 1),
+                b'(' => (Tok::LParen, 1),
+                b')' => (Tok::RParen, 1),
+                b'[' => (Tok::LBracket, 1),
+                b']' => (Tok::RBracket, 1),
+                b',' => (Tok::Comma, 1),
+                b':' => (Tok::Colon, 1),
+                b';' => (Tok::Semi, 1),
+                b'.' => (Tok::Dot, 1),
+                b'+' => (Tok::Plus, 1),
+                b'*' => (Tok::Star, 1),
+                b'/' => (Tok::Slash, 1),
+                b'%' => (Tok::Percent, 1),
+                b'-' if next_is(b'>') => (Tok::Arrow, 2),
+                b'-' => (Tok::Minus, 1),
+                b'=' if next_is(b'>') => (Tok::FatArrow, 2),
+                b'=' if next_is(b'=') => (Tok::EqEq, 2),
+                b'=' => (Tok::Eq, 1),
+                b'!' if next_is(b'=') => (Tok::Ne, 2),
+                b'!' => (Tok::Bang, 1),
+                b'<' if next_is(b'=') => (Tok::Le, 2),
+                b'<' => (Tok::Lt, 1),
+                b'>' if next_is(b'=') => (Tok::Ge, 2),
+                b'>' => (Tok::Gt, 1),
+                b'&' if next_is(b'&') => (Tok::AndAnd, 2),
+                b'|' if next_is(b'|') => (Tok::OrOr, 2),
+                _ => {
+                    let ch = text[i..].chars().next().expect("i is inside text");
+                    let n = ch.len_utf8();
+                    diags.push(Diag::error(
+                        "SYN003",
+                        format!("unexpected character `{ch}`"),
+                        Span::new(i, i + n),
+                    ));
+                    i += n;
+                    continue;
+                }
+            };
+            i += n;
+            tok
+        };
+        toks.push(Token {
+            tok,
+            span: Span::new(start, i),
+            nl_before: nl,
+        });
+        nl = false;
+    }
+    toks.push(Token {
+        tok: Tok::Eof,
+        span: Span::new(len, len),
+        nl_before: true,
+    });
+    (toks, diags)
+}
+
+/// FNV-1a. Stable across runs, which `std`'s randomly keyed hashers are not.
+pub struct Fnv(u64);
+
+impl Fnv {
+    pub fn new() -> Fnv {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Default for Fnv {
+    fn default() -> Fnv {
+        Fnv::new()
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+}
+
+/// Hashes the meaning of a token sequence. Whitespace and comments do not change it.
+pub fn hash_tokens(text: &str, toks: &[Token]) -> u64 {
+    let mut h = Fnv::new();
+    for t in toks {
+        t.tok.hash(&mut h);
+        if matches!(t.tok, Tok::Ident | Tok::Int | Tok::Float | Tok::Text) {
+            h.write(&text.as_bytes()[t.span.start as usize..t.span.end as usize]);
+        }
+        h.write_u8(0xff);
+    }
+    h.finish()
+}

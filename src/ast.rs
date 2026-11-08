@@ -1,0 +1,248 @@
+//! Syntax tree for one top-level definition. Expressions live in a flat array per
+//! function and refer to each other by `ExprId`.
+
+use crate::span::Span;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ident {
+    pub text: Box<str>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TypeExpr {
+    pub module: Option<Ident>,
+    pub name: Ident,
+    pub args: Vec<TypeExpr>,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExprId(pub u32);
+
+/// What other definitions need to know about a definition before its signature resolves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Shape {
+    /// A type with this many type parameters.
+    Type(usize),
+    Function,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Def {
+    pub name: Ident,
+    pub kind: DefKind,
+    /// Hash of the signature tokens. A type definition is all signature.
+    pub iface_hash: u64,
+    /// Hash of the body tokens. Zero for types and extern functions.
+    pub body_hash: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DefKind {
+    Nominal {
+        inner: TypeExpr,
+    },
+    Record {
+        params: Vec<Ident>,
+        fields: Vec<(Ident, TypeExpr)>,
+    },
+    Union {
+        params: Vec<Ident>,
+        variants: Vec<(Ident, Vec<TypeExpr>)>,
+    },
+    Function(Box<FnDef>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnDef {
+    pub is_extern: bool,
+    pub tparams: Vec<Ident>,
+    pub params: Vec<(Ident, TypeExpr)>,
+    pub ret: TypeExpr,
+    pub effects: Vec<Ident>,
+    /// The closing `}` of the `effects { ... }` clause, if there is one.
+    pub effects_close: Option<Span>,
+    /// Where to insert an `effects` clause when there is none: the end of the return type.
+    pub effects_insert: u32,
+    pub requires: Vec<ExprId>,
+    pub ensures: Vec<ExprId>,
+    pub body: Option<Block>,
+    pub exprs: Vec<Expr>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stmt {
+    Let {
+        name: Ident,
+        ty: Option<TypeExpr>,
+        value: ExprId,
+        mutable: bool,
+        span: Span,
+    },
+    Assign {
+        target: Ident,
+        value: ExprId,
+        span: Span,
+    },
+    If {
+        cond: ExprId,
+        then: Block,
+        els: Option<Box<Else>>,
+        span: Span,
+    },
+    While {
+        cond: ExprId,
+        body: Block,
+        span: Span,
+    },
+    Match {
+        scrut: ExprId,
+        arms: Vec<Arm>,
+        close: Span,
+        span: Span,
+    },
+    Return {
+        value: Option<ExprId>,
+        span: Span,
+    },
+    Expr {
+        expr: ExprId,
+        span: Span,
+    },
+}
+
+impl Stmt {
+    pub fn span(&self) -> Span {
+        match self {
+            Stmt::Let { span, .. }
+            | Stmt::Assign { span, .. }
+            | Stmt::If { span, .. }
+            | Stmt::While { span, .. }
+            | Stmt::Match { span, .. }
+            | Stmt::Return { span, .. }
+            | Stmt::Expr { span, .. } => *span,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Else {
+    Block(Block),
+    If(Stmt),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub kind: PatKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PatKind {
+    Wild,
+    /// `Some(x)`, `Kind.Empty`, `Kind.Named(a, b)`, or `other.Kind.Empty`.
+    Ctor {
+        path: Vec<Ident>,
+        binds: Vec<Ident>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Expr {
+    pub kind: ExprKind,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExprKind {
+    Int(u64),
+    Float(f64),
+    Text(Box<str>),
+    Bool(bool),
+    Name(Ident),
+    Field(ExprId, Ident),
+    Call {
+        callee: ExprId,
+        targs: Vec<TypeExpr>,
+        args: Vec<ExprId>,
+    },
+    Record {
+        ty: TypeExpr,
+        fields: Vec<(Ident, ExprId)>,
+    },
+    Unary(UnOp, ExprId),
+    Binary(BinOp, ExprId, ExprId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinOp {
+    Or,
+    And,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+impl BinOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Or => "||",
+            BinOp::And => "&&",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+        }
+    }
+}
+
+/// Type and variant names start with an uppercase letter. Values and modules do not.
+pub fn is_upper(s: &str) -> bool {
+    s.as_bytes().first().is_some_and(|b| b.is_ascii_uppercase())
+}
+
+pub fn is_upper_camel(s: &str) -> bool {
+    is_upper(s) && s.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub fn is_lower_snake(s: &str) -> bool {
+    s.as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_lowercase() || *b == b'_')
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}

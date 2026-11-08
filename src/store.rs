@@ -1,0 +1,749 @@
+//! The workspace holds every definition, its check results, and a reverse dependency
+//! index. A body edit re-checks one body. A signature edit re-checks the bodies that
+//! use the signature, and only if the resolved signature actually changed.
+//!
+//! Definitions are identified by a stable `SymbolId`. Renaming a definition keeps its id.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use crate::ast::{Def, Ident, Shape};
+use crate::check::{self, Deps, Env, Header, Iface, ModuleId, Modules, Scope, SymbolId};
+use crate::diag::Diag;
+use crate::par::par_map;
+use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
+use crate::span::{Span, count_newlines, line_col};
+
+pub type FileId = u32;
+
+pub const PRELUDE_PATH: &str = "<prelude>";
+
+pub struct FileEntry {
+    pub path: String,
+    pub preamble_text: String,
+    pub preamble: Preamble,
+    pub preamble_diags: Vec<Diag>,
+    pub module: Option<ModuleId>,
+    pub imports: Vec<Box<str>>,
+    /// Definitions in file order.
+    pub chunks: Vec<SymbolId>,
+}
+
+#[derive(Default)]
+pub struct DefEntry {
+    pub file: FileId,
+    pub text: String,
+    pub parsed: Option<Def>,
+    pub parse_diags: Vec<Diag>,
+    /// Duplicate-name errors from registration.
+    pub reg_diags: Vec<Diag>,
+    pub iface_diags: Vec<Diag>,
+    pub body_diags: Vec<Diag>,
+    pub iface_deps: Deps,
+    pub body_deps: Deps,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BuildTimings {
+    pub split_parse: Duration,
+    pub register: Duration,
+    pub ifaces: Duration,
+    pub bodies: Duration,
+    pub index: Duration,
+}
+
+impl BuildTimings {
+    pub fn total(&self) -> Duration {
+        self.split_parse + self.register + self.ifaces + self.bodies + self.index
+    }
+}
+
+/// What an edit re-checked.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EditStats {
+    pub ifaces_resolved: usize,
+    pub bodies_checked: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Iface,
+    Body,
+}
+
+pub struct Workspace {
+    pub files: Vec<FileEntry>,
+    /// Indexed by `SymbolId`. `None` marks a removed definition; ids are never reused.
+    pub defs: Vec<Option<DefEntry>>,
+    pub headers: Vec<Option<Header>>,
+    pub ifaces: Vec<Option<Iface>>,
+    pub modules: Modules,
+    pub prelude: Option<ModuleId>,
+    /// Definitions whose signature names this symbol.
+    iface_dependents: Vec<Vec<SymbolId>>,
+    /// Definitions whose body uses this symbol.
+    body_dependents: Vec<Vec<SymbolId>>,
+    /// Definitions that looked for a name that did not exist.
+    missing: HashMap<(ModuleId, Box<str>), Vec<SymbolId>>,
+    pub threads: usize,
+}
+
+struct Split {
+    pre_text: String,
+    pre: Preamble,
+    pre_diags: Vec<Diag>,
+    defs: Vec<String>,
+}
+
+fn scope_of(file: &FileEntry) -> Option<Scope<'_>> {
+    Some(Scope {
+        module: file.module?,
+        imports: &file.imports,
+        import_insert: file.preamble.insert_at,
+    })
+}
+
+fn resolve_entry(
+    d: Option<&DefEntry>,
+    files: &[FileEntry],
+    env: &Env,
+) -> (Option<Iface>, Vec<Diag>, Deps) {
+    let none = || (None, Vec::new(), Deps::default());
+    let Some(d) = d else { return none() };
+    let Some(def) = &d.parsed else { return none() };
+    let Some(scope) = scope_of(&files[d.file as usize]) else {
+        return none();
+    };
+    check::resolve_iface(def, env, &scope)
+}
+
+fn check_entry(
+    id: SymbolId,
+    d: Option<&DefEntry>,
+    files: &[FileEntry],
+    env: &Env,
+) -> (Vec<Diag>, Deps) {
+    let none = || (Vec::new(), Deps::default());
+    let Some(d) = d else { return none() };
+    let Some(def) = &d.parsed else { return none() };
+    let Some(Some(Iface::Function(sig))) = env.ifaces.get(id as usize) else {
+        return none();
+    };
+    let Some(scope) = scope_of(&files[d.file as usize]) else {
+        return none();
+    };
+    check::check_body(def, sig, env, &scope, &d.text)
+}
+
+fn remove_from(list: &mut Vec<SymbolId>, id: SymbolId) {
+    if let Some(i) = list.iter().position(|x| *x == id) {
+        list.swap_remove(i);
+    }
+}
+
+impl Workspace {
+    /// Checks a whole program from scratch. The prelude is added automatically.
+    pub fn build(mut inputs: Vec<(String, String)>, threads: usize) -> (Workspace, BuildTimings) {
+        inputs.insert(0, (PRELUDE_PATH.to_string(), crate::PRELUDE.to_string()));
+        let mut timings = BuildTimings::default();
+
+        let t = Instant::now();
+        let splits: Vec<Split> = par_map(&inputs, threads, |_, (_, text)| {
+            let s = split_file(text);
+            let pre_text = text[s.preamble.clone()].to_string();
+            let (pre, pre_diags) = parse_preamble(&pre_text);
+            let defs = s.defs.iter().map(|r| text[r.clone()].to_string()).collect();
+            Split {
+                pre_text,
+                pre,
+                pre_diags,
+                defs,
+            }
+        });
+        let mut files = Vec::with_capacity(inputs.len());
+        let mut def_texts = Vec::new();
+        let mut def_files = Vec::new();
+        for (fi, ((path, _), s)) in inputs.iter().zip(splits).enumerate() {
+            let mut chunks = Vec::with_capacity(s.defs.len());
+            for d in s.defs {
+                chunks.push(def_texts.len() as SymbolId);
+                def_files.push(fi as FileId);
+                def_texts.push(d);
+            }
+            files.push(FileEntry {
+                path: path.clone(),
+                preamble_text: s.pre_text,
+                preamble: s.pre,
+                preamble_diags: s.pre_diags,
+                module: None,
+                imports: Vec::new(),
+                chunks,
+            });
+        }
+        let parsed = par_map(&def_texts, threads, |_, text| parse_def(text));
+        timings.split_parse = t.elapsed();
+
+        let t = Instant::now();
+        let mut ws = Workspace {
+            files,
+            defs: Vec::new(),
+            headers: Vec::new(),
+            ifaces: Vec::new(),
+            modules: Modules::default(),
+            prelude: None,
+            iface_dependents: Vec::new(),
+            body_dependents: Vec::new(),
+            missing: HashMap::new(),
+            threads,
+        };
+        for f in &mut ws.files {
+            if let Some(m) = &f.preamble.module {
+                f.module = Some(ws.modules.intern(&m.text));
+                f.imports = f.preamble.imports.iter().map(|i| i.text.clone()).collect();
+            }
+        }
+        ws.prelude = ws.modules.get("prelude");
+        let n = def_texts.len();
+        ws.defs.reserve(n);
+        ws.headers.reserve(n);
+        for ((text, p), file) in def_texts.into_iter().zip(parsed).zip(def_files) {
+            let header = ws.header_for(file, p.name.as_ref(), p.shape);
+            ws.defs.push(Some(DefEntry {
+                file,
+                text,
+                parsed: p.def,
+                parse_diags: p.diags,
+                ..DefEntry::default()
+            }));
+            ws.headers.push(header);
+        }
+        ws.ifaces = vec![None; n];
+        ws.iface_dependents = vec![Vec::new(); n];
+        ws.body_dependents = vec![Vec::new(); n];
+        for id in 0..n {
+            if let Some(h) = ws.headers[id].clone() {
+                ws.register_name(id as SymbolId, &h);
+            }
+        }
+        ws.check_preambles();
+        timings.register = t.elapsed();
+
+        let t = Instant::now();
+        let resolved = {
+            let env = Env {
+                modules: &ws.modules,
+                headers: &ws.headers,
+                ifaces: &[],
+                prelude: ws.prelude,
+            };
+            let files = &ws.files;
+            par_map(&ws.defs, threads, |_, d| {
+                resolve_entry(d.as_ref(), files, &env)
+            })
+        };
+        let mut iface_deps = Vec::with_capacity(n);
+        for (id, (iface, diags, deps)) in resolved.into_iter().enumerate() {
+            ws.ifaces[id] = iface;
+            if let Some(e) = ws.defs[id].as_mut() {
+                e.iface_diags = diags;
+            }
+            iface_deps.push(deps);
+        }
+        timings.ifaces = t.elapsed();
+
+        let t = Instant::now();
+        let checked = {
+            let env = Env {
+                modules: &ws.modules,
+                headers: &ws.headers,
+                ifaces: &ws.ifaces,
+                prelude: ws.prelude,
+            };
+            let files = &ws.files;
+            par_map(&ws.defs, threads, |id, d| {
+                check_entry(id as SymbolId, d.as_ref(), files, &env)
+            })
+        };
+        timings.bodies = t.elapsed();
+
+        let t = Instant::now();
+        for (id, ((diags, body_deps), iface_deps)) in
+            checked.into_iter().zip(iface_deps).enumerate()
+        {
+            let id = id as SymbolId;
+            ws.set_deps(id, Phase::Iface, iface_deps);
+            ws.set_deps(id, Phase::Body, body_deps);
+            if let Some(e) = ws.defs[id as usize].as_mut() {
+                e.body_diags = diags;
+            }
+        }
+        timings.index = t.elapsed();
+        (ws, timings)
+    }
+
+    fn header_for(
+        &self,
+        file: FileId,
+        name: Option<&Ident>,
+        shape: Option<Shape>,
+    ) -> Option<Header> {
+        Some(Header {
+            module: self.files[file as usize].module?,
+            name: name?.text.clone(),
+            shape: shape?,
+        })
+    }
+
+    /// Adds a name to its module. Returns the definitions that were waiting for it.
+    fn register_name(&mut self, id: SymbolId, h: &Header) -> Vec<SymbolId> {
+        let items = &mut self.modules.items[h.module as usize];
+        match items.get(&h.name) {
+            Some(&other) if other != id => {
+                let module = &self.modules.names[h.module as usize];
+                let msg = format!("`{}` is already defined in module `{module}`", h.name);
+                let span = self.defs[id as usize]
+                    .as_ref()
+                    .and_then(|e| e.parsed.as_ref())
+                    .map_or(Span::default(), |d| d.name.span);
+                if let Some(e) = self.defs[id as usize].as_mut() {
+                    e.reg_diags = vec![Diag::error("NAM002", msg, span)];
+                }
+                Vec::new()
+            }
+            _ => {
+                items.insert(h.name.clone(), id);
+                if let Some(e) = self.defs[id as usize].as_mut() {
+                    e.reg_diags.clear();
+                }
+                self.missing
+                    .remove(&(h.module, h.name.clone()))
+                    .unwrap_or_default()
+            }
+        }
+    }
+
+    /// Removes a name from its module. If another definition has the same name, it takes over.
+    fn unregister_name(&mut self, id: SymbolId, h: &Header) -> Vec<SymbolId> {
+        if let Some(e) = self.defs[id as usize].as_mut() {
+            e.reg_diags.clear();
+        }
+        let items = &mut self.modules.items[h.module as usize];
+        if items.get(&h.name) != Some(&id) {
+            return Vec::new();
+        }
+        items.remove(&h.name);
+        let heir = (0..self.headers.len() as SymbolId)
+            .find(|&other| other != id && self.headers[other as usize].as_ref() == Some(h));
+        match heir {
+            Some(heir) => {
+                let h = h.clone();
+                let mut woken = self.register_name(heir, &h);
+                woken.push(heir);
+                woken
+            }
+            None => Vec::new(),
+        }
+    }
+
+    fn check_preambles(&mut self) {
+        for f in &mut self.files {
+            let Some(m) = &f.preamble.module else {
+                continue;
+            };
+            if f.path != PRELUDE_PATH && !crate::ast::is_lower_snake(&m.text) {
+                let msg = format!("module names use lower_snake_case: `{}`", m.text);
+                f.preamble_diags.push(Diag::error("NAM005", msg, m.span));
+            }
+            if &*m.text == "prelude" && f.path != PRELUDE_PATH {
+                f.preamble_diags.push(Diag::error(
+                    "NAM002",
+                    "the module name `prelude` is reserved",
+                    m.span,
+                ));
+            }
+            let mut seen: Vec<&str> = Vec::new();
+            for i in &f.preamble.imports {
+                if self.modules.get(&i.text).is_none() {
+                    let names = self.modules.names.iter().map(|n| &**n);
+                    let mut d =
+                        Diag::error("NAM004", format!("unknown module `{}`", i.text), i.span);
+                    if let Some(s) = check::suggest(&i.text, names) {
+                        d = d.note(format!("did you mean `{s}`?"));
+                    }
+                    f.preamble_diags.push(d);
+                } else if i.text == m.text {
+                    f.preamble_diags.push(Diag::error(
+                        "NAM004",
+                        "a module cannot import itself",
+                        i.span,
+                    ));
+                } else if seen.contains(&&*i.text) {
+                    f.preamble_diags.push(Diag::error(
+                        "NAM002",
+                        format!("module `{}` is imported twice", i.text),
+                        i.span,
+                    ));
+                }
+                seen.push(&i.text);
+            }
+        }
+    }
+
+    fn set_deps(&mut self, id: SymbolId, phase: Phase, new: Deps) {
+        let Some(e) = self.defs[id as usize].as_mut() else {
+            return;
+        };
+        let slot = match phase {
+            Phase::Iface => &mut e.iface_deps,
+            Phase::Body => &mut e.body_deps,
+        };
+        if *slot == new {
+            return;
+        }
+        let old = std::mem::replace(slot, new.clone());
+        let dependents = match phase {
+            Phase::Iface => &mut self.iface_dependents,
+            Phase::Body => &mut self.body_dependents,
+        };
+        for s in old.syms {
+            remove_from(&mut dependents[s as usize], id);
+        }
+        for s in new.syms {
+            dependents[s as usize].push(id);
+        }
+        for k in old.missing {
+            if let Some(list) = self.missing.get_mut(&k) {
+                remove_from(list, id);
+                if list.is_empty() {
+                    self.missing.remove(&k);
+                }
+            }
+        }
+        for k in new.missing {
+            let list = self.missing.entry(k).or_default();
+            if !list.contains(&id) {
+                list.push(id);
+            }
+        }
+    }
+
+    /// Re-resolves one signature. Returns true when the resolved signature changed.
+    fn resolve_one(&mut self, id: SymbolId) -> bool {
+        let (iface, diags, deps) = {
+            let env = Env {
+                modules: &self.modules,
+                headers: &self.headers,
+                ifaces: &[],
+                prelude: self.prelude,
+            };
+            resolve_entry(self.defs[id as usize].as_ref(), &self.files, &env)
+        };
+        self.set_deps(id, Phase::Iface, deps);
+        if let Some(e) = self.defs[id as usize].as_mut() {
+            e.iface_diags = diags;
+        }
+        let changed = self.ifaces[id as usize] != iface;
+        self.ifaces[id as usize] = iface;
+        changed
+    }
+
+    fn check_bodies(&mut self, ids: &[SymbolId]) {
+        let results = {
+            let env = Env {
+                modules: &self.modules,
+                headers: &self.headers,
+                ifaces: &self.ifaces,
+                prelude: self.prelude,
+            };
+            let files = &self.files;
+            let defs = &self.defs;
+            par_map(ids, self.threads, |_, &id| {
+                check_entry(id, defs[id as usize].as_ref(), files, &env)
+            })
+        };
+        for (&id, (diags, deps)) in ids.iter().zip(results) {
+            self.set_deps(id, Phase::Body, deps);
+            if let Some(e) = self.defs[id as usize].as_mut() {
+                e.body_diags = diags;
+            }
+        }
+    }
+
+    /// Re-resolves signatures, follows changes to the bodies that use them, then
+    /// re-checks those bodies.
+    fn propagate(&mut self, mut resolve: Vec<SymbolId>, mut check: Vec<SymbolId>) -> EditStats {
+        let mut stats = EditStats::default();
+        let mut seen = HashSet::new();
+        while let Some(r) = resolve.pop() {
+            if !seen.insert(r) {
+                continue;
+            }
+            stats.ifaces_resolved += 1;
+            if self.resolve_one(r) {
+                check.push(r);
+                check.extend(self.body_dependents[r as usize].iter().copied());
+            }
+        }
+        check.sort_unstable();
+        check.dedup();
+        check.retain(|&id| self.defs[id as usize].is_some());
+        stats.bodies_checked = check.len();
+        self.check_bodies(&check);
+        stats
+    }
+
+    /// Wakes definitions that were waiting for a name that now exists.
+    fn wake(&self, woken: Vec<SymbolId>, resolve: &mut Vec<SymbolId>, check: &mut Vec<SymbolId>) {
+        resolve.extend(woken.iter().copied());
+        check.extend(woken);
+    }
+
+    /// Replaces the text of one definition and re-checks what the change can affect.
+    pub fn replace_def(&mut self, id: SymbolId, text: String) -> EditStats {
+        let parsed = parse_def(&text);
+        let file = self.defs[id as usize]
+            .as_ref()
+            .expect("replace_def on a removed definition")
+            .file;
+        let new_header = self.header_for(file, parsed.name.as_ref(), parsed.shape);
+        let entry = self.defs[id as usize].as_mut().expect("checked above");
+        let old_hash = entry.parsed.as_ref().map(|d| d.iface_hash);
+        let new_hash = parsed.def.as_ref().map(|d| d.iface_hash);
+        entry.text = text;
+        entry.parsed = parsed.def;
+        entry.parse_diags = parsed.diags;
+
+        let mut resolve = Vec::new();
+        let mut check = vec![id];
+        let header_changed = self.headers[id as usize] != new_header;
+        if header_changed {
+            if let Some(old) = self.headers[id as usize].take() {
+                let woken = self.unregister_name(id, &old);
+                self.wake(woken, &mut resolve, &mut check);
+            }
+            self.headers[id as usize] = new_header.clone();
+            if let Some(h) = &new_header {
+                let woken = self.register_name(id, h);
+                self.wake(woken, &mut resolve, &mut check);
+            }
+            resolve.extend(self.iface_dependents[id as usize].iter().copied());
+            check.extend(self.body_dependents[id as usize].iter().copied());
+        }
+        if header_changed || old_hash.is_none() || old_hash != new_hash {
+            resolve.push(id);
+        }
+        self.propagate(resolve, check)
+    }
+
+    /// Appends a new definition to a file.
+    pub fn add_def(&mut self, file: FileId, text: String) -> (SymbolId, EditStats) {
+        let parsed = parse_def(&text);
+        let id = self.defs.len() as SymbolId;
+        let header = self.header_for(file, parsed.name.as_ref(), parsed.shape);
+        self.defs.push(Some(DefEntry {
+            file,
+            text,
+            parsed: parsed.def,
+            parse_diags: parsed.diags,
+            ..DefEntry::default()
+        }));
+        self.headers.push(header.clone());
+        self.ifaces.push(None);
+        self.iface_dependents.push(Vec::new());
+        self.body_dependents.push(Vec::new());
+        self.files[file as usize].chunks.push(id);
+        let mut resolve = vec![id];
+        let mut check = vec![id];
+        if let Some(h) = &header {
+            let woken = self.register_name(id, h);
+            self.wake(woken, &mut resolve, &mut check);
+        }
+        (id, self.propagate(resolve, check))
+    }
+
+    /// Removes a definition. Code that used it is re-checked and reports the missing name.
+    pub fn remove_def(&mut self, id: SymbolId) -> EditStats {
+        let mut resolve: Vec<SymbolId> = self.iface_dependents[id as usize].clone();
+        let mut check: Vec<SymbolId> = self.body_dependents[id as usize].clone();
+        if let Some(h) = self.headers[id as usize].take() {
+            let woken = self.unregister_name(id, &h);
+            self.wake(woken, &mut resolve, &mut check);
+        }
+        self.set_deps(id, Phase::Iface, Deps::default());
+        self.set_deps(id, Phase::Body, Deps::default());
+        if let Some(e) = self.defs[id as usize].take() {
+            self.files[e.file as usize].chunks.retain(|&c| c != id);
+        }
+        self.ifaces[id as usize] = None;
+        resolve.retain(|&r| r != id);
+        check.retain(|&c| c != id);
+        self.propagate(resolve, check)
+    }
+
+    pub fn lookup(&self, module: &str, name: &str) -> Option<SymbolId> {
+        self.modules.lookup(self.modules.get(module)?, name)
+    }
+
+    pub fn def_text(&self, id: SymbolId) -> &str {
+        self.defs[id as usize]
+            .as_ref()
+            .map_or("", |e| e.text.as_str())
+    }
+
+    pub fn file_id(&self, path: &str) -> Option<FileId> {
+        self.files
+            .iter()
+            .position(|f| f.path == path)
+            .map(|i| i as FileId)
+    }
+
+    /// The current source of a file, rebuilt from its definitions.
+    pub fn file_text(&self, file: FileId) -> String {
+        let f = &self.files[file as usize];
+        let mut out = f.preamble_text.clone();
+        for &id in &f.chunks {
+            out.push_str(self.def_text(id));
+        }
+        out
+    }
+
+    pub fn definition_count(&self) -> usize {
+        self.defs.iter().filter(|d| d.is_some()).count()
+    }
+
+    pub fn error_count(&self) -> usize {
+        let defs: usize = self
+            .defs
+            .iter()
+            .flatten()
+            .map(|e| entry_diags(e).count())
+            .sum();
+        let pre: usize = self.files.iter().map(|f| f.preamble_diags.len()).sum();
+        defs + pre
+    }
+
+    /// Every diagnostic with its file, line, and column, in file order.
+    pub fn diagnostics(&self) -> Vec<Located> {
+        let mut out = Vec::new();
+        for f in &self.files {
+            let has_any = !f.preamble_diags.is_empty()
+                || f.chunks.iter().any(|&id| {
+                    self.defs[id as usize]
+                        .as_ref()
+                        .is_some_and(|e| entry_diags(e).next().is_some())
+                });
+            if !has_any {
+                continue;
+            }
+            for d in &f.preamble_diags {
+                out.push(locate(f, d, &f.preamble_text, 1, None));
+            }
+            let mut base = 1 + count_newlines(&f.preamble_text);
+            for &id in &f.chunks {
+                let Some(e) = &self.defs[id as usize] else {
+                    continue;
+                };
+                let symbol = self.headers[id as usize]
+                    .as_ref()
+                    .map(|h| h.name.to_string());
+                for d in entry_diags(e) {
+                    out.push(locate(f, d, &e.text, base, symbol.clone()));
+                }
+                base += count_newlines(&e.text);
+            }
+        }
+        out
+    }
+}
+
+fn entry_diags(e: &DefEntry) -> impl Iterator<Item = &Diag> {
+    e.parse_diags
+        .iter()
+        .chain(&e.reg_diags)
+        .chain(&e.iface_diags)
+        .chain(&e.body_diags)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Location {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub end_line: u32,
+    pub end_col: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocatedEdit {
+    pub at: Location,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocatedRepair {
+    pub kind: &'static str,
+    pub title: String,
+    pub edits: Vec<LocatedEdit>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Located {
+    pub at: Location,
+    pub symbol: Option<String>,
+    pub code: &'static str,
+    pub message: String,
+    pub notes: Vec<String>,
+    pub repairs: Vec<LocatedRepair>,
+}
+
+fn location(file: &FileEntry, text: &str, span: Span, base_line: u32) -> Location {
+    let (l, c) = line_col(text, span.start);
+    let (el, ec) = line_col(text, span.end);
+    Location {
+        file: file.path.clone(),
+        line: base_line + l - 1,
+        col: c,
+        end_line: base_line + el - 1,
+        end_col: ec,
+    }
+}
+
+fn locate(
+    file: &FileEntry,
+    d: &Diag,
+    text: &str,
+    base_line: u32,
+    symbol: Option<String>,
+) -> Located {
+    let repairs = d
+        .repairs
+        .iter()
+        .map(|r| LocatedRepair {
+            kind: r.kind,
+            title: r.title.clone(),
+            edits: r
+                .edits
+                .iter()
+                .map(|e| {
+                    let at = if e.preamble {
+                        location(file, &file.preamble_text, e.span, 1)
+                    } else {
+                        location(file, text, e.span, base_line)
+                    };
+                    LocatedEdit {
+                        at,
+                        text: e.text.clone(),
+                    }
+                })
+                .collect(),
+        })
+        .collect();
+    Located {
+        at: location(file, text, d.span, base_line),
+        symbol,
+        code: d.code,
+        message: d.message.clone(),
+        notes: d.notes.clone(),
+        repairs,
+    }
+}

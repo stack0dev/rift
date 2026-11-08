@@ -1,0 +1,11 @@
+module prelude
+
+/// Write text and a newline to standard output.
+extern function print(text: Text) -> Unit
+effects { io }
+
+/// Format an integer as decimal text.
+extern function text_of_int(value: I64) -> Text
+
+/// Count the characters in a text.
+extern function text_length(value: Text) -> I64

@@ -1,0 +1,278 @@
+# Rift agent guide (v0.0.1)
+
+Rift is a programming language for AI agents. This guide covers everything v0 accepts.
+Print it with `rift guide`. It always matches the installed compiler.
+
+v0 checks programs. It does not run them yet.
+
+## Commands
+
+- `rift check [PATH...]` checks every `.rift` file under the paths.
+- `rift check --json` prints diagnostics as JSON. Use this form.
+- `rift guide` prints this guide.
+
+## Files and modules
+
+A file starts with `module <name>`, then `import` lines, then definitions.
+
+```rift
+module inventory
+import pricing
+```
+
+- Module names use lower_snake_case.
+- Several files can declare the same module.
+- Use an item from another module as `pricing.total(...)` or `pricing.Price`.
+  You must import the module first.
+- Items in the `prelude` module are visible everywhere without an import.
+
+Every top-level definition starts at column 0 with `type`, `function`, or `extern`.
+Nothing else starts at column 0. Indent everything inside a definition.
+
+## Types
+
+Built-in types: `Unit`, `Bool`, `Text`, `F64`, `I32`, `I64`, `U8`, `U32`, `U64`,
+`Option<T>`, `Result<T, E>`, `List<T>`.
+
+There are no implicit conversions. `I64` and `U32` do not mix.
+
+### Records
+
+```rift
+type Item = record {
+  id: ItemId
+  name: Text
+  stock: U32
+}
+```
+
+Build a record with every field: `Item { id: i, name: "Desk", stock: 3 }`.
+Read a field with `item.stock`. Records cannot change; build a new one instead.
+
+### Unions
+
+```rift
+type ReadError = union {
+  Missing
+  Unavailable(Text)
+}
+```
+
+Build a value with the union name: `ReadError.Missing`, `ReadError.Unavailable("busy")`.
+
+### Nominal types
+
+```rift
+type ItemId = nominal I64
+```
+
+A nominal type is a distinct type over another type. Build it with `ItemId(42)`.
+Read the inner value with `id.value`.
+
+### Generic types
+
+```rift
+type Pair<A, B> = record {
+  first: A
+  second: B
+}
+```
+
+Write the type arguments when you build one: `Pair<I64, Text> { first: 1, second: "a" }`.
+
+## Functions
+
+```rift
+/// Removes one unit from stock.
+function remove_one(item: Item) -> Result<Item, ReadError>
+requires item.stock > 0
+ensures true
+{
+  if item.stock == 0 {
+    return Err(ReadError.Missing)
+  }
+  return Ok(Item { id: item.id, name: item.name, stock: item.stock - 1 })
+}
+```
+
+- Every parameter has a type. The return type is required; use `-> Unit` for none.
+- The signature order is: return type, `effects`, `requires`, `ensures`, body.
+- `requires` and `ensures` take `Bool` expressions. `ensures` can use `result`.
+  v0 type-checks them; it does not prove or run them.
+- Functions are not values. Call them directly.
+- There are no methods. Write `total(order)`, not `order.total()`.
+- There is no overloading. Each name means one function.
+- `///` lines above a definition are its documentation.
+
+### Generic functions
+
+```rift
+function identity<T>(value: T) -> T
+{
+  return value
+}
+```
+
+Calls must write the type arguments: `identity<I64>(5)`. Rift does not infer them.
+
+### Effects
+
+A function that does I/O lists its effects. The effects are
+`io`, `net`, `fs`, `clock`, `random`, and `env`.
+
+```rift
+function report(item: Item) -> Unit
+effects { io }
+{
+  print(item.name)
+}
+```
+
+A function without `effects` is pure. A function can only call functions whose
+effects it also lists. Error `EFF001` includes a repair that adds the effect.
+
+## Statements
+
+```rift
+const total: I64 = price * 2     // cannot change; the type is optional
+var count = 0                    // can change
+count = count + 1
+if count > 10 {
+  ...
+} else if count > 5 {
+  ...
+} else {
+  ...
+}
+while count < 10 {
+  count = count + 1
+}
+return total
+const _ = text_length(name)      // discard a result on purpose
+```
+
+- A name can be declared once per function. There is no shadowing.
+- Only a call can stand alone as a statement, and its result must be `Unit`.
+  Discard other results with `const _ = ...`.
+- A newline ends an expression. To continue a long expression, end the line with
+  an operator.
+- A function that returns a value must return on every path.
+
+## Match
+
+`match` works on unions, `Option`, and `Result`. It must cover every case.
+
+```rift
+match error {
+  ReadError.Missing => {
+    return "missing"
+  }
+  ReadError.Unavailable(reason) => {
+    return "unavailable: " + reason
+  }
+}
+
+match find(id) {
+  Some(item) => print(item.name)
+  None => print("none")
+}
+```
+
+- Write the union name in each pattern: `ReadError.Missing`, not `Missing`.
+- Bind each value of a case, or use `_`: `Kind.Named(_, count)`.
+- `_ => { ... }` covers the remaining cases.
+- An arm body is a block, or one statement.
+- Error `MAT001` includes a repair that adds the missing arms.
+
+## Expressions
+
+- Numbers: `42`, `1_000`, `-5`, `2.5`. An integer literal takes the type the context
+  needs, or `I64`. Use `2.0`, not `2`, for an `F64`.
+- Text: `"line\n"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Join text with `+`.
+- Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
+  `+` `-`, `*` `/` `%`. Unary: `-`, `!`.
+- Both sides of an arithmetic or comparison operator have the same type.
+- `==` works on `Bool`, `Text`, numbers, `Unit`, and nominal types over those.
+- `Some(x)`, `None`, `Ok(x)`, and `Err(e)` take their full type from the context.
+  When there is no context, give the variable a type:
+  `const r: Result<I64, Text> = Ok(1)`.
+
+## Names
+
+- Types, variants, and type parameters: UpperCamelCase.
+- Modules, functions, parameters, fields, and variables: lower_snake_case.
+
+## Prelude
+
+```rift
+extern function print(text: Text) -> Unit
+effects { io }
+
+extern function text_of_int(value: I64) -> Text
+
+extern function text_length(value: Text) -> I64
+```
+
+## Diagnostics
+
+`rift check --json` prints one object:
+
+```json
+{"version":1,"ok":false,"errors":1,"definitions":12,"elapsed_ms":0.8,
+ "diagnostics":[{"code":"EFF001","severity":"error",
+   "message":"`print` uses effect `io`, which `main` does not declare",
+   "file":"app.rift","line":5,"column":3,"end_line":5,"end_column":14,
+   "symbol":"main","notes":[],
+   "repairs":[{"kind":"add_effect","title":"Add `io` to the effects of `main`",
+     "edits":[{"file":"app.rift","line":3,"column":19,"end_line":3,"end_column":19,
+               "text":"\neffects { io }"}]}]}]}
+```
+
+- Lines and columns start at 1. Columns count characters.
+- A repair is a list of edits. Apply all edits of one repair, from the last
+  position to the first. Each repair produces code that checks clean for that error.
+- Codes are stable. Messages can change.
+
+| Code | Meaning |
+|---|---|
+| SYN001–SYN007 | Syntax error. Only the definition that has it is affected. |
+| NAM001 | Unknown name |
+| NAM002 | Defined or listed twice |
+| NAM003 | Unknown type, or not a type |
+| NAM004 | Unknown module, or module not imported |
+| NAM005 | Name style is wrong |
+| NAM006 | Name already defined in this function |
+| TYP001 | Wrong type |
+| TYP002 | Wrong number of arguments or values |
+| TYP003 | Wrong number of type arguments |
+| TYP004 | Not callable, or not a value |
+| TYP005 | Unknown field |
+| TYP006 | Missing record fields |
+| TYP007 | Type cannot be determined; add a type to the variable |
+| TYP008 | Operator does not apply to these types |
+| TYP009 | Assignment to a constant |
+| TYP010 | Number literal does not fit its type |
+| TYP011 | Unused value, or a statement that does nothing |
+| TYP012 | Union without variants |
+| EFF001 | Missing effect |
+| EFF002 | Unknown effect |
+| EFF003 | Effect listed twice |
+| MAT001 | `match` does not cover every case |
+| MAT002 | Pattern does not fit the value |
+| MAT003 | Case already covered |
+| MAT004 | Pattern binds the wrong number of values |
+| MAT005 | Pattern is missing the union name |
+| RET001 | Function can end without returning a value |
+| RET002 | Code after `return` never runs |
+| EXT001 | `extern` outside the prelude |
+
+## Not in v0
+
+These do not exist yet. Do not write them:
+
+- Running programs, list literals, loops over lists
+- Closures, function values, methods, traits, interfaces
+- Exceptions; use `Result`
+- Mutable records or fields, references, pointers
+- Macros or code that runs at compile time
+- Packages and dependencies

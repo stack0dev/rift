@@ -1,0 +1,26 @@
+//! Stack0 Rift: a programming language for AI agents with immediate compile times.
+//!
+//! Pipeline: `parser::split_file` cuts a file into one chunk per top-level definition,
+//! `parser::parse_def` parses each chunk on its own, `check::resolve_iface` resolves each
+//! signature, and `check::check_body` checks each body against the signatures it uses.
+//! `store::Workspace` keeps the results and re-checks only what an edit can affect.
+
+pub mod ast;
+pub mod bench;
+pub mod check;
+pub mod diag;
+pub mod json;
+pub mod lexer;
+pub mod par;
+pub mod parser;
+pub mod span;
+pub mod store;
+pub mod synth;
+
+/// The agent guide, shipped with the compiler so it always matches this version.
+pub const GUIDE: &str = include_str!("../docs/guide.md");
+
+/// Declarations that every module can use without an import.
+pub const PRELUDE: &str = include_str!("prelude.rift");
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

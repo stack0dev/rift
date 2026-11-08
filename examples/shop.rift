@@ -1,0 +1,45 @@
+module shop
+
+type ItemId = nominal I64
+
+type Item = record {
+  id: ItemId
+  name: Text
+  stock: U32
+}
+
+type ReadError = union {
+  Missing
+  Unavailable(Text)
+}
+
+/// Removes one unit from stock.
+function remove_one(item: Item) -> Result<Item, ReadError>
+requires item.stock > 0
+{
+  if item.stock == 0 {
+    return Err(ReadError.Missing)
+  }
+  return Ok(Item { id: item.id, name: item.name, stock: item.stock - 1 })
+}
+
+function describe(error: ReadError) -> Text
+{
+  match error {
+    ReadError.Missing => {
+      return "missing"
+    }
+    ReadError.Unavailable(reason) => {
+      return "unavailable: " + reason
+    }
+  }
+}
+
+function report(item: Item) -> Unit
+effects { io }
+{
+  match remove_one(item) {
+    Ok(next) => print(next.name + " left: " + text_of_int(next.id.value))
+    Err(e) => print(describe(e))
+  }
+}
