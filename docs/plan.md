@@ -32,6 +32,8 @@ A programming language for AI agents. Compile time must be immediate.
 ## Scope
 Decided 2026-11-08: Rift is a general-purpose language meant to replace the languages in use today, from application code (TypeScript, Python, Go) to systems code (Rust, C). It is independent of any Stack0 product or framework.
 
+Long-term goal: rebuild Pylon on Rift. Pylon has a Rust server and runs app code on Bun, so this needs the `system` profile, the app profile, and a UI story. It is a proving target for a mature Rift, not a driver of near-term phases.
+
 ## Phases
 0. Done. Synthetic program generator, latency bench, agent guide draft.
 1. Mostly done. Per-definition parser, type and effect checker, incremental store, JSON diagnostics with repairs. Missing: structured edits, versioned interfaces, preamble edits.
