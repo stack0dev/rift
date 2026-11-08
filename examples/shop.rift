@@ -15,7 +15,7 @@ type ReadError = union {
 
 /// Removes one unit from stock.
 function remove_one(item: Item) -> Result<Item, ReadError>
-requires item.stock > 0
+ensures true
 {
   if item.stock == 0 {
     return Err(ReadError.Missing)
@@ -42,4 +42,12 @@ effects { io }
     Ok(next) => print(next.name + " left: " + text_of_int(next.id.value))
     Err(e) => print(describe(e))
   }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const desk = Item { id: ItemId(1), name: "Desk", stock: 3 }
+  report(desk)
+  report(Item { id: ItemId(2), name: "Lamp", stock: 0 })
 }

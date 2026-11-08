@@ -9,3 +9,11 @@ extern function text_of_int(value: I64) -> Text
 
 /// Count the characters in a text.
 extern function text_length(value: Text) -> I64
+
+/// The current time in milliseconds since 1970-01-01 UTC.
+extern function now_ms() -> I64
+effects { clock }
+
+/// A random integer from 0 up to, but not including, `limit`. `limit` must be above 0.
+extern function random_below(limit: I64) -> I64
+effects { random }

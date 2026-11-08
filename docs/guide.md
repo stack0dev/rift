@@ -3,12 +3,15 @@
 Rift is a programming language for AI agents. This guide covers everything v0 accepts.
 Print it with `rift guide`. It always matches the installed compiler.
 
-v0 checks programs. It does not run them yet.
-
 ## Commands
 
 - `rift check [PATH...]` checks every `.rift` file under the paths.
 - `rift check --json` prints diagnostics as JSON. Use this form.
+- `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns `Unit`.
+- `rift run --entry module.function` runs another function with no parameters.
+- `rift run --record FILE` writes every effect to a trace file.
+- `rift run --replay FILE` runs again with the recorded effect results.
+- `rift run --max-steps N` stops a program after N instructions.
 - `rift guide` prints this guide.
 
 ## Files and modules
@@ -98,7 +101,7 @@ ensures true
 - Every parameter has a type. The return type is required; use `-> Unit` for none.
 - The signature order is: return type, `effects`, `requires`, `ensures`, body.
 - `requires` and `ensures` take `Bool` expressions. `ensures` can use `result`.
-  v0 type-checks them; it does not prove or run them.
+  They are checked on every call. A false condition stops the program.
 - Functions are not values. Call them directly.
 - There are no methods. Write `total(order)`, not `order.total()`.
 - There is no overloading. Each name means one function.
@@ -211,7 +214,41 @@ effects { io }
 extern function text_of_int(value: I64) -> Text
 
 extern function text_length(value: Text) -> I64
+
+extern function now_ms() -> I64
+effects { clock }
+
+extern function random_below(limit: I64) -> I64
+effects { random }
 ```
+
+`text_length` counts characters. `random_below(limit)` returns 0 up to `limit - 1`,
+and `limit` must be above 0.
+
+## Run-time errors
+
+These stop the program and print the call stack, innermost call first:
+
+- Integer overflow in `+`, `-`, `*`, `/`, `%`, or `-x`. Each integer type has its own range.
+- Division by zero for integers. `F64` follows IEEE rules instead.
+- A false `requires` or `ensures` condition.
+- More than 100,000 nested calls.
+- `random_below` with a limit of 0 or less.
+
+With `--json`, the error goes to stderr as one object:
+
+```json
+{"ok":false,"error":"division by zero",
+ "trace":[{"function":"shop.split","file":"shop.rift","line":12,"column":10}]}
+```
+
+## Record and replay
+
+Every effect goes through the runtime. `rift run --record run.trace` writes each effect
+call and its result. `rift run --replay run.trace` runs the program again and returns
+the recorded results instead of performing the effects, so the run is identical.
+Replay stops with an error when the program makes a different effect call than the
+trace has.
 
 ## Diagnostics
 
@@ -270,7 +307,7 @@ extern function text_length(value: Text) -> I64
 
 These do not exist yet. Do not write them:
 
-- Running programs, list literals, loops over lists
+- List literals, loops over lists, tasks
 - Closures, function values, methods, traits, interfaces
 - Exceptions; use `Result`
 - Mutable records or fields, references, pointers

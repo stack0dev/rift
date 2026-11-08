@@ -1,0 +1,538 @@
+//! Compiles one checked function body to stack bytecode. The compiler reads the
+//! checker's `Annotations` for every type, field position, variant tag, and call
+//! target, so it never resolves a name itself.
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::check::{Annotations, IntKind, Res, SymbolId, Ty};
+use crate::span::Span;
+use crate::value::Value;
+
+/// The number type an arithmetic or comparison instruction works on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Num {
+    I32,
+    I64,
+    U8,
+    U32,
+    U64,
+    F64,
+}
+
+impl Num {
+    pub fn name(self) -> &'static str {
+        match self {
+            Num::I32 => "I32",
+            Num::I64 => "I64",
+            Num::U8 => "U8",
+            Num::U32 => "U32",
+            Num::U64 => "U64",
+            Num::F64 => "F64",
+        }
+    }
+
+    fn of(t: &Ty) -> Num {
+        match t {
+            Ty::Int(IntKind::I32) => Num::I32,
+            Ty::Int(IntKind::I64) => Num::I64,
+            Ty::Int(IntKind::U8) => Num::U8,
+            Ty::Int(IntKind::U32) => Num::U32,
+            Ty::Int(IntKind::U64) => Num::U64,
+            Ty::F64 => Num::F64,
+            other => panic!("arithmetic on {other:?}; the checker should prevent this"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    Const(u32),
+    Unit,
+    True,
+    False,
+    Load(u16),
+    Store(u16),
+    Pop,
+    Dup,
+    Add(Num),
+    Sub(Num),
+    Mul(Num),
+    Div(Num),
+    Rem(Num),
+    Neg(Num),
+    Lt(Num),
+    Le(Num),
+    Gt(Num),
+    Ge(Num),
+    Eq,
+    Ne,
+    Not,
+    Concat,
+    Jump(u32),
+    JumpIfFalse(u32),
+    JumpIfTrue(u32),
+    Call {
+        func: SymbolId,
+        argc: u16,
+    },
+    CallExtern {
+        func: SymbolId,
+        argc: u16,
+    },
+    Return,
+    MakeRecord(u16),
+    Field(u16),
+    MakeVariant {
+        tag: u16,
+        n: u16,
+    },
+    /// Pops a variant and pushes whether its tag is this tag.
+    TagIs(u16),
+    /// Pops a variant and pushes its n-th value.
+    Payload(u16),
+    /// Stops the program with `messages[i]`.
+    Trap(u32),
+}
+
+/// Bytecode for one function. `spans[i]` is the source of `code[i]`, relative to the
+/// definition's text.
+#[derive(Debug)]
+pub struct Chunk {
+    pub symbol: SymbolId,
+    pub code: Vec<Op>,
+    pub spans: Vec<Span>,
+    pub consts: Vec<Value>,
+    pub messages: Vec<String>,
+    pub nparams: u16,
+    pub nlocals: u16,
+}
+
+struct Gen<'a> {
+    f: &'a FnDef,
+    ann: &'a Annotations,
+    text: &'a str,
+    is_extern: &'a dyn Fn(SymbolId) -> bool,
+    code: Vec<Op>,
+    spans: Vec<Span>,
+    consts: Vec<Value>,
+    messages: Vec<String>,
+    /// Names in scope and their slots. Slots are never reused.
+    scope: Vec<(&'a str, u16)>,
+    nlocals: u16,
+    /// Where `return` stores its value when `ensures` must run first.
+    result_slot: Option<u16>,
+    /// Jumps from each `return` to the `ensures` checks.
+    to_epilogue: Vec<usize>,
+}
+
+/// Compiles a function whose body checked clean. `text` is the definition's source.
+pub fn compile(
+    symbol: SymbolId,
+    f: &FnDef,
+    ann: &Annotations,
+    text: &str,
+    is_extern: &dyn Fn(SymbolId) -> bool,
+) -> Chunk {
+    let mut g = Gen {
+        f,
+        ann,
+        text,
+        is_extern,
+        code: Vec::new(),
+        spans: Vec::new(),
+        consts: Vec::new(),
+        messages: Vec::new(),
+        scope: Vec::new(),
+        nlocals: 0,
+        result_slot: None,
+        to_epilogue: Vec::new(),
+    };
+    for (p, _) in &f.params {
+        g.declare(&p.text);
+    }
+    for &r in &f.requires {
+        g.contract(r, "requires");
+    }
+    if !f.ensures.is_empty() {
+        g.result_slot = Some(g.declare("$result"));
+    }
+    let body = f.body.as_ref().expect("extern functions have no bytecode");
+    g.block(body);
+    // A `Unit` function can end without `return`.
+    let end = Span::new(body.span.end as usize - 1, body.span.end as usize);
+    g.emit(Op::Unit, end);
+    g.ret(end);
+    if let Some(slot) = g.result_slot {
+        let epilogue = g.code.len();
+        for j in std::mem::take(&mut g.to_epilogue) {
+            g.patch(j, epilogue);
+        }
+        g.scope.push(("result", slot));
+        for &e in &f.ensures {
+            g.contract(e, "ensures");
+        }
+        g.emit(Op::Load(slot), end);
+        g.emit(Op::Return, end);
+    }
+    Chunk {
+        symbol,
+        code: g.code,
+        spans: g.spans,
+        consts: g.consts,
+        messages: g.messages,
+        nparams: f.params.len() as u16,
+        nlocals: g.nlocals,
+    }
+}
+
+impl<'a> Gen<'a> {
+    fn emit(&mut self, op: Op, span: Span) -> usize {
+        self.code.push(op);
+        self.spans.push(span);
+        self.code.len() - 1
+    }
+
+    fn patch(&mut self, at: usize, target: usize) {
+        let t = target as u32;
+        self.code[at] = match self.code[at] {
+            Op::Jump(_) => Op::Jump(t),
+            Op::JumpIfFalse(_) => Op::JumpIfFalse(t),
+            Op::JumpIfTrue(_) => Op::JumpIfTrue(t),
+            other => panic!("patching {other:?}, which is not a jump"),
+        };
+    }
+
+    fn here(&self) -> usize {
+        self.code.len()
+    }
+
+    fn constant(&mut self, v: Value, span: Span) {
+        let i = self.consts.len() as u32;
+        self.consts.push(v);
+        self.emit(Op::Const(i), span);
+    }
+
+    fn trap(&mut self, message: String, span: Span) {
+        let i = self.messages.len() as u32;
+        self.messages.push(message);
+        self.emit(Op::Trap(i), span);
+    }
+
+    fn declare(&mut self, name: &'a str) -> u16 {
+        let slot = self.nlocals;
+        self.nlocals += 1;
+        self.scope.push((name, slot));
+        slot
+    }
+
+    fn slot(&self, name: &str) -> u16 {
+        self.scope
+            .iter()
+            .rev()
+            .find(|(n, _)| *n == name)
+            .map(|(_, s)| *s)
+            .unwrap_or_else(|| panic!("`{name}` is not in scope; the checker should prevent this"))
+    }
+
+    fn source(&self, span: Span) -> &'a str {
+        self.text
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("?")
+    }
+
+    fn ex(&self, id: ExprId) -> &'a Expr {
+        &self.f.exprs[id.0 as usize]
+    }
+
+    fn ty(&self, id: ExprId) -> &'a Ty {
+        &self.ann.tys[id.0 as usize]
+    }
+
+    fn res(&self, id: ExprId) -> &'a Res {
+        &self.ann.res[id.0 as usize]
+    }
+
+    /// A `requires` or `ensures` check: stops the program when the condition is false.
+    fn contract(&mut self, cond: ExprId, kind: &str) {
+        let span = self.ex(cond).span;
+        self.expr(cond);
+        let skip = self.emit(Op::JumpIfTrue(0), span);
+        let msg = format!("`{kind} {}` failed", self.source(span));
+        self.trap(msg, span);
+        let after = self.here();
+        self.patch(skip, after);
+    }
+
+    /// Returns the value on top of the stack, running `ensures` checks first.
+    fn ret(&mut self, span: Span) {
+        match self.result_slot {
+            Some(slot) => {
+                self.emit(Op::Store(slot), span);
+                let j = self.emit(Op::Jump(0), span);
+                self.to_epilogue.push(j);
+            }
+            None => {
+                self.emit(Op::Return, span);
+            }
+        }
+    }
+
+    fn block(&mut self, b: &'a Block) {
+        let mark = self.scope.len();
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+        self.scope.truncate(mark);
+    }
+
+    fn stmt(&mut self, s: &'a Stmt) {
+        match s {
+            Stmt::Let {
+                name, value, span, ..
+            } => {
+                self.expr(*value);
+                if &*name.text == "_" {
+                    self.emit(Op::Pop, *span);
+                } else {
+                    let slot = self.declare(&name.text);
+                    self.emit(Op::Store(slot), *span);
+                }
+            }
+            Stmt::Assign {
+                target,
+                value,
+                span,
+            } => {
+                self.expr(*value);
+                let slot = self.slot(&target.text);
+                self.emit(Op::Store(slot), *span);
+            }
+            Stmt::If {
+                cond, then, els, ..
+            } => {
+                let span = self.ex(*cond).span;
+                self.expr(*cond);
+                let to_else = self.emit(Op::JumpIfFalse(0), span);
+                self.block(then);
+                match els.as_deref() {
+                    None => {
+                        let after = self.here();
+                        self.patch(to_else, after);
+                    }
+                    Some(e) => {
+                        let to_end = self.emit(Op::Jump(0), span);
+                        let else_start = self.here();
+                        self.patch(to_else, else_start);
+                        match e {
+                            Else::Block(b) => self.block(b),
+                            Else::If(s) => self.stmt(s),
+                        }
+                        let after = self.here();
+                        self.patch(to_end, after);
+                    }
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                let span = self.ex(*cond).span;
+                let start = self.here();
+                self.expr(*cond);
+                let to_end = self.emit(Op::JumpIfFalse(0), span);
+                self.block(body);
+                self.emit(Op::Jump(start as u32), span);
+                let after = self.here();
+                self.patch(to_end, after);
+            }
+            Stmt::Match {
+                scrut, arms, span, ..
+            } => self.match_stmt(*scrut, arms, *span),
+            Stmt::Return { value, span } => {
+                match value {
+                    Some(v) => self.expr(*v),
+                    None => {
+                        self.emit(Op::Unit, *span);
+                    }
+                }
+                self.ret(*span);
+            }
+            Stmt::Expr { expr, span } => {
+                self.expr(*expr);
+                self.emit(Op::Pop, *span);
+            }
+        }
+    }
+
+    fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], span: Span) {
+        self.expr(scrut);
+        let tmp = self.declare("$match");
+        self.emit(Op::Store(tmp), span);
+        let mut to_end = Vec::new();
+        for arm in arms {
+            let mark = self.scope.len();
+            let pspan = arm.pat.span;
+            let mut to_next = None;
+            if let PatKind::Ctor { binds, .. } = &arm.pat.kind {
+                let tag = *self
+                    .ann
+                    .patterns
+                    .get(&pspan.start)
+                    .expect("the checker records every pattern's tag");
+                self.emit(Op::Load(tmp), pspan);
+                self.emit(Op::TagIs(tag), pspan);
+                to_next = Some(self.emit(Op::JumpIfFalse(0), pspan));
+                for (i, b) in binds.iter().enumerate() {
+                    if &*b.text == "_" {
+                        continue;
+                    }
+                    self.emit(Op::Load(tmp), b.span);
+                    self.emit(Op::Payload(i as u16), b.span);
+                    let slot = self.declare(&b.text);
+                    self.emit(Op::Store(slot), b.span);
+                }
+            }
+            self.block(&arm.body);
+            self.scope.truncate(mark);
+            to_end.push(self.emit(Op::Jump(0), pspan));
+            if let Some(j) = to_next {
+                let next = self.here();
+                self.patch(j, next);
+            }
+        }
+        // The checker proves the match is exhaustive.
+        self.trap("no `match` arm matched".into(), span);
+        let after = self.here();
+        for j in to_end {
+            self.patch(j, after);
+        }
+    }
+
+    fn expr(&mut self, id: ExprId) {
+        let e = self.ex(id);
+        let span = e.span;
+        match &e.kind {
+            ExprKind::Int(v) => self.constant(Value::Int(*v as i64), span),
+            ExprKind::Float(v) => self.constant(Value::F64(*v), span),
+            ExprKind::Text(t) => self.constant(Value::text(t), span),
+            ExprKind::Bool(true) => {
+                self.emit(Op::True, span);
+            }
+            ExprKind::Bool(false) => {
+                self.emit(Op::False, span);
+            }
+            ExprKind::Name(n) => match self.res(id) {
+                Res::Variant(tag) => {
+                    self.emit(Op::MakeVariant { tag: *tag, n: 0 }, span);
+                }
+                _ => {
+                    let slot = self.slot(&n.text);
+                    self.emit(Op::Load(slot), span);
+                }
+            },
+            ExprKind::Field(base, _) => match self.res(id) {
+                Res::Variant(tag) => {
+                    self.emit(Op::MakeVariant { tag: *tag, n: 0 }, span);
+                }
+                Res::Field(i) => {
+                    self.expr(*base);
+                    self.emit(Op::Field(*i), span);
+                }
+                Res::NominalValue => self.expr(*base),
+                other => panic!("field access resolved to {other:?}"),
+            },
+            ExprKind::Call { args, .. } => {
+                let res = self.res(id);
+                for &a in args {
+                    self.expr(a);
+                }
+                let argc = args.len() as u16;
+                match res {
+                    Res::Call(func) => {
+                        let op = if (self.is_extern)(*func) {
+                            Op::CallExtern { func: *func, argc }
+                        } else {
+                            Op::Call { func: *func, argc }
+                        };
+                        self.emit(op, span);
+                    }
+                    Res::Variant(tag) => {
+                        self.emit(Op::MakeVariant { tag: *tag, n: argc }, span);
+                    }
+                    Res::Nominal => {}
+                    other => panic!("call resolved to {other:?}"),
+                }
+            }
+            ExprKind::Record { fields, .. } => {
+                let Res::Record(order, total) = self.res(id) else {
+                    panic!("record literal without a resolution");
+                };
+                // Evaluate in written order, then build in declaration order.
+                let mut slots: HashMap<u16, u16> = HashMap::new();
+                for ((_, v), &decl) in fields.iter().zip(order.iter()) {
+                    self.expr(*v);
+                    let slot = self.nlocals;
+                    self.nlocals += 1;
+                    self.emit(Op::Store(slot), span);
+                    slots.insert(decl, slot);
+                }
+                for decl in 0..*total {
+                    let slot = slots[&decl];
+                    self.emit(Op::Load(slot), span);
+                }
+                self.emit(Op::MakeRecord(*total), span);
+            }
+            ExprKind::Unary(UnOp::Neg, x) => {
+                if let ExprKind::Int(v) = self.ex(*x).kind {
+                    self.constant(Value::Int((v as i128).wrapping_neg() as i64), span);
+                } else {
+                    self.expr(*x);
+                    let n = Num::of(self.ty(id));
+                    self.emit(Op::Neg(n), span);
+                }
+            }
+            ExprKind::Unary(UnOp::Not, x) => {
+                self.expr(*x);
+                self.emit(Op::Not, span);
+            }
+            ExprKind::Binary(op, l, r) => self.binary(*op, *l, *r, span),
+        }
+    }
+
+    fn binary(&mut self, op: BinOp, l: ExprId, r: ExprId, span: Span) {
+        match op {
+            BinOp::And | BinOp::Or => {
+                self.expr(l);
+                self.emit(Op::Dup, span);
+                let skip = if op == BinOp::And {
+                    self.emit(Op::JumpIfFalse(0), span)
+                } else {
+                    self.emit(Op::JumpIfTrue(0), span)
+                };
+                self.emit(Op::Pop, span);
+                self.expr(r);
+                let after = self.here();
+                self.patch(skip, after);
+                return;
+            }
+            _ => {}
+        }
+        self.expr(l);
+        self.expr(r);
+        let lt = self.ty(l);
+        let instr = match op {
+            BinOp::Add if *lt == Ty::Text => Op::Concat,
+            BinOp::Add => Op::Add(Num::of(lt)),
+            BinOp::Sub => Op::Sub(Num::of(lt)),
+            BinOp::Mul => Op::Mul(Num::of(lt)),
+            BinOp::Div => Op::Div(Num::of(lt)),
+            BinOp::Rem => Op::Rem(Num::of(lt)),
+            BinOp::Lt => Op::Lt(Num::of(lt)),
+            BinOp::Le => Op::Le(Num::of(lt)),
+            BinOp::Gt => Op::Gt(Num::of(lt)),
+            BinOp::Ge => Op::Ge(Num::of(lt)),
+            BinOp::Eq => Op::Eq,
+            BinOp::Ne => Op::Ne,
+            BinOp::And | BinOp::Or => unreachable!("handled above"),
+        };
+        self.emit(instr, span);
+    }
+}

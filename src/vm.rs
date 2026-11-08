@@ -1,0 +1,344 @@
+//! A stack bytecode interpreter. Locals live on the value stack above each frame's
+//! base. Integer arithmetic is checked: overflow and division by zero stop the program
+//! with a stack trace instead of wrapping.
+
+use std::sync::Arc;
+
+use crate::check::{Iface, SymbolId};
+use crate::compile::{Chunk, Num, Op};
+use crate::host::Host;
+use crate::span::Span;
+use crate::store::Workspace;
+use crate::value::Value;
+
+/// Calls deeper than this stop the program instead of exhausting memory.
+pub const MAX_FRAMES: usize = 100_000;
+
+/// A run-time error: the message and the call stack, innermost frame first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trap {
+    pub message: String,
+    pub frames: Vec<(SymbolId, Span)>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Limits {
+    /// Stop after this many instructions. `None` runs without a limit.
+    pub max_steps: Option<u64>,
+}
+
+struct Frame {
+    chunk: Arc<Chunk>,
+    pc: usize,
+    base: usize,
+}
+
+fn wide(n: Num, v: i64) -> i128 {
+    if n == Num::U64 {
+        v as u64 as i128
+    } else {
+        v as i128
+    }
+}
+
+fn fits(n: Num, v: i128) -> bool {
+    match n {
+        Num::I32 => (i32::MIN as i128..=i32::MAX as i128).contains(&v),
+        Num::I64 => (i64::MIN as i128..=i64::MAX as i128).contains(&v),
+        Num::U8 => (0..=u8::MAX as i128).contains(&v),
+        Num::U32 => (0..=u32::MAX as i128).contains(&v),
+        Num::U64 => (0..=u64::MAX as i128).contains(&v),
+        Num::F64 => true,
+    }
+}
+
+fn narrow(n: Num, v: i128) -> i64 {
+    if n == Num::U64 {
+        v as u64 as i64
+    } else {
+        v as i64
+    }
+}
+
+fn arith(op: Op, n: Num, a: &Value, b: &Value) -> Result<Value, String> {
+    if n == Num::F64 {
+        let (x, y) = (a.as_f64(), b.as_f64());
+        return Ok(Value::F64(match op {
+            Op::Add(_) => x + y,
+            Op::Sub(_) => x - y,
+            Op::Mul(_) => x * y,
+            Op::Div(_) => x / y,
+            Op::Rem(_) => x % y,
+            _ => unreachable!("not an arithmetic instruction"),
+        }));
+    }
+    let (x, y) = (wide(n, a.as_int()), wide(n, b.as_int()));
+    let (sym, r) = match op {
+        Op::Add(_) => ("+", x.checked_add(y)),
+        Op::Sub(_) => ("-", x.checked_sub(y)),
+        Op::Mul(_) => ("*", x.checked_mul(y)),
+        Op::Div(_) | Op::Rem(_) if y == 0 => return Err("division by zero".into()),
+        Op::Div(_) => ("/", x.checked_div(y)),
+        Op::Rem(_) => ("%", x.checked_rem(y)),
+        _ => unreachable!("not an arithmetic instruction"),
+    };
+    match r {
+        Some(v) if fits(n, v) => Ok(Value::Int(narrow(n, v))),
+        _ => Err(format!(
+            "integer overflow: the result of `{sym}` does not fit in {}",
+            n.name()
+        )),
+    }
+}
+
+fn compare(op: Op, n: Num, a: &Value, b: &Value) -> bool {
+    if n == Num::F64 {
+        let (x, y) = (a.as_f64(), b.as_f64());
+        return match op {
+            Op::Lt(_) => x < y,
+            Op::Le(_) => x <= y,
+            Op::Gt(_) => x > y,
+            Op::Ge(_) => x >= y,
+            _ => unreachable!("not a comparison"),
+        };
+    }
+    let (x, y) = (wide(n, a.as_int()), wide(n, b.as_int()));
+    match op {
+        Op::Lt(_) => x < y,
+        Op::Le(_) => x <= y,
+        Op::Gt(_) => x > y,
+        Op::Ge(_) => x >= y,
+        _ => unreachable!("not a comparison"),
+    }
+}
+
+/// Prelude functions without effects run here. Functions with effects go to the host.
+fn call_extern(
+    ws: &Workspace,
+    func: SymbolId,
+    args: &[Value],
+    host: &mut dyn Host,
+) -> Result<Value, String> {
+    let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
+    let pure =
+        matches!(&ws.ifaces[func as usize], Some(Iface::Function(sig)) if sig.effects.0 == 0);
+    if !pure {
+        return host.effect(name, args);
+    }
+    match name {
+        "text_of_int" => Ok(Value::text(&args[0].as_int().to_string())),
+        "text_length" => Ok(Value::Int(args[0].as_text().chars().count() as i64)),
+        other => Err(format!("the runtime has no function `{other}`")),
+    }
+}
+
+fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
+    let at = |f: &Frame| {
+        let i =
+            f.pc.saturating_sub(1)
+                .min(f.chunk.spans.len().saturating_sub(1));
+        (
+            f.chunk.symbol,
+            f.chunk.spans.get(i).copied().unwrap_or_default(),
+        )
+    };
+    let mut out = vec![at(cur)];
+    out.extend(frames.iter().rev().map(at));
+    Trap {
+        message,
+        frames: out,
+    }
+}
+
+/// Runs `entry` with `args`. The workspace must have no errors.
+pub fn run(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: Vec<Value>,
+    host: &mut dyn Host,
+    limits: Limits,
+) -> Result<Value, Trap> {
+    let no_frames = |message: String| Trap {
+        message,
+        frames: Vec::new(),
+    };
+    let chunk = ws
+        .chunk(entry)
+        .ok_or_else(|| no_frames("the entry is not a function with a body".into()))?;
+    if args.len() != chunk.nparams as usize {
+        return Err(no_frames(format!(
+            "the entry takes {} argument(s), but {} were given",
+            chunk.nparams,
+            args.len()
+        )));
+    }
+    let mut stack: Vec<Value> = Vec::with_capacity(1024);
+    stack.extend(args);
+    stack.resize(chunk.nlocals as usize, Value::Unit);
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut cur = Frame {
+        chunk,
+        pc: 0,
+        base: 0,
+    };
+    let mut steps: u64 = 0;
+    let max_steps = limits.max_steps.unwrap_or(u64::MAX);
+    macro_rules! fail {
+        ($msg:expr) => {
+            return Err(trap($msg, &cur, &frames))
+        };
+    }
+    macro_rules! pop {
+        () => {
+            stack.pop().expect("the compiler keeps the stack balanced")
+        };
+    }
+    loop {
+        let op = cur.chunk.code[cur.pc];
+        cur.pc += 1;
+        steps += 1;
+        if steps > max_steps {
+            fail!(format!("the program ran more than {max_steps} steps"));
+        }
+        match op {
+            Op::Const(i) => stack.push(cur.chunk.consts[i as usize].clone()),
+            Op::Unit => stack.push(Value::Unit),
+            Op::True => stack.push(Value::Bool(true)),
+            Op::False => stack.push(Value::Bool(false)),
+            Op::Load(s) => stack.push(stack[cur.base + s as usize].clone()),
+            Op::Store(s) => {
+                let v = pop!();
+                stack[cur.base + s as usize] = v;
+            }
+            Op::Pop => {
+                pop!();
+            }
+            Op::Dup => {
+                let v = stack
+                    .last()
+                    .expect("the compiler keeps the stack balanced")
+                    .clone();
+                stack.push(v);
+            }
+            Op::Add(n) | Op::Sub(n) | Op::Mul(n) | Op::Div(n) | Op::Rem(n) => {
+                let b = pop!();
+                let a = pop!();
+                match arith(op, n, &a, &b) {
+                    Ok(v) => stack.push(v),
+                    Err(m) => fail!(m),
+                }
+            }
+            Op::Neg(n) => {
+                let a = pop!();
+                if n == Num::F64 {
+                    stack.push(Value::F64(-a.as_f64()));
+                } else {
+                    let v = -wide(n, a.as_int());
+                    if !fits(n, v) {
+                        fail!(format!(
+                            "integer overflow: the result of `-` does not fit in {}",
+                            n.name()
+                        ));
+                    }
+                    stack.push(Value::Int(narrow(n, v)));
+                }
+            }
+            Op::Lt(n) | Op::Le(n) | Op::Gt(n) | Op::Ge(n) => {
+                let b = pop!();
+                let a = pop!();
+                stack.push(Value::Bool(compare(op, n, &a, &b)));
+            }
+            Op::Eq => {
+                let b = pop!();
+                let a = pop!();
+                stack.push(Value::Bool(a == b));
+            }
+            Op::Ne => {
+                let b = pop!();
+                let a = pop!();
+                stack.push(Value::Bool(a != b));
+            }
+            Op::Not => {
+                let a = pop!();
+                stack.push(Value::Bool(!a.as_bool()));
+            }
+            Op::Concat => {
+                let b = pop!();
+                let a = pop!();
+                let mut s = String::with_capacity(a.as_text().len() + b.as_text().len());
+                s.push_str(a.as_text());
+                s.push_str(b.as_text());
+                stack.push(Value::text(&s));
+            }
+            Op::Jump(t) => cur.pc = t as usize,
+            Op::JumpIfFalse(t) => {
+                if !pop!().as_bool() {
+                    cur.pc = t as usize;
+                }
+            }
+            Op::JumpIfTrue(t) => {
+                if pop!().as_bool() {
+                    cur.pc = t as usize;
+                }
+            }
+            Op::Call { func, argc } => {
+                if frames.len() + 1 >= MAX_FRAMES {
+                    fail!(format!(
+                        "stack overflow: more than {MAX_FRAMES} nested calls"
+                    ));
+                }
+                let Some(chunk) = ws.chunk(func) else {
+                    fail!(format!("`{}` has no body", ws.qualified_name(func)));
+                };
+                let base = stack.len() - argc as usize;
+                stack.resize(base + chunk.nlocals as usize, Value::Unit);
+                let callee = Frame { chunk, pc: 0, base };
+                frames.push(std::mem::replace(&mut cur, callee));
+            }
+            Op::CallExtern { func, argc } => {
+                let args = stack.split_off(stack.len() - argc as usize);
+                match call_extern(ws, func, &args, host) {
+                    Ok(v) => stack.push(v),
+                    Err(m) => fail!(m),
+                }
+            }
+            Op::Return => {
+                let v = pop!();
+                stack.truncate(cur.base);
+                match frames.pop() {
+                    Some(caller) => {
+                        cur = caller;
+                        stack.push(v);
+                    }
+                    None => {
+                        if let Err(m) = host.finish() {
+                            fail!(m);
+                        }
+                        return Ok(v);
+                    }
+                }
+            }
+            Op::MakeRecord(n) => {
+                let fields = stack.split_off(stack.len() - n as usize);
+                stack.push(Value::Record(fields.into()));
+            }
+            Op::Field(i) => match pop!() {
+                Value::Record(fields) => stack.push(fields[i as usize].clone()),
+                other => panic!("field of {other:?}; the checker should prevent this"),
+            },
+            Op::MakeVariant { tag, n } => {
+                let values = stack.split_off(stack.len() - n as usize);
+                stack.push(Value::variant(tag, values));
+            }
+            Op::TagIs(t) => {
+                let v = pop!();
+                stack.push(Value::Bool(matches!(v, Value::Variant(tag, _) if tag == t)));
+            }
+            Op::Payload(i) => match pop!() {
+                Value::Variant(_, Some(values)) => stack.push(values[i as usize].clone()),
+                other => panic!("payload of {other:?}; the checker should prevent this"),
+            },
+            Op::Trap(i) => fail!(cur.chunk.messages[i as usize].clone()),
+        }
+    }
+}

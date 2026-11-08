@@ -220,6 +220,37 @@ impl Deps {
     }
 }
 
+/// What the checker resolved for one expression. The bytecode compiler reads this
+/// instead of resolving names again.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Res {
+    #[default]
+    None,
+    /// A record field, by its position in the record's declaration.
+    Field(u16),
+    /// `.value` of a nominal type. At run time it is the value itself.
+    NominalValue,
+    /// A call to a function.
+    Call(SymbolId),
+    /// A union variant, `Some`, `None`, `Ok`, or `Err`, by tag. Union tags follow
+    /// declaration order; `Some` and `Ok` are 0, `None` and `Err` are 1.
+    Variant(u16),
+    /// A nominal constructor. At run time it is the value itself.
+    Nominal,
+    /// A record literal: the declaration position of each written field, in written
+    /// order, and the number of fields in the declaration.
+    Record(Box<[u16]>, u16),
+}
+
+/// The checker's results for one function body, indexed by `ExprId`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Annotations {
+    pub tys: Vec<Ty>,
+    pub res: Vec<Res>,
+    /// The case tag of each constructor pattern, keyed by the pattern's start offset.
+    pub patterns: HashMap<u32, u16>,
+}
+
 enum Found {
     Sym(SymbolId),
     Missing,
@@ -750,6 +781,14 @@ enum Scrutinee<'a> {
     Other(Ty),
 }
 
+/// A variant written as `Union.Variant` or `module.Union.Variant`.
+#[derive(Clone, Copy)]
+struct VariantPath<'a> {
+    module: Option<&'a Ident>,
+    tname: &'a Ident,
+    vname: &'a Ident,
+}
+
 struct BodyCk<'a> {
     env: &'a Env<'a>,
     r: Resolver<'a>,
@@ -759,6 +798,7 @@ struct BodyCk<'a> {
     text: &'a str,
     locals: Vec<Local<'a>>,
     reported_effects: u8,
+    ann: Annotations,
 }
 
 /// Checks one function body against the signatures it uses. `text` is the definition's
@@ -769,9 +809,9 @@ pub fn check_body<'a>(
     env: &'a Env<'a>,
     scope: &'a Scope<'a>,
     text: &'a str,
-) -> (Vec<Diag>, Deps) {
+) -> (Vec<Diag>, Deps, Annotations) {
     let DefKind::Function(f) = &def.kind else {
-        return (Vec::new(), Deps::default());
+        return (Vec::new(), Deps::default(), Annotations::default());
     };
     let mut ck = BodyCk {
         env,
@@ -782,6 +822,11 @@ pub fn check_body<'a>(
         text,
         locals: Vec::new(),
         reported_effects: 0,
+        ann: Annotations {
+            tys: vec![Ty::Error; f.exprs.len()],
+            res: vec![Res::None; f.exprs.len()],
+            patterns: HashMap::new(),
+        },
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -819,7 +864,7 @@ pub fn check_body<'a>(
         }
     }
     ck.r.deps.finish();
-    (ck.r.diags, ck.r.deps)
+    (ck.r.diags, ck.r.deps, ck.ann)
 }
 
 impl<'a> BodyCk<'a> {
@@ -1017,6 +1062,16 @@ impl<'a> BodyCk<'a> {
     }
 
     fn expr(&mut self, id: ExprId, expected: Option<&Ty>) -> Ty {
+        let t = self.expr_inner(id, expected);
+        self.ann.tys[id.0 as usize] = t.clone();
+        t
+    }
+
+    fn resolved(&mut self, at: ExprId, res: Res) {
+        self.ann.res[at.0 as usize] = res;
+    }
+
+    fn expr_inner(&mut self, id: ExprId, expected: Option<&Ty>) -> Ty {
         let e = self.ex(id);
         match &e.kind {
             ExprKind::Int(v) => {
@@ -1036,10 +1091,15 @@ impl<'a> BodyCk<'a> {
             ExprKind::Float(_) => Ty::F64,
             ExprKind::Text(_) => Ty::Text,
             ExprKind::Bool(_) => Ty::Bool,
-            ExprKind::Name(n) => self.name_expr(n, expected),
+            ExprKind::Name(n) => self.name_expr(id, n, expected),
             ExprKind::Field(base, name) => {
                 if let Some((module, tname)) = self.type_path(*base) {
-                    return self.variant(e.span, module, tname, name, None, expected);
+                    let path = VariantPath {
+                        module,
+                        tname,
+                        vname: name,
+                    };
+                    return self.variant(id, e.span, path, None, expected);
                 }
                 if let ExprKind::Name(m) = &self.ex(*base).kind
                     && self.local(&m.text).is_none()
@@ -1056,14 +1116,14 @@ impl<'a> BodyCk<'a> {
                     return Ty::Error;
                 }
                 let bt = self.expr(*base, None);
-                self.field_of(&bt, name)
+                self.field_of(id, &bt, name)
             }
             ExprKind::Call {
                 callee,
                 targs,
                 args,
-            } => self.call(e.span, *callee, targs, args, expected),
-            ExprKind::Record { ty, fields } => self.record(e.span, ty, fields),
+            } => self.call(id, e.span, *callee, targs, args, expected),
+            ExprKind::Record { ty, fields } => self.record(id, e.span, ty, fields),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = self.ex(*x).kind {
                     let kind = match expected {
@@ -1098,14 +1158,17 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    fn name_expr(&mut self, n: &'a Ident, expected: Option<&Ty>) -> Ty {
+    fn name_expr(&mut self, at: ExprId, n: &'a Ident, expected: Option<&Ty>) -> Ty {
         if let Some(l) = self.local(&n.text) {
             return l.ty.clone();
         }
         match &*n.text {
             "None" => {
                 return match expected {
-                    Some(Ty::Option(t)) => Ty::Option(t.clone()),
+                    Some(Ty::Option(t)) => {
+                        self.resolved(at, Res::Variant(1));
+                        Ty::Option(t.clone())
+                    }
                     _ => {
                         let msg = "cannot tell the type of `None` here; give the variable a type, for example `const x: Option<I64> = None`";
                         self.err(Diag::error("TYP007", msg, n.span));
@@ -1145,14 +1208,17 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    fn field_of(&mut self, bt: &Ty, name: &Ident) -> Ty {
+    fn field_of(&mut self, at: ExprId, bt: &Ty, name: &Ident) -> Ty {
         let shown = self.show(bt);
         match bt {
             Ty::Error => Ty::Error,
             Ty::Named(id, args) => match self.r.iface(*id) {
                 Some(Iface::Record { fields, .. }) => {
-                    match fields.iter().find(|(n, _)| **n == *name.text) {
-                        Some((_, t)) => subst(t, args),
+                    match fields.iter().position(|(n, _)| **n == *name.text) {
+                        Some(i) => {
+                            self.resolved(at, Res::Field(i as u16));
+                            subst(&fields[i].1, args)
+                        }
                         None => {
                             let msg = format!("record `{shown}` has no field `{}`", name.text);
                             let mut d = Diag::error("TYP005", msg, name.span);
@@ -1166,6 +1232,7 @@ impl<'a> BodyCk<'a> {
                 }
                 Some(Iface::Nominal { inner }) => {
                     if &*name.text == "value" {
+                        self.resolved(at, Res::NominalValue);
                         inner.clone()
                     } else {
                         let msg = format!("`{shown}` is a nominal type; its only field is `value`");
@@ -1197,6 +1264,7 @@ impl<'a> BodyCk<'a> {
 
     fn call(
         &mut self,
+        at: ExprId,
         span: Span,
         callee: ExprId,
         targs: &'a [TypeExpr],
@@ -1217,12 +1285,12 @@ impl<'a> BodyCk<'a> {
                 match &*n.text {
                     "Some" | "Ok" | "Err" => {
                         self.no_type_args(targs, &n.text);
-                        return self.builtin_ctor(span, n, args, expected);
+                        return self.builtin_ctor(at, span, n, args, expected);
                     }
                     _ => {}
                 }
                 match self.r.lookup(None, n) {
-                    Found::Sym(id) => self.call_symbol(id, n, span, targs, args),
+                    Found::Sym(id) => self.call_symbol(at, id, n, span, targs, args),
                     Found::Missing => {
                         self.unknown_name(n);
                         self.args_unknown(args);
@@ -1237,14 +1305,19 @@ impl<'a> BodyCk<'a> {
             ExprKind::Field(base, name) => {
                 if let Some((module, tname)) = self.type_path(*base) {
                     self.no_type_args(targs, &format!("{}.{}", tname.text, name.text));
-                    return self.variant(span, module, tname, name, Some(args), expected);
+                    let path = VariantPath {
+                        module,
+                        tname,
+                        vname: name,
+                    };
+                    return self.variant(at, span, path, Some(args), expected);
                 }
                 if let ExprKind::Name(m) = &self.ex(*base).kind
                     && self.local(&m.text).is_none()
                     && !is_upper(&m.text)
                 {
                     return match self.r.lookup(Some(m), name) {
-                        Found::Sym(id) => self.call_symbol(id, name, span, targs, args),
+                        Found::Sym(id) => self.call_symbol(at, id, name, span, targs, args),
                         _ => {
                             self.args_unknown(args);
                             Ty::Error
@@ -1266,6 +1339,7 @@ impl<'a> BodyCk<'a> {
 
     fn call_symbol(
         &mut self,
+        at: ExprId,
         id: SymbolId,
         name: &Ident,
         span: Span,
@@ -1274,6 +1348,7 @@ impl<'a> BodyCk<'a> {
     ) -> Ty {
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
+                self.resolved(at, Res::Call(id));
                 if targs.len() != sig.tparams.len() {
                     let msg = format!(
                         "`{}` takes {} type argument(s), but {} were given",
@@ -1319,6 +1394,7 @@ impl<'a> BodyCk<'a> {
             }
             Some(Iface::Nominal { inner }) => {
                 self.no_type_args(targs, &name.text);
+                self.resolved(at, Res::Nominal);
                 if args.len() == 1 {
                     self.expect_expr(args[0], inner);
                 } else {
@@ -1367,6 +1443,7 @@ impl<'a> BodyCk<'a> {
 
     fn builtin_ctor(
         &mut self,
+        at: ExprId,
         span: Span,
         n: &Ident,
         args: &'a [ExprId],
@@ -1384,15 +1461,21 @@ impl<'a> BodyCk<'a> {
         let a = args[0];
         match (&*n.text, expected) {
             ("Some", Some(Ty::Option(t))) => {
+                self.resolved(at, Res::Variant(0));
                 self.expect_expr(a, t);
                 Ty::Option(t.clone())
             }
-            ("Some", _) => Ty::Option(Box::new(self.expr(a, None))),
+            ("Some", _) => {
+                self.resolved(at, Res::Variant(0));
+                Ty::Option(Box::new(self.expr(a, None)))
+            }
             ("Ok", Some(Ty::Result(t, e))) => {
+                self.resolved(at, Res::Variant(0));
                 self.expect_expr(a, t);
                 Ty::Result(t.clone(), e.clone())
             }
             ("Err", Some(Ty::Result(t, e))) => {
+                self.resolved(at, Res::Variant(1));
                 self.expect_expr(a, e);
                 Ty::Result(t.clone(), e.clone())
             }
@@ -1410,13 +1493,17 @@ impl<'a> BodyCk<'a> {
 
     fn variant(
         &mut self,
+        at: ExprId,
         span: Span,
-        module: Option<&'a Ident>,
-        tname: &'a Ident,
-        vname: &'a Ident,
+        path: VariantPath<'a>,
         args: Option<&'a [ExprId]>,
         expected: Option<&Ty>,
     ) -> Ty {
+        let VariantPath {
+            module,
+            tname,
+            vname,
+        } = path;
         let given = args.unwrap_or(&[]);
         let id = match self.r.lookup(module, tname) {
             Found::Sym(id) => id,
@@ -1502,10 +1589,17 @@ impl<'a> BodyCk<'a> {
             }
             None => {}
         }
+        self.resolved(at, Res::Variant(idx as u16));
         Ty::Named(id, targs)
     }
 
-    fn record(&mut self, span: Span, ty: &'a TypeExpr, fields: &'a [(Ident, ExprId)]) -> Ty {
+    fn record(
+        &mut self,
+        at: ExprId,
+        span: Span,
+        ty: &'a TypeExpr,
+        fields: &'a [(Ident, ExprId)],
+    ) -> Ty {
         let t = self.r.resolve_type(ty, &self.sig.tparams);
         let (id, args) = match &t {
             Ty::Named(id, args) => (*id, args.clone()),
@@ -1531,9 +1625,11 @@ impl<'a> BodyCk<'a> {
             return Ty::Error;
         };
         let mut seen = vec![false; decl.len()];
+        let mut order = Vec::with_capacity(fields.len());
         for (n, v) in fields {
             match decl.iter().position(|(d, _)| **d == *n.text) {
                 Some(i) => {
+                    order.push(i as u16);
                     if seen[i] {
                         self.err(Diag::error(
                             "NAM002",
@@ -1569,6 +1665,7 @@ impl<'a> BodyCk<'a> {
             );
             self.err(Diag::error("TYP006", msg, span));
         }
+        self.resolved(at, Res::Record(order.into(), decl.len() as u16));
         t
     }
 
@@ -1953,6 +2050,7 @@ impl<'a> BodyCk<'a> {
                             ));
                         }
                         covered[idx] = true;
+                        self.ann.patterns.insert(arm.pat.span.start, idx as u16);
                         tys
                     });
                     match tys {

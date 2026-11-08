@@ -5,11 +5,16 @@
 //! Definitions are identified by a stable `SymbolId`. Renaming a definition keeps its id.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::ast::{Def, Ident, Shape};
-use crate::check::{self, Deps, Env, Header, Iface, ModuleId, Modules, Scope, SymbolId};
+use crate::ast::{Def, DefKind, Ident, Shape};
+use crate::check::{
+    self, Annotations, Deps, Env, Header, Iface, ModuleId, Modules, Scope, SymbolId,
+};
+use crate::compile::{Chunk, compile};
 use crate::diag::Diag;
+use crate::lexer::Fnv;
 use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
 use crate::span::{Span, count_newlines, line_col};
@@ -43,6 +48,8 @@ pub struct DefEntry {
     pub body_diags: Vec<Diag>,
     pub iface_deps: Deps,
     pub body_deps: Deps,
+    /// What the body check resolved, for the bytecode compiler.
+    pub ann: Option<Arc<Annotations>>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -91,6 +98,9 @@ pub struct Workspace {
     missing_iface: HashMap<NameKey, Vec<SymbolId>>,
     /// Bodies that looked for a name that did not exist.
     missing_body: HashMap<NameKey, Vec<SymbolId>>,
+    /// Bytecode per definition, compiled on first use and dropped when the body is
+    /// checked again.
+    code: Vec<OnceLock<Arc<Chunk>>>,
     pub threads: usize,
 }
 
@@ -134,8 +144,8 @@ fn check_entry(
     d: Option<&DefEntry>,
     files: &[FileEntry],
     env: &Env,
-) -> (Vec<Diag>, Deps) {
-    let none = || (Vec::new(), Deps::default());
+) -> (Vec<Diag>, Deps, Option<Annotations>) {
+    let none = || (Vec::new(), Deps::default(), None);
     let Some(d) = d else { return none() };
     let Some(def) = &d.parsed else { return none() };
     let Some(Some(Iface::Function(sig))) = env.ifaces.get(id as usize) else {
@@ -144,7 +154,8 @@ fn check_entry(
     let Some(scope) = scope_of(&files[d.file as usize]) else {
         return none();
     };
-    check::check_body(def, sig, env, &scope, &d.text)
+    let (diags, deps, ann) = check::check_body(def, sig, env, &scope, &d.text);
+    (diags, deps, Some(ann))
 }
 
 fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
@@ -216,6 +227,7 @@ impl Workspace {
             claims: HashMap::new(),
             missing_iface: HashMap::new(),
             missing_body: HashMap::new(),
+            code: Vec::new(),
             threads,
         };
         for f in &mut ws.files {
@@ -243,6 +255,7 @@ impl Workspace {
         ws.ifaces = vec![None; n];
         ws.iface_dependents = vec![Vec::new(); n];
         ws.body_dependents = vec![Vec::new(); n];
+        ws.code = (0..n).map(|_| OnceLock::new()).collect();
         // Ids follow program order here, so the first claim of a name wins.
         for id in 0..n {
             let Some(h) = &ws.headers[id] else { continue };
@@ -302,7 +315,7 @@ impl Workspace {
         timings.bodies = t.elapsed();
 
         let t = Instant::now();
-        for (id, ((diags, body_deps), iface_deps)) in
+        for (id, ((diags, body_deps, ann), iface_deps)) in
             checked.into_iter().zip(iface_deps).enumerate()
         {
             let id = id as SymbolId;
@@ -310,6 +323,7 @@ impl Workspace {
             ws.set_deps(id, Phase::Body, body_deps);
             if let Some(e) = ws.defs[id as usize].as_mut() {
                 e.body_diags = diags;
+                e.ann = ann.map(Arc::new);
             }
         }
         timings.index = t.elapsed();
@@ -520,10 +534,12 @@ impl Workspace {
                 check_entry(id, defs[id as usize].as_ref(), files, &env)
             })
         };
-        for (&id, (diags, deps)) in ids.iter().zip(results) {
+        for (&id, (diags, deps, ann)) in ids.iter().zip(results) {
             self.set_deps(id, Phase::Body, deps);
+            self.code[id as usize] = OnceLock::new();
             if let Some(e) = self.defs[id as usize].as_mut() {
                 e.body_diags = diags;
+                e.ann = ann.map(Arc::new);
             }
         }
     }
@@ -607,6 +623,7 @@ impl Workspace {
         self.ifaces.push(None);
         self.iface_dependents.push(Vec::new());
         self.body_dependents.push(Vec::new());
+        self.code.push(OnceLock::new());
         self.files[file as usize].chunks.push(id);
         let mut resolve = vec![id];
         let mut check = vec![id];
@@ -631,12 +648,83 @@ impl Workspace {
             self.files[e.file as usize].chunks.retain(|&c| c != id);
         }
         self.ifaces[id as usize] = None;
+        self.code[id as usize] = OnceLock::new();
         if let Some(h) = &header {
             self.reconcile(&name_key(h), &mut resolve, &mut check);
         }
         resolve.retain(|&r| r != id);
         check.retain(|&c| c != id);
         self.propagate(resolve, check)
+    }
+
+    /// Bytecode for a function with a body, compiled on first use. The workspace must
+    /// have no errors.
+    pub fn chunk(&self, id: SymbolId) -> Option<Arc<Chunk>> {
+        let e = self.defs.get(id as usize)?.as_ref()?;
+        let DefKind::Function(f) = &e.parsed.as_ref()?.kind else {
+            return None;
+        };
+        if f.is_extern {
+            return None;
+        }
+        let ann = e.ann.as_ref()?;
+        let is_extern = |s: SymbolId| self.is_extern(s);
+        let chunk = self.code[id as usize]
+            .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &is_extern)));
+        Some(chunk.clone())
+    }
+
+    fn is_extern(&self, id: SymbolId) -> bool {
+        let parsed = self.defs[id as usize]
+            .as_ref()
+            .and_then(|e| e.parsed.as_ref());
+        matches!(parsed, Some(Def { kind: DefKind::Function(f), .. }) if f.is_extern)
+    }
+
+    /// `module.name`.
+    pub fn qualified_name(&self, id: SymbolId) -> String {
+        match &self.headers[id as usize] {
+            Some(h) => format!("{}.{}", self.modules.names[h.module as usize], h.name),
+            None => format!("#{id}"),
+        }
+    }
+
+    /// Functions with this name in any module, in program order.
+    pub fn functions_named(&self, name: &str) -> Vec<SymbolId> {
+        let mut out: Vec<SymbolId> = (0..self.headers.len() as SymbolId)
+            .filter(|&id| {
+                matches!(&self.headers[id as usize], Some(h) if &*h.name == name && h.shape == Shape::Function)
+                    && self.modules.lookup(self.headers[id as usize].as_ref().map_or(0, |h| h.module), name) == Some(id)
+            })
+            .collect();
+        out.sort_by_key(|&id| self.order_key(id));
+        out
+    }
+
+    /// The file, line, and column of a span inside a definition.
+    pub fn locate_span(&self, id: SymbolId, span: Span) -> Option<Location> {
+        let e = self.defs.get(id as usize)?.as_ref()?;
+        let f = &self.files[e.file as usize];
+        let mut base = 1 + count_newlines(&f.preamble_text);
+        for &c in &f.chunks {
+            if c == id {
+                return Some(location(f, &e.text, span, base));
+            }
+            base += count_newlines(self.def_text(c));
+        }
+        None
+    }
+
+    /// A hash of every file's current source, to tell whether a trace was recorded
+    /// against this program.
+    pub fn program_hash(&self) -> String {
+        use std::hash::Hasher;
+        let mut h = Fnv::new();
+        for (i, f) in self.files.iter().enumerate() {
+            h.write(f.path.as_bytes());
+            h.write(self.file_text(i as FileId).as_bytes());
+        }
+        format!("{:016x}", h.finish())
     }
 
     pub fn lookup(&self, module: &str, name: &str) -> Option<SymbolId> {

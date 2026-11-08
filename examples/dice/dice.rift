@@ -1,0 +1,36 @@
+module dice
+
+type Roll = record {
+  value: I64
+  at_ms: I64
+}
+
+function roll() -> Roll
+effects { random, clock }
+{
+  return Roll { value: random_below(6) + 1, at_ms: now_ms() }
+}
+
+function fib(n: I64) -> I64
+requires n >= 0
+{
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function main() -> Unit
+effects { io, random, clock }
+{
+  var total = 0
+  var i = 0
+  while i < 5 {
+    const r = roll()
+    total = total + r.value
+    print("roll " + text_of_int(i) + ": " + text_of_int(r.value))
+    i = i + 1
+  }
+  print("total: " + text_of_int(total))
+  print("fib(20) = " + text_of_int(fib(20)))
+}

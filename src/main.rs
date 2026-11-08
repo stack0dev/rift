@@ -2,9 +2,12 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+use rift::check::{Iface, SymbolId, Ty};
+use rift::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use rift::json;
 use rift::par::default_threads;
 use rift::store::{Located, PRELUDE_PATH, Workspace};
+use rift::vm::{self, Limits, Trap};
 
 const USAGE: &str = "\
 Usage: rift <command> [options]
@@ -13,6 +16,12 @@ Commands:
   check [PATH...]     Check .rift files (default: the current directory)
       --json          Print diagnostics as JSON
       --timing        Print phase timings
+  run [PATH...]       Check, then run the program's `main` function
+      --entry M.F     Run function F in module M instead of `main`
+      --record FILE   Write every effect to a trace file
+      --replay FILE   Replay a trace: effects return recorded results
+      --max-steps N   Stop after N instructions
+      --json          Print a run-time error as JSON on stderr
   gen --defs N --out DIR
                       Write a generated program with about N definitions
   bench [--defs N] [--edits K]
@@ -171,13 +180,12 @@ fn located_json(out: &mut String, d: &Located) {
     out.push_str("]}");
 }
 
-fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &["threads"])?;
-    let threads = args.num("threads", default_threads())?;
-    let roots = if args.positional.is_empty() {
+/// Reads every `.rift` file under the given paths (default: the current directory).
+fn read_inputs(positional: &[String]) -> Result<Vec<(String, String)>, String> {
+    let roots = if positional.is_empty() {
         vec![".".to_string()]
     } else {
-        args.positional.clone()
+        positional.to_vec()
     };
     let mut paths = Vec::new();
     for r in &roots {
@@ -190,14 +198,168 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             .map_err(|e| format!("cannot read `{}`: {e}", p.display()))?;
         inputs.push((p.display().to_string(), text));
     }
+    Ok(inputs)
+}
+
+fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
+    ws.diagnostics()
+        .into_iter()
+        .filter(|d| d.at.file != PRELUDE_PATH)
+        .collect()
+}
+
+fn find_entry(ws: &Workspace, spec: Option<&str>) -> Result<SymbolId, String> {
+    let id = match spec {
+        Some(spec) => {
+            let (m, n) = spec
+                .split_once('.')
+                .ok_or("--entry needs the form module.function")?;
+            ws.lookup(m, n)
+                .ok_or(format!("there is no function `{n}` in module `{m}`"))?
+        }
+        None => {
+            let mains: Vec<SymbolId> = ws
+                .functions_named("main")
+                .into_iter()
+                .filter(|&id| {
+                    Some(
+                        ws.headers[id as usize]
+                            .as_ref()
+                            .map_or(u32::MAX, |h| h.module),
+                    ) != ws.prelude
+                })
+                .collect();
+            match mains.as_slice() {
+                [] => {
+                    return Err(
+                        "there is no function named `main`; pass --entry module.function".into(),
+                    );
+                }
+                [one] => *one,
+                many => {
+                    let names: Vec<String> = many.iter().map(|&id| ws.qualified_name(id)).collect();
+                    return Err(format!(
+                        "more than one module has `main` ({}); pass --entry module.function",
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
+    };
+    match &ws.ifaces[id as usize] {
+        Some(Iface::Function(sig)) if sig.params.is_empty() && sig.ret == Ty::Unit => Ok(id),
+        Some(Iface::Function(_)) => Err(format!(
+            "the entry `{}` must take no parameters and return Unit",
+            ws.qualified_name(id)
+        )),
+        _ => Err(format!("`{}` is not a function", ws.qualified_name(id))),
+    }
+}
+
+fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
+    let frames: Vec<(String, Option<rift::store::Location>)> = trap
+        .frames
+        .iter()
+        .map(|(id, span)| (ws.qualified_name(*id), ws.locate_span(*id, *span)))
+        .collect();
+    if as_json {
+        let mut out = String::from("{");
+        let mut first = true;
+        json::key(&mut out, &mut first, "ok");
+        out.push_str("false");
+        json::field_str(&mut out, &mut first, "error", &trap.message);
+        json::key(&mut out, &mut first, "trace");
+        out.push('[');
+        for (i, (name, at)) in frames.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let mut f = true;
+            out.push('{');
+            json::field_str(&mut out, &mut f, "function", name);
+            if let Some(at) = at {
+                json::field_str(&mut out, &mut f, "file", &at.file);
+                json::field_num(&mut out, &mut f, "line", at.line);
+                json::field_num(&mut out, &mut f, "column", at.col);
+            }
+            out.push('}');
+        }
+        out.push_str("]}");
+        eprintln!("{out}");
+    } else {
+        eprintln!("rift: run-time error: {}", trap.message);
+        for (name, at) in &frames {
+            match at {
+                Some(at) => eprintln!("  at {name} ({}:{}:{})", at.file, at.line, at.col),
+                None => eprintln!("  at {name}"),
+            }
+        }
+    }
+}
+
+fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
+    let args = Args::parse(raw, &["threads", "entry", "record", "replay", "max-steps"])?;
+    let threads = args.num("threads", default_threads())?;
+    let (ws, _) = Workspace::build(read_inputs(&args.positional)?, threads);
+    let diags = user_diagnostics(&ws);
+    if !diags.is_empty() {
+        for d in &diags {
+            eprint!("{}", human(d));
+        }
+        return Err(format!("{} error(s); fix them before running", diags.len()));
+    }
+    let entry = find_entry(&ws, args.value("entry"))?;
+    let limits = Limits {
+        max_steps: match args.value("max-steps") {
+            Some(_) => Some(args.num("max-steps", 0)? as u64),
+            None => None,
+        },
+    };
+    let stdout = std::io::BufWriter::new(std::io::stdout());
+    let (result, recorded) = match args.value("replay") {
+        Some(path) => {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
+            let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
+            if trace.program != ws.program_hash() {
+                eprintln!("rift: note: the program changed since `{path}` was recorded");
+            }
+            let mut host = ReplayHost::new(stdout, trace);
+            (vm::run(&ws, entry, Vec::new(), &mut host, limits), None)
+        }
+        None => {
+            let mut host = LiveHost::new(stdout, args.value("record").is_some());
+            let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
+            (result, host.recorded.take())
+        }
+    };
+    if let (Some(path), Some(entries)) = (args.value("record"), recorded) {
+        let trace = Trace {
+            entry: ws.qualified_name(entry),
+            program: ws.program_hash(),
+            entries,
+        };
+        std::fs::write(path, write_trace(&trace))
+            .map_err(|e| format!("cannot write `{path}`: {e}"))?;
+    }
+    match result {
+        Ok(_) => Ok(ExitCode::SUCCESS),
+        Err(trap) => {
+            print_trap(&ws, &trap, args.has("json"));
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
+    let args = Args::parse(raw, &["threads"])?;
+    let threads = args.num("threads", default_threads())?;
+    let inputs = read_inputs(&args.positional)?;
+    let file_count = inputs.len();
     let start = Instant::now();
     let (ws, t) = Workspace::build(inputs, threads);
     let elapsed = start.elapsed();
-    let diags: Vec<Located> = ws
-        .diagnostics()
-        .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
-        .collect();
+    let diags = user_diagnostics(&ws);
     let defs = ws.definition_count();
     if args.has("json") {
         let mut out = String::from("{");
@@ -231,7 +393,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             "{} error(s) in {} definition(s), {} file(s), {:.1} ms",
             diags.len(),
             defs,
-            paths.len(),
+            file_count,
             elapsed.as_secs_f64() * 1000.0
         );
         if args.has("timing") {
@@ -287,6 +449,7 @@ fn main() -> ExitCode {
     let rest = raw.get(1..).unwrap_or(&[]);
     let result = match raw.first().map(String::as_str) {
         Some("check") => cmd_check(rest),
+        Some("run") => cmd_run(rest),
         Some("gen") => cmd_gen(rest),
         Some("bench") => cmd_bench(rest),
         Some("guide") => {

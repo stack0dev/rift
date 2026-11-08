@@ -37,7 +37,7 @@ Long-term goal: rebuild Pylon on Rift. Pylon has a Rust server and runs app code
 ## Phases
 0. Done. Synthetic program generator, latency bench, agent guide draft.
 1. Mostly done. Per-definition parser, type and effect checker, incremental store, JSON diagnostics with repairs. Missing: structured edits, versioned interfaces, preamble edits.
-2. Interpreter and runtime. Bytecode cached per definition revision, GC, structured tasks, affine handles, effects through the runtime with recording and replay. Done when the examples and generated programs run and a recorded failure replays.
+2. Interpreter and runtime. Done: bytecode cached per definition revision, reference counting (complete while values are immutable and acyclic), checked integer arithmetic, contracts at run time, effects through the runtime with record and replay. Left: structured tasks and affine handles, which first need syntax; a tracing collector once heap values can change.
 3. Agent interface. Persistent daemon and store, MCP tools, multi-agent transactions, versioned interfaces.
 4. Decision gate. Correct tasks per agent-hour against strict TypeScript, typed Python, and Vercel Zero on public repos. Target: 25% more throughput with no correctness loss.
 5. Packages and FFI. Content-addressed packages, authority from signatures, foreign libraries in isolated workers.

@@ -8,7 +8,9 @@
 pub mod ast;
 pub mod bench;
 pub mod check;
+pub mod compile;
 pub mod diag;
+pub mod host;
 pub mod json;
 pub mod lexer;
 pub mod par;
@@ -16,6 +18,8 @@ pub mod parser;
 pub mod span;
 pub mod store;
 pub mod synth;
+pub mod value;
+pub mod vm;
 
 /// The agent guide, shipped with the compiler so it always matches this version.
 pub const GUIDE: &str = include_str!("../docs/guide.md");
