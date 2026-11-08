@@ -349,11 +349,15 @@ const BUILTIN_TYPES: [&str; 12] = [
     "Unit", "Bool", "Text", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result", "List",
 ];
 
+/// Where a definition's text names another definition: the name's span and the symbol.
+pub type Refs = Vec<(Span, SymbolId)>;
+
 struct Resolver<'a> {
     env: &'a Env<'a>,
     scope: &'a Scope<'a>,
     diags: Vec<Diag>,
     deps: Deps,
+    refs: Refs,
 }
 
 impl<'a> Resolver<'a> {
@@ -363,7 +367,15 @@ impl<'a> Resolver<'a> {
             scope,
             diags: Vec::new(),
             deps: Deps::default(),
+            refs: Vec::new(),
         }
+    }
+
+    /// Records that `name` resolved to `id`.
+    fn found(&mut self, name: &Ident, id: SymbolId) -> Found {
+        self.deps.syms.push(id);
+        self.refs.push((name.span, id));
+        Found::Sym(id)
     }
 
     fn err(&mut self, d: Diag) {
@@ -437,8 +449,7 @@ impl<'a> Resolver<'a> {
         match module {
             None => {
                 if let Some(id) = modules.lookup(self.scope.module, &name.text) {
-                    self.deps.syms.push(id);
-                    return Found::Sym(id);
+                    return self.found(name, id);
                 }
                 // A later definition with this name in this module would win, so record it.
                 self.deps
@@ -447,8 +458,7 @@ impl<'a> Resolver<'a> {
                 if let Some(p) = self.env.prelude
                     && let Some(id) = modules.lookup(p, &name.text)
                 {
-                    self.deps.syms.push(id);
-                    return Found::Sym(id);
+                    return self.found(name, id);
                 }
                 Found::Missing
             }
@@ -457,10 +467,7 @@ impl<'a> Resolver<'a> {
                     return Found::ModuleError;
                 };
                 match modules.lookup(mid, &name.text) {
-                    Some(id) => {
-                        self.deps.syms.push(id);
-                        Found::Sym(id)
-                    }
+                    Some(id) => self.found(name, id),
                     None => {
                         self.deps.missing.push((mid, name.text.clone()));
                         let items = modules.items[mid as usize].keys().map(|k| &**k);
@@ -647,12 +654,26 @@ impl<'a> Resolver<'a> {
     }
 }
 
+/// The result of resolving one signature.
+#[derive(Debug, Default)]
+pub struct IfaceOut {
+    pub iface: Option<Iface>,
+    pub diags: Vec<Diag>,
+    pub deps: Deps,
+    pub refs: Refs,
+}
+
+/// The result of checking one body.
+#[derive(Debug, Default)]
+pub struct BodyOut {
+    pub diags: Vec<Diag>,
+    pub deps: Deps,
+    pub ann: Annotations,
+    pub refs: Refs,
+}
+
 /// Resolves one definition's signature.
-pub fn resolve_iface<'a>(
-    def: &'a Def,
-    env: &'a Env<'a>,
-    scope: &'a Scope<'a>,
-) -> (Option<Iface>, Vec<Diag>, Deps) {
+pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -> IfaceOut {
     let mut r = Resolver::new(env, scope);
     let iface = match &def.kind {
         DefKind::Nominal { inner } => {
@@ -778,7 +799,12 @@ pub fn resolve_iface<'a>(
         }
     };
     r.deps.finish();
-    (Some(iface), r.diags, r.deps)
+    IfaceOut {
+        iface: Some(iface),
+        diags: r.diags,
+        deps: r.deps,
+        refs: r.refs,
+    }
 }
 
 struct Local<'a> {
@@ -831,9 +857,9 @@ pub fn check_body<'a>(
     env: &'a Env<'a>,
     scope: &'a Scope<'a>,
     text: &'a str,
-) -> (Vec<Diag>, Deps, Annotations) {
+) -> BodyOut {
     let DefKind::Function(f) = &def.kind else {
-        return (Vec::new(), Deps::default(), Annotations::default());
+        return BodyOut::default();
     };
     let mut ck = BodyCk {
         env,
@@ -886,7 +912,12 @@ pub fn check_body<'a>(
         }
     }
     ck.r.deps.finish();
-    (ck.r.diags, ck.r.deps, ck.ann)
+    BodyOut {
+        diags: ck.r.diags,
+        deps: ck.r.deps,
+        ann: ck.ann,
+        refs: ck.r.refs,
+    }
 }
 
 impl<'a> BodyCk<'a> {

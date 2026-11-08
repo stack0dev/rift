@@ -14,6 +14,40 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --max-steps N` stops a program after N instructions.
 - `rift guide` prints this guide.
 
+## Agent tools
+
+`rift mcp DIR` serves these MCP tools for the project in DIR. All sessions on one
+project share one daemon, so they see the same state.
+
+| Tool | Use |
+|---|---|
+| `rift_guide` | Read this guide. |
+| `rift_status` | Get the snapshot number and the error count. |
+| `rift_diagnostics` | Get errors with ids and repairs. |
+| `rift_fix` | Apply a repair by error id. |
+| `rift_read` | Get definitions or a file, with revisions. |
+| `rift_context` | Get a definition, the signatures it uses, and its users. |
+| `rift_search` | Find definitions by name, type, or effect. |
+| `rift_references` | Get every place that names a definition. |
+| `rift_edit` | Apply changes as one transaction. |
+| `rift_run` | Run a function and get its output or run-time error. |
+
+How to edit:
+
+1. Read the definitions with `rift_read` or `rift_context`. Note each revision.
+2. Send the changes to `rift_edit` with `expected_revision` set to those revisions.
+   Use `dry_run: true` to see the errors a change causes first.
+3. If the result has `conflicts`, another session changed the code. Each conflict has
+   the current text. Read it, adapt your change, and send it again.
+
+Changes are `replace`, `add`, `remove`, `rename`, and `write_file`. A `rename` changes
+every reference in every module. Use `write_file` to create a file or to change
+`module` and `import` lines; it is slower than the other changes. One transaction
+cannot contain both `rename` and `write_file`.
+
+Every committed change is written to the files and recorded in `.rift/journal.jsonl`.
+Rift picks up changes that people or git make to the files.
+
 ## Files and modules
 
 A file starts with `module <name>`, then `import` lines, then definitions.

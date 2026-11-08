@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use crate::ast::{Def, DefKind, Ident, Shape};
 use crate::check::{
-    self, Annotations, Deps, Env, Header, Iface, ModuleId, Modules, Scope, SymbolId,
+    self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, ModuleId, Modules, Refs, Scope,
+    SymbolId,
 };
 use crate::compile::{Chunk, compile};
 use crate::diag::Diag;
@@ -50,6 +51,9 @@ pub struct DefEntry {
     pub body_deps: Deps,
     /// What the body check resolved, for the bytecode compiler.
     pub ann: Option<Arc<Annotations>>,
+    /// Where the signature and the body name other definitions.
+    pub iface_refs: Refs,
+    pub body_refs: Refs,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -125,16 +129,15 @@ fn scope_of(file: &FileEntry) -> Option<Scope<'_>> {
     })
 }
 
-fn resolve_entry(
-    d: Option<&DefEntry>,
-    files: &[FileEntry],
-    env: &Env,
-) -> (Option<Iface>, Vec<Diag>, Deps) {
-    let none = || (None, Vec::new(), Deps::default());
-    let Some(d) = d else { return none() };
-    let Some(def) = &d.parsed else { return none() };
+fn resolve_entry(d: Option<&DefEntry>, files: &[FileEntry], env: &Env) -> IfaceOut {
+    let Some(d) = d else {
+        return IfaceOut::default();
+    };
+    let Some(def) = &d.parsed else {
+        return IfaceOut::default();
+    };
     let Some(scope) = scope_of(&files[d.file as usize]) else {
-        return none();
+        return IfaceOut::default();
     };
     check::resolve_iface(def, env, &scope)
 }
@@ -144,18 +147,14 @@ fn check_entry(
     d: Option<&DefEntry>,
     files: &[FileEntry],
     env: &Env,
-) -> (Vec<Diag>, Deps, Option<Annotations>) {
-    let none = || (Vec::new(), Deps::default(), None);
-    let Some(d) = d else { return none() };
-    let Some(def) = &d.parsed else { return none() };
+) -> Option<BodyOut> {
+    let d = d?;
+    let def = d.parsed.as_ref()?;
     let Some(Some(Iface::Function(sig))) = env.ifaces.get(id as usize) else {
-        return none();
+        return None;
     };
-    let Some(scope) = scope_of(&files[d.file as usize]) else {
-        return none();
-    };
-    let (diags, deps, ann) = check::check_body(def, sig, env, &scope, &d.text);
-    (diags, deps, Some(ann))
+    let scope = scope_of(&files[d.file as usize])?;
+    Some(check::check_body(def, sig, env, &scope, &d.text))
 }
 
 fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
@@ -290,12 +289,13 @@ impl Workspace {
             })
         };
         let mut iface_deps = Vec::with_capacity(n);
-        for (id, (iface, diags, deps)) in resolved.into_iter().enumerate() {
-            ws.ifaces[id] = iface;
+        for (id, out) in resolved.into_iter().enumerate() {
+            ws.ifaces[id] = out.iface;
             if let Some(e) = ws.defs[id].as_mut() {
-                e.iface_diags = diags;
+                e.iface_diags = out.diags;
+                e.iface_refs = out.refs;
             }
-            iface_deps.push(deps);
+            iface_deps.push(out.deps);
         }
         timings.ifaces = t.elapsed();
 
@@ -315,16 +315,10 @@ impl Workspace {
         timings.bodies = t.elapsed();
 
         let t = Instant::now();
-        for (id, ((diags, body_deps, ann), iface_deps)) in
-            checked.into_iter().zip(iface_deps).enumerate()
-        {
+        for (id, (body, iface_deps)) in checked.into_iter().zip(iface_deps).enumerate() {
             let id = id as SymbolId;
             ws.set_deps(id, Phase::Iface, iface_deps);
-            ws.set_deps(id, Phase::Body, body_deps);
-            if let Some(e) = ws.defs[id as usize].as_mut() {
-                e.body_diags = diags;
-                e.ann = ann.map(Arc::new);
-            }
+            ws.apply_body(id, body);
         }
         timings.index = t.elapsed();
         (ws, timings)
@@ -502,7 +496,7 @@ impl Workspace {
 
     /// Re-resolves one signature. Returns true when the resolved signature changed.
     fn resolve_one(&mut self, id: SymbolId) -> bool {
-        let (iface, diags, deps) = {
+        let out = {
             let env = Env {
                 modules: &self.modules,
                 headers: &self.headers,
@@ -511,12 +505,13 @@ impl Workspace {
             };
             resolve_entry(self.defs[id as usize].as_ref(), &self.files, &env)
         };
-        self.set_deps(id, Phase::Iface, deps);
+        self.set_deps(id, Phase::Iface, out.deps);
         if let Some(e) = self.defs[id as usize].as_mut() {
-            e.iface_diags = diags;
+            e.iface_diags = out.diags;
+            e.iface_refs = out.refs;
         }
-        let changed = self.ifaces[id as usize] != iface;
-        self.ifaces[id as usize] = iface;
+        let changed = self.ifaces[id as usize] != out.iface;
+        self.ifaces[id as usize] = out.iface;
         changed
     }
 
@@ -534,13 +529,26 @@ impl Workspace {
                 check_entry(id, defs[id as usize].as_ref(), files, &env)
             })
         };
-        for (&id, (diags, deps, ann)) in ids.iter().zip(results) {
-            self.set_deps(id, Phase::Body, deps);
-            self.code[id as usize] = OnceLock::new();
-            if let Some(e) = self.defs[id as usize].as_mut() {
-                e.body_diags = diags;
-                e.ann = ann.map(Arc::new);
-            }
+        for (&id, body) in ids.iter().zip(results) {
+            self.apply_body(id, body);
+        }
+    }
+
+    fn apply_body(&mut self, id: SymbolId, body: Option<BodyOut>) {
+        // Annotations exist only for a body that was actually checked.
+        let checked = body.is_some();
+        let body = body.unwrap_or_default();
+        let has_body = checked
+            && self.defs[id as usize]
+                .as_ref()
+                .and_then(|e| e.parsed.as_ref())
+                .is_some_and(|d| matches!(&d.kind, DefKind::Function(f) if !f.is_extern));
+        self.set_deps(id, Phase::Body, body.deps);
+        self.code[id as usize] = OnceLock::new();
+        if let Some(e) = self.defs[id as usize].as_mut() {
+            e.body_diags = body.diags;
+            e.body_refs = body.refs;
+            e.ann = has_body.then(|| Arc::new(body.ann));
         }
     }
 
@@ -608,6 +616,12 @@ impl Workspace {
 
     /// Appends a new definition to a file.
     pub fn add_def(&mut self, file: FileId, text: String) -> (SymbolId, EditStats) {
+        let at = self.files[file as usize].chunks.len();
+        self.insert_def(file, at, text)
+    }
+
+    /// Inserts a new definition at position `at` in a file.
+    pub fn insert_def(&mut self, file: FileId, at: usize, text: String) -> (SymbolId, EditStats) {
         let parsed = parse_def(&text);
         let id = self.defs.len() as SymbolId;
         let header = self.header_for(file, parsed.name.as_ref(), parsed.shape);
@@ -624,7 +638,8 @@ impl Workspace {
         self.iface_dependents.push(Vec::new());
         self.body_dependents.push(Vec::new());
         self.code.push(OnceLock::new());
-        self.files[file as usize].chunks.push(id);
+        let chunks = &mut self.files[file as usize].chunks;
+        chunks.insert(at.min(chunks.len()), id);
         let mut resolve = vec![id];
         let mut check = vec![id];
         if let Some(h) = &header {
@@ -725,6 +740,45 @@ impl Workspace {
             h.write(self.file_text(i as FileId).as_bytes());
         }
         format!("{:016x}", h.finish())
+    }
+
+    /// Every place that names `id`: the definition that contains the name, and its span.
+    pub fn references_to(&self, id: SymbolId) -> Vec<(SymbolId, Span)> {
+        let mut holders: Vec<SymbolId> = self.iface_dependents[id as usize]
+            .iter()
+            .chain(&self.body_dependents[id as usize])
+            .copied()
+            .collect();
+        holders.push(id);
+        holders.sort_unstable();
+        holders.dedup();
+        let mut out = Vec::new();
+        for h in holders {
+            let Some(e) = &self.defs[h as usize] else {
+                continue;
+            };
+            let mut spans: Vec<Span> = e
+                .iface_refs
+                .iter()
+                .chain(&e.body_refs)
+                .filter(|(_, s)| *s == id)
+                .map(|(span, _)| *span)
+                .collect();
+            spans.sort_by_key(|s| s.start);
+            spans.dedup();
+            out.extend(spans.into_iter().map(|s| (h, s)));
+        }
+        out
+    }
+
+    /// The position of a definition in its file.
+    pub fn position_in_file(&self, id: SymbolId) -> Option<(FileId, usize)> {
+        let file = self.defs.get(id as usize)?.as_ref()?.file;
+        let pos = self.files[file as usize]
+            .chunks
+            .iter()
+            .position(|&c| c == id)?;
+        Some((file, pos))
     }
 
     pub fn lookup(&self, module: &str, name: &str) -> Option<SymbolId> {

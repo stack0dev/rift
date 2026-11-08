@@ -38,3 +38,20 @@ pub fn line_col(text: &str, offset: u32) -> (u32, u32) {
 pub fn count_newlines(text: &str) -> u32 {
     text.bytes().filter(|&b| b == b'\n').count() as u32
 }
+
+/// The byte offset of a 1-based line and character column. Positions past the end of a
+/// line or of the text clamp to that end.
+pub fn offset_of(text: &str, line: u32, col: u32) -> usize {
+    let mut start = 0;
+    for _ in 1..line {
+        match text[start..].find('\n') {
+            Some(i) => start += i + 1,
+            None => return text.len(),
+        }
+    }
+    let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+    text[start..line_end]
+        .char_indices()
+        .nth(col.saturating_sub(1) as usize)
+        .map_or(line_end, |(i, _)| start + i)
+}

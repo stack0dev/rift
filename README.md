@@ -3,8 +3,8 @@
 A programming language for AI agents. The compiler checks a program fast enough that an
 agent gets feedback after every edit.
 
-Status: v0.0.1. The checker and a bytecode interpreter work, with record and replay of
-effects. See `docs/plan.md` for the full plan and `docs/guide.md` for the language as
+Status: v0.0.1. The checker, a bytecode interpreter with record and replay of effects,
+and an MCP server for agents work. See `docs/plan.md` for the full plan and `docs/guide.md` for the language as
 it exists today.
 
 ## Commands
@@ -21,6 +21,19 @@ cargo build --release
 cargo test
 ```
 
+## Use it from an agent
+
+`rift mcp DIR` is an MCP server over stdio for the project in DIR. It starts one daemon
+per project; every agent session on that project shares it.
+
+```sh
+claude mcp add rift -- /path/to/rift mcp /path/to/project
+```
+
+The tools are listed in `docs/guide.md`. Edits are optimistic transactions: each change
+names the revision it read, and a stale revision changes nothing. `rift daemon --stop
+DIR` stops the daemon; it also stops after an hour without a client.
+
 ## Latency
 
 `rift bench --defs 100000` on an M-series Mac with 28 threads. The generated program
@@ -33,10 +46,13 @@ has 100,003 definitions in 500 modules, 1.19 million lines.
 | Body edit, p99 | under 10 ms | 0.011 ms |
 | Signature edit, p99 | | 0.016 ms |
 | Union variant added, p99 | | 0.032 ms |
-| Edit with a typo, 100k names in one module, p99 | under 10 ms | 5.5 ms |
+| Edit with a typo, 100k names in one module, p99 | under 10 ms | 5.7 ms |
+| `rift_edit` transaction on disk (500 files), p99 | under 10 ms | 3.1 ms |
 
-Edit times are for the in-process store: re-parse, re-check, and dependency update.
-They do not include a daemon round trip, because there is no daemon yet.
+Edit times are for the in-process store: re-parse, re-check, and dependency update. The
+transaction time also covers the revision check, the scan for outside changes, comparing
+errors, writing the file, and the journal entry. It does not include the socket round
+trip to the daemon.
 
 ## Interpreter
 
@@ -73,6 +89,11 @@ will need a tracing collector.
 | `src/vm.rs` | Interpreter |
 | `src/host.rs` | Effects, traces, record and replay |
 | `src/value.rs` | Run-time values |
+| `src/project.rs` | Files, revisions, transactions, rename, journal |
+| `src/tools.rs` | The agent tools |
+| `src/daemon.rs` | Per-project daemon over a Unix socket |
+| `src/mcp.rs` | MCP server over stdio |
+| `src/report.rs` | Diagnostics as JSON |
 | `src/synth.rs` | Generated programs for benchmarks |
 | `src/bench.rs` | Latency benchmark |
 | `src/prelude.rift` | Built-in declarations |
@@ -82,6 +103,7 @@ will need a tracing collector.
 | `tests/run.rs` | Program semantics, run-time errors, record and replay |
 | `tests/review_phase1.rs` | Regression tests for the phase 1 review |
 | `tests/review_phase2.rs` | Regression tests for the phase 2 review |
+| `tests/project.rs` | Transactions, rename, file sync, tools, two MCP sessions |
 
 ## Tests that matter most
 

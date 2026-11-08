@@ -68,6 +68,18 @@ impl Series {
         }
     }
 
+    /// Percentiles only, for series that do not count re-checked definitions.
+    fn times_line(&mut self, label: &str) -> String {
+        self.times.sort_unstable();
+        format!(
+            "{label:<22} n={:<5} p50 {:>10}  p99 {:>10}  max {:>10}\n",
+            self.times.len(),
+            ms(percentile(&self.times, 50)),
+            ms(percentile(&self.times, 99)),
+            ms(self.times.last().copied().unwrap_or_default()),
+        )
+    }
+
     fn line(&mut self, label: &str) -> String {
         self.times.sort_unstable();
         let n = self.stats.len().max(1);
@@ -230,6 +242,71 @@ pub fn run(defs: usize, edits: usize, threads: usize) -> Report {
     }
     let _ = writeln!(out, "\nWorst case: {defs} functions in one module");
     out.push_str(&typo.line("edit with a typo"));
+    drop(big);
+
+    match project_edits(defs, edits, threads) {
+        Ok((text, good)) => {
+            out.push_str(&text);
+            ok &= good;
+        }
+        Err(e) => {
+            ok = false;
+            let _ = writeln!(out, "\nFAIL: project bench: {e}");
+        }
+    }
     let _ = writeln!(out, "\n{}", if ok { "OK" } else { "FAIL" });
     Report { text: out, ok }
+}
+
+/// Times `rift_edit` transactions on a generated project on disk: revision checks, the
+/// edit, error comparison, writing the file, and the journal entry.
+fn project_edits(defs: usize, edits: usize, threads: usize) -> Result<(String, bool), String> {
+    use crate::project::{Op, Project, TxOptions};
+    let dir = std::env::temp_dir().join(format!("rift-bench-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let files = synth::generate(defs, 1);
+    for (name, text) in &files {
+        std::fs::write(dir.join(name), text).map_err(|e| e.to_string())?;
+    }
+    let start = Instant::now();
+    let mut project = Project::load(&dir, threads)?;
+    let load = start.elapsed();
+    let opts = TxOptions {
+        author: "bench".into(),
+        ..TxOptions::default()
+    };
+    let mut rng = Rng::new(11);
+    let mut series = Series::new();
+    let mut ok = true;
+    for _ in 0..edits {
+        let m = rng.range(0, files.len() as u64);
+        let i = rng.range(0, (FUNCTIONS / 5) as u64) * 5;
+        let symbol = format!("m{m}.f{i}");
+        let id = project
+            .resolve(&symbol)
+            .ok_or("generated function is missing")?;
+        let op = Op::Replace {
+            text: bump_multiplier(project.ws.def_text(id)),
+            expected: project.revision(&symbol).unwrap_or(0),
+            symbol,
+        };
+        let start = Instant::now();
+        let r = project.transact(vec![op], &opts)?;
+        series.times.push(start.elapsed());
+        ok &= r.committed && r.errors == 0;
+    }
+    let mut text = format!(
+        "\nProject on disk ({} files): load {}\n",
+        files.len(),
+        ms(load)
+    );
+    text.push_str(&series.times_line("rift_edit transaction"));
+    // Remove what the bench wrote, file by file.
+    for (name, _) in &files {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    let _ = std::fs::remove_file(dir.join(".rift").join("journal.jsonl"));
+    let _ = std::fs::remove_dir(dir.join(".rift"));
+    let _ = std::fs::remove_dir(&dir);
+    Ok((text, ok))
 }

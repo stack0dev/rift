@@ -395,3 +395,54 @@ pub fn run(
         }
     }
 }
+
+/// The function to run: `spec` as `module.function`, or the only `main` outside the
+/// prelude. It must take no parameters and return `Unit`.
+pub fn find_entry(ws: &Workspace, spec: Option<&str>) -> Result<SymbolId, String> {
+    let id = match spec {
+        Some(spec) => {
+            let (m, n) = spec
+                .split_once('.')
+                .ok_or("write the entry as module.function")?;
+            ws.lookup(m, n)
+                .ok_or(format!("there is no function `{n}` in module `{m}`"))?
+        }
+        None => {
+            let mains: Vec<SymbolId> = ws
+                .functions_named("main")
+                .into_iter()
+                .filter(|&id| {
+                    Some(
+                        ws.headers[id as usize]
+                            .as_ref()
+                            .map_or(u32::MAX, |h| h.module),
+                    ) != ws.prelude
+                })
+                .collect();
+            match mains.as_slice() {
+                [] => {
+                    return Err(
+                        "there is no function named `main`; name an entry as module.function"
+                            .into(),
+                    );
+                }
+                [one] => *one,
+                many => {
+                    let names: Vec<String> = many.iter().map(|&id| ws.qualified_name(id)).collect();
+                    return Err(format!(
+                        "more than one module has `main` ({}); name an entry as module.function",
+                        names.join(", ")
+                    ));
+                }
+            }
+        }
+    };
+    match &ws.ifaces[id as usize] {
+        Some(Iface::Function(sig)) if sig.params.is_empty() && sig.ret == Ty::Unit => Ok(id),
+        Some(Iface::Function(_)) => Err(format!(
+            "the entry `{}` must take no parameters and return Unit",
+            ws.qualified_name(id)
+        )),
+        _ => Err(format!("`{}` is not a function", ws.qualified_name(id))),
+    }
+}

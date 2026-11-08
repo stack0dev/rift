@@ -1,0 +1,649 @@
+//! The tools agents call through MCP. Each tool takes JSON arguments and returns JSON.
+//! The daemon runs them one at a time against one `Project`.
+
+use std::fs;
+use std::sync::OnceLock;
+
+use crate::ast::Shape;
+use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
+use crate::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use crate::json::{self, Json};
+use crate::project::{Op, Project, TxOptions, TxResult};
+use crate::report;
+use crate::store::{Location, Workspace};
+use crate::vm::{self, Limits};
+
+/// Tool names, descriptions, and input schemas, as MCP lists them.
+const DEFINITIONS: &str = r#"[
+{"name":"rift_guide","description":"Return the Rift language guide for this version. Read it before you write Rift code.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+{"name":"rift_status","description":"Return the project root, the snapshot number, and the counts of files, definitions, and errors.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+{"name":"rift_diagnostics","description":"Return the current errors. Each error has an id for rift_fix and repairs that you can apply.","inputSchema":{"type":"object","properties":{"file":{"type":"string","description":"Only errors in this file."},"symbol":{"type":"string","description":"Only errors in this definition, as module.name."},"limit":{"type":"integer","description":"The most errors to return. The default is 50."}},"additionalProperties":false}},
+{"name":"rift_read","description":"Return the text and revision of definitions or of a whole file. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."}},"additionalProperties":false}},
+{"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
+{"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
+{"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
+{"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, and rename."},"text":{"type":"string","description":"The full new text. For replace, add, and write_file."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, and write_file on an existing file."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
+{"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit. Return its output, or the run-time error and the call stack.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many instructions. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."}},"additionalProperties":false}}
+]"#;
+
+pub fn definitions() -> Json {
+    static PARSED: OnceLock<Json> = OnceLock::new();
+    PARSED
+        .get_or_init(|| json::parse(DEFINITIONS).expect("the tool definitions are valid JSON"))
+        .clone()
+}
+
+const MAX_OUTPUT: usize = 64 * 1024;
+const DEFAULT_STEPS: u64 = 10_000_000;
+const MAX_STEPS: u64 = 1_000_000_000;
+
+fn obj(fields: Vec<(&str, Json)>) -> Json {
+    Json::Object(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    )
+}
+
+fn s(v: impl Into<String>) -> Json {
+    Json::Str(v.into())
+}
+
+fn n(v: impl ToString) -> Json {
+    Json::Num(v.to_string())
+}
+
+fn opt_num(v: Option<u64>) -> Json {
+    v.map_or(Json::Null, n)
+}
+
+fn arg_str<'a>(args: &'a Json, key: &str) -> Result<Option<&'a str>, String> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Str(v)) => Ok(Some(v)),
+        Some(_) => Err(format!("`{key}` must be a string")),
+    }
+}
+
+fn need_str<'a>(args: &'a Json, key: &str) -> Result<&'a str, String> {
+    arg_str(args, key)?.ok_or(format!("`{key}` is required"))
+}
+
+fn arg_u64(args: &Json, key: &str) -> Result<Option<u64>, String> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Num(v)) => v
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("`{key}` must be a whole number from 0")),
+        Some(_) => Err(format!("`{key}` must be a number")),
+    }
+}
+
+fn arg_bool(args: &Json, key: &str) -> Result<bool, String> {
+    match args.get(key) {
+        None | Some(Json::Null) => Ok(false),
+        Some(Json::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("`{key}` must be true or false")),
+    }
+}
+
+/// Runs one tool. An `Err` is a tool error; a rejected edit is a normal result.
+pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Json, String> {
+    if !matches!(args, Json::Object(_) | Json::Null) {
+        return Err("the arguments must be a JSON object".into());
+    }
+    if tool != "rift_guide" {
+        p.sync()?;
+    }
+    match tool {
+        "rift_guide" => Ok(s(crate::GUIDE)),
+        "rift_status" => Ok(status(p)),
+        "rift_diagnostics" => diagnostics(p, args),
+        "rift_read" => read(p, args),
+        "rift_context" => context(p, args),
+        "rift_search" => search(p, args),
+        "rift_references" => references(p, args),
+        "rift_edit" => edit(p, args, client),
+        "rift_fix" => fix(p, args, client),
+        "rift_run" => run(p, args),
+        other => Err(format!("there is no tool `{other}`")),
+    }
+}
+
+fn status(p: &Project) -> Json {
+    obj(vec![
+        ("root", s(p.root.display().to_string())),
+        ("snapshot", n(p.snapshot)),
+        ("files", n(p.ws.files.len().saturating_sub(1))),
+        ("definitions", n(p.ws.definition_count())),
+        ("errors", n(p.errors().len())),
+    ])
+}
+
+fn diagnostic_id(snapshot: u64, index: usize) -> String {
+    format!("{snapshot}-{index}")
+}
+
+fn diagnostics(p: &Project, args: &Json) -> Result<Json, String> {
+    let file = arg_str(args, "file")?;
+    let symbol = arg_str(args, "symbol")?;
+    let limit = arg_u64(args, "limit")?.unwrap_or(50) as usize;
+    let all = p.errors();
+    let symbol_name = symbol.map(|sym| sym.split_once('.').map_or(sym, |(_, name)| name));
+    let picked: Vec<Json> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| file.is_none_or(|f| d.at.file == f))
+        .filter(|(_, d)| symbol_name.is_none_or(|name| d.symbol.as_deref() == Some(name)))
+        .take(limit)
+        .map(|(i, d)| report::located(d, Some(&diagnostic_id(p.snapshot, i))))
+        .collect();
+    Ok(obj(vec![
+        ("snapshot", n(p.snapshot)),
+        ("errors", n(all.len())),
+        ("diagnostics", Json::Array(picked)),
+    ]))
+}
+
+fn location_json(at: &Location) -> Vec<(&'static str, Json)> {
+    vec![
+        ("file", s(at.file.clone())),
+        ("line", n(at.line)),
+        ("column", n(at.col)),
+    ]
+}
+
+fn def_json(p: &Project, symbol: &str, id: SymbolId) -> Json {
+    let kind = match p.ws.headers[id as usize].as_ref().map(|h| h.shape) {
+        Some(Shape::Function) => "function",
+        _ => "type",
+    };
+    let mut f = vec![
+        ("symbol", s(symbol)),
+        ("kind", s(kind)),
+        ("revision", opt_num(p.revision(symbol))),
+    ];
+    if let Some(at) = p.ws.locate_span(id, crate::span::Span::default()) {
+        f.extend(location_json(&at));
+    }
+    f.push(("text", s(p.ws.def_text(id))));
+    obj(f)
+}
+
+fn read(p: &Project, args: &Json) -> Result<Json, String> {
+    let file = arg_str(args, "file")?;
+    let symbols: Vec<&str> = match args.get("symbols") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => items
+            .iter()
+            .map(|i| match i {
+                Json::Str(v) => Ok(v.as_str()),
+                _ => Err("`symbols` must be a list of strings".to_string()),
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("`symbols` must be a list of strings".into()),
+    };
+    if file.is_none() && symbols.is_empty() {
+        return Err("pass `symbols` or `file`".into());
+    }
+    let mut out = Vec::new();
+    if !symbols.is_empty() {
+        let defs = symbols
+            .iter()
+            .map(|sym| match p.resolve(sym) {
+                Some(id) => def_json(p, sym, id),
+                None => obj(vec![
+                    ("symbol", s(*sym)),
+                    ("error", s("there is no such definition")),
+                ]),
+            })
+            .collect();
+        out.push(("definitions", Json::Array(defs)));
+    }
+    if let Some(path) = file {
+        let fid =
+            p.ws.file_id(path)
+                .ok_or(format!("there is no file `{path}`"))?;
+        let defs = p.ws.files[fid as usize]
+            .chunks
+            .iter()
+            .filter(|&&c| p.ws.headers[c as usize].is_some())
+            .map(|&c| {
+                let sym = p.ws.qualified_name(c);
+                let line =
+                    p.ws.locate_span(c, crate::span::Span::default())
+                        .map_or(0, |l| l.line);
+                obj(vec![
+                    ("symbol", s(sym.clone())),
+                    ("line", n(line)),
+                    ("revision", opt_num(p.revision(&sym))),
+                ])
+            })
+            .collect();
+        out.push((
+            "file",
+            obj(vec![
+                ("path", s(path)),
+                ("revision", opt_num(p.file_revision(path))),
+                ("definitions", Json::Array(defs)),
+                ("text", s(p.ws.file_text(fid))),
+            ]),
+        ));
+    }
+    Ok(obj(out))
+}
+
+fn context(p: &Project, args: &Json) -> Result<Json, String> {
+    let symbol = need_str(args, "symbol")?;
+    let id = p
+        .resolve(symbol)
+        .ok_or(format!("there is no definition `{symbol}`"))?;
+    let e = p.ws.defs[id as usize]
+        .as_ref()
+        .ok_or("the definition was removed")?;
+    let mut uses: Vec<SymbolId> = e
+        .iface_deps
+        .syms
+        .iter()
+        .chain(&e.body_deps.syms)
+        .copied()
+        .filter(|&d| d != id)
+        .collect();
+    uses.sort_unstable();
+    uses.dedup();
+    let uses = uses
+        .into_iter()
+        .map(|d| {
+            obj(vec![
+                ("symbol", s(p.ws.qualified_name(d))),
+                ("signature", s(p.signature_text(d))),
+            ])
+        })
+        .collect();
+    let mut used_by: Vec<String> =
+        p.ws.references_to(id)
+            .into_iter()
+            .map(|(holder, _)| holder)
+            .filter(|&h| h != id)
+            .map(|h| p.ws.qualified_name(h))
+            .collect();
+    used_by.sort();
+    used_by.dedup();
+    let total = used_by.len();
+    used_by.truncate(100);
+    Ok(obj(vec![
+        ("definition", def_json(p, symbol, id)),
+        ("uses", Json::Array(uses)),
+        (
+            "used_by",
+            Json::Array(used_by.into_iter().map(Json::Str).collect()),
+        ),
+        ("used_by_count", n(total)),
+    ]))
+}
+
+/// A type as Rift source writes it.
+pub fn type_text(ws: &Workspace, t: &Ty, tparams: &[Box<str>]) -> String {
+    let name = |id: SymbolId| {
+        ws.headers[id as usize]
+            .as_ref()
+            .map_or("?".to_string(), |h| h.name.to_string())
+    };
+    match t {
+        Ty::Unit => "Unit".into(),
+        Ty::Bool => "Bool".into(),
+        Ty::Text => "Text".into(),
+        Ty::F64 => "F64".into(),
+        Ty::Int(k) => k.name().into(),
+        Ty::Named(id, args) if args.is_empty() => name(*id),
+        Ty::Named(id, args) => {
+            let a: Vec<String> = args.iter().map(|x| type_text(ws, x, tparams)).collect();
+            format!("{}<{}>", name(*id), a.join(", "))
+        }
+        Ty::Option(x) => format!("Option<{}>", type_text(ws, x, tparams)),
+        Ty::Result(a, b) => format!(
+            "Result<{}, {}>",
+            type_text(ws, a, tparams),
+            type_text(ws, b, tparams)
+        ),
+        Ty::List(x) => format!("List<{}>", type_text(ws, x, tparams)),
+        Ty::Param(i) => tparams
+            .get(*i as usize)
+            .map_or("?".into(), |p| p.to_string()),
+        Ty::Error => "?".into(),
+    }
+}
+
+fn normalize_type(t: &str) -> String {
+    t.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+fn search(p: &Project, args: &Json) -> Result<Json, String> {
+    let query = arg_str(args, "query")?.map(str::to_lowercase);
+    let kind = arg_str(args, "kind")?;
+    let returns = arg_str(args, "returns")?.map(normalize_type);
+    let takes = arg_str(args, "takes")?.map(normalize_type);
+    let effect = match arg_str(args, "effect")? {
+        Some(e) => Some(
+            Effects::from_name(e).ok_or(format!("the effects are: {}", EFFECT_NAMES.join(", ")))?,
+        ),
+        None => None,
+    };
+    let limit = arg_u64(args, "limit")?.unwrap_or(20) as usize;
+    let mut hits: Vec<(usize, String, SymbolId)> = Vec::new();
+    for id in 0..p.ws.headers.len() as SymbolId {
+        let Some(h) = &p.ws.headers[id as usize] else {
+            continue;
+        };
+        if Some(h.module) == p.ws.prelude
+            && query.is_none()
+            && returns.is_none()
+            && takes.is_none()
+            && effect.is_none()
+        {
+            continue;
+        }
+        let is_fn = h.shape == Shape::Function;
+        if kind == Some("function") && !is_fn || kind == Some("type") && is_fn {
+            continue;
+        }
+        let sig = match &p.ws.ifaces[id as usize] {
+            Some(Iface::Function(sig)) => Some(sig),
+            _ => None,
+        };
+        if returns.is_some() || takes.is_some() || effect.is_some() {
+            let Some(sig) = sig else { continue };
+            if let Some(r) = &returns
+                && normalize_type(&type_text(&p.ws, &sig.ret, &sig.tparams)) != *r
+            {
+                continue;
+            }
+            if let Some(t) = &takes
+                && !sig
+                    .params
+                    .iter()
+                    .any(|(_, pt)| normalize_type(&type_text(&p.ws, pt, &sig.tparams)) == *t)
+            {
+                continue;
+            }
+            if let Some(e) = effect
+                && !sig.effects.contains(e)
+            {
+                continue;
+            }
+        }
+        // Rank: exact name, then name contains the query, then a close spelling.
+        let rank = match &query {
+            None => 0,
+            Some(q) => {
+                let name = h.name.to_lowercase();
+                if name == *q {
+                    0
+                } else if name.contains(q.as_str()) {
+                    1
+                } else if crate::check::edit_distance(&name, q) <= 2 {
+                    2
+                } else {
+                    continue;
+                }
+            }
+        };
+        hits.push((rank, p.ws.qualified_name(id), id));
+    }
+    hits.sort();
+    let total = hits.len();
+    let results = hits
+        .into_iter()
+        .take(limit)
+        .map(|(_, sym, id)| {
+            obj(vec![
+                ("symbol", s(sym.clone())),
+                ("revision", opt_num(p.revision(&sym))),
+                ("signature", s(p.signature_text(id))),
+            ])
+        })
+        .collect();
+    Ok(obj(vec![
+        ("total", n(total)),
+        ("results", Json::Array(results)),
+    ]))
+}
+
+fn references(p: &Project, args: &Json) -> Result<Json, String> {
+    let symbol = need_str(args, "symbol")?;
+    let id = p
+        .resolve(symbol)
+        .ok_or(format!("there is no definition `{symbol}`"))?;
+    let refs =
+        p.ws.references_to(id)
+            .into_iter()
+            .map(|(holder, span)| {
+                let mut f = vec![("in", s(p.ws.qualified_name(holder)))];
+                if let Some(at) = p.ws.locate_span(holder, span) {
+                    f.extend(location_json(&at));
+                }
+                obj(f)
+            })
+            .collect();
+    Ok(obj(vec![
+        ("symbol", s(symbol)),
+        ("references", Json::Array(refs)),
+    ]))
+}
+
+fn parse_op(j: &Json) -> Result<Op, String> {
+    let op = need_str(j, "op")?;
+    let expected =
+        || arg_u64(j, "expected_revision")?.ok_or(format!("`{op}` needs `expected_revision`"));
+    Ok(match op {
+        "replace" => Op::Replace {
+            symbol: need_str(j, "symbol")?.to_string(),
+            text: need_str(j, "text")?.to_string(),
+            expected: expected()?,
+        },
+        "add" => Op::Add {
+            file: arg_str(j, "file")?.map(str::to_string),
+            module: arg_str(j, "module")?.map(str::to_string),
+            after: arg_str(j, "after")?.map(str::to_string),
+            text: need_str(j, "text")?.to_string(),
+        },
+        "remove" => Op::Remove {
+            symbol: need_str(j, "symbol")?.to_string(),
+            expected: expected()?,
+        },
+        "rename" => Op::Rename {
+            symbol: need_str(j, "symbol")?.to_string(),
+            new_name: need_str(j, "new_name")?.to_string(),
+            expected: expected()?,
+        },
+        "write_file" => Op::WriteFile {
+            file: need_str(j, "file")?.to_string(),
+            text: need_str(j, "text")?.to_string(),
+            expected: arg_u64(j, "expected_revision")?,
+        },
+        other => {
+            return Err(format!(
+                "unknown change `{other}`; use replace, add, remove, rename, or write_file"
+            ));
+        }
+    })
+}
+
+fn tx_json(r: &TxResult) -> Json {
+    let conflicts = r
+        .conflicts
+        .iter()
+        .map(|c| {
+            obj(vec![
+                ("target", s(c.target.clone())),
+                ("expected_revision", opt_num(c.expected)),
+                ("current_revision", opt_num(c.current)),
+                (
+                    "current_text",
+                    c.current_text.clone().map_or(Json::Null, Json::Str),
+                ),
+            ])
+        })
+        .collect();
+    let revisions = r
+        .revisions
+        .iter()
+        .map(|(sym, rev)| {
+            obj(vec![
+                ("symbol", s(sym.clone())),
+                ("revision", opt_num(*rev)),
+            ])
+        })
+        .collect();
+    obj(vec![
+        ("committed", Json::Bool(r.committed)),
+        ("snapshot", n(r.snapshot)),
+        ("reason", r.reason.clone().map_or(Json::Null, Json::Str)),
+        ("conflicts", Json::Array(conflicts)),
+        ("errors", n(r.errors)),
+        ("fixed", n(r.fixed)),
+        (
+            "new_errors",
+            Json::Array(
+                r.new_errors
+                    .iter()
+                    .map(|d| report::located(d, None))
+                    .collect(),
+            ),
+        ),
+        ("revisions", Json::Array(revisions)),
+    ])
+}
+
+fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
+    let changes = match args.get("changes") {
+        Some(Json::Array(items)) => items.iter().map(parse_op).collect::<Result<Vec<_>, _>>()?,
+        _ => return Err("`changes` must be a list".into()),
+    };
+    let opts = TxOptions {
+        dry_run: arg_bool(args, "dry_run")?,
+        reject_new_errors: arg_bool(args, "reject_new_errors")?,
+        author: arg_str(args, "author")?.unwrap_or(client).to_string(),
+    };
+    Ok(tx_json(&p.transact(changes, &opts)?))
+}
+
+fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
+    let id = need_str(args, "diagnostic")?;
+    let index = arg_u64(args, "repair")?.unwrap_or(0) as usize;
+    let (snap, i) = id
+        .split_once('-')
+        .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<usize>().ok()?)))
+        .ok_or(format!("`{id}` is not a diagnostic id"))?;
+    if snap != p.snapshot {
+        return Err(format!(
+            "the project changed since `{id}` was reported (now at snapshot {}); call rift_diagnostics again",
+            p.snapshot
+        ));
+    }
+    let errors = p.errors();
+    let d = errors
+        .get(i)
+        .ok_or(format!("there is no diagnostic `{id}`"))?;
+    let repair = d
+        .repairs
+        .get(index)
+        .ok_or(format!("`{id}` has no repair {index}"))?;
+    let ops = p.repair_ops(&repair.edits)?;
+    let opts = TxOptions {
+        dry_run: arg_bool(args, "dry_run")?,
+        reject_new_errors: false,
+        author: client.to_string(),
+    };
+    Ok(tx_json(&p.transact(ops, &opts)?))
+}
+
+fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
+    let errors = p.errors().len();
+    if errors > 0 {
+        return Err(format!(
+            "the project has {errors} error(s); fix them before running"
+        ));
+    }
+    let entry = vm::find_entry(&p.ws, arg_str(args, "entry")?)?;
+    let max_steps = arg_u64(args, "max_steps")?
+        .unwrap_or(DEFAULT_STEPS)
+        .min(MAX_STEPS);
+    let limits = Limits {
+        max_steps: Some(max_steps),
+    };
+    let record = arg_bool(args, "record")?;
+    let mut output = Vec::new();
+    let mut trace_file = None;
+    let result = match arg_str(args, "replay")? {
+        Some(path) => {
+            if path.starts_with('/') || path.split('/').any(|c| c == "..") {
+                return Err("`replay` must be a path inside the project".into());
+            }
+            let text = fs::read_to_string(p.root.join(path))
+                .map_err(|e| format!("cannot read `{path}`: {e}"))?;
+            let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
+            let mut host = ReplayHost::new(&mut output, trace);
+            vm::run(&p.ws, entry, Vec::new(), &mut host, limits)
+        }
+        None => {
+            let mut host = LiveHost::new(&mut output, record);
+            let result = vm::run(&p.ws, entry, Vec::new(), &mut host, limits);
+            if let Some(entries) = host.recorded.take() {
+                let trace = Trace {
+                    entry: p.ws.qualified_name(entry),
+                    program: p.ws.program_hash(),
+                    entries,
+                };
+                let ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis());
+                let rel = format!(".rift/traces/{ms}-{}.trace", trace_counter());
+                let abs = p.root.join(&rel);
+                if let Some(dir) = abs.parent() {
+                    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                }
+                fs::write(&abs, write_trace(&trace))
+                    .map_err(|e| format!("cannot write the trace: {e}"))?;
+                trace_file = Some(rel);
+            }
+            result
+        }
+    };
+    let truncated = output.len() > MAX_OUTPUT;
+    output.truncate(MAX_OUTPUT);
+    let mut f = vec![
+        ("ok", Json::Bool(result.is_ok())),
+        ("output", s(String::from_utf8_lossy(&output).into_owned())),
+        ("output_truncated", Json::Bool(truncated)),
+    ];
+    if let Err(trap) = &result {
+        f.push(("error", s(trap.message.clone())));
+        let frames = trap
+            .frames
+            .iter()
+            .map(|(id, span)| {
+                let mut fr = vec![("function", s(p.ws.qualified_name(*id)))];
+                if let Some(at) = p.ws.locate_span(*id, *span) {
+                    fr.extend(location_json(&at));
+                }
+                obj(fr)
+            })
+            .collect();
+        f.push(("trace", Json::Array(frames)));
+    }
+    if let Some(t) = trace_file {
+        f.push(("trace_file", s(t)));
+    }
+    Ok(obj(f))
+}
+
+/// A number that changes on every call, to keep trace file names unique.
+fn trace_counter() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}

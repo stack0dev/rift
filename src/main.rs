@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use rift::check::{Iface, SymbolId, Ty};
 use rift::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use rift::json;
 use rift::par::default_threads;
@@ -22,6 +21,12 @@ Commands:
       --replay FILE   Replay a trace: effects return recorded results
       --max-steps N   Stop after N instructions
       --json          Print a run-time error as JSON on stderr
+  mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
+                      (starts the project's daemon if needed)
+  daemon [DIR]        Run the project's daemon in the foreground
+      --stop          Stop the running daemon
+      --idle-minutes N
+                      Stop after N minutes without a client (default 60)
   gen --defs N --out DIR
                       Write a generated program with about N definitions
   bench [--defs N] [--edits K]
@@ -124,62 +129,6 @@ fn human(d: &Located) -> String {
     s
 }
 
-fn located_json(out: &mut String, d: &Located) {
-    let mut first = true;
-    out.push('{');
-    json::field_str(out, &mut first, "code", d.code);
-    json::field_str(out, &mut first, "severity", "error");
-    json::field_str(out, &mut first, "message", &d.message);
-    json::field_str(out, &mut first, "file", &d.at.file);
-    json::field_num(out, &mut first, "line", d.at.line);
-    json::field_num(out, &mut first, "column", d.at.col);
-    json::field_num(out, &mut first, "end_line", d.at.end_line);
-    json::field_num(out, &mut first, "end_column", d.at.end_col);
-    json::key(out, &mut first, "symbol");
-    match &d.symbol {
-        Some(s) => json::string(out, s),
-        None => out.push_str("null"),
-    }
-    json::key(out, &mut first, "notes");
-    out.push('[');
-    for (i, n) in d.notes.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        json::string(out, n);
-    }
-    out.push(']');
-    json::key(out, &mut first, "repairs");
-    out.push('[');
-    for (i, r) in d.repairs.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        let mut rf = true;
-        out.push('{');
-        json::field_str(out, &mut rf, "kind", r.kind);
-        json::field_str(out, &mut rf, "title", &r.title);
-        json::key(out, &mut rf, "edits");
-        out.push('[');
-        for (j, e) in r.edits.iter().enumerate() {
-            if j > 0 {
-                out.push(',');
-            }
-            let mut ef = true;
-            out.push('{');
-            json::field_str(out, &mut ef, "file", &e.at.file);
-            json::field_num(out, &mut ef, "line", e.at.line);
-            json::field_num(out, &mut ef, "column", e.at.col);
-            json::field_num(out, &mut ef, "end_line", e.at.end_line);
-            json::field_num(out, &mut ef, "end_column", e.at.end_col);
-            json::field_str(out, &mut ef, "text", &e.text);
-            out.push('}');
-        }
-        out.push_str("]}");
-    }
-    out.push_str("]}");
-}
-
 /// Reads every `.rift` file under the given paths (default: the current directory).
 fn read_inputs(positional: &[String]) -> Result<Vec<(String, String)>, String> {
     let roots = if positional.is_empty() {
@@ -206,54 +155,6 @@ fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
         .into_iter()
         .filter(|d| d.at.file != PRELUDE_PATH)
         .collect()
-}
-
-fn find_entry(ws: &Workspace, spec: Option<&str>) -> Result<SymbolId, String> {
-    let id = match spec {
-        Some(spec) => {
-            let (m, n) = spec
-                .split_once('.')
-                .ok_or("--entry needs the form module.function")?;
-            ws.lookup(m, n)
-                .ok_or(format!("there is no function `{n}` in module `{m}`"))?
-        }
-        None => {
-            let mains: Vec<SymbolId> = ws
-                .functions_named("main")
-                .into_iter()
-                .filter(|&id| {
-                    Some(
-                        ws.headers[id as usize]
-                            .as_ref()
-                            .map_or(u32::MAX, |h| h.module),
-                    ) != ws.prelude
-                })
-                .collect();
-            match mains.as_slice() {
-                [] => {
-                    return Err(
-                        "there is no function named `main`; pass --entry module.function".into(),
-                    );
-                }
-                [one] => *one,
-                many => {
-                    let names: Vec<String> = many.iter().map(|&id| ws.qualified_name(id)).collect();
-                    return Err(format!(
-                        "more than one module has `main` ({}); pass --entry module.function",
-                        names.join(", ")
-                    ));
-                }
-            }
-        }
-    };
-    match &ws.ifaces[id as usize] {
-        Some(Iface::Function(sig)) if sig.params.is_empty() && sig.ret == Ty::Unit => Ok(id),
-        Some(Iface::Function(_)) => Err(format!(
-            "the entry `{}` must take no parameters and return Unit",
-            ws.qualified_name(id)
-        )),
-        _ => Err(format!("`{}` is not a function", ws.qualified_name(id))),
-    }
 }
 
 fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
@@ -308,7 +209,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         }
         return Err(format!("{} error(s); fix them before running", diags.len()));
     }
-    let entry = find_entry(&ws, args.value("entry"))?;
+    let entry = vm::find_entry(&ws, args.value("entry"))?;
     let limits = Limits {
         max_steps: match args.value("max-steps") {
             Some(_) => Some(args.num("max-steps", 0)? as u64),
@@ -381,7 +282,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             if i > 0 {
                 out.push(',');
             }
-            located_json(&mut out, d);
+            out.push_str(&rift::report::located(d, None).to_string());
         }
         out.push_str("]}");
         println!("{out}");
@@ -412,6 +313,35 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     } else {
         ExitCode::FAILURE
     })
+}
+
+fn project_dir(args: &Args) -> &Path {
+    Path::new(args.positional.first().map_or(".", String::as_str))
+}
+
+fn cmd_mcp(raw: &[String]) -> Result<ExitCode, String> {
+    let args = Args::parse(raw, &[])?;
+    rift::mcp::serve_stdio(project_dir(&args))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_daemon(raw: &[String]) -> Result<ExitCode, String> {
+    let args = Args::parse(raw, &["threads", "idle-minutes"])?;
+    let dir = project_dir(&args);
+    if args.has("stop") {
+        let mut client = rift::daemon::Client::connect(dir, false)?;
+        client.call(
+            rift::daemon::SHUTDOWN,
+            &json::Json::Object(Vec::new()),
+            "cli",
+        )??;
+        println!("stopped");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let threads = args.num("threads", default_threads())?;
+    let idle = std::time::Duration::from_secs(args.num("idle-minutes", 60)? as u64 * 60);
+    rift::daemon::serve(dir, threads, idle)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_gen(raw: &[String]) -> Result<ExitCode, String> {
@@ -450,6 +380,8 @@ fn main() -> ExitCode {
     let result = match raw.first().map(String::as_str) {
         Some("check") => cmd_check(rest),
         Some("run") => cmd_run(rest),
+        Some("mcp") => cmd_mcp(rest),
+        Some("daemon") => cmd_daemon(rest),
         Some("gen") => cmd_gen(rest),
         Some("bench") => cmd_bench(rest),
         Some("guide") => {
