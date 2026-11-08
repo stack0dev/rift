@@ -651,11 +651,9 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
                 let ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis());
-                let rel = format!(".rift/traces/{ms}-{}.trace", trace_counter());
-                let abs = p.root.join(&rel);
-                if let Some(dir) = abs.parent() {
-                    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
+                let name = format!("traces/{ms}-{}.trace", trace_counter());
+                let abs = crate::project::rift_file(&p.root, &name)?;
+                let rel = format!(".rift/{name}");
                 fs::write(&abs, write_trace(&trace))
                     .map_err(|e| format!("cannot write the trace: {e}"))?;
                 trace_file = Some(rel);

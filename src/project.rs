@@ -26,6 +26,45 @@ use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
 use crate::store::{FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace};
 
+/// Resolves `rel` inside `root`. Refuses absolute paths, `..`, hidden names (unless
+/// `allow_hidden`), and symbolic links anywhere on the way.
+pub fn safe_join(root: &Path, rel: &str, allow_hidden: bool) -> Result<PathBuf, String> {
+    let bad = || format!("`{rel}` must be a relative path inside the project");
+    if rel.is_empty() || rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') {
+        return Err(bad());
+    }
+    let mut cur = root.to_path_buf();
+    for comp in rel.split('/') {
+        if comp.is_empty()
+            || comp == "."
+            || comp == ".."
+            || (!allow_hidden && comp.starts_with('.'))
+        {
+            return Err(bad());
+        }
+        cur.push(comp);
+        if let Ok(meta) = fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return Err(format!(
+                "`{rel}` goes through a symbolic link; Rift does not follow them"
+            ));
+        }
+    }
+    Ok(cur)
+}
+
+/// A file inside the project's `.rift` directory, creating the directories on the way.
+/// Refuses symbolic links, so Rift's own files never land outside the project.
+pub fn rift_file(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = safe_join(root, &format!(".rift/{name}"), true)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    }
+    // Check again: a link could have appeared while the directories were created.
+    safe_join(root, &format!(".rift/{name}"), true)
+}
+
 fn hash(text: &str) -> u64 {
     let mut h = Fnv::new();
     h.write(text.as_bytes());
@@ -378,6 +417,10 @@ impl Project {
             disk: HashMap::new(),
             dirty: false,
         };
+        if fs::symlink_metadata(p.root.join(".rift")).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err("`.rift` is a symbolic link; Rift does not follow them".into());
+        }
+        p.recover()?;
         let saved = p.read_state();
         let base = p
             .last_journal_snapshot()
@@ -388,10 +431,13 @@ impl Project {
             p.file_revisions = st.files.iter().map(|(k, (r, _))| (k.clone(), *r)).collect();
             p.file_hashes = st.files.iter().map(|(k, (_, h))| (k.clone(), *h)).collect();
         }
-        // A project with no history has handed out no revisions; it starts at 0.
-        let fresh = saved.is_none() && !p.journal_path().exists();
+        // A project with no history has handed out no revisions; it starts at 0. Its
+        // revisions are saved at once, so after a crash it is not "new" a second time.
+        let fresh = saved.is_none() && !p.journal_path()?.exists();
         if fresh {
             p.reload()?;
+            p.dirty = true;
+            p.save_state()?;
             return Ok(p);
         }
         // Whatever differs from the saved state gets the next snapshot.
@@ -404,19 +450,81 @@ impl Project {
             p.journal_disk_change(changed_files)?;
             p.dirty = true;
         }
+        p.save_state()?;
         Ok(p)
     }
 
-    fn journal_path(&self) -> PathBuf {
-        self.root.join(".rift").join("journal.jsonl")
+    /// Finishes or undoes a commit that a crash interrupted, using `.rift/commit.json`.
+    /// If the journal has the commit, the new files are put in place; otherwise the old
+    /// files come back. Either way the project is all old or all new.
+    fn recover(&self) -> Result<(), String> {
+        let intent_path = self.intent_path()?;
+        let Ok(text) = fs::read_to_string(&intent_path) else {
+            return Ok(());
+        };
+        let intent =
+            json::parse(&text).map_err(|e| format!("`.rift/commit.json` is damaged: {e}"))?;
+        let Some(Json::Str(tag)) = intent.get("tag") else {
+            return Err("`.rift/commit.json` has no tag".into());
+        };
+        let Some(Json::Array(files)) = intent.get("files") else {
+            return Err("`.rift/commit.json` has no files".into());
+        };
+        let committed = self
+            .journal_path()
+            .ok()
+            .and_then(|p| fs::read_to_string(p).ok())
+            .is_some_and(|j| {
+                j.lines().any(|l| {
+                    json::parse(l).is_ok_and(|e| e.get("commit") == Some(&Json::Str(tag.clone())))
+                })
+            });
+        for f in files {
+            let (Some(Json::Str(rel)), Some(Json::Bool(existed))) =
+                (f.get("path"), f.get("existed"))
+            else {
+                continue;
+            };
+            let abs = self.safe_path(rel, false)?;
+            let tmp = abs.with_extension(format!("rift.tmp-{tag}"));
+            let bak = abs.with_extension(format!("rift.bak-{tag}"));
+            if committed {
+                if tmp.exists() {
+                    fs::rename(&tmp, &abs)
+                        .map_err(|e| format!("cannot finish the commit for {rel}: {e}"))?;
+                }
+                let _ = fs::remove_file(&bak);
+            } else {
+                if bak.exists() {
+                    fs::rename(&bak, &abs).map_err(|e| format!("cannot restore {rel}: {e}"))?;
+                } else if !existed && !tmp.exists() {
+                    // The new file was already moved in; it was never committed.
+                    let _ = fs::remove_file(&abs);
+                }
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+        fs::remove_file(&intent_path).map_err(|e| format!("cannot remove `.rift/commit.json`: {e}"))
     }
 
-    fn state_path(&self) -> PathBuf {
-        self.root.join(".rift").join("state.json")
+    fn journal_path(&self) -> Result<PathBuf, String> {
+        rift_file(&self.root, "journal.jsonl")
+    }
+
+    fn state_path(&self) -> Result<PathBuf, String> {
+        rift_file(&self.root, "state.json")
+    }
+
+    /// Where a commit in progress is described, so a crash can be recovered.
+    fn intent_path(&self) -> Result<PathBuf, String> {
+        rift_file(&self.root, "commit.json")
     }
 
     fn last_journal_snapshot(&self) -> u64 {
-        let Ok(text) = fs::read_to_string(self.journal_path()) else {
+        let Ok(text) = self
+            .journal_path()
+            .and_then(|p| fs::read_to_string(p).map_err(|e| e.to_string()))
+        else {
             return 0;
         };
         text.lines()
@@ -429,7 +537,7 @@ impl Project {
     }
 
     fn read_state(&self) -> Option<SavedState> {
-        let text = fs::read_to_string(self.state_path()).ok()?;
+        let text = fs::read_to_string(self.state_path().ok()?).ok()?;
         let j = json::parse(&text).ok()?;
         let snapshot = match j.get("snapshot")? {
             Json::Num(n) => n.parse().ok()?,
@@ -494,10 +602,7 @@ impl Project {
                 pairs(&self.file_revisions, &self.file_hashes),
             ),
         ]);
-        let path = self.state_path();
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
+        let path = self.state_path()?;
         let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
         fs::write(&tmp, format!("{state}\n")).map_err(|e| format!("cannot save revisions: {e}"))?;
         fs::rename(&tmp, &path).map_err(|e| format!("cannot save revisions: {e}"))?;
@@ -559,29 +664,7 @@ impl Project {
     /// Resolves a path from a tool argument inside the project. Refuses absolute paths,
     /// `..`, hidden names (unless `allow_hidden`), and symbolic links anywhere on the way.
     pub fn safe_path(&self, rel: &str, allow_hidden: bool) -> Result<PathBuf, String> {
-        let bad = || format!("`{rel}` must be a relative path inside the project");
-        if rel.is_empty() || rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') {
-            return Err(bad());
-        }
-        let mut cur = self.root.clone();
-        for comp in rel.split('/') {
-            if comp.is_empty()
-                || comp == "."
-                || comp == ".."
-                || (!allow_hidden && comp.starts_with('.'))
-            {
-                return Err(bad());
-            }
-            cur.push(comp);
-            if let Ok(meta) = fs::symlink_metadata(&cur)
-                && meta.file_type().is_symlink()
-            {
-                return Err(format!(
-                    "`{rel}` goes through a symbolic link; Rift does not follow them"
-                ));
-            }
-        }
-        Ok(cur)
+        safe_join(&self.root, rel, allow_hidden)
     }
 
     /// `module.name` of every live definition, in program order.
@@ -672,10 +755,7 @@ impl Project {
     }
 
     fn append_journal(&self, entry: &Json) -> Result<(), String> {
-        let path = self.journal_path();
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        }
+        let path = self.journal_path()?;
         let mut f = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -710,6 +790,10 @@ impl Project {
         let tag = format!("{}-{}", std::process::id(), now_ms());
         let tmp_of = |abs: &Path| abs.with_extension(format!("rift.tmp-{tag}"));
         let bak_of = |abs: &Path| abs.with_extension(format!("rift.bak-{tag}"));
+        let mut entry = entry.clone();
+        if let Json::Object(fields) = &mut entry {
+            fields.push(("commit".into(), Json::Str(tag.clone())));
+        }
 
         // 1. Temporary files. A failure here has not touched any real file.
         for (k, (path, abs, fid)) in writes.iter().enumerate() {
@@ -724,7 +808,35 @@ impl Project {
                 return Err(format!("cannot write {path}: {e}"));
             }
         }
-        // 2. Swap them in, keeping the old files as hard links.
+        // 2. Describe the commit, so a crash during the swaps can be recovered on load.
+        let intent_path = self.intent_path()?;
+        let intent = Json::Object(vec![
+            ("tag".into(), Json::Str(tag.clone())),
+            (
+                "files".into(),
+                Json::Array(
+                    writes
+                        .iter()
+                        .map(|(path, abs, _)| {
+                            Json::Object(vec![
+                                ("path".into(), Json::Str(path.clone())),
+                                ("existed".into(), Json::Bool(abs.exists())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+        ]);
+        let intent_tmp = intent_path.with_extension(format!("json.tmp-{tag}"));
+        let described = fs::write(&intent_tmp, format!("{intent}\n"))
+            .and_then(|_| fs::rename(&intent_tmp, &intent_path));
+        if let Err(e) = described {
+            for (_, a, _) in &writes {
+                let _ = fs::remove_file(tmp_of(a));
+            }
+            return Err(format!("cannot describe the commit: {e}"));
+        }
+        // 3. Swap them in, keeping the old files as hard links.
         let mut swapped: Vec<(PathBuf, bool)> = Vec::new();
         let undo_swaps = |swapped: &[(PathBuf, bool)]| {
             for (abs, existed) in swapped.iter().rev() {
@@ -751,15 +863,18 @@ impl Project {
                 for (_, a, _) in &writes {
                     let _ = fs::remove_file(tmp_of(a));
                 }
+                let _ = fs::remove_file(&intent_path);
                 return Err(format!("cannot write {path}: {e}"));
             }
             swapped.push((abs.clone(), existed));
         }
-        // 3. The journal entry makes the commit final.
-        if let Err(e) = self.append_journal(entry) {
+        // 4. The journal entry makes the commit final.
+        if let Err(e) = self.append_journal(&entry) {
             undo_swaps(&swapped);
+            let _ = fs::remove_file(&intent_path);
             return Err(e);
         }
+        let _ = fs::remove_file(&intent_path);
         for (abs, existed) in &swapped {
             if *existed {
                 let _ = fs::remove_file(bak_of(abs));
@@ -849,8 +964,6 @@ impl Project {
             ));
         }
         let before = self.errors();
-        let old_refs_before =
-            self.old_version_refs(ops.iter().any(|op| matches!(op, Op::WriteFile { .. })));
         let rewrites_files = ops.iter().any(|op| match op {
             Op::WriteFile { .. } => true,
             // Adding after `module`/`import` lines without a final newline changes them.
@@ -869,6 +982,11 @@ impl Project {
             self.all_names()
         } else {
             Vec::new()
+        };
+        let old_totals_before = if rewrites_files {
+            self.old_version_totals()
+        } else {
+            HashMap::new()
         };
         let outcome = if rewrites_files {
             self.apply_by_rebuild(&ops)
@@ -908,7 +1026,7 @@ impl Project {
             for (old, new) in &touched.migrations {
                 let callers = self.resolve(old).map_or(0, |vid| {
                     self.ws
-                        .references_to(vid)
+                        .calls_to(vid)
                         .iter()
                         .filter(|(h, _)| *h != vid)
                         .count()
@@ -923,9 +1041,13 @@ impl Project {
 
         // Code may move away from old versions, never toward them.
         if !opts.allow_old_versions {
-            let after_refs = self.old_version_refs(matches!(applied, Applied::Rebuilt(_)));
-            if let Some(reason) = self.new_old_version_refs(&old_refs_before, &after_refs, &applied)
-            {
+            let violation = match &applied {
+                Applied::Incremental { touched, .. } => self.calls_to_old_versions(touched),
+                Applied::Rebuilt(_) => {
+                    self.more_calls_after_rebuild(&old_totals_before, &names_before)
+                }
+            };
+            if let Some(reason) = violation {
                 applied.roll_back(self);
                 result.reason = Some(reason);
                 return Ok(result);
@@ -1087,7 +1209,7 @@ impl Project {
         new_name: &str,
     ) -> Result<Vec<(SymbolId, String)>, String> {
         self.check_new_name(id, new_name)?;
-        self.retarget(id, new_name)
+        self.retarget(id, new_name, true)
     }
 
     /// Whether `new_name` can name the definition `id`.
@@ -1122,13 +1244,24 @@ impl Project {
 
     /// The texts of `id` and of every definition that names it, with each reference to
     /// `id` (and `id`'s own name) changed to `new_name`.
-    fn retarget(&self, id: SymbolId, new_name: &str) -> Result<Vec<(SymbolId, String)>, String> {
+    /// With `with_signatures` false, only references inside bodies change.
+    fn retarget(
+        &self,
+        id: SymbolId,
+        new_name: &str,
+        with_signatures: bool,
+    ) -> Result<Vec<(SymbolId, String)>, String> {
         let header = self.ws.headers[id as usize]
             .as_ref()
             .ok_or("the definition has no name")?;
         let module = &self.ws.modules.names[header.module as usize];
         let mut spans: HashMap<SymbolId, Vec<Span>> = HashMap::new();
-        for (holder, span) in self.ws.references_to(id) {
+        let refs = if with_signatures {
+            self.ws.references_to(id)
+        } else {
+            self.ws.calls_to(id)
+        };
+        for (holder, span) in refs {
             spans.entry(holder).or_default().push(span);
         }
         let own = self.ws.defs[id as usize]
@@ -1192,7 +1325,7 @@ impl Project {
         }
         let callers: Vec<(SymbolId, Span)> = self
             .ws
-            .references_to(id)
+            .calls_to(id)
             .into_iter()
             .filter(|(h, _)| *h != id)
             .collect();
@@ -1210,19 +1343,31 @@ impl Project {
             .find(|v| self.ws.lookup(&module, v).is_none())
             .expect("some version name is free");
         self.check_new_name(id, &version)?;
-        let mut texts = self.retarget(id, &version)?;
+        // Only calls move; a `replaced_by` clause that names this function keeps naming it.
+        let mut texts = self.retarget(id, &version, false)?;
         let own = texts
             .iter()
             .position(|(h, _)| *h == id)
             .expect("retarget includes the definition");
         let (_, mut old_text) = texts.swap_remove(own);
-        // Mark the copy as the old version, just before its body.
-        let body_start = match parse_def(&old_text).def.map(|d| d.kind) {
-            Some(DefKind::Function(f)) => f.body.map(|b| b.span.start as usize),
-            _ => None,
+        // Mark the copy as an old version of `name`. If the function was itself an old
+        // version, its existing clause now points at `name`, so there is one clause.
+        let (body_start, clause) = match parse_def(&old_text).def.map(|d| d.kind) {
+            Some(DefKind::Function(f)) => (
+                f.body.map(|b| b.span.start as usize),
+                f.replaced_by.map(|r| r.span),
+            ),
+            _ => (None, None),
+        };
+        match clause {
+            Some(target) => {
+                old_text.replace_range(target.start as usize..target.end as usize, &name)
+            }
+            None => {
+                let at = body_start.ok_or("the current definition has no body to keep")?;
+                old_text.insert_str(at, &format!("replaced_by {name}\n"));
+            }
         }
-        .ok_or("the current definition has no body to keep")?;
-        old_text.insert_str(body_start, &format!("replaced_by {name}\n"));
 
         // 1. The old version goes right after the current definition.
         let (fid, pos) = self
@@ -1231,6 +1376,7 @@ impl Project {
             .ok_or("the definition has no file")?;
         let (vid, _) = self.ws.insert_def(fid, pos + 1, separated(&old_text));
         undo.push(Undo::Remove(vid));
+        touched.new_definition(vid);
         self.touch(vid, touched);
         // 2. Existing callers keep the old signature and behavior.
         for (holder, t) in texts {
@@ -1241,7 +1387,7 @@ impl Project {
 
         let moved = self
             .ws
-            .references_to(vid)
+            .calls_to(vid)
             .iter()
             .filter(|(h, _)| *h != vid)
             .count();
@@ -1256,92 +1402,130 @@ impl Project {
         Ok(())
     }
 
-    /// For each old version (a function with `replaced_by`), how often each definition
-    /// names it. Keys are `module.name` when `by_name`, otherwise ids, which stay the
-    /// same through incremental edits even when a definition is renamed.
-    fn old_version_refs(&self, by_name: bool) -> OldRefs {
-        let key = |id: SymbolId| {
-            if by_name {
-                self.ws.qualified_name(id)
-            } else {
-                format!("#{id}")
-            }
+    fn is_old_version(&self, id: SymbolId) -> bool {
+        matches!(&self.ws.ifaces[id as usize], Some(Iface::Function(sig)) if sig.replaced_by.is_some())
+    }
+
+    /// How often a definition's body names each other definition.
+    fn refs_of(&self, holder: SymbolId) -> HashMap<SymbolId, usize> {
+        let mut out = HashMap::new();
+        let Some(e) = &self.ws.defs[holder as usize] else {
+            return out;
         };
-        let mut out = OldRefs::default();
-        for id in 0..self.ws.ifaces.len() as SymbolId {
-            let Some(Iface::Function(sig)) = &self.ws.ifaces[id as usize] else {
-                continue;
-            };
-            if sig.replaced_by.is_none() || self.ws.headers[id as usize].is_none() {
-                continue;
+        let mut seen = std::collections::HashSet::new();
+        for (span, target) in &e.body_refs {
+            if *target != holder && seen.insert((span.start, *target)) {
+                *out.entry(*target).or_default() += 1;
             }
-            let old = key(id);
-            for (holder, _) in self.ws.references_to(id) {
-                if holder != id {
-                    *out.counts.entry((old.clone(), key(holder))).or_default() += 1;
-                }
-            }
-            out.olds.insert(old);
         }
         out
     }
 
-    /// Why a transaction must be refused because it adds references to an old version
-    /// that existed before it, if it does.
-    fn new_old_version_refs(
-        &self,
-        before: &OldRefs,
-        after: &OldRefs,
-        applied: &Applied,
-    ) -> Option<String> {
-        let name = |k: &str| match k.strip_prefix('#').and_then(|n| n.parse::<SymbolId>().ok()) {
-            Some(id) if !matches!(applied, Applied::Rebuilt(_)) => self.ws.qualified_name(id),
-            _ => k.to_string(),
-        };
-        let mut added: Vec<String> = after
-            .counts
-            .iter()
-            .filter(|((old, holder), n)| {
-                before.olds.contains(old)
-                    && **n
-                        > before
-                            .counts
-                            .get(&(old.clone(), holder.clone()))
-                            .copied()
-                            .unwrap_or(0)
-            })
-            .map(|((old, holder), _)| {
-                let old_name = name(old);
-                let newer = self
-                    .resolve(&old_name)
-                    .and_then(|id| match &self.ws.ifaces[id as usize] {
-                        Some(Iface::Function(sig)) => {
-                            sig.replaced_by.map(|n| self.ws.qualified_name(n))
-                        }
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| "its newer version".into());
-                format!(
-                    "`{}` now names `{old_name}`, an old version of `{newer}`",
-                    name(holder)
-                )
-            })
-            .collect();
-        if added.is_empty() {
+    /// Why an incremental transaction must be refused because a definition it touched
+    /// adds calls to an old version, if one does. Only touched
+    /// definitions can change what they name, so this costs as much as the edit.
+    fn calls_to_old_versions(&self, touched: &Touched) -> Option<String> {
+        let mut found = Vec::new();
+        for (&holder, before) in &touched.refs_before {
+            for (target, n) in self.refs_of(holder) {
+                let was_old = touched
+                    .was_old
+                    .get(&target)
+                    .copied()
+                    .unwrap_or_else(|| self.is_old_version(target));
+                if was_old && n > before.get(&target).copied().unwrap_or(0) {
+                    found.push(format!(
+                        "`{}` adds calls to `{}`, an old version of `{}`",
+                        self.ws.qualified_name(holder),
+                        self.ws.qualified_name(target),
+                        self.newer_name(target)
+                    ));
+                }
+            }
+        }
+        if found.is_empty() {
             return None;
         }
-        added.sort();
+        found.sort();
         Some(format!(
             "{}; call the newer version, or set allow_old_versions",
-            added.join("; ")
+            found.join("; ")
         ))
+    }
+
+    fn newer_name(&self, old: SymbolId) -> String {
+        match &self.ws.ifaces[old as usize] {
+            Some(Iface::Function(sig)) => sig.replaced_by.map(|n| self.ws.qualified_name(n)),
+            _ => None,
+        }
+        .unwrap_or_else(|| "its newer version".into())
+    }
+
+    /// Calls to each old version, by name, for transactions that rewrite whole files.
+    fn old_version_totals(&self) -> HashMap<String, usize> {
+        let mut out = HashMap::new();
+        for id in 0..self.ws.ifaces.len() as SymbolId {
+            if self.ws.headers[id as usize].is_some() && self.is_old_version(id) {
+                let calls = self
+                    .ws
+                    .calls_to(id)
+                    .iter()
+                    .filter(|(h, _)| *h != id)
+                    .count();
+                out.insert(self.ws.qualified_name(id), calls);
+            }
+        }
+        out
+    }
+
+    /// Why a file-rewriting transaction must be refused. Rewritten files lose definition
+    /// identity, so this compares the total number of calls to old versions: those that
+    /// existed before (by name, with or without their marker), plus old versions under
+    /// names that did not exist before (renamed ones).
+    fn more_calls_after_rebuild(
+        &self,
+        before: &HashMap<String, usize>,
+        names_before: &[String],
+    ) -> Option<String> {
+        let calls = |id: SymbolId| {
+            self.ws
+                .calls_to(id)
+                .iter()
+                .filter(|(h, _)| *h != id)
+                .count()
+        };
+        let mut after = 0;
+        for name in before.keys() {
+            if let Some(id) = self.resolve(name) {
+                after += calls(id);
+            }
+        }
+        let known: std::collections::HashSet<&str> =
+            names_before.iter().map(String::as_str).collect();
+        for id in 0..self.ws.ifaces.len() as SymbolId {
+            if self.ws.headers[id as usize].is_some() && self.is_old_version(id) {
+                let name = self.ws.qualified_name(id);
+                if !known.contains(name.as_str()) {
+                    after += calls(id);
+                }
+            }
+        }
+        let total: usize = before.values().sum();
+        (after > total).then(|| {
+            format!(
+                "this change adds calls to old versions ({total} before, {after} after); call the newer versions, or set allow_old_versions"
+            )
+        })
     }
 
     /// Every old version and the definitions that still use it.
     pub fn migrations(&self) -> Vec<Migration> {
         // Who made each old version, from the journal.
         let mut made: HashMap<String, (String, u64)> = HashMap::new();
-        if let Ok(text) = fs::read_to_string(self.journal_path()) {
+        if let Ok(text) = self
+            .journal_path()
+            .and_then(|p| fs::read_to_string(p).map_err(|e| e.to_string()))
+        {
             for line in text.lines() {
                 let Ok(entry) = json::parse(line) else {
                     continue;
@@ -1371,7 +1555,7 @@ impl Project {
             let old = self.ws.qualified_name(id);
             let mut callers: Vec<String> = self
                 .ws
-                .references_to(id)
+                .calls_to(id)
                 .into_iter()
                 .filter(|(h, _)| *h != id)
                 .map(|(h, _)| self.ws.qualified_name(h))
@@ -1476,8 +1660,13 @@ impl Project {
         Ok(Applied::Incremental { undo, touched })
     }
 
-    /// Notes a definition's name and file, before and after a change.
+    /// Notes a definition's name and file, before and after a change. The first time,
+    /// it also remembers what the definition named and whether it was an old version.
     fn touch(&self, id: SymbolId, touched: &mut Touched) {
+        if let std::collections::hash_map::Entry::Vacant(slot) = touched.refs_before.entry(id) {
+            slot.insert(self.refs_of(id));
+            touched.was_old.insert(id, self.is_old_version(id));
+        }
         if self.ws.headers[id as usize].is_some() {
             touched.names.push(self.ws.qualified_name(id));
         }
@@ -1536,6 +1725,7 @@ impl Project {
                 }
                 let (id, _) = self.ws.insert_def(fid, pos, text);
                 undo.push(Undo::Remove(id));
+                touched.new_definition(id);
                 self.touch(id, touched);
             }
             Op::Remove { symbol, .. } => {
@@ -1687,7 +1877,7 @@ impl Project {
                 }
             }
         }
-        let inputs: Vec<(String, String)> = files
+        let mut inputs: Vec<(String, String)> = files
             .into_iter()
             .map(|(path, preamble, chunks)| {
                 let mut text = preamble;
@@ -1697,6 +1887,8 @@ impl Project {
                 (path, text)
             })
             .collect();
+        // The same file order as loading from disk, so duplicates resolve the same way.
+        inputs.sort_by(|a, b| a.0.cmp(&b.0));
         let new_ws = Workspace::build(inputs, self.threads).0;
         let old_ws = std::mem::replace(&mut self.ws, new_ws);
         Ok(Applied::Rebuilt(Box::new(old_ws)))
@@ -1812,14 +2004,6 @@ fn separated(text: &str) -> String {
     t
 }
 
-/// References to old versions: which old versions exist, and how often each definition
-/// names each of them.
-#[derive(Default)]
-struct OldRefs {
-    olds: std::collections::HashSet<String>,
-    counts: HashMap<(String, String), usize>,
-}
-
 /// A file during a rebuild: its path, its preamble, and its definitions. A definition
 /// rewritten by the transaction has no symbol yet.
 type DraftFile = (String, String, Vec<(Option<SymbolId>, String)>);
@@ -1831,6 +2015,18 @@ struct Touched {
     files: Vec<FileId>,
     /// Old versions created by `change_signature`: (old, new).
     migrations: Vec<(String, String)>,
+    /// What each touched definition named before the transaction.
+    refs_before: HashMap<SymbolId, HashMap<SymbolId, usize>>,
+    /// Whether each touched definition was an old version before the transaction.
+    was_old: HashMap<SymbolId, bool>,
+}
+
+impl Touched {
+    /// A definition the transaction created: it named nothing and was not an old version.
+    fn new_definition(&mut self, id: SymbolId) {
+        self.refs_before.insert(id, HashMap::new());
+        self.was_old.insert(id, false);
+    }
 }
 
 enum Applied {

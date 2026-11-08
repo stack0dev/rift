@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::json::{self, Json};
 use crate::lexer::Fnv;
-use crate::project::Project;
+use crate::project::{Project, rift_file};
 use crate::tools;
 
 /// The request that stops the daemon.
@@ -68,9 +68,7 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
         ("pid".into(), Json::Num(std::process::id().to_string())),
         ("socket".into(), Json::Str(path.display().to_string())),
     ]);
-    let rift_dir = root.join(".rift");
-    fs::create_dir_all(&rift_dir).map_err(|e| e.to_string())?;
-    fs::write(rift_dir.join("daemon.json"), format!("{info}\n")).map_err(|e| e.to_string())?;
+    fs::write(rift_file(&root, "daemon.json")?, format!("{info}\n")).map_err(|e| e.to_string())?;
 
     let shared = Arc::new(Mutex::new(project));
     let clients = Arc::new(AtomicUsize::new(0));
@@ -215,12 +213,11 @@ impl Client {
             return Err(format!("no daemon is running for {}", root.display()));
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let rift_dir = root.join(".rift");
-        fs::create_dir_all(&rift_dir).map_err(|e| e.to_string())?;
+        let log_path = rift_file(&root, "daemon.log")?;
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(rift_dir.join("daemon.log"))
+            .open(&log_path)
             .map_err(|e| e.to_string())?;
         Command::new(exe)
             .arg("daemon")
@@ -241,7 +238,7 @@ impl Client {
         }
         Err(format!(
             "the daemon did not start; see {}",
-            rift_dir.join("daemon.log").display()
+            log_path.display()
         ))
     }
 

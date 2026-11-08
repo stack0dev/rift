@@ -137,8 +137,9 @@ fn new_code_cannot_call_an_old_version() {
     assert!(!r.committed);
     let reason = r.reason.unwrap();
     assert!(
-        reason
-            .contains("`util.triple` now names `util.double_v1`, an old version of `util.double`"),
+        reason.contains(
+            "`util.triple` adds calls to `util.double_v1`, an old version of `util.double`"
+        ),
         "{reason}"
     );
     assert!(p.resolve("util.triple").is_none());

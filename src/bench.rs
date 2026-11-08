@@ -247,6 +247,7 @@ pub fn run(defs: usize, edits: usize, threads: usize) -> Report {
     for result in [
         project_edits(defs, edits, threads),
         one_file_edits(defs, edits, threads),
+        old_version_edits(defs, edits, threads),
     ] {
         match result {
             Ok((text, good)) => {
@@ -362,6 +363,65 @@ fn one_file_edits(defs: usize, edits: usize, threads: usize) -> Result<(String, 
     out.push_str(&series.times_line("rift_edit transaction"));
     drop(project);
     let _ = std::fs::remove_file(&file);
+    for name in ["journal.jsonl", "state.json"] {
+        let _ = std::fs::remove_file(dir.join(".rift").join(name));
+    }
+    let _ = std::fs::remove_dir(dir.join(".rift"));
+    let _ = std::fs::remove_dir(&dir);
+    Ok((out, ok))
+}
+
+/// Times `rift_edit` transactions when half of all functions are old versions, so the
+/// rule against new calls to old versions has much to look at.
+fn old_version_edits(defs: usize, edits: usize, threads: usize) -> Result<(String, bool), String> {
+    use crate::project::{Op, Project, TxOptions};
+    let dir = std::env::temp_dir().join(format!("rift-bench-old-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let files = 500.min(defs / 2).max(1);
+    let pairs_per_file = defs / 2 / files;
+    let mut names = Vec::new();
+    for f in 0..files {
+        let mut text = format!("module m{f}\n\n");
+        for i in 0..pairs_per_file {
+            let _ = write!(
+                text,
+                "function f{i}(n: I64) -> I64\n{{\n  return n + {i}\n}}\n\nfunction f{i}_old() -> I64\nreplaced_by f{i}\n{{\n  return {i}\n}}\n\n"
+            );
+        }
+        names.push(format!("m{f}.rift"));
+        std::fs::write(dir.join(format!("m{f}.rift")), text).map_err(|e| e.to_string())?;
+    }
+    let mut project = Project::load(&dir, threads)?;
+    let opts = TxOptions {
+        author: "bench".into(),
+        ..TxOptions::default()
+    };
+    let mut rng = Rng::new(17);
+    let mut series = Series::new();
+    let mut ok = true;
+    for k in 0..edits {
+        let f = rng.range(0, files as u64);
+        let i = rng.range(0, pairs_per_file as u64);
+        let symbol = format!("m{f}.f{i}");
+        let op = Op::Replace {
+            text: format!("function f{i}(n: I64) -> I64\n{{\n  return n + {k}\n}}\n\n"),
+            expected: project.revision(&symbol).unwrap_or(0),
+            symbol,
+        };
+        let start = Instant::now();
+        let r = project.transact(vec![op], &opts)?;
+        series.times.push(start.elapsed());
+        ok &= r.committed && r.errors == 0;
+    }
+    let mut out = format!(
+        "\nProject on disk, {} functions, half of them old versions\n",
+        files * pairs_per_file * 2
+    );
+    out.push_str(&series.times_line("rift_edit transaction"));
+    drop(project);
+    for name in &names {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
     for name in ["journal.jsonl", "state.json"] {
         let _ = std::fs::remove_file(dir.join(".rift").join(name));
     }

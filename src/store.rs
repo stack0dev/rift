@@ -792,6 +792,16 @@ impl Workspace {
 
     /// Every place that names `id`: the definition that contains the name, and its span.
     pub fn references_to(&self, id: SymbolId) -> Vec<(SymbolId, Span)> {
+        self.references(id, true)
+    }
+
+    /// Every place a function body names `id`. Signatures name functions only in
+    /// `replaced_by`, which is not a call.
+    pub fn calls_to(&self, id: SymbolId) -> Vec<(SymbolId, Span)> {
+        self.references(id, false)
+    }
+
+    fn references(&self, id: SymbolId, with_signatures: bool) -> Vec<(SymbolId, Span)> {
         let mut holders: Vec<SymbolId> = self.iface_dependents[id as usize]
             .iter()
             .chain(&self.body_dependents[id as usize])
@@ -805,8 +815,8 @@ impl Workspace {
             let Some(e) = &self.defs[h as usize] else {
                 continue;
             };
-            let mut spans: Vec<Span> = e
-                .iface_refs
+            let sig_refs: &[(Span, SymbolId)] = if with_signatures { &e.iface_refs } else { &[] };
+            let mut spans: Vec<Span> = sig_refs
                 .iter()
                 .chain(&e.body_refs)
                 .filter(|(_, s)| *s == id)

@@ -639,7 +639,8 @@ impl<'a> P<'a> {
                     let body = if self.at(Tok::LBrace) {
                         self.block()?
                     } else {
-                        let s = self.stmt()?;
+                        // A one-statement arm nests like a block.
+                        let s = self.nested(Self::stmt)?;
                         Block {
                             span: s.span(),
                             stmts: vec![s],

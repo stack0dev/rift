@@ -65,13 +65,15 @@ has no callers, remove it.
 Only functions have versions. Change a type with `replace`.
 
 Every committed change is written to the files and recorded in `.rift/journal.jsonl`.
-A transaction that cannot write every file and its journal entry changes nothing.
+A transaction that cannot write every file and its journal entry changes nothing. If
+Rift stops in the middle of a commit, the next start finishes it or undoes it, so the
+files are all old or all new.
 Rift picks up changes that people or git make to the files, and keeps revisions across
 restarts in `.rift/state.json`. A definition changed while Rift was not running gets a
 new revision.
 
 Each `replace` or `add` holds exactly one definition. Paths must stay inside the project;
-Rift does not follow symbolic links. The prelude cannot be edited.
+Rift does not follow symbolic links, including for `.rift`. The prelude cannot be edited.
 
 ## Files and modules
 

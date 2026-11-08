@@ -47,13 +47,15 @@ has 100,003 definitions in 500 modules, 1.19 million lines.
 | Signature edit, p99 | | 0.016 ms |
 | Union variant added, p99 | | 0.032 ms |
 | Edit with a typo, 100k names in one module, p99 | under 10 ms | 5.7 ms |
-| `rift_edit` transaction on disk (500 files), p99 | under 10 ms | 2.0 ms |
-| `rift_edit` transaction, 100k functions in one 5.3 MB file, p99 | under 10 ms | 2.5–6.0 ms |
+| `rift_edit` transaction on disk (500 files), p99 | under 10 ms | 1.8 ms |
+| `rift_edit` transaction, half of 100k functions old versions, p99 | under 10 ms | 2.0 ms |
+| `rift_edit` transaction, 100k functions in one 5.3 MB file | under 10 ms | p50 2.4 ms; p99 2.5–23 ms |
 
 Edit times are for the in-process store: re-parse, re-check, and dependency update. The
 transaction time also covers the revision check, the scan for outside changes, comparing
 errors, writing the file, and the journal entry. It does not include the socket round
-trip to the daemon.
+trip to the daemon. With one 5.3 MB file, p99 depends on how long the OS takes to write
+the file: a plain 5.3 MB write on the same machine has a p99 of 12–36 ms.
 
 ## Interpreter
 
@@ -107,6 +109,7 @@ will need a tracing collector.
 | `tests/project.rs` | Transactions, rename, file sync, tools, two MCP sessions |
 | `tests/review_phase3.rs` | Regression tests for the phase 3a review |
 | `tests/versions.rs` | Versioned interfaces and migrations |
+| `tests/review_phase3b.rs` | Regression tests for the phase 3b review |
 
 ## Tests that matter most
 
