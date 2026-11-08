@@ -47,8 +47,17 @@ fn opts() -> TxOptions {
 
 /// The in-memory state must equal a fresh check of what is on disk.
 fn assert_matches_disk(p: &Project) {
-    let fresh = load(&p.root);
-    assert_eq!(normalized(&p.ws), normalized(&fresh.ws));
+    let mut inputs = Vec::new();
+    for f in &p.ws.files {
+        if f.path != rift::store::PRELUDE_PATH && p.root.join(&f.path).exists() {
+            inputs.push((
+                f.path.clone(),
+                fs::read_to_string(p.root.join(&f.path)).unwrap(),
+            ));
+        }
+    }
+    let fresh = Workspace::build(inputs, 1).0;
+    assert_eq!(normalized(&p.ws), normalized(&fresh));
     for (i, f) in p.ws.files.iter().enumerate() {
         if f.path == rift::store::PRELUDE_PATH {
             continue;
@@ -87,8 +96,18 @@ fn a_committed_edit_writes_the_file_bumps_the_revision_and_is_journaled() {
     assert_eq!(entry.get("snapshot"), Some(&Json::Num("1".into())));
     assert_eq!(entry.get("author"), Some(&Json::Str("test".into())));
     assert_matches_disk(&p);
-    // A restarted project continues the snapshot numbers.
-    assert_eq!(load(&dir).snapshot, 1);
+    // A restarted project keeps the snapshot number and every unchanged revision.
+    drop(p);
+    let again = load(&dir);
+    assert_eq!(again.snapshot, 1);
+    assert_eq!(again.revision("util.double"), Some(1));
+    assert_eq!(again.revision("shop.size"), Some(0));
+    drop(again);
+    // Without saved revisions (a crash), every revision is new, so no old read matches.
+    fs::remove_file(dir.join(".rift/state.json")).unwrap();
+    let after_crash = load(&dir);
+    assert_eq!(after_crash.snapshot, 2);
+    assert_eq!(after_crash.revision("shop.size"), Some(2));
 }
 
 #[test]

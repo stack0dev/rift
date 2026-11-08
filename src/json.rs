@@ -178,6 +178,34 @@ impl Reader<'_> {
         }
     }
 
+    /// Reads the four hex digits after `\u`.
+    fn hex4(&mut self) -> Result<u32, String> {
+        let hex = self.text.get(self.i..self.i + 4).ok_or("bad \\u escape")?;
+        self.i += 4;
+        u32::from_str_radix(hex, 16).map_err(|_| "bad \\u escape".to_string())
+    }
+
+    /// Decodes `\uXXXX`, joining a UTF-16 surrogate pair into one character.
+    fn unicode_escape(&mut self) -> Result<char, String> {
+        let first = self.hex4()?;
+        let code = match first {
+            0xD800..=0xDBFF => {
+                if !self.text[self.i..].starts_with("\\u") {
+                    return Err("a high surrogate must be followed by a low surrogate".into());
+                }
+                self.i += 2;
+                let second = self.hex4()?;
+                if !(0xDC00..=0xDFFF).contains(&second) {
+                    return Err("a high surrogate must be followed by a low surrogate".into());
+                }
+                0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+            }
+            0xDC00..=0xDFFF => return Err("a low surrogate without a high surrogate".into()),
+            c => c,
+        };
+        char::from_u32(code).ok_or_else(|| "bad \\u escape".to_string())
+    }
+
     fn string(&mut self) -> Result<String, String> {
         if self.b.get(self.i) != Some(&b'"') {
             return Err(format!("expected a string at byte {}", self.i));
@@ -205,13 +233,7 @@ impl Reader<'_> {
                         b't' => '\t',
                         b'b' => '\u{8}',
                         b'f' => '\u{c}',
-                        b'u' => {
-                            let hex = self.text.get(self.i..self.i + 4).ok_or("bad \\u escape")?;
-                            self.i += 4;
-                            let code =
-                                u32::from_str_radix(hex, 16).map_err(|_| "bad \\u escape")?;
-                            char::from_u32(code).ok_or("bad \\u escape")?
-                        }
+                        b'u' => self.unicode_escape()?,
                         _ => return Err(format!("bad escape at byte {}", self.i)),
                     });
                 }

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::hash::Hasher;
 use std::io::Write as _;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -201,7 +202,8 @@ impl TxResult {
 enum Undo {
     Replace(SymbolId, String),
     Remove(SymbolId),
-    Insert(FileId, usize, String),
+    /// Puts a removed definition back under its old id.
+    Insert(SymbolId, FileId, usize, String),
 }
 
 /// Key for comparing errors before and after an edit. Lines are left out because
@@ -227,12 +229,50 @@ pub struct Project {
     /// The snapshot at which each file last changed, by relative path.
     file_revisions: HashMap<String, u64>,
     file_hashes: HashMap<String, u64>,
-    /// Size and modification time of each file when Rift last read or wrote it.
-    disk: HashMap<String, (u64, SystemTime)>,
+    /// What each file looked like on disk when Rift last read or wrote it.
+    disk: HashMap<String, Stamp>,
+    /// Revisions changed since `.rift/state.json` was last written.
+    dirty: bool,
 }
 
-/// Every `.rift` file under `root`, skipping hidden directories and `target`.
-fn scan(root: &Path) -> Result<Vec<(String, u64, SystemTime)>, String> {
+/// Revisions as saved in `.rift/state.json`: for each name, its revision and text hash.
+struct SavedState {
+    snapshot: u64,
+    defs: HashMap<String, (u64, u64)>,
+    files: HashMap<String, (u64, u64)>,
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        // Best effort; a missing state file only makes the next load hand out new revisions.
+        let _ = self.save_state();
+    }
+}
+
+/// Enough file metadata to notice any change. The change time (`ctime`) and inode move
+/// even when a program sets the modification time back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+    ino: u64,
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Stamp {
+        Stamp {
+            len: meta.len(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+            ino: meta.ino(),
+        }
+    }
+}
+
+/// Every `.rift` file under `root`, skipping hidden directories, `target`, and symbolic
+/// links (which could point outside the project).
+fn scan(root: &Path) -> Result<Vec<(String, Stamp)>, String> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -246,8 +286,11 @@ fn scan(root: &Path) -> Result<Vec<(String, u64, SystemTime)>, String> {
             if name.starts_with('.') || name == "target" {
                 continue;
             }
-            let meta = entry.metadata().map_err(|e| e.to_string())?;
-            if meta.is_dir() {
+            let kind = entry.file_type().map_err(|e| e.to_string())?;
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e == "rift") {
                 let rel = path
@@ -255,16 +298,19 @@ fn scan(root: &Path) -> Result<Vec<(String, u64, SystemTime)>, String> {
                     .map_err(|e| e.to_string())?
                     .to_string_lossy()
                     .replace('\\', "/");
-                let mtime = meta.modified().unwrap_or(UNIX_EPOCH);
-                out.push((rel, meta.len(), mtime));
+                let meta = entry.metadata().map_err(|e| e.to_string())?;
+                out.push((rel, Stamp::of(&meta)));
             }
         }
     }
-    out.sort();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
 
 impl Project {
+    /// Opens a project. Revisions saved in `.rift/state.json` are kept for definitions
+    /// whose text did not change; anything that changed while Rift was not running gets
+    /// a new revision, so an edit based on an old read cannot overwrite it.
     pub fn load(root: &Path, threads: usize) -> Result<Project, String> {
         let root = root
             .canonicalize()
@@ -279,14 +325,43 @@ impl Project {
             file_revisions: HashMap::new(),
             file_hashes: HashMap::new(),
             disk: HashMap::new(),
+            dirty: false,
         };
-        p.snapshot = p.last_journal_snapshot();
-        p.reload()?;
+        let saved = p.read_state();
+        let base = p
+            .last_journal_snapshot()
+            .max(saved.as_ref().map_or(0, |s| s.snapshot));
+        if let Some(st) = &saved {
+            p.revisions = st.defs.iter().map(|(k, (r, _))| (k.clone(), *r)).collect();
+            p.def_hashes = st.defs.iter().map(|(k, (_, h))| (k.clone(), *h)).collect();
+            p.file_revisions = st.files.iter().map(|(k, (r, _))| (k.clone(), *r)).collect();
+            p.file_hashes = st.files.iter().map(|(k, (_, h))| (k.clone(), *h)).collect();
+        }
+        // A project with no history has handed out no revisions; it starts at 0.
+        let fresh = saved.is_none() && !p.journal_path().exists();
+        if fresh {
+            p.reload()?;
+            return Ok(p);
+        }
+        // Whatever differs from the saved state gets the next snapshot.
+        p.snapshot = base + 1;
+        let changed_files = p.reload()?;
+        let changed_defs = p.revisions.values().any(|&r| r == p.snapshot);
+        if saved.is_some() && changed_files.is_empty() && !changed_defs {
+            p.snapshot = base;
+        } else {
+            p.journal_disk_change(changed_files)?;
+            p.dirty = true;
+        }
         Ok(p)
     }
 
     fn journal_path(&self) -> PathBuf {
         self.root.join(".rift").join("journal.jsonl")
+    }
+
+    fn state_path(&self) -> PathBuf {
+        self.root.join(".rift").join("state.json")
     }
 
     fn last_journal_snapshot(&self) -> u64 {
@@ -302,20 +377,113 @@ impl Project {
             .unwrap_or(0)
     }
 
+    fn read_state(&self) -> Option<SavedState> {
+        let text = fs::read_to_string(self.state_path()).ok()?;
+        let j = json::parse(&text).ok()?;
+        let snapshot = match j.get("snapshot")? {
+            Json::Num(n) => n.parse().ok()?,
+            _ => return None,
+        };
+        let table = |key: &str| -> Option<HashMap<String, (u64, u64)>> {
+            let Json::Object(items) = j.get(key)? else {
+                return None;
+            };
+            items
+                .iter()
+                .map(|(k, v)| match v {
+                    Json::Array(pair) => match pair.as_slice() {
+                        [Json::Num(r), Json::Num(h)] => {
+                            Some((k.clone(), (r.parse().ok()?, h.parse().ok()?)))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        Some(SavedState {
+            snapshot,
+            defs: table("defs")?,
+            files: table("files")?,
+        })
+    }
+
+    /// Writes revisions to `.rift/state.json` if they changed since the last save.
+    pub fn save_state(&mut self) -> Result<(), String> {
+        if !self.dirty {
+            return Ok(());
+        }
+        // Commits skip hashing the files they write; hash them here, once.
+        for i in 0..self.ws.files.len() {
+            let path = self.ws.files[i].path.clone();
+            if path != PRELUDE_PATH && !self.file_hashes.contains_key(&path) {
+                let h = hash(&self.ws.file_text(i as FileId));
+                self.file_hashes.insert(path, h);
+            }
+        }
+        let pairs = |revs: &HashMap<String, u64>, hashes: &HashMap<String, u64>| {
+            let mut items: Vec<(String, Json)> = revs
+                .iter()
+                .filter_map(|(k, r)| {
+                    let h = hashes.get(k)?;
+                    Some((
+                        k.clone(),
+                        Json::Array(vec![Json::Num(r.to_string()), Json::Num(h.to_string())]),
+                    ))
+                })
+                .collect();
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            Json::Object(items)
+        };
+        let state = Json::Object(vec![
+            ("snapshot".into(), Json::Num(self.snapshot.to_string())),
+            ("defs".into(), pairs(&self.revisions, &self.def_hashes)),
+            (
+                "files".into(),
+                pairs(&self.file_revisions, &self.file_hashes),
+            ),
+        ]);
+        let path = self.state_path();
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+        fs::write(&tmp, format!("{state}\n")).map_err(|e| format!("cannot save revisions: {e}"))?;
+        fs::rename(&tmp, &path).map_err(|e| format!("cannot save revisions: {e}"))?;
+        self.dirty = false;
+        Ok(())
+    }
+
+    fn journal_disk_change(&self, files: Vec<String>) -> Result<(), String> {
+        let entry = Json::Object(vec![
+            ("snapshot".into(), Json::Num(self.snapshot.to_string())),
+            ("time_ms".into(), Json::Num(now_ms().to_string())),
+            ("author".into(), Json::Str("disk".into())),
+            (
+                "files".into(),
+                Json::Array(files.into_iter().map(Json::Str).collect()),
+            ),
+        ]);
+        self.append_journal(&entry)
+    }
+
     /// Rebuilds from disk. Definitions and files whose text changed get the current snapshot.
     fn reload(&mut self) -> Result<Vec<String>, String> {
         let scanned = scan(&self.root)?;
         let mut inputs = Vec::with_capacity(scanned.len());
         let mut disk = HashMap::new();
-        for (rel, len, mtime) in &scanned {
+        for (rel, stamp) in &scanned {
             let text = fs::read_to_string(self.root.join(rel))
                 .map_err(|e| format!("cannot read {rel}: {e}"))?;
-            disk.insert(rel.clone(), (*len, *mtime));
+            disk.insert(rel.clone(), *stamp);
             inputs.push((rel.clone(), text));
         }
         self.disk = disk;
+        let mut names: Vec<String> = self.revisions.keys().cloned().collect();
         self.ws = Workspace::build(inputs, self.threads).0;
-        let names = self.all_names();
+        names.extend(self.all_names());
+        names.sort();
+        names.dedup();
         let changed_files = self.refresh_files(None);
         self.refresh_revisions(names);
         Ok(changed_files)
@@ -327,25 +495,42 @@ impl Project {
         let same = scanned.len() == self.disk.len()
             && scanned
                 .iter()
-                .all(|(rel, len, mtime)| self.disk.get(rel) == Some(&(*len, *mtime)));
+                .all(|(rel, stamp)| self.disk.get(rel) == Some(stamp));
         if same {
             return Ok(false);
         }
-        let before: Vec<String> = self.all_names();
         self.snapshot += 1;
         let changed = self.reload()?;
-        self.refresh_revisions(before);
-        let entry = Json::Object(vec![
-            ("snapshot".into(), Json::Num(self.snapshot.to_string())),
-            ("time_ms".into(), Json::Num(now_ms().to_string())),
-            ("author".into(), Json::Str("disk".into())),
-            (
-                "files".into(),
-                Json::Array(changed.into_iter().map(Json::Str).collect()),
-            ),
-        ]);
-        self.append_journal(&entry)?;
+        self.journal_disk_change(changed)?;
         Ok(true)
+    }
+
+    /// Resolves a path from a tool argument inside the project. Refuses absolute paths,
+    /// `..`, hidden names (unless `allow_hidden`), and symbolic links anywhere on the way.
+    pub fn safe_path(&self, rel: &str, allow_hidden: bool) -> Result<PathBuf, String> {
+        let bad = || format!("`{rel}` must be a relative path inside the project");
+        if rel.is_empty() || rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') {
+            return Err(bad());
+        }
+        let mut cur = self.root.clone();
+        for comp in rel.split('/') {
+            if comp.is_empty()
+                || comp == "."
+                || comp == ".."
+                || (!allow_hidden && comp.starts_with('.'))
+            {
+                return Err(bad());
+            }
+            cur.push(comp);
+            if let Ok(meta) = fs::symlink_metadata(&cur)
+                && meta.file_type().is_symlink()
+            {
+                return Err(format!(
+                    "`{rel}` goes through a symbolic link; Rift does not follow them"
+                ));
+            }
+        }
+        Ok(cur)
     }
 
     /// `module.name` of every live definition, in program order.
@@ -372,11 +557,14 @@ impl Project {
                     if self.def_hashes.get(&name) != Some(&h) {
                         self.def_hashes.insert(name.clone(), h);
                         self.revisions.insert(name, self.snapshot);
+                        self.dirty = true;
                     }
                 }
                 None => {
                     self.def_hashes.remove(&name);
-                    self.revisions.remove(&name);
+                    if self.revisions.remove(&name).is_some() {
+                        self.dirty = true;
+                    }
                 }
             }
         }
@@ -397,6 +585,7 @@ impl Project {
             if self.file_hashes.get(&path) != Some(&h) {
                 self.file_hashes.insert(path.clone(), h);
                 self.file_revisions.insert(path.clone(), self.snapshot);
+                self.dirty = true;
                 changed.push(path);
             }
         }
@@ -444,34 +633,104 @@ impl Project {
         writeln!(f, "{entry}").map_err(|e| format!("cannot write the journal: {e}"))
     }
 
-    /// Writes every file whose text differs from what is on disk.
-    /// Writes the files in `only` (or every file) whose text differs from what is on disk.
-    fn write_back(&mut self, only: Option<&[FileId]>) -> Result<(), String> {
+    /// Saves a commit: the changed files, then the journal entry. Either everything is
+    /// saved, or the files are put back as they were and an error is returned.
+    ///
+    /// Each file is written to a temporary file first. The old file keeps a hard link so
+    /// it can be restored. Then the temporary file replaces it with an atomic rename.
+    fn persist(&mut self, only: Option<&[FileId]>, entry: &Json) -> Result<(), String> {
         let all: Vec<FileId> = (0..self.ws.files.len() as FileId).collect();
+        let mut writes: Vec<(String, PathBuf, FileId)> = Vec::new();
         for &i in only.unwrap_or(&all) {
-            let i = i as usize;
-            let path = self.ws.files[i].path.clone();
+            let path = self.ws.files[i as usize].path.clone();
             if path == PRELUDE_PATH {
                 continue;
             }
-            let text = self.ws.file_text(i as FileId);
-            if self.file_hashes.get(&path) == Some(&hash(&text)) && self.disk.contains_key(&path) {
+            // In a full rebuild, files whose text did not change stay as they are.
+            if only.is_none()
+                && self.disk.contains_key(&path)
+                && self.file_hashes.get(&path) == Some(&hash(&self.ws.file_text(i)))
+            {
                 continue;
             }
-            let abs = self.root.join(&path);
-            if let Some(dir) = abs.parent() {
-                fs::create_dir_all(dir)
-                    .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            let abs = self.safe_path(&path, false)?;
+            writes.push((path, abs, i));
+        }
+        let tag = format!("{}-{}", std::process::id(), now_ms());
+        let tmp_of = |abs: &Path| abs.with_extension(format!("rift.tmp-{tag}"));
+        let bak_of = |abs: &Path| abs.with_extension(format!("rift.bak-{tag}"));
+
+        // 1. Temporary files. A failure here has not touched any real file.
+        for (k, (path, abs, fid)) in writes.iter().enumerate() {
+            let written = abs
+                .parent()
+                .map_or(Ok(()), fs::create_dir_all)
+                .and_then(|_| self.write_file_to(*fid, &tmp_of(abs)));
+            if let Err(e) = written {
+                for (_, a, _) in &writes[..=k] {
+                    let _ = fs::remove_file(tmp_of(a));
+                }
+                return Err(format!("cannot write {path}: {e}"));
             }
-            // Write a temporary file and rename it, so a reader never sees half a file.
-            let tmp = abs.with_extension(format!("rift.tmp-{}", std::process::id()));
-            fs::write(&tmp, &text).map_err(|e| format!("cannot write {path}: {e}"))?;
-            fs::rename(&tmp, &abs).map_err(|e| format!("cannot write {path}: {e}"))?;
-            let meta = fs::metadata(&abs).map_err(|e| e.to_string())?;
-            self.disk
-                .insert(path, (meta.len(), meta.modified().unwrap_or(UNIX_EPOCH)));
+        }
+        // 2. Swap them in, keeping the old files as hard links.
+        let mut swapped: Vec<(PathBuf, bool)> = Vec::new();
+        let undo_swaps = |swapped: &[(PathBuf, bool)]| {
+            for (abs, existed) in swapped.iter().rev() {
+                if *existed {
+                    let _ = fs::rename(bak_of(abs), abs);
+                } else {
+                    let _ = fs::remove_file(abs);
+                }
+            }
+        };
+        for (path, abs, _) in &writes {
+            let existed = abs.exists();
+            let step = (if existed {
+                fs::hard_link(abs, bak_of(abs))
+            } else {
+                Ok(())
+            })
+            .and_then(|_| fs::rename(tmp_of(abs), abs));
+            if let Err(e) = step {
+                if existed {
+                    let _ = fs::remove_file(bak_of(abs));
+                }
+                undo_swaps(&swapped);
+                for (_, a, _) in &writes {
+                    let _ = fs::remove_file(tmp_of(a));
+                }
+                return Err(format!("cannot write {path}: {e}"));
+            }
+            swapped.push((abs.clone(), existed));
+        }
+        // 3. The journal entry makes the commit final.
+        if let Err(e) = self.append_journal(entry) {
+            undo_swaps(&swapped);
+            return Err(e);
+        }
+        for (abs, existed) in &swapped {
+            if *existed {
+                let _ = fs::remove_file(bak_of(abs));
+            }
+        }
+        for (path, abs, _) in writes {
+            if let Ok(meta) = fs::metadata(&abs) {
+                self.disk.insert(path, Stamp::of(&meta));
+            }
         }
         Ok(())
+    }
+
+    /// Writes a file's current text to `path`, chunk by chunk, without building it in memory.
+    fn write_file_to(&self, fid: FileId, path: &Path) -> std::io::Result<()> {
+        let f = &self.ws.files[fid as usize];
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, fs::File::create(path)?);
+        out.write_all(f.preamble_text.as_bytes())?;
+        for &c in &f.chunks {
+            out.write_all(self.ws.def_text(c).as_bytes())?;
+        }
+        out.flush()
     }
 
     /// Checks every revision a transaction names. Returns the conflicts.
@@ -536,7 +795,19 @@ impl Project {
             ));
         }
         let before = self.errors();
-        let rewrites_files = ops.iter().any(|op| matches!(op, Op::WriteFile { .. }));
+        let rewrites_files = ops.iter().any(|op| match op {
+            Op::WriteFile { .. } => true,
+            // Adding after `module`/`import` lines without a final newline changes them.
+            Op::Add {
+                file,
+                module,
+                after,
+                ..
+            } => self
+                .add_target(file, module, after)
+                .is_ok_and(|(fid, pos)| pos == 0 && self.preamble_needs_newline(fid)),
+            _ => false,
+        });
         // After a rebuild every name can have changed; an incremental edit knows what it touched.
         let names_before = if rewrites_files {
             self.all_names()
@@ -593,7 +864,7 @@ impl Project {
             return Ok(result);
         }
 
-        self.snapshot += 1;
+        let snapshot = self.snapshot + 1;
         let (mut names, files) = match &applied {
             Applied::Incremental { touched, .. } => {
                 (touched.names.clone(), Some(touched.files.clone()))
@@ -604,6 +875,23 @@ impl Project {
                 (n, None)
             }
         };
+        let entry = Json::Object(vec![
+            ("snapshot".into(), Json::Num(snapshot.to_string())),
+            ("time_ms".into(), Json::Num(now_ms().to_string())),
+            ("author".into(), Json::Str(opts.author.clone())),
+            (
+                "ops".into(),
+                Json::Array(ops.iter().map(Op::to_json).collect()),
+            ),
+            ("errors".into(), Json::Num(result.errors.to_string())),
+        ]);
+        if let Err(e) = self.persist(files.as_deref(), &entry) {
+            applied.roll_back(self);
+            result.reason = Some(format!("{e}; nothing was changed"));
+            return Ok(result);
+        }
+        // Saved: only now does the commit count.
+        self.snapshot = snapshot;
         names.sort();
         names.dedup();
         let old: Vec<Option<u64>> = names
@@ -617,21 +905,23 @@ impl Project {
                 result.revisions.push((name, now));
             }
         }
-        self.write_back(files.as_deref())?;
-        self.refresh_files(files.as_deref());
+        match &files {
+            Some(list) => {
+                // Hashing a large file on every edit is slow. A touched file gets the new
+                // revision directly; its hash is computed again when a rebuild needs it.
+                for &f in list {
+                    let path = self.ws.files[f as usize].path.clone();
+                    self.file_hashes.remove(&path);
+                    self.file_revisions.insert(path, snapshot);
+                }
+                self.dirty = true;
+            }
+            None => {
+                self.refresh_files(None);
+            }
+        }
         result.committed = true;
-        result.snapshot = self.snapshot;
-        let entry = Json::Object(vec![
-            ("snapshot".into(), Json::Num(self.snapshot.to_string())),
-            ("time_ms".into(), Json::Num(now_ms().to_string())),
-            ("author".into(), Json::Str(opts.author.clone())),
-            (
-                "ops".into(),
-                Json::Array(ops.iter().map(Op::to_json).collect()),
-            ),
-            ("errors".into(), Json::Num(result.errors.to_string())),
-        ]);
-        self.append_journal(&entry)?;
+        result.snapshot = snapshot;
         Ok(result)
     }
 
@@ -672,6 +962,25 @@ impl Project {
         Ok((fid, self.ws.files[fid as usize].chunks.len()))
     }
 
+    fn preamble_needs_newline(&self, fid: FileId) -> bool {
+        let pre = &self.ws.files[fid as usize].preamble_text;
+        !pre.is_empty() && !pre.ends_with('\n')
+    }
+
+    /// Like `target_file`, but refuses the prelude, which lives in the compiler.
+    fn add_target(
+        &self,
+        file: &Option<String>,
+        module: &Option<String>,
+        after: &Option<String>,
+    ) -> Result<(FileId, usize), String> {
+        let (fid, pos) = self.target_file(file, module, after)?;
+        if self.ws.files[fid as usize].path == PRELUDE_PATH {
+            return Err("the prelude cannot be edited".into());
+        }
+        Ok((fid, pos))
+    }
+
     /// New texts for every definition that must change to rename `id`.
     fn rename_texts(
         &self,
@@ -699,6 +1008,10 @@ impl Project {
         if self.ws.lookup(module, new_name).is_some() {
             return Err(format!("module `{module}` already has `{new_name}`"));
         }
+        if self.ws.lookup("prelude", new_name).is_some() {
+            // The new name would hide the prelude item from the rest of the module.
+            return Err(format!("the prelude already has `{new_name}`"));
+        }
         let mut spans: HashMap<SymbolId, Vec<Span>> = HashMap::new();
         for (holder, span) in self.ws.references_to(id) {
             spans.entry(holder).or_default().push(span);
@@ -708,16 +1021,84 @@ impl Project {
             .ok_or("the definition was removed")?;
         spans.entry(id).or_default().push(own.name_span);
         let mut out = Vec::new();
+        let qualified = format!("{module}.{new_name}");
         for (holder, mut list) in spans {
             list.sort_by_key(|s| std::cmp::Reverse(s.start));
             list.dedup();
+            // A local with the new name would capture an unqualified reference, so
+            // write those references with the module name.
+            let shadowed = self.local_names(holder).contains(new_name);
             let mut text = self.ws.def_text(holder).to_string();
             for s in list {
-                text.replace_range(s.start as usize..s.end as usize, new_name);
+                let (start, end) = (s.start as usize, s.end as usize);
+                let after_dot = start > 0 && text.as_bytes()[start - 1] == b'.';
+                let is_definition = holder == id && s == own.name_span;
+                let with = if shadowed && !after_dot && !is_definition {
+                    &qualified
+                } else {
+                    new_name
+                };
+                text.replace_range(start..end, with);
             }
             out.push((holder, text));
         }
         Ok(out)
+    }
+
+    /// Every parameter, variable, and pattern binding name in a function.
+    fn local_names(&self, id: SymbolId) -> std::collections::HashSet<String> {
+        use crate::ast::{Block, Else, PatKind, Stmt};
+        fn walk(b: &Block, out: &mut std::collections::HashSet<String>) {
+            for st in &b.stmts {
+                match st {
+                    Stmt::Let { name, .. } => {
+                        out.insert(name.text.to_string());
+                    }
+                    Stmt::If { then, els, .. } => {
+                        walk(then, out);
+                        match els.as_deref() {
+                            Some(Else::Block(e)) => walk(e, out),
+                            Some(Else::If(s)) => walk(
+                                &Block {
+                                    stmts: vec![s.clone()],
+                                    span: Span::default(),
+                                },
+                                out,
+                            ),
+                            None => {}
+                        }
+                    }
+                    Stmt::While { body, .. } => walk(body, out),
+                    Stmt::Match { arms, .. } => {
+                        for arm in arms {
+                            if let PatKind::Ctor { binds, .. } = &arm.pat.kind {
+                                out.extend(binds.iter().map(|b| b.text.to_string()));
+                            }
+                            walk(&arm.body, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = std::collections::HashSet::new();
+        let parsed = self.ws.defs[id as usize]
+            .as_ref()
+            .and_then(|e| e.parsed.as_ref());
+        if let Some(crate::ast::Def {
+            kind: DefKind::Function(f),
+            ..
+        }) = parsed
+        {
+            out.extend(f.params.iter().map(|(p, _)| p.text.to_string()));
+            if let Some(body) = &f.body {
+                walk(body, &mut out);
+            }
+            if !f.ensures.is_empty() {
+                out.insert("result".into());
+            }
+        }
+        out
     }
 
     fn symbol_id(&self, symbol: &str) -> Result<SymbolId, String> {
@@ -780,7 +1161,8 @@ impl Project {
         match op {
             Op::Replace { symbol, text, .. } => {
                 let id = self.symbol_id(symbol)?;
-                self.replace_touching(id, ensure_newline(text), undo, touched);
+                let text = one_definition(text)?;
+                self.replace_touching(id, text, undo, touched);
             }
             Op::Add {
                 file,
@@ -788,8 +1170,23 @@ impl Project {
                 after,
                 text,
             } => {
-                let (fid, pos) = self.target_file(file, module, after)?;
-                let (id, _) = self.ws.insert_def(fid, pos, separated(text));
+                let (fid, pos) = self.add_target(file, module, after)?;
+                let text = separated(&one_definition(text)?);
+                // The definition before must end its last line, or the new one would not
+                // start at column 0 on disk.
+                if pos > 0 {
+                    let prev = self.ws.files[fid as usize].chunks[pos - 1];
+                    let prev_text = self.ws.def_text(prev);
+                    if !prev_text.ends_with('\n') {
+                        let fixed = format!("{prev_text}\n");
+                        self.replace_touching(prev, fixed, undo, touched);
+                    }
+                } else if self.preamble_needs_newline(fid) {
+                    return Err(
+                        "internal: an add after an unterminated preamble needs a rebuild".into(),
+                    );
+                }
+                let (id, _) = self.ws.insert_def(fid, pos, text);
                 undo.push(Undo::Remove(id));
                 self.touch(id, touched);
             }
@@ -802,14 +1199,26 @@ impl Project {
                 self.touch(id, touched);
                 let old = self.ws.def_text(id).to_string();
                 self.ws.remove_def(id);
-                undo.push(Undo::Insert(fid, pos, old));
+                undo.push(Undo::Insert(id, fid, pos, old));
             }
             Op::Rename {
                 symbol, new_name, ..
             } => {
                 let id = self.symbol_id(symbol)?;
+                let before = self.ws.references_to(id).len();
                 for (holder, text) in self.rename_texts(id, new_name)? {
                     self.replace_touching(holder, text, undo, touched);
+                }
+                // Every reference must still name the same definition.
+                let module = &self.ws.modules.names[self.ws.headers[id as usize]
+                    .as_ref()
+                    .map_or(0, |h| h.module)
+                    as usize];
+                let renamed = self.ws.lookup(module, new_name) == Some(id);
+                if !renamed || self.ws.references_to(id).len() != before {
+                    return Err(format!(
+                        "renaming `{symbol}` to `{new_name}` would change what some references name"
+                    ));
                 }
             }
             Op::WriteFile { .. } => unreachable!("handled by apply_by_rebuild"),
@@ -851,7 +1260,7 @@ impl Project {
                     let (fi, pos) = find(&files, id)
                         .ok_or(format!("`{symbol}` is in a file this transaction rewrites"))?;
                     match op {
-                        Op::Replace { text, .. } => files[fi].2[pos].1 = ensure_newline(text),
+                        Op::Replace { text, .. } => files[fi].2[pos].1 = one_definition(text)?,
                         _ => {
                             files[fi].2.remove(pos);
                         }
@@ -863,7 +1272,7 @@ impl Project {
                     after,
                     text,
                 } => {
-                    let (fid, pos) = self.target_file(file, module, after)?;
+                    let (fid, pos) = self.add_target(file, module, after)?;
                     let path = &self.ws.files[fid as usize].path;
                     let entry = files
                         .iter_mut()
@@ -880,7 +1289,16 @@ impl Project {
                         }
                         None => pos.min(entry.2.len()),
                     };
-                    entry.2.insert(at, (None, separated(text)));
+                    if at == 0 {
+                        if !entry.1.is_empty() && !entry.1.ends_with('\n') {
+                            entry.1.push('\n');
+                        }
+                    } else if !entry.2[at - 1].1.ends_with('\n') {
+                        entry.2[at - 1].1.push('\n');
+                    }
+                    entry
+                        .2
+                        .insert(at, (None, separated(&one_definition(text)?)));
                 }
                 Op::Rename { .. } => {
                     return Err(
@@ -888,14 +1306,10 @@ impl Project {
                     );
                 }
                 Op::WriteFile { file, text, .. } => {
-                    if !file.ends_with(".rift")
-                        || file.starts_with('/')
-                        || file.split('/').any(|p| p == ".." || p.starts_with('.'))
-                    {
-                        return Err(format!(
-                            "`{file}` must be a relative path to a .rift file inside the project"
-                        ));
+                    if !file.ends_with(".rift") {
+                        return Err(format!("`{file}` must name a .rift file"));
                     }
+                    self.safe_path(file, false)?;
                     let split = split_file(text);
                     let preamble = text[split.preamble.clone()].to_string();
                     let chunks = split
@@ -1011,6 +1425,17 @@ fn apply_edits(text: &mut String, edits: &[&LocatedEdit], first_line: u32) {
     }
 }
 
+/// A `replace` or `add` holds exactly one definition starting at column 0, so memory
+/// and disk split into the same definitions. Returns it without blank lines before it
+/// and with a newline at the end.
+fn one_definition(text: &str) -> Result<String, String> {
+    let split = split_file(text);
+    if split.defs.len() != 1 || !text[split.preamble.clone()].trim().is_empty() {
+        return Err("each `replace` or `add` must hold exactly one definition, starting at column 0 with `type`, `function`, or `extern`".into());
+    }
+    Ok(ensure_newline(&text[split.defs[0].start..]))
+}
+
 /// Definition text ends with a newline so the next definition starts at column 0.
 fn ensure_newline(text: &str) -> String {
     let mut t = text.to_string();
@@ -1059,8 +1484,8 @@ impl Applied {
                         Undo::Remove(id) => {
                             p.ws.remove_def(id);
                         }
-                        Undo::Insert(file, pos, text) => {
-                            p.ws.insert_def(file, pos, text);
+                        Undo::Insert(id, file, pos, text) => {
+                            p.ws.revive_def(id, file, pos, text);
                         }
                     }
                 }

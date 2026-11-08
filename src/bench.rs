@@ -244,14 +244,19 @@ pub fn run(defs: usize, edits: usize, threads: usize) -> Report {
     out.push_str(&typo.line("edit with a typo"));
     drop(big);
 
-    match project_edits(defs, edits, threads) {
-        Ok((text, good)) => {
-            out.push_str(&text);
-            ok &= good;
-        }
-        Err(e) => {
-            ok = false;
-            let _ = writeln!(out, "\nFAIL: project bench: {e}");
+    for result in [
+        project_edits(defs, edits, threads),
+        one_file_edits(defs, edits, threads),
+    ] {
+        match result {
+            Ok((text, good)) => {
+                out.push_str(&text);
+                ok &= good;
+            }
+            Err(e) => {
+                ok = false;
+                let _ = writeln!(out, "\nFAIL: project bench: {e}");
+            }
         }
     }
     let _ = writeln!(out, "\n{}", if ok { "OK" } else { "FAIL" });
@@ -305,8 +310,62 @@ fn project_edits(defs: usize, edits: usize, threads: usize) -> Result<(String, b
     for (name, _) in &files {
         let _ = std::fs::remove_file(dir.join(name));
     }
-    let _ = std::fs::remove_file(dir.join(".rift").join("journal.jsonl"));
+    drop(project);
+    for name in ["journal.jsonl", "state.json"] {
+        let _ = std::fs::remove_file(dir.join(".rift").join(name));
+    }
     let _ = std::fs::remove_dir(dir.join(".rift"));
     let _ = std::fs::remove_dir(&dir);
     Ok((text, ok))
+}
+
+/// Times `rift_edit` transactions when every definition is in one file, the worst case
+/// for writing files back.
+fn one_file_edits(defs: usize, edits: usize, threads: usize) -> Result<(String, bool), String> {
+    use crate::project::{Op, Project, TxOptions};
+    let dir = std::env::temp_dir().join(format!("rift-bench-one-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let mut text = String::from("module one\n\n");
+    for i in 0..defs {
+        let _ = write!(
+            text,
+            "function function_{i}() -> I64\n{{\n  return {i}\n}}\n\n"
+        );
+    }
+    let file = dir.join("one.rift");
+    std::fs::write(&file, &text).map_err(|e| e.to_string())?;
+    let mut project = Project::load(&dir, threads)?;
+    let opts = TxOptions {
+        author: "bench".into(),
+        ..TxOptions::default()
+    };
+    let mut rng = Rng::new(13);
+    let mut series = Series::new();
+    let mut ok = true;
+    for k in 0..edits {
+        let i = rng.range(0, defs as u64);
+        let symbol = format!("one.function_{i}");
+        let op = Op::Replace {
+            text: format!("function function_{i}() -> I64\n{{\n  return {k}\n}}\n\n"),
+            expected: project.revision(&symbol).unwrap_or(0),
+            symbol,
+        };
+        let start = Instant::now();
+        let r = project.transact(vec![op], &opts)?;
+        series.times.push(start.elapsed());
+        ok &= r.committed && r.errors == 0;
+    }
+    let mut out = format!(
+        "\nProject on disk, {defs} functions in one file ({:.1} MB)\n",
+        text.len() as f64 / 1e6
+    );
+    out.push_str(&series.times_line("rift_edit transaction"));
+    drop(project);
+    let _ = std::fs::remove_file(&file);
+    for name in ["journal.jsonl", "state.json"] {
+        let _ = std::fs::remove_file(dir.join(".rift").join(name));
+    }
+    let _ = std::fs::remove_dir(dir.join(".rift"));
+    let _ = std::fs::remove_dir(&dir);
+    Ok((out, ok))
 }

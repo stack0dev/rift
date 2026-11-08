@@ -580,11 +580,8 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
     let mut trace_file = None;
     let result = match arg_str(args, "replay")? {
         Some(path) => {
-            if path.starts_with('/') || path.split('/').any(|c| c == "..") {
-                return Err("`replay` must be a path inside the project".into());
-            }
-            let text = fs::read_to_string(p.root.join(path))
-                .map_err(|e| format!("cannot read `{path}`: {e}"))?;
+            let abs = p.safe_path(path, true)?;
+            let text = fs::read_to_string(abs).map_err(|e| format!("cannot read `{path}`: {e}"))?;
             let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
             let mut host = ReplayHost::new(&mut output, trace);
             vm::run(&p.ws, entry, Vec::new(), &mut host, limits)

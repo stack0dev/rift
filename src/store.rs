@@ -105,6 +105,9 @@ pub struct Workspace {
     /// Bytecode per definition, compiled on first use and dropped when the body is
     /// checked again.
     code: Vec<OnceLock<Arc<Chunk>>>,
+    /// Definitions that have at least one diagnostic, so finding errors does not scan
+    /// every definition.
+    with_diags: std::collections::BTreeSet<SymbolId>,
     pub threads: usize,
 }
 
@@ -227,6 +230,7 @@ impl Workspace {
             missing_iface: HashMap::new(),
             missing_body: HashMap::new(),
             code: Vec::new(),
+            with_diags: std::collections::BTreeSet::new(),
             threads,
         };
         for f in &mut ws.files {
@@ -320,6 +324,9 @@ impl Workspace {
             ws.set_deps(id, Phase::Iface, iface_deps);
             ws.apply_body(id, body);
         }
+        for id in 0..ws.defs.len() as SymbolId {
+            ws.note_diags(id);
+        }
         timings.index = t.elapsed();
         (ws, timings)
     }
@@ -392,6 +399,9 @@ impl Workspace {
                     vec![duplicate_diag(&key.1, module, e.name_span)]
                 };
             }
+        }
+        for &c in &claimants {
+            self.note_diags(c);
         }
         if prev == winner {
             return;
@@ -572,7 +582,22 @@ impl Workspace {
         check.retain(|&id| self.defs[id as usize].is_some());
         stats.bodies_checked = check.len();
         self.check_bodies(&check);
+        for id in seen.into_iter().chain(check) {
+            self.note_diags(id);
+        }
         stats
+    }
+
+    /// Keeps `with_diags` in step with one definition's diagnostics.
+    fn note_diags(&mut self, id: SymbolId) {
+        let has = self.defs[id as usize]
+            .as_ref()
+            .is_some_and(|e| entry_diags(e).next().is_some());
+        if has {
+            self.with_diags.insert(id);
+        } else {
+            self.with_diags.remove(&id);
+        }
     }
 
     /// Replaces the text of one definition and re-checks what the change can affect.
@@ -622,22 +647,41 @@ impl Workspace {
 
     /// Inserts a new definition at position `at` in a file.
     pub fn insert_def(&mut self, file: FileId, at: usize, text: String) -> (SymbolId, EditStats) {
-        let parsed = parse_def(&text);
         let id = self.defs.len() as SymbolId;
+        self.defs.push(None);
+        self.headers.push(None);
+        self.ifaces.push(None);
+        self.iface_dependents.push(Vec::new());
+        self.body_dependents.push(Vec::new());
+        self.code.push(OnceLock::new());
+        (id, self.place(id, file, at, text))
+    }
+
+    /// Puts a removed definition back under its old id, so references to the id stay
+    /// valid. Undo uses this.
+    pub fn revive_def(&mut self, id: SymbolId, file: FileId, at: usize, text: String) -> EditStats {
+        assert!(
+            self.defs[id as usize].is_none(),
+            "revive_def on a live definition"
+        );
+        self.place(id, file, at, text)
+    }
+
+    /// Fills the empty slot `id` with a definition at position `at` in `file`.
+    fn place(&mut self, id: SymbolId, file: FileId, at: usize, text: String) -> EditStats {
+        let parsed = parse_def(&text);
         let header = self.header_for(file, parsed.name.as_ref(), parsed.shape);
-        self.defs.push(Some(DefEntry {
+        self.defs[id as usize] = Some(DefEntry {
             file,
             text,
             name_span: parsed.name.as_ref().map_or(Span::default(), |n| n.span),
             parsed: parsed.def,
             parse_diags: parsed.diags,
             ..DefEntry::default()
-        }));
-        self.headers.push(header.clone());
-        self.ifaces.push(None);
-        self.iface_dependents.push(Vec::new());
-        self.body_dependents.push(Vec::new());
-        self.code.push(OnceLock::new());
+        });
+        self.headers[id as usize] = header.clone();
+        self.ifaces[id as usize] = None;
+        self.code[id as usize] = OnceLock::new();
         let chunks = &mut self.files[file as usize].chunks;
         chunks.insert(at.min(chunks.len()), id);
         let mut resolve = vec![id];
@@ -646,7 +690,10 @@ impl Workspace {
             self.claim(id, h);
             self.reconcile(&name_key(h), &mut resolve, &mut check);
         }
-        (id, self.propagate(resolve, check))
+        // Definitions that named this id before it was removed may still list it.
+        resolve.extend(self.iface_dependents[id as usize].iter().copied());
+        check.extend(self.body_dependents[id as usize].iter().copied());
+        self.propagate(resolve, check)
     }
 
     /// Removes a definition. Code that used it is re-checked and reports the missing name.
@@ -659,6 +706,7 @@ impl Workspace {
         if let Some(h) = &header {
             self.unclaim(id, h);
         }
+        self.with_diags.remove(&id);
         if let Some(e) = self.defs[id as usize].take() {
             self.files[e.file as usize].chunks.retain(|&c| c != id);
         }
@@ -814,9 +862,9 @@ impl Workspace {
 
     pub fn error_count(&self) -> usize {
         let defs: usize = self
-            .defs
+            .with_diags
             .iter()
-            .flatten()
+            .filter_map(|&id| self.defs[id as usize].as_ref())
             .map(|e| entry_diags(e).count())
             .sum();
         let pre: usize = self.files.iter().map(|f| f.preamble_diags.len()).sum();
@@ -826,14 +874,13 @@ impl Workspace {
     /// Every diagnostic with its file, line, and column, in file order.
     pub fn diagnostics(&self) -> Vec<Located> {
         let mut out = Vec::new();
-        for f in &self.files {
-            let has_any = !f.preamble_diags.is_empty()
-                || f.chunks.iter().any(|&id| {
-                    self.defs[id as usize]
-                        .as_ref()
-                        .is_some_and(|e| entry_diags(e).next().is_some())
-                });
-            if !has_any {
+        let files_with_diags: HashSet<FileId> = self
+            .with_diags
+            .iter()
+            .filter_map(|&id| self.defs[id as usize].as_ref().map(|e| e.file))
+            .collect();
+        for (fi, f) in self.files.iter().enumerate() {
+            if f.preamble_diags.is_empty() && !files_with_diags.contains(&(fi as FileId)) {
                 continue;
             }
             for d in &f.preamble_diags {

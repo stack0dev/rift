@@ -136,7 +136,17 @@ struct P<'a> {
     name: Option<Ident>,
     shape: Option<Shape>,
     body_start: Option<usize>,
+    /// How deeply the parser has recursed into blocks, expressions, and types.
+    depth: usize,
+    /// The height of each expression's tree, indexed like `exprs`.
+    heights: Vec<u16>,
 }
+
+/// Deeper nesting is rejected, so checking and running stay within stack limits.
+const MAX_NESTING: usize = 200;
+/// Taller expression trees are rejected, for the same reason. A long chain such as
+/// `a + b + c + ...` parses in a loop but makes a tall tree.
+const MAX_EXPR_HEIGHT: u16 = 500;
 
 fn binop(t: Tok) -> Option<(BinOp, u8)> {
     Some(match t {
@@ -167,6 +177,8 @@ impl<'a> P<'a> {
             name: None,
             shape: None,
             body_start: None,
+            depth: 0,
+            heights: Vec::new(),
         }
     }
 
@@ -239,10 +251,43 @@ impl<'a> P<'a> {
         }
     }
 
-    fn push(&mut self, kind: ExprKind, span: Span) -> ExprId {
+    fn push(&mut self, kind: ExprKind, span: Span) -> PResult<ExprId> {
+        let h = |e: &ExprId| self.heights[e.0 as usize];
+        let tallest = match &kind {
+            ExprKind::Field(e, _) | ExprKind::Unary(_, e) => h(e),
+            ExprKind::Binary(_, l, r) => h(l).max(h(r)),
+            ExprKind::Call { callee, args, .. } => args.iter().map(h).fold(h(callee), u16::max),
+            ExprKind::Record { fields, .. } => fields.iter().map(|(_, e)| h(e)).max().unwrap_or(0),
+            _ => 0,
+        };
+        if tallest >= MAX_EXPR_HEIGHT {
+            return Err(Diag::error(
+                "SYN008",
+                format!(
+                    "this expression is nested more than {MAX_EXPR_HEIGHT} levels deep; split it with `const`"
+                ),
+                span,
+            ));
+        }
         let id = ExprId(self.exprs.len() as u32);
         self.exprs.push(Expr { kind, span });
-        id
+        self.heights.push(tallest + 1);
+        Ok(id)
+    }
+
+    /// Runs `f` one nesting level deeper, failing past `MAX_NESTING`.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        if self.depth >= MAX_NESTING {
+            return Err(Diag::error(
+                "SYN008",
+                format!("the code is nested more than {MAX_NESTING} levels deep"),
+                self.tok().span,
+            ));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     fn span_of(&self, id: ExprId) -> Span {
@@ -466,6 +511,10 @@ impl<'a> P<'a> {
     }
 
     fn type_expr(&mut self) -> PResult<TypeExpr> {
+        self.nested(Self::type_expr_inner)
+    }
+
+    fn type_expr_inner(&mut self) -> PResult<TypeExpr> {
         let first = self.ident("a type")?;
         let (module, name) = if self.eat(Tok::Dot) {
             (Some(first), self.ident("a type name")?)
@@ -517,6 +566,10 @@ impl<'a> P<'a> {
     }
 
     fn block(&mut self) -> PResult<Block> {
+        self.nested(Self::block_inner)
+    }
+
+    fn block_inner(&mut self) -> PResult<Block> {
         let open = self.expect(Tok::LBrace, "`{`")?;
         let mut stmts = Vec::new();
         while !self.at(Tok::RBrace) {
@@ -634,6 +687,10 @@ impl<'a> P<'a> {
     }
 
     fn if_stmt(&mut self) -> PResult<Stmt> {
+        self.nested(Self::if_stmt_inner)
+    }
+
+    fn if_stmt_inner(&mut self) -> PResult<Stmt> {
         let start = self.bump().span;
         let cond = self.expr(true)?;
         let then = self.block()?;
@@ -693,7 +750,7 @@ impl<'a> P<'a> {
     /// `no_record` is true in `if`, `while`, `match`, `requires`, and `ensures`, where a
     /// `{` after a name starts a block, not a record literal.
     fn expr(&mut self, no_record: bool) -> PResult<ExprId> {
-        self.binary(1, no_record)
+        self.nested(|p| p.binary(1, no_record))
     }
 
     fn binary(&mut self, min: u8, nr: bool) -> PResult<ExprId> {
@@ -712,7 +769,7 @@ impl<'a> P<'a> {
             self.bump();
             let rhs = self.binary(prec + 1, nr)?;
             let span = self.span_of(lhs).to(self.span_of(rhs));
-            lhs = self.push(ExprKind::Binary(op, lhs, rhs), span);
+            lhs = self.push(ExprKind::Binary(op, lhs, rhs), span)?;
         }
         Ok(lhs)
     }
@@ -724,9 +781,9 @@ impl<'a> P<'a> {
             _ => return self.postfix(nr),
         };
         let start = self.bump().span;
-        let x = self.unary(nr)?;
+        let x = self.nested(|p| p.unary(nr))?;
         let span = start.to(self.span_of(x));
-        Ok(self.push(ExprKind::Unary(op, x), span))
+        self.push(ExprKind::Unary(op, x), span)
     }
 
     /// The type that a record literal names, when `e` is `T` or `module.T`.
@@ -760,7 +817,7 @@ impl<'a> P<'a> {
                     self.bump();
                     let f = self.ident("a field name")?;
                     let span = self.span_of(e).to(f.span);
-                    e = self.push(ExprKind::Field(e, f), span);
+                    e = self.push(ExprKind::Field(e, f), span)?;
                 }
                 Tok::LParen => {
                     e = self.call(e, Vec::new())?;
@@ -809,14 +866,14 @@ impl<'a> P<'a> {
         }
         let close = self.expect(Tok::RParen, "`,` or `)`")?;
         let span = self.span_of(callee).to(close.span);
-        Ok(self.push(
+        self.push(
             ExprKind::Call {
                 callee,
                 targs,
                 args,
             },
             span,
-        ))
+        )
     }
 
     fn record_lit(&mut self, ty: TypeExpr) -> PResult<ExprId> {
@@ -830,7 +887,7 @@ impl<'a> P<'a> {
         }
         let close = self.bump();
         let span = ty.span.to(close.span);
-        Ok(self.push(ExprKind::Record { ty, fields }, span))
+        self.push(ExprKind::Record { ty, fields }, span)
     }
 
     fn primary(&mut self, _nr: bool) -> PResult<ExprId> {
@@ -869,7 +926,7 @@ impl<'a> P<'a> {
             _ => return Err(self.unexpected("an expression")),
         };
         self.bump();
-        Ok(self.push(kind, t.span))
+        self.push(kind, t.span)
     }
 }
 

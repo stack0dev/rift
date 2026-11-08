@@ -79,13 +79,15 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
         let clients = clients.clone();
         let last_seen = last_seen.clone();
         let path = path.clone();
+        let shared = shared.clone();
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5).min(idle));
+                // Save revisions now and then, so a crash loses few of them.
+                let _ = lock(&shared).save_state();
                 let quiet = last_seen.lock().map_or(Duration::ZERO, |t| t.elapsed());
                 if clients.load(Ordering::SeqCst) == 0 && quiet >= idle {
-                    let _ = fs::remove_file(&path);
-                    std::process::exit(0);
+                    stop_daemon(&shared, &path);
                 }
             }
         });
@@ -106,6 +108,13 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
         });
     }
     Ok(())
+}
+
+/// Saves revisions, removes the socket, and exits.
+fn stop_daemon(shared: &Mutex<Project>, path: &Path) -> ! {
+    let _ = lock(shared).save_state();
+    let _ = fs::remove_file(path);
+    std::process::exit(0);
 }
 
 fn answer(id: &Json, result: Result<Json, String>) -> Json {
@@ -182,8 +191,7 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
         };
         let _ = writeln!(writer, "{}", answer(&id, result));
         if stop {
-            let _ = fs::remove_file(path);
-            std::process::exit(0);
+            stop_daemon(shared, path);
         }
     }
 }

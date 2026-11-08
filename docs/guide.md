@@ -46,7 +46,13 @@ every reference in every module. Use `write_file` to create a file or to change
 cannot contain both `rename` and `write_file`.
 
 Every committed change is written to the files and recorded in `.rift/journal.jsonl`.
-Rift picks up changes that people or git make to the files.
+A transaction that cannot write every file and its journal entry changes nothing.
+Rift picks up changes that people or git make to the files, and keeps revisions across
+restarts in `.rift/state.json`. A definition changed while Rift was not running gets a
+new revision.
+
+Each `replace` or `add` holds exactly one definition. Paths must stay inside the project;
+Rift does not follow symbolic links. The prelude cannot be edited.
 
 ## Files and modules
 
