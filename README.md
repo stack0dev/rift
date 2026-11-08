@@ -41,7 +41,7 @@ They do not include a daemon round trip, because there is no daemon yet.
 ## Interpreter
 
 The interpreter runs bytecode compiled per function and cached until the body is
-checked again. `fib(30)` plus a 10-million-step loop takes 0.63 s; CPython 3 takes
+checked again. `fib(30)` plus a 10-million-step loop takes 0.5 s; CPython 3 takes
 0.78 s for the same program. Native code comes in phase 6.
 
 Memory is reference counted. Heap values never change after they are built and there
@@ -81,6 +81,7 @@ will need a tracing collector.
 | `tests/check.rs` | Diagnostics, repairs, incremental consistency, CLI |
 | `tests/run.rs` | Program semantics, run-time errors, record and replay |
 | `tests/review_phase1.rs` | Regression tests for the phase 1 review |
+| `tests/review_phase2.rs` | Regression tests for the phase 2 review |
 
 ## Tests that matter most
 

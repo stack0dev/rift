@@ -132,6 +132,9 @@ pub struct FnSig {
     pub params: Vec<(Box<str>, Ty)>,
     pub ret: Ty,
     pub effects: Effects,
+    /// Callers compile to a different instruction for an `extern` function, so
+    /// changing this must re-check them.
+    pub is_extern: bool,
 }
 
 /// A resolved signature: everything a caller or user of the definition can rely on.
@@ -320,6 +323,18 @@ pub fn suggest<'b>(target: &str, cands: impl IntoIterator<Item = &'b str>) -> Op
         }
     }
     best.map(|(_, c)| c)
+}
+
+/// Removes item `i` of a comma-separated list, with one of its commas.
+fn remove_list_item(items: &[Ident], i: usize, title: String) -> Repair {
+    let span = if i > 0 {
+        Span::new(items[i - 1].span.end as usize, items[i].span.end as usize)
+    } else if let Some(next) = items.get(1) {
+        Span::new(items[0].span.start as usize, next.span.start as usize)
+    } else {
+        items[0].span
+    };
+    Repair::new("remove_item", title, vec![Edit::def(span, "")])
 }
 
 fn replace_repair(span: Span, with: &str) -> Repair {
@@ -726,7 +741,8 @@ pub fn resolve_iface<'a>(
             }
             let ret = r.resolve_type(&f.ret, &tps);
             let mut effects = Effects::default();
-            for e in &f.effects {
+            let declared: Vec<&str> = f.effects.iter().map(|e| &*e.text).collect();
+            for (i, e) in f.effects.iter().enumerate() {
                 match Effects::from_name(&e.text) {
                     Some(bit) if effects.contains(bit) => {
                         r.err(Diag::error(
@@ -741,7 +757,12 @@ pub fn resolve_iface<'a>(
                             Diag::error("EFF002", format!("unknown effect `{}`", e.text), e.span)
                                 .note(format!("the effects are: {}", EFFECT_NAMES.join(", ")));
                         if let Some(s) = suggest(&e.text, EFFECT_NAMES) {
-                            d = d.repair(replace_repair(e.span, s));
+                            d = d.repair(if declared.contains(&s) {
+                                // The intended effect is already listed; drop the misspelling.
+                                remove_list_item(&f.effects, i, format!("Remove `{}`", e.text))
+                            } else {
+                                replace_repair(e.span, s)
+                            });
                         }
                         r.err(d);
                     }
@@ -752,6 +773,7 @@ pub fn resolve_iface<'a>(
                 params,
                 ret,
                 effects,
+                is_extern: f.is_extern,
             })
         }
     };

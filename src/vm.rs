@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::check::{Iface, SymbolId};
+use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Chunk, Num, Op};
 use crate::host::Host;
 use crate::span::Span;
@@ -120,15 +120,68 @@ fn call_extern(
     host: &mut dyn Host,
 ) -> Result<Value, String> {
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
-    let pure =
-        matches!(&ws.ifaces[func as usize], Some(Iface::Function(sig)) if sig.effects.0 == 0);
-    if !pure {
-        return host.effect(name, args);
+    let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
+        return Err(format!("`{name}` is not a function"));
+    };
+    if sig.effects.0 != 0 {
+        // A replay trace can hold anything, so check the value before the program uses it.
+        let v = host.effect(name, args)?;
+        if !has_type(ws, &v, &sig.ret, 0) {
+            return Err(format!(
+                "effect `{name}` returned a value that does not have its return type"
+            ));
+        }
+        return Ok(v);
     }
     match name {
         "text_of_int" => Ok(Value::text(&args[0].as_int().to_string())),
         "text_length" => Ok(Value::Int(args[0].as_text().chars().count() as i64)),
         other => Err(format!("the runtime has no function `{other}`")),
+    }
+}
+
+/// Whether `v` is a value of type `t`.
+fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
+    if depth > 256 {
+        return false;
+    }
+    let each = |vals: &[Value], tys: &[Ty], args: &[Ty]| {
+        vals.len() == tys.len()
+            && vals
+                .iter()
+                .zip(tys)
+                .all(|(v, t)| has_type(ws, v, &subst(t, args), depth + 1))
+    };
+    match (t, v) {
+        (Ty::Error | Ty::Param(_), _) => true,
+        (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text(_)) => true,
+        (Ty::F64, Value::F64(_)) => true,
+        (Ty::Int(k), Value::Int(i)) => match k {
+            IntKind::I64 | IntKind::U64 => true,
+            IntKind::I32 => i32::try_from(*i).is_ok(),
+            IntKind::U8 => u8::try_from(*i).is_ok(),
+            IntKind::U32 => u32::try_from(*i).is_ok(),
+        },
+        (Ty::Option(x), Value::Variant(0, Some(vals))) => each(vals, std::slice::from_ref(x), &[]),
+        (Ty::Option(_), Value::Variant(1, None)) => true,
+        (Ty::Result(a, _), Value::Variant(0, Some(vals))) => {
+            each(vals, std::slice::from_ref(a), &[])
+        }
+        (Ty::Result(_, b), Value::Variant(1, Some(vals))) => {
+            each(vals, std::slice::from_ref(b), &[])
+        }
+        (Ty::Named(id, args), v) => match (&ws.ifaces[*id as usize], v) {
+            (Some(Iface::Nominal { inner }), v) => has_type(ws, v, inner, depth + 1),
+            (Some(Iface::Record { fields, .. }), Value::Record(vals)) => {
+                let tys: Vec<Ty> = fields.iter().map(|(_, t)| t.clone()).collect();
+                each(vals, &tys, args)
+            }
+            (Some(Iface::Union { variants, .. }), Value::Variant(tag, vals)) => variants
+                .get(*tag as usize)
+                .is_some_and(|(_, tys)| each(vals.as_deref().unwrap_or(&[]), tys, args)),
+            _ => false,
+        },
+        _ => false,
     }
 }
 

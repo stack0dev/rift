@@ -5,7 +5,63 @@
 //! value can never point back to itself. Mutable heap objects or closures will need a
 //! tracing collector; see docs/plan.md.
 
+use std::ops::Deref;
 use std::sync::Arc;
+
+/// The values inside a record or variant.
+///
+/// Dropping a deeply nested value with the default destructor recurses once per level
+/// and can overflow the Rust stack (a list of 300,000 links, for example). `Fields`
+/// releases nested values with a work list instead, so dropping uses bounded stack.
+#[derive(Clone, Debug)]
+pub struct Fields(Arc<[Value]>);
+
+impl Deref for Fields {
+    type Target = [Value];
+
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
+impl From<Vec<Value>> for Fields {
+    fn from(values: Vec<Value>) -> Fields {
+        Fields(values.into())
+    }
+}
+
+impl PartialEq for Fields {
+    fn eq(&self, other: &Fields) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+/// Moves the nested containers of `fields` onto `work` when this is the last reference,
+/// leaving `Unit` in their place.
+fn take_children(fields: &mut Arc<[Value]>, work: &mut Vec<Fields>) {
+    let Some(items) = Arc::get_mut(fields) else {
+        return;
+    };
+    for v in items.iter_mut() {
+        if matches!(v, Value::Record(_) | Value::Variant(_, Some(_))) {
+            match std::mem::replace(v, Value::Unit) {
+                Value::Record(f) | Value::Variant(_, Some(f)) => work.push(f),
+                _ => unreachable!("matched above"),
+            }
+        }
+    }
+}
+
+impl Drop for Fields {
+    fn drop(&mut self) {
+        let mut work = Vec::new();
+        take_children(&mut self.0, &mut work);
+        while let Some(mut f) = work.pop() {
+            take_children(&mut f.0, &mut work);
+            // `f` now holds no nested containers, so dropping it does not recurse.
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub enum Value {
@@ -16,9 +72,9 @@ pub enum Value {
     F64(f64),
     Text(Arc<str>),
     /// Fields in declaration order.
-    Record(Arc<[Value]>),
+    Record(Fields),
     /// A union variant, `Option`, or `Result` case: the tag and its values.
-    Variant(u16, Option<Arc<[Value]>>),
+    Variant(u16, Option<Fields>),
 }
 
 impl PartialEq for Value {

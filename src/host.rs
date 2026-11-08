@@ -1,8 +1,10 @@
 //! Effects. Every effectful prelude call goes through a `Host`, so a run can be
 //! recorded to a trace and replayed exactly.
 //!
-//! A trace is JSON Lines: one header object, then one object per effect call:
-//! `{"effect":"random_below","args":[10],"result":7}`.
+//! A trace is JSON Lines: one header object, then one object per effect call. A call
+//! that failed has `error` instead of `result`, so replay reproduces the failure:
+//! `{"effect":"random_below","args":[10],"result":7}`
+//! `{"effect":"random_below","args":[0],"error":"..."}`
 
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -24,7 +26,8 @@ pub trait Host {
 pub struct TraceEntry {
     pub effect: String,
     pub args: Vec<Value>,
-    pub result: Value,
+    /// The value the effect returned, or the error that stopped the program.
+    pub result: Result<Value, String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,9 +66,9 @@ impl<W: Write> LiveHost<W> {
     }
 }
 
-impl<W: Write> Host for LiveHost<W> {
-    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        let result = match name {
+impl<W: Write> LiveHost<W> {
+    fn perform(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        Ok(match name {
             "print" => {
                 writeln!(self.out, "{}", args[0].as_text())
                     .map_err(|e| format!("cannot write output: {e}"))?;
@@ -87,7 +90,13 @@ impl<W: Write> Host for LiveHost<W> {
                 Value::Int((self.next_random() % limit as u64) as i64)
             }
             other => return Err(format!("the runtime has no effect `{other}`")),
-        };
+        })
+    }
+}
+
+impl<W: Write> Host for LiveHost<W> {
+    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        let result = self.perform(name, args);
         if let Some(rec) = &mut self.recorded {
             rec.push(TraceEntry {
                 effect: name.to_string(),
@@ -95,7 +104,7 @@ impl<W: Write> Host for LiveHost<W> {
                 result: result.clone(),
             });
         }
-        Ok(result)
+        result
     }
 }
 
@@ -139,11 +148,11 @@ impl<W: Write> Host for ReplayHost<W> {
             ));
         }
         self.pos += 1;
-        if name == "print" {
+        if name == "print" && e.result.is_ok() {
             writeln!(self.out, "{}", args[0].as_text())
                 .map_err(|e| format!("cannot write output: {e}"))?;
         }
-        Ok(e.result.clone())
+        e.result.clone()
     }
 
     fn finish(&mut self) -> Result<(), String> {
@@ -228,7 +237,10 @@ pub fn write_trace(trace: &Trace) -> String {
                 "args".into(),
                 Json::Array(e.args.iter().map(encode_value).collect()),
             ),
-            ("result".into(), encode_value(&e.result)),
+            match &e.result {
+                Ok(v) => ("result".into(), encode_value(v)),
+                Err(m) => ("error".into(), Json::Str(m.clone())),
+            },
         ]);
         out.push_str(&format!("{line}\n"));
     }
@@ -262,10 +274,16 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
             Some(Json::Array(a)) => a.iter().map(decode_value).collect::<Result<_, _>>()?,
             _ => return Err(format!("trace line {}: no `args`", i + 2)),
         };
-        let result = decode_value(
-            j.get("result")
-                .ok_or(format!("trace line {}: no `result`", i + 2))?,
-        )?;
+        let result = match (j.get("result"), j.get("error")) {
+            (Some(v), None) => Ok(decode_value(v)?),
+            (None, Some(Json::Str(m))) => Err(m.clone()),
+            _ => {
+                return Err(format!(
+                    "trace line {}: needs exactly one of `result` and `error`",
+                    i + 2
+                ));
+            }
+        };
         trace.entries.push(TraceEntry {
             effect,
             args,

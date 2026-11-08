@@ -249,6 +249,8 @@ call and its result. `rift run --replay run.trace` runs the program again and re
 the recorded results instead of performing the effects, so the run is identical.
 Replay stops with an error when the program makes a different effect call than the
 trace has.
+A failed effect call is recorded too, and replay reproduces the failure. A trace
+result that does not have the effect's return type stops the program with an error.
 
 ## Diagnostics
 
