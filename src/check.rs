@@ -135,6 +135,8 @@ pub struct FnSig {
     /// Callers compile to a different instruction for an `extern` function, so
     /// changing this must re-check them.
     pub is_extern: bool,
+    /// The newer version of this function, when this is an old version.
+    pub replaced_by: Option<SymbolId>,
 }
 
 /// A resolved signature: everything a caller or user of the definition can rely on.
@@ -789,12 +791,51 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                     }
                 }
             }
+            let replaced_by = f
+                .replaced_by
+                .as_ref()
+                .and_then(|n| match r.lookup(None, n) {
+                    Found::Sym(target)
+                        if r.header(target).is_some_and(|h| h.module != scope.module) =>
+                    {
+                        let msg = format!(
+                            "`{}` is not in this module; a newer version lives next to the old one",
+                            n.text
+                        );
+                        r.err(Diag::error("VER001", msg, n.span));
+                        None
+                    }
+                    Found::Sym(target)
+                        if r.header(target).is_some_and(|h| h.name == def.name.text) =>
+                    {
+                        r.err(Diag::error(
+                            "VER003",
+                            "a function cannot replace itself",
+                            n.span,
+                        ));
+                        None
+                    }
+                    Found::Sym(target) => match r.header(target).map(|h| h.shape) {
+                        Some(Shape::Function) => Some(target),
+                        _ => {
+                            let msg = format!("`{}` is not a function", n.text);
+                            r.err(Diag::error("VER002", msg, n.span));
+                            None
+                        }
+                    },
+                    _ => {
+                        let msg = format!("unknown function `{}`", n.text);
+                        r.err(Diag::error("VER001", msg, n.span));
+                        None
+                    }
+                });
             Iface::Function(FnSig {
                 tparams: tps,
                 params,
                 ret,
                 effects,
                 is_extern: f.is_extern,
+                replaced_by,
             })
         }
     };

@@ -47,8 +47,8 @@ has 100,003 definitions in 500 modules, 1.19 million lines.
 | Signature edit, p99 | | 0.016 ms |
 | Union variant added, p99 | | 0.032 ms |
 | Edit with a typo, 100k names in one module, p99 | under 10 ms | 5.7 ms |
-| `rift_edit` transaction on disk (500 files), p99 | under 10 ms | 1.7 ms |
-| `rift_edit` transaction, 100k functions in one 5.3 MB file, p99 | under 10 ms | 2.5 ms |
+| `rift_edit` transaction on disk (500 files), p99 | under 10 ms | 2.0 ms |
+| `rift_edit` transaction, 100k functions in one 5.3 MB file, p99 | under 10 ms | 2.5–6.0 ms |
 
 Edit times are for the in-process store: re-parse, re-check, and dependency update. The
 transaction time also covers the revision check, the scan for outside changes, comparing
@@ -106,6 +106,7 @@ will need a tracing collector.
 | `tests/review_phase2.rs` | Regression tests for the phase 2 review |
 | `tests/project.rs` | Transactions, rename, file sync, tools, two MCP sessions |
 | `tests/review_phase3.rs` | Regression tests for the phase 3a review |
+| `tests/versions.rs` | Versioned interfaces and migrations |
 
 ## Tests that matter most
 

@@ -31,6 +31,7 @@ project share one daemon, so they see the same state.
 | `rift_references` | Get every place that names a definition. |
 | `rift_edit` | Apply changes as one transaction. |
 | `rift_run` | Run a function and get its output or run-time error. |
+| `rift_migrations` | Get old versions of functions and the code that still calls them. |
 
 How to edit:
 
@@ -40,10 +41,28 @@ How to edit:
 3. If the result has `conflicts`, another session changed the code. Each conflict has
    the current text. Read it, adapt your change, and send it again.
 
-Changes are `replace`, `add`, `remove`, `rename`, and `write_file`. A `rename` changes
-every reference in every module. Use `write_file` to create a file or to change
+Changes are `replace`, `add`, `remove`, `rename`, `change_signature`, and `write_file`.
+A `rename` changes every reference in every module. Use `write_file` to create a file or to change
 `module` and `import` lines; it is slower than the other changes. One transaction
-cannot contain both `rename` and `write_file`.
+cannot contain `write_file` together with `rename` or `change_signature`.
+
+### Changing a function's signature
+
+Use `change_signature` to change a function's parameters, return type, or effects.
+When the function has callers, Rift does this in one transaction:
+
+1. It keeps the current definition as `name_v1` (the first free `_vN`), marked
+   `replaced_by name`.
+2. It points every existing caller at `name_v1`, so they keep the old signature and
+   behavior.
+3. It gives `name` the new text.
+
+Nothing breaks. Then move each caller to the new version with `replace`. A change may
+not add a call to an old version unless it sets `allow_old_versions: true`.
+`rift_migrations` lists each old version and its remaining callers. When an old version
+has no callers, remove it.
+
+Only functions have versions. Change a type with `replace`.
 
 Every committed change is written to the files and recorded in `.rift/journal.jsonl`.
 A transaction that cannot write every file and its journal entry changes nothing.
@@ -139,7 +158,10 @@ ensures true
 ```
 
 - Every parameter has a type. The return type is required; use `-> Unit` for none.
-- The signature order is: return type, `effects`, `requires`, `ensures`, body.
+- The signature order is: return type, `effects`, `requires`, `ensures`, `replaced_by`,
+  body.
+- `replaced_by name` marks an old version of the function `name` in the same module.
+  `change_signature` writes it for you.
 - `requires` and `ensures` take `Bool` expressions. `ensures` can use `result`.
   They are checked on every call. A false condition stops the program.
 - Functions are not values. Call them directly.
@@ -344,6 +366,10 @@ result that does not have the effect's return type stops the program with an err
 | RET001 | Function can end without returning a value |
 | RET002 | Code after `return` never runs |
 | EXT001 | `extern` outside the prelude |
+| SYN008 | Code is nested too deeply |
+| VER001 | `replaced_by` names an unknown function or one in another module |
+| VER002 | `replaced_by` names something that is not a function |
+| VER003 | A function names itself in `replaced_by` |
 
 ## Not in v0
 

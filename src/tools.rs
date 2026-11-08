@@ -22,8 +22,9 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
 {"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
-{"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, and rename."},"text":{"type":"string","description":"The full new text. For replace, add, and write_file."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, and write_file on an existing file."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
+{"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
+{"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_run","description":"Run a function that takes no parameters and returns Unit. Return its output, or the run-time error and the call stack.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many instructions. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."}},"additionalProperties":false}}
 ]"#;
 
@@ -108,6 +109,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_references" => references(p, args),
         "rift_edit" => edit(p, args, client),
         "rift_fix" => fix(p, args, client),
+        "rift_migrations" => Ok(migrations(p)),
         "rift_run" => run(p, args),
         other => Err(format!("there is no tool `{other}`")),
     }
@@ -120,7 +122,31 @@ fn status(p: &Project) -> Json {
         ("files", n(p.ws.files.len().saturating_sub(1))),
         ("definitions", n(p.ws.definition_count())),
         ("errors", n(p.errors().len())),
+        ("migrations", n(p.migrations().len())),
     ])
+}
+
+fn migrations(p: &Project) -> Json {
+    let list = p
+        .migrations()
+        .into_iter()
+        .map(|m| {
+            obj(vec![
+                ("old", s(m.old)),
+                ("new", s(m.new)),
+                ("old_signature", s(m.old_signature)),
+                ("new_signature", s(m.new_signature)),
+                ("callers_count", n(m.callers.len())),
+                (
+                    "callers",
+                    Json::Array(m.callers.into_iter().map(Json::Str).collect()),
+                ),
+                ("owner", m.owner.map_or(Json::Null, Json::Str)),
+                ("since_snapshot", opt_num(m.since)),
+            ])
+        })
+        .collect();
+    obj(vec![("migrations", Json::Array(list))])
 }
 
 fn diagnostic_id(snapshot: u64, index: usize) -> String {
@@ -459,6 +485,16 @@ fn parse_op(j: &Json) -> Result<Op, String> {
             new_name: need_str(j, "new_name")?.to_string(),
             expected: expected()?,
         },
+        "change_signature" => Op::ChangeSignature {
+            symbol: need_str(j, "symbol")?.to_string(),
+            text: need_str(j, "text")?.to_string(),
+            expected: expected()?,
+            keep_old: match j.get("keep_old") {
+                None | Some(Json::Null) => true,
+                Some(Json::Bool(b)) => *b,
+                Some(_) => return Err("`keep_old` must be true or false".into()),
+            },
+        },
         "write_file" => Op::WriteFile {
             file: need_str(j, "file")?.to_string(),
             text: need_str(j, "text")?.to_string(),
@@ -466,7 +502,7 @@ fn parse_op(j: &Json) -> Result<Op, String> {
         },
         other => {
             return Err(format!(
-                "unknown change `{other}`; use replace, add, remove, rename, or write_file"
+                "unknown change `{other}`; use replace, add, remove, rename, change_signature, or write_file"
             ));
         }
     })
@@ -515,6 +551,21 @@ fn tx_json(r: &TxResult) -> Json {
             ),
         ),
         ("revisions", Json::Array(revisions)),
+        (
+            "migrations",
+            Json::Array(
+                r.migrations
+                    .iter()
+                    .map(|m| {
+                        obj(vec![
+                            ("old", s(m.old.clone())),
+                            ("new", s(m.new.clone())),
+                            ("callers_moved", n(m.callers)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
     ])
 }
 
@@ -527,6 +578,7 @@ fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
         dry_run: arg_bool(args, "dry_run")?,
         reject_new_errors: arg_bool(args, "reject_new_errors")?,
         author: arg_str(args, "author")?.unwrap_or(client).to_string(),
+        allow_old_versions: arg_bool(args, "allow_old_versions")?,
     };
     Ok(tx_json(&p.transact(changes, &opts)?))
 }
@@ -557,6 +609,7 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
         dry_run: arg_bool(args, "dry_run")?,
         reject_new_errors: false,
         author: client.to_string(),
+        allow_old_versions: false,
     };
     Ok(tx_json(&p.transact(ops, &opts)?))
 }

@@ -471,13 +471,18 @@ impl<'a> P<'a> {
         while self.eat(Tok::Kw(Kw::Ensures)) {
             ensures.push(self.expr(true)?);
         }
+        let replaced_by = if self.eat(Tok::Kw(Kw::ReplacedBy)) {
+            Some(self.ident("the name of the new version")?)
+        } else {
+            None
+        };
         if matches!(
             self.peek(),
-            Tok::Kw(Kw::Effects | Kw::Requires | Kw::Ensures)
+            Tok::Kw(Kw::Effects | Kw::Requires | Kw::Ensures | Kw::ReplacedBy)
         ) {
             return Err(self
                 .unexpected("the function body")
-                .note("write `effects`, then `requires`, then `ensures`"));
+                .note("write `effects`, then `requires`, then `ensures`, then `replaced_by`"));
         }
         let body = if is_extern {
             None
@@ -499,6 +504,7 @@ impl<'a> P<'a> {
             effects_insert,
             requires,
             ensures,
+            replaced_by,
             body,
             exprs: Vec::new(),
         };

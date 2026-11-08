@@ -18,10 +18,11 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ast::{DefKind, Shape, is_lower_snake, is_upper_camel};
+use crate::check::Iface;
 use crate::check::SymbolId;
 use crate::json::{self, Json};
 use crate::lexer::Fnv;
-use crate::parser::split_file;
+use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
 use crate::store::{FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace};
 
@@ -63,6 +64,16 @@ pub enum Op {
         symbol: String,
         new_name: String,
         expected: u64,
+    },
+    /// Replaces a function with a new signature. When the signature changes and the
+    /// function has callers, the current definition is kept as `name_vN` with
+    /// `replaced_by name`, and every existing caller is pointed at it, so nothing breaks.
+    /// Callers then move to the new version one by one.
+    ChangeSignature {
+        symbol: String,
+        text: String,
+        expected: u64,
+        keep_old: bool,
     },
     /// Replaces a whole file, including its `module` and `import` lines, or creates it.
     /// `expected` is the file's revision, or `None` for a new file.
@@ -122,6 +133,18 @@ impl Op {
                 ("new_name", s(new_name)),
                 ("expected_revision", n(*expected)),
             ],
+            Op::ChangeSignature {
+                symbol,
+                text,
+                expected,
+                keep_old,
+            } => vec![
+                ("op", s("change_signature")),
+                ("symbol", s(symbol)),
+                ("expected_revision", n(*expected)),
+                ("keep_old", Json::Bool(*keep_old)),
+                ("text", s(text)),
+            ],
             Op::WriteFile {
                 file,
                 text,
@@ -163,6 +186,31 @@ pub struct TxOptions {
     pub reject_new_errors: bool,
     /// Who made the change, for the journal.
     pub author: String,
+    /// Allow new references to old versions (functions with `replaced_by`).
+    pub allow_old_versions: bool,
+}
+
+/// An old version created by `change_signature`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewMigration {
+    pub old: String,
+    pub new: String,
+    /// The callers moved to the old version.
+    pub callers: usize,
+}
+
+/// An old version and the code that still uses it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Migration {
+    pub old: String,
+    pub new: String,
+    pub old_signature: String,
+    pub new_signature: String,
+    /// Definitions that still name the old version.
+    pub callers: Vec<String>,
+    /// Who made the change and at which snapshot, from the journal.
+    pub owner: Option<String>,
+    pub since: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -181,6 +229,8 @@ pub struct TxResult {
     pub fixed: usize,
     /// Each symbol the transaction changed and its new revision; `None` if removed.
     pub revisions: Vec<(String, Option<u64>)>,
+    /// Old versions the transaction created.
+    pub migrations: Vec<NewMigration>,
 }
 
 impl TxResult {
@@ -194,6 +244,7 @@ impl TxResult {
             new_errors: Vec::new(),
             fixed: 0,
             revisions: Vec::new(),
+            migrations: Vec::new(),
         }
     }
 }
@@ -741,6 +792,9 @@ impl Project {
                 Op::Replace {
                     symbol, expected, ..
                 }
+                | Op::ChangeSignature {
+                    symbol, expected, ..
+                }
                 | Op::Remove { symbol, expected }
                 | Op::Rename {
                     symbol, expected, ..
@@ -795,6 +849,8 @@ impl Project {
             ));
         }
         let before = self.errors();
+        let old_refs_before =
+            self.old_version_refs(ops.iter().any(|op| matches!(op, Op::WriteFile { .. })));
         let rewrites_files = ops.iter().any(|op| match op {
             Op::WriteFile { .. } => true,
             // Adding after `module`/`import` lines without a final newline changes them.
@@ -846,7 +902,35 @@ impl Project {
             new_errors,
             fixed,
             revisions: Vec::new(),
+            migrations: Vec::new(),
         };
+        if let Applied::Incremental { touched, .. } = &applied {
+            for (old, new) in &touched.migrations {
+                let callers = self.resolve(old).map_or(0, |vid| {
+                    self.ws
+                        .references_to(vid)
+                        .iter()
+                        .filter(|(h, _)| *h != vid)
+                        .count()
+                });
+                result.migrations.push(NewMigration {
+                    old: old.clone(),
+                    new: new.clone(),
+                    callers,
+                });
+            }
+        }
+
+        // Code may move away from old versions, never toward them.
+        if !opts.allow_old_versions {
+            let after_refs = self.old_version_refs(matches!(applied, Applied::Rebuilt(_)));
+            if let Some(reason) = self.new_old_version_refs(&old_refs_before, &after_refs, &applied)
+            {
+                applied.roll_back(self);
+                result.reason = Some(reason);
+                return Ok(result);
+            }
+        }
 
         let refuse = if opts.dry_run {
             Some("dry run: the changes were checked and rolled back".to_string())
@@ -884,6 +968,21 @@ impl Project {
                 Json::Array(ops.iter().map(Op::to_json).collect()),
             ),
             ("errors".into(), Json::Num(result.errors.to_string())),
+            (
+                "migrations".into(),
+                Json::Array(
+                    result
+                        .migrations
+                        .iter()
+                        .map(|m| {
+                            Json::Object(vec![
+                                ("old".into(), Json::Str(m.old.clone())),
+                                ("new".into(), Json::Str(m.new.clone())),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
         ]);
         if let Err(e) = self.persist(files.as_deref(), &entry) {
             applied.roll_back(self);
@@ -987,6 +1086,12 @@ impl Project {
         id: SymbolId,
         new_name: &str,
     ) -> Result<Vec<(SymbolId, String)>, String> {
+        self.check_new_name(id, new_name)?;
+        self.retarget(id, new_name)
+    }
+
+    /// Whether `new_name` can name the definition `id`.
+    fn check_new_name(&self, id: SymbolId, new_name: &str) -> Result<(), String> {
         let header = self.ws.headers[id as usize]
             .as_ref()
             .ok_or("the definition has no name")?;
@@ -1012,6 +1117,16 @@ impl Project {
             // The new name would hide the prelude item from the rest of the module.
             return Err(format!("the prelude already has `{new_name}`"));
         }
+        Ok(())
+    }
+
+    /// The texts of `id` and of every definition that names it, with each reference to
+    /// `id` (and `id`'s own name) changed to `new_name`.
+    fn retarget(&self, id: SymbolId, new_name: &str) -> Result<Vec<(SymbolId, String)>, String> {
+        let header = self.ws.headers[id as usize]
+            .as_ref()
+            .ok_or("the definition has no name")?;
+        let module = &self.ws.modules.names[header.module as usize];
         let mut spans: HashMap<SymbolId, Vec<Span>> = HashMap::new();
         for (holder, span) in self.ws.references_to(id) {
             spans.entry(holder).or_default().push(span);
@@ -1043,6 +1158,239 @@ impl Project {
             out.push((holder, text));
         }
         Ok(out)
+    }
+
+    fn change_signature(
+        &mut self,
+        symbol: &str,
+        text: &str,
+        keep_old: bool,
+        undo: &mut Vec<Undo>,
+        touched: &mut Touched,
+    ) -> Result<(), String> {
+        let id = self.symbol_id(symbol)?;
+        let text = one_definition(text)?;
+        let parsed = parse_def(&text);
+        let Some(new_def) = parsed.def else {
+            let why = parsed
+                .diags
+                .first()
+                .map_or(String::new(), |d| format!(": {}", d.message));
+            return Err(format!("the new text of `{symbol}` does not parse{why}"));
+        };
+        let current = self.ws.defs[id as usize]
+            .as_ref()
+            .and_then(|e| e.parsed.as_ref())
+            .ok_or(format!("`{symbol}` does not parse now; use replace"))?;
+        let both_functions = matches!(new_def.kind, DefKind::Function(_))
+            && matches!(current.kind, DefKind::Function(_));
+        if !both_functions {
+            return Err("only functions have versions; change a type with replace".into());
+        }
+        if new_def.name.text != current.name.text {
+            return Err("change_signature keeps the name; use rename to change it".into());
+        }
+        let callers: Vec<(SymbolId, Span)> = self
+            .ws
+            .references_to(id)
+            .into_iter()
+            .filter(|(h, _)| *h != id)
+            .collect();
+        if !keep_old || callers.is_empty() || current.iface_hash == new_def.iface_hash {
+            self.replace_touching(id, text, undo, touched);
+            return Ok(());
+        }
+        let name = current.name.text.to_string();
+        let module = self.ws.modules.names[self.ws.headers[id as usize]
+            .as_ref()
+            .map_or(0, |h| h.module) as usize]
+            .to_string();
+        let version = (1..)
+            .map(|n| format!("{name}_v{n}"))
+            .find(|v| self.ws.lookup(&module, v).is_none())
+            .expect("some version name is free");
+        self.check_new_name(id, &version)?;
+        let mut texts = self.retarget(id, &version)?;
+        let own = texts
+            .iter()
+            .position(|(h, _)| *h == id)
+            .expect("retarget includes the definition");
+        let (_, mut old_text) = texts.swap_remove(own);
+        // Mark the copy as the old version, just before its body.
+        let body_start = match parse_def(&old_text).def.map(|d| d.kind) {
+            Some(DefKind::Function(f)) => f.body.map(|b| b.span.start as usize),
+            _ => None,
+        }
+        .ok_or("the current definition has no body to keep")?;
+        old_text.insert_str(body_start, &format!("replaced_by {name}\n"));
+
+        // 1. The old version goes right after the current definition.
+        let (fid, pos) = self
+            .ws
+            .position_in_file(id)
+            .ok_or("the definition has no file")?;
+        let (vid, _) = self.ws.insert_def(fid, pos + 1, separated(&old_text));
+        undo.push(Undo::Remove(vid));
+        self.touch(vid, touched);
+        // 2. Existing callers keep the old signature and behavior.
+        for (holder, t) in texts {
+            self.replace_touching(holder, t, undo, touched);
+        }
+        // 3. The function gets its new definition.
+        self.replace_touching(id, text, undo, touched);
+
+        let moved = self
+            .ws
+            .references_to(vid)
+            .iter()
+            .filter(|(h, _)| *h != vid)
+            .count();
+        if moved != callers.len() || self.ws.lookup(&module, &version) != Some(vid) {
+            return Err(format!(
+                "could not move every caller of `{symbol}` to `{module}.{version}`"
+            ));
+        }
+        touched
+            .migrations
+            .push((format!("{module}.{version}"), symbol.to_string()));
+        Ok(())
+    }
+
+    /// For each old version (a function with `replaced_by`), how often each definition
+    /// names it. Keys are `module.name` when `by_name`, otherwise ids, which stay the
+    /// same through incremental edits even when a definition is renamed.
+    fn old_version_refs(&self, by_name: bool) -> OldRefs {
+        let key = |id: SymbolId| {
+            if by_name {
+                self.ws.qualified_name(id)
+            } else {
+                format!("#{id}")
+            }
+        };
+        let mut out = OldRefs::default();
+        for id in 0..self.ws.ifaces.len() as SymbolId {
+            let Some(Iface::Function(sig)) = &self.ws.ifaces[id as usize] else {
+                continue;
+            };
+            if sig.replaced_by.is_none() || self.ws.headers[id as usize].is_none() {
+                continue;
+            }
+            let old = key(id);
+            for (holder, _) in self.ws.references_to(id) {
+                if holder != id {
+                    *out.counts.entry((old.clone(), key(holder))).or_default() += 1;
+                }
+            }
+            out.olds.insert(old);
+        }
+        out
+    }
+
+    /// Why a transaction must be refused because it adds references to an old version
+    /// that existed before it, if it does.
+    fn new_old_version_refs(
+        &self,
+        before: &OldRefs,
+        after: &OldRefs,
+        applied: &Applied,
+    ) -> Option<String> {
+        let name = |k: &str| match k.strip_prefix('#').and_then(|n| n.parse::<SymbolId>().ok()) {
+            Some(id) if !matches!(applied, Applied::Rebuilt(_)) => self.ws.qualified_name(id),
+            _ => k.to_string(),
+        };
+        let mut added: Vec<String> = after
+            .counts
+            .iter()
+            .filter(|((old, holder), n)| {
+                before.olds.contains(old)
+                    && **n
+                        > before
+                            .counts
+                            .get(&(old.clone(), holder.clone()))
+                            .copied()
+                            .unwrap_or(0)
+            })
+            .map(|((old, holder), _)| {
+                let old_name = name(old);
+                let newer = self
+                    .resolve(&old_name)
+                    .and_then(|id| match &self.ws.ifaces[id as usize] {
+                        Some(Iface::Function(sig)) => {
+                            sig.replaced_by.map(|n| self.ws.qualified_name(n))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "its newer version".into());
+                format!(
+                    "`{}` now names `{old_name}`, an old version of `{newer}`",
+                    name(holder)
+                )
+            })
+            .collect();
+        if added.is_empty() {
+            return None;
+        }
+        added.sort();
+        Some(format!(
+            "{}; call the newer version, or set allow_old_versions",
+            added.join("; ")
+        ))
+    }
+
+    /// Every old version and the definitions that still use it.
+    pub fn migrations(&self) -> Vec<Migration> {
+        // Who made each old version, from the journal.
+        let mut made: HashMap<String, (String, u64)> = HashMap::new();
+        if let Ok(text) = fs::read_to_string(self.journal_path()) {
+            for line in text.lines() {
+                let Ok(entry) = json::parse(line) else {
+                    continue;
+                };
+                let (Some(Json::Array(list)), Some(Json::Str(author)), Some(Json::Num(snap))) = (
+                    entry.get("migrations"),
+                    entry.get("author"),
+                    entry.get("snapshot"),
+                ) else {
+                    continue;
+                };
+                for m in list {
+                    if let Some(Json::Str(old)) = m.get("old") {
+                        made.insert(old.clone(), (author.clone(), snap.parse().unwrap_or(0)));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for id in 0..self.ws.ifaces.len() as SymbolId {
+            let Some(Iface::Function(sig)) = &self.ws.ifaces[id as usize] else {
+                continue;
+            };
+            let (Some(newer), Some(_)) = (sig.replaced_by, &self.ws.headers[id as usize]) else {
+                continue;
+            };
+            let old = self.ws.qualified_name(id);
+            let mut callers: Vec<String> = self
+                .ws
+                .references_to(id)
+                .into_iter()
+                .filter(|(h, _)| *h != id)
+                .map(|(h, _)| self.ws.qualified_name(h))
+                .collect();
+            callers.sort();
+            callers.dedup();
+            let origin = made.get(&old);
+            out.push(Migration {
+                new: self.ws.qualified_name(newer),
+                old_signature: self.signature_text(id),
+                new_signature: self.signature_text(newer),
+                callers,
+                owner: origin.map(|o| o.0.clone()),
+                since: origin.map(|o| o.1),
+                old,
+            });
+        }
+        out.sort_by(|a, b| a.old.cmp(&b.old));
+        out
     }
 
     /// Every parameter, variable, and pattern binding name in a function.
@@ -1221,6 +1569,12 @@ impl Project {
                     ));
                 }
             }
+            Op::ChangeSignature {
+                symbol,
+                text,
+                keep_old,
+                ..
+            } => self.change_signature(symbol, text, *keep_old, undo, touched)?,
             Op::WriteFile { .. } => unreachable!("handled by apply_by_rebuild"),
         }
         Ok(())
@@ -1303,6 +1657,12 @@ impl Project {
                 Op::Rename { .. } => {
                     return Err(
                         "`rename` cannot be combined with `write_file` in one transaction".into(),
+                    );
+                }
+                Op::ChangeSignature { .. } => {
+                    return Err(
+                        "`change_signature` cannot be combined with `write_file` in one transaction"
+                            .into(),
                     );
                 }
                 Op::WriteFile { file, text, .. } => {
@@ -1452,6 +1812,14 @@ fn separated(text: &str) -> String {
     t
 }
 
+/// References to old versions: which old versions exist, and how often each definition
+/// names each of them.
+#[derive(Default)]
+struct OldRefs {
+    olds: std::collections::HashSet<String>,
+    counts: HashMap<(String, String), usize>,
+}
+
 /// A file during a rebuild: its path, its preamble, and its definitions. A definition
 /// rewritten by the transaction has no symbol yet.
 type DraftFile = (String, String, Vec<(Option<SymbolId>, String)>);
@@ -1461,6 +1829,8 @@ type DraftFile = (String, String, Vec<(Option<SymbolId>, String)>);
 struct Touched {
     names: Vec<String>,
     files: Vec<FileId>,
+    /// Old versions created by `change_signature`: (old, new).
+    migrations: Vec<(String, String)>,
 }
 
 enum Applied {
