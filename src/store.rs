@@ -56,6 +56,17 @@ pub struct DefEntry {
     pub body_refs: Refs,
 }
 
+/// What definitions were before a transaction changed them. A definition is listed if it
+/// was re-checked, including callers whose text did not change but whose names now
+/// resolve to other definitions.
+#[derive(Debug, Default)]
+pub struct Recording {
+    /// The body references each re-checked definition had before.
+    pub body_refs: HashMap<SymbolId, Refs>,
+    /// Whether each definition whose signature was re-resolved was an old version before.
+    pub was_old: HashMap<SymbolId, bool>,
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BuildTimings {
     pub split_parse: Duration,
@@ -108,6 +119,8 @@ pub struct Workspace {
     /// Definitions that have at least one diagnostic, so finding errors does not scan
     /// every definition.
     with_diags: std::collections::BTreeSet<SymbolId>,
+    /// While a transaction runs, what each definition was before its first change.
+    recording: Option<Recording>,
     pub threads: usize,
 }
 
@@ -231,6 +244,7 @@ impl Workspace {
             missing_body: HashMap::new(),
             code: Vec::new(),
             with_diags: std::collections::BTreeSet::new(),
+            recording: None,
             threads,
         };
         for f in &mut ws.files {
@@ -520,6 +534,10 @@ impl Workspace {
             e.iface_diags = out.diags;
             e.iface_refs = out.refs;
         }
+        if let Some(rec) = &mut self.recording {
+            let was_old = matches!(&self.ifaces[id as usize], Some(Iface::Function(sig)) if sig.replaced_by.is_some());
+            rec.was_old.entry(id).or_insert(was_old);
+        }
         let changed = self.ifaces[id as usize] != out.iface;
         self.ifaces[id as usize] = out.iface;
         changed
@@ -555,6 +573,12 @@ impl Workspace {
                 .is_some_and(|d| matches!(&d.kind, DefKind::Function(f) if !f.is_extern));
         self.set_deps(id, Phase::Body, body.deps);
         self.code[id as usize] = OnceLock::new();
+        if let Some(rec) = &mut self.recording {
+            let before = self.defs[id as usize]
+                .as_ref()
+                .map_or_else(Vec::new, |e| e.body_refs.clone());
+            rec.body_refs.entry(id).or_insert(before);
+        }
         if let Some(e) = self.defs[id as usize].as_mut() {
             e.body_diags = body.diags;
             e.body_refs = body.refs;
@@ -788,6 +812,16 @@ impl Workspace {
             h.write(self.file_text(i as FileId).as_bytes());
         }
         format!("{:016x}", h.finish())
+    }
+
+    /// Starts noting, for every definition re-checked from now on, what its body named
+    /// and whether it was an old version before its first change.
+    pub fn start_recording(&mut self) {
+        self.recording = Some(Recording::default());
+    }
+
+    pub fn stop_recording(&mut self) -> Recording {
+        self.recording.take().unwrap_or_default()
     }
 
     /// Every place that names `id`: the definition that contains the name, and its span.

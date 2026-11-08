@@ -1,7 +1,6 @@
 //! The tools agents call through MCP. Each tool takes JSON arguments and returns JSON.
 //! The daemon runs them one at a time against one `Project`.
 
-use std::fs;
 use std::sync::OnceLock;
 
 use crate::ast::Shape;
@@ -634,7 +633,8 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
     let result = match arg_str(args, "replay")? {
         Some(path) => {
             let abs = p.safe_path(path, true)?;
-            let text = fs::read_to_string(abs).map_err(|e| format!("cannot read `{path}`: {e}"))?;
+            let text = crate::project::read_regular(&abs)
+                .map_err(|e| format!("cannot read `{path}`: {e}"))?;
             let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
             let mut host = ReplayHost::new(&mut output, trace);
             vm::run(&p.ws, entry, Vec::new(), &mut host, limits)
@@ -654,7 +654,7 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
                 let name = format!("traces/{ms}-{}.trace", trace_counter());
                 let abs = crate::project::rift_file(&p.root, &name)?;
                 let rel = format!(".rift/{name}");
-                fs::write(&abs, write_trace(&trace))
+                crate::project::write_fresh(&abs, write_trace(&trace).as_bytes())
                     .map_err(|e| format!("cannot write the trace: {e}"))?;
                 trace_file = Some(rel);
             }

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::json::{self, Json};
 use crate::lexer::Fnv;
-use crate::project::{Project, rift_file};
+use crate::project::{Project, rift_file, write_fresh};
 use crate::tools;
 
 /// The request that stops the daemon.
@@ -68,7 +68,11 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
         ("pid".into(), Json::Num(std::process::id().to_string())),
         ("socket".into(), Json::Str(path.display().to_string())),
     ]);
-    fs::write(rift_file(&root, "daemon.json")?, format!("{info}\n")).map_err(|e| e.to_string())?;
+    write_fresh(
+        &rift_file(&root, "daemon.json")?,
+        format!("{info}\n").as_bytes(),
+    )
+    .map_err(|e| e.to_string())?;
 
     let shared = Arc::new(Mutex::new(project));
     let clients = Arc::new(AtomicUsize::new(0));

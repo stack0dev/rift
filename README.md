@@ -110,6 +110,7 @@ will need a tracing collector.
 | `tests/review_phase3.rs` | Regression tests for the phase 3a review |
 | `tests/versions.rs` | Versioned interfaces and migrations |
 | `tests/review_phase3b.rs` | Regression tests for the phase 3b review |
+| `tests/review_phase3c.rs` | Regression tests for the review of the phase 3b fixes |
 
 ## Tests that matter most
 
