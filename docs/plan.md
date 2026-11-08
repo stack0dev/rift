@@ -29,16 +29,23 @@ A programming language for AI agents. Compile time must be immediate.
 - Query engine in the style of salsa. Evaluate the salsa crate first.
 - Interned type IDs, flat node arrays, per-function arenas, effect sets as bitsets, reverse dependency lists.
 
+## Scope
+Decided 2026-11-08: Rift replaces TypeScript everywhere in Stack0, starting with Pylon apps (server functions, schema, policies, SSR pages). Later it also replaces Rust and Swift through the `system` profile and native targets.
+
+Pylon runs app functions on Bun, so Rift compiles to JavaScript first. That gives running programs, Pylon deployment, and two-way interop with existing TypeScript during the move. Native code and WASM come later.
+
 ## Phases
-0. Measuring tools. A synthetic program generator and a latency harness. An agent benchmark with the same repo in strict TypeScript, typed Python, and Vercel Zero. A draft of the 5k-token guide.
-1. Front end and store. Grammar, a per-definition parser, the type checker, effects, transactions, structured diagnostics. Done when the latency targets pass on a stated machine.
-2. Interpreter and runtime. Bytecode, GC, tasks, affine handles, effect recording and replay. Done when the benchmark programs run and a failure replays.
-3. Agent interface. MCP tools, multi-agent transactions, versioned interfaces, a translated example corpus.
-4. Decision gate. Correct tasks per agent-hour against TypeScript, Python, and Zero. Target: 25% more throughput with no correctness loss.
-5. Packages and the Python worker bridge.
-6. Native code. Cranelift baseline per function; release builds use LLVM with deduplicated specialization.
-7. `system` profile. Prototype a zero-copy parser and an allocator first. Rewrite the GC and scheduler in Rift.
-8. Proof tier.
+0. Done. Synthetic program generator, latency bench, agent guide draft.
+1. Mostly done. Per-definition parser, type and effect checker, incremental store, JSON diagnostics with repairs. Missing: structured edits, versioned interfaces, preamble edits.
+2. JavaScript backend. One JS module per definition revision, cached by hash. A small runtime on Bun. Every effect goes through the runtime so runs can be recorded and replayed. Typed `extern` bindings to JS/TS modules with declared effects; generated `.d.ts` so TypeScript can call Rift. Done when Rift code runs and a TS file calls it.
+3. Pylon layer. Entities and policies as Rift types, server functions with a `db` effect, `pylon` builds and deploys `.rift` files. Done when one server function in a live Pylon app is Rift.
+4. UI. A component model for SSR and hydration, without macros. Needs its own syntax design. Done when one Pylon page renders from Rift.
+5. Agent interface. Persistent daemon and store, MCP tools, multi-agent transactions, versioned interfaces.
+6. Decision gate. Port a slice of a real Pylon app. Compare agent throughput and correctness with the TypeScript version and with Vercel Zero.
+7. Packages. Content-addressed, authority from signatures. npm access through typed bindings in an isolated worker.
+8. Native code and WASM. Cranelift baseline per function; release builds use LLVM.
+9. `system` profile. Ownership, no GC, freestanding. Then replace Rust code, starting with small tools.
+10. Proof tier.
 
 ## Prior art
 - Vercel Zero (vercel-labs/zerolang): graph-first store, a `World` capability, JSON diagnostics with repair plans, skills shipped with the compiler. Run agent tasks in it before phase 1.
@@ -48,6 +55,6 @@ A programming language for AI agents. Compile time must be immediate.
 ## Unresolved questions
 - Open source from day one?
 - Rust or Zig for the compiler?
-- Which repos for the benchmark: a Pylon app slice or public repos?
-- Should Rift ever replace TypeScript in Pylon apps?
+- Which Pylon app slice for the decision gate?
+- UI syntax: how components and markup look without macros or JSX.
 - Also register rift-lang.org?
