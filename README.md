@@ -24,11 +24,12 @@ has 100,003 definitions in 500 modules, 1.19 million lines.
 
 | Measurement | Target | Result |
 |---|---|---|
-| Cold check, all threads | under 1 s | 89 ms |
+| Cold check, all threads | under 1 s | 100 ms |
 | Cold check, 1 thread | | 293 ms |
-| Body edit, p99 | under 10 ms | 0.009 ms |
-| Signature edit, p99 | | 0.015 ms |
-| Union variant added, p99 | | 0.029 ms |
+| Body edit, p99 | under 10 ms | 0.011 ms |
+| Signature edit, p99 | | 0.016 ms |
+| Union variant added, p99 | | 0.032 ms |
+| Edit with a typo, 100k names in one module, p99 | under 10 ms | 5.5 ms |
 
 Edit times are for the in-process store: re-parse, re-check, and dependency update.
 They do not include a daemon round trip, because there is no daemon yet.

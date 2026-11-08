@@ -1,83 +1,7 @@
-use rift::store::{Located, LocatedRepair, PRELUDE_PATH, Workspace};
+mod common;
 
-fn build(files: &[(&str, &str)]) -> Workspace {
-    let inputs = files
-        .iter()
-        .map(|(p, t)| (p.to_string(), t.to_string()))
-        .collect();
-    Workspace::build(inputs, 1).0
-}
-
-fn diags_of(ws: &Workspace) -> Vec<Located> {
-    ws.diagnostics()
-        .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
-        .collect()
-}
-
-fn diags(src: &str) -> Vec<Located> {
-    diags_of(&build(&[("test.rift", src)]))
-}
-
-fn codes(src: &str) -> Vec<&'static str> {
-    diags(src).iter().map(|d| d.code).collect()
-}
-
-/// Converts a 1-based line and character column to a byte offset.
-fn offset(text: &str, line: u32, col: u32) -> usize {
-    let mut line_start = 0;
-    for _ in 1..line {
-        line_start += text[line_start..].find('\n').expect("line exists") + 1;
-    }
-    text[line_start..]
-        .char_indices()
-        .nth(col as usize - 1)
-        .map_or(text.len(), |(i, _)| line_start + i)
-}
-
-/// Applies one repair to the files it edits.
-fn apply(files: &mut [(String, String)], repair: &LocatedRepair) {
-    let mut edits = repair.edits.clone();
-    edits.sort_by_key(|e| std::cmp::Reverse((e.at.line, e.at.col)));
-    for e in edits {
-        let (_, text) = files
-            .iter_mut()
-            .find(|(p, _)| *p == e.at.file)
-            .expect("edited file exists");
-        let start = offset(text, e.at.line, e.at.col);
-        let end = offset(text, e.at.end_line, e.at.end_col);
-        text.replace_range(start..end, &e.text);
-    }
-}
-
-/// Checks `files`, expects exactly one diagnostic with `code`, applies its first repair,
-/// and expects the result to check clean.
-fn repair_fixes(files: &[(&str, &str)], code: &str) -> Vec<(String, String)> {
-    let found = diags_of(&build(files));
-    assert_eq!(found.len(), 1, "expected one diagnostic, got {found:#?}");
-    assert_eq!(found[0].code, code);
-    let repair = found[0]
-        .repairs
-        .first()
-        .unwrap_or_else(|| panic!("{code} has no repair"));
-    let mut owned: Vec<(String, String)> = files
-        .iter()
-        .map(|(p, t)| (p.to_string(), t.to_string()))
-        .collect();
-    apply(&mut owned, repair);
-    let refs: Vec<(&str, &str)> = owned
-        .iter()
-        .map(|(p, t)| (p.as_str(), t.as_str()))
-        .collect();
-    let after = diags_of(&build(&refs));
-    assert!(
-        after.is_empty(),
-        "after applying `{}`:\n{}\n{after:#?}",
-        repair.title,
-        owned[0].1
-    );
-    owned
-}
+use common::*;
+use rift::store::Workspace;
 
 const CLEAN: &str = r#"module shop
 
@@ -284,29 +208,9 @@ fn a_body_edit_rechecks_one_body() {
     let id = ws.lookup("m2", "f10").unwrap();
     let text = rift::bench::bump_multiplier(ws.def_text(id));
     let stats = ws.replace_def(id, text);
-    assert_eq!((stats.bodies_checked, stats.ifaces_resolved), (1, 0));
-}
-
-fn normalized(ws: &Workspace) -> Vec<String> {
-    let mut out: Vec<String> = diags_of(ws)
-        .iter()
-        .map(|d| {
-            format!(
-                "{}:{}:{} {} {}",
-                d.at.file, d.at.line, d.at.col, d.code, d.message
-            )
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-fn cold_rebuild(ws: &Workspace) -> Workspace {
-    let files = (0..ws.files.len() as u32)
-        .filter(|&f| ws.files[f as usize].path != PRELUDE_PATH)
-        .map(|f| (ws.files[f as usize].path.clone(), ws.file_text(f)))
-        .collect();
-    Workspace::build(files, 1).0
+    // The edited definition's own signature always re-resolves, so error positions
+    // stay right after comment edits.
+    assert_eq!((stats.bodies_checked, stats.ifaces_resolved), (1, 1));
 }
 
 #[test]

@@ -84,16 +84,20 @@ pub struct ParsedDef {
 }
 
 pub fn parse_def(text: &str) -> ParsedDef {
-    let (toks, diags) = lex(text);
-    if !diags.is_empty() {
+    let (toks, lex_diags) = lex(text);
+    let mut p = P::new(text, toks);
+    if !lex_diags.is_empty() {
+        // Parse anyway to recover the name and shape, so callers do not report the
+        // name as unknown. Report only the lexer errors: parse errors after a bad
+        // character are usually caused by it.
+        let _ = p.def();
         return ParsedDef {
             def: None,
-            name: None,
-            shape: None,
-            diags,
+            name: p.name,
+            shape: p.shape,
+            diags: lex_diags,
         };
     }
-    let mut p = P::new(text, toks);
     match p.def() {
         Ok(mut def) => {
             let split = p.body_start.unwrap_or(p.toks.len());

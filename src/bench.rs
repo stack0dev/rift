@@ -144,7 +144,7 @@ pub fn run(defs: usize, edits: usize, threads: usize) -> Report {
         let start = Instant::now();
         let s = ws.replace_def(id, text);
         body.times.push(start.elapsed());
-        if s.bodies_checked != 1 || s.ifaces_resolved != 0 {
+        if s.bodies_checked != 1 || s.ifaces_resolved != 1 {
             ok = false;
         }
         body.stats.push(s);
@@ -202,6 +202,34 @@ pub fn run(defs: usize, edits: usize, threads: usize) -> Report {
             "\nFAIL: {after} errors after edits that should leave the program clean"
         );
     }
+    drop(ws);
+
+    // A misspelled name makes the checker look for a suggestion among every name in
+    // scope. Put all definitions in one module to measure the worst case.
+    let mut one = String::from("module one\n\n");
+    for i in 0..defs {
+        let _ = write!(
+            one,
+            "function function_{i}() -> I64\n{{\n  return {i}\n}}\n\n"
+        );
+    }
+    let (mut big, _) = Workspace::build(vec![("one.rift".into(), one)], threads);
+    let target = big
+        .lookup("one", "function_0")
+        .expect("generated function exists");
+    let mut typo = Series::new();
+    for k in 0..edits {
+        let text = format!("function function_0() -> I64\n{{\n  return text_lenght(\"{k}\")\n}}\n");
+        let start = Instant::now();
+        let s = big.replace_def(target, text);
+        typo.times.push(start.elapsed());
+        typo.stats.push(s);
+        if big.error_count() != 1 {
+            ok = false;
+        }
+    }
+    let _ = writeln!(out, "\nWorst case: {defs} functions in one module");
+    out.push_str(&typo.line("edit with a typo"));
     let _ = writeln!(out, "\n{}", if ok { "OK" } else { "FAIL" });
     Report { text: out, ok }
 }

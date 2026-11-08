@@ -242,6 +242,33 @@ pub fn edit_distance(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// A lower bound on edit distance: how many characters one string has that the other
+/// lacks. Names are ASCII; other text gets no bound.
+fn bag_distance(a: &str, b: &str) -> usize {
+    let mut counts = [0i32; 128];
+    for c in a.bytes().chain(b.bytes()) {
+        if c >= 128 {
+            return 0;
+        }
+    }
+    for c in a.bytes() {
+        counts[c as usize] += 1;
+    }
+    for c in b.bytes() {
+        counts[c as usize] -= 1;
+    }
+    let (mut extra, mut lacking) = (0i32, 0i32);
+    for c in a.bytes().chain(b.bytes()) {
+        let v = std::mem::take(&mut counts[c as usize]);
+        if v > 0 {
+            extra += v;
+        } else {
+            lacking -= v;
+        }
+    }
+    extra.max(lacking) as usize
+}
+
 /// The closest candidate within a few edits, if any.
 pub fn suggest<'b>(target: &str, cands: impl IntoIterator<Item = &'b str>) -> Option<&'b str> {
     let limit = match target.chars().count() {
@@ -251,7 +278,9 @@ pub fn suggest<'b>(target: &str, cands: impl IntoIterator<Item = &'b str>) -> Op
     };
     let mut best: Option<(usize, &str)> = None;
     for c in cands {
-        if c == target {
+        // Cheap lower bounds first, so a module with many names stays fast.
+        if c == target || c.len().abs_diff(target.len()) > limit || bag_distance(target, c) > limit
+        {
             continue;
         }
         let d = edit_distance(target, c);
@@ -309,7 +338,7 @@ impl<'a> Resolver<'a> {
     fn module_ref(&mut self, m: &Ident) -> Option<ModuleId> {
         let imported = self.scope.imports.iter().any(|i| **i == *m.text);
         match self.env.modules.get(&m.text) {
-            Some(id) if imported => Some(id),
+            Some(id) if imported || id == self.scope.module => Some(id),
             Some(_) => {
                 let at = self.scope.import_insert as usize;
                 self.err(
@@ -330,10 +359,26 @@ impl<'a> Resolver<'a> {
                 None
             }
             None => {
-                let names = self.env.modules.names.iter().map(|n| &**n);
+                let names = self
+                    .env
+                    .modules
+                    .names
+                    .iter()
+                    .map(|n| &**n)
+                    .filter(|n| *n != "prelude");
                 let mut d = Diag::error("NAM004", format!("unknown module `{}`", m.text), m.span);
                 if let Some(s) = suggest(&m.text, names) {
-                    d = d.repair(replace_repair(m.span, s));
+                    let mut edits = vec![Edit::def(m.span, s)];
+                    let own = self.env.modules.get(s) == Some(self.scope.module);
+                    if !own && !self.scope.imports.iter().any(|i| &**i == s) {
+                        let at = self.scope.import_insert as usize;
+                        edits.push(Edit::preamble(Span::new(at, at), format!("\nimport {s}")));
+                    }
+                    d = d.repair(Repair::new(
+                        "replace_name",
+                        format!("Replace with `{s}`"),
+                        edits,
+                    ));
                 }
                 self.err(d);
                 None
@@ -389,24 +434,26 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Names of items in this module and the prelude that satisfy `keep`.
-    fn visible_items(&self, keep: impl Fn(&Header) -> bool) -> Vec<String> {
+    /// The closest name to `target` among `extra` and the items of this module and the
+    /// prelude that satisfy `keep`.
+    fn suggest_visible(
+        &self,
+        target: &str,
+        extra: &[&str],
+        keep: impl Fn(&Header) -> bool,
+    ) -> Option<String> {
         let modules = self.env.modules;
-        let mut out = Vec::new();
-        let mut scan = |m: ModuleId| {
-            for (name, id) in &modules.items[m as usize] {
-                if self.header(*id).is_some_and(&keep) {
-                    out.push(name.to_string());
-                }
-            }
-        };
-        scan(self.scope.module);
-        if let Some(p) = self.env.prelude
-            && p != self.scope.module
-        {
-            scan(p);
-        }
-        out
+        let prelude = self
+            .env
+            .prelude
+            .filter(|p| *p != self.scope.module)
+            .map(|p| modules.items[p as usize].iter());
+        let items = modules.items[self.scope.module as usize]
+            .iter()
+            .chain(prelude.into_iter().flatten())
+            .filter(|(_, id)| self.header(**id).is_some_and(&keep))
+            .map(|(n, _)| &**n);
+        suggest(target, items.chain(extra.iter().copied())).map(str::to_string)
     }
 
     fn resolve_type(&mut self, te: &TypeExpr, tparams: &[Box<str>]) -> Ty {
@@ -498,16 +545,17 @@ impl<'a> Resolver<'a> {
                 None => Ty::Error,
             },
             Found::Missing => {
-                let mut cands = self.visible_items(|h| matches!(h.shape, Shape::Type(_)));
-                cands.extend(BUILTIN_TYPES.iter().map(|s| s.to_string()));
-                cands.extend(tparams.iter().map(|s| s.to_string()));
+                let mut extra: Vec<&str> = BUILTIN_TYPES.to_vec();
+                extra.extend(tparams.iter().map(|s| &**s));
                 let mut d = Diag::error(
                     "NAM003",
                     format!("unknown type `{}`", te.name.text),
                     te.name.span,
                 );
-                if let Some(s) = suggest(&te.name.text, cands.iter().map(|s| s.as_str())) {
-                    d = d.repair(replace_repair(te.name.span, s));
+                let best = self
+                    .suggest_visible(&te.name.text, &extra, |h| matches!(h.shape, Shape::Type(_)));
+                if let Some(s) = best {
+                    d = d.repair(replace_repair(te.name.span, &s));
                 }
                 self.err(d);
                 Ty::Error
@@ -563,8 +611,14 @@ pub fn resolve_iface<'a>(
     let iface = match &def.kind {
         DefKind::Nominal { inner } => {
             r.check_name(&def.name, "type", true);
-            Iface::Nominal {
-                inner: r.resolve_type(inner, &[]),
+            if inner.module.is_none() && inner.name.text == def.name.text {
+                let msg = format!("nominal type `{}` cannot wrap itself", def.name.text);
+                r.err(Diag::error("TYP013", msg, inner.span));
+                Iface::Nominal { inner: Ty::Error }
+            } else {
+                Iface::Nominal {
+                    inner: r.resolve_type(inner, &[]),
+                }
             }
         }
         DefKind::Record { params, fields } => {
@@ -852,12 +906,11 @@ impl<'a> BodyCk<'a> {
     }
 
     fn unknown_name(&mut self, n: &Ident) {
-        let mut cands: Vec<String> = self.locals.iter().map(|l| l.name.to_string()).collect();
-        cands.extend(self.r.visible_items(|_| true));
-        cands.extend(["Some", "None", "Ok", "Err"].iter().map(|s| s.to_string()));
+        let mut extra: Vec<&str> = self.locals.iter().map(|l| l.name).collect();
+        extra.extend(["Some", "None", "Ok", "Err"]);
         let mut d = Diag::error("NAM001", format!("unknown name `{}`", n.text), n.span);
-        if let Some(s) = suggest(&n.text, cands.iter().map(|s| s.as_str())) {
-            d = d.repair(replace_repair(n.span, s));
+        if let Some(s) = self.r.suggest_visible(&n.text, &extra, |_| true) {
+            d = d.repair(replace_repair(n.span, &s));
         }
         let modules = self.env.modules;
         for (mi, items) in modules.items.iter().enumerate() {
@@ -928,10 +981,19 @@ impl<'a> BodyCk<'a> {
     }
 
     fn comparable(&mut self, t: &Ty) -> bool {
+        self.comparable_within(t, &mut Vec::new())
+    }
+
+    /// `seen` holds the nominal types already unwrapped, so a cycle of nominal types ends.
+    fn comparable_within(&mut self, t: &Ty, seen: &mut Vec<SymbolId>) -> bool {
         match t {
-            Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => true,
-            Ty::Named(id, _) => match self.r.iface(*id) {
-                Some(Iface::Nominal { inner }) => self.comparable(inner),
+            // An error is already reported; do not add a second one.
+            Ty::Error | Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => true,
+            Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
+                Some(Iface::Nominal { inner }) => {
+                    seen.push(*id);
+                    self.comparable_within(inner, seen)
+                }
                 _ => false,
             },
             _ => false,
@@ -1153,7 +1215,10 @@ impl<'a> BodyCk<'a> {
                     return Ty::Error;
                 }
                 match &*n.text {
-                    "Some" | "Ok" | "Err" => return self.builtin_ctor(span, n, args, expected),
+                    "Some" | "Ok" | "Err" => {
+                        self.no_type_args(targs, &n.text);
+                        return self.builtin_ctor(span, n, args, expected);
+                    }
                     _ => {}
                 }
                 match self.r.lookup(None, n) {
@@ -1171,6 +1236,7 @@ impl<'a> BodyCk<'a> {
             }
             ExprKind::Field(base, name) => {
                 if let Some((module, tname)) = self.type_path(*base) {
+                    self.no_type_args(targs, &format!("{}.{}", tname.text, name.text));
                     return self.variant(span, module, tname, name, Some(args), expected);
                 }
                 if let ExprKind::Name(m) = &self.ex(*base).kind
@@ -1252,6 +1318,7 @@ impl<'a> BodyCk<'a> {
                 subst(&sig.ret, &tys)
             }
             Some(Iface::Nominal { inner }) => {
+                self.no_type_args(targs, &name.text);
                 if args.len() == 1 {
                     self.expect_expr(args[0], inner);
                 } else {
@@ -1287,6 +1354,14 @@ impl<'a> BodyCk<'a> {
                 self.args_unknown(args);
                 Ty::Error
             }
+        }
+    }
+
+    /// Constructors take their type arguments from context, never from `<...>`.
+    fn no_type_args(&mut self, targs: &[TypeExpr], what: &str) {
+        if let (Some(first), Some(last)) = (targs.first(), targs.last()) {
+            let msg = format!("`{what}` takes no type arguments; remove the `<...>`");
+            self.err(Diag::error("TYP003", msg, first.span.to(last.span)));
         }
     }
 
@@ -1738,14 +1813,8 @@ impl<'a> BodyCk<'a> {
         let last = path.last().expect("a pattern path is not empty");
         match sc {
             Scrutinee::Unknown => None,
-            Scrutinee::Other(t) => {
-                let msg = format!(
-                    "cannot match on `{}`; `match` works on unions, `Option`, and `Result`",
-                    self.show(t)
-                );
-                self.err(Diag::error("MAT002", msg, span));
-                None
-            }
+            // Reported once, in `match_stmt`.
+            Scrutinee::Other(_) => None,
             Scrutinee::Option(t) => match (path.len(), &*last.text) {
                 (1, "Some") => Some((0, vec![t.clone()])),
                 (1, "None") => Some((1, Vec::new())),
@@ -1838,6 +1907,13 @@ impl<'a> BodyCk<'a> {
     fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> bool {
         let st = self.expr(scrut, None);
         let sc = self.scrutinee(st);
+        if let Scrutinee::Other(t) = &sc {
+            let msg = format!(
+                "cannot match on `{}`; `match` works on unions, `Option`, and `Result`",
+                self.show(t)
+            );
+            self.err(Diag::error("MAT002", msg, self.ex(scrut).span));
+        }
         let cases: Vec<(String, usize)> = match &sc {
             Scrutinee::Union { id, variants, .. } => {
                 let q = self.qualified(*id);

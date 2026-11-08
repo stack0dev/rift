@@ -35,6 +35,8 @@ pub struct DefEntry {
     pub text: String,
     pub parsed: Option<Def>,
     pub parse_diags: Vec<Diag>,
+    /// Where the definition's name is, for duplicate-name errors.
+    pub name_span: Span,
     /// Duplicate-name errors from registration.
     pub reg_diags: Vec<Diag>,
     pub iface_diags: Vec<Diag>,
@@ -83,9 +85,19 @@ pub struct Workspace {
     iface_dependents: Vec<Vec<SymbolId>>,
     /// Definitions whose body uses this symbol.
     body_dependents: Vec<Vec<SymbolId>>,
-    /// Definitions that looked for a name that did not exist.
-    missing: HashMap<(ModuleId, Box<str>), Vec<SymbolId>>,
+    /// Every definition that claims each name. The earliest in program order wins.
+    claims: HashMap<NameKey, Vec<SymbolId>>,
+    /// Signatures that looked for a name that did not exist.
+    missing_iface: HashMap<NameKey, Vec<SymbolId>>,
+    /// Bodies that looked for a name that did not exist.
+    missing_body: HashMap<NameKey, Vec<SymbolId>>,
     pub threads: usize,
+}
+
+type NameKey = (ModuleId, Box<str>);
+
+fn name_key(h: &Header) -> NameKey {
+    (h.module, h.name.clone())
 }
 
 struct Split {
@@ -133,6 +145,14 @@ fn check_entry(
         return none();
     };
     check::check_body(def, sig, env, &scope, &d.text)
+}
+
+fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
+    Diag::error(
+        "NAM002",
+        format!("`{name}` is already defined in module `{module}`"),
+        span,
+    )
 }
 
 fn remove_from(list: &mut Vec<SymbolId>, id: SymbolId) {
@@ -193,7 +213,9 @@ impl Workspace {
             prelude: None,
             iface_dependents: Vec::new(),
             body_dependents: Vec::new(),
-            missing: HashMap::new(),
+            claims: HashMap::new(),
+            missing_iface: HashMap::new(),
+            missing_body: HashMap::new(),
             threads,
         };
         for f in &mut ws.files {
@@ -211,6 +233,7 @@ impl Workspace {
             ws.defs.push(Some(DefEntry {
                 file,
                 text,
+                name_span: p.name.as_ref().map_or(Span::default(), |n| n.span),
                 parsed: p.def,
                 parse_diags: p.diags,
                 ..DefEntry::default()
@@ -220,10 +243,22 @@ impl Workspace {
         ws.ifaces = vec![None; n];
         ws.iface_dependents = vec![Vec::new(); n];
         ws.body_dependents = vec![Vec::new(); n];
+        // Ids follow program order here, so the first claim of a name wins.
         for id in 0..n {
-            if let Some(h) = ws.headers[id].clone() {
-                ws.register_name(id as SymbolId, &h);
+            let Some(h) = &ws.headers[id] else { continue };
+            let items = &mut ws.modules.items[h.module as usize];
+            if items.contains_key(&h.name) {
+                let module = &ws.modules.names[h.module as usize];
+                if let Some(e) = ws.defs[id].as_mut() {
+                    e.reg_diags = vec![duplicate_diag(&h.name, module, e.name_span)];
+                }
+            } else {
+                items.insert(h.name.clone(), id as SymbolId);
             }
+            ws.claims
+                .entry(name_key(h))
+                .or_default()
+                .push(id as SymbolId);
         }
         ws.check_preambles();
         timings.register = t.elapsed();
@@ -294,54 +329,74 @@ impl Workspace {
         })
     }
 
-    /// Adds a name to its module. Returns the definitions that were waiting for it.
-    fn register_name(&mut self, id: SymbolId, h: &Header) -> Vec<SymbolId> {
-        let items = &mut self.modules.items[h.module as usize];
-        match items.get(&h.name) {
-            Some(&other) if other != id => {
-                let module = &self.modules.names[h.module as usize];
-                let msg = format!("`{}` is already defined in module `{module}`", h.name);
-                let span = self.defs[id as usize]
-                    .as_ref()
-                    .and_then(|e| e.parsed.as_ref())
-                    .map_or(Span::default(), |d| d.name.span);
-                if let Some(e) = self.defs[id as usize].as_mut() {
-                    e.reg_diags = vec![Diag::error("NAM002", msg, span)];
-                }
-                Vec::new()
-            }
-            _ => {
-                items.insert(h.name.clone(), id);
-                if let Some(e) = self.defs[id as usize].as_mut() {
-                    e.reg_diags.clear();
-                }
-                self.missing
-                    .remove(&(h.module, h.name.clone()))
-                    .unwrap_or_default()
+    /// Position in program order: the file, then the place in the file.
+    fn order_key(&self, id: SymbolId) -> (FileId, usize) {
+        let file = self.defs[id as usize]
+            .as_ref()
+            .map_or(FileId::MAX, |e| e.file);
+        let pos = self
+            .files
+            .get(file as usize)
+            .and_then(|f| f.chunks.iter().position(|&c| c == id))
+            .unwrap_or(usize::MAX);
+        (file, pos)
+    }
+
+    fn claim(&mut self, id: SymbolId, h: &Header) {
+        let list = self.claims.entry(name_key(h)).or_default();
+        if !list.contains(&id) {
+            list.push(id);
+        }
+    }
+
+    fn unclaim(&mut self, id: SymbolId, h: &Header) {
+        let key = name_key(h);
+        if let Some(list) = self.claims.get_mut(&key) {
+            remove_from(list, id);
+            if list.is_empty() {
+                self.claims.remove(&key);
             }
         }
     }
 
-    /// Removes a name from its module. If another definition has the same name, it takes over.
-    fn unregister_name(&mut self, id: SymbolId, h: &Header) -> Vec<SymbolId> {
-        if let Some(e) = self.defs[id as usize].as_mut() {
-            e.reg_diags.clear();
-        }
-        let items = &mut self.modules.items[h.module as usize];
-        if items.get(&h.name) != Some(&id) {
-            return Vec::new();
-        }
-        items.remove(&h.name);
-        let heir = (0..self.headers.len() as SymbolId)
-            .find(|&other| other != id && self.headers[other as usize].as_ref() == Some(h));
-        match heir {
-            Some(heir) => {
-                let h = h.clone();
-                let mut woken = self.register_name(heir, &h);
-                woken.push(heir);
-                woken
+    /// Decides which definition owns a name: the claimant that comes first in program
+    /// order, the same rule a cold build follows. Refreshes duplicate errors and queues
+    /// every definition whose lookup of the name can change.
+    fn reconcile(&mut self, key: &NameKey, resolve: &mut Vec<SymbolId>, check: &mut Vec<SymbolId>) {
+        let claimants = self.claims.get(key).cloned().unwrap_or_default();
+        let winner = claimants.iter().copied().min_by_key(|&c| self.order_key(c));
+        let items = &mut self.modules.items[key.0 as usize];
+        let prev = items.get(&key.1).copied();
+        match winner {
+            Some(w) => {
+                items.insert(key.1.clone(), w);
             }
-            None => Vec::new(),
+            None => {
+                items.remove(&key.1);
+            }
+        }
+        let module = &self.modules.names[key.0 as usize];
+        for &c in &claimants {
+            if let Some(e) = self.defs[c as usize].as_mut() {
+                e.reg_diags = if Some(c) == winner {
+                    Vec::new()
+                } else {
+                    vec![duplicate_diag(&key.1, module, e.name_span)]
+                };
+            }
+        }
+        if prev == winner {
+            return;
+        }
+        if let Some(p) = prev {
+            resolve.extend(self.iface_dependents[p as usize].iter().copied());
+            check.extend(self.body_dependents[p as usize].iter().copied());
+        }
+        if let Some(waiting) = self.missing_iface.remove(key) {
+            resolve.extend(waiting);
+        }
+        if let Some(waiting) = self.missing_body.remove(key) {
+            check.extend(waiting);
         }
     }
 
@@ -411,16 +466,20 @@ impl Workspace {
         for s in new.syms {
             dependents[s as usize].push(id);
         }
+        let missing = match phase {
+            Phase::Iface => &mut self.missing_iface,
+            Phase::Body => &mut self.missing_body,
+        };
         for k in old.missing {
-            if let Some(list) = self.missing.get_mut(&k) {
+            if let Some(list) = missing.get_mut(&k) {
                 remove_from(list, id);
                 if list.is_empty() {
-                    self.missing.remove(&k);
+                    missing.remove(&k);
                 }
             }
         }
         for k in new.missing {
-            let list = self.missing.entry(k).or_default();
+            let list = missing.entry(k).or_default();
             if !list.contains(&id) {
                 list.push(id);
             }
@@ -492,12 +551,6 @@ impl Workspace {
         stats
     }
 
-    /// Wakes definitions that were waiting for a name that now exists.
-    fn wake(&self, woken: Vec<SymbolId>, resolve: &mut Vec<SymbolId>, check: &mut Vec<SymbolId>) {
-        resolve.extend(woken.iter().copied());
-        check.extend(woken);
-    }
-
     /// Replaces the text of one definition and re-checks what the change can affect.
     pub fn replace_def(&mut self, id: SymbolId, text: String) -> EditStats {
         let parsed = parse_def(&text);
@@ -507,30 +560,32 @@ impl Workspace {
             .file;
         let new_header = self.header_for(file, parsed.name.as_ref(), parsed.shape);
         let entry = self.defs[id as usize].as_mut().expect("checked above");
-        let old_hash = entry.parsed.as_ref().map(|d| d.iface_hash);
-        let new_hash = parsed.def.as_ref().map(|d| d.iface_hash);
         entry.text = text;
+        entry.name_span = parsed.name.as_ref().map_or(Span::default(), |n| n.span);
         entry.parsed = parsed.def;
         entry.parse_diags = parsed.diags;
 
-        let mut resolve = Vec::new();
+        // The definition's own signature always re-resolves: even when its meaning is
+        // unchanged, a comment edit moves the positions its errors point to.
+        let mut resolve = vec![id];
         let mut check = vec![id];
-        let header_changed = self.headers[id as usize] != new_header;
-        if header_changed {
-            if let Some(old) = self.headers[id as usize].take() {
-                let woken = self.unregister_name(id, &old);
-                self.wake(woken, &mut resolve, &mut check);
+        let old_header = self.headers[id as usize].clone();
+        if old_header != new_header {
+            if let Some(old) = &old_header {
+                self.unclaim(id, old);
             }
             self.headers[id as usize] = new_header.clone();
             if let Some(h) = &new_header {
-                let woken = self.register_name(id, h);
-                self.wake(woken, &mut resolve, &mut check);
+                self.claim(id, h);
+            }
+            if let Some(old) = &old_header {
+                self.reconcile(&name_key(old), &mut resolve, &mut check);
             }
             resolve.extend(self.iface_dependents[id as usize].iter().copied());
             check.extend(self.body_dependents[id as usize].iter().copied());
         }
-        if header_changed || old_hash.is_none() || old_hash != new_hash {
-            resolve.push(id);
+        if let Some(h) = &new_header {
+            self.reconcile(&name_key(h), &mut resolve, &mut check);
         }
         self.propagate(resolve, check)
     }
@@ -543,6 +598,7 @@ impl Workspace {
         self.defs.push(Some(DefEntry {
             file,
             text,
+            name_span: parsed.name.as_ref().map_or(Span::default(), |n| n.span),
             parsed: parsed.def,
             parse_diags: parsed.diags,
             ..DefEntry::default()
@@ -555,8 +611,8 @@ impl Workspace {
         let mut resolve = vec![id];
         let mut check = vec![id];
         if let Some(h) = &header {
-            let woken = self.register_name(id, h);
-            self.wake(woken, &mut resolve, &mut check);
+            self.claim(id, h);
+            self.reconcile(&name_key(h), &mut resolve, &mut check);
         }
         (id, self.propagate(resolve, check))
     }
@@ -565,16 +621,19 @@ impl Workspace {
     pub fn remove_def(&mut self, id: SymbolId) -> EditStats {
         let mut resolve: Vec<SymbolId> = self.iface_dependents[id as usize].clone();
         let mut check: Vec<SymbolId> = self.body_dependents[id as usize].clone();
-        if let Some(h) = self.headers[id as usize].take() {
-            let woken = self.unregister_name(id, &h);
-            self.wake(woken, &mut resolve, &mut check);
-        }
         self.set_deps(id, Phase::Iface, Deps::default());
         self.set_deps(id, Phase::Body, Deps::default());
+        let header = self.headers[id as usize].take();
+        if let Some(h) = &header {
+            self.unclaim(id, h);
+        }
         if let Some(e) = self.defs[id as usize].take() {
             self.files[e.file as usize].chunks.retain(|&c| c != id);
         }
         self.ifaces[id as usize] = None;
+        if let Some(h) = &header {
+            self.reconcile(&name_key(h), &mut resolve, &mut check);
+        }
         resolve.retain(|&r| r != id);
         check.retain(|&c| c != id);
         self.propagate(resolve, check)
