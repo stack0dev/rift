@@ -2,9 +2,14 @@
 
 mod common;
 
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use common::*;
 use rift::host::{Divergence, LiveHost, ReplayHost, Trace, write_trace};
-use rift::json::Json;
+use rift::json::{self, Json};
+use rift::project::Project;
 use rift::store::Workspace;
 use rift::tools;
 use rift::vm::{self, Limits};
@@ -202,4 +207,78 @@ fn a_recorded_effect_error_that_repeats_is_the_same() {
     let traces = vec![("e.trace".to_string(), write_trace(&trace))];
     let result = tools::behavior(&files, &traces, 1, 1_000_000);
     assert_eq!(text(only_run(&result), "outcome"), "same");
+}
+
+// rift_edit with behavior
+
+fn project_dir(src: &str) -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "rift-behavior-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("t.rift"), src).unwrap();
+    dir
+}
+
+fn tool(p: &mut Project, name: &str, args: &str) -> Json {
+    tools::call(p, name, &json::parse(args).unwrap(), "test").unwrap()
+}
+
+fn rate_change(p: &Project, value: u32) -> String {
+    format!(
+        r#"{{"changes":[{{"op":"replace","symbol":"t.rate","text":"function rate() -> I64\n{{\n  return {value}\n}}","expected_revision":{}}}],"dry_run":{{DRY}},"behavior":true}}"#,
+        p.revision("t.rate").unwrap()
+    )
+}
+
+#[test]
+fn a_dry_run_with_behavior_replays_current_traces_and_changes_nothing() {
+    let dir = project_dir(SHOP);
+    let mut p = Project::load(&dir, 1).unwrap();
+    tool(&mut p, "rift_run", r#"{"record":true}"#);
+
+    let snapshot = p.snapshot;
+    let on_disk = fs::read_to_string(dir.join("t.rift")).unwrap();
+    let dry = rate_change(&p, 8).replace("{DRY}", "true");
+    let result = tool(&mut p, "rift_edit", &dry);
+    assert_eq!(field(&result, "committed"), &Json::Bool(false));
+    assert_eq!(number(&result, "stale_traces"), 0);
+    let behavior = field(&result, "behavior");
+    let run = only_run(behavior);
+    assert_eq!(text(run, "outcome"), "different");
+    assert_eq!(text(run, "recorded"), "print(\"42\")");
+    assert_eq!(text(run, "called"), "print(\"48\")");
+    assert_eq!(p.snapshot, snapshot);
+    assert_eq!(fs::read_to_string(dir.join("t.rift")).unwrap(), on_disk);
+    assert_eq!(
+        p.ws.def_text(p.resolve("t.rate").unwrap()).trim_end(),
+        "function rate() -> I64\n{\n  return 7\n}"
+    );
+
+    // Commit the change. The old trace was recorded on older code.
+    let commit = rate_change(&p, 8)
+        .replace("{DRY}", "false")
+        .replace(",\"behavior\":true", "");
+    let committed = tool(&mut p, "rift_edit", &commit);
+    assert_eq!(field(&committed, "committed"), &Json::Bool(true));
+    let again = rate_change(&p, 8).replace("{DRY}", "true");
+    let result = tool(&mut p, "rift_edit", &again);
+    assert_eq!(number(&result, "stale_traces"), 1);
+    let behavior = field(&result, "behavior");
+    assert_eq!(field(behavior, "runnable"), &Json::Bool(true));
+    assert_eq!(field(behavior, "runs"), &Json::Array(Vec::new()));
+}
+
+#[test]
+fn behavior_without_dry_run_is_an_error() {
+    let dir = project_dir(SHOP);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let args = rate_change(&p, 8).replace("{DRY}", "false");
+    let err = tools::call(&mut p, "rift_edit", &json::parse(&args).unwrap(), "test").unwrap_err();
+    assert_eq!(err, "`behavior` needs `dry_run: true`");
+    assert_eq!(p.snapshot, 0);
 }

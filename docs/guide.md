@@ -44,6 +44,15 @@ How to edit:
 3. If the result has `conflicts`, another session changed the code. Each conflict has
    the current text. Read it, adapt your change, and send it again.
 
+To see how a change affects the program, record runs with `rift_run` and `record: true`, then
+send the change with `dry_run: true` and `behavior: true`. Rift replays up to 20 recorded runs
+from `.rift/traces`, newest first, against the changed code. Each run in `behavior.runs` is
+`same`, `different` (with `at`, `recorded`, and `called`: the first effect call that differs),
+`error` (the changed program stops with a run-time error), or `not_runnable` (with `reason`).
+Rift skips a trace recorded on older code than the committed program and counts it in
+`stale_traces`. A run that is `same` can still compute different values that never reach
+an effect call such as `print` or `file_write`.
+
 Changes are `replace`, `add`, `remove`, `rename`, `change_signature`, and `write_file`.
 A `rename` changes every reference in every module. Use `write_file` to create a file or to change
 `module` and `import` lines; it is slower than the other changes. One transaction
