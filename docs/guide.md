@@ -364,6 +364,19 @@ match command {
   `items = list_set<I64>(items, 0, list_length<I64>(items))` and a helper that returns
   `list_push<T>(items, x)` do not copy. Keeping another variable that holds the same
   list, like `const saved = items`, makes the next change copy it once.
+- `x?` is the value inside `Ok(v)` or `Some(v)`. When `x` is an `Err(e)` or `None`,
+  `?` returns it from the function at once. The function must return a `Result` with
+  the same error type, or an `Option`. Inside a function value, `?` returns from that
+  value. `ensures` checks still run. `?` cannot appear in `requires` or `ensures`.
+
+  ```rift
+  function total(fields: Map<Text, Json>) -> Result<F64, Text>
+  {
+    const price = number_field(fields, "price")?
+    const qty = int_field(fields, "qty")?
+    return Ok(price * f64_of_int(qty))
+  }
+  ```
 - `Some(x)`, `None`, `Ok(x)`, and `Err(e)` take their full type from the context.
   When there is no context, give the variable a type:
   `const r: Result<I64, Text> = Ok(1)`.
@@ -663,6 +676,7 @@ result that does not have the effect's return type stops the program with an err
 | TYP012 | Union without variants |
 | TYP013 | Map key type is not `Bool`, `Text`, an integer type, or a nominal type over one |
 | TYP014 | Type argument has no order, or cannot be compared with `==`, where the function needs it |
+| TYP015 | `?` does not fit: not a `Result` or `Option`, a different error type, or a function that returns something else |
 | EFF001 | Missing effect |
 | EFF002 | Unknown effect |
 | EFF003 | Effect listed twice |
@@ -695,7 +709,7 @@ These do not exist yet. Do not write them:
 - Methods, traits, interfaces
 - Functions generic over effects: `list_map` and the other list functions that take a
   function accept only functions without effects; use `for` to run effects
-- Exceptions; use `Result`
+- Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers
 - Macros or code that runs at compile time
 - Packages and dependencies

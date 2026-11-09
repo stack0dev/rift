@@ -260,7 +260,7 @@ impl<'a> P<'a> {
     fn push(&mut self, kind: ExprKind, span: Span) -> PResult<ExprId> {
         let h = |e: &ExprId| self.heights[e.0 as usize];
         let tallest = match &kind {
-            ExprKind::Field(e, _) | ExprKind::Unary(_, e) => h(e),
+            ExprKind::Field(e, _) | ExprKind::Unary(_, e) | ExprKind::Try(e) => h(e),
             ExprKind::Binary(_, l, r) => h(l).max(h(r)),
             ExprKind::Call { callee, args, .. } => args.iter().map(h).fold(h(callee), u16::max),
             ExprKind::Record { fields, .. } => fields.iter().map(|(_, e)| h(e)).max().unwrap_or(0),
@@ -1032,6 +1032,11 @@ impl<'a> P<'a> {
                 }
                 Tok::LParen => {
                     e = self.call(e, Vec::new())?;
+                }
+                Tok::Question => {
+                    let q = self.bump();
+                    let span = self.span_of(e).to(q.span);
+                    e = self.push(ExprKind::Try(e), span)?;
                 }
                 Tok::LBracket => {
                     self.bump();

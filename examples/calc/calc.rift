@@ -38,23 +38,19 @@ effects { io }
 }
 
 function evaluate_line(line: Text) -> Text {
-  match tokenize(line) {
+  match evaluate(line) {
+    Ok(n) => return text_of_int(n)
     Err(message) => return "error: " + message
-    Ok(tokens) => {
-      match parse_sum(tokens, 0) {
-        Err(message) => return "error: " + message
-        Ok(p) => {
-          if p.next != list_length<Token>(tokens) {
-            return "error: unexpected text after the expression"
-          }
-          match eval(p.expr) {
-            Ok(n) => return text_of_int(n)
-            Err(message) => return "error: " + message
-          }
-        }
-      }
-    }
   }
+}
+
+function evaluate(line: Text) -> Result<I64, Text> {
+  const tokens = tokenize(line)?
+  const p = parse_sum(tokens, 0)?
+  if p.next != list_length<Token>(tokens) {
+    return Err("unexpected text after the expression")
+  }
+  return eval(p.expr)
 }
 
 function tokenize(line: Text) -> Result<List<Token>, Text> {
@@ -92,66 +88,44 @@ function tokenize(line: Text) -> Result<List<Token>, Text> {
 
 /// sum = product (("+" | "-") product)*
 function parse_sum(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
-  match parse_product(tokens, at) {
-    Err(message) => return Err(message)
-    Ok(first) => {
-      var left = first.expr
-      var next = first.next
-      while next < list_length<Token>(tokens) {
-        match tokens[next] {
-          Token.Op("+") => {
-            match parse_product(tokens, next + 1) {
-              Err(message) => return Err(message)
-              Ok(right) => {
-                left = Expr.Bin("+", left, right.expr)
-                next = right.next
-              }
-            }
-          }
-          Token.Op("-") => {
-            match parse_product(tokens, next + 1) {
-              Err(message) => return Err(message)
-              Ok(right) => {
-                left = Expr.Bin("-", left, right.expr)
-                next = right.next
-              }
-            }
-          }
-          _ => return Ok(Parsed { expr: left, next: next })
+  const first = parse_product(tokens, at)?
+  var left = first.expr
+  var next = first.next
+  while next < list_length<Token>(tokens) {
+    match tokens[next] {
+      Token.Op(op) => {
+        if op != "+" && op != "-" {
+          return Ok(Parsed { expr: left, next: next })
         }
+        const right = parse_product(tokens, next + 1)?
+        left = Expr.Bin(op, left, right.expr)
+        next = right.next
       }
-      return Ok(Parsed { expr: left, next: next })
+      _ => return Ok(Parsed { expr: left, next: next })
     }
   }
+  return Ok(Parsed { expr: left, next: next })
 }
 
 /// product = unary (("*" | "/" | "%") unary)*
 function parse_product(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
-  match parse_unary(tokens, at) {
-    Err(message) => return Err(message)
-    Ok(first) => {
-      var left = first.expr
-      var next = first.next
-      while next < list_length<Token>(tokens) {
-        match tokens[next] {
-          Token.Op(op) => {
-            if op != "*" && op != "/" && op != "%" {
-              return Ok(Parsed { expr: left, next: next })
-            }
-            match parse_unary(tokens, next + 1) {
-              Err(message) => return Err(message)
-              Ok(right) => {
-                left = Expr.Bin(op, left, right.expr)
-                next = right.next
-              }
-            }
-          }
-          _ => return Ok(Parsed { expr: left, next: next })
+  const first = parse_unary(tokens, at)?
+  var left = first.expr
+  var next = first.next
+  while next < list_length<Token>(tokens) {
+    match tokens[next] {
+      Token.Op(op) => {
+        if op != "*" && op != "/" && op != "%" {
+          return Ok(Parsed { expr: left, next: next })
         }
+        const right = parse_unary(tokens, next + 1)?
+        left = Expr.Bin(op, left, right.expr)
+        next = right.next
       }
-      return Ok(Parsed { expr: left, next: next })
+      _ => return Ok(Parsed { expr: left, next: next })
     }
   }
+  return Ok(Parsed { expr: left, next: next })
 }
 
 /// unary = "-" unary | number | "(" sum ")"
@@ -161,26 +135,20 @@ function parse_unary(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
   }
   match tokens[at] {
     Token.Op("-") => {
-      match parse_unary(tokens, at + 1) {
-        Err(message) => return Err(message)
-        Ok(inner) => return Ok(Parsed { expr: Expr.Neg(inner.expr), next: inner.next })
-      }
+      const inner = parse_unary(tokens, at + 1)?
+      return Ok(Parsed { expr: Expr.Neg(inner.expr), next: inner.next })
     }
     Token.Num(n) => return Ok(Parsed { expr: Expr.Lit(n), next: at + 1 })
     Token.Open => {
-      match parse_sum(tokens, at + 1) {
-        Err(message) => return Err(message)
-        Ok(inner) => {
-          if inner.next < list_length<Token>(tokens) {
-            match tokens[inner.next] {
-              Token.Close => return Ok(Parsed { expr: inner.expr, next: inner.next + 1 })
-              _ => {
-              }
-            }
+      const inner = parse_sum(tokens, at + 1)?
+      if inner.next < list_length<Token>(tokens) {
+        match tokens[inner.next] {
+          Token.Close => return Ok(Parsed { expr: inner.expr, next: inner.next + 1 })
+          _ => {
           }
-          return Err("expected `)`")
         }
       }
+      return Err("expected `)`")
     }
     _ => return Err("expected a number, `-`, or `(`")
   }
@@ -189,23 +157,8 @@ function parse_unary(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
 function eval(e: Expr) -> Result<I64, Text> {
   match e {
     Expr.Lit(n) => return Ok(n)
-    Expr.Neg(inner) => {
-      match eval(inner) {
-        Ok(n) => return Ok(-n)
-        Err(message) => return Err(message)
-      }
-    }
-    Expr.Bin(op, l, r) => {
-      match eval(l) {
-        Err(message) => return Err(message)
-        Ok(a) => {
-          match eval(r) {
-            Err(message) => return Err(message)
-            Ok(b) => return apply(op, a, b)
-          }
-        }
-      }
-    }
+    Expr.Neg(inner) => return Ok(-eval(inner)?)
+    Expr.Bin(op, l, r) => return apply(op, eval(l)?, eval(r)?)
   }
 }
 

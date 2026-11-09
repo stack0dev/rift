@@ -855,6 +855,18 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Lambda(l) => self.lambda(id, l, span),
+            ExprKind::Try(inner) => {
+                // `Ok` and `Some` are tag 0. An `Err` or `None` value is returned as it
+                // is: it has the same form in the function's return type.
+                self.expr(*inner);
+                self.emit(Op::Dup, span);
+                self.emit(Op::TagIs(0), span);
+                let ok = self.emit(Op::JumpIfTrue(0), span);
+                self.ret(span);
+                let here = self.here();
+                self.patch(ok, here);
+                self.emit(Op::Payload(0), span);
+            }
             ExprKind::List(items) => {
                 for &i in items {
                     self.expr(i);

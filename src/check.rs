@@ -1089,6 +1089,8 @@ struct BodyCk<'a> {
     loops: u32,
     /// The function values being checked, innermost last.
     lambdas: Vec<LambdaFrame>,
+    /// Checking a `requires` or `ensures` condition, outside any function value.
+    in_contract: bool,
 }
 
 /// A function value whose body is being checked.
@@ -1135,6 +1137,7 @@ pub fn check_body<'a>(
         },
         loops: 0,
         lambdas: Vec::new(),
+        in_contract: false,
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -1149,9 +1152,11 @@ pub fn check_body<'a>(
             assigned: false,
         });
     }
+    ck.in_contract = true;
     for &e in &f.requires {
         ck.expect_expr(e, &Ty::Bool);
     }
+    ck.in_contract = false;
     if let Some(body) = &f.body {
         let returns = ck.block(body) == Exit::Returns;
         if !returns && sig.ret != Ty::Unit && sig.ret != Ty::Error {
@@ -1175,9 +1180,11 @@ pub fn check_body<'a>(
             used: false,
             assigned: false,
         });
+        ck.in_contract = true;
         for &e in &f.ensures {
             ck.expect_expr(e, &Ty::Bool);
         }
+        ck.in_contract = false;
     }
     ck.r.deps.finish();
     if f.body.is_some() && ck.r.diags.is_empty() {
@@ -1675,6 +1682,7 @@ impl<'a> BodyCk<'a> {
             } => self.call(id, e.span, *callee, targs, args, expected),
             ExprKind::Record { ty, fields } => self.record(id, e.span, ty, fields),
             ExprKind::Lambda(l) => self.lambda(id, l),
+            ExprKind::Try(inner) => self.try_expr(*inner, e.span),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = self.ex(*x).kind {
                     let kind = match expected {
@@ -1875,8 +1883,10 @@ impl<'a> BodyCk<'a> {
             reported_effects: 0,
         });
         let loops = std::mem::replace(&mut self.loops, 0);
+        let contract = std::mem::replace(&mut self.in_contract, false);
         let exit = self.block(&l.body);
         self.loops = loops;
+        self.in_contract = contract;
         if exit != Exit::Returns && ret != Ty::Unit && ret != Ty::Error {
             let end = l.body.span.end as usize;
             let msg = format!(
@@ -1893,6 +1903,69 @@ impl<'a> BodyCk<'a> {
             ret,
             effects,
         }))
+    }
+
+    /// The return type of the function or function value whose body is being checked.
+    fn current_ret(&self) -> Ty {
+        self.lambdas
+            .last()
+            .map_or_else(|| self.sig.ret.clone(), |f| f.ret.clone())
+    }
+
+    /// `x?`: the value inside `Ok` or `Some`. An `Err` or `None` returns from the
+    /// function, which must return the same kind of value.
+    fn try_expr(&mut self, inner: ExprId, span: Span) -> Ty {
+        let t = self.expr(inner, None);
+        if self.in_contract {
+            let msg = "`?` cannot be used in `requires` or `ensures`; it would return from the function";
+            self.err(Diag::error("TYP015", msg, span));
+            return Ty::Error;
+        }
+        let ret = self.current_ret();
+        let what = if self.lambdas.is_empty() {
+            format!("`{}`", self.fn_name)
+        } else {
+            "this function value".to_string()
+        };
+        match (t, &ret) {
+            (Ty::Error, _) | (_, Ty::Error) => Ty::Error,
+            (Ty::Result(ok, err), Ty::Result(_, ret_err)) => {
+                if !compatible(ret_err, &err) {
+                    let msg = format!(
+                        "`?` would return `Err` of type `{}` from {what}, which returns errors of type `{}`",
+                        self.show(&err),
+                        self.show(ret_err)
+                    );
+                    self.err(Diag::error("TYP015", msg, span));
+                }
+                *ok
+            }
+            (Ty::Option(x), Ty::Option(_)) => *x,
+            (Ty::Result(..), _) => {
+                let msg = format!(
+                    "`?` on a `Result` needs {what} to return a `Result`, but it returns `{}`",
+                    self.show(&ret)
+                );
+                self.err(Diag::error("TYP015", msg, span).note("use `match` to handle the error here"));
+                Ty::Error
+            }
+            (Ty::Option(_), _) => {
+                let msg = format!(
+                    "`?` on an `Option` needs {what} to return an `Option`, but it returns `{}`",
+                    self.show(&ret)
+                );
+                self.err(Diag::error("TYP015", msg, span).note("use `match` to handle `None` here"));
+                Ty::Error
+            }
+            (other, _) => {
+                let msg = format!(
+                    "`?` applies to a `Result` or an `Option`, not `{}`",
+                    self.show(&other)
+                );
+                self.err(Diag::error("TYP015", msg, span));
+                Ty::Error
+            }
+        }
     }
 
     fn field_of(&mut self, at: ExprId, bt: &Ty, name: &Ident) -> Ty {
@@ -2671,10 +2744,7 @@ impl<'a> BodyCk<'a> {
                 span,
             } => self.match_stmt(*scrut, arms, *close, *span),
             Stmt::Return { value, span } => {
-                let ret = &self
-                    .lambdas
-                    .last()
-                    .map_or_else(|| self.sig.ret.clone(), |f| f.ret.clone());
+                let ret = &self.current_ret();
                 match value {
                     Some(v) => self.expect_expr(*v, ret),
                     None if *ret != Ty::Unit && *ret != Ty::Error => {

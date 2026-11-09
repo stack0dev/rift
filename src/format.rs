@@ -287,7 +287,13 @@ fn space_between(toks: &[Token], generic: &[bool], p: usize, n: usize) -> bool {
         return false;
     }
     match b {
-        Tok::Comma | Tok::Semi | Tok::Colon | Tok::Dot | Tok::RParen | Tok::RBracket => {
+        Tok::Comma
+        | Tok::Semi
+        | Tok::Colon
+        | Tok::Dot
+        | Tok::RParen
+        | Tok::RBracket
+        | Tok::Question => {
             return false;
         }
         Tok::RBrace => return a != Tok::LBrace,

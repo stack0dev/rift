@@ -101,6 +101,10 @@ pub enum Tok {
     AndAnd,
     OrOr,
     Bang,
+    /// `?`: the value of an `Ok` or `Some`, or return the `Err` or `None`.
+    Question,
+    /// `|`: between the alternatives of a pattern.
+    Pipe,
     Eof,
 }
 
@@ -229,6 +233,8 @@ fn lex_inner(text: &str, mut comments: Option<&mut Vec<Span>>) -> (Vec<Token>, V
                 b'>' => (Tok::Gt, 1),
                 b'&' if next_is(b'&') => (Tok::AndAnd, 2),
                 b'|' if next_is(b'|') => (Tok::OrOr, 2),
+                b'|' => (Tok::Pipe, 1),
+                b'?' => (Tok::Question, 1),
                 _ => {
                     let ch = text[i..].chars().next().expect("i is inside text");
                     let n = ch.len_utf8();

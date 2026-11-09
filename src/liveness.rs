@@ -242,6 +242,12 @@ impl<'a> Analysis<'a> {
                     live
                 }
             }
+            // `x?` may return, where what `ensures` reads is live.
+            ExprKind::Try(inner) => {
+                let mut live = out;
+                live.extend(self.at_return.iter().copied());
+                self.expr(*inner, live)
+            }
             // Creating a function value reads its captures. Its body runs later, with
             // its own copies, and is analyzed on its own.
             ExprKind::Lambda(_) => {

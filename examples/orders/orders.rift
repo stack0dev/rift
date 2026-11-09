@@ -35,44 +35,25 @@ effects { io, fs, env }
 }
 
 function parse_orders(text: Text) -> Result<List<Order>, Text> {
-  match json_parse(text) {
-    Ok(Json.Array(items)) => {
+  match json_parse(text)? {
+    Json.Array(items) => {
       var orders: List<Order> = []
       for item in items {
-        match parse_order(item) {
-          Ok(order) => orders = list_push<Order>(orders, order)
-          Err(message) => return Err(message)
-        }
+        orders = list_push<Order>(orders, parse_order(item)?)
       }
       return Ok(orders)
     }
-    Ok(_) => return Err("expected a JSON array of orders")
-    Err(message) => return Err(message)
+    _ => return Err("expected a JSON array of orders")
   }
 }
 
 function parse_order(j: Json) -> Result<Order, Text> {
   match j {
     Json.Object(fields) => {
-      match int_field(fields, "id") {
-        Ok(id) => {
-          match text_field(fields, "customer") {
-            Ok(customer) => {
-              match list_field(fields, "items") {
-                Ok(items) => {
-                  match items_total(items) {
-                    Ok(total) => return Ok(Order { id: id, customer: customer, total: total })
-                    Err(message) => return Err(message)
-                  }
-                }
-                Err(message) => return Err(message)
-              }
-            }
-            Err(message) => return Err(message)
-          }
-        }
-        Err(message) => return Err(message)
-      }
+      const id = int_field(fields, "id")?
+      const customer = text_field(fields, "customer")?
+      const total = items_total(list_field(fields, "items")?)?
+      return Ok(Order { id: id, customer: customer, total: total })
     }
     _ => return Err("an order must be a JSON object")
   }
@@ -83,15 +64,7 @@ function items_total(items: List<Json>) -> Result<F64, Text> {
   for item in items {
     match item {
       Json.Object(fields) => {
-        match number_field(fields, "price") {
-          Ok(price) => {
-            match int_field(fields, "qty") {
-              Ok(qty) => total = total + price * f64_of_int(qty)
-              Err(message) => return Err(message)
-            }
-          }
-          Err(message) => return Err(message)
-        }
+        total = total + number_field(fields, "price")? * f64_of_int(int_field(fields, "qty")?)
       }
       _ => return Err("an item must be a JSON object")
     }
