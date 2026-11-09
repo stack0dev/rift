@@ -772,12 +772,8 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
     if stdin.is_some_and(|text| text.len() > MAX_STDIN) {
         return Err(format!("`stdin` is longer than {MAX_STDIN} bytes"));
     }
-    let files = (0..p.ws.files.len() as u32)
-        .filter(|&f| p.ws.files[f as usize].path != PRELUDE_PATH)
-        .map(|f| (p.ws.files[f as usize].path.clone(), p.ws.file_text(f)))
-        .collect();
     Ok(RunRequest {
-        files,
+        files: p.file_texts(),
         entry: entry.map(str::to_string),
         max_steps,
         record,
@@ -900,10 +896,7 @@ pub fn behavior(
         .filter(|d| d.at.file != PRELUDE_PATH)
         .count();
     if errors > 0 {
-        return obj(vec![
-            ("runnable", Json::Bool(false)),
-            ("errors", n(errors)),
-        ]);
+        return obj(vec![("runnable", Json::Bool(false)), ("errors", n(errors))]);
     }
     let mut counts = [0usize; 4];
     let runs: Vec<Json> = traces
@@ -944,12 +937,7 @@ impl Outcome {
 }
 
 /// Replays one trace. Returns the outcome and the result object.
-fn behavior_of_trace(
-    ws: &Workspace,
-    path: &str,
-    text: &str,
-    max_steps: u64,
-) -> (Outcome, Json) {
+fn behavior_of_trace(ws: &Workspace, path: &str, text: &str, max_steps: u64) -> (Outcome, Json) {
     let not_runnable = |entry: Option<&str>, reason: String| {
         let mut f = vec![("trace", s(path))];
         if let Some(e) = entry {

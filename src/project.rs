@@ -265,6 +265,9 @@ pub struct TxResult {
     pub migrations: Vec<NewMigration>,
     /// Problems after the commit point. The commit stands; see each message.
     pub warnings: Vec<String>,
+    /// The path and text of every file as the changes would leave it. Set only by
+    /// `transact_preview`, and only for a dry run that reached the roll back.
+    pub preview: Option<Vec<(String, String)>>,
 }
 
 impl TxResult {
@@ -280,6 +283,7 @@ impl TxResult {
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
+            preview: None,
         }
     }
 }
@@ -1519,8 +1523,31 @@ impl Project {
         out
     }
 
+    /// The path and text of every file in the project, except the prelude.
+    pub fn file_texts(&self) -> Vec<(String, String)> {
+        (0..self.ws.files.len() as u32)
+            .filter(|&f| self.ws.files[f as usize].path != PRELUDE_PATH)
+            .map(|f| (self.ws.files[f as usize].path.clone(), self.ws.file_text(f)))
+            .collect()
+    }
+
     /// Applies a transaction: every change or none.
     pub fn transact(&mut self, ops: Vec<Op>, opts: &TxOptions) -> Result<TxResult, String> {
+        self.transact_with(ops, opts, false)
+    }
+
+    /// Like `transact`. A dry run also returns the files as the changes would leave
+    /// them, in `TxResult::preview`, before it rolls the changes back.
+    pub fn transact_preview(&mut self, ops: Vec<Op>, opts: &TxOptions) -> Result<TxResult, String> {
+        self.transact_with(ops, opts, true)
+    }
+
+    fn transact_with(
+        &mut self,
+        ops: Vec<Op>,
+        opts: &TxOptions,
+        preview: bool,
+    ) -> Result<TxResult, String> {
         self.sync()?;
         // Every text a transaction writes is in Rift's one layout.
         let ops: Vec<Op> = ops.into_iter().map(formatted).collect();
@@ -1593,6 +1620,7 @@ impl Project {
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
+            preview: None,
         };
         if let Applied::Incremental { touched, .. } = &applied {
             for (old, new) in &touched.migrations {
@@ -1624,6 +1652,9 @@ impl Project {
             }
         }
 
+        if opts.dry_run && preview {
+            result.preview = Some(self.file_texts());
+        }
         let refuse = if opts.dry_run {
             Some("dry run: the changes were checked and rolled back".to_string())
         } else if opts.reject_new_errors && !result.new_errors.is_empty() {
