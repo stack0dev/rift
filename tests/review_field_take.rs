@@ -243,3 +243,26 @@ fn a_record_shared_through_a_list_keeps_its_list() {
     .unwrap();
     assert_eq!(out, "2 3\n");
 }
+
+#[test]
+fn the_last_read_of_a_record_still_releases_its_other_fields() {
+    let src = "module t\n\ntype Pair = record {\n  items: List<I64>\n  other: List<I64>\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  var o = list_range(0, 0)\n  var total = 0\n  for i in list_range(0, 300000) {\n    const h = Pair { items: [1], other: o }\n    var p = h.other\n    const xs = list_push<I64>(h.items, 2)\n    p = list_push<I64>(p, i)\n    total = total + list_length<I64>(xs)\n    o = p\n  }\n  print(text_of_int(list_length<I64>(o) + total))\n}\n";
+    fast(src, "900000\n");
+}
+
+#[test]
+fn a_record_with_one_list_field_changes_in_place() {
+    fast(
+        &program(
+            "type Bag = record {\n  items: List<I64>\n}\n\n",
+            r#"  var b = Bag { items: [] }
+  var i = 0
+  while i < 300000 {
+    b = Bag { items: list_push<I64>(b.items, i) }
+    i = i + 1
+  }
+  print(text_of_int(list_length<I64>(b.items)))"#,
+        ),
+        "300000\n",
+    );
+}

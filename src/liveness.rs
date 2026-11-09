@@ -339,8 +339,10 @@ impl<'a> Analysis<'a> {
 ///
 /// 1. `v` is a local variable and the read is exactly `v.f`: one field of the variable.
 ///    Not `v.f.g`, not a field of a call result, not a nominal `.value`.
-/// 2. Some name read of `v` inside `S` is in `last_reads`, so the value of `v` is not
-///    read after `S` before `v` is written.
+/// 2. Some other name read of `v` inside `S` is in `last_reads`, so the value of `v` is
+///    not read after `S` before `v` is written. When the read of `v.f` is itself the
+///    last read, the compiler moves the whole variable out instead, which also releases
+///    the other fields.
 /// 3. Every other read of `v` inside `S` is a field read `v.g` of a different field, or
 ///    the base of a record update `T { ..v, ... }` that writes `f`. Any other read
 ///    disqualifies: `v` passed or returned whole, compared, used as a `match` or `for`
@@ -463,6 +465,17 @@ impl<'a> TakeScan<'a> {
                 let Role::Field(read, field) = u.role else {
                     continue;
                 };
+                // The compiler moves the whole variable out at its last read, which
+                // also releases the other fields.
+                if self.last_reads.contains(&u.read) {
+                    continue;
+                }
+                let other_last = mine
+                    .iter()
+                    .any(|o| o.read != u.read && self.last_reads.contains(&o.read));
+                if !other_last {
+                    continue;
+                }
                 let once = mine
                     .iter()
                     .filter(|o| matches!(o.role, Role::Field(_, g) if g == field))
