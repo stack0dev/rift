@@ -524,6 +524,52 @@ fn cmd_daemon(raw: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Runs one `rift_run` request from standard input and prints the result as one line.
+/// The daemon starts this command, in its own process group; people do not.
+fn cmd_run_snapshot() -> Result<ExitCode, String> {
+    use std::io::Read as _;
+    let mut text = String::new();
+    let request = std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|e| format!("cannot read the request: {e}"))
+        .and_then(|_| json::parse(&text))
+        .and_then(|j| rift::tools::RunRequest::from_json(&j));
+    let req = match request {
+        Ok(req) => req,
+        Err(e) => {
+            let failure = json::Json::Object(vec![
+                ("ok".into(), json::Json::Bool(false)),
+                ("error".into(), json::Json::Str(format!("bad request: {e}"))),
+            ]);
+            say!("{failure}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let output = rift::tools::SharedOutput::default();
+    let limit = req.timeout_ms;
+    let so_far = output.clone();
+    rift::daemon::stop_group_after(std::time::Duration::from_millis(limit), move || {
+        let (text, truncated) = so_far.snapshot();
+        json::Json::Object(vec![
+            ("ok".into(), json::Json::Bool(false)),
+            (
+                "error".into(),
+                json::Json::Str(format!(
+                    "the program ran longer than {limit} ms and was stopped"
+                )),
+            ),
+            ("timed_out".into(), json::Json::Bool(true)),
+            ("output".into(), json::Json::Str(text)),
+            ("output_truncated".into(), json::Json::Bool(truncated)),
+        ])
+        .to_string()
+    });
+    let result = rift::tools::run_snapshot(&req, default_threads(), &output);
+    say!("{result}");
+    std::io::Write::flush(&mut std::io::stdout()).map_err(output_error)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_gen(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(raw, &["defs", "out", "seed"], &[], false)? else {
         return Ok(ExitCode::SUCCESS);
@@ -717,6 +763,8 @@ fn main() -> ExitCode {
         Some("run") => cmd_run(rest),
         Some("mcp") => cmd_mcp(rest),
         Some("daemon") => cmd_daemon(rest),
+        // Not in USAGE: the daemon starts this command to run a program, and people do not.
+        Some("run-snapshot") => cmd_run_snapshot(),
         Some("gen") => cmd_gen(rest),
         Some("bench") => cmd_bench(rest),
         Some("fmt") => cmd_fmt(rest),

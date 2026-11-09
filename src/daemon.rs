@@ -116,6 +116,23 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
     Ok(())
 }
 
+/// Stops this process and every process in its group after `limit`, first printing
+/// `last_words()` as one line on standard output. Used by `rift run-snapshot`, which
+/// is the leader of its own process group.
+pub fn stop_group_after(limit: Duration, last_words: impl FnOnce() -> String + Send + 'static) {
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{}", last_words());
+        let _ = out.flush();
+        // SAFETY: `kill` takes two integers and reads no memory. Process id 0 means
+        // the caller's own process group, which the daemon made for this process.
+        unsafe {
+            libc::kill(0, libc::SIGKILL);
+        }
+    });
+}
+
 /// Saves revisions, removes the socket, and exits.
 fn stop_daemon(shared: &Mutex<Project>, path: &Path) -> ! {
     let _ = lock(shared).save();
