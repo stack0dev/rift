@@ -197,3 +197,30 @@ fn a_match_value_returns_early_with_question_mark_in_an_arm() {
     );
     assert_eq!(run(&src).unwrap(), "2\nodd\n0\n");
 }
+
+#[test]
+fn a_record_update_changes_an_unshared_record_and_copies_a_shared_one() {
+    let src = module(&format!(
+        "{TASK}function main() -> Unit\neffects {{ io }}\n{{\n  var t = Task {{ text: \"a\", done: false, tags: [] }}\n  const saved = t\n  t = Task {{ ..t, text: t.text + \"b\", done: true }}\n  print(saved.text + \" \" + t.text + \" \" + (if saved.done {{ \"x\" }} else {{ \"-\" }}) + (if t.done {{ \"x\" }} else {{ \"-\" }}))\n  var u = Task {{ ..t, text: \"c\" }}\n  u = Task {{ ..u, tags: list_push<Text>(u.tags, u.text) }}\n  print(t.text + \" \" + u.text + \" \" + text_join(u.tags, \",\") + \" \" + text_of_int(list_length<Text>(t.tags)))\n  const items = [Task {{ text: \"in list\", done: false, tags: [] }}]\n  const first = items[0]\n  const changed = Task {{ ..first, done: true }}\n  print(text_of_int(list_length<Task>(items)) + \" \" + (if items[0].done {{ \"x\" }} else {{ \"-\" }}) + (if changed.done {{ \"x\" }} else {{ \"-\" }}))\n}}\n"
+    ));
+    assert_eq!(run(&src).unwrap(), "a ab -x\nab c c 0\n1 -x\n");
+}
+
+#[test]
+fn updating_a_wide_record_in_a_loop_does_not_copy_it() {
+    let fields: Vec<String> = (0..64).map(|i| format!("  f{i}: I64")).collect();
+    let values: Vec<String> = (0..64).map(|i| format!("f{i}: 0")).collect();
+    let src = module(&format!(
+        "type Wide = record {{\n{}\n}}\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n  var w = Wide {{ {} }}\n  var i = 0\n  while i < 1000000 {{\n    w = Wide {{ ..w, f0: w.f0 + 1, f63: w.f63 + 2 }}\n    i = i + 1\n  }}\n  print(text_of_int(w.f0 + w.f63 + w.f31))\n}}\n",
+        fields.join("\n"),
+        values.join(", ")
+    ));
+    let start = std::time::Instant::now();
+    assert_eq!(run(&src).unwrap(), "3000000\n");
+    // Copying 64 fields a million times takes far longer than this on any machine.
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "took {:?}",
+        start.elapsed()
+    );
+}

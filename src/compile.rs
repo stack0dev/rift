@@ -130,6 +130,14 @@ pub enum Op {
     },
     /// Pushes a named function as a value.
     FuncRef(SymbolId),
+    /// A record update. The stack holds the record to copy and the values of the
+    /// written fields, in written order; the record is above the values when
+    /// `base_last`. Writes the values at `Chunk::updates[table]` into the record, in
+    /// place when nothing else refers to it, and pushes it.
+    UpdateRecord {
+        table: u32,
+        base_last: bool,
+    },
     /// Pops two integers and pushes whether they are equal, or not equal.
     EqInt,
     NeInt,
@@ -180,6 +188,9 @@ pub struct Chunk {
     pub messages: Vec<String>,
     /// Type arguments of calls to prelude functions that need them, like `list_sort`.
     pub types: Vec<Box<[Ty]>>,
+    /// For each record update, the declaration positions of the written fields, in
+    /// written order.
+    pub updates: Vec<Box<[u16]>>,
     pub nparams: u16,
     pub nlocals: u32,
     /// The function values written in this definition, at any depth, by the index
@@ -196,6 +207,7 @@ impl Chunk {
             consts: Vec::new(),
             messages: Vec::new(),
             types: Vec::new(),
+            updates: Vec::new(),
             nparams: 0,
             nlocals: 0,
             lambdas: Vec::new(),
@@ -214,6 +226,7 @@ struct Gen<'a> {
     consts: Vec<Value>,
     messages: Vec<String>,
     types: Vec<Box<[Ty]>>,
+    updates: Vec<Box<[u16]>>,
     /// Names in scope and their slots. Slots are never reused.
     scope: Vec<Local<'a>>,
     nlocals: u32,
@@ -333,6 +346,7 @@ impl<'a> Gen<'a> {
             consts: Vec::new(),
             messages: Vec::new(),
             types: Vec::new(),
+            updates: Vec::new(),
             scope: Vec::new(),
             nlocals: 0,
             result_slot: None,
@@ -351,6 +365,7 @@ impl<'a> Gen<'a> {
             consts: self.consts,
             messages: self.messages,
             types: self.types,
+            updates: self.updates,
             nparams: nparams as u16,
             nlocals: self.nlocals,
             ..Chunk::empty(self.symbol)
@@ -1046,6 +1061,34 @@ impl<'a> Gen<'a> {
                 self.expr(*base);
                 self.expr(*index);
                 self.emit(Op::Index, span);
+            }
+            ExprKind::Record {
+                fields,
+                base: Some(b),
+                ..
+            } => {
+                let Res::Record(order, _) = self.res(id) else {
+                    panic!("record literal without a resolution");
+                };
+                let last = liveness::record_base_last(self.f, self.ann, *b);
+                if !last {
+                    self.expr(*b);
+                }
+                for (_, v) in fields {
+                    self.expr(*v);
+                }
+                if last {
+                    self.expr(*b);
+                }
+                self.updates.push(order.clone());
+                let table = (self.updates.len() - 1) as u32;
+                self.emit(
+                    Op::UpdateRecord {
+                        table,
+                        base_last: last,
+                    },
+                    span,
+                );
             }
             ExprKind::Record { fields, base, .. } => {
                 let Res::Record(order, total) = self.res(id) else {

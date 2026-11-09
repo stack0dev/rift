@@ -40,6 +40,16 @@ pub fn last_reads(f: &FnDef, ann: &Annotations) -> HashSet<ExprId> {
     a.last
 }
 
+/// Whether the record a record update copies is evaluated after its written fields
+/// instead of before them. It is when the record is a plain local variable: reading a
+/// local has no effect and cannot fail, so the order cannot be observed, and reading
+/// it last lets that read be the variable's last, so the update can happen in place.
+/// The compiler and this analysis must agree on the order.
+pub fn record_base_last(f: &FnDef, ann: &Annotations, base: ExprId) -> bool {
+    matches!(f.exprs[base.0 as usize].kind, ExprKind::Name(_))
+        && matches!(ann.res[base.0 as usize], Res::None)
+}
+
 /// The last reads in the body of a function value written in `f`. Its parameters and
 /// captures are its own locals, and nothing is live when it returns.
 pub fn last_reads_in(f: &FnDef, ann: &Annotations, body: &Block) -> HashSet<ExprId> {
@@ -268,12 +278,16 @@ impl<'a> Analysis<'a> {
             }
             ExprKind::Record { fields, base, .. } => {
                 let mut live = out;
+                let last = base.filter(|b| record_base_last(self.f, self.ann, *b));
+                if let Some(b) = last {
+                    live = self.expr(b, live);
+                }
                 for (_, v) in fields.iter().rev() {
                     live = self.expr(*v, live);
                 }
                 match base {
-                    Some(b) => self.expr(*b, live),
-                    None => live,
+                    Some(b) if last.is_none() => self.expr(*b, live),
+                    _ => live,
                 }
             }
             ExprKind::Match(scrut, arms) => {

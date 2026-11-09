@@ -1033,6 +1033,32 @@ pub fn run(
                     }
                 }
             }
+            Op::UpdateRecord { table, base_last } => {
+                let positions = &cur.chunk.updates[table as usize];
+                let n = positions.len();
+                let base = if base_last {
+                    pop!()
+                } else {
+                    let at = stack.len() - n - 1;
+                    std::mem::replace(&mut stack[at], Value::Unit)
+                };
+                let Value::Record(mut fields) = base else {
+                    panic!("record update of {base:?}; the checker should prevent this");
+                };
+                if fields.get_mut().is_none() {
+                    // Shared: change a copy.
+                    fields = Fields::from_exact(fields.iter().cloned());
+                }
+                let slots = fields.get_mut().expect("a new copy has one reference");
+                let from = stack.len() - n;
+                for (value, &pos) in stack.drain(from..).zip(positions.iter()) {
+                    slots[pos as usize] = value;
+                }
+                if !base_last {
+                    pop!();
+                }
+                stack.push(Value::Record(fields));
+            }
             Op::MakeRecord(n) => {
                 let from = stack.len() - n as usize;
                 let fields = Fields::from_exact(stack.drain(from..));
