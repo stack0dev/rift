@@ -495,7 +495,7 @@ extern function int_rem_checked(a: I64, b: I64) -> Option<I64>
 
 - `+`, `-`, `*`, `/`, and `%` stop the program when the result does not fit. The
   `_checked` functions return `None` instead, and also for division by zero. The
-  smallest I64 divided by -1, and its remainder, do not fit.
+  smallest value of a signed type divided by -1, and its remainder, do not fit.
 - `int_abs` stops the program for the smallest I64.
 
 ```rift

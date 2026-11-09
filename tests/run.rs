@@ -265,6 +265,32 @@ fn integer_overflow_stops_the_program_with_its_location() {
 }
 
 #[test]
+fn remainder_of_the_smallest_integer_by_minus_one_stops_every_signed_width() {
+    let i32_case = program(
+        "function main() -> Unit\n{\n  const x: I32 = -2147483648\n  const y: I32 = -1\n  const _ = x % y\n}\n",
+    );
+    let message = trap_message(&i32_case);
+    assert!(
+        message.contains("integer overflow") && message.contains("I32"),
+        "{message}"
+    );
+
+    let i64_case = program(
+        "function main() -> Unit\n{\n  const x: I64 = -9223372036854775807 - 1\n  const y: I64 = -1\n  const _ = x % y\n}\n",
+    );
+    let message = trap_message(&i64_case);
+    assert!(
+        message.contains("integer overflow") && message.contains("I64"),
+        "{message}"
+    );
+
+    let ordinary = program(
+        "function main() -> Unit\neffects { io }\n{\n  const a: I32 = 7\n  const b: I32 = -7\n  const c: I32 = 3\n  const one: I32 = 1\n  const minus_one: I32 = -1\n  if a % c == one && b % c == minus_one\n  {\n    print(\"ok\")\n  }\n}\n",
+    );
+    assert_eq!(output(&ordinary), "ok\n");
+}
+
+#[test]
 fn each_integer_type_has_its_own_range() {
     let u8_overflow =
         program("function main() -> Unit\n{\n  const a: U8 = 255\n  const b: U8 = a + 1\n}\n");

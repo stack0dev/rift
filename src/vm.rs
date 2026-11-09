@@ -89,6 +89,9 @@ fn arith(op: Op, n: Num, a: &Value, b: &Value) -> Result<Value, String> {
         Op::Mul(_) => ("*", x.checked_mul(y)),
         Op::Div(_) | Op::Rem(_) if y == 0 => return Err("division by zero".into()),
         Op::Div(_) => ("/", x.checked_div(y)),
+        // The smallest value of a signed type has no remainder by -1 that the
+        // machine operation defines; every signed width treats it as an overflow.
+        Op::Rem(_) if y == -1 && matches!(n, Num::I32 | Num::I64) && !fits(n, -x) => ("%", None),
         Op::Rem(_) => ("%", x.checked_rem(y)),
         _ => unreachable!("not an arithmetic instruction"),
     };
