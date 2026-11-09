@@ -1,0 +1,21 @@
+module oracle
+import pricing
+
+function main() -> Unit
+effects { io }
+{
+  const carts: List<List<pricing.Line>> = [
+    [],
+    [pricing.Line { sku: "a", unit_cents: 1000, qty: 1 }],
+    [pricing.Line { sku: "a", unit_cents: 4999, qty: 1 }],
+    [pricing.Line { sku: "a", unit_cents: 2500, qty: 2 }],
+    [pricing.Line { sku: "a", unit_cents: 5277, qty: 1 }],
+    [pricing.Line { sku: "a", unit_cents: 9475, qty: 1 }],
+    [pricing.Line { sku: "a", unit_cents: 9476, qty: 1 }, pricing.Line { sku: "b", unit_cents: 0, qty: 3 }],
+    [pricing.Line { sku: "a", unit_cents: 3333, qty: 3 }, pricing.Line { sku: "b", unit_cents: 1, qty: 0 }],
+    [pricing.Line { sku: "a", unit_cents: 10000, qty: 1 }],
+  ]
+  for c in carts {
+    print(text_of_int(pricing.total_cents(c)))
+  }
+}

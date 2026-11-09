@@ -1,0 +1,281 @@
+module harness
+
+/// One agent run on one task in one language.
+type Run = record {
+  task: Text
+  lang: Text
+  index: I64
+}
+
+type Settings = record {
+  tasks: Text
+  langs: List<Text>
+  only: Option<Text>
+  agent: Text
+  model: Text
+  runs: I64
+  timeout_seconds: I64
+  out: Text
+  rift_bin: Text
+}
+
+type Outcome = record {
+  pass: Bool
+  seconds: F64
+  cost_usd: F64
+  turns: I64
+  timed_out: Bool
+  work: Text
+  note: Text
+}
+
+/// Runs agents on benchmark tasks and appends one JSON line per run:
+/// `rift run bench/harness -- --tasks bench/tasks --rift-bin DIR [--langs rift,ts]
+/// [--task NAME] [--agent claude] [--model sonnet] [--runs 1] [--timeout 900]
+/// [--out results.jsonl]`
+function main() -> Unit
+effects { io, fs, env, process, clock }
+{
+  match settings(program_args()) {
+    Err(message) => {
+      eprint(message)
+      set_exit_status(2)
+    }
+    Ok(s) => {
+      match run_all(s) {
+        Ok(lines) => {
+          for line in lines {
+            print(line)
+          }
+        }
+        Err(message) => {
+          eprint(message)
+          set_exit_status(1)
+        }
+      }
+    }
+  }
+}
+
+function settings(args: List<Text>) -> Result<Settings, Text> {
+  var s = Settings { tasks: "", langs: ["rift", "ts"], only: None, agent: "claude", model: "sonnet", runs: 1, timeout_seconds: 900, out: "results.jsonl", rift_bin: "" }
+  var i = 0
+  while i < list_length<Text>(args) {
+    if i + 1 >= list_length<Text>(args) {
+      return Err("`" + args[i] + "` needs a value")
+    }
+    const value = args[i + 1]
+    match args[i] {
+      "--tasks" => s = Settings { ..s, tasks: value }
+      "--langs" => s = Settings { ..s, langs: text_split(value, ",") }
+      "--task" => s = Settings { ..s, only: Some(value) }
+      "--agent" => s = Settings { ..s, agent: value }
+      "--model" => s = Settings { ..s, model: value }
+      "--runs" => s = Settings { ..s, runs: whole(value)? }
+      "--timeout" => s = Settings { ..s, timeout_seconds: whole(value)? }
+      "--out" => s = Settings { ..s, out: value }
+      "--rift-bin" => s = Settings { ..s, rift_bin: value }
+      other => return Err("unknown option `" + other + "`")
+    }
+    i = i + 2
+  }
+  if s.tasks == "" || s.rift_bin == "" {
+    return Err("usage: harness --tasks DIR --rift-bin DIR [--langs rift,ts] [--task NAME] [--agent claude] [--model sonnet] [--runs N] [--timeout SECONDS] [--out FILE]")
+  }
+  if s.agent != "claude" && s.agent != "solution" {
+    return Err("the agents are `claude`, and `solution`, which copies in the reference solution to test the harness")
+  }
+  return Ok(s)
+}
+
+function whole(text: Text) -> Result<I64, Text> {
+  match int_of_text(text) {
+    Some(n) => {
+      if n < 1 {
+        return Err(text + " must be 1 or more")
+      }
+      return Ok(n)
+    }
+    None => return Err("`" + text + "` is not a whole number")
+  }
+}
+
+/// Runs every task, language, and repetition, and returns a summary per language.
+function run_all(s: Settings) -> Result<List<Text>, Text>
+effects { io, fs, env, process, clock }
+{
+  var runs: List<Run> = []
+  for task in dir_list(s.tasks)? {
+    const wanted = match_only(s.only, task)
+    if wanted && file_exists(s.tasks + "/" + task + "/task.md") {
+      for lang in s.langs {
+        if file_exists(s.tasks + "/" + task + "/" + lang) {
+          for i in list_range(1, s.runs + 1) {
+            runs = list_push<Run>(runs, Run { task: task, lang: lang, index: i })
+          }
+        }
+      }
+    }
+  }
+  if list_length<Run>(runs) == 0 {
+    return Err("no tasks match")
+  }
+  var passed = map_empty<Text, I64>()
+  var total = map_empty<Text, I64>()
+  var seconds = map_empty<Text, F64>()
+  var cost = map_empty<Text, F64>()
+  for r in runs {
+    eprint("running " + r.task + " in " + r.lang + " (" + text_of_int(r.index) + ")")
+    const o = run_one(s, r)?
+    eprint("  " + (if o.pass { "pass" } else { "fail" }) + " in " + text_of_f64(o.seconds) + " s" + (if o.note == "" { "" } else { ": " + o.note }))
+    file_append(s.out, json_text(record_json(s, r, o)) + "\n")?
+    total = map_set<Text, I64>(total, r.lang, map_get_or<Text, I64>(total, r.lang, 0) + 1)
+    passed = map_set<Text, I64>(passed, r.lang, map_get_or<Text, I64>(passed, r.lang, 0) + (if o.pass { 1 } else { 0 }))
+    seconds = map_set<Text, F64>(seconds, r.lang, map_get_or<Text, F64>(seconds, r.lang, 0.0) + o.seconds)
+    cost = map_set<Text, F64>(cost, r.lang, map_get_or<Text, F64>(cost, r.lang, 0.0) + o.cost_usd)
+  }
+  var lines: List<Text> = []
+  for lang in map_keys<Text, I64>(total) {
+    const n = map_get_or<Text, I64>(total, lang, 0)
+    const p = map_get_or<Text, I64>(passed, lang, 0)
+    lines = list_push<Text>(lines, lang + ": " + text_of_int(p) + "/" + text_of_int(n) + " passed, " + text_of_f64(map_get_or<Text, F64>(seconds, lang, 0.0) / f64_of_int(n)) + " s per run, $" + text_of_f64(map_get_or<Text, F64>(cost, lang, 0.0)) + " in all")
+  }
+  return Ok(lines)
+}
+
+function match_only(only: Option<Text>, task: Text) -> Bool {
+  match only {
+    Some(name) => return name == task
+    None => return true
+  }
+}
+
+/// Copies the starter to a new directory, runs the agent there, then adds the
+/// oracle and runs its check.
+function run_one(s: Settings, r: Run) -> Result<Outcome, Text>
+effects { fs, env, process, clock }
+{
+  const task_dir = s.tasks + "/" + r.task
+  const root = map_get_or<Text, Text>(env_map(), "TMPDIR", "/tmp")
+  const work = root + "/rift-bench/" + r.task + "-" + r.lang + "-" + text_of_int(r.index) + "-" + text_of_int(now_ms())
+  dir_create(work)?
+  copy_into(task_dir + "/" + r.lang, work)?
+  const prompt = file_read(task_dir + "/task.md")? + "\n" + language_note(r.lang)
+  const path = s.rift_bin + ":" + map_get_or<Text, Text>(env_map(), "PATH", "/usr/bin:/bin")
+  const started = now_ms()
+  const agent = if s.agent == "solution" {
+    copy_solution(task_dir + "/solution/" + r.lang, work)?
+  } else {
+    process_run_in(work, "env", list_concat<Text>(["PATH=" + path, "timeout", text_of_int(s.timeout_seconds), "claude", "-p", prompt, "--output-format", "json", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence", "--allowedTools"], allowed_tools(r.lang)))?
+  }
+  const seconds = f64_of_int(now_ms() - started) / 1000.0
+  copy_into(task_dir + "/oracle/" + r.lang, work)?
+  const _ = process_run("cp", [task_dir + "/oracle/expected.txt", work + "/expected.txt"])?
+  const checked = process_run_in(work, "env", ["PATH=" + path, "sh", "check.sh"])?
+  const report = agent_report(agent.stdout)
+  return Ok(Outcome { ..report, pass: checked.status == 0, seconds: seconds, timed_out: agent.status == 124, work: work })
+}
+
+/// The environment variables the harness reads, as a map.
+function env_map() -> Map<Text, Text>
+effects { env }
+{
+  var m = map_empty<Text, Text>()
+  for name in ["TMPDIR", "PATH"] {
+    match env_get(name) {
+      Some(v) => m = map_set<Text, Text>(m, name, text_trim(v))
+      None => {
+      }
+    }
+  }
+  if map_has<Text, Text>(m, "TMPDIR") {
+    const t = map_get_or<Text, Text>(m, "TMPDIR", "/tmp")
+    if text_ends_with(t, "/") {
+      m = map_set<Text, Text>(m, "TMPDIR", text_slice(t, 0, text_length(t) - 1))
+    }
+  }
+  return m
+}
+
+/// The `solution` agent: copies the reference solution over the starter.
+function copy_solution(from: Text, to: Text) -> Result<ProcessOutput, Text>
+effects { process }
+{
+  copy_into(from, to)?
+  return Ok(ProcessOutput { status: 0, stdout: "{}", stderr: "" })
+}
+
+function copy_into(from: Text, to: Text) -> Result<Unit, Text>
+effects { process }
+{
+  const out = process_run("cp", ["-R", from + "/.", to])?
+  if out.status != 0 {
+    return Err("cannot copy " + from + ": " + out.stderr)
+  }
+  return Ok(())
+}
+
+function language_note(lang: Text) -> Text {
+  match lang {
+    "rift" => return "The project is written in Rift, a language you may not know. Run `rift guide` first: it describes the whole language. Check the code with `rift check .`. Run a function with no parameters with `rift run . --entry module.function`."
+    _ => return "The project is strict TypeScript. Type-check it with `tsc -p .`. Run a file with `node --experimental-strip-types FILE.ts`."
+  }
+}
+
+function allowed_tools(lang: Text) -> List<Text> {
+  const common = ["Read", "Edit", "Write", "Glob", "Grep"]
+  match lang {
+    "rift" => return list_push<Text>(common, "Bash(rift *)")
+    _ => return list_concat<Text>(common, ["Bash(tsc *)", "Bash(node *)"])
+  }
+}
+
+/// The cost, turns, and any error from Claude's JSON output.
+function agent_report(stdout: Text) -> Outcome {
+  const empty = Outcome { pass: false, seconds: 0.0, cost_usd: 0.0, turns: 0, timed_out: false, work: "", note: "" }
+  match json_parse(stdout) {
+    Ok(Json.Object(fields)) => {
+      var note = ""
+      match map_get<Text, Json>(fields, "is_error") {
+        Some(Json.Bool(true)) => note = "the agent stopped with an error"
+        _ => {
+        }
+      }
+      return Outcome { ..empty, cost_usd: number_of(map_get<Text, Json>(fields, "total_cost_usd")), turns: int_of(map_get<Text, Json>(fields, "num_turns")), note: note }
+    }
+    _ => return Outcome { ..empty, note: "the agent's output is not JSON" }
+  }
+}
+
+function number_of(j: Option<Json>) -> F64 {
+  match j {
+    Some(Json.Float(f)) => return f
+    Some(Json.Int(n)) => return f64_of_int(n)
+    _ => return 0.0
+  }
+}
+
+function int_of(j: Option<Json>) -> I64 {
+  match j {
+    Some(Json.Int(n)) => return n
+    _ => return 0
+  }
+}
+
+/// One line of the results file.
+function record_json(s: Settings, r: Run, o: Outcome) -> Json {
+  var f = map_empty<Text, Json>()
+  f = map_set<Text, Json>(f, "task", Json.Text(r.task))
+  f = map_set<Text, Json>(f, "lang", Json.Text(r.lang))
+  f = map_set<Text, Json>(f, "run", Json.Int(r.index))
+  f = map_set<Text, Json>(f, "agent", Json.Text(s.agent))
+  f = map_set<Text, Json>(f, "model", Json.Text(s.model))
+  f = map_set<Text, Json>(f, "pass", Json.Bool(o.pass))
+  f = map_set<Text, Json>(f, "seconds", Json.Float(o.seconds))
+  f = map_set<Text, Json>(f, "cost_usd", Json.Float(o.cost_usd))
+  f = map_set<Text, Json>(f, "turns", Json.Int(o.turns))
+  f = map_set<Text, Json>(f, "timed_out", Json.Bool(o.timed_out))
+  f = map_set<Text, Json>(f, "note", Json.Text(o.note))
+  f = map_set<Text, Json>(f, "work", Json.Text(o.work))
+  return Json.Object(f)
+}

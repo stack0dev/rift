@@ -1,0 +1,20 @@
+module orders
+import cart
+
+/// A cart from lines of `sku,quantity`. Bad lines are skipped.
+function parse_order_lines(text: Text) -> cart.Cart {
+  var c = cart.Cart { lines: [] }
+  for line in text_split(text, "\n") {
+    if text_trim(line) == "" {
+      continue
+    }
+    match text_find(line, ",") {
+      Some(comma) => {
+        const sku = text_trim(text_slice(line, 0, comma))
+        c = cart.add_line(c, sku, text_slice(line, comma + 1, text_length(line)))
+      }
+      None => continue
+    }
+  }
+  return c
+}

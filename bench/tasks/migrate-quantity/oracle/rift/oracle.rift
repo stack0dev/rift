@@ -1,0 +1,21 @@
+module oracle
+import quantity
+import orders
+import cart
+
+function main() -> Unit
+effects { io }
+{
+  for q in [" 7 ", "abc", "0", "1000", "999", "", "12x"] {
+    match quantity.parse_quantity(q) {
+      Ok(n) => print("quantity " + text_of_int(n))
+      Err(m) => print("error: " + m)
+    }
+  }
+  for t in ["pen,2\nlamp, 1", "pen,2\nlamp,two", "pen,0", "desk,1000", "\npen,3\n\nlamp", "cup, 12 \nplate,999", "mug,+3", "mug,-3"] {
+    match orders.parse_order_lines(t) {
+      Ok(c) => print("ok: " + text_join(list_map<cart.Line, Text>(c.lines, fn(l: cart.Line) -> Text { return l.sku + " x" + text_of_int(l.qty) }), ", "))
+      Err(m) => print("error: " + m)
+    }
+  }
+}

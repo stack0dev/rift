@@ -1,0 +1,20 @@
+module cart
+import quantity
+
+type Line = record {
+  sku: Text
+  qty: I64
+}
+
+type Cart = record {
+  lines: List<Line>
+}
+
+/// The cart with a line for `sku`. A bad quantity leaves the cart as it is.
+function add_line(cart: Cart, sku: Text, qty_text: Text) -> Cart {
+  const qty = quantity.parse_quantity(qty_text)
+  if qty < 0 {
+    return cart
+  }
+  return Cart { lines: list_push<Line>(cart.lines, Line { sku: sku, qty: qty }) }
+}

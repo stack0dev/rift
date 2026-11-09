@@ -1,0 +1,19 @@
+module quantity
+
+/// A whole number from 1 to 999, with spaces allowed around it.
+function parse_quantity(text: Text) -> Result<I64, Text> {
+  const t = text_trim(text)
+  const digits = list_all<Text>(text_chars(t), fn(c: Text) -> Bool { return c >= "0" && c <= "9" })
+  if t == "" || !digits {
+    return Err("\"" + text + "\" is not a whole number")
+  }
+  match int_of_text(t) {
+    Some(n) => {
+      if n < 1 || n > 999 {
+        return Err("quantity " + text_of_int(n) + " is outside 1 to 999")
+      }
+      return Ok(n)
+    }
+    None => return Err("quantity " + t + " is outside 1 to 999")
+  }
+}

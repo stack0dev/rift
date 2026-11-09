@@ -1,0 +1,19 @@
+module cart
+import quantity
+
+type Line = record {
+  sku: Text
+  qty: I64
+}
+
+type Cart = record {
+  lines: List<Line>
+}
+
+/// The cart with a line for `sku`, or the quantity's error.
+function add_line(cart: Cart, sku: Text, qty_text: Text) -> Result<Cart, Text> {
+  match quantity.parse_quantity(qty_text) {
+    Ok(qty) => return Ok(Cart { lines: list_push<Line>(cart.lines, Line { sku: sku, qty: qty }) })
+    Err(m) => return Err(sku + ": " + m)
+  }
+}

@@ -1,0 +1,25 @@
+module orders
+import cart
+
+/// A cart from lines of `sku,quantity`, or the first bad line's error.
+function parse_order_lines(text: Text) -> Result<cart.Cart, Text> {
+  var c = cart.Cart { lines: [] }
+  var n = 0
+  for line in text_split(text, "\n") {
+    n = n + 1
+    if text_trim(line) == "" {
+      continue
+    }
+    match text_find(line, ",") {
+      Some(comma) => {
+        const sku = text_trim(text_slice(line, 0, comma))
+        match cart.add_line(c, sku, text_slice(line, comma + 1, text_length(line))) {
+          Ok(next) => c = next
+          Err(m) => return Err("line " + text_of_int(n) + ": " + m)
+        }
+      }
+      None => return Err("line " + text_of_int(n) + ": expected sku,quantity")
+    }
+  }
+  return Ok(c)
+}

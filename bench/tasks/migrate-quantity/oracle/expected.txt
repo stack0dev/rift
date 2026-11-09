@@ -1,0 +1,15 @@
+quantity 7
+error: "abc" is not a whole number
+error: quantity 0 is outside 1 to 999
+error: quantity 1000 is outside 1 to 999
+quantity 999
+error: "" is not a whole number
+error: "12x" is not a whole number
+ok: pen x2, lamp x1
+error: line 2: lamp: "two" is not a whole number
+error: line 1: pen: quantity 0 is outside 1 to 999
+error: line 1: desk: quantity 1000 is outside 1 to 999
+error: line 4: expected sku,quantity
+ok: cup x12, plate x999
+error: line 1: mug: "+3" is not a whole number
+error: line 1: mug: "-3" is not a whole number

@@ -1,0 +1,39 @@
+module pricing
+
+type Line = record {
+  sku: Text
+  unit_cents: I64
+  qty: I64
+}
+
+/// The amount to charge for an order, in cents.
+///
+/// 1. The subtotal is the sum of unit_cents * qty over all lines.
+/// 2. Orders with a subtotal of 10000 cents or more get 10% off; orders with a
+///    subtotal of 5000 cents or more get 5% off. The discount is rounded down to
+///    whole cents.
+/// 3. Tax is 8.25% of the subtotal after the discount, rounded half up to whole cents.
+/// 4. The total is the discounted subtotal plus tax.
+function total_cents(lines: List<Line>) -> I64 {
+  var subtotal = 0
+  for l in lines {
+    subtotal = subtotal + l.unit_cents * l.qty
+  }
+  const discount = discount_cents(subtotal)
+  const tax = tax_cents(subtotal - discount)
+  return subtotal - discount + tax
+}
+
+function discount_cents(subtotal: I64) -> I64 {
+  if subtotal >= 10000 {
+    return subtotal * 10 / 100
+  }
+  if subtotal >= 5000 {
+    return subtotal * 5 / 100
+  }
+  return 0
+}
+
+function tax_cents(amount: I64) -> I64 {
+  return (amount * 825 + 5000) / 10000
+}

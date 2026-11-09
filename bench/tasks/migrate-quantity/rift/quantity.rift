@@ -1,0 +1,17 @@
+module quantity
+
+/// A whole number from 1 to 999, with spaces allowed around it, or -1.
+function parse_quantity(text: Text) -> I64 {
+  match int_of_text(text_trim(text)) {
+    Some(n) => {
+      if n < 1 || n > 999 {
+        return -1
+      }
+      if text_starts_with(text_trim(text), "+") || text_starts_with(text_trim(text), "-") {
+        return -1
+      }
+      return n
+    }
+    None => return -1
+  }
+}
