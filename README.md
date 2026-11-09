@@ -19,7 +19,7 @@ cargo build --release
 ./target/release/rift run examples/dice --replay run.trace
 ./target/release/rift guide                   # the agent guide for this version
 ./target/release/rift bench --defs 100000     # latency on a generated program
-cargo test
+sh scripts/verify.sh                          # format check, clippy, tests, fault tests, Miri
 ```
 
 ## Use it from an agent
