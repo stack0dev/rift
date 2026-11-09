@@ -373,6 +373,17 @@ impl<W: Write> Host for LiveHost<W> {
     }
 }
 
+/// Where a replay stopped matching its trace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Divergence {
+    /// The 1-based number of the effect call.
+    pub at: usize,
+    /// The recorded call as text, or `None` when the trace had ended.
+    pub recorded: Option<String>,
+    /// The call the program made, or `None` when the program ended early.
+    pub called: Option<String>,
+}
+
 /// Returns recorded results instead of performing effects. `print` and `eprint` write the
 /// recorded text so the replay shows the same output; nothing else touches the world.
 pub struct ReplayHost<W: Write> {
@@ -380,6 +391,8 @@ pub struct ReplayHost<W: Write> {
     entries: Vec<TraceEntry>,
     pos: usize,
     exit_status: u8,
+    /// Set when the replay stops because the program and the trace differ.
+    pub divergence: Option<Divergence>,
 }
 
 impl<W: Write> ReplayHost<W> {
@@ -389,6 +402,7 @@ impl<W: Write> ReplayHost<W> {
             entries: trace.entries,
             pos: 0,
             exit_status: 0,
+            divergence: None,
         }
     }
 }
@@ -402,12 +416,22 @@ impl<W: Write> Host for ReplayHost<W> {
     fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
         let n = self.pos + 1;
         let Some(e) = self.entries.get(self.pos) else {
+            self.divergence = Some(Divergence {
+                at: n,
+                recorded: None,
+                called: Some(show_call(name, args)),
+            });
             return Err(format!(
                 "replay diverged at effect #{n}: the trace ended, but the program called {}",
                 show_call(name, args)
             ));
         };
         if e.effect != name || e.args != args {
+            self.divergence = Some(Divergence {
+                at: n,
+                recorded: Some(show_call(&e.effect, &e.args)),
+                called: Some(show_call(name, args)),
+            });
             return Err(format!(
                 "replay diverged at effect #{n}: the trace has {}, but the program called {}",
                 show_call(&e.effect, &e.args),
@@ -439,6 +463,12 @@ impl<W: Write> Host for ReplayHost<W> {
     fn finish(&mut self) -> Result<(), String> {
         let left = self.entries.len() - self.pos;
         if left > 0 {
+            let next = &self.entries[self.pos];
+            self.divergence = Some(Divergence {
+                at: self.pos + 1,
+                recorded: Some(show_call(&next.effect, &next.args)),
+                called: None,
+            });
             return Err(format!(
                 "replay diverged: the program ended with {left} recorded effect(s) unused"
             ));
