@@ -106,11 +106,7 @@ impl<W: Write> LiveHost<W> {
                 Value::Int((self.next_random() % limit as u64) as i64)
             }
             "eprint" => {
-                // Keep standard output and standard error in program order.
-                self.out
-                    .flush()
-                    .map_err(|e| format!("cannot write output: {e}"))?;
-                eprintln!("{}", args[0].as_text());
+                write_stderr(&mut self.out, args[0].as_text())?;
                 Value::Unit
             }
             "read_line" => {
@@ -124,8 +120,13 @@ impl<W: Write> LiveHost<W> {
                 if n == 0 {
                     none()
                 } else {
-                    let end = line.trim_end_matches('\n').trim_end_matches('\r').len();
-                    line.truncate(end);
+                    // Remove one line ending, `\n` or `\r\n`, and nothing else.
+                    if line.ends_with('\n') {
+                        line.pop();
+                        if line.ends_with('\r') {
+                            line.pop();
+                        }
+                    }
                     some(Value::text(&line))
                 }
             }
@@ -188,6 +189,15 @@ impl<W: Write> LiveHost<W> {
             other => return Err(format!("the runtime has no effect `{other}`")),
         })
     }
+}
+
+/// Writes a line to standard error after flushing `out`, so the two streams keep
+/// program order.
+fn write_stderr(out: &mut impl Write, text: &str) -> Result<(), String> {
+    out.flush()
+        .map_err(|e| format!("cannot write output: {e}"))?;
+    writeln!(std::io::stderr(), "{text}")
+        .map_err(|e| format!("cannot write to standard error: {e}"))
 }
 
 fn some(v: Value) -> Value {
@@ -351,12 +361,7 @@ impl<W: Write> Host for ReplayHost<W> {
             match name {
                 "print" => writeln!(self.out, "{}", args[0].as_text())
                     .map_err(|e| format!("cannot write output: {e}"))?,
-                "eprint" => {
-                    self.out
-                        .flush()
-                        .map_err(|e| format!("cannot write output: {e}"))?;
-                    eprintln!("{}", args[0].as_text());
-                }
+                "eprint" => write_stderr(&mut self.out, args[0].as_text())?,
                 "set_exit_status" => self.exit_status = exit_status(args[0].as_int())?,
                 _ => {}
             }

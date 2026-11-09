@@ -8,6 +8,23 @@ use rift::par::default_threads;
 use rift::store::{Located, PRELUDE_PATH, Workspace};
 use rift::vm::{self, Limits, Trap};
 
+/// Writes a line to standard error. When standard error is closed there is nowhere left
+/// to report to, so a failed write is ignored; the exit status still shows the failure.
+macro_rules! report {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
+/// `report!` without the newline.
+macro_rules! report_raw {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = write!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 const USAGE: &str = "\
 Usage: rift <command> [options]
 
@@ -51,7 +68,16 @@ struct Args {
 }
 
 impl Args {
+    /// Parses options. Everything after a bare `--` is a path, even if it starts with `--`.
     fn parse(raw: &[String], with_value: &[&str]) -> Result<Args, String> {
+        let mut args = Args::parse_with_rest(raw, with_value)?;
+        let rest = std::mem::take(&mut args.rest);
+        args.positional.extend(rest);
+        Ok(args)
+    }
+
+    /// Like `parse`, but keeps everything after a bare `--` in `rest`.
+    fn parse_with_rest(raw: &[String], with_value: &[&str]) -> Result<Args, String> {
         let mut positional = Vec::new();
         let mut flags = Vec::new();
         let mut it = raw.iter();
@@ -211,20 +237,20 @@ fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
             out.push('}');
         }
         out.push_str("]}");
-        eprintln!("{out}");
+        report!("{out}");
     } else {
-        eprintln!("rift: run-time error: {}", trap.message);
+        report!("rift: run-time error: {}", trap.message);
         for (name, at) in &frames {
             match at {
-                Some(at) => eprintln!("  at {name} ({}:{}:{})", at.file, at.line, at.col),
-                None => eprintln!("  at {name}"),
+                Some(at) => report!("  at {name} ({}:{}:{})", at.file, at.line, at.col),
+                None => report!("  at {name}"),
             }
         }
     }
 }
 
 fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &["threads", "entry", "record", "replay", "max-steps"])?;
+    let args = Args::parse_with_rest(raw, &["threads", "entry", "record", "replay", "max-steps"])?;
     let threads = args.num("threads", default_threads())?;
     let (ws, _) = Workspace::build(read_inputs(&args.positional)?, threads);
     let errors: Vec<Located> = user_diagnostics(&ws)
@@ -233,7 +259,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         .collect();
     if !errors.is_empty() {
         for d in &errors {
-            eprint!("{}", human(d));
+            report_raw!("{}", human(d));
         }
         return Err(format!(
             "{} error(s); fix them before running",
@@ -254,15 +280,15 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
             let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
             if trace.program != ws.program_hash() {
-                eprintln!("rift: note: the program changed since `{path}` was recorded");
+                report!("rift: note: the program changed since `{path}` was recorded");
             }
             let mut host = ReplayHost::new(stdout, trace);
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
             (result.map(|_| host.exit_status()), None)
         }
         None => {
-            let mut host = LiveHost::new(stdout, args.value("record").is_some())
-                .with_args(args.rest.clone());
+            let mut host =
+                LiveHost::new(stdout, args.value("record").is_some()).with_args(args.rest.clone());
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
             (result.map(|_| host.exit_status()), host.recorded.take())
         }
@@ -544,7 +570,7 @@ fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
             }
         }
     }
-    eprintln!(
+    report!(
         "{} of {} file(s) {}; {} lines formatted in {:.1} ms",
         changed.len(),
         inputs.len(),
@@ -589,7 +615,7 @@ fn main() -> ExitCode {
         Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     };
     result.unwrap_or_else(|e| {
-        eprintln!("rift: {e}");
+        report!("rift: {e}");
         ExitCode::from(2)
     })
 }
