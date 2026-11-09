@@ -998,7 +998,10 @@ impl Workspace {
             .zip(&pre.import_spans)
             .filter(|(i, _)| !used.contains(&*i.text))
             .map(|(i, &span)| {
-                let edit = Edit::preamble(import_line(&f.preamble_text, span), "");
+                let edits = import_removal(&f.preamble_text, span, i.span)
+                    .into_iter()
+                    .map(|s| Edit::preamble(s, ""))
+                    .collect();
                 Diag::error(
                     "LNT005",
                     format!("module `{}` is imported but never used", i.text),
@@ -1007,7 +1010,7 @@ impl Workspace {
                 .repair(Repair::new(
                     "remove_import",
                     format!("Remove `import {}`", i.text),
-                    vec![edit],
+                    edits,
                 ))
             })
             .collect()
@@ -1015,7 +1018,20 @@ impl Workspace {
 }
 
 /// What to delete to remove an import statement: its whole line, with one line break,
-/// when nothing else is on the line; otherwise the statement alone.
+/// when nothing else is on the line; otherwise the statement alone. A comment inside the
+/// statement stays: then only the `import` keyword and the module name go.
+fn import_removal(text: &str, span: Span, name: Span) -> Vec<Span> {
+    let (_, comments, _) = crate::lexer::lex_with_comments(text);
+    if comments
+        .iter()
+        .any(|c| c.start < span.end && c.end > span.start)
+    {
+        let kw_end = span.start as usize + "import".len();
+        return vec![Span::new(span.start as usize, kw_end), name];
+    }
+    vec![import_line(text, span)]
+}
+
 fn import_line(text: &str, span: Span) -> Span {
     let (start, end) = (span.start as usize, span.end as usize);
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
