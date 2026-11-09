@@ -700,6 +700,9 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
             })
             .collect();
         f.push(("trace", Json::Array(frames)));
+        if trap.omitted > 0 {
+            f.push(("trace_omitted", n(trap.omitted)));
+        }
     }
     if let Some(t) = trace_file {
         f.push(("trace_file", s(t)));

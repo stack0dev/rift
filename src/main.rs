@@ -304,11 +304,18 @@ fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
             }
             out.push('}');
         }
-        out.push_str("]}");
+        out.push(']');
+        if trap.omitted > 0 {
+            json::field_num(&mut out, &mut first, "trace_omitted", trap.omitted);
+        }
+        out.push('}');
         report!("{out}");
     } else {
         report!("rift: run-time error: {}", trap.message);
-        for (name, at) in &frames {
+        for (i, (name, at)) in frames.iter().enumerate() {
+            if trap.omitted > 0 && i == rift::vm::TRAP_INNER_FRAMES {
+                report!("  ... {} more calls ...", trap.omitted);
+            }
             match at {
                 Some(at) => report!("  at {name} ({}:{}:{})", at.file, at.line, at.col),
                 None => report!("  at {name}"),

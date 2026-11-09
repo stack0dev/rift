@@ -511,6 +511,27 @@ fn search_context_references_and_run_tools_work() {
 }
 
 #[test]
+fn rift_run_reports_omitted_frames() {
+    let deep = "module t\n\nfunction depth(n: I64) -> I64\n{\n  if n == 0 {\n    return 0\n  }\n  return 1 + depth(n - 1)\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(depth(200000)))\n}\n";
+    let dir = project_dir(&[("t.rift", deep)]);
+    let mut p = load(&dir);
+    let run = tool(&mut p, "rift_run", "{}");
+    assert_eq!(run.get("ok"), Some(&Json::Bool(false)));
+    let Some(Json::Array(trace)) = run.get("trace") else {
+        panic!("{run}")
+    };
+    assert_eq!(trace.len(), 40);
+    assert!(num(run.get("trace_omitted").expect("trace_omitted")) > 99_000);
+
+    let shallow = "module t\n\nfunction b(x: I64) -> I64\n{\n  return 1 / x\n}\n\nfunction a(x: I64) -> I64\n{\n  return b(x)\n}\n\nfunction main() -> Unit\n{\n  const _ = a(0)\n}\n";
+    let dir = project_dir(&[("t.rift", shallow)]);
+    let mut p = load(&dir);
+    let run = tool(&mut p, "rift_run", "{}");
+    assert_eq!(run.get("ok"), Some(&Json::Bool(false)));
+    assert!(run.get("trace_omitted").is_none(), "{run}");
+}
+
+#[test]
 fn a_rebuilt_workspace_matches_the_incremental_one_after_many_transactions() {
     let dir = project_dir(&[("shop.rift", SHOP), ("util.rift", UTIL)]);
     let mut p = load(&dir);

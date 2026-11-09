@@ -15,12 +15,20 @@ use crate::value::{Callee, Fields, Func, Key, Map, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
+/// How many of the innermost frames a trap keeps.
+pub const TRAP_INNER_FRAMES: usize = 32;
+/// How many of the outermost frames a trap keeps.
+pub const TRAP_OUTER_FRAMES: usize = 8;
 
 /// A run-time error: the message and the call stack, innermost frame first.
+/// A deep stack keeps its innermost `TRAP_INNER_FRAMES` frames and its outermost
+/// `TRAP_OUTER_FRAMES`; `omitted` counts the frames left out between them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trap {
     pub message: String,
     pub frames: Vec<(SymbolId, Span)>,
+    /// Frames left out after the first `TRAP_INNER_FRAMES` entries of `frames`.
+    pub omitted: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -659,11 +667,24 @@ fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
             f.chunk.spans.get(i).copied().unwrap_or_default(),
         )
     };
+    let total = frames.len() + 1;
+    let kept = TRAP_INNER_FRAMES + TRAP_OUTER_FRAMES;
     let mut out = vec![at(cur)];
-    out.extend(frames.iter().rev().map(at));
+    if total <= kept {
+        out.extend(frames.iter().rev().map(at));
+        return Trap {
+            message,
+            frames: out,
+            omitted: 0,
+        };
+    }
+    let inner_from = frames.len() - (TRAP_INNER_FRAMES - 1);
+    out.extend(frames[inner_from..].iter().rev().map(at));
+    out.extend(frames[..TRAP_OUTER_FRAMES].iter().rev().map(at));
     Trap {
         message,
         frames: out,
+        omitted: total - kept,
     }
 }
 
@@ -678,6 +699,7 @@ pub fn run(
     let no_frames = |message: String| Trap {
         message,
         frames: Vec::new(),
+        omitted: 0,
     };
     let chunk = ws
         .chunk(entry)

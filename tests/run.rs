@@ -196,6 +196,51 @@ effects { io }
     );
 }
 
+const DEEP_RECURSION: &str = "module t
+
+function depth(n: I64) -> I64
+{
+  if n == 0 {
+    return 0
+  }
+  return 1 + depth(n - 1)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(depth(200000)))
+}
+";
+
+#[test]
+fn a_deep_recursion_keeps_a_short_trace() {
+    let ws = build(&[("t.rift", DEEP_RECURSION)]);
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let trap = vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).unwrap_err();
+    assert!(
+        trap.message.starts_with("stack overflow"),
+        "{}",
+        trap.message
+    );
+    assert_eq!(trap.frames.len(), 40);
+    assert!(trap.omitted > 99_000, "{}", trap.omitted);
+    assert_eq!(trap.frames.len() + trap.omitted, vm::MAX_FRAMES);
+    assert_eq!(ws.qualified_name(trap.frames[39].0), "t.main");
+    assert_eq!(ws.qualified_name(trap.frames[0].0), "t.depth");
+}
+
+#[test]
+fn a_shallow_trace_is_complete() {
+    let src = program(
+        "function b(x: I64) -> I64\n{\n  return 1 / x\n}\n\nfunction a(x: I64) -> I64\n{\n  return b(x)\n}\n\nfunction main() -> Unit\n{\n  const _ = a(0)\n}\n",
+    );
+    let trap = run(&src).1.unwrap_err();
+    assert_eq!(trap.frames.len(), 3);
+    assert_eq!(trap.omitted, 0);
+}
+
 #[test]
 fn integer_overflow_stops_the_program_with_its_location() {
     let src = program(

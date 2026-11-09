@@ -677,6 +677,10 @@ With `--json`, the error goes to stderr as one object:
  "trace":[{"function":"shop.split","file":"shop.rift","line":12,"column":10}]}
 ```
 
+A call stack deeper than 40 frames is shortened to the 32 innermost and the 8
+outermost frames. `trace_omitted` is then the number of frames left out between
+them. `rift_run` returns the same `trace` and `trace_omitted`.
+
 ## Record and replay
 
 Every effect goes through the runtime. `rift run --record run.trace` writes each effect
