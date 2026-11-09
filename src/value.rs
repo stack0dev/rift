@@ -51,8 +51,10 @@ impl From<Vec<Value>> for Fields {
 }
 
 impl PartialEq for Fields {
+    /// Compares the values even when both are the same allocation: a NaN field is not
+    /// equal to itself.
     fn eq(&self, other: &Fields) -> bool {
-        Thin::ptr_eq(&self.0, &other.0) || **self == **other
+        **self == **other
     }
 }
 

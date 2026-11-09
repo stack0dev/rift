@@ -178,11 +178,26 @@ impl<T> Drop for Thin<T> {
         atomic::fence(Ordering::Acquire);
         let len = self.len();
         let (layout, _) = layout::<T>(len);
-        // SAFETY: this was the last handle. The elements are initialized; each is
-        // dropped once, then the memory is freed with its layout. `Head` needs no drop.
+        /// Frees the memory when dropped, so it is freed even when an element's
+        /// destructor panics, as `Arc` does.
+        struct Free {
+            raw: *mut u8,
+            layout: Layout,
+        }
+        impl Drop for Free {
+            fn drop(&mut self) {
+                // SAFETY: `raw` was allocated with `layout`, and no handle remains.
+                unsafe { alloc::dealloc(self.raw, self.layout) };
+            }
+        }
+        let _free = Free {
+            raw: self.ptr.as_ptr().cast::<u8>(),
+            layout,
+        };
+        // SAFETY: this was the last handle, and the elements are initialized; each is
+        // dropped once before `_free` frees the memory. `Head` needs no drop.
         unsafe {
             std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.data(), len));
-            alloc::dealloc(self.ptr.as_ptr().cast::<u8>(), layout);
         }
     }
 }
