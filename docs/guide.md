@@ -95,6 +95,16 @@ Rift formats every text it commits, so you do not need to format code. The forma
 `rift fmt` formats files that people edit. One Rift process opens a project at a time;
 the daemon holds `.rift/lock`.
 
+`rift_run` runs the program in its own process. The working directory is the
+project root, so a relative path in `file_read` or `process_run_in` starts
+there. `timeout_ms` (default 60000, at most 600000) stops the program and every
+process it started; the result then has `timed_out: true` and the output up to
+that point. `output` holds at most 64 KiB of what the program printed, and
+`stderr` holds what it wrote with `eprint`. `record: true` writes a trace and
+returns its path as `trace_file`; pass that path as `replay` to run it again.
+Other sessions can read and edit while a program runs; the program runs the
+code as it was when the call arrived.
+
 ## Files and modules
 
 A file starts with `module <name>`, then `import` lines, then definitions.
