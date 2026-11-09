@@ -152,8 +152,12 @@ fn a_call_with_question_mark_can_stand_alone() {
     );
     assert_eq!(run(&src).unwrap(), "negative\n");
     // A value that is not Unit still has to be used.
-    let errs = errors("function f(r: Result<I64, Text>) -> Result<I64, Text> {\n  r?\n  return Ok(1)\n}\n");
+    let errs = errors(
+        "function f(r: Result<I64, Text>) -> Result<I64, Text> {\n  r?\n  return Ok(1)\n}\n",
+    );
     assert_eq!(errs[0].0, "TYP011");
-    let errs = errors("function g() -> Result<I64, Text> {\n  return Ok(1)\n}\n\nfunction f() -> Result<I64, Text> {\n  g()?\n  return Ok(1)\n}\n");
+    let errs = errors(
+        "function g() -> Result<I64, Text> {\n  return Ok(1)\n}\n\nfunction f() -> Result<I64, Text> {\n  g()?\n  return Ok(1)\n}\n",
+    );
     assert_eq!(errs[0].0, "TYP011");
 }

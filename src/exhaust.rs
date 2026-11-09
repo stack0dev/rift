@@ -49,6 +49,12 @@ impl TextLit {
     }
 }
 
+impl From<&str> for TextLit {
+    fn from(text: &str) -> TextLit {
+        TextLit::new(text)
+    }
+}
+
 impl PartialEq for TextLit {
     fn eq(&self, other: &TextLit) -> bool {
         self.hash == other.hash && self.text == other.text

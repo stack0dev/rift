@@ -105,7 +105,10 @@ fn todo_keeps_tasks_in_a_json_file() {
     let p = path.to_str().unwrap();
     assert_eq!(run("todo", &[p, "list"], "").0, "no tasks\n");
     assert_eq!(run("todo", &[p, "add", "buy", "milk"], "").0, "added 1\n");
-    assert_eq!(run("todo", &[p, "add", "write", "tests"], "").0, "added 2\n");
+    assert_eq!(
+        run("todo", &[p, "add", "write", "tests"], "").0,
+        "added 2\n"
+    );
     assert_eq!(run("todo", &[p, "done", "1"], "").0, "done 1: buy milk\n");
     assert_eq!(
         run("todo", &[p, "list"], "").0,
