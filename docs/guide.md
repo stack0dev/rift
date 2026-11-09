@@ -354,6 +354,10 @@ match command {
 - `if cond { a } else { b }` is a value when it appears where a value goes:
   `const mark = if done { "x" } else { " " }`. Each branch holds one expression,
   `else` is required, and `else if` continues the chain. Only the chosen branch runs.
+  Without a written type, the value's type comes from the first branch; a function
+  value alone in the second branch may have more effects. When the second branch
+  holds function values with more effects inside a list, `Some`, `Ok`, or another
+  `if`, write the variable's type.
 - Text: `"line\n"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Join text with `+`.
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
   `+` `-`, `*` `/` `%`. Unary: `-`, `!`.
