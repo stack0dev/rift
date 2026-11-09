@@ -188,22 +188,46 @@ fn is_closer(t: Tok) -> bool {
 fn generic_angles(text: &str, toks: &[Token]) -> Vec<bool> {
     let mut out = vec![false; toks.len()];
     let word = |i: usize| &text[toks[i].span.start as usize..toks[i].span.end as usize];
-    // (index of `<`, index of the enclosing candidate `<`)
-    let mut open: Vec<(usize, Option<usize>)> = Vec::new();
+    // An open candidate: the index of `<`, the enclosing candidate's `<`, whether a
+    // function type started inside it, and the brackets that function type has open.
+    struct Open {
+        at: usize,
+        parent: Option<usize>,
+        fn_type: bool,
+        depth: u32,
+    }
+    let mut open: Vec<Open> = Vec::new();
     // Matched pairs with their enclosing pair, by the index of `<`.
     let mut pairs: Vec<(usize, usize, Option<usize>)> = Vec::new();
     for i in 0..toks.len() {
+        let in_fn_type = open.last().is_some_and(|o| o.fn_type);
         match toks[i].tok {
             Tok::Lt if i > 0 && toks[i - 1].tok == Tok::Ident => {
-                let parent = open.last().map(|(o, _)| *o);
-                open.push((i, parent));
+                let parent = open.last().map(|o| o.at);
+                open.push(Open {
+                    at: i,
+                    parent,
+                    fn_type: false,
+                    depth: 0,
+                });
             }
             Tok::Gt => {
-                if let Some((o, parent)) = open.pop() {
-                    pairs.push((o, i, parent));
+                if let Some(o) = open.pop() {
+                    pairs.push((o.at, i, o.parent));
                 }
             }
             Tok::Ident | Tok::Comma | Tok::Dot => {}
+            // `List<fn(I64) -> Bool effects { io }>`: a function type's tokens.
+            Tok::Kw(Kw::Fn) if !open.is_empty() => {
+                open.last_mut().expect("not empty").fn_type = true;
+            }
+            Tok::Arrow | Tok::Kw(Kw::Effects) if in_fn_type => {}
+            Tok::LParen | Tok::LBrace if in_fn_type => {
+                open.last_mut().expect("in a function type").depth += 1;
+            }
+            Tok::RParen | Tok::RBrace if in_fn_type && open.last().is_some_and(|o| o.depth > 0) => {
+                open.last_mut().expect("in a function type").depth -= 1;
+            }
             _ => open.clear(),
         }
     }

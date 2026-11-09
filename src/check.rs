@@ -120,8 +120,13 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
                 && y.effects.0 & !x.effects.0 == 0
         }
         (Ty::Error, _) | (_, Ty::Error) => true,
+        // A user type can use its parameter anywhere, including as a function input,
+        // so its type arguments must match both ways. Lists, options, results, and maps
+        // only hold values, which never change, so they accept narrower contents.
         (Ty::Named(x, xa), Ty::Named(y, ya)) => {
-            x == y && xa.len() == ya.len() && xa.iter().zip(ya).all(|(p, q)| compatible(p, q))
+            x == y
+                && xa.len() == ya.len()
+                && xa.iter().zip(ya).all(|(p, q)| compatible(p, q) && compatible(q, p))
         }
         (Ty::Option(x), Ty::Option(y)) | (Ty::List(x), Ty::List(y)) => compatible(x, y),
         (Ty::Result(a1, b1), Ty::Result(a2, b2)) | (Ty::Map(a1, b1), Ty::Map(a2, b2)) => {
@@ -1855,6 +1860,12 @@ impl<'a> BodyCk<'a> {
         let base = self.locals.len();
         for ((n, _), t) in l.params.iter().zip(&params) {
             self.bind(n, t.clone(), false, None, None);
+            // Like a function's parameters, these are not linted when unused.
+            if &*n.text != "_"
+                && let Some(local) = self.locals.last_mut()
+            {
+                local.decl = None;
+            }
         }
         self.lambdas.push(LambdaFrame {
             base,
