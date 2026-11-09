@@ -27,15 +27,18 @@ fn char_of(s: &str, ascii: bool, b: usize) -> usize {
     if ascii { b } else { s[..b].chars().count() }
 }
 
+/// The byte range of characters `start` up to `end`, or `None` when it is not in `s`.
+fn byte_range(s: &str, ascii: bool, start: i64, end: i64) -> Option<(usize, usize)> {
+    if start < 0 || end < start {
+        return None;
+    }
+    let from = byte_of(s, ascii, start as usize)?;
+    let to = from + byte_of(&s[from..], ascii, (end - start) as usize)?;
+    Some((from, to))
+}
+
 pub fn slice(s: &str, ascii: bool, start: i64, end: i64) -> Result<Value, String> {
-    let range = (start >= 0 && end >= start)
-        .then(|| {
-            let from = byte_of(s, ascii, start as usize)?;
-            let to = from + byte_of(&s[from..], ascii, (end - start) as usize)?;
-            Some((from, to))
-        })
-        .flatten();
-    let Some((from, to)) = range else {
+    let Some((from, to)) = byte_range(s, ascii, start, end) else {
         return Err(format!(
             "text_slice from {start} to {end} is outside the text (length {})",
             length(s, ascii)
@@ -82,12 +85,8 @@ pub fn replace(s: &str, ascii: bool, from: &str, to: &str) -> Result<Value, Stri
         return Err("text_replace needs a text to replace that is not empty".into());
     }
     let out = s.replace(from, to);
-    let a = if ascii && to.is_ascii() {
-        true
-    } else {
-        out.is_ascii()
-    };
-    Ok(Value::text_of(out, a))
+    let out_ascii = (ascii && to.is_ascii()) || out.is_ascii();
+    Ok(Value::text_of(out, out_ascii))
 }
 
 pub fn chars(s: &str) -> Value {
