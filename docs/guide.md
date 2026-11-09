@@ -117,7 +117,8 @@ Built-in types: `Unit`, `Bool`, `Text`, `F64`, `I32`, `I64`, `U8`, `U32`, `U64`,
 
 A map key type is `Bool`, `Text`, an integer type, or a nominal type over one of
 those. A type parameter can be a key type in a signature, but `map_empty` needs a
-concrete key type.
+concrete key type. A nominal key type is checked where a map is created, at
+`map_empty`, not in signatures or type declarations.
 
 There are no implicit conversions. `I64` and `U32` do not mix.
 

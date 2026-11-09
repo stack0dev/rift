@@ -61,8 +61,7 @@ pub enum Op {
     False,
     Load(u32),
     /// Pushes a local's value and leaves `Unit` in the slot, so the value has one fewer
-    /// reference. Used where the local is assigned again right after the call that
-    /// reads it.
+    /// reference. Used for the temporaries of a record literal.
     Take(u32),
     Store(u32),
     Pop,
@@ -376,9 +375,10 @@ impl<'a> Gen<'a> {
                 span,
             } => {
                 let slot = self.slot(&target.text);
-                match self.taken_arg(&target.text, *value) {
-                    Some(arg) => self.call_taking(*value, arg, slot),
-                    None => self.expr(*value),
+                if self.passes_target(&target.text, *value) {
+                    self.call_releasing(*value, slot);
+                } else {
+                    self.expr(*value);
                 }
                 self.emit(Op::Store(slot), *span);
             }
@@ -541,55 +541,33 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// In `x = f(..., x, ...)`, where `x` appears once in the right side and as a direct
-    /// argument, the position of that argument. The old value of `x` is never read again,
-    /// so the call can take it instead of a copy of the reference.
-    fn taken_arg(&self, target: &str, value: ExprId) -> Option<usize> {
+    /// Whether `value` is a call `f(..., x, ...)` with `target` as a direct argument.
+    /// In `x = f(..., x, ...)` the old value of `x` is not read after the arguments, so
+    /// the slot can be emptied before the call and the call holds the only reference.
+    fn passes_target(&self, target: &str, value: ExprId) -> bool {
         let ExprKind::Call { args, .. } = &self.ex(value).kind else {
-            return None;
+            return false;
         };
-        if !matches!(self.res(value), Res::Call(_)) || self.mentions(value, target) != 1 {
-            return None;
-        }
-        args.iter().position(|&a| {
-            matches!(&self.ex(a).kind, ExprKind::Name(n) if &*n.text == target)
-                && !matches!(self.res(a), Res::Variant(_))
-        })
+        matches!(self.res(value), Res::Call(_))
+            && args.iter().any(|&a| {
+                matches!(&self.ex(a).kind, ExprKind::Name(n) if &*n.text == target)
+                    && !matches!(self.res(a), Res::Variant(_))
+            })
     }
 
-    /// How many times `name` appears as a variable in an expression.
-    fn mentions(&self, id: ExprId, name: &str) -> usize {
-        match &self.ex(id).kind {
-            ExprKind::Name(n) => usize::from(&*n.text == name),
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Text(_) | ExprKind::Bool(_) => 0,
-            ExprKind::Field(b, _) | ExprKind::Unary(_, b) => self.mentions(*b, name),
-            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
-                self.mentions(*l, name) + self.mentions(*r, name)
-            }
-            ExprKind::Call { callee, args, .. } => {
-                self.mentions(*callee, name)
-                    + args.iter().map(|a| self.mentions(*a, name)).sum::<usize>()
-            }
-            ExprKind::Record { fields, .. } => {
-                fields.iter().map(|(_, v)| self.mentions(*v, name)).sum()
-            }
-            ExprKind::List(items) => items.iter().map(|i| self.mentions(*i, name)).sum(),
-        }
-    }
-
-    /// Compiles the call `value`, taking argument `arg` out of `slot`.
-    fn call_taking(&mut self, value: ExprId, arg: usize, slot: u32) {
+    /// Compiles the call `value` and empties `slot` after its arguments and before the
+    /// call. Other reads of the slot inside the arguments, like `map_size(m)` in
+    /// `m = map_set(m, k, map_size(m))`, have finished by then.
+    fn call_releasing(&mut self, value: ExprId, slot: u32) {
         let e = self.ex(value);
         let ExprKind::Call { args, .. } = &e.kind else {
-            unreachable!("taken_arg returns a position only for calls");
+            unreachable!("passes_target is true only for calls");
         };
-        for (i, &a) in args.iter().enumerate() {
-            if i == arg {
-                self.emit(Op::Take(slot), self.ex(a).span);
-            } else {
-                self.expr(a);
-            }
+        for &a in args {
+            self.expr(a);
         }
+        self.emit(Op::Unit, e.span);
+        self.emit(Op::Store(slot), e.span);
         self.emit_call(value, args.len() as u16, e.span);
     }
 
