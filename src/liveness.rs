@@ -266,12 +266,20 @@ impl<'a> Analysis<'a> {
                 let live = self.expr(*index, out);
                 self.expr(*base, live)
             }
-            ExprKind::Record { fields, .. } => {
+            ExprKind::Record { fields, base, .. } => {
                 let mut live = out;
                 for (_, v) in fields.iter().rev() {
                     live = self.expr(*v, live);
                 }
-                live
+                match base {
+                    Some(b) => self.expr(*b, live),
+                    None => live,
+                }
+            }
+            ExprKind::If(c, a, b) => {
+                let mut live = self.expr(*a, out.clone());
+                live.extend(self.expr(*b, out));
+                self.expr(*c, live)
             }
             ExprKind::Unary(_, x) => self.expr(*x, out),
             ExprKind::Binary(op, l, r) => {

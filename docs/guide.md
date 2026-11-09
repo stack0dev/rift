@@ -134,6 +134,8 @@ type Item = record {
 
 Build a record with every field: `Item { id: i, name: "Desk", stock: 3 }`.
 Read a field with `item.stock`. Records cannot change; build a new one instead.
+`Item { ..item, stock: 0 }` copies `item` and changes the fields written after it.
+The record to copy comes first and is evaluated first.
 
 ### Unions
 
@@ -349,6 +351,9 @@ match command {
 - Numbers: `42`, `1_000`, `-5`, `2.5`. An integer literal takes the type the context
   needs, or `I64`. Use `2.0`, not `2`, for an `F64`.
 - `()` is the one value of type `Unit`: `return Ok(())`.
+- `if cond { a } else { b }` is a value when it appears where a value goes:
+  `const mark = if done { "x" } else { " " }`. Each branch holds one expression,
+  `else` is required, and `else if` continues the chain. Only the chosen branch runs.
 - Text: `"line\n"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Join text with `+`.
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
   `+` `-`, `*` `/` `%`. Unary: `-`, `!`.

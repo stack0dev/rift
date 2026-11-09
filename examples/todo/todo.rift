@@ -48,7 +48,7 @@ effects { fs }
       }
       const n = number(args[2], list_length<Task>(tasks))?
       const task = tasks[n - 1]
-      save(path, list_set<Task>(tasks, n - 1, Task { text: task.text, done: true }))?
+      save(path, list_set<Task>(tasks, n - 1, Task { ..task, done: true }))?
       return Ok(["done " + text_of_int(n) + ": " + task.text])
     }
     other => return Err("unknown command `" + other + "`")
@@ -72,10 +72,7 @@ function show(tasks: List<Task>) -> List<Text> {
   var lines: List<Text> = []
   var i = 1
   for t in tasks {
-    var mark = " "
-    if t.done {
-      mark = "x"
-    }
+    const mark = if t.done { "x" } else { " " }
     lines = list_push<Text>(lines, text_of_int(i) + " [" + mark + "] " + t.text)
     i = i + 1
   }

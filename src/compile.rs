@@ -902,11 +902,19 @@ impl<'a> Gen<'a> {
                 self.expr(*index);
                 self.emit(Op::Index, span);
             }
-            ExprKind::Record { fields, .. } => {
+            ExprKind::Record { fields, base, .. } => {
                 let Res::Record(order, total) = self.res(id) else {
                     panic!("record literal without a resolution");
                 };
-                // Evaluate in written order, then build in declaration order.
+                // The record to copy first, then the written fields in written order;
+                // then build in declaration order, taking unwritten fields from the copy.
+                let base_slot = base.map(|b| {
+                    self.expr(b);
+                    let slot = self.nlocals;
+                    self.nlocals += 1;
+                    self.emit(Op::Store(slot), span);
+                    slot
+                });
                 let mut slots: HashMap<u16, u32> = HashMap::new();
                 for ((_, v), &decl) in fields.iter().zip(order.iter()) {
                     self.expr(*v);
@@ -916,10 +924,33 @@ impl<'a> Gen<'a> {
                     slots.insert(decl, slot);
                 }
                 for decl in 0..*total {
-                    let slot = slots[&decl];
-                    self.emit(Op::Take(slot), span);
+                    match (slots.get(&decl), base_slot) {
+                        (Some(&slot), _) => {
+                            self.emit(Op::Take(slot), span);
+                        }
+                        (None, Some(b)) => {
+                            self.emit(Op::Load(b), span);
+                            self.emit(Op::Field(decl), span);
+                        }
+                        (None, None) => unreachable!("the checker requires every field"),
+                    }
+                }
+                if let Some(b) = base_slot {
+                    // Release the copy so the new record holds the only references.
+                    self.clear(b, span);
                 }
                 self.emit(Op::MakeRecord(*total), span);
+            }
+            ExprKind::If(c, a, b) => {
+                self.expr(*c);
+                let to_else = self.emit(Op::JumpIfFalse(0), span);
+                self.expr(*a);
+                let to_end = self.emit(Op::Jump(0), span);
+                let else_start = self.here();
+                self.patch(to_else, else_start);
+                self.expr(*b);
+                let end = self.here();
+                self.patch(to_end, end);
             }
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = self.ex(*x).kind {

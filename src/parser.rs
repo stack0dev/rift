@@ -263,7 +263,13 @@ impl<'a> P<'a> {
             ExprKind::Field(e, _) | ExprKind::Unary(_, e) | ExprKind::Try(e) => h(e),
             ExprKind::Binary(_, l, r) => h(l).max(h(r)),
             ExprKind::Call { callee, args, .. } => args.iter().map(h).fold(h(callee), u16::max),
-            ExprKind::Record { fields, .. } => fields.iter().map(|(_, e)| h(e)).max().unwrap_or(0),
+            ExprKind::Record { fields, base, .. } => fields
+                .iter()
+                .map(|(_, e)| h(e))
+                .chain(base.iter().map(h))
+                .max()
+                .unwrap_or(0),
+            ExprKind::If(c, a, b) => h(c).max(h(a)).max(h(b)),
             ExprKind::List(items) => items.iter().map(h).max().unwrap_or(0),
             ExprKind::Index(b, i) => h(b).max(h(i)),
             _ => 0,
@@ -1119,6 +1125,16 @@ impl<'a> P<'a> {
 
     fn record_lit(&mut self, ty: TypeExpr) -> PResult<ExprId> {
         self.expect(Tok::LBrace, "`{`")?;
+        // `..base` first: copy `base`, then change the written fields.
+        let base = if self.at(Tok::Dot) {
+            self.bump();
+            self.expect(Tok::Dot, "`..` and a record to copy")?;
+            let b = self.expr(false)?;
+            self.list_sep(Tok::RBrace, "`,`, a newline, or `}`")?;
+            Some(b)
+        } else {
+            None
+        };
         let mut fields = Vec::new();
         while !self.at(Tok::RBrace) {
             let n = self.ident("a field name")?;
@@ -1129,7 +1145,32 @@ impl<'a> P<'a> {
         }
         let close = self.bump();
         let span = ty.span.to(close.span);
-        self.push(ExprKind::Record { ty, fields }, span)
+        self.push(ExprKind::Record { ty, base, fields }, span)
+    }
+
+    /// `if c { a } else { b }`, where each branch is one expression. `else` is required;
+    /// `else if` continues the chain.
+    fn if_expr(&mut self) -> PResult<ExprId> {
+        let kw = self.bump();
+        let cond = self.expr(true)?;
+        self.expect(Tok::LBrace, "`{` and a value")?;
+        let then = self.expr(false)?;
+        self.expect(Tok::RBrace, "`}`; an `if` value holds one expression")?;
+        if !self.eat(Tok::Kw(Kw::Else)) {
+            return Err(self
+                .unexpected("`else`")
+                .note("an `if` used as a value needs an `else` branch"));
+        }
+        let (els, end) = if self.at(Tok::Kw(Kw::If)) {
+            let e = self.nested(|p| p.if_expr())?;
+            (e, self.span_of(e))
+        } else {
+            self.expect(Tok::LBrace, "`{` and a value")?;
+            let e = self.expr(false)?;
+            let close = self.expect(Tok::RBrace, "`}`; an `if` value holds one expression")?;
+            (e, close.span)
+        };
+        self.push(ExprKind::If(cond, then, els), kw.span.to(end))
     }
 
     /// The value of an integer literal token.
@@ -1144,6 +1185,7 @@ impl<'a> P<'a> {
         let t = self.tok();
         let kind = match t.tok {
             Tok::Kw(Kw::Fn) => return self.lambda(),
+            Tok::Kw(Kw::If) => return self.nested(|p| p.if_expr()),
             Tok::Int => ExprKind::Int(self.int_value(t)?),
             Tok::Float => {
                 let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();

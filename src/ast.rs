@@ -243,10 +243,15 @@ pub enum ExprKind {
         targs: Vec<TypeExpr>,
         args: Vec<ExprId>,
     },
+    /// `Item { id: i, name: n }`, or `Item { ..item, name: n }`: a copy of `base` with
+    /// the written fields changed.
     Record {
         ty: TypeExpr,
+        base: Option<ExprId>,
         fields: Vec<(Ident, ExprId)>,
     },
+    /// `if c { a } else { b }`: one of two values.
+    If(ExprId, ExprId, ExprId),
     Unary(UnOp, ExprId),
     Binary(BinOp, ExprId, ExprId),
     /// `[a, b, c]`. The element type comes from the context or the first element.

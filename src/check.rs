@@ -1698,7 +1698,22 @@ impl<'a> BodyCk<'a> {
                 targs,
                 args,
             } => self.call(id, e.span, *callee, targs, args, expected),
-            ExprKind::Record { ty, fields } => self.record(id, e.span, ty, fields),
+            ExprKind::Record { ty, base, fields } => self.record(id, e.span, ty, *base, fields),
+            ExprKind::If(c, a, b) => {
+                self.expect_expr(*c, &Ty::Bool);
+                let t = self.expr(*a, expected);
+                if t == Ty::Error {
+                    match expected {
+                        Some(x) => self.expect_expr(*b, x),
+                        None => {
+                            self.expr(*b, None);
+                        }
+                    }
+                    return expected.cloned().unwrap_or(Ty::Error);
+                }
+                self.expect_expr(*b, &t);
+                t
+            }
             ExprKind::Lambda(l) => self.lambda(id, l),
             ExprKind::Try(inner) => self.try_expr(*inner, e.span),
             ExprKind::Unary(UnOp::Neg, x) => {
@@ -2528,9 +2543,14 @@ impl<'a> BodyCk<'a> {
         at: ExprId,
         span: Span,
         ty: &'a TypeExpr,
+        base: Option<ExprId>,
         fields: &'a [(Ident, ExprId)],
     ) -> Ty {
         let t = self.r.resolve_type(ty, &self.sig.tparams);
+        // The record to copy is evaluated first, before the written fields.
+        if let Some(b) = base {
+            self.expect_expr(b, &t);
+        }
         let (id, args) = match &t {
             Ty::Named(id, args) => (*id, args.clone()),
             other => {
@@ -2587,7 +2607,7 @@ impl<'a> BodyCk<'a> {
             .filter(|(_, s)| !**s)
             .map(|((n, _), _)| &**n)
             .collect();
-        if !missing.is_empty() {
+        if !missing.is_empty() && base.is_none() {
             let msg = format!(
                 "`{}` is missing field(s): {}",
                 ty.name.text,
