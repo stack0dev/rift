@@ -1,16 +1,18 @@
 //! The tools agents call through MCP. Each tool takes JSON arguments and returns JSON.
 //! The daemon runs them one at a time against one `Project`.
 
-use std::sync::OnceLock;
+use std::io::Write;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::ast::Shape;
 use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
 use crate::diag::is_lint;
 use crate::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use crate::json::{self, Json};
+use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult};
 use crate::report;
-use crate::store::{Location, Workspace};
+use crate::store::{Location, PRELUDE_PATH, Workspace};
 use crate::vm::{self, Limits};
 
 /// Tool names, descriptions, and input schemas, as MCP lists them.
@@ -25,7 +27,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit. Return its output, or the run-time error and the call stack.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many instructions. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."}},"additionalProperties":false}}
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit. Return its output, or the run-time error and the call stack.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many instructions. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}}
 ]"#;
 
 pub fn definitions() -> Json {
@@ -38,6 +40,8 @@ pub fn definitions() -> Json {
 const MAX_OUTPUT: usize = 64 * 1024;
 const DEFAULT_STEPS: u64 = 10_000_000;
 const MAX_STEPS: u64 = 1_000_000_000;
+const DEFAULT_TIMEOUT_MS: u64 = 60_000;
+const MAX_TIMEOUT_MS: u64 = 600_000;
 
 fn obj(fields: Vec<(&str, Json)>) -> Json {
     Json::Object(
@@ -635,55 +639,196 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
     Ok(tx_json(&p.transact(ops, &opts)?))
 }
 
-fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
+/// Everything a run needs, taken from the project under its lock: the checked
+/// files as text, and the options. A run from this is independent of the project.
+pub struct RunRequest {
+    pub files: Vec<(String, String)>,
+    pub entry: Option<String>,
+    pub max_steps: u64,
+    pub record: bool,
+    /// The trace to replay: its path as the caller gave it, and its text.
+    pub replay: Option<(String, String)>,
+    pub timeout_ms: u64,
+}
+
+fn pair_json(path: &str, text: &str) -> Json {
+    Json::Array(vec![s(path), s(text)])
+}
+
+fn pair_of_json(v: &Json) -> Result<(String, String), String> {
+    match v {
+        Json::Array(items) => match items.as_slice() {
+            [Json::Str(a), Json::Str(b)] => Ok((a.clone(), b.clone())),
+            _ => Err("a pair must be two strings".into()),
+        },
+        _ => Err("a pair must be an array".into()),
+    }
+}
+
+impl RunRequest {
+    pub fn to_json(&self) -> Json {
+        let files = self.files.iter().map(|(a, b)| pair_json(a, b)).collect();
+        let replay = self
+            .replay
+            .as_ref()
+            .map_or(Json::Null, |(a, b)| pair_json(a, b));
+        obj(vec![
+            ("files", Json::Array(files)),
+            ("entry", self.entry.clone().map_or(Json::Null, s)),
+            ("max_steps", n(self.max_steps)),
+            ("record", Json::Bool(self.record)),
+            ("replay", replay),
+            ("timeout_ms", n(self.timeout_ms)),
+        ])
+    }
+
+    pub fn from_json(j: &Json) -> Result<RunRequest, String> {
+        let Some(Json::Array(files)) = j.get("files") else {
+            return Err("`files` must be an array".into());
+        };
+        let files = files
+            .iter()
+            .map(pair_of_json)
+            .collect::<Result<Vec<_>, _>>()?;
+        let replay = match j.get("replay") {
+            None | Some(Json::Null) => None,
+            Some(v) => Some(pair_of_json(v)?),
+        };
+        Ok(RunRequest {
+            files,
+            entry: arg_str(j, "entry")?.map(str::to_string),
+            max_steps: arg_u64(j, "max_steps")?.ok_or("`max_steps` is required")?,
+            record: arg_bool(j, "record")?,
+            replay,
+            timeout_ms: arg_u64(j, "timeout_ms")?.ok_or("`timeout_ms` is required")?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Capped {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+/// A program's output so far, kept up to `MAX_OUTPUT` bytes. The run's thread
+/// writes to it; a watchdog can read it when the time limit is reached.
+#[derive(Clone, Default)]
+pub struct SharedOutput(Arc<Mutex<Capped>>);
+
+impl SharedOutput {
+    /// The output so far, and whether any of it was dropped.
+    pub fn snapshot(&self) -> (String, bool) {
+        let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (String::from_utf8_lossy(&c.bytes).into_owned(), c.truncated)
+    }
+}
+
+impl Write for SharedOutput {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut c = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let keep = (MAX_OUTPUT - c.bytes.len()).min(buf.len());
+        c.bytes.extend_from_slice(&buf[..keep]);
+        if keep < buf.len() {
+            c.truncated = true;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Checks the arguments of `rift_run` and takes a snapshot of the project. The caller
+/// has called `p.sync()`.
+pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
     let errors = p.errors().len();
     if errors > 0 {
         return Err(format!(
             "the project has {errors} error(s); fix them before running"
         ));
     }
-    let entry = vm::find_entry(&p.ws, arg_str(args, "entry")?)?;
+    let entry = arg_str(args, "entry")?;
+    vm::find_entry(&p.ws, entry)?;
     let max_steps = arg_u64(args, "max_steps")?
         .unwrap_or(DEFAULT_STEPS)
         .min(MAX_STEPS);
-    let limits = Limits {
-        max_steps: Some(max_steps),
-    };
+    let timeout_ms = arg_u64(args, "timeout_ms")?
+        .unwrap_or(DEFAULT_TIMEOUT_MS)
+        .min(MAX_TIMEOUT_MS);
     let record = arg_bool(args, "record")?;
-    let mut output = Vec::new();
-    let mut trace_file = None;
-    let result = match arg_str(args, "replay")? {
-        Some(path) => {
-            let text = p.read_file(path, true)?;
-            let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
-            let mut host = ReplayHost::new(&mut output, trace);
-            vm::run(&p.ws, entry, Vec::new(), &mut host, limits)
+    let replay = match arg_str(args, "replay")? {
+        Some(path) => Some((path.to_string(), p.read_file(path, true)?)),
+        None => None,
+    };
+    let files = (0..p.ws.files.len() as u32)
+        .filter(|&f| p.ws.files[f as usize].path != PRELUDE_PATH)
+        .map(|f| (p.ws.files[f as usize].path.clone(), p.ws.file_text(f)))
+        .collect();
+    Ok(RunRequest {
+        files,
+        entry: entry.map(str::to_string),
+        max_steps,
+        record,
+        replay,
+        timeout_ms,
+    })
+}
+
+fn run_failure(message: String) -> Json {
+    obj(vec![("ok", Json::Bool(false)), ("error", s(message))])
+}
+
+/// Runs the program in a request. It builds its own workspace from the request's
+/// files and does not touch any project. A recorded trace comes back as `recorded`.
+pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> Json {
+    let ws = Workspace::build(req.files.clone(), threads).0;
+    let errors = ws
+        .errors()
+        .into_iter()
+        .filter(|d| d.at.file != PRELUDE_PATH)
+        .count();
+    if errors > 0 {
+        return run_failure(format!(
+            "the project has {errors} error(s); fix them before running"
+        ));
+    }
+    let entry = match vm::find_entry(&ws, req.entry.as_deref()) {
+        Ok(entry) => entry,
+        Err(e) => return run_failure(e),
+    };
+    let limits = Limits {
+        max_steps: Some(req.max_steps),
+    };
+    let mut recorded = None;
+    let result = match &req.replay {
+        Some((path, text)) => {
+            let trace = match read_trace(text) {
+                Ok(t) => t,
+                Err(e) => return run_failure(format!("`{path}`: {e}")),
+            };
+            let mut host = ReplayHost::new(output.clone(), trace);
+            vm::run(&ws, entry, Vec::new(), &mut host, limits)
         }
         None => {
-            let mut host = LiveHost::new(&mut output, record);
-            let result = vm::run(&p.ws, entry, Vec::new(), &mut host, limits);
+            let mut host = LiveHost::new(output.clone(), req.record);
+            let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
             if let Some(entries) = host.recorded.take() {
                 let trace = Trace {
-                    entry: p.ws.qualified_name(entry),
-                    program: p.ws.program_hash(),
+                    entry: ws.qualified_name(entry),
+                    program: ws.program_hash(),
                     entries,
                 };
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis());
-                let name = format!("traces/{ms}-{}.trace", trace_counter());
-                let rel = format!(".rift/{name}");
-                p.write_rift_file(&name, write_trace(&trace).as_bytes())?;
-                trace_file = Some(rel);
+                recorded = Some(write_trace(&trace));
             }
             result
         }
     };
-    let truncated = output.len() > MAX_OUTPUT;
-    output.truncate(MAX_OUTPUT);
+    let (text, truncated) = output.snapshot();
     let mut f = vec![
         ("ok", Json::Bool(result.is_ok())),
-        ("output", s(String::from_utf8_lossy(&output).into_owned())),
+        ("output", s(text)),
         ("output_truncated", Json::Bool(truncated)),
     ];
     if let Err(trap) = &result {
@@ -692,8 +837,8 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
             .frames
             .iter()
             .map(|(id, span)| {
-                let mut fr = vec![("function", s(p.ws.qualified_name(*id)))];
-                if let Some(at) = p.ws.locate_span(*id, *span) {
+                let mut fr = vec![("function", s(ws.qualified_name(*id)))];
+                if let Some(at) = ws.locate_span(*id, *span) {
                     fr.extend(location_json(&at));
                 }
                 obj(fr)
@@ -704,10 +849,37 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
             f.push(("trace_omitted", n(trap.omitted)));
         }
     }
-    if let Some(t) = trace_file {
-        f.push(("trace_file", s(t)));
+    if let Some(text) = recorded {
+        f.push(("recorded", s(text)));
     }
-    Ok(obj(f))
+    obj(f)
+}
+
+/// Writes the recorded trace of a finished run to `.rift/traces/` and names the file
+/// in the result.
+pub fn finish_run(p: &Project, result: Json) -> Result<Json, String> {
+    let Json::Object(mut fields) = result else {
+        return Ok(result);
+    };
+    let Some(at) = fields.iter().position(|(k, _)| k == "recorded") else {
+        return Ok(Json::Object(fields));
+    };
+    let (_, recorded) = fields.remove(at);
+    if let Json::Str(text) = recorded {
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let name = format!("traces/{ms}-{}.trace", trace_counter());
+        p.write_rift_file(&name, text.as_bytes())?;
+        fields.push(("trace_file".to_string(), s(format!(".rift/{name}"))));
+    }
+    Ok(Json::Object(fields))
+}
+
+fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
+    let req = run_request(p, args)?;
+    let result = run_snapshot(&req, default_threads(), &SharedOutput::default());
+    finish_run(p, result)
 }
 
 /// A number that changes on every call, to keep trace file names unique.
