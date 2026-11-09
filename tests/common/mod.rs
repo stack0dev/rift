@@ -103,6 +103,28 @@ pub fn normalized(ws: &Workspace) -> Vec<String> {
     out
 }
 
+/// Like `normalized`, with each diagnostic's repair titles and notes.
+pub fn normalized_with_repairs(ws: &Workspace) -> Vec<String> {
+    let mut out: Vec<String> = diags_of(ws)
+        .iter()
+        .map(|d| {
+            let repairs: Vec<&str> = d.repairs.iter().map(|r| r.title.as_str()).collect();
+            format!(
+                "{}:{}:{} {} {} | repairs: {} | notes: {}",
+                d.at.file,
+                d.at.line,
+                d.at.col,
+                d.code,
+                d.message,
+                repairs.join("; "),
+                d.notes.join("; ")
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 pub fn cold_rebuild(ws: &Workspace) -> Workspace {
     let files = (0..ws.files.len() as u32)
         .filter(|&f| ws.files[f as usize].path != PRELUDE_PATH)
