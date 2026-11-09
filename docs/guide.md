@@ -81,6 +81,9 @@ new revision.
 
 Each `replace` or `add` holds exactly one definition. Paths must stay inside the project;
 Rift does not follow symbolic links, including for `.rift`. The prelude cannot be edited.
+A `write_file` without a revision creates a file; Rift rejects it when the disk
+already has a file at that path, also under another spelling such as `MAIN.rift`
+for `main.rift`.
 
 Rift formats every text it commits, so you do not need to format code. The format:
 

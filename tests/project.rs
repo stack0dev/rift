@@ -327,6 +327,123 @@ fn write_file_creates_a_module_and_changes_imports() {
     assert_matches_disk(&p);
 }
 
+/// Whether the disk treats names that differ only in case as one file.
+fn disk_ignores_case(dir: &Path) -> bool {
+    fs::write(dir.join("case-probe.txt"), "x").unwrap();
+    let same = dir.join("CASE-PROBE.txt").exists();
+    fs::remove_file(dir.join("case-probe.txt")).unwrap();
+    same
+}
+
+fn aliased_write_is_rejected(dry_run: bool) {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    if !disk_ignores_case(&dir) {
+        eprintln!("skipped: this disk is case-sensitive");
+        return;
+    }
+    let mut p = load(&dir);
+    let options = TxOptions { dry_run, ..opts() };
+    let r = p
+        .transact(
+            vec![Op::WriteFile {
+                file: "UTIL.rift".into(),
+                text: UTIL.replace("n * 2", "n * 3"),
+                expected: None,
+            }],
+            &options,
+        )
+        .unwrap();
+    assert!(!r.committed);
+    assert!(
+        r.reason.as_deref().unwrap_or("").contains("UTIL.rift"),
+        "{:?}",
+        r.reason
+    );
+    assert_eq!(fs::read_to_string(dir.join("util.rift")).unwrap(), UTIL);
+    assert!(p.ws.file_id("UTIL.rift").is_none());
+    assert_matches_disk(&p);
+}
+
+#[test]
+fn write_file_to_another_spelling_of_a_file_is_rejected() {
+    aliased_write_is_rejected(false);
+}
+
+#[test]
+fn a_dry_run_of_an_aliased_write_file_is_rejected_too() {
+    aliased_write_is_rejected(true);
+}
+
+#[test]
+fn two_new_files_with_one_name_on_disk_are_rejected() {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    if !disk_ignores_case(&dir) {
+        eprintln!("skipped: this disk is case-sensitive");
+        return;
+    }
+    let mut p = load(&dir);
+    let ops = vec![
+        Op::WriteFile {
+            file: "lib/a.rift".into(),
+            text: "module a\n\nfunction one() -> I64\n{\n  return 1\n}\n".into(),
+            expected: None,
+        },
+        Op::WriteFile {
+            file: "lib/A.rift".into(),
+            text: "module b\n\nfunction two() -> I64\n{\n  return 2\n}\n".into(),
+            expected: None,
+        },
+    ];
+    if let Ok(r) = p.transact(ops, &opts()) {
+        assert!(!r.committed);
+    }
+    assert!(!dir.join("lib/a.rift").exists());
+    assert!(!dir.join("lib/A.rift").exists());
+    if let Ok(entries) = fs::read_dir(dir.join("lib")) {
+        for e in entries {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(!name.contains(".tmp-"), "left behind: {name}");
+        }
+    }
+}
+
+#[test]
+fn write_file_to_a_new_path_still_works() {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    let mut p = load(&dir);
+    let r = p
+        .transact(
+            vec![Op::WriteFile {
+                file: "lib/new.rift".into(),
+                text: "module fresh\n\nfunction one() -> I64\n{\n  return 1\n}\n".into(),
+                expected: None,
+            }],
+            &opts(),
+        )
+        .unwrap();
+    assert!(r.committed, "{:?}", r.reason);
+    assert!(dir.join("lib/new.rift").exists());
+}
+
+#[test]
+fn write_file_over_a_file_rift_does_not_track_is_rejected() {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    let mut p = load(&dir);
+    std::os::unix::fs::symlink("util.rift", dir.join("notes.rift")).unwrap();
+    let r = p
+        .transact(
+            vec![Op::WriteFile {
+                file: "notes.rift".into(),
+                text: UTIL.replace("n * 2", "n * 3"),
+                expected: None,
+            }],
+            &opts(),
+        )
+        .unwrap();
+    assert!(!r.committed);
+    assert_eq!(fs::read_to_string(dir.join("util.rift")).unwrap(), UTIL);
+}
+
 #[test]
 fn edits_made_outside_rift_are_picked_up() {
     let dir = project_dir(&[("shop.rift", SHOP), ("util.rift", UTIL)]);

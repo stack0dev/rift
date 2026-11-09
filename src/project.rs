@@ -1294,6 +1294,30 @@ impl Project {
         writeln!(f, "{entry}").map_err(|e| format!("cannot write the journal: {e}"))
     }
 
+    /// Refuses to create `rel` when the disk already has a file, a link, or a special
+    /// file at that name. A directory is left to the placement step. The
+    /// workspace holds every `.rift` file `sync` can see under the spelling the disk
+    /// lists, so a name the workspace does not know but the disk finds is another
+    /// spelling of a tracked file (different case or Unicode form), a link, or a file
+    /// Rift does not track. Writing it would replace that file without a revision check.
+    fn refuse_existing(&self, rel: &str) -> Result<(), String> {
+        let Ok((dir, name)) = self.dir.parent_of(rel, false) else {
+            // A parent directory is missing, or a parent is a link or not a directory.
+            // Either way `persist` fails on this path before it changes anything.
+            return Ok(());
+        };
+        match dir.kind(name) {
+            Ok(None) => Ok(()),
+            // A rename cannot replace a directory, so the commit stands and the file is
+            // placed later (the "cannot write it yet" warning).
+            Ok(Some(Kind::Dir)) => Ok(()),
+            Ok(Some(Kind::File | Kind::Link | Kind::Other)) => Err(format!(
+                "`{rel}` already exists on disk under another spelling, or is not a file Rift tracks; read the existing file and write it with its revision"
+            )),
+            Err(e) => Err(format!("cannot look up `{rel}`: {e}")),
+        }
+    }
+
     /// Saves a commit.
     ///
     /// 1. Each file is written to a temporary file.
@@ -1347,6 +1371,26 @@ impl Project {
                     remove_tmps(&dirs);
                     return Err(format!("cannot write {path}: {e}"));
                 }
+            }
+        }
+        // Two paths of one transaction can be one file on this disk (names that differ
+        // only in case). The second temporary file replaced the first, so both names
+        // now resolve to one file. Refuse before the commit point.
+        let mut seen: HashMap<(u64, u64), &str> = HashMap::new();
+        for ((path, _), (dir, name)) in writes.iter().zip(&dirs) {
+            let id = dir
+                .open_regular(&tmp_name(name, &tag), false, false)
+                .and_then(|f| f.metadata())
+                .map(|m| (m.dev(), m.ino()));
+            let clash = match id {
+                Ok(id) => seen
+                    .insert(id, path)
+                    .map(|other| format!("`{other}` and `{path}` are the same file on this disk")),
+                Err(e) => Some(format!("cannot write {path}: {e}")),
+            };
+            if let Some(reason) = clash {
+                remove_tmps(&dirs);
+                return Err(reason);
             }
         }
         // 2. The log record.
@@ -2444,6 +2488,9 @@ impl Project {
                         return Err(format!("`{file}` must name a .rift file"));
                     }
                     safe_join(&self.root, file, false)?;
+                    if self.ws.file_id(file).is_none() {
+                        self.refuse_existing(file)?;
+                    }
                     changed.insert(file.clone());
                     let split = split_file(text);
                     let preamble = text[split.preamble.clone()].to_string();
