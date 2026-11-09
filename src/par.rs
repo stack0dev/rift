@@ -1,3 +1,7 @@
+/// The stack of a checker or daemon thread. Nesting limits in the parser keep recursion
+/// far below this; the size is a margin.
+pub const STACK_BYTES: usize = 16 << 20;
+
 /// Maps `f` over `items` on up to `threads` scoped threads, keeping input order.
 pub fn par_map<T: Sync, R: Send>(
     items: &[T],
@@ -12,11 +16,14 @@ pub fn par_map<T: Sync, R: Send>(
     std::thread::scope(|s| {
         for (ci, (input, output)) in items.chunks(chunk).zip(out.chunks_mut(chunk)).enumerate() {
             let f = &f;
-            s.spawn(move || {
-                for (j, (x, slot)) in input.iter().zip(output.iter_mut()).enumerate() {
-                    *slot = Some(f(ci * chunk + j, x));
-                }
-            });
+            std::thread::Builder::new()
+                .stack_size(STACK_BYTES)
+                .spawn_scoped(s, move || {
+                    for (j, (x, slot)) in input.iter().zip(output.iter_mut()).enumerate() {
+                        *slot = Some(f(ci * chunk + j, x));
+                    }
+                })
+                .expect("cannot start a checker thread");
         }
     });
     out.into_iter()

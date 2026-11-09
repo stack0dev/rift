@@ -80,7 +80,30 @@ impl Ty {
     fn is_numeric(&self) -> bool {
         matches!(self, Ty::Int(_) | Ty::F64)
     }
+
+    /// Whether the type nests more than `limit` levels. A leaf is one level. The walk
+    /// stops as soon as the limit is passed.
+    fn deeper_than(&self, limit: usize) -> bool {
+        if limit == 0 {
+            return true;
+        }
+        let inner = limit - 1;
+        match self {
+            Ty::Named(_, args) => args.iter().any(|t| t.deeper_than(inner)),
+            Ty::Option(t) | Ty::List(t) => t.deeper_than(inner),
+            Ty::Result(a, b) | Ty::Map(a, b) => a.deeper_than(inner) || b.deeper_than(inner),
+            Ty::Fn(f) => f.params.iter().any(|t| t.deeper_than(inner)) || f.ret.deeper_than(inner),
+            Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => {
+                false
+            }
+        }
+    }
 }
+
+/// The deepest type a value may have. Types written in source are limited by the
+/// parser; this limits types built up by inference, such as `Some(Some(...))`
+/// through a chain of constants.
+const MAX_TYPE_DEPTH: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnTy {
@@ -1640,7 +1663,16 @@ impl<'a> BodyCk<'a> {
     }
 
     fn expr(&mut self, id: ExprId, expected: Option<&Ty>) -> Ty {
-        let t = self.expr_inner(id, expected);
+        let mut t = self.expr_inner(id, expected);
+        if t.deeper_than(MAX_TYPE_DEPTH) {
+            let span = self.ex(id).span;
+            self.err(Diag::error(
+                "SYN008",
+                format!("the type of this value is nested more than {MAX_TYPE_DEPTH} levels deep"),
+                span,
+            ));
+            t = Ty::Error;
+        }
         self.ann.tys[id.0 as usize] = t.clone();
         t
     }

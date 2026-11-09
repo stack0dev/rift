@@ -97,14 +97,19 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
         let clients = clients.clone();
         let last_seen = last_seen.clone();
         let path = path.clone();
-        std::thread::spawn(move || {
-            clients.fetch_add(1, Ordering::SeqCst);
-            handle(stream, &shared, &last_seen, &path);
-            clients.fetch_sub(1, Ordering::SeqCst);
-            if let Ok(mut t) = last_seen.lock() {
-                *t = Instant::now();
-            }
-        });
+        let started = std::thread::Builder::new()
+            .stack_size(crate::par::STACK_BYTES)
+            .spawn(move || {
+                clients.fetch_add(1, Ordering::SeqCst);
+                handle(stream, &shared, &last_seen, &path);
+                clients.fetch_sub(1, Ordering::SeqCst);
+                if let Ok(mut t) = last_seen.lock() {
+                    *t = Instant::now();
+                }
+            });
+        if started.is_err() {
+            continue;
+        }
     }
     Ok(())
 }

@@ -753,7 +753,7 @@ result that does not have the effect's return type stops the program with an err
 | RET002 | Code after `return`, `break`, or `continue` never runs |
 | LOP001 | `break` or `continue` outside a loop |
 | EXT001 | `extern` outside the prelude |
-| SYN008 | Code is nested too deeply |
+| SYN008 | Code, or the type of a value, is nested too deeply |
 | VER001 | `replaced_by` names an unknown function or one in another module |
 | VER002 | `replaced_by` names something that is not a function |
 | VER003 | A function names itself in `replaced_by` |

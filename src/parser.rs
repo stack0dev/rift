@@ -273,8 +273,15 @@ impl<'a> P<'a> {
             ExprKind::Match(s, arms) => arms.iter().map(|(_, e)| h(e)).fold(h(s), u16::max),
             ExprKind::List(items) => items.iter().map(h).max().unwrap_or(0),
             ExprKind::Index(b, i) => h(b).max(h(i)),
+            // Leaves. A function value never reaches this arm: `lambda` supplies the
+            // height of its body.
             _ => 0,
         };
+        self.push_with_height(kind, span, tallest)
+    }
+
+    /// Adds an expression whose tallest child has height `tallest`.
+    fn push_with_height(&mut self, kind: ExprKind, span: Span, tallest: u16) -> PResult<ExprId> {
         if tallest >= MAX_EXPR_HEIGHT {
             return Err(Diag::error(
                 "SYN008",
@@ -673,9 +680,12 @@ impl<'a> P<'a> {
         if !self.at(Tok::LBrace) {
             return Err(self.unexpected("`{` to start the function body"));
         }
+        let first = self.exprs.len();
         let body = self.block()?;
         let span = kw.span.to(body.span);
-        self.push(
+        // Every expression in the body was pushed after `first`.
+        let tallest = self.heights[first..].iter().copied().max().unwrap_or(0);
+        self.push_with_height(
             ExprKind::Lambda(Box::new(Lambda {
                 params,
                 ret,
@@ -683,6 +693,7 @@ impl<'a> P<'a> {
                 body,
             })),
             span,
+            tallest,
         )
     }
 
