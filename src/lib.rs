@@ -25,6 +25,7 @@ pub mod synth;
 pub mod tools;
 pub mod value;
 pub mod vm;
+pub mod wal;
 
 /// The agent guide, shipped with the compiler so it always matches this version.
 pub const GUIDE: &str = include_str!("../docs/guide.md");

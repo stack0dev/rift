@@ -85,8 +85,8 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(5).min(idle));
-                // Save revisions now and then, so a crash loses few of them.
-                let _ = lock(&shared).save_state();
+                // Flush commits and save revisions now and then.
+                let _ = lock(&shared).save();
                 let quiet = last_seen.lock().map_or(Duration::ZERO, |t| t.elapsed());
                 if clients.load(Ordering::SeqCst) == 0 && quiet >= idle {
                     stop_daemon(&shared, &path);
@@ -114,7 +114,7 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
 
 /// Saves revisions, removes the socket, and exits.
 fn stop_daemon(shared: &Mutex<Project>, path: &Path) -> ! {
-    let _ = lock(shared).save_state();
+    let _ = lock(shared).save();
     let _ = fs::remove_file(path);
     std::process::exit(0);
 }

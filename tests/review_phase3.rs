@@ -84,10 +84,11 @@ fn a_commit_that_cannot_write_every_file_changes_nothing() {
 }
 
 #[test]
-fn a_commit_whose_journal_cannot_be_written_restores_the_files() {
+fn a_commit_whose_log_cannot_be_written_changes_nothing() {
     let dir = project_dir(&[("a.rift", A)]);
     let mut p = load(&dir);
-    fs::create_dir_all(dir.join(".rift/journal.jsonl")).unwrap();
+    fs::remove_file(dir.join(".rift/wal.log")).unwrap();
+    fs::create_dir_all(dir.join(".rift/wal.log")).unwrap();
     let r = p
         .transact(vec![replace(&p, "t.a", "return 1", "return 2")], &opts())
         .unwrap();

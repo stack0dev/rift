@@ -551,6 +551,10 @@ fn tx_json(r: &TxResult) -> Json {
         ),
         ("revisions", Json::Array(revisions)),
         (
+            "warnings",
+            Json::Array(r.warnings.iter().cloned().map(Json::Str).collect()),
+        ),
+        (
             "migrations",
             Json::Array(
                 r.migrations

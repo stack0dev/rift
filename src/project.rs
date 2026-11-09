@@ -1,7 +1,8 @@
 //! A project on disk: the workspace, its files, revisions, transactions, and a journal.
 //!
-//! Files on disk stay the source of truth. Every committed transaction is written back
-//! to the files and appended to `.rift/journal.jsonl`. Edits made outside Rift (by a
+//! Files on disk stay the source of truth. Every committed transaction is first saved
+//! in the write-ahead log (`.rift/wal.log`, see `wal.rs`), then written back to the files
+//! and appended to `.rift/journal.jsonl`. Edits made outside Rift (by a
 //! person, an editor, or git) are picked up before each request.
 //!
 //! Every definition has a revision: the snapshot at which its text last changed. An
@@ -9,7 +10,7 @@
 //! and the edit gets back the current text instead. Several agents can therefore edit
 //! one project at the same time without overwriting each other.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::Hasher;
 use std::io::Write as _;
@@ -25,6 +26,7 @@ use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
 use crate::span::{Span, count_newlines, offset_of};
 use crate::store::{FileId, Located, LocatedEdit, PRELUDE_PATH, Workspace};
+use crate::wal;
 
 /// Resolves `rel` inside `root`. Refuses absolute paths, `..`, hidden names (unless
 /// `allow_hidden`), and symbolic links anywhere on the way.
@@ -306,6 +308,8 @@ pub struct TxResult {
     pub revisions: Vec<(String, Option<u64>)>,
     /// Old versions the transaction created.
     pub migrations: Vec<NewMigration>,
+    /// Problems after the commit point. The commit stands; see each message.
+    pub warnings: Vec<String>,
 }
 
 impl TxResult {
@@ -320,6 +324,7 @@ impl TxResult {
             fixed: 0,
             revisions: Vec::new(),
             migrations: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -359,6 +364,43 @@ pub struct Project {
     disk: HashMap<String, Stamp>,
     /// Revisions changed since `.rift/state.json` was last written.
     dirty: bool,
+    /// The length of `.rift/wal.log` as this project wrote it.
+    wal_len: u64,
+    /// Files written since the last checkpoint. A checkpoint flushes them to the disk.
+    pending: BTreeSet<String>,
+    /// Committed files that could not be put in place. A checkpoint writes them again.
+    unplaced: BTreeSet<String>,
+    /// A journal entry is in the log but could not be appended to the journal.
+    journal_behind: bool,
+}
+
+/// Records bigger than this together cause a checkpoint at the end of a commit.
+const WAL_LIMIT: u64 = 64 << 20;
+
+/// A tag that is unique per commit, even within one millisecond and across restarts.
+fn new_tag(snapshot: u64) -> String {
+    static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COMMITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    format!("s{snapshot}-p{}-t{}-n{count}", std::process::id(), now_ms())
+}
+
+fn tagged(entry: &Json, tag: &str) -> Json {
+    let mut entry = entry.clone();
+    if let Json::Object(fields) = &mut entry {
+        fields.push(("commit".into(), Json::Str(tag.into())));
+    }
+    entry
+}
+
+fn tmp_of(abs: &Path, tag: &str) -> PathBuf {
+    abs.with_extension(format!("rift.tmp-{tag}"))
+}
+
+/// What `persist` saved.
+struct Persisted {
+    /// The hash of each written file's new text.
+    hashes: Vec<(String, u64)>,
+    warnings: Vec<String>,
 }
 
 /// Revisions as saved in `.rift/state.json`: for each name, its revision and text hash.
@@ -370,8 +412,9 @@ struct SavedState {
 
 impl Drop for Project {
     fn drop(&mut self) {
-        // Best effort; a missing state file only makes the next load hand out new revisions.
-        let _ = self.save_state();
+        // Best effort. The log keeps every commit until a checkpoint succeeds, and a
+        // missing state file only makes the next load hand out new revisions.
+        let _ = self.save();
     }
 }
 
@@ -452,6 +495,10 @@ impl Project {
             file_hashes: HashMap::new(),
             disk: HashMap::new(),
             dirty: false,
+            wal_len: 0,
+            pending: BTreeSet::new(),
+            unplaced: BTreeSet::new(),
+            journal_behind: false,
         };
         if fs::symlink_metadata(p.root.join(".rift")).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err("`.rift` is a symbolic link; Rift does not follow them".into());
@@ -475,6 +522,12 @@ impl Project {
         let fresh = saved.is_none() && !p.journal_path()?.exists();
         if fresh {
             p.reload()?;
+            p.log_entry(Json::Object(vec![
+                ("snapshot".into(), Json::Num("0".into())),
+                ("time_ms".into(), Json::Num(now_ms().to_string())),
+                ("author".into(), Json::Str("init".into())),
+            ]))?;
+            p.checkpoint()?;
             p.dirty = true;
             p.save_state()?;
             return Ok(p);
@@ -489,61 +542,286 @@ impl Project {
             p.journal_disk_change(changed_files)?;
             p.dirty = true;
         }
-        p.save_state()?;
+        p.save()?;
         Ok(p)
     }
 
-    /// Finishes or undoes a commit that a crash interrupted, using `.rift/commit.json`.
-    /// If the journal has the commit, the new files are put in place; otherwise the old
-    /// files come back. Either way the project is all old or all new.
-    fn recover(&self) -> Result<(), String> {
-        let intent_path = self.intent_path()?;
-        let Ok(text) = read_regular(&intent_path) else {
-            return Ok(());
+    /// Puts every committed file in place after a crash, using `.rift/wal.log`, then
+    /// makes a checkpoint. A record that a crash cut short was never committed and is
+    /// dropped. A file whose text on disk matches no committed or earlier text was
+    /// changed outside Rift; it is copied to `.rift/recovered/<tag>/` before the
+    /// committed text replaces it, so the commit stays whole and nothing is lost.
+    fn recover(&mut self) -> Result<(), String> {
+        let path = self.wal_path()?;
+        let bytes = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("cannot read `.rift/wal.log`: {e}")),
+            Ok(m) if !m.file_type().is_file() => {
+                return Err("`.rift/wal.log` is not a regular file".into());
+            }
+            Ok(_) => fs::read(&path).map_err(|e| format!("cannot read `.rift/wal.log`: {e}"))?,
         };
-        let intent =
-            json::parse(&text).map_err(|e| format!("`.rift/commit.json` is damaged: {e}"))?;
-        let Some(Json::Str(tag)) = intent.get("tag") else {
-            return Err("`.rift/commit.json` has no tag".into());
-        };
-        let Some(Json::Array(files)) = intent.get("files") else {
-            return Err("`.rift/commit.json` has no files".into());
-        };
-        let committed = self
-            .journal_path()
-            .ok()
-            .and_then(|p| read_regular(&p).ok())
-            .is_some_and(|j| {
-                j.lines().any(|l| {
-                    json::parse(l).is_ok_and(|e| e.get("commit") == Some(&Json::Str(tag.clone())))
-                })
-            });
-        for f in files {
-            let (Some(Json::Str(rel)), Some(Json::Bool(existed))) =
-                (f.get("path"), f.get("existed"))
-            else {
-                continue;
-            };
-            let abs = self.safe_path(rel, false)?;
-            let tmp = abs.with_extension(format!("rift.tmp-{tag}"));
-            let bak = abs.with_extension(format!("rift.bak-{tag}"));
-            if committed {
-                if tmp.exists() {
-                    fs::rename(&tmp, &abs)
-                        .map_err(|e| format!("cannot finish the commit for {rel}: {e}"))?;
-                }
-                let _ = fs::remove_file(&bak);
-            } else {
-                if bak.exists() {
-                    fs::rename(&bak, &abs).map_err(|e| format!("cannot restore {rel}: {e}"))?;
-                } else if !existed && !tmp.exists() {
-                    // The new file was already moved in; it was never committed.
-                    let _ = fs::remove_file(&abs);
-                }
-                let _ = fs::remove_file(&tmp);
+        let (records, valid) = wal::read_records(&bytes);
+        if valid < bytes.len() as u64 {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .and_then(|f| f.set_len(valid))
+                .map_err(|e| format!("cannot drop an unfinished record from the log: {e}"))?;
+        }
+        self.wal_len = valid;
+        let mut known: HashMap<&str, HashSet<u64>> = HashMap::new();
+        let mut last: BTreeMap<&str, (&wal::WalFile, &str)> = BTreeMap::new();
+        for r in &records {
+            for f in &r.files {
+                let set = known.entry(&f.path).or_default();
+                set.extend(f.old);
+                set.insert(f.new);
+                last.insert(&f.path, (f, &r.tag));
             }
         }
-        fs::remove_file(&intent_path).map_err(|e| format!("cannot remove `.rift/commit.json`: {e}"))
+        let mut kept = Vec::new();
+        for (rel, (f, tag)) in &last {
+            let abs = self.safe_path(rel, false)?;
+            let current = match fs::symlink_metadata(&abs) {
+                Err(_) => None,
+                Ok(m) if m.file_type().is_file() => {
+                    Some(fs::read(&abs).map_err(|e| format!("cannot read {rel}: {e}"))?)
+                }
+                Ok(_) => return Err(format!("{rel} is not a regular file")),
+            };
+            let current_hash = current.as_deref().map(|c| {
+                let mut h = Fnv::new();
+                h.write(c);
+                h.finish()
+            });
+            if current_hash == Some(f.new) {
+                continue;
+            }
+            if let (Some(text), Some(h)) = (&current, current_hash)
+                && !text.is_empty()
+                && !known[rel].contains(&h)
+            {
+                let copy = rift_file(&self.root, &format!("recovered/{tag}/{rel}"))?;
+                write_fresh(&copy, text)
+                    .map_err(|e| format!("cannot keep a copy of {rel}: {e}"))?;
+                kept.push(Json::Str((*rel).into()));
+            }
+            if let Some(dir) = abs.parent() {
+                fs::create_dir_all(dir).map_err(|e| format!("cannot write {rel}: {e}"))?;
+            }
+            let tmp = tmp_of(&abs, tag);
+            write_fresh(&tmp, &f.text)
+                .and_then(|_| fs::rename(&tmp, &abs))
+                .map_err(|e| format!("cannot finish the commit for {rel}: {e}"))?;
+            self.pending.insert((*rel).into());
+        }
+        // Temporary files of commits that a crash interrupted.
+        for r in &records {
+            for f in &r.files {
+                if let Ok(abs) = self.safe_path(&f.path, false) {
+                    let _ = fs::remove_file(tmp_of(&abs, &r.tag));
+                }
+            }
+        }
+        self.replay_journal(&records)?;
+        if !kept.is_empty() {
+            self.append_journal(&Json::Object(vec![
+                ("time_ms".into(), Json::Num(now_ms().to_string())),
+                ("author".into(), Json::Str("recovery".into())),
+                ("kept".into(), Json::Array(kept)),
+            ]))?;
+        }
+        self.checkpoint()
+    }
+
+    /// Appends the journal entries of these records that the journal does not have.
+    fn replay_journal(&mut self, records: &[wal::Record]) -> Result<(), String> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let path = self.journal_path()?;
+        let journal = if path.exists() {
+            read_regular(&path).map_err(|e| format!("cannot read the journal: {e}"))?
+        } else {
+            String::new()
+        };
+        let logged: HashSet<String> = journal
+            .lines()
+            .filter_map(|l| match json::parse(l).ok()?.get("commit") {
+                Some(Json::Str(t)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        for r in records {
+            if !logged.contains(&r.tag) {
+                self.append_journal(&r.entry)?;
+            }
+        }
+        self.journal_behind = false;
+        Ok(())
+    }
+
+    fn wal_path(&self) -> Result<PathBuf, String> {
+        rift_file(&self.root, "wal.log")
+    }
+
+    /// Appends one record to the log and waits until the disk has stored it. Returns
+    /// the record's length. On failure the log is cut back to where it was.
+    fn append_record(
+        &self,
+        header: &wal::Header,
+        write_file: impl FnMut(usize, &mut dyn std::io::Write) -> std::io::Result<u64>,
+    ) -> Result<u64, String> {
+        use std::io::{Seek, SeekFrom};
+        let path = self.wal_path()?;
+        let created = match fs::symlink_metadata(&path) {
+            Ok(m) if !m.file_type().is_file() => {
+                return Err("`.rift/wal.log` is not a regular file".into());
+            }
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        let mut f = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("cannot open the log: {e}"))?;
+        let fail = |f: &fs::File, e: String| {
+            let _ = f.set_len(self.wal_len);
+            Err(format!("cannot write the log: {e}"))
+        };
+        // Anything after `wal_len` is left from a write that failed.
+        if let Err(e) = f
+            .set_len(self.wal_len)
+            .and_then(|_| f.seek(SeekFrom::Start(self.wal_len)))
+        {
+            return fail(&f, e.to_string());
+        }
+        let written = {
+            let mut out = std::io::BufWriter::with_capacity(1 << 20, &f);
+            wal::write_record(&mut out, header, write_file).and_then(|n| out.flush().map(|_| n))
+        };
+        let n = match written {
+            Ok(n) => n,
+            Err(e) => return fail(&f, e.to_string()),
+        };
+        if created {
+            let dir = path.parent().expect("the log is in `.rift`");
+            if let Err(e) = wal::flush_dir(dir).and_then(|_| wal::flush_dir(&self.root)) {
+                return fail(&f, e.to_string());
+            }
+        }
+        if let Err(e) = wal::barrier(&f) {
+            return fail(&f, e.to_string());
+        }
+        Ok(n)
+    }
+
+    /// Saves a journal entry that changes no file, such as a change found on disk, so
+    /// its snapshot is never handed out again after a crash.
+    fn log_entry(&mut self, entry: Json) -> Result<(), String> {
+        let tag = new_tag(self.snapshot);
+        let entry = tagged(&entry, &tag);
+        let header = wal::Header {
+            tag: &tag,
+            entry: &entry,
+            files: Vec::new(),
+        };
+        self.wal_len += self.append_record(&header, |_, _| Ok(0))?;
+        if self.append_journal(&entry).is_err() {
+            self.journal_behind = true;
+        }
+        Ok(())
+    }
+
+    /// Flushes every file written since the last checkpoint and the journal, then empties
+    /// the log. After this, the log is not needed to recover them.
+    pub fn checkpoint(&mut self) -> Result<(), String> {
+        if self.wal_len == 0 {
+            return Ok(());
+        }
+        let wal_path = self.wal_path()?;
+        let flush_err = |what: &str, e: std::io::Error| format!("cannot flush {what}: {e}");
+        for rel in std::mem::take(&mut self.unplaced) {
+            if let Err(e) = self.place_again(&rel) {
+                self.unplaced.insert(rel);
+                return Err(e);
+            }
+        }
+        if self.journal_behind {
+            let bytes = fs::read(&wal_path).map_err(|e| format!("cannot read the log: {e}"))?;
+            let (records, _) = wal::read_records(&bytes);
+            self.replay_journal(&records)?;
+        }
+        let mut dirs = BTreeSet::new();
+        for rel in &self.pending {
+            let abs = self.safe_path(rel, false)?;
+            match fs::File::open(&abs) {
+                Ok(f) => wal::flush(&f).map_err(|e| flush_err(rel, e))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(flush_err(rel, e)),
+            }
+            if let Some(dir) = abs.parent() {
+                dirs.insert(dir.to_path_buf());
+            }
+        }
+        for dir in &dirs {
+            wal::flush_dir(dir).map_err(|e| flush_err(&dir.display().to_string(), e))?;
+        }
+        let journal_path = self.journal_path()?;
+        let journal = fs::File::open(&journal_path).map_err(|e| flush_err("the journal", e))?;
+        wal::flush(&journal).map_err(|e| flush_err("the journal", e))?;
+        if let Some(dir) = journal_path.parent() {
+            wal::flush_dir(dir).map_err(|e| flush_err("`.rift`", e))?;
+        }
+        // One wait for the disk covers everything flushed above.
+        wal::barrier(&journal).map_err(|e| flush_err("the journal", e))?;
+        let log = fs::OpenOptions::new()
+            .write(true)
+            .open(&wal_path)
+            .map_err(|e| format!("cannot open the log: {e}"))?;
+        let len = log.metadata().map_err(|e| e.to_string())?.len();
+        if len != self.wal_len {
+            return Err("`.rift/wal.log` was changed by another process".into());
+        }
+        log.set_len(0)
+            .and_then(|_| wal::flush(&log))
+            .map_err(|e| format!("cannot empty the log: {e}"))?;
+        self.wal_len = 0;
+        self.pending.clear();
+        Ok(())
+    }
+
+    /// Writes a committed file whose first write failed.
+    fn place_again(&self, rel: &str) -> Result<(), String> {
+        let fid = self
+            .ws
+            .file_id(rel)
+            .ok_or_else(|| format!("{rel} is no longer in the project"))?;
+        let abs = self.safe_path(rel, false)?;
+        let tmp = tmp_of(&abs, "again");
+        let written = create_fresh(&tmp)
+            .and_then(|f| {
+                let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
+                self.write_text(fid, &mut out)?;
+                out.flush()
+            })
+            .and_then(|_| fs::rename(&tmp, &abs));
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("cannot write {rel}: {e}"));
+        }
+        Ok(())
+    }
+
+    /// Makes a checkpoint and saves revisions.
+    pub fn save(&mut self) -> Result<(), String> {
+        let flushed = self.checkpoint();
+        self.save_state()?;
+        flushed
     }
 
     fn journal_path(&self) -> Result<PathBuf, String> {
@@ -552,11 +830,6 @@ impl Project {
 
     fn state_path(&self) -> Result<PathBuf, String> {
         rift_file(&self.root, "state.json")
-    }
-
-    /// Where a commit in progress is described, so a crash can be recovered.
-    fn intent_path(&self) -> Result<PathBuf, String> {
-        rift_file(&self.root, "commit.json")
     }
 
     fn last_journal_snapshot(&self) -> u64 {
@@ -611,7 +884,7 @@ impl Project {
         if !self.dirty {
             return Ok(());
         }
-        // Commits skip hashing the files they write; hash them here, once.
+        // A file whose hash is not known yet gets one here.
         for i in 0..self.ws.files.len() {
             let path = self.ws.files[i].path.clone();
             if path != PRELUDE_PATH && !self.file_hashes.contains_key(&path) {
@@ -650,7 +923,7 @@ impl Project {
         Ok(())
     }
 
-    fn journal_disk_change(&self, files: Vec<String>) -> Result<(), String> {
+    fn journal_disk_change(&mut self, files: Vec<String>) -> Result<(), String> {
         let entry = Json::Object(vec![
             ("snapshot".into(), Json::Num(self.snapshot.to_string())),
             ("time_ms".into(), Json::Num(now_ms().to_string())),
@@ -660,7 +933,7 @@ impl Project {
                 Json::Array(files.into_iter().map(Json::Str).collect()),
             ),
         ]);
-        self.append_journal(&entry)
+        self.log_entry(entry)
     }
 
     /// Rebuilds from disk. Definitions and files whose text changed get the current snapshot.
@@ -695,6 +968,9 @@ impl Project {
         if same {
             return Ok(false);
         }
+        // Flush earlier commits first. A crash later then cannot bring their text back
+        // over the change made outside Rift.
+        self.checkpoint()?;
         self.snapshot += 1;
         let changed = self.reload()?;
         self.journal_disk_change(changed)?;
@@ -822,12 +1098,16 @@ impl Project {
         writeln!(f, "{entry}").map_err(|e| format!("cannot write the journal: {e}"))
     }
 
-    /// Saves a commit: the changed files, then the journal entry. Either everything is
-    /// saved, or the files are put back as they were and an error is returned.
+    /// Saves a commit.
     ///
-    /// Each file is written to a temporary file first. The old file keeps a hard link so
-    /// it can be restored. Then the temporary file replaces it with an atomic rename.
-    fn persist(&mut self, only: Option<&[FileId]>, entry: &Json) -> Result<(), String> {
+    /// 1. Each file is written to a temporary file.
+    /// 2. One record with the new text of every file goes to the log, and the disk stores
+    ///    it. This is the commit point. A failure before it changes nothing.
+    /// 3. The temporary files replace the files, and the journal gets the entry.
+    ///
+    /// The files are not flushed here; a checkpoint does that for many commits at once.
+    /// Until then, `recover` can write them again from the log.
+    fn persist(&mut self, only: Option<&[FileId]>, entry: &Json) -> Result<Persisted, String> {
         let all: Vec<FileId> = (0..self.ws.files.len() as FileId).collect();
         let mut writes: Vec<(String, PathBuf, FileId)> = Vec::new();
         for &i in only.unwrap_or(&all) {
@@ -845,124 +1125,108 @@ impl Project {
             let abs = self.safe_path(&path, false)?;
             writes.push((path, abs, i));
         }
-        // Unique per commit, even within one millisecond and across restarts.
-        static COMMITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let count = COMMITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let tag = format!(
-            "s{}-p{}-t{}-n{count}",
-            self.snapshot + 1,
-            std::process::id(),
-            now_ms()
-        );
-        let tmp_of = |abs: &Path| abs.with_extension(format!("rift.tmp-{tag}"));
-        let bak_of = |abs: &Path| abs.with_extension(format!("rift.bak-{tag}"));
-        let mut entry = entry.clone();
-        if let Json::Object(fields) = &mut entry {
-            fields.push(("commit".into(), Json::Str(tag.clone())));
-        }
+        let tag = new_tag(self.snapshot + 1);
+        let entry = tagged(entry, &tag);
+        let remove_tmps = |upto: usize| {
+            for (_, a, _) in &writes[..upto] {
+                let _ = fs::remove_file(tmp_of(a, &tag));
+            }
+        };
 
-        // 1. Temporary files. A failure here has not touched any real file.
+        // 1. Temporary files.
+        let mut hashes = Vec::with_capacity(writes.len());
         for (k, (path, abs, fid)) in writes.iter().enumerate() {
             let written = abs
                 .parent()
                 .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|_| self.write_file_to(*fid, &tmp_of(abs)));
-            if let Err(e) = written {
-                for (_, a, _) in &writes[..=k] {
-                    let _ = fs::remove_file(tmp_of(a));
+                .and_then(|_| create_fresh(&tmp_of(abs, &tag)))
+                .and_then(|f| {
+                    let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
+                    let h = self.write_text(*fid, &mut out)?;
+                    out.flush().map(|_| h)
+                });
+            match written {
+                Ok(h) => hashes.push((path.clone(), h)),
+                Err(e) => {
+                    remove_tmps(k + 1);
+                    return Err(format!("cannot write {path}: {e}"));
                 }
-                return Err(format!("cannot write {path}: {e}"));
             }
         }
-        // 2. Describe the commit, so a crash during the swaps can be recovered on load.
-        let intent_path = self.intent_path()?;
-        let intent = Json::Object(vec![
-            ("tag".into(), Json::Str(tag.clone())),
-            (
-                "files".into(),
-                Json::Array(
-                    writes
-                        .iter()
-                        .map(|(path, abs, _)| {
-                            Json::Object(vec![
-                                ("path".into(), Json::Str(path.clone())),
-                                ("existed".into(), Json::Bool(abs.exists())),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-        ]);
-        let intent_tmp = intent_path.with_extension(format!("json.tmp-{tag}"));
-        let described = write_fresh(&intent_tmp, format!("{intent}\n").as_bytes())
-            .and_then(|_| fs::rename(&intent_tmp, &intent_path));
-        if let Err(e) = described {
-            for (_, a, _) in &writes {
-                let _ = fs::remove_file(tmp_of(a));
-            }
-            return Err(format!("cannot describe the commit: {e}"));
-        }
-        // 3. Swap them in, keeping the old files as hard links.
-        let mut swapped: Vec<(PathBuf, bool)> = Vec::new();
-        let undo_swaps = |swapped: &[(PathBuf, bool)]| {
-            for (abs, existed) in swapped.iter().rev() {
-                if *existed {
-                    let _ = fs::rename(bak_of(abs), abs);
-                } else {
-                    let _ = fs::remove_file(abs);
-                }
+        // 2. The log record.
+        let header = wal::Header {
+            tag: &tag,
+            entry: &entry,
+            files: writes
+                .iter()
+                .map(|(path, _, fid)| {
+                    let old = self
+                        .disk
+                        .contains_key(path)
+                        .then(|| self.file_hashes.get(path).copied())
+                        .flatten();
+                    (path.as_str(), old, self.file_len(*fid))
+                })
+                .collect(),
+        };
+        let logged = self.append_record(&header, |i, out| self.write_text(writes[i].2, out));
+        let n = match logged {
+            Ok(n) => n,
+            Err(e) => {
+                remove_tmps(writes.len());
+                return Err(e);
             }
         };
+        self.wal_len += n;
+        // 3. The commit stands. Put the files in place.
+        let mut warnings = Vec::new();
         for (path, abs, _) in &writes {
-            let existed = abs.exists();
-            let step = (if existed {
-                fs::hard_link(abs, bak_of(abs))
-            } else {
-                Ok(())
-            })
-            .and_then(|_| fs::rename(tmp_of(abs), abs));
-            if let Err(e) = step {
-                if existed {
-                    let _ = fs::remove_file(bak_of(abs));
-                }
-                undo_swaps(&swapped);
-                for (_, a, _) in &writes {
-                    let _ = fs::remove_file(tmp_of(a));
-                }
-                let _ = fs::remove_file(&intent_path);
-                return Err(format!("cannot write {path}: {e}"));
+            if let Err(e) = fs::rename(tmp_of(abs, &tag), abs) {
+                let _ = fs::remove_file(tmp_of(abs, &tag));
+                self.unplaced.insert(path.clone());
+                warnings.push(format!(
+                    "{path} is committed, but Rift cannot write it yet: {e}. Rift tries again at the next checkpoint and when the project opens."
+                ));
             }
-            swapped.push((abs.clone(), existed));
-        }
-        // 4. The journal entry makes the commit final.
-        if let Err(e) = self.append_journal(&entry) {
-            undo_swaps(&swapped);
-            let _ = fs::remove_file(&intent_path);
-            return Err(e);
-        }
-        let _ = fs::remove_file(&intent_path);
-        for (abs, existed) in &swapped {
-            if *existed {
-                let _ = fs::remove_file(bak_of(abs));
+            self.pending.insert(path.clone());
+            if let Ok(meta) = fs::metadata(abs) {
+                self.disk.insert(path.clone(), Stamp::of(&meta));
             }
         }
-        for (path, abs, _) in writes {
-            if let Ok(meta) = fs::metadata(&abs) {
-                self.disk.insert(path, Stamp::of(&meta));
-            }
+        if self.append_journal(&entry).is_err() {
+            self.journal_behind = true;
         }
-        Ok(())
+        if self.wal_len > WAL_LIMIT
+            && let Err(e) = self.checkpoint()
+        {
+            warnings.push(format!("the checkpoint failed: {e}"));
+        }
+        Ok(Persisted { hashes, warnings })
     }
 
-    /// Writes a file's current text to `path`, chunk by chunk, without building it in memory.
-    fn write_file_to(&self, fid: FileId, path: &Path) -> std::io::Result<()> {
+    /// Writes a file's current text to `out`, chunk by chunk, without building it in
+    /// memory. Returns the hash of the text.
+    fn write_text(&self, fid: FileId, out: &mut dyn std::io::Write) -> std::io::Result<u64> {
         let f = &self.ws.files[fid as usize];
-        let mut out = std::io::BufWriter::with_capacity(1 << 20, create_fresh(path)?);
-        out.write_all(f.preamble_text.as_bytes())?;
+        let mut h = Fnv::new();
+        let mut put = |bytes: &[u8]| {
+            h.write(bytes);
+            out.write_all(bytes)
+        };
+        put(f.preamble_text.as_bytes())?;
         for &c in &f.chunks {
-            out.write_all(self.ws.def_text(c).as_bytes())?;
+            put(self.ws.def_text(c).as_bytes())?;
         }
-        out.flush()
+        Ok(h.finish())
+    }
+
+    fn file_len(&self, fid: FileId) -> u64 {
+        let f = &self.ws.files[fid as usize];
+        f.preamble_text.len() as u64
+            + f.chunks
+                .iter()
+                .map(|&c| self.ws.def_text(c).len() as u64)
+                .sum::<u64>()
     }
 
     /// Checks every revision a transaction names. Returns the conflicts.
@@ -1082,6 +1346,7 @@ impl Project {
             fixed,
             revisions: Vec::new(),
             migrations: Vec::new(),
+            warnings: Vec::new(),
         };
         if let Applied::Incremental { touched, .. } = &applied {
             for (old, new) in &touched.migrations {
@@ -1165,11 +1430,15 @@ impl Project {
                 ),
             ),
         ]);
-        if let Err(e) = self.persist(files.as_deref(), &entry) {
-            applied.roll_back(self);
-            result.reason = Some(format!("{e}; nothing was changed"));
-            return Ok(result);
-        }
+        let persisted = match self.persist(files.as_deref(), &entry) {
+            Ok(p) => p,
+            Err(e) => {
+                applied.roll_back(self);
+                result.reason = Some(format!("{e}; nothing was changed"));
+                return Ok(result);
+            }
+        };
+        result.warnings = persisted.warnings;
         // Saved: only now does the commit count.
         self.snapshot = snapshot;
         names.sort();
@@ -1186,12 +1455,10 @@ impl Project {
             }
         }
         match &files {
-            Some(list) => {
-                // Hashing a large file on every edit is slow. A touched file gets the new
-                // revision directly; its hash is computed again when a rebuild needs it.
-                for &f in list {
-                    let path = self.ws.files[f as usize].path.clone();
-                    self.file_hashes.remove(&path);
+            Some(_) => {
+                // `persist` hashed each file while writing it.
+                for (path, h) in persisted.hashes {
+                    self.file_hashes.insert(path.clone(), h);
                     self.file_revisions.insert(path, snapshot);
                 }
                 self.dirty = true;

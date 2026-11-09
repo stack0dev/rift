@@ -64,10 +64,14 @@ has no callers, remove it.
 
 Only functions have versions. Change a type with `replace`.
 
-Every committed change is written to the files and recorded in `.rift/journal.jsonl`.
-A transaction that cannot write every file and its journal entry changes nothing. If
-Rift stops in the middle of a commit, the next start finishes it or undoes it, so the
-files are all old or all new.
+Every committed change is first saved in `.rift/wal.log`, then written to the files
+and recorded in `.rift/journal.jsonl`. A transaction is committed when the disk has
+stored its log record. A transaction that fails before that changes nothing. After a
+crash or a power loss, the next start writes every committed file again, so the files
+are all old or all new. If a file had text that Rift did not write, Rift keeps a copy
+in `.rift/recovered/<commit>/` before it replaces the file, and the journal lists it.
+A `rift_edit` result can have `warnings`: the change is committed, but something after
+the commit point failed. Read each warning.
 Rift picks up changes that people or git make to the files, and keeps revisions across
 restarts in `.rift/state.json`. A definition changed while Rift was not running gets a
 new revision.

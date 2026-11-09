@@ -80,9 +80,15 @@ fn every_commit_has_its_own_tag() {
     let journal = fs::read_to_string(dir.join(".rift/journal.jsonl")).unwrap();
     let mut tags: Vec<String> = journal
         .lines()
-        .filter_map(|l| match json::parse(l).ok()?.get("commit") {
-            Some(json::Json::Str(t)) => Some(t.clone()),
-            _ => None,
+        .filter_map(|l| {
+            let e = json::parse(l).ok()?;
+            if e.get("author") != Some(&json::Json::Str("test".into())) {
+                return None;
+            }
+            match e.get("commit") {
+                Some(json::Json::Str(t)) => Some(t.clone()),
+                _ => None,
+            }
         })
         .collect();
     assert_eq!(tags.len(), 30);
