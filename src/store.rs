@@ -116,6 +116,10 @@ pub struct Workspace {
     missing_iface: HashMap<NameKey, Vec<SymbolId>>,
     /// Bodies that looked for a name that did not exist.
     missing_body: HashMap<NameKey, Vec<SymbolId>>,
+    /// Signatures whose suggestions searched the names of each module.
+    name_sets_iface: HashMap<ModuleId, Vec<SymbolId>>,
+    /// Bodies whose suggestions searched the names of each module.
+    name_sets_body: HashMap<ModuleId, Vec<SymbolId>>,
     /// Bytecode per definition, compiled on first use and dropped when the body is
     /// checked again.
     code: Vec<OnceLock<Arc<Chunk>>>,
@@ -245,6 +249,8 @@ impl Workspace {
             claims: HashMap::new(),
             missing_iface: HashMap::new(),
             missing_body: HashMap::new(),
+            name_sets_iface: HashMap::new(),
+            name_sets_body: HashMap::new(),
             code: Vec::new(),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
@@ -421,6 +427,12 @@ impl Workspace {
         for &c in &claimants {
             self.note_diags(c);
         }
+        // A suggestion reads which names exist, so a name appearing or disappearing
+        // wakes the definitions that searched this module. A new winner among
+        // duplicates leaves the set of names unchanged, so it wakes none of them.
+        if prev.is_some() != winner.is_some() {
+            self.wake_name_sets(key.0, resolve, check);
+        }
         if prev == winner {
             return;
         }
@@ -432,6 +444,21 @@ impl Workspace {
             resolve.extend(waiting);
         }
         if let Some(waiting) = self.missing_body.remove(key) {
+            check.extend(waiting);
+        }
+    }
+
+    /// Queues the definitions whose suggestions searched the names of `module`.
+    fn wake_name_sets(
+        &self,
+        module: ModuleId,
+        resolve: &mut Vec<SymbolId>,
+        check: &mut Vec<SymbolId>,
+    ) {
+        if let Some(waiting) = self.name_sets_iface.get(&module) {
+            resolve.extend(waiting);
+        }
+        if let Some(waiting) = self.name_sets_body.get(&module) {
             check.extend(waiting);
         }
     }
@@ -456,6 +483,8 @@ impl Workspace {
             for i in &f.preamble.imports {
                 if self.modules.get(&i.text).is_none() {
                     let names = self.modules.names.iter().map(|n| &**n);
+                    // The module list changes only when the workspace is rebuilt, so
+                    // this suggestion cannot go stale and records no dependency.
                     let mut d =
                         Diag::error("NAM004", format!("unknown module `{}`", i.text), i.span);
                     if let Some(s) = check::suggest(&i.text, names) {
@@ -519,6 +548,21 @@ impl Workspace {
             if !list.contains(&id) {
                 list.push(id);
             }
+        }
+        let name_sets = match phase {
+            Phase::Iface => &mut self.name_sets_iface,
+            Phase::Body => &mut self.name_sets_body,
+        };
+        for m in old.name_sets {
+            if let Some(list) = name_sets.get_mut(&m) {
+                remove_from(list, id);
+                if list.is_empty() {
+                    name_sets.remove(&m);
+                }
+            }
+        }
+        for m in new.name_sets {
+            name_sets.entry(m).or_default().push(id);
         }
     }
 
@@ -656,6 +700,11 @@ impl Workspace {
             self.headers[id as usize] = new_header.clone();
             if let Some(h) = &new_header {
                 self.claim(id, h);
+            }
+            // A name that keeps its id can still change kind, and suggestions filter
+            // by kind, so wake the searchers of both modules.
+            for h in old_header.iter().chain(new_header.iter()) {
+                self.wake_name_sets(h.module, &mut resolve, &mut check);
             }
             if let Some(old) = &old_header {
                 self.reconcile(&name_key(old), &mut resolve, &mut check);

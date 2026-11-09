@@ -271,11 +271,13 @@ pub struct Scope<'a> {
     pub import_insert: u32,
 }
 
-/// The symbols a phase read, and the names it looked for but did not find.
+/// The symbols a phase read, the names it looked for but did not find, and the modules
+/// whose full list of names it searched for a suggestion.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Deps {
     pub syms: Vec<SymbolId>,
     pub missing: Vec<(ModuleId, Box<str>)>,
+    pub name_sets: Vec<ModuleId>,
 }
 
 impl Deps {
@@ -284,6 +286,8 @@ impl Deps {
         self.syms.dedup();
         self.missing.sort_unstable();
         self.missing.dedup();
+        self.name_sets.sort_unstable();
+        self.name_sets.dedup();
     }
 }
 
@@ -555,6 +559,8 @@ impl<'a> Resolver<'a> {
                     .map(|n| &**n)
                     .filter(|n| *n != "prelude");
                 let mut d = Diag::error("NAM004", format!("unknown module `{}`", m.text), m.span);
+                // The module list changes only when the workspace is rebuilt, so this
+                // suggestion cannot go stale and records no dependency.
                 if let Some(s) = suggest(&m.text, names) {
                     let mut edits = vec![Edit::def(m.span, s)];
                     let own = self.env.modules.get(s) == Some(self.scope.module);
@@ -620,17 +626,18 @@ impl<'a> Resolver<'a> {
     /// The closest name to `target` among `extra` and the items of this module and the
     /// prelude that satisfy `keep`.
     fn suggest_visible(
-        &self,
+        &mut self,
         target: &str,
         extra: &[&str],
         keep: impl Fn(&Header) -> bool,
     ) -> Option<String> {
         let modules = self.env.modules;
-        let prelude = self
-            .env
-            .prelude
-            .filter(|p| *p != self.scope.module)
-            .map(|p| modules.items[p as usize].iter());
+        let prelude_module = self.env.prelude.filter(|p| *p != self.scope.module);
+        // The suggestion depends on every name in these modules, so the store re-checks
+        // this definition when a name is added, removed, or changes kind there.
+        self.deps.name_sets.push(self.scope.module);
+        self.deps.name_sets.extend(prelude_module);
+        let prelude = prelude_module.map(|p| modules.items[p as usize].iter());
         let items = modules.items[self.scope.module as usize]
             .iter()
             .chain(prelude.into_iter().flatten())
@@ -1435,6 +1442,12 @@ impl<'a> BodyCk<'a> {
             d = d.repair(replace_repair(n.span, &s));
         }
         let modules = self.env.modules;
+        // The note below searches every module, so a name added to or removed from any
+        // module changes it.
+        self.r
+            .deps
+            .name_sets
+            .extend(0..modules.items.len() as ModuleId);
         for (mi, items) in modules.items.iter().enumerate() {
             if mi as ModuleId != self.r.scope.module && items.contains_key(&*n.text) {
                 let m = &modules.names[mi];

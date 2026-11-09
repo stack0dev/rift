@@ -87,3 +87,20 @@ fn the_other_module_note_follows_a_removal() {
     ws.remove_def(id);
     same_as_cold(&ws, "remove");
 }
+
+#[test]
+fn a_type_suggestion_follows_a_change_of_kind() {
+    let user = "function user(x: Amont) -> I64\n{\n  return 1\n}\n";
+    let src = format!("module a\n\ntype Amount = nominal I64\n\n{user}");
+    let mut ws = build(&[("a.rift", &src)]);
+    assert_eq!(repair_titles(&ws, "NAM003"), vec!["Replace with `Amount`"]);
+    let id = ws.lookup("a", "Amount").unwrap();
+    ws.replace_def(id, "function Amount() -> I64\n{\n  return 1\n}\n".into());
+    same_as_cold(&ws, "type replaced by a function of the same name");
+    assert!(repair_titles(&ws, "NAM003").is_empty());
+    ws.replace_def(id, "type Amount = nominal I64\n".into());
+    same_as_cold(&ws, "function replaced by the type again");
+    assert_eq!(repair_titles(&ws, "NAM003"), vec!["Replace with `Amount`"]);
+    ws.remove_def(id);
+    same_as_cold(&ws, "remove");
+}
