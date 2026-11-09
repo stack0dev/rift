@@ -877,8 +877,25 @@ impl<'a> P<'a> {
         })
     }
 
+    /// A pattern, or alternatives separated by `|`.
     fn pattern(&mut self) -> PResult<Pattern> {
-        self.nested(|p| p.pattern_inner())
+        self.nested(|p| {
+            let first = p.pattern_inner()?;
+            if !p.at(Tok::Pipe) {
+                return Ok(first);
+            }
+            let start = first.span;
+            let mut alts = vec![first];
+            while p.eat(Tok::Pipe) {
+                p.room_for(alts.len())?;
+                alts.push(p.pattern_inner()?);
+            }
+            let end = alts.last().expect("not empty").span;
+            Ok(Pattern {
+                kind: PatKind::Or(alts),
+                span: start.to(end),
+            })
+        })
     }
 
     fn pattern_inner(&mut self) -> PResult<Pattern> {

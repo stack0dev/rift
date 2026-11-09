@@ -126,7 +126,10 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
         (Ty::Named(x, xa), Ty::Named(y, ya)) => {
             x == y
                 && xa.len() == ya.len()
-                && xa.iter().zip(ya).all(|(p, q)| compatible(p, q) && compatible(q, p))
+                && xa
+                    .iter()
+                    .zip(ya)
+                    .all(|(p, q)| compatible(p, q) && compatible(q, p))
         }
         (Ty::Option(x), Ty::Option(y)) | (Ty::List(x), Ty::List(y)) => compatible(x, y),
         (Ty::Result(a1, b1), Ty::Result(a2, b2)) | (Ty::Map(a1, b1), Ty::Map(a2, b2)) => {
@@ -1917,7 +1920,8 @@ impl<'a> BodyCk<'a> {
     fn try_expr(&mut self, inner: ExprId, span: Span) -> Ty {
         let t = self.expr(inner, None);
         if self.in_contract {
-            let msg = "`?` cannot be used in `requires` or `ensures`; it would return from the function";
+            let msg =
+                "`?` cannot be used in `requires` or `ensures`; it would return from the function";
             self.err(Diag::error("TYP015", msg, span));
             return Ty::Error;
         }
@@ -1946,7 +1950,9 @@ impl<'a> BodyCk<'a> {
                     "`?` on a `Result` needs {what} to return a `Result`, but it returns `{}`",
                     self.show(&ret)
                 );
-                self.err(Diag::error("TYP015", msg, span).note("use `match` to handle the error here"));
+                self.err(
+                    Diag::error("TYP015", msg, span).note("use `match` to handle the error here"),
+                );
                 Ty::Error
             }
             (Ty::Option(_), _) => {
@@ -1954,7 +1960,9 @@ impl<'a> BodyCk<'a> {
                     "`?` on an `Option` needs {what} to return an `Option`, but it returns `{}`",
                     self.show(&ret)
                 );
-                self.err(Diag::error("TYP015", msg, span).note("use `match` to handle `None` here"));
+                self.err(
+                    Diag::error("TYP015", msg, span).note("use `match` to handle `None` here"),
+                );
                 Ty::Error
             }
             (other, _) => {
@@ -3013,6 +3021,21 @@ impl<'a> BodyCk<'a> {
         let span = pat.span;
         match &pat.kind {
             PatKind::Wild => Pat::Any,
+            PatKind::Or(alts) => {
+                let mut out = Vec::with_capacity(alts.len());
+                for alt in alts {
+                    if let Some(name) = alt.binds().first() {
+                        let msg = format!(
+                            "a pattern with `|` cannot bind `{}`; write one arm for each alternative",
+                            name.text
+                        );
+                        self.err(Diag::error("MAT007", msg, name.span));
+                        return Pat::Any;
+                    }
+                    out.push(self.check_pattern(alt, t));
+                }
+                Pat::Or(out)
+            }
             PatKind::Bind(n) => {
                 self.ann.bindings.insert(n.span.start, t.clone());
                 self.bind(n, t.clone(), false, None, None);

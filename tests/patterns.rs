@@ -248,3 +248,43 @@ fn a_match_too_complex_to_check_is_reported_not_hung() {
         start.elapsed()
     );
 }
+
+#[test]
+fn or_patterns_match_any_alternative() {
+    let src = module(
+        "type Light = union {\n  Red\n  Amber\n  Green\n}\n\nfunction stop(l: Light) -> Bool {\n  match l {\n    Light.Red | Light.Amber => return true\n    Light.Green => return false\n  }\n}\n\nfunction kind(c: Text) -> Text {\n  match c {\n    \" \" | \"\\t\" | \"\\n\" => return \"space\"\n    \"+\" | \"-\" => return \"sign\"\n    _ => return \"other\"\n  }\n}\n\nfunction small(o: Option<I64>) -> Bool {\n  match o {\n    Some(0 | 1 | 2) | None => return true\n    Some(_) => return false\n  }\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  if stop(Light.Red) && stop(Light.Amber) && !stop(Light.Green) {\n    print(\"lights\")\n  }\n  print(kind(\"\\t\") + \" \" + kind(\"-\") + \" \" + kind(\"x\"))\n  if small(Some(2)) && small(None) && !small(Some(3)) {\n    print(\"small\")\n  }\n}\n",
+    );
+    assert_eq!(run(&src), "lights\nspace sign other\nsmall\n");
+}
+
+#[test]
+fn or_pattern_coverage_and_errors() {
+    // Alternatives together cover every case.
+    assert!(errors("function f(b: Option<Bool>) -> Unit {\n  match b {\n    Some(true | false) | None => {\n    }\n  }\n}\n").is_empty());
+    // A missing case is still found.
+    assert_eq!(
+        errors(
+            "function f(b: Option<Bool>) -> Unit {\n  match b {\n    Some(true) | None => {\n    }\n  }\n}\n"
+        ),
+        [(
+            "MAT001".to_string(),
+            "`match` does not cover: Some(false)".to_string()
+        )]
+    );
+    // An arm whose alternatives are all covered earlier never runs.
+    let codes: Vec<String> = errors(
+        "function f(t: Text) -> Unit {\n  match t {\n    \"a\" => {\n    }\n    \"b\" => {\n    }\n    \"a\" | \"b\" => {\n    }\n    _ => {\n    }\n  }\n}\n",
+    )
+    .into_iter()
+    .map(|(c, _)| c)
+    .collect();
+    assert_eq!(codes, ["MAT003"]);
+    // Alternatives cannot bind names.
+    let codes: Vec<String> = errors(
+        "function f(o: Option<I64>) -> Unit {\n  match o {\n    Some(n) | None => {\n    }\n  }\n}\n",
+    )
+    .into_iter()
+    .map(|(c, _)| c)
+    .collect();
+    assert_eq!(codes, ["MAT007"]);
+}

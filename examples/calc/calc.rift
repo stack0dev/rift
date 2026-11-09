@@ -68,17 +68,11 @@ function tokenize(line: Text) -> Result<List<Token>, Text> {
         digits = ""
       }
       match c {
-        " " => {
-        }
-        "\t" => {
+        " " | "\t" => {
         }
         "(" => tokens = list_push<Token>(tokens, Token.Open)
         ")" => tokens = list_push<Token>(tokens, Token.Close)
-        "+" => tokens = list_push<Token>(tokens, Token.Op(c))
-        "-" => tokens = list_push<Token>(tokens, Token.Op(c))
-        "*" => tokens = list_push<Token>(tokens, Token.Op(c))
-        "/" => tokens = list_push<Token>(tokens, Token.Op(c))
-        "%" => tokens = list_push<Token>(tokens, Token.Op(c))
+        "+" | "-" | "*" | "/" | "%" => tokens = list_push<Token>(tokens, Token.Op(c))
         other => return Err("unexpected character `" + other + "`")
       }
     }

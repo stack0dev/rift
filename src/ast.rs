@@ -204,6 +204,8 @@ pub enum PatKind {
         path: Vec<Ident>,
         args: Vec<Pattern>,
     },
+    /// `a | b`: matches when any alternative matches. Alternatives bind no names.
+    Or(Vec<Pattern>),
 }
 
 impl Pattern {
@@ -214,7 +216,7 @@ impl Pattern {
         while let Some(p) = todo.pop() {
             match &p.kind {
                 PatKind::Bind(n) => out.push(n),
-                PatKind::Ctor { args, .. } => todo.extend(args.iter().rev()),
+                PatKind::Ctor { args, .. } | PatKind::Or(args) => todo.extend(args.iter().rev()),
                 _ => {}
             }
         }

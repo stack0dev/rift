@@ -330,7 +330,9 @@ match command {
     `Kind.Named(_, 0)`;
   - a lower-case name, which matches anything and binds it;
   - `_`, which matches anything;
-  - a literal: `true`, `false`, an integer such as `-1`, or a text such as `"add"`.
+  - a literal: `true`, `false`, an integer such as `-1`, or a text such as `"add"`;
+  - alternatives: `"+" | "-"`, `Light.Red | Light.Amber`, `Some(0 | 1)`. An
+    alternative cannot bind a name (`MAT007`); write one arm for each instead.
 - Write the union name in each case: `ReadError.Missing`, not `Missing`.
 - Arms are tried in order. The first arm that matches runs.
 - A `match` on integers or `Text` needs an arm with `_` or a name, because literals
@@ -687,6 +689,7 @@ result that does not have the effect's return type stops the program with an err
 | MAT004 | Pattern has the wrong number of values |
 | MAT005 | Pattern is missing the union name |
 | MAT006 | `match` is too complex to check; split it |
+| MAT007 | Name bound inside a pattern with `\|` |
 | RET001 | Function can end without returning a value |
 | RET002 | Code after `return`, `break`, or `continue` never runs |
 | LOP001 | `break` or `continue` outside a loop |

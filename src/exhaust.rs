@@ -19,6 +19,8 @@ pub enum Pat {
     Ctor(usize, Vec<Pat>),
     /// An integer or text literal. Their types have too many values to list.
     Lit(Lit),
+    /// Alternatives: matches what any of them matches.
+    Or(Vec<Pat>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,11 +137,26 @@ impl<'u> Coverage<'u> {
         copied: bool,
     ) -> Result<bool, TooComplex> {
         self.step(rows.len(), q.len(), copied)?;
+        let expanded = expand(rows);
+        let rows = expanded.as_deref().unwrap_or(rows);
         let Some((head, rest)) = q.split_first() else {
             return Ok(rows.is_empty());
         };
+        if let Pat::Or(alts) = head {
+            // Useful when some alternative is.
+            for alt in alts {
+                let q: Vec<Pat> = std::iter::once(alt.clone())
+                    .chain(rest.iter().cloned())
+                    .collect();
+                if self.useful_from(rows, &q, tys, true)? {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         let (t, rest_tys) = tys.split_first().expect("a type for each column");
         match head {
+            Pat::Or(_) => unreachable!("handled above"),
             Pat::Ctor(c, args) => {
                 let fields = self.fields(t, *c, args.len());
                 let rows = specialize(rows, *c, fields.len());
@@ -188,6 +205,8 @@ impl<'u> Coverage<'u> {
         copied: bool,
     ) -> Result<Vec<Vec<Witness>>, TooComplex> {
         self.step(rows.len(), tys.len(), copied)?;
+        let expanded = expand(rows);
+        let rows = expanded.as_deref().unwrap_or(rows);
         let Some((t, rest_tys)) = tys.split_first() else {
             return Ok(if rows.is_empty() {
                 vec![Vec::new()]
@@ -276,9 +295,35 @@ impl<'u> Coverage<'u> {
     }
 }
 
+/// The rows with each alternative of a first-column `|` pattern as its own row, or
+/// `None` when no first column has one.
+fn expand(rows: &[Vec<Pat>]) -> Option<Vec<Vec<Pat>>> {
+    if !rows.iter().any(|r| matches!(r.first(), Some(Pat::Or(_)))) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut todo: Vec<Vec<Pat>> = rows.iter().rev().cloned().collect();
+    while let Some(row) = todo.pop() {
+        match row.split_first() {
+            Some((Pat::Or(alts), rest)) => {
+                for alt in alts.iter().rev() {
+                    todo.push(
+                        std::iter::once(alt.clone())
+                            .chain(rest.iter().cloned())
+                            .collect(),
+                    );
+                }
+            }
+            _ => out.push(row),
+        }
+    }
+    Some(out)
+}
+
 /// Whether no value matches both `a` and `b`.
 fn disjoint(a: &Pat, b: &Pat) -> bool {
     match (a, b) {
+        (Pat::Or(alts), other) | (other, Pat::Or(alts)) => alts.iter().all(|x| disjoint(x, other)),
         (Pat::Ctor(c, xs), Pat::Ctor(d, ys)) => {
             c != d || xs.iter().zip(ys).any(|(x, y)| disjoint(x, y))
         }
@@ -309,6 +354,7 @@ fn specialize(rows: &[Vec<Pat>], c: usize, n: usize) -> Vec<Vec<Pat>> {
                 Pat::Ctor(d, args) if *d == c => args.clone(),
                 Pat::Ctor(..) | Pat::Lit(_) => return None,
                 Pat::Any => vec![Pat::Any; n],
+                Pat::Or(_) => unreachable!("rows are expanded before they are specialized"),
             };
             Some(args.into_iter().chain(rest.iter().cloned()).collect())
         })

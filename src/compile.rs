@@ -703,6 +703,27 @@ impl<'a> Gen<'a> {
         let span = pat.span;
         match &pat.kind {
             PatKind::Wild | PatKind::Bind(_) => return,
+            PatKind::Or(alts) => {
+                // Each alternative but the last jumps to the next one when it fails and
+                // to `matched` when it succeeds. The last one fails the whole pattern.
+                let mut matched = Vec::new();
+                let (last, first) = alts.split_last().expect("an or-pattern has alternatives");
+                for alt in first {
+                    let mut next = Vec::new();
+                    self.pattern_tests(alt, tmp, path, &mut next);
+                    matched.push(self.emit(Op::Jump(0), span));
+                    let here = self.here();
+                    for j in next {
+                        self.patch(j, here);
+                    }
+                }
+                self.pattern_tests(last, tmp, path, fails);
+                let here = self.here();
+                for j in matched {
+                    self.patch(j, here);
+                }
+                return;
+            }
             PatKind::Ctor { args, .. } => {
                 let tag = *self
                     .ann
