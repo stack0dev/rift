@@ -1,0 +1,77 @@
+module ledger
+
+/// Reads ledger events from standard input, one per line, and prints each account's
+/// balance in cents, in the order accounts first appear:
+///
+///   open ACCOUNT
+///   deposit ACCOUNT CENTS
+///   withdraw ACCOUNT CENTS
+///   transfer FROM TO CENTS
+///
+/// A withdrawal or transfer that would make a balance negative is refused and printed
+/// as `refused: LINE`. Events for accounts that are not open are refused the same way.
+function main() -> Unit
+effects { io }
+{
+  var balances = map_empty<Text, I64>()
+  var done = false
+  while !done {
+    match read_line() {
+      None => done = true
+      Some(line) => {
+        match apply(balances, line) {
+          Some(next) => balances = next
+          None => print("refused: " + line)
+        }
+      }
+    }
+  }
+  for account in map_keys<Text, I64>(balances) {
+    print(account + " " + text_of_int(map_get_or<Text, I64>(balances, account, 0)))
+  }
+}
+
+/// The balances after one event, or `None` when the event is refused.
+function apply(balances: Map<Text, I64>, line: Text) -> Option<Map<Text, I64>> {
+  const words = text_split(text_trim(line), " ")
+  const size = match words[0] { "open" => 2, "deposit" => 3, "withdraw" => 3, "transfer" => 4, _ => 0 }
+  if list_length<Text>(words) != size {
+    return None
+  }
+  match words[0] {
+    "open" => return Some(map_set<Text, I64>(balances, words[1], 0))
+    "deposit" => {
+      const amount = amount(words[2])?
+      const before = map_get<Text, I64>(balances, words[1])?
+      return Some(map_set<Text, I64>(balances, words[1], before + amount))
+    }
+    "withdraw" => {
+      const amount = amount(words[2])?
+      const before = map_get<Text, I64>(balances, words[1])?
+      if before < amount {
+        return None
+      }
+      return Some(map_set<Text, I64>(balances, words[1], before - amount))
+    }
+    "transfer" => {
+      const amount = amount(words[3])?
+      const from = map_get<Text, I64>(balances, words[1])?
+      const to = map_get<Text, I64>(balances, words[2])?
+      if from < amount {
+        return None
+      }
+      const after = map_set<Text, I64>(balances, words[1], from - amount)
+      return Some(map_set<Text, I64>(after, words[2], to + amount))
+    }
+    _ => return None
+  }
+}
+
+/// A whole number of at least 1, written only with digits.
+function amount(text: Text) -> Option<I64> {
+  if text == "" || !list_all<Text>(text_chars(text), fn(c: Text) -> Bool { return c >= "0" && c <= "9" }) {
+    return None
+  }
+  const n = int_of_text(text)?
+  return if n >= 1 { Some(n) } else { None }
+}

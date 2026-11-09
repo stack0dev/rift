@@ -1,0 +1,21 @@
+open alice
+open bob
+deposit alice 500
+deposit alice
+deposit alice 50 extra
+deposit alice -5
+deposit alice 0
+deposit alice +5
+deposit alice 1.5
+deposit alice ten
+withdraw bob
+transfer alice bob
+transfer alice bob 100 more
+transfer alice bob 100
+withdraw bob 30
+open
+
+teleport alice bob 1
+deposit carol 10
+withdraw alice 401
+withdraw alice 400

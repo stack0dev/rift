@@ -1,0 +1,17 @@
+refused: deposit alice
+refused: deposit alice 50 extra
+refused: deposit alice -5
+refused: deposit alice 0
+refused: deposit alice +5
+refused: deposit alice 1.5
+refused: deposit alice ten
+refused: withdraw bob
+refused: transfer alice bob
+refused: transfer alice bob 100 more
+refused: open
+refused: 
+refused: teleport alice bob 1
+refused: deposit carol 10
+refused: withdraw alice 401
+alice 0
+bob 70
