@@ -283,6 +283,8 @@ match find(id) {
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
   `+` `-`, `*` `/` `%`. Unary: `-`, `!`.
 - Both sides of an arithmetic or comparison operator have the same type.
+- `<` `<=` `>` `>=` work on numbers and on `Text`. Text orders by Unicode code point,
+  so `"Z" < "a"`.
 - `==` works on `Bool`, `Text`, numbers, `Unit`, nominal types over those, and lists
   of those.
 - Lists: `[1, 2, 3]`. The element type comes from the context, or from the first
@@ -320,6 +322,54 @@ effects { random }
 and `limit` must be above 0.
 
 ```rift
+extern function text_slice(value: Text, start: I64, end: I64) -> Text
+extern function text_find(value: Text, part: Text) -> Option<I64>
+extern function text_contains(value: Text, part: Text) -> Bool
+extern function text_starts_with(value: Text, prefix: Text) -> Bool
+extern function text_ends_with(value: Text, suffix: Text) -> Bool
+extern function text_split(value: Text, separator: Text) -> List<Text>
+extern function text_join(parts: List<Text>, separator: Text) -> Text
+extern function text_trim(value: Text) -> Text
+extern function text_replace(value: Text, from: Text, to: Text) -> Text
+extern function text_upper(value: Text) -> Text
+extern function text_lower(value: Text) -> Text
+extern function text_chars(value: Text) -> List<Text>
+extern function text_codes(value: Text) -> List<I64>
+extern function text_of_codes(codes: List<I64>) -> Text
+```
+
+- Positions count characters, like `text_length`, and start at 0.
+  `text_slice(t, start, end)` returns the characters from `start` up to, but not
+  including, `end`. `text_find` returns the position of the first match.
+- Finding a position is instant in text that is all ASCII. In other text it takes time
+  in proportion to the position; to go through such text character by character, use
+  `text_chars` or `text_codes`.
+- `text_split("a,,b", ",")` is `["a", "", "b"]`. The separator in `text_split` and
+  the `from` text in `text_replace` must not be empty.
+- `text_trim` removes Unicode whitespace. `text_upper` and `text_lower` use the
+  Unicode case rules, so `text_upper("ß")` is `"SS"`.
+- `text_codes` and `text_of_codes` convert between text and Unicode code points.
+- `a + b` copies both texts. To build a long text, push the parts to a list and call
+  `text_join` once.
+
+```rift
+extern function int_of_text(value: Text) -> Option<I64>
+extern function f64_of_text(value: Text) -> Option<F64>
+extern function text_of_f64(value: F64) -> Text
+extern function f64_of_int(value: I64) -> F64
+extern function int_of_f64(value: F64) -> I64
+```
+
+- `int_of_text` accepts an optional `+` or `-` and decimal digits, and nothing else.
+  It returns `None` for other text and for numbers outside `I64`.
+- `f64_of_text` accepts decimal and exponent notation (`1e3`), and `inf`, `infinity`,
+  and `NaN` in any case.
+- `text_of_f64` returns the shortest text that `f64_of_text` reads back as the same
+  number: `1.0`, `0.1`, `1e19`, `NaN`, `-inf`.
+- `int_of_f64` drops the fraction (`-2.9` becomes `-2`). It stops the program when
+  the number is NaN or outside `I64`.
+
+```rift
 extern function list_length<T>(items: List<T>) -> I64
 
 extern function list_push<T>(items: List<T>, item: T) -> List<T>
@@ -345,6 +395,9 @@ These stop the program and print the call stack, innermost call first:
 - `random_below` with a limit of 0 or less.
 - A list index outside the list, in `items[i]` or `list_set`, and a `list_slice` range
   outside the list.
+- A `text_slice` range outside the text, an empty separator in `text_split` or
+  `text_replace`, an invalid code in `text_of_codes`, and `int_of_f64` with NaN or a
+  number outside `I64`.
 
 With `--json`, the error goes to stderr as one object:
 

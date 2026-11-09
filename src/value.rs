@@ -130,7 +130,9 @@ pub enum Value {
     /// Every integer type. A `U64` above `i64::MAX` is stored as its bit pattern.
     Int(i64),
     F64(f64),
-    Text(Arc<str>),
+    /// `ascii` is true when every character is ASCII, so character positions are byte
+    /// positions. Build text with `Value::text` or `Value::text_of`, which set it.
+    Text { s: Arc<str>, ascii: bool },
     /// Fields in declaration order.
     Record(Fields),
     /// A union variant, `Option`, or `Result` case: the tag and its values.
@@ -145,7 +147,7 @@ impl PartialEq for Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::F64(a), Value::F64(b)) => a == b,
-            (Value::Text(a), Value::Text(b)) => a == b,
+            (Value::Text { s: a, .. }, Value::Text { s: b, .. }) => a == b,
             (Value::Record(a), Value::Record(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Variant(t, a), Value::Variant(u, b)) => {
@@ -158,7 +160,19 @@ impl PartialEq for Value {
 
 impl Value {
     pub fn text(s: &str) -> Value {
-        Value::Text(Arc::from(s))
+        Value::Text {
+            ascii: s.is_ascii(),
+            s: Arc::from(s),
+        }
+    }
+
+    /// Text whose ASCII flag the caller already knows, so it is not scanned again.
+    pub fn text_of(s: String, ascii: bool) -> Value {
+        debug_assert_eq!(ascii, s.is_ascii());
+        Value::Text {
+            s: Arc::from(s),
+            ascii,
+        }
     }
 
     pub fn variant(tag: u16, values: Vec<Value>) -> Value {
@@ -207,8 +221,13 @@ impl Value {
     }
 
     pub fn as_text(&self) -> &str {
+        self.as_text_ascii().0
+    }
+
+    /// The text and whether every character is ASCII.
+    pub fn as_text_ascii(&self) -> (&str, bool) {
         match self {
-            Value::Text(t) => t,
+            Value::Text { s, ascii } => (s, *ascii),
             other => panic!("expected Text, found {other:?}; the checker should prevent this"),
         }
     }

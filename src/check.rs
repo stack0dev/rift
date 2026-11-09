@@ -2090,9 +2090,9 @@ impl<'a> BodyCk<'a> {
                 if lt == Ty::Error || rt == Ty::Error {
                     return Ty::Bool;
                 }
-                if !lt.is_numeric() || lt != rt {
+                if !(lt.is_numeric() || lt == Ty::Text) || lt != rt {
                     let msg = format!(
-                        "`{sym}` needs two numbers of the same type; found `{}` and `{}`",
+                        "`{sym}` needs two numbers of the same type or two texts; found `{}` and `{}`",
                         self.show(&lt),
                         self.show(&rt)
                     );

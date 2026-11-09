@@ -5,10 +5,11 @@
 use std::sync::Arc;
 
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
-use crate::compile::{Chunk, Num, Op};
+use crate::compile::{Chunk, Num, Op, Rel};
 use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
+use crate::text;
 use crate::value::Value;
 
 /// Calls deeper than this stop the program instead of exhausting memory.
@@ -135,7 +136,48 @@ fn call_extern(
     }
     match name {
         "text_of_int" => Ok(Value::text(&args[0].as_int().to_string())),
-        "text_length" => Ok(Value::Int(args[0].as_text().chars().count() as i64)),
+        "text_length" => {
+            let (s, ascii) = args[0].as_text_ascii();
+            Ok(Value::Int(text::length(s, ascii) as i64))
+        }
+        "text_slice" => {
+            let (s, ascii) = args[0].as_text_ascii();
+            text::slice(s, ascii, args[1].as_int(), args[2].as_int())
+        }
+        "text_find" => {
+            let (s, ascii) = args[0].as_text_ascii();
+            Ok(text::find(s, ascii, args[1].as_text()))
+        }
+        "text_contains" => Ok(Value::Bool(args[0].as_text().contains(args[1].as_text()))),
+        "text_starts_with" => Ok(Value::Bool(
+            args[0].as_text().starts_with(args[1].as_text()),
+        )),
+        "text_ends_with" => Ok(Value::Bool(args[0].as_text().ends_with(args[1].as_text()))),
+        "text_split" => {
+            let (s, ascii) = args[0].as_text_ascii();
+            text::split(s, ascii, args[1].as_text())
+        }
+        "text_join" => Ok(text::join(args[0].as_list(), args[1].as_text())),
+        "text_trim" => {
+            let (s, ascii) = args[0].as_text_ascii();
+            Ok(text::part(s.trim(), ascii))
+        }
+        "text_replace" => {
+            let (s, ascii) = args[0].as_text_ascii();
+            text::replace(s, ascii, args[1].as_text(), args[2].as_text())
+        }
+        "text_upper" | "text_lower" => {
+            let (s, ascii) = args[0].as_text_ascii();
+            Ok(text::case(s, ascii, name == "text_upper"))
+        }
+        "text_chars" => Ok(text::chars(args[0].as_text())),
+        "text_codes" => Ok(text::codes(args[0].as_text())),
+        "text_of_codes" => text::of_codes(args[0].as_list()),
+        "int_of_text" => Ok(text::parse_int(args[0].as_text())),
+        "f64_of_text" => Ok(text::parse_f64(args[0].as_text())),
+        "text_of_f64" => Ok(text::of_f64(args[0].as_f64())),
+        "f64_of_int" => Ok(Value::F64(args[0].as_int() as f64)),
+        "int_of_f64" => text::int_of_f64(args[0].as_f64()),
         "list_length" => Ok(Value::Int(args[0].as_list().len() as i64)),
         "list_push" => {
             let item = args.pop().expect("list_push takes two values");
@@ -203,7 +245,7 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
     };
     match (t, v) {
         (Ty::Error | Ty::Param(_), _) => true,
-        (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text(_)) => true,
+        (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text { .. }) => true,
         (Ty::F64, Value::F64(_)) => true,
         (Ty::Int(k), Value::Int(i)) => match k {
             IntKind::I64 | IntKind::U64 => true,
@@ -372,10 +414,23 @@ pub fn run(
             Op::Concat => {
                 let b = pop!();
                 let a = pop!();
-                let mut s = String::with_capacity(a.as_text().len() + b.as_text().len());
-                s.push_str(a.as_text());
-                s.push_str(b.as_text());
-                stack.push(Value::text(&s));
+                let ((x, xa), (y, ya)) = (a.as_text_ascii(), b.as_text_ascii());
+                let mut s = String::with_capacity(x.len() + y.len());
+                s.push_str(x);
+                s.push_str(y);
+                stack.push(Value::text_of(s, xa && ya));
+            }
+            Op::CompareText(rel) => {
+                let b = pop!();
+                let a = pop!();
+                // UTF-8 byte order is code point order.
+                let (x, y) = (a.as_text(), b.as_text());
+                stack.push(Value::Bool(match rel {
+                    Rel::Lt => x < y,
+                    Rel::Le => x <= y,
+                    Rel::Gt => x > y,
+                    Rel::Ge => x >= y,
+                }));
             }
             Op::Jump(t) => cur.pc = t as usize,
             Op::JumpIfFalse(t) => {

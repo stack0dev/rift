@@ -46,6 +46,14 @@ impl Num {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rel {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Const(u32),
     Unit,
@@ -73,6 +81,8 @@ pub enum Op {
     Ne,
     Not,
     Concat,
+    /// Pops two texts and pushes how they order, by Unicode code point.
+    CompareText(Rel),
     Jump(u32),
     JumpIfFalse(u32),
     JumpIfTrue(u32),
@@ -766,6 +776,10 @@ impl<'a> Gen<'a> {
             BinOp::Mul => Op::Mul(Num::of(lt)),
             BinOp::Div => Op::Div(Num::of(lt)),
             BinOp::Rem => Op::Rem(Num::of(lt)),
+            BinOp::Lt if *lt == Ty::Text => Op::CompareText(Rel::Lt),
+            BinOp::Le if *lt == Ty::Text => Op::CompareText(Rel::Le),
+            BinOp::Gt if *lt == Ty::Text => Op::CompareText(Rel::Gt),
+            BinOp::Ge if *lt == Ty::Text => Op::CompareText(Rel::Ge),
             BinOp::Lt => Op::Lt(Num::of(lt)),
             BinOp::Le => Op::Le(Num::of(lt)),
             BinOp::Gt => Op::Gt(Num::of(lt)),
