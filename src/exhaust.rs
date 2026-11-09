@@ -26,7 +26,33 @@ pub enum Pat {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lit {
     Int(i64),
-    Text(Box<str>),
+    Text(TextLit),
+}
+
+/// A text literal with its hash, so two different texts almost always compare in
+/// constant time, however long they are.
+#[derive(Clone, Debug)]
+pub struct TextLit {
+    hash: u64,
+    text: Box<str>,
+}
+
+impl TextLit {
+    pub fn new(text: &str) -> TextLit {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        text.hash(&mut h);
+        TextLit {
+            hash: h.finish(),
+            text: text.into(),
+        }
+    }
+}
+
+impl PartialEq for TextLit {
+    fn eq(&self, other: &TextLit) -> bool {
+        self.hash == other.hash && self.text == other.text
+    }
 }
 
 /// One case of a type: its name as a pattern writes it, and the types of its values.
@@ -171,7 +197,18 @@ impl<'u> Coverage<'u> {
                 }
                 false
             }
-            (Pat::Lit(x), Pat::Lit(y)) => x != y,
+            (Pat::Lit(x), Pat::Lit(y)) => {
+                // Texts with the same hash are compared in full; charge for their length.
+                if let (Lit::Text(a), Lit::Text(b)) = (x, y)
+                    && a.hash == b.hash
+                {
+                    self.compares += a.text.len().min(b.text.len()) as u64 / 64;
+                    if self.compares > COMPARE_LIMIT {
+                        return Err(TooComplex);
+                    }
+                }
+                x != y
+            }
             _ => false,
         })
     }

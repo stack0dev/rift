@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
-use crate::exhaust::{Case, Coverage, Lit, Pat};
+use crate::exhaust::{Case, Coverage, Lit, Pat, TextLit};
 use crate::lexer::Tok;
 use crate::span::Span;
 
@@ -3173,7 +3173,7 @@ impl<'a> BodyCk<'a> {
                 _ => self.pattern_mismatch(t, span),
             },
             PatKind::Text(s) => match t {
-                Ty::Text => Pat::Lit(Lit::Text(s.clone())),
+                Ty::Text => Pat::Lit(Lit::Text(TextLit::new(s))),
                 _ => self.pattern_mismatch(t, span),
             },
             PatKind::Int { value, negative } => match t {
