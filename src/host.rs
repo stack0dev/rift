@@ -21,6 +21,11 @@ pub trait Host {
         0
     }
 
+    /// Writes the program's buffered output.
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Called when the program ends normally. Replay reports unused trace entries here.
     fn finish(&mut self) -> Result<(), String> {
         Ok(())
@@ -314,10 +319,14 @@ impl<W: Write> Host for LiveHost<W> {
         self.exit_status
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    fn flush(&mut self) -> Result<(), String> {
         self.out
             .flush()
             .map_err(|e| format!("cannot write output: {e}"))
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        Host::flush(self)
     }
 }
 
@@ -391,6 +400,10 @@ impl<W: Write> Host for ReplayHost<W> {
                 "replay diverged: the program ended with {left} recorded effect(s) unused"
             ));
         }
+        Host::flush(self)
+    }
+
+    fn flush(&mut self) -> Result<(), String> {
         self.out
             .flush()
             .map_err(|e| format!("cannot write output: {e}"))

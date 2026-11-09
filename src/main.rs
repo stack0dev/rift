@@ -300,7 +300,9 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         },
     };
     let stdout = std::io::BufWriter::new(std::io::stdout());
-    let (result, recorded) = match args.value("replay") {
+    // `flushed` is the result of writing the program's buffered output after a trap.
+    // A normal end flushes in `Host::finish`.
+    let (result, recorded, flushed) = match args.value("replay") {
         Some(path) => {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
@@ -310,13 +312,15 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             }
             let mut host = ReplayHost::new(stdout, trace);
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
-            (result.map(|_| host.exit_status()), None)
+            let flushed = if result.is_err() { host.flush() } else { Ok(()) };
+            (result.map(|_| host.exit_status()), None, flushed)
         }
         None => {
             let mut host =
                 LiveHost::new(stdout, args.value("record").is_some()).with_args(args.rest.clone());
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
-            (result.map(|_| host.exit_status()), host.recorded.take())
+            let flushed = if result.is_err() { host.flush() } else { Ok(()) };
+            (result.map(|_| host.exit_status()), host.recorded.take(), flushed)
         }
     };
     if let (Some(path), Some(entries)) = (args.value("record"), recorded) {
@@ -332,6 +336,9 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         Ok(status) => Ok(ExitCode::from(status)),
         Err(trap) => {
             print_trap(&ws, &trap, args.has("json"));
+            if let Err(e) = flushed {
+                report!("rift: {e}");
+            }
             Ok(ExitCode::FAILURE)
         }
     }
