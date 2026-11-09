@@ -1720,6 +1720,7 @@ impl<'a> BodyCk<'a> {
                 }
             }
             ExprKind::Lambda(l) => self.lambda(id, l),
+            ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, e.span, expected),
             ExprKind::Try(inner) => self.try_expr(*inner, e.span),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = self.ex(*x).kind {
@@ -3052,20 +3053,7 @@ impl<'a> BodyCk<'a> {
     }
 
     fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> Exit {
-        let st = self.expr(scrut, None);
-        let matchable = match &st {
-            Ty::Error | Ty::Bool | Ty::Text | Ty::Int(_) | Ty::Option(_) | Ty::Result(..) => true,
-            Ty::Named(..) => !matches!(self.scrutinee(st.clone()), Scrutinee::Other),
-            _ => false,
-        };
-        if !matchable {
-            let msg = format!(
-                "cannot match on `{}`; `match` works on unions, `Option`, `Result`, `Bool`, integers, and `Text`",
-                self.show(&st)
-            );
-            self.err(Diag::error("MAT002", msg, self.ex(scrut).span));
-        }
-        let pat_ty = if matchable { st.clone() } else { Ty::Error };
+        let pat_ty = self.match_scrutinee(scrut);
         let mut rows = Vec::with_capacity(arms.len());
         let mut pattern_errors = false;
         let mut exit: Option<Exit> = None;
@@ -3078,8 +3066,79 @@ impl<'a> BodyCk<'a> {
             exit = Some(exit.map_or(e, |x| x.either(e)));
             self.drop_locals(mark);
         }
+        let spans: Vec<Span> = arms.iter().map(|a| a.pat.span).collect();
+        if self.match_coverage(&rows, &spans, pat_ty, pattern_errors, Some(close), span) {
+            return Exit::Falls;
+        }
+        exit.unwrap_or(Exit::Falls)
+    }
+
+    /// `match x { p => value ... }` used as a value. The arms' types follow the rule for
+    /// `if` values: an expected type, or else the first arm's type.
+    fn match_expr(
+        &mut self,
+        scrut: ExprId,
+        arms: &'a [(Pattern, ExprId)],
+        span: Span,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let pat_ty = self.match_scrutinee(scrut);
+        let mut rows = Vec::with_capacity(arms.len());
+        let mut pattern_errors = false;
+        let mut result: Option<Ty> = expected.cloned();
+        for (pat, value) in arms {
+            let mark = self.locals.len();
+            let before = self.r.diags.len();
+            rows.push(vec![self.check_pattern(pat, &pat_ty)]);
+            pattern_errors |= self.r.diags.len() != before;
+            match &result {
+                Some(t) => {
+                    let t = t.clone();
+                    self.expect_expr(*value, &t);
+                }
+                None => result = Some(self.expr(*value, None)),
+            }
+            self.drop_locals(mark);
+        }
+        let spans: Vec<Span> = arms.iter().map(|(p, _)| p.span).collect();
+        self.match_coverage(&rows, &spans, pat_ty, pattern_errors, None, span);
+        result.unwrap_or(Ty::Error)
+    }
+
+    /// Checks the value a `match` inspects, and returns the type its patterns match:
+    /// `Ty::Error` when it cannot be matched.
+    fn match_scrutinee(&mut self, scrut: ExprId) -> Ty {
+        let st = self.expr(scrut, None);
+        let matchable = match &st {
+            Ty::Error | Ty::Bool | Ty::Text | Ty::Int(_) | Ty::Option(_) | Ty::Result(..) => true,
+            Ty::Named(..) => !matches!(self.scrutinee(st.clone()), Scrutinee::Other),
+            _ => false,
+        };
+        if !matchable {
+            let msg = format!(
+                "cannot match on `{}`; `match` works on unions, `Option`, `Result`, `Bool`, integers, and `Text`",
+                self.show(&st)
+            );
+            self.err(Diag::error("MAT002", msg, self.ex(scrut).span));
+            return Ty::Error;
+        }
+        st
+    }
+
+    /// Reports arms that never run (MAT003) and missing values (MAT001, with a repair
+    /// that adds arms when `close` is the statement's closing brace). Returns whether
+    /// values are missing.
+    fn match_coverage(
+        &mut self,
+        rows: &[Vec<Pat>],
+        spans: &[Span],
+        pat_ty: Ty,
+        pattern_errors: bool,
+        close: Option<Span>,
+        span: Span,
+    ) -> bool {
         if pattern_errors || pat_ty == Ty::Error {
-            return exit.unwrap_or(Exit::Falls);
+            return false;
         }
         let tys = [pat_ty];
         let coverage = {
@@ -3098,7 +3157,7 @@ impl<'a> BodyCk<'a> {
                 }
             }
             result
-                .and_then(|()| cov.missing(&rows, &tys, REPAIR_ARMS + 1))
+                .and_then(|()| cov.missing(rows, &tys, REPAIR_ARMS + 1))
                 .map(|missing| (redundant, missing))
         };
         let Ok((redundant, missing)) = coverage else {
@@ -3107,17 +3166,17 @@ impl<'a> BodyCk<'a> {
                 "this `match` is too complex to check for missing cases; split it into smaller matches",
                 Span::new(span.start as usize, span.start as usize + 5),
             ));
-            return exit.unwrap_or(Exit::Falls);
+            return false;
         };
         for i in redundant {
             self.err(Diag::error(
                 "MAT003",
                 "this case is already covered",
-                arms[i].pat.span,
+                spans[i],
             ));
         }
         if missing.is_empty() {
-            return exit.unwrap_or(Exit::Falls);
+            return false;
         }
         let names: Vec<String> = missing.iter().map(|w| w[0].text()).collect();
         // More missing values than the repair lists: it ends with `_`, so applying it
@@ -3132,6 +3191,23 @@ impl<'a> BodyCk<'a> {
         } else {
             names.iter().map(String::as_str).collect()
         };
+        let shown = names.len().min(SHOWN_MISSING);
+        let mut msg = format!("`match` does not cover: {}", names[..shown].join(", "));
+        if truncated {
+            msg.push_str(", and more");
+        } else if names.len() > shown {
+            msg.push_str(&format!(", and {} more", names.len() - shown));
+        }
+        let mut d = Diag::error(
+            "MAT001",
+            msg,
+            Span::new(span.start as usize, span.start as usize + 5),
+        );
+        let Some(close) = close else {
+            // A `match` value's arms need values, which no repair can choose.
+            self.err(d.note("add an arm for each, or `_ => value`"));
+            return true;
+        };
         let (at, indent, needs_newline) = self.arm_insertion(close.start);
         let arm_indent = format!("{indent}  ");
         let mut text = String::new();
@@ -3144,27 +3220,14 @@ impl<'a> BodyCk<'a> {
         if needs_newline {
             text.push_str(indent);
         }
-        let shown = names.len().min(SHOWN_MISSING);
-        let mut msg = format!("`match` does not cover: {}", names[..shown].join(", "));
-        if truncated {
-            msg.push_str(", and more");
-        } else if names.len() > shown {
-            msg.push_str(&format!(", and {} more", names.len() - shown));
-        }
         let fix = Repair::new(
             "add_match_arms",
             format!("Add arms for {}", arms.join(", ")),
             vec![Edit::def(Span::new(at, at), text)],
         );
-        self.err(
-            Diag::error(
-                "MAT001",
-                msg,
-                Span::new(span.start as usize, span.start as usize + 5),
-            )
-            .repair(fix),
-        );
-        Exit::Falls
+        d = d.repair(fix);
+        self.err(d);
+        true
     }
 
     /// Checks `pat` against a value of type `t`, binds its names, and returns it reduced

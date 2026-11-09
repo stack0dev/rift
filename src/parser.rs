@@ -270,6 +270,7 @@ impl<'a> P<'a> {
                 .max()
                 .unwrap_or(0),
             ExprKind::If(c, a, b) => h(c).max(h(a)).max(h(b)),
+            ExprKind::Match(s, arms) => arms.iter().map(|(_, e)| h(e)).fold(h(s), u16::max),
             ExprKind::List(items) => items.iter().map(h).max().unwrap_or(0),
             ExprKind::Index(b, i) => h(b).max(h(i)),
             _ => 0,
@@ -1173,6 +1174,31 @@ impl<'a> P<'a> {
         self.push(ExprKind::If(cond, then, els), kw.span.to(end))
     }
 
+    /// `match x { p => value ... }`, where each arm's value is one expression.
+    fn match_expr(&mut self) -> PResult<ExprId> {
+        let kw = self.bump();
+        let scrut = self.expr(true)?;
+        self.expect(Tok::LBrace, "`{` to start the match arms")?;
+        let mut arms = Vec::new();
+        while !self.at(Tok::RBrace) {
+            if self.at(Tok::Eof) {
+                return Err(self.unexpected("`}`"));
+            }
+            self.room_for(arms.len())?;
+            let pat = self.pattern()?;
+            self.expect(Tok::FatArrow, "`=>`")?;
+            if self.at(Tok::LBrace) {
+                return Err(self.unexpected("a value").note(
+                    "in a `match` used as a value, each arm is one expression, not a block",
+                ));
+            }
+            arms.push((pat, self.expr(false)?));
+            self.eat(Tok::Comma);
+        }
+        let close = self.bump();
+        self.push(ExprKind::Match(scrut, arms), kw.span.to(close.span))
+    }
+
     /// The value of an integer literal token.
     fn int_value(&self, t: Token) -> PResult<u64> {
         let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();
@@ -1186,6 +1212,7 @@ impl<'a> P<'a> {
         let kind = match t.tok {
             Tok::Kw(Kw::Fn) => return self.lambda(),
             Tok::Kw(Kw::If) => return self.nested(|p| p.if_expr()),
+            Tok::Kw(Kw::Match) => return self.nested(|p| p.match_expr()),
             Tok::Int => ExprKind::Int(self.int_value(t)?),
             Tok::Float => {
                 let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();

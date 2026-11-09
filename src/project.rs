@@ -2169,9 +2169,18 @@ impl Project {
             }
             // Function values written in the body have their own parameters and locals.
             for e in &f.exprs {
-                if let crate::ast::ExprKind::Lambda(l) = &e.kind {
-                    out.extend(l.params.iter().map(|(p, _)| p.text.to_string()));
-                    walk(&l.body, &mut out);
+                match &e.kind {
+                    crate::ast::ExprKind::Lambda(l) => {
+                        out.extend(l.params.iter().map(|(p, _)| p.text.to_string()));
+                        walk(&l.body, &mut out);
+                    }
+                    // A `match` value's arms bind names too.
+                    crate::ast::ExprKind::Match(_, arms) => {
+                        for (pat, _) in arms {
+                            out.extend(pat.binds().iter().map(|b| b.text.to_string()));
+                        }
+                    }
+                    _ => {}
                 }
             }
             if !f.ensures.is_empty() {

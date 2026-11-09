@@ -147,3 +147,53 @@ fn record_update_errors() {
         ["TYP006"]
     );
 }
+
+#[test]
+fn match_expressions_choose_a_value() {
+    let src = module(
+        "type Light = union {\n  Red\n  Amber\n  Green(I64)\n}\n\nfunction label(l: Light) -> Text {\n  return match l {\n    Light.Red => \"stop\"\n    Light.Amber => \"slow\"\n    Light.Green(0) => \"go now\"\n    Light.Green(seconds) => \"go for \" + text_of_int(seconds)\n  }\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  for l in [Light.Red, Light.Amber, Light.Green(0), Light.Green(9)] {\n    print(label(l))\n  }\n  const n = 3\n  const size = match n { 0 => \"none\", 1 | 2 => \"few\", _ => \"many\" }\n  print(size)\n  const doubled: Option<I64> = match Some(n) {\n    Some(x) => Some(x * 2)\n    None => None\n  }\n  print(text_of_int(match doubled { Some(x) => x, None => 0 } + 1))\n}\n",
+    );
+    assert_eq!(
+        run(&src).unwrap(),
+        "stop\nslow\ngo now\ngo for 9\nmany\n7\n"
+    );
+}
+
+#[test]
+fn match_expression_errors() {
+    // Every value is covered; the expression form has no repair to offer.
+    let ws = build(&[(
+        "t.rift",
+        &module("function f(b: Bool) -> I64 {\n  return match b { true => 1 }\n}\n"),
+    )]);
+    let found = diags_of(&ws);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].code, "MAT001");
+    assert_eq!(found[0].message, "`match` does not cover: false");
+    assert!(found[0].repairs.is_empty());
+    // Arms have one type.
+    assert_eq!(
+        codes("function f(b: Bool) -> I64 {\n  return match b { true => 1, false => \"x\" }\n}\n"),
+        ["TYP001"]
+    );
+    // An arm is one expression, not a block.
+    assert_eq!(
+        codes(
+            "function f(b: Bool) -> I64 {\n  return match b {\n    true => {\n      1\n    }\n    false => 2\n  }\n}\n"
+        ),
+        ["SYN001"]
+    );
+    // An arm that never runs.
+    assert_eq!(
+        codes("function f(n: I64) -> I64 {\n  return match n { _ => 1, 0 => 2 }\n}\n"),
+        ["MAT003"]
+    );
+}
+
+#[test]
+fn a_match_value_returns_early_with_question_mark_in_an_arm() {
+    let src = module(
+        "function half(n: I64) -> Result<I64, Text> {\n  return if n % 2 == 0 { Ok(n / 2) } else { Err(\"odd\") }\n}\n\nfunction pick(o: Option<I64>) -> Result<I64, Text> {\n  return Ok(match o {\n    Some(n) => half(n)?\n    None => 0\n  })\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  for o in [Some(4), Some(3), None] {\n    match pick(o) {\n      Ok(n) => print(text_of_int(n))\n      Err(m) => print(m)\n    }\n  }\n}\n",
+    );
+    assert_eq!(run(&src).unwrap(), "2\nodd\n0\n");
+}

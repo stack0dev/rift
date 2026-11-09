@@ -276,6 +276,17 @@ impl<'a> Analysis<'a> {
                     None => live,
                 }
             }
+            ExprKind::Match(scrut, arms) => {
+                let mut live = Live::new();
+                for (pat, value) in arms {
+                    let mut arm_live = self.expr(*value, out.clone());
+                    for b in pat.binds() {
+                        arm_live.remove(&*b.text);
+                    }
+                    live.extend(arm_live);
+                }
+                self.expr(*scrut, live)
+            }
             ExprKind::If(c, a, b) => {
                 let mut live = self.expr(*a, out.clone());
                 live.extend(self.expr(*b, out));

@@ -43,11 +43,7 @@ fn check(task: &Path, lang: &str, solved: bool) -> bool {
         copy_dir(&task.join("solution").join(lang), &work);
     }
     copy_dir(&task.join("oracle").join(lang), &work);
-    std::fs::copy(
-        task.join("oracle/expected.txt"),
-        work.join("expected.txt"),
-    )
-    .unwrap();
+    std::fs::copy(task.join("oracle/expected.txt"), work.join("expected.txt")).unwrap();
     let rift_bin = Path::new(env!("CARGO_BIN_EXE_rift")).parent().unwrap();
     let path = format!(
         "{}:{}",
@@ -75,8 +71,14 @@ fn oracles_fail_on_starters_and_pass_on_solutions() {
                 continue;
             }
             let name = task.file_name().unwrap().to_string_lossy().to_string();
-            assert!(!check(&task, lang, false), "{name}/{lang}: the starter passes");
-            assert!(check(&task, lang, true), "{name}/{lang}: the solution fails");
+            assert!(
+                !check(&task, lang, false),
+                "{name}/{lang}: the starter passes"
+            );
+            assert!(
+                check(&task, lang, true),
+                "{name}/{lang}: the solution fails"
+            );
             checked += 1;
         }
     }

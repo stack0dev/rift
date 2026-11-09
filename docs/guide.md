@@ -343,6 +343,19 @@ match command {
 - An arm that can never run, because earlier arms match all its values, is error
   `MAT003`.
 - An arm body is a block, or one statement.
+- `match` is also a value where a value goes. Each arm is then one expression:
+
+  ```rift
+  const size = match n { 0 => "none", 1 | 2 => "few", _ => "many" }
+  return match light {
+    Light.Red => "stop"
+    Light.Green(seconds) => "go for " + text_of_int(seconds)
+    Light.Amber => "slow"
+  }
+  ```
+
+  Its type follows the rule for `if` values. `MAT001` names the missing cases but has
+  no repair, since each new arm needs a value.
 - Error `MAT001` names the missing values, such as `Some(Shape.Circle(_))`, and
   includes a repair that adds arms for them.
 

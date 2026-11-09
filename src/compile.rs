@@ -816,6 +816,34 @@ impl<'a> Gen<'a> {
         self.end_scope(outer, span);
     }
 
+    /// Like `match_stmt`, but each arm leaves its value on the stack.
+    fn match_expr(&mut self, scrut: ExprId, arms: &'a [(Pattern, ExprId)], span: Span) {
+        let outer = self.scope.len();
+        self.expr(scrut);
+        let tmp = self.declare("$match", true);
+        self.emit(Op::Store(tmp), span);
+        let mut to_end = Vec::new();
+        for (pat, value) in arms {
+            let mark = self.scope.len();
+            let mut fails = Vec::new();
+            self.pattern_tests(pat, tmp, &mut Vec::new(), &mut fails);
+            self.pattern_binds(pat, tmp, &mut Vec::new());
+            self.expr(*value);
+            self.end_scope(mark, pat.span);
+            to_end.push(self.emit(Op::Jump(0), pat.span));
+            let next = self.here();
+            for j in fails {
+                self.patch(j, next);
+            }
+        }
+        self.trap("no `match` arm matched".into(), span);
+        let after = self.here();
+        for j in to_end {
+            self.patch(j, after);
+        }
+        self.end_scope(outer, span);
+    }
+
     fn expr(&mut self, id: ExprId) {
         let e = self.ex(id);
         let span = e.span;
@@ -941,6 +969,7 @@ impl<'a> Gen<'a> {
                 }
                 self.emit(Op::MakeRecord(*total), span);
             }
+            ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, span),
             ExprKind::If(c, a, b) => {
                 self.expr(*c);
                 let to_else = self.emit(Op::JumpIfFalse(0), span);

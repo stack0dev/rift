@@ -252,6 +252,8 @@ pub enum ExprKind {
     },
     /// `if c { a } else { b }`: one of two values.
     If(ExprId, ExprId, ExprId),
+    /// `match x { p => value ... }`: the value of the first arm whose pattern matches.
+    Match(ExprId, Vec<(Pattern, ExprId)>),
     Unary(UnOp, ExprId),
     Binary(BinOp, ExprId, ExprId),
     /// `[a, b, c]`. The element type comes from the context or the first element.
