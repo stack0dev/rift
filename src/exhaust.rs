@@ -199,6 +199,12 @@ impl<'u> Coverage<'u> {
             // Nothing matches here, so `_` stands for every missing value.
             return Ok(vec![vec![Witness::Any; tys.len()]]);
         }
+        // Stop where the rows already cover every value. Usefulness answers that
+        // without listing anything, so covered branches are not explored.
+        let any = vec![Pat::Any; tys.len()];
+        if !self.useful_from(rows, &any, tys, true)? {
+            return Ok(Vec::new());
+        }
         let used = head_cases(rows);
         let cases = match self.cases(t) {
             Some(cases) if !used.is_empty() => cases,
