@@ -1413,6 +1413,18 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// Reports a key type that a newly created map cannot have.
+    fn check_new_map_key(&mut self, key: &Ty, span: Span) {
+        if self.is_key(key, &mut Vec::new()) {
+            return;
+        }
+        let mut d = not_a_key(span);
+        if matches!(key, Ty::Param(_)) {
+            d = d.note("a map needs a concrete key type where it is created; a type parameter can be a key in other places");
+        }
+        self.err(d);
+    }
+
     /// `T` or `module.T` written where a value is expected, for union variants.
     fn type_path(&self, base: ExprId) -> Option<(Option<&'a Ident>, &'a Ident)> {
         match &self.ex(base).kind {
@@ -1803,15 +1815,8 @@ impl<'a> BodyCk<'a> {
                 if &*name.text == "map_empty"
                     && self.r.header(id).map(|h| h.module) == self.env.prelude
                     && let Some(key) = tys.first()
-                    && !self.is_key(key, &mut Vec::new())
                 {
-                    let d = not_a_key(targs[0].span);
-                    let d = if matches!(key, Ty::Param(_)) {
-                        d.note("a map needs a concrete key type where it is created; a type parameter can be a key in other places")
-                    } else {
-                        d
-                    };
-                    self.err(d);
+                    self.check_new_map_key(key, targs[0].span);
                 }
                 subst(&sig.ret, &tys)
             }
