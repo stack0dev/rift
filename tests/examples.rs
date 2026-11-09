@@ -39,7 +39,7 @@ fn run(dir: &str, args: &[&str], input: &str) -> (String, String, Option<i32>) {
 
 #[test]
 fn every_example_checks_clean_and_is_formatted() {
-    for dir in ["wordcount", "orders", "calc"] {
+    for dir in ["wordcount", "orders", "calc", "todo"] {
         let out = rift().arg("check").arg(example(dir)).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -96,4 +96,30 @@ fn calc_evaluates_lines() {
         out,
         "7\n-9\nerror: division by zero\nerror: the expression ends too early\n4\nerror: unexpected character `x`\nerror: the result does not fit in I64\nerror: the result does not fit in I64\n"
     );
+}
+
+#[test]
+fn todo_keeps_tasks_in_a_json_file() {
+    let path = std::env::temp_dir().join(format!("rift-todo-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let p = path.to_str().unwrap();
+    assert_eq!(run("todo", &[p, "list"], "").0, "no tasks\n");
+    assert_eq!(run("todo", &[p, "add", "buy", "milk"], "").0, "added 1\n");
+    assert_eq!(run("todo", &[p, "add", "write", "tests"], "").0, "added 2\n");
+    assert_eq!(run("todo", &[p, "done", "1"], "").0, "done 1: buy milk\n");
+    assert_eq!(
+        run("todo", &[p, "list"], "").0,
+        "1 [x] buy milk\n2 [ ] write tests\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[{\"text\":\"buy milk\",\"done\":true},{\"text\":\"write tests\",\"done\":false}]\n"
+    );
+    let (_, err, status) = run("todo", &[p, "done", "9"], "");
+    assert_eq!((err.as_str(), status), ("there is no task 9\n", Some(1)));
+    std::fs::write(&path, "{").unwrap();
+    let (_, err, status) = run("todo", &[p, "list"], "");
+    assert_eq!(status, Some(1));
+    assert!(err.starts_with("invalid JSON: "), "{err}");
+    std::fs::remove_file(&path).unwrap();
 }

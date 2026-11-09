@@ -254,6 +254,8 @@ pub enum ExprKind {
     /// `items[i]`.
     Index(ExprId, ExprId),
     Lambda(Box<Lambda>),
+    /// `()`: the one value of type `Unit`.
+    Unit,
     /// `x?`: the value inside an `Ok` or `Some`; an `Err` or `None` returns from the
     /// function.
     Try(ExprId),

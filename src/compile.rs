@@ -829,6 +829,9 @@ impl<'a> Gen<'a> {
             ExprKind::Bool(false) => {
                 self.emit(Op::False, span);
             }
+            ExprKind::Unit => {
+                self.emit(Op::Unit, span);
+            }
             ExprKind::Name(n) => match self.res(id) {
                 Res::Variant(tag) => {
                     self.emit(Op::MakeVariant { tag: *tag, n: 0 }, span);

@@ -1,0 +1,128 @@
+module todo
+
+type Task = record {
+  text: Text
+  done: Bool
+}
+
+/// A to-do list kept in a JSON file:
+/// `rift run examples/todo -- FILE add TEXT | done N | list`.
+function main() -> Unit
+effects { io, fs, env }
+{
+  match run(program_args()) {
+    Ok(lines) => {
+      for line in lines {
+        print(line)
+      }
+    }
+    Err(message) => {
+      eprint(message)
+      set_exit_status(1)
+    }
+  }
+}
+
+/// Carries out one command and returns the lines to print.
+function run(args: List<Text>) -> Result<List<Text>, Text>
+effects { fs }
+{
+  if list_length<Text>(args) < 2 {
+    return Err("usage: todo FILE add TEXT | done N | list")
+  }
+  const path = args[0]
+  const tasks = load(path)?
+  match args[1] {
+    "list" => return Ok(show(tasks))
+    "add" => {
+      const text = text_join(list_slice<Text>(args, 2, list_length<Text>(args)), " ")
+      if text == "" {
+        return Err("add needs the text of the task")
+      }
+      save(path, list_push<Task>(tasks, Task { text: text, done: false }))?
+      return Ok(["added " + text_of_int(list_length<Task>(tasks) + 1)])
+    }
+    "done" => {
+      if list_length<Text>(args) != 3 {
+        return Err("done needs one task number")
+      }
+      const n = number(args[2], list_length<Task>(tasks))?
+      const task = tasks[n - 1]
+      save(path, list_set<Task>(tasks, n - 1, Task { text: task.text, done: true }))?
+      return Ok(["done " + text_of_int(n) + ": " + task.text])
+    }
+    other => return Err("unknown command `" + other + "`")
+  }
+}
+
+/// A task number from 1 to `count`.
+function number(arg: Text, count: I64) -> Result<I64, Text> {
+  match int_of_text(arg) {
+    Some(n) => {
+      if n < 1 || n > count {
+        return Err("there is no task " + arg)
+      }
+      return Ok(n)
+    }
+    None => return Err("`" + arg + "` is not a task number")
+  }
+}
+
+function show(tasks: List<Task>) -> List<Text> {
+  var lines: List<Text> = []
+  var i = 1
+  for t in tasks {
+    var mark = " "
+    if t.done {
+      mark = "x"
+    }
+    lines = list_push<Text>(lines, text_of_int(i) + " [" + mark + "] " + t.text)
+    i = i + 1
+  }
+  if list_length<Task>(tasks) == 0 {
+    return ["no tasks"]
+  }
+  return lines
+}
+
+/// The tasks in the file, or none when it does not exist.
+function load(path: Text) -> Result<List<Task>, Text>
+effects { fs }
+{
+  if !file_exists(path) {
+    return Ok([])
+  }
+  match json_parse(file_read(path)?)? {
+    Json.Array(items) => {
+      var tasks: List<Task> = []
+      for item in items {
+        match item {
+          Json.Object(fields) => {
+            match map_get<Text, Json>(fields, "text") {
+              Some(Json.Text(text)) => {
+                match map_get<Text, Json>(fields, "done") {
+                  Some(Json.Bool(done)) => tasks = list_push<Task>(tasks, Task { text: text, done: done })
+                  _ => return Err(path + ": each task needs a `done` Bool")
+                }
+              }
+              _ => return Err(path + ": each task needs `text`")
+            }
+          }
+          _ => return Err(path + ": each task must be a JSON object")
+        }
+      }
+      return Ok(tasks)
+    }
+    _ => return Err(path + ": expected a JSON array")
+  }
+}
+
+function save(path: Text, tasks: List<Task>) -> Result<Unit, Text>
+effects { fs }
+{
+  const items = list_map<Task, Json>(tasks, fn(t: Task) -> Json {
+    const fields = map_set<Text, Json>(map_set<Text, Json>(map_empty<Text, Json>(), "text", Json.Text(t.text)), "done", Json.Bool(t.done))
+    return Json.Object(fields)
+  })
+  return file_write(path, json_text(Json.Array(items)) + "\n")
+}

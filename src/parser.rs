@@ -1154,6 +1154,10 @@ impl<'a> P<'a> {
             Tok::Kw(Kw::False) => ExprKind::Bool(false),
             Tok::LParen => {
                 self.bump();
+                if self.at(Tok::RParen) {
+                    let close = self.bump();
+                    return self.push(ExprKind::Unit, t.span.to(close.span));
+                }
                 let e = self.expr(false)?;
                 let close = self.expect(Tok::RParen, "`)`")?.span;
                 // The span covers the parentheses, so its text is still an expression.

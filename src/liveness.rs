@@ -215,7 +215,11 @@ impl<'a> Analysis<'a> {
     /// reverse of the order the compiler evaluates them.
     fn expr(&mut self, id: ExprId, out: Live<'a>) -> Live<'a> {
         match &self.ex(id).kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Text(_) | ExprKind::Bool(_) => out,
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Text(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit => out,
             ExprKind::Name(n) => {
                 if matches!(
                     self.ann.res[id.0 as usize],

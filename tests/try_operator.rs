@@ -144,3 +144,16 @@ fn the_formatter_writes_no_space_before_the_question_mark() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_call_with_question_mark_can_stand_alone() {
+    let src = module(
+        "function check(n: I64) -> Result<Unit, Text> {\n  if n < 0 {\n    return Err(\"negative\")\n  }\n  return Ok(())\n}\n\nfunction both(a: I64, b: I64) -> Result<Unit, Text> {\n  check(a)?\n  check(b)?\n  return Ok(())\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  match both(1, -2) {\n    Ok(_) => print(\"ok\")\n    Err(m) => print(m)\n  }\n}\n",
+    );
+    assert_eq!(run(&src).unwrap(), "negative\n");
+    // A value that is not Unit still has to be used.
+    let errs = errors("function f(r: Result<I64, Text>) -> Result<I64, Text> {\n  r?\n  return Ok(1)\n}\n");
+    assert_eq!(errs[0].0, "TYP011");
+    let errs = errors("function g() -> Result<I64, Text> {\n  return Ok(1)\n}\n\nfunction f() -> Result<I64, Text> {\n  g()?\n  return Ok(1)\n}\n");
+    assert_eq!(errs[0].0, "TYP011");
+}

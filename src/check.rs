@@ -1669,6 +1669,7 @@ impl<'a> BodyCk<'a> {
             ExprKind::Float(_) => Ty::F64,
             ExprKind::Text(_) => Ty::Text,
             ExprKind::Bool(_) => Ty::Bool,
+            ExprKind::Unit => Ty::Unit,
             ExprKind::Name(n) => self.name_expr(id, n, expected),
             ExprKind::Field(base, name) => {
                 if let Some((module, tname)) = self.type_path(*base) {
@@ -2885,7 +2886,12 @@ impl<'a> BodyCk<'a> {
                 Exit::Returns
             }
             Stmt::Expr { expr, span } => {
-                let is_call = matches!(self.ex(*expr).kind, ExprKind::Call { .. });
+                // `save(x)?` stands alone like a call: it can return early.
+                let is_call = match &self.ex(*expr).kind {
+                    ExprKind::Call { .. } => true,
+                    ExprKind::Try(inner) => matches!(self.ex(*inner).kind, ExprKind::Call { .. }),
+                    _ => false,
+                };
                 let t = self.expr(*expr, None);
                 if !is_call {
                     self.err(Diag::error(

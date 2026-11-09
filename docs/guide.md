@@ -284,8 +284,9 @@ const _ = text_length(name)      // discard a result on purpose
 ```
 
 - A name can be declared once per function. There is no shadowing.
-- Only a call can stand alone as a statement, and its result must be `Unit`.
-  Discard other results with `const _ = ...`.
+- Only a call, or a call followed by `?`, can stand alone as a statement, and its
+  result must be `Unit`: `save(path, tasks)?`. Discard other results with
+  `const _ = ...`.
 - A newline ends an expression. To continue a long expression, end the line with
   an operator.
 - A function that returns a value must return on every path.
@@ -347,6 +348,7 @@ match command {
 
 - Numbers: `42`, `1_000`, `-5`, `2.5`. An integer literal takes the type the context
   needs, or `I64`. Use `2.0`, not `2`, for an `F64`.
+- `()` is the one value of type `Unit`: `return Ok(())`.
 - Text: `"line\n"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Join text with `+`.
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
   `+` `-`, `*` `/` `%`. Unary: `-`, `!`.
