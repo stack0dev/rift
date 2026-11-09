@@ -45,7 +45,10 @@ fn f64_text_reads_back_as_the_same_number() {
         }
         "#)
     .unwrap();
-    assert_eq!(out, "1000000.0\n0.0001\n1e-5\n1e16\n0.30000000000000004\n-0.0\n");
+    assert_eq!(
+        out,
+        "1000000.0\n0.0001\n1e-5\n1e16\n0.30000000000000004\n-0.0\n"
+    );
 }
 
 #[test]

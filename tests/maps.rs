@@ -106,7 +106,8 @@ fn many_removals_keep_order_and_lookups() {
 
 #[test]
 fn a_map_is_a_value() {
-    let out = run(r#"  var m = map_set<Text, I64>(map_empty<Text, I64>(), "a", 1)
+    let out = run(
+        r#"  var m = map_set<Text, I64>(map_empty<Text, I64>(), "a", 1)
   const saved = m
   m = map_set<Text, I64>(m, "a", 2)
   m = map_set<Text, I64>(m, "b", 3)
@@ -114,18 +115,21 @@ fn a_map_is_a_value() {
   match map_get<Text, I64>(saved, "a") {
     Some(n) => print(text_of_int(n))
     None => print("none")
-  }"#);
+  }"#,
+    );
     assert_eq!(out, "1\n1\n");
 }
 
 #[test]
 fn maps_compare_by_contents_not_order() {
-    let out = run(r#"  const a = map_set<Text, I64>(map_set<Text, I64>(map_empty<Text, I64>(), "x", 1), "y", 2)
+    let out = run(
+        r#"  const a = map_set<Text, I64>(map_set<Text, I64>(map_empty<Text, I64>(), "x", 1), "y", 2)
   const b = map_set<Text, I64>(map_set<Text, I64>(map_empty<Text, I64>(), "y", 2), "x", 1)
   const c = map_set<Text, I64>(b, "x", 5)
   if a == b && a != c {
     print("equal")
-  }"#);
+  }"#,
+    );
     assert_eq!(out, "equal\n");
 }
 
@@ -188,9 +192,7 @@ fn dropping_deeply_nested_maps_does_not_overflow() {
 
 #[test]
 fn maps_round_trip_through_traces() {
-    let src = main_src(
-        r#"  const _ = map_set<Text, I64>(map_empty<Text, I64>(), "é", 1)"#,
-    );
+    let src = main_src(r#"  const _ = map_set<Text, I64>(map_empty<Text, I64>(), "é", 1)"#);
     run_src(&src).unwrap();
     let mut m = rift::value::Map::default();
     m.make_mut()

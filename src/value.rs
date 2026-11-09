@@ -280,7 +280,10 @@ pub enum Value {
     F64(f64),
     /// `ascii` is true when every character is ASCII, so character positions are byte
     /// positions. Build text with `Value::text` or `Value::text_of`, which set it.
-    Text { s: Arc<str>, ascii: bool },
+    Text {
+        s: Arc<str>,
+        ascii: bool,
+    },
     /// Fields in declaration order.
     Record(Fields),
     /// A union variant, `Option`, or `Result` case: the tag and its values.

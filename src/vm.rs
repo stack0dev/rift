@@ -290,7 +290,9 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
     };
     match (t, v) {
         (Ty::Error | Ty::Param(_), _) => true,
-        (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text { .. }) => true,
+        (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text { .. }) => {
+            true
+        }
         (Ty::F64, Value::F64(_)) => true,
         (Ty::Int(k), Value::Int(i)) => match k {
             IntKind::I64 | IntKind::U64 => true,

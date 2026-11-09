@@ -227,7 +227,10 @@ fn cli_passes_arguments_stdin_stderr_and_status_and_replays_them() {
         .write_all(b"one\r\ntwo\nthree")
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "one+two+three\nx,--y\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "one+two+three\nx,--y\n"
+    );
     assert_eq!(String::from_utf8_lossy(&out.stderr), "warn\n");
     assert_eq!(out.status.code(), Some(5));
 
@@ -240,7 +243,10 @@ fn cli_passes_arguments_stdin_stderr_and_status_and_replays_them() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "one+two+three\nx,--y\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "one+two+three\nx,--y\n"
+    );
     assert_eq!(String::from_utf8_lossy(&out.stderr), "warn\n");
     assert_eq!(out.status.code(), Some(5));
     std::fs::remove_dir_all(&dir).unwrap();
