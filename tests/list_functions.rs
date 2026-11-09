@@ -1,0 +1,153 @@
+//! list_sort, list_contains, list_index_of, list_reverse, list_insert, list_remove,
+//! and list_range.
+
+mod common;
+
+use common::*;
+use rift::host::LiveHost;
+use rift::vm::{self, Limits};
+
+fn run_src(src: &str) -> Result<String, String> {
+    let ws = build(&[("t.rift", src)]);
+    let errors: Vec<_> = diags_of(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
+    assert!(errors.is_empty(), "the program has errors: {errors:#?}");
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let main = ws.lookup("t", "main").unwrap();
+    let r = vm::run(&ws, main, Vec::new(), &mut host, Limits::default());
+    drop(host);
+    let text = String::from_utf8(out).unwrap();
+    r.map(|_| text).map_err(|t| t.message)
+}
+
+fn main_src(body: &str) -> String {
+    format!("module t\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n{body}\n}}\n")
+}
+
+fn run(body: &str) -> String {
+    run_src(&main_src(body)).unwrap()
+}
+
+fn ints(expr: &str) -> String {
+    format!(
+        "  if true {{\n    var shown: List<Text> = []\n    for n in {expr} {{\n      shown = list_push<Text>(shown, text_of_int(n))\n    }}\n    print(text_join(shown, \",\"))\n  }}"
+    )
+}
+
+#[test]
+fn sort_orders_by_the_element_type() {
+    let out = run(&[
+        ints("list_sort<I64>([3, -1, 2, -10, 2])"),
+        r#"  print(text_join(list_sort<Text>(["b", "B", "a", "é", ""]), ","))"#.into(),
+        "  for f in list_sort<F64>([2.5, -0.0, 0.0, -1.0, 1.0 / 0.0, 0.0 / 0.0]) {\n    print(text_of_f64(f))\n  }".into(),
+        "  for b in list_sort<Bool>([true, false, true]) {\n    if b {\n      print(\"t\")\n    } else {\n      print(\"f\")\n    }\n  }".into(),
+    ]
+    .join("\n"));
+    assert_eq!(
+        out,
+        "-10,-1,2,2,3\n,B,a,b,é\n-1.0\n-0.0\n0.0\n2.5\ninf\nNaN\nf\nt\nt\n"
+    );
+}
+
+#[test]
+fn unsigned_and_nominal_elements_sort_by_their_own_order() {
+    // 18446744073709551615 is stored as the bit pattern of -1.
+    let src = "module t\n\ntype Score = nominal U64\n\nfunction main() -> Unit\neffects { io }\n{\n  const big: List<U64> = list_sort<U64>([18446744073709551615, 1, 0])\n  if big[0] == 0 && big[2] == 18446744073709551615 {\n    print(\"unsigned\")\n  }\n  const scores = list_sort<Score>([Score(18446744073709551615), Score(5)])\n  if scores[0] == Score(5) {\n    print(\"nominal\")\n  }\n}\n";
+    assert_eq!(run_src(src).unwrap(), "unsigned\nnominal\n");
+}
+
+#[test]
+fn sort_leaves_the_input_alone() {
+    let src = "module t\n\ntype Name = nominal Text\n\nfunction main() -> Unit\neffects { io }\n{\n  const names = [Name(\"b\"), Name(\"a\")]\n  const sorted = list_sort<Name>(names)\n  print(names[0].value + sorted[0].value)\n}\n";
+    assert_eq!(run_src(src).unwrap(), "ba\n");
+}
+
+#[test]
+fn search_reverse_insert_remove_and_range() {
+    let out = run(&[
+        r#"  if list_contains<Text>(["a", "b"], "b") && !list_contains<Text>([], "b") {
+    print("contains")
+  }
+  match list_index_of<I64>([5, 6, 6], 6) {
+    Some(i) => print(text_of_int(i))
+    None => print("none")
+  }
+  match list_index_of<I64>([5], 7) {
+    Some(i) => print(text_of_int(i))
+    None => print("none")
+  }"#
+        .to_string(),
+        ints("list_reverse<I64>([1, 2, 3])"),
+        ints("list_insert<I64>(list_insert<I64>([1, 3], 1, 2), 3, 4)"),
+        ints("list_remove<I64>([1, 2, 3], 0)"),
+        ints("list_range(-2, 3)"),
+        ints("list_range(5, 2)"),
+    ]
+    .join("\n"));
+    assert_eq!(
+        out,
+        "contains\n1\nnone\n3,2,1\n1,2,3,4\n2,3\n-2,-1,0,1,2\n\n"
+    );
+}
+
+#[test]
+fn bad_positions_stop_the_program() {
+    let cases = [
+        (
+            "  const _ = list_insert<I64>([1], 2, 0)",
+            "list_insert at 2 is outside the list (length 1)",
+        ),
+        (
+            "  const _ = list_insert<I64>([1], -1, 0)",
+            "list_insert at -1 is outside the list (length 1)",
+        ),
+        (
+            "  const _ = list_remove<I64>([], 0)",
+            "index 0 is outside the list (length 0)",
+        ),
+        (
+            "  const _ = list_range(0, 9223372036854775807)",
+            "list_range from 0 to 9223372036854775807 needs more memory than there is",
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(run_src(&main_src(body)).unwrap_err(), want, "{body}");
+    }
+}
+
+#[test]
+fn type_arguments_are_checked() {
+    let cases = [
+        // A record has no order.
+        "type P = record {\n  x: I64\n}\n\nfunction f(ps: List<P>) -> List<P> {\n  return list_sort<P>(ps)\n}\n",
+        // A list has no order.
+        "function f(xs: List<List<I64>>) -> List<List<I64>> {\n  return list_sort<List<I64>>(xs)\n}\n",
+        // A type parameter says nothing about its values.
+        "function f<T>(xs: List<T>) -> List<T> {\n  return list_sort<T>(xs)\n}\n",
+        "function f<T>(xs: List<T>, x: T) -> Bool {\n  return list_contains<T>(xs, x)\n}\n",
+        // A record cannot be compared with `==`.
+        "type P = record {\n  x: I64\n}\n\nfunction f(ps: List<P>, p: P) -> Bool {\n  return list_contains<P>(ps, p)\n}\n",
+    ];
+    for body in cases {
+        let ws = build(&[("t.rift", &format!("module t\n\n{body}"))]);
+        let codes: Vec<_> = diags_of(&ws).iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["TYP014"], "{body}");
+    }
+}
+
+#[test]
+fn sorting_a_million_elements_is_fast() {
+    let start = std::time::Instant::now();
+    let out = run(
+        "  var xs: List<I64> = []\n  var i = 0\n  while i < 1000000 {\n    xs = list_push<I64>(xs, (i * 7919) % 1000003)\n    i = i + 1\n  }\n  const sorted = list_sort<I64>(xs)\n  print(text_of_int(sorted[0]) + \" \" + text_of_int(sorted[999999]))",
+    );
+    assert_eq!(out, "0 1000002\n");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "took {:?}",
+        start.elapsed()
+    );
+}

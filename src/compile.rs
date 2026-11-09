@@ -46,6 +46,9 @@ impl Num {
     }
 }
 
+/// `Op::CallExtern::types` for a call without recorded type arguments.
+pub const NO_TYPES: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rel {
     Lt,
@@ -90,9 +93,12 @@ pub enum Op {
         func: SymbolId,
         argc: u16,
     },
+    /// A prelude function. `types` indexes `Chunk::types`, the call's type arguments,
+    /// or is `NO_TYPES` when the function does not need them.
     CallExtern {
         func: SymbolId,
         argc: u16,
+        types: u32,
     },
     Return,
     MakeRecord(u16),
@@ -125,6 +131,8 @@ pub struct Chunk {
     pub spans: Vec<Span>,
     pub consts: Vec<Value>,
     pub messages: Vec<String>,
+    /// Type arguments of calls to prelude functions that need them, like `list_sort`.
+    pub types: Vec<Box<[Ty]>>,
     pub nparams: u16,
     pub nlocals: u32,
 }
@@ -138,6 +146,7 @@ struct Gen<'a> {
     spans: Vec<Span>,
     consts: Vec<Value>,
     messages: Vec<String>,
+    types: Vec<Box<[Ty]>>,
     /// Names in scope and their slots. Slots are never reused.
     scope: Vec<Local<'a>>,
     nlocals: u32,
@@ -196,6 +205,7 @@ pub fn compile(
         spans: Vec::new(),
         consts: Vec::new(),
         messages: Vec::new(),
+        types: Vec::new(),
         scope: Vec::new(),
         nlocals: 0,
         result_slot: None,
@@ -240,6 +250,7 @@ pub fn compile(
         spans: g.spans,
         consts: g.consts,
         messages: g.messages,
+        types: g.types,
         nparams: f.params.len() as u16,
         nlocals: g.nlocals,
     }
@@ -545,7 +556,18 @@ impl<'a> Gen<'a> {
         match self.res(id) {
             Res::Call(func) => {
                 let op = if (self.is_extern)(*func) {
-                    Op::CallExtern { func: *func, argc }
+                    let types = match self.ann.call_types.get(&id.0) {
+                        Some(t) => {
+                            self.types.push(t.clone());
+                            (self.types.len() - 1) as u32
+                        }
+                        None => NO_TYPES,
+                    };
+                    Op::CallExtern {
+                        func: *func,
+                        argc,
+                        types,
+                    }
                 } else {
                     Op::Call { func: *func, argc }
                 };

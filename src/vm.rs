@@ -118,6 +118,7 @@ fn call_extern(
     ws: &Workspace,
     func: SymbolId,
     mut args: Vec<Value>,
+    types: &[Ty],
     host: &mut dyn Host,
 ) -> Result<Value, String> {
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
@@ -207,6 +208,64 @@ fn call_extern(
                 list[start as usize..end as usize].to_vec().into(),
             ))
         }
+        "list_sort" => {
+            let elem = types.first().expect("the checker records list_sort's type");
+            let mut list = args.pop().expect("list_sort takes one value").into_list();
+            list.make_mut().sort_by(|a, b| order(ws, elem, a, b));
+            Ok(Value::List(list))
+        }
+        "list_contains" => Ok(Value::Bool(args[0].as_list().contains(&args[1]))),
+        "list_index_of" => Ok(match args[0].as_list().iter().position(|v| *v == args[1]) {
+            Some(i) => Value::variant(0, vec![Value::Int(i as i64)]),
+            None => Value::variant(1, Vec::new()),
+        }),
+        "list_reverse" => {
+            let mut list = args
+                .pop()
+                .expect("list_reverse takes one value")
+                .into_list();
+            list.make_mut().reverse();
+            Ok(Value::List(list))
+        }
+        "list_insert" => {
+            let item = args.pop().expect("list_insert takes three values");
+            let index = args.pop().expect("list_insert takes three values").as_int();
+            let mut list = args
+                .pop()
+                .expect("list_insert takes three values")
+                .into_list();
+            // `index` may equal the length: the item goes at the end.
+            let i = in_list(index, list.len() + 1).map_err(|_| {
+                format!(
+                    "list_insert at {index} is outside the list (length {})",
+                    list.len()
+                )
+            })?;
+            list.make_mut().insert(i, item);
+            Ok(Value::List(list))
+        }
+        "list_remove" => {
+            let index = args.pop().expect("list_remove takes two values").as_int();
+            let mut list = args
+                .pop()
+                .expect("list_remove takes two values")
+                .into_list();
+            let i = in_list(index, list.len())?;
+            list.make_mut().remove(i);
+            Ok(Value::List(list))
+        }
+        "list_range" => {
+            let (start, end) = (args[0].as_int(), args[1].as_int());
+            let len = end.saturating_sub(start).max(0) as u64;
+            let mut items = Vec::new();
+            if items.try_reserve_exact(len as usize).is_err() || len > isize::MAX as u64 {
+                return Err(format!(
+                    "list_range from {start} to {end} needs more memory than there is"
+                ));
+            }
+            items.extend((start..end.max(start)).map(Value::Int));
+            Ok(Value::List(items.into()))
+        }
         "map_empty" => Ok(Value::Map(Map::default())),
         "map_size" => Ok(Value::Int(args[0].as_map().len() as i64)),
         "map_get" => {
@@ -265,6 +324,25 @@ fn call_extern(
             Ok(Value::List(first))
         }
         other => Err(format!("the runtime has no function `{other}`")),
+    }
+}
+
+/// How two values of type `t` order. The checker allows `list_sort` only on `Bool`,
+/// `Text`, numbers, and nominal types over those.
+fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
+    match t {
+        Ty::Int(IntKind::U64) => (a.as_int() as u64).cmp(&(b.as_int() as u64)),
+        Ty::Int(_) => a.as_int().cmp(&b.as_int()),
+        // A total order: -NaN first, then -inf up to inf, then NaN; -0.0 before 0.0.
+        Ty::F64 => a.as_f64().total_cmp(&b.as_f64()),
+        // UTF-8 byte order is code point order.
+        Ty::Text => a.as_text().cmp(b.as_text()),
+        Ty::Bool => a.as_bool().cmp(&b.as_bool()),
+        Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
+            Some(Iface::Nominal { inner }) => order(ws, inner, a, b),
+            other => panic!("cannot order values of {other:?}; the checker should prevent this"),
+        },
+        other => panic!("cannot order values of {other:?}; the checker should prevent this"),
     }
 }
 
@@ -507,9 +585,10 @@ pub fn run(
                 let callee = Frame { chunk, pc: 0, base };
                 frames.push(std::mem::replace(&mut cur, callee));
             }
-            Op::CallExtern { func, argc } => {
+            Op::CallExtern { func, argc, types } => {
                 let args = stack.split_off(stack.len() - argc as usize);
-                match call_extern(ws, func, args, host) {
+                let types = cur.chunk.types.get(types as usize).map_or(&[][..], |t| t);
+                match call_extern(ws, func, args, types, host) {
                     Ok(v) => stack.push(v),
                     Err(m) => fail!(m),
                 }

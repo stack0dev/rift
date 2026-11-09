@@ -312,15 +312,27 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             }
             let mut host = ReplayHost::new(stdout, trace);
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
-            let flushed = if result.is_err() { host.flush() } else { Ok(()) };
+            let flushed = if result.is_err() {
+                host.flush()
+            } else {
+                Ok(())
+            };
             (result.map(|_| host.exit_status()), None, flushed)
         }
         None => {
             let mut host =
                 LiveHost::new(stdout, args.value("record").is_some()).with_args(args.rest.clone());
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
-            let flushed = if result.is_err() { host.flush() } else { Ok(()) };
-            (result.map(|_| host.exit_status()), host.recorded.take(), flushed)
+            let flushed = if result.is_err() {
+                host.flush()
+            } else {
+                Ok(())
+            };
+            (
+                result.map(|_| host.exit_status()),
+                host.recorded.take(),
+                flushed,
+            )
         }
     };
     if let (Some(path), Some(entries)) = (args.value("record"), recorded) {

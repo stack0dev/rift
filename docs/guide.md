@@ -394,10 +394,28 @@ extern function list_set<T>(items: List<T>, index: I64, item: T) -> List<T>
 extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
 
 extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
+extern function list_sort<T>(items: List<T>) -> List<T>
+extern function list_contains<T>(items: List<T>, item: T) -> Bool
+extern function list_index_of<T>(items: List<T>, item: T) -> Option<I64>
+extern function list_reverse<T>(items: List<T>) -> List<T>
+extern function list_insert<T>(items: List<T>, index: I64, item: T) -> List<T>
+extern function list_remove<T>(items: List<T>, index: I64) -> List<T>
+extern function list_range(start: I64, end: I64) -> List<I64>
 ```
 
 `list_slice` returns the elements from `start` up to, but not including, `end`.
 Write the type argument in each call: `list_length<Text>(names)`.
+
+- `list_sort` sorts in ascending order. `T` must be `Bool`, `Text`, a number type, or
+  a nominal type over one of those. Text sorts by Unicode code point. `F64` sorts
+  `-0.0` before `0.0` and NaN after infinity.
+- `list_contains` and `list_index_of` compare with `==`, so `T` must be a type that
+  `==` works on.
+- These three need a concrete `T` where they are called, not a type parameter
+  (TYP014).
+- `list_insert` puts the item at `index`, from 0 up to the length. `list_remove`
+  removes the element at `index`.
+- `list_range(0, 3)` is `[0, 1, 2]`. Write `for i in list_range(0, n)` to count.
 
 ```rift
 extern function map_empty<K, V>() -> Map<K, V>
@@ -476,7 +494,7 @@ These stop the program and print the call stack, innermost call first:
 - More than 100,000 nested calls.
 - `random_below` with a limit of 0 or less, and `set_exit_status` outside 0 to 255.
 - A list index outside the list, in `items[i]` or `list_set`, and a `list_slice` range
-  outside the list.
+  outside the list, and a `list_insert` or `list_remove` position outside the list.
 - A `text_slice` range outside the text, an empty separator in `text_split` or
   `text_replace`, an invalid code in `text_of_codes`, and `int_of_f64` with NaN or a
   number outside `I64`.
@@ -545,6 +563,7 @@ result that does not have the effect's return type stops the program with an err
 | TYP011 | Unused value, or a statement that does nothing |
 | TYP012 | Union without variants |
 | TYP013 | Map key type is not `Bool`, `Text`, an integer type, or a nominal type over one |
+| TYP014 | Type argument has no order, or cannot be compared with `==`, where the function needs it |
 | EFF001 | Missing effect |
 | EFF002 | Unknown effect |
 | EFF003 | Effect listed twice |

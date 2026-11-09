@@ -153,6 +153,29 @@ extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
 /// The elements of `first`, then the elements of `second`.
 extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
 
+/// The elements in ascending order. `T` must be
+/// `Bool`, `Text`, a number type, or a nominal type over one of those.
+extern function list_sort<T>(items: List<T>) -> List<T>
+
+/// Whether an element equals `item`.
+extern function list_contains<T>(items: List<T>, item: T) -> Bool
+
+/// The position of the first element that equals `item`, or `None`.
+extern function list_index_of<T>(items: List<T>, item: T) -> Option<I64>
+
+/// The elements in reverse order.
+extern function list_reverse<T>(items: List<T>) -> List<T>
+
+/// The list with `item` at `index`; later elements move up. Requires
+/// 0 <= index <= the list's length.
+extern function list_insert<T>(items: List<T>, index: I64, item: T) -> List<T>
+
+/// The list without the element at `index`. `index` must be in the list.
+extern function list_remove<T>(items: List<T>, index: I64) -> List<T>
+
+/// The integers from `start` up to, but not including, `end`. Empty when `end` <= `start`.
+extern function list_range(start: I64, end: I64) -> List<I64>
+
 /// A map with no entries. `K` must be `Bool`, `Text`, an integer type, or a nominal type
 /// over one of those.
 extern function map_empty<K, V>() -> Map<K, V>

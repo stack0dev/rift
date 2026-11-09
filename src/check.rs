@@ -261,6 +261,8 @@ pub struct Annotations {
     pub patterns: HashMap<u32, u16>,
     /// The type of each pattern binding, keyed by the binding's start offset.
     pub bindings: HashMap<u32, Ty>,
+    /// The type arguments of calls to bounded prelude functions, by call `ExprId`.
+    pub call_types: HashMap<u32, Box<[Ty]>>,
 }
 
 enum Found {
@@ -366,6 +368,28 @@ fn may_be_key(t: &Ty) -> bool {
         t,
         Ty::Bool | Ty::Text | Ty::Int(_) | Ty::Named(..) | Ty::Param(_) | Ty::Error
     )
+}
+
+/// What a prelude function needs of its first type argument.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// A map key: `Bool`, `Text`, an integer, or a nominal type over one (TYP013).
+    Key,
+    /// An order: `Bool`, `Text`, a number, or a nominal type over one (TYP014).
+    Ordered,
+    /// `==` applies (TYP014).
+    Equal,
+}
+
+/// The prelude functions with a bounded type parameter. The checker records their type
+/// arguments for the runtime, which needs them to order values.
+fn bound_of(name: &str) -> Option<Bound> {
+    match name {
+        "map_empty" => Some(Bound::Key),
+        "list_sort" => Some(Bound::Ordered),
+        "list_contains" | "list_index_of" => Some(Bound::Equal),
+        _ => None,
+    }
 }
 
 fn not_a_key(span: Span) -> Diag {
@@ -1024,6 +1048,7 @@ pub fn check_body<'a>(
             res: vec![Res::None; f.exprs.len()],
             patterns: HashMap::new(),
             bindings: HashMap::new(),
+            call_types: HashMap::new(),
         },
         loops: 0,
     };
@@ -1413,16 +1438,58 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    /// Reports a key type that a newly created map cannot have.
-    fn check_new_map_key(&mut self, key: &Ty, span: Span) {
-        if self.is_key(key, &mut Vec::new()) {
+    /// Reports a type argument that lacks what a bounded prelude function needs.
+    fn check_bound(&mut self, bound: Bound, t: &Ty, span: Span) {
+        let ok = match bound {
+            Bound::Key => self.is_key(t, &mut Vec::new()),
+            Bound::Ordered => self.is_ordered(t, &mut Vec::new()),
+            Bound::Equal => self.comparable(t),
+        };
+        if ok {
             return;
         }
-        let mut d = not_a_key(span);
-        if matches!(key, Ty::Param(_)) {
-            d = d.note("a map needs a concrete key type where it is created; a type parameter can be a key in other places");
+        let mut d = match bound {
+            Bound::Key => not_a_key(span),
+            Bound::Ordered => Diag::error(
+                "TYP014",
+                format!(
+                    "`{}` has no order; this needs `Bool`, `Text`, a number type, or a nominal type over one of those",
+                    self.show(t)
+                ),
+                span,
+            ),
+            Bound::Equal => Diag::error(
+                "TYP014",
+                format!(
+                    "values of type `{}` cannot be compared with `==`",
+                    self.show(t)
+                ),
+                span,
+            ),
+        };
+        if matches!(t, Ty::Param(_)) {
+            d = d.note(match bound {
+                Bound::Key => "a map needs a concrete key type where it is created; a type parameter can be a key in other places",
+                _ => "this needs a concrete type; a type parameter does not say what its values support",
+            });
         }
         self.err(d);
+    }
+
+    /// Whether values of `t` have an order. `seen` holds the nominal types already
+    /// unwrapped.
+    fn is_ordered(&mut self, t: &Ty, seen: &mut Vec<SymbolId>) -> bool {
+        match t {
+            Ty::Error | Ty::Bool | Ty::Text | Ty::Int(_) | Ty::F64 => true,
+            Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
+                Some(Iface::Nominal { inner }) => {
+                    seen.push(*id);
+                    self.is_ordered(inner, seen)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// `T` or `module.T` written where a value is expected, for union variants.
@@ -1812,11 +1879,12 @@ impl<'a> BodyCk<'a> {
                     }
                 }
                 self.require_effects(sig.effects, &name.text, span);
-                if &*name.text == "map_empty"
-                    && self.r.header(id).map(|h| h.module) == self.env.prelude
-                    && let Some(key) = tys.first()
+                if self.r.header(id).map(|h| h.module) == self.env.prelude
+                    && let Some(bound) = bound_of(&name.text)
+                    && let (Some(t), Some(te)) = (tys.first(), targs.first())
                 {
-                    self.check_new_map_key(key, targs[0].span);
+                    self.check_bound(bound, t, te.span);
+                    self.ann.call_types.insert(at.0, tys.clone().into());
                 }
                 subst(&sig.ret, &tys)
             }
