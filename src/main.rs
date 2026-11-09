@@ -72,7 +72,7 @@ Commands:
       --stop          Stop the running daemon
       --idle-minutes N
                       Stop after N minutes without a client (default 60)
-  gen --defs N --out DIR
+  gen --defs N --out DIR [--seed S]
                       Write a generated program with about N definitions
   bench [--defs N] [--edits K]
                       Measure cold and incremental check latency
@@ -93,17 +93,29 @@ struct Args {
     rest: Vec<String>,
 }
 
+/// Why option parsing stopped.
+enum ArgError {
+    /// The user passed `--help`.
+    Help,
+    Bad(String),
+}
+
 impl Args {
     /// Parses options. Everything after a bare `--` is a path, even if it starts with `--`.
-    fn parse(raw: &[String], with_value: &[&str]) -> Result<Args, String> {
-        let mut args = Args::parse_with_rest(raw, with_value)?;
+    fn parse(raw: &[String], with_value: &[&str], switches: &[&str]) -> Result<Args, ArgError> {
+        let mut args = Args::parse_with_rest(raw, with_value, switches)?;
         let rest = std::mem::take(&mut args.rest);
         args.positional.extend(rest);
         Ok(args)
     }
 
     /// Like `parse`, but keeps everything after a bare `--` in `rest`.
-    fn parse_with_rest(raw: &[String], with_value: &[&str]) -> Result<Args, String> {
+    /// `with_value` lists the options that take a value, `switches` the ones that do not.
+    fn parse_with_rest(
+        raw: &[String],
+        with_value: &[&str],
+        switches: &[&str],
+    ) -> Result<Args, ArgError> {
         let mut positional = Vec::new();
         let mut flags = Vec::new();
         let mut it = raw.iter();
@@ -117,11 +129,22 @@ impl Args {
                 });
             }
             if let Some(name) = a.strip_prefix("--") {
-                if with_value.contains(&name) {
-                    let v = it.next().ok_or(format!("--{name} needs a value"))?;
+                if name == "help" {
+                    return Err(ArgError::Help);
+                } else if with_value.contains(&name) {
+                    let v = it
+                        .next()
+                        .ok_or_else(|| ArgError::Bad(format!("--{name} needs a value")))?;
                     flags.push((name.to_string(), Some(v.clone())));
-                } else {
+                } else if switches.contains(&name) {
                     flags.push((name.to_string(), None));
+                } else {
+                    let known = with_value.iter().chain(switches).copied();
+                    let mut message = format!("unknown option `--{name}`");
+                    if let Some(closest) = rift::check::suggest(name, known) {
+                        message.push_str(&format!("; did you mean `--{closest}`?"));
+                    }
+                    return Err(ArgError::Bad(message));
                 }
             } else {
                 positional.push(a.clone());
@@ -157,6 +180,25 @@ impl Args {
             .iter()
             .find(|(n, _)| n == name)
             .and_then(|(_, v)| v.as_deref())
+    }
+}
+
+/// Parses a command's options. `--help` prints the usage text instead of running.
+fn parse_args(
+    raw: &[String],
+    with_value: &[&str],
+    switches: &[&str],
+    keep_rest: bool,
+) -> Result<Option<Args>, String> {
+    let parsed = if keep_rest {
+        Args::parse_with_rest(raw, with_value, switches)
+    } else {
+        Args::parse(raw, with_value, switches)
+    };
+    match parsed {
+        Ok(args) => Ok(Some(args)),
+        Err(ArgError::Help) => print_text(USAGE).map(|_| None),
+        Err(ArgError::Bad(message)) => Err(message),
     }
 }
 
@@ -276,7 +318,15 @@ fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
 }
 
 fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse_with_rest(raw, &["threads", "entry", "record", "replay", "max-steps"])?;
+    let Some(args) = parse_args(
+        raw,
+        &["threads", "entry", "record", "replay", "max-steps"],
+        &["json"],
+        true,
+    )?
+    else {
+        return Ok(ExitCode::SUCCESS);
+    };
     let threads = args.num("threads", default_threads())?;
     let (ws, _) = Workspace::build(read_inputs(&args.positional)?, threads);
     let errors: Vec<Located> = user_diagnostics(&ws)
@@ -357,7 +407,9 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
 }
 
 fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &["threads"])?;
+    let Some(args) = parse_args(raw, &["threads"], &["json", "timing"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
     let threads = args.num("threads", default_threads())?;
     let inputs = read_inputs(&args.positional)?;
     let file_count = inputs.len();
@@ -431,13 +483,17 @@ fn project_dir(args: &Args) -> &Path {
 }
 
 fn cmd_mcp(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &[])?;
+    let Some(args) = parse_args(raw, &[], &[], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
     rift::mcp::serve_stdio(project_dir(&args))?;
     Ok(ExitCode::SUCCESS)
 }
 
 fn cmd_daemon(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &["threads", "idle-minutes"])?;
+    let Some(args) = parse_args(raw, &["threads", "idle-minutes"], &["stop"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
     let dir = project_dir(&args);
     if args.has("stop") {
         let mut client = rift::daemon::Client::connect(dir, false)?;
@@ -456,7 +512,9 @@ fn cmd_daemon(raw: &[String]) -> Result<ExitCode, String> {
 }
 
 fn cmd_gen(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &["defs", "out", "seed"])?;
+    let Some(args) = parse_args(raw, &["defs", "out", "seed"], &[], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
     let defs = args.num("defs", 10_000)?;
     let seed = args.num("seed", 1)? as u64;
     let out = args.value("out").ok_or("gen needs --out DIR")?;
@@ -471,7 +529,9 @@ fn cmd_gen(raw: &[String]) -> Result<ExitCode, String> {
 }
 
 fn cmd_bench(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &["defs", "edits", "threads"])?;
+    let Some(args) = parse_args(raw, &["defs", "edits", "threads"], &[], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
     let report = rift::bench::run(
         args.num("defs", 100_000)?,
         args.num("edits", 200)?,
@@ -559,7 +619,9 @@ fn fmt_files(
 }
 
 fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
-    let args = Args::parse(raw, &["threads"])?;
+    let Some(args) = parse_args(raw, &["threads"], &["check"], false)? else {
+        return Ok(ExitCode::SUCCESS);
+    };
     let threads = args.num("threads", default_threads())?;
     let start = Instant::now();
     let (roots, files) = fmt_files(&args.positional)?;
