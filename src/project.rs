@@ -344,9 +344,6 @@ pub struct Project {
     poisoned: std::cell::RefCell<Option<String>>,
 }
 
-/// Files in `.rift` that only Rift's own code writes. `write_rift_file` refuses them.
-const RESERVED: [&str; 4] = ["lock", "wal.log", "journal.jsonl", "state.json"];
-
 /// Records bigger than this together cause a checkpoint at the end of a commit.
 const WAL_LIMIT: u64 = 64 << 20;
 
@@ -680,27 +677,30 @@ impl Project {
                 // An earlier, interrupted recovery may have kept another version already.
                 // Every version keeps its own name; none is replaced.
                 let mut n = 0;
-                let saved = loop {
+                let file = loop {
                     let name = if n == 0 {
                         cname.to_string()
                     } else {
                         format!("{cname}.{n}")
                     };
                     match cdir.kind(&name).map_err(keep_err)? {
-                        None => break Some(name),
+                        None => {
+                            let file = cdir.create_new(&name).map_err(keep_err)?;
+                            (&file).write_all(text).map_err(keep_err)?;
+                            break file;
+                        }
+                        // Kept by an earlier recovery that may have failed before the copy
+                        // reached the disk; it is flushed again below.
                         Some(Kind::File) if cdir.read(&name).map_err(keep_err)? == *text => {
-                            break None;
+                            break cdir.open_regular(&name, false, false).map_err(keep_err)?;
                         }
                         _ => n += 1,
                     }
                 };
-                if let Some(name) = saved {
-                    let file = cdir.create_new(&name).map_err(keep_err)?;
-                    (&file).write_all(text).map_err(keep_err)?;
-                    wal::flush(&file).map_err(keep_err)?;
-                    self.rift.flush_path(&base).map_err(keep_err)?;
-                    wal::barrier(&file).map_err(keep_err)?;
-                }
+                // The copy is on the disk before the file it saves is replaced.
+                wal::flush(&file).map_err(keep_err)?;
+                self.rift.flush_path(&base).map_err(keep_err)?;
+                wal::barrier(&file).map_err(keep_err)?;
                 kept.push(rel.to_string());
             }
             let tmp = tmp_name(name, tag);
@@ -781,9 +781,13 @@ impl Project {
                 .map_err(|e| format!("cannot check `.rift/lock`: {e}"))?,
             None => false,
         };
-        if !held {
+        let same_dir = self
+            .dir
+            .is_child(".rift", &self.rift)
+            .map_err(|e| format!("cannot check `.rift`: {e}"))?;
+        if !held || !same_dir {
             return Err(
-                "`.rift/lock` was removed or replaced, so another process may write this project; Rift stopped writing. Open the project again."
+                "`.rift` or `.rift/lock` was removed or replaced, so another process may write this project; Rift stopped writing. Open the project again."
                     .into(),
             );
         }
@@ -830,7 +834,18 @@ impl Project {
             }
             Err(format!("cannot write the log: {e}"))
         };
-        // Anything after `wal_len` is left from a write that failed.
+        // The log ends where this project last left it. Anything longer is left from a
+        // write that failed; anything shorter means it was changed behind Rift's back,
+        // and appending there would leave a gap that hides the record.
+        let len = f
+            .metadata()
+            .map_err(|e| format!("cannot open the log: {e}"))?
+            .len();
+        if len < self.wal_len {
+            return Err(
+                "`.rift/wal.log` is shorter than Rift left it; open the project again".into(),
+            );
+        }
         if let Err(e) = f
             .set_len(self.wal_len)
             .and_then(|_| f.seek(SeekFrom::Start(self.wal_len)))
@@ -938,12 +953,17 @@ impl Project {
         if len != self.wal_len {
             return Err("`.rift/wal.log` was changed by another process".into());
         }
-        log.set_len(0)
-            .and_then(|_| wal::flush(&log))
-            .map_err(|e| format!("cannot empty the log: {e}"))?;
+        if let Err(e) = log.set_len(0) {
+            // The length is now unknown; appending at the wrong place could lose a record.
+            let why = format!("the log could not be emptied ({e})");
+            *self.poisoned.borrow_mut() = Some(why.clone());
+            return Err(why);
+        }
+        // Everything in the log is on the disk, so a log that comes back longer after a
+        // crash does no harm: recovery would only write the same text again.
         self.wal_len = 0;
         self.pending.clear();
-        Ok(())
+        wal::flush(&log).map_err(|e| format!("cannot flush the emptied log: {e}"))
     }
 
     /// Makes a checkpoint and saves revisions.
@@ -1131,11 +1151,15 @@ impl Project {
             .map_err(|e| format!("cannot read {rel}: {e}"))
     }
 
-    /// Writes a new file at `rel` inside `.rift`, replacing any file there. Rift's own
-    /// files (the lock, log, journal, and state) are refused.
+    /// Writes a new file at `rel` inside `.rift`, replacing any file there. Only
+    /// `daemon.json` and files in `traces/` may be written this way.
     pub fn write_rift_file(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {
-        let top = rel.split('/').next().unwrap_or("");
-        if RESERVED.contains(&top) || top.starts_with("state.json") || top == "recovered" {
+        // Only these: on a case-insensitive disk, other names can alias Rift's own files.
+        let allowed = rel == "daemon.json"
+            || rel
+                .strip_prefix("traces/")
+                .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+        if !allowed {
             return Err(format!(
                 "`.rift/{rel}` belongs to Rift and cannot be written"
             ));
@@ -2597,30 +2621,35 @@ fn formatted(op: Op) -> Op {
     }
 }
 
-/// The text without the whitespace that follows its last token or comment. A text that
-/// does not lex keeps everything but trailing blank lines: its trailing spaces may be
-/// inside an unfinished text literal.
-fn body_of(text: &str) -> &str {
-    if crate::lexer::lex(text).1.is_empty() {
-        text.trim_end()
-    } else {
-        text.trim_end_matches('\n')
-    }
+/// Whether the text lexes. Text that does not may end inside a token (an unfinished
+/// text literal, even one ending in `\`), so none of the whitespace at its end is
+/// spacing.
+fn lexes(text: &str) -> bool {
+    crate::lexer::lex(text).1.is_empty()
 }
 
-/// A definition followed by one blank line, or by one newline when it ends the file.
+/// The text without the whitespace after its last token or comment; all of it when the
+/// text does not lex.
+fn body_of(text: &str) -> &str {
+    if lexes(text) { text.trim_end() } else { text }
+}
+
+/// A definition followed by one blank line, or by one newline when it ends the file. A
+/// definition that does not lex is left as it is.
 fn spaced(text: &str, last: bool) -> String {
-    let mut t = body_of(text).to_string();
+    if !lexes(text) {
+        return text.to_string();
+    }
+    let mut t = text.trim_end().to_string();
     t.push_str(if last { "\n" } else { "\n\n" });
     t
 }
 
-/// Whether `text` already ends the way `spaced` would end it. Checked without lexing
-/// first, since nearly every definition passes.
+/// Whether `spaced` would leave `text` as it is. Checked without lexing first, since
+/// nearly every definition passes.
 fn is_spaced(text: &str, last: bool) -> bool {
     let want = if last { "\n" } else { "\n\n" };
-    let body = text.trim_end().len();
-    &text[body..] == want || text.len() == body_of(text).len() + want.len()
+    &text[text.trim_end().len()..] == want || !lexes(text)
 }
 
 fn separated(text: &str) -> String {

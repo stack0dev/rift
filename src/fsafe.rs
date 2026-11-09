@@ -250,6 +250,36 @@ impl Dir {
         Ok(())
     }
 
+    /// Whether the entry `name` in this directory is the directory `other` is open on. A
+    /// missing entry or a link is not.
+    pub fn is_child(&self, name: &str, other: &Dir) -> io::Result<bool> {
+        let c = component(name)?;
+        // SAFETY: `stat` is plain data; zeroed is a valid value.
+        let mut entry: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        let mut open: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: valid descriptor, C string, and out pointer.
+        let found = unsafe {
+            libc::fstatat(
+                self.raw(),
+                c.as_ptr(),
+                &mut entry,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if found < 0 {
+            let e = io::Error::last_os_error();
+            return if e.raw_os_error() == Some(libc::ENOENT) {
+                Ok(false)
+            } else {
+                Err(e)
+            };
+        }
+        // SAFETY: valid descriptor and out pointer.
+        check(unsafe { libc::fstat(other.raw(), &mut open) })?;
+        Ok(entry.st_dev == open.st_dev && entry.st_ino == open.st_ino)
+    }
+
     /// Pushes this directory's entries to the disk (see `wal::flush`).
     pub fn flush(&self) -> io::Result<()> {
         // SAFETY: valid descriptor.

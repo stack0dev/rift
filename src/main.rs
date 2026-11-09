@@ -31,7 +31,8 @@ Commands:
                       Write a generated program with about N definitions
   bench [--defs N] [--edits K]
                       Measure cold and incremental check latency
-  fmt [PATH...]       Format .rift files in place
+  fmt [PATH...]       Format .rift files in place. A path you name is opened as
+                      given; links found inside a directory are skipped.
       --check         Change nothing; list files that are not formatted
   guide               Print the agent guide for this version
   version             Print the version
