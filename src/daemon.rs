@@ -51,16 +51,18 @@ fn lock(p: &Mutex<Project>) -> std::sync::MutexGuard<'_, Project> {
 pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> {
     let root = canonical(root)?;
     let path = socket_path(&root);
-    if path.exists() {
-        if UnixStream::connect(&path).is_ok() {
-            return Err(format!(
-                "a daemon is already running for {}",
-                root.display()
-            ));
-        }
-        fs::remove_file(&path).map_err(|e| format!("cannot remove the old socket: {e}"))?;
+    if path.exists() && UnixStream::connect(&path).is_ok() {
+        return Err(format!(
+            "a daemon is already running for {}",
+            root.display()
+        ));
     }
     let project = Project::load(&root, threads)?;
+    // The project lock proves no other daemon serves this project, so a socket file
+    // here is left over from a daemon that died.
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| format!("cannot remove the old socket: {e}"))?;
+    }
     let listener = UnixListener::bind(&path)
         .map_err(|e| format!("cannot listen on {}: {e}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
@@ -204,6 +206,24 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
     }
 }
 
+/// Why a call got no answer from the daemon.
+#[derive(Debug)]
+pub enum CallError {
+    /// The request was not sent, so the daemon did not run it.
+    NotSent(String),
+    /// The request was sent and the connection failed before the answer came. The
+    /// daemon may or may not have run it.
+    NoAnswer(String),
+}
+
+impl CallError {
+    pub fn message(&self) -> &str {
+        match self {
+            CallError::NotSent(m) | CallError::NoAnswer(m) => m,
+        }
+    }
+}
+
 /// A connection to a project's daemon.
 pub struct Client {
     reader: BufReader<UnixStream>,
@@ -265,7 +285,7 @@ impl Client {
         tool: &str,
         args: &Json,
         client: &str,
-    ) -> Result<Result<Json, String>, String> {
+    ) -> Result<Result<Json, String>, CallError> {
         let id = self.next_id;
         self.next_id += 1;
         let req = Json::Object(vec![
@@ -274,16 +294,22 @@ impl Client {
             ("args".into(), args.clone()),
             ("client".into(), Json::Str(client.into())),
         ]);
-        writeln!(self.writer, "{req}").map_err(|e| format!("the daemon connection failed: {e}"))?;
+        let failed = |e: std::io::Error| format!("the daemon connection failed: {e}");
+        writeln!(self.writer, "{req}")
+            .and_then(|()| self.writer.flush())
+            .map_err(|e| CallError::NotSent(failed(e)))?;
         let mut line = String::new();
         let n = self
             .reader
             .read_line(&mut line)
-            .map_err(|e| format!("the daemon connection failed: {e}"))?;
+            .map_err(|e| CallError::NoAnswer(failed(e)))?;
         if n == 0 {
-            return Err("the daemon closed the connection".into());
+            return Err(CallError::NoAnswer(
+                "the daemon closed the connection".into(),
+            ));
         }
-        let resp = json::parse(&line).map_err(|e| format!("the daemon sent bad JSON: {e}"))?;
+        let resp = json::parse(&line)
+            .map_err(|e| CallError::NoAnswer(format!("the daemon sent bad JSON: {e}")))?;
         Ok(
             match (resp.get("ok"), resp.get("result"), resp.get("error")) {
                 (Some(Json::Bool(true)), Some(r), _) => Ok(r.clone()),

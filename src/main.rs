@@ -504,16 +504,22 @@ fn cmd_daemon(raw: &[String]) -> Result<ExitCode, String> {
     let dir = project_dir(&args);
     if args.has("stop") {
         let mut client = rift::daemon::Client::connect(dir, false)?;
-        client.call(
-            rift::daemon::SHUTDOWN,
-            &json::Json::Object(Vec::new()),
-            "cli",
-        )??;
+        client
+            .call(
+                rift::daemon::SHUTDOWN,
+                &json::Json::Object(Vec::new()),
+                "cli",
+            )
+            .map_err(|e| e.message().to_string())??;
         say!("stopped");
         return Ok(ExitCode::SUCCESS);
     }
     let threads = args.num("threads", default_threads())?;
-    let idle = std::time::Duration::from_secs(args.num("idle-minutes", 60)? as u64 * 60);
+    let minutes = args.num("idle-minutes", 60)? as u64;
+    if minutes == 0 {
+        return Err("--idle-minutes needs a number from 1".into());
+    }
+    let idle = std::time::Duration::from_secs(minutes.saturating_mul(60));
     rift::daemon::serve(dir, threads, idle)?;
     Ok(ExitCode::SUCCESS)
 }
