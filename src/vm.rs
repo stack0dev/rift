@@ -178,6 +178,21 @@ fn call_extern(
         "int_of_text" => Ok(text::parse_int(args[0].as_text())),
         "f64_of_text" => Ok(text::parse_f64(args[0].as_text())),
         "text_of_f64" => Ok(text::of_f64(args[0].as_f64())),
+        "int_add_checked" | "int_sub_checked" | "int_mul_checked" | "int_div_checked"
+        | "int_rem_checked" => {
+            let (a, b) = (args[0].as_int(), args[1].as_int());
+            let r = match name {
+                "int_add_checked" => a.checked_add(b),
+                "int_sub_checked" => a.checked_sub(b),
+                "int_mul_checked" => a.checked_mul(b),
+                "int_div_checked" => a.checked_div(b),
+                _ => a.checked_rem(b),
+            };
+            Ok(match r {
+                Some(v) => Value::variant(0, vec![Value::Int(v)]),
+                None => Value::variant(1, Vec::new()),
+            })
+        }
         "f64_of_int" => Ok(Value::F64(args[0].as_int() as f64)),
         "int_of_f64" => text::int_of_f64(args[0].as_f64()),
         "list_length" => Ok(Value::Int(args[0].as_list().len() as i64)),

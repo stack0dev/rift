@@ -44,25 +44,11 @@ effects { io, fs, env }
   const totals = counts
   const words = map_keys<Text, I64>(totals)
   const by_count = list_sort_by_keys<Text, I64>(words, list_map<Text, I64>(words, fn(w: Text) -> I64 {
-    match map_get<Text, I64>(totals, w) {
-      Some(n) => return -n
-      None => return 0
-    }
+    return -map_get_or<Text, I64>(totals, w, 0)
   }))
-  for w in list_slice<Text>(by_count, 0, min(top, list_length<Text>(by_count))) {
-    match map_get<Text, I64>(totals, w) {
-      Some(n) => print(text_of_int(n) + " " + w)
-      None => {
-      }
-    }
+  for w in list_slice<Text>(by_count, 0, int_min(top, list_length<Text>(by_count))) {
+    print(text_of_int(map_get_or<Text, I64>(totals, w, 0)) + " " + w)
   }
-}
-
-function min(a: I64, b: I64) -> I64 {
-  if a < b {
-    return a
-  }
-  return b
 }
 
 /// Adds the words in `text` to `counts`. A word is a run of letters, digits, or
@@ -85,10 +71,7 @@ function count_words(counts: Map<Text, I64>, text: Text) -> Map<Text, I64> {
 }
 
 function add_word(counts: Map<Text, I64>, word: Text) -> Map<Text, I64> {
-  match map_get<Text, I64>(counts, word) {
-    Some(n) => return map_set<Text, I64>(counts, word, n + 1)
-    None => return map_set<Text, I64>(counts, word, 1)
-  }
+  return map_set<Text, I64>(counts, word, map_get_or<Text, I64>(counts, word, 0) + 1)
 }
 
 function is_word_char(c: Text) -> Bool {

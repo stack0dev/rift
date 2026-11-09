@@ -1094,6 +1094,8 @@ struct BodyCk<'a> {
     lambdas: Vec<LambdaFrame>,
     /// Checking a `requires` or `ensures` condition, outside any function value.
     in_contract: bool,
+    /// The starts of the statements being checked, innermost last.
+    stmt_starts: Vec<u32>,
 }
 
 /// A function value whose body is being checked.
@@ -1105,6 +1107,10 @@ struct LambdaFrame {
     /// Enclosing locals the body reads, in first-read order.
     captures: Vec<Box<str>>,
     reported_effects: u8,
+    /// Reads of enclosing `var`s, which a function value cannot capture (`CLO001`).
+    var_reads: Vec<(Box<str>, Span)>,
+    /// The start of the enclosing statement that creates the value.
+    stmt_start: Option<u32>,
 }
 
 /// Checks one function body against the signatures it uses. `text` is the definition's
@@ -1141,6 +1147,7 @@ pub fn check_body<'a>(
         loops: 0,
         lambdas: Vec::new(),
         in_contract: false,
+        stmt_starts: Vec::new(),
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -1769,15 +1776,15 @@ impl<'a> BodyCk<'a> {
         let ty = self.locals[i].ty.clone();
         if self.lambdas.last().is_some_and(|f| f.base > i) {
             if self.locals[i].mutable {
-                let msg = format!(
-                    "a function value cannot read `{}`, a `var`; copy it to a `const` first",
-                    n.text
-                );
-                self.err(
-                    Diag::error("CLO001", msg, n.span)
-                        .note("a function value copies what it reads when it is created, so it reads only constants"),
-                );
-                return Some(Ty::Error);
+                // Reported when the outermost function value that reads it ends, with
+                // a repair that copies the variable to a constant before it.
+                let outer = self
+                    .lambdas
+                    .iter_mut()
+                    .find(|f| f.base > i)
+                    .expect("checked above");
+                outer.var_reads.push((n.text.clone(), n.span));
+                return Some(ty);
             }
             for f in self.lambdas.iter_mut().filter(|f| f.base > i) {
                 if !f.captures.iter().any(|c| **c == *n.text) {
@@ -1884,6 +1891,8 @@ impl<'a> BodyCk<'a> {
             effects,
             captures: Vec::new(),
             reported_effects: 0,
+            var_reads: Vec::new(),
+            stmt_start: self.stmt_starts.last().copied(),
         });
         let loops = std::mem::replace(&mut self.loops, 0);
         let contract = std::mem::replace(&mut self.in_contract, false);
@@ -1900,12 +1909,66 @@ impl<'a> BodyCk<'a> {
         }
         self.drop_locals(base);
         let frame = self.lambdas.pop().expect("pushed above");
+        self.report_var_reads(&frame);
         self.ann.captures.insert(at.0, frame.captures);
         Ty::Fn(Box::new(FnTy {
             params,
             ret,
             effects,
         }))
+    }
+
+    /// Reports the `var`s a function value reads, one `CLO001` per variable. The repair
+    /// copies the variable to `NAME_now` on a line before the statement that creates
+    /// the value, and reads the copy instead.
+    fn report_var_reads(&mut self, frame: &LambdaFrame) {
+        let mut names: Vec<&str> = Vec::new();
+        for (n, _) in &frame.var_reads {
+            if !names.contains(&&**n) {
+                names.push(n);
+            }
+        }
+        for name in names {
+            let spans: Vec<Span> = frame
+                .var_reads
+                .iter()
+                .filter(|(n, _)| **n == *name)
+                .map(|(_, s)| *s)
+                .collect();
+            let msg = format!(
+                "a function value cannot read `{name}`, a `var`; copy it to a `const` first"
+            );
+            let mut d = Diag::error("CLO001", msg, spans[0]).note(
+                "a function value copies what it reads when it is created, so it reads only constants",
+            );
+            let copy = format!("{name}_now");
+            if self.local(&copy).is_none()
+                && let Some(start) = frame.stmt_start
+                && let Some((line_start, indent)) = self.line_of(start)
+            {
+                let mut edits = vec![Edit::def(
+                    Span::new(line_start, line_start),
+                    format!("{indent}const {copy} = {name}\n"),
+                )];
+                edits.extend(spans.iter().map(|s| Edit::def(*s, copy.clone())));
+                d = d.repair(Repair::new(
+                    "copy_to_const",
+                    format!("Copy `{name}` to `const {copy}` before the function value"),
+                    edits,
+                ));
+            }
+            self.err(d);
+        }
+    }
+
+    /// The start of the line holding `at` and its indentation, when only indentation
+    /// comes before `at` on that line, so a new line can go above it.
+    fn line_of(&self, at: u32) -> Option<(usize, &'a str)> {
+        let text = self.text;
+        let at = (at as usize).min(text.len());
+        let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let before = &text[line_start..at];
+        before.trim().is_empty().then_some((line_start, before))
     }
 
     /// The return type of the function or function value whose body is being checked.
@@ -2605,7 +2668,9 @@ impl<'a> BodyCk<'a> {
                 self.err(Diag::error("RET002", msg, s.span()));
                 break;
             }
+            self.stmt_starts.push(s.span().start);
             exit = self.stmt(s);
+            self.stmt_starts.pop();
             prev = Some(s);
         }
         self.drop_locals(mark);

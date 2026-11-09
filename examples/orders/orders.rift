@@ -107,37 +107,20 @@ function summarize(orders: List<Order>) -> Json {
   var totals = map_empty<Text, F64>()
   for order in orders {
     const c = order.customer
-    match map_get<Text, I64>(counts, c) {
-      Some(n) => counts = map_set<Text, I64>(counts, c, n + 1)
-      None => counts = map_set<Text, I64>(counts, c, 1)
-    }
-    match map_get<Text, F64>(totals, c) {
-      Some(t) => totals = map_set<Text, F64>(totals, c, t + order.total)
-      None => totals = map_set<Text, F64>(totals, c, order.total)
-    }
+    counts = map_set<Text, I64>(counts, c, map_get_or<Text, I64>(counts, c, 0) + 1)
+    totals = map_set<Text, F64>(totals, c, map_get_or<Text, F64>(totals, c, 0.0) + order.total)
   }
   const final_totals = totals
   const final_counts = counts
   const customers = map_keys<Text, F64>(final_totals)
   const ranked = list_sort_by_keys<Text, F64>(customers, list_map<Text, F64>(customers, fn(c: Text) -> F64 {
-    match map_get<Text, F64>(final_totals, c) {
-      Some(t) => return -t
-      None => return 0.0
-    }
+    return -map_get_or<Text, F64>(final_totals, c, 0.0)
   }))
   return Json.Array(list_map<Text, Json>(ranked, fn(c: Text) -> Json {
     var fields = map_empty<Text, Json>()
     fields = map_set<Text, Json>(fields, "customer", Json.Text(c))
-    match map_get<Text, I64>(final_counts, c) {
-      Some(n) => fields = map_set<Text, Json>(fields, "orders", Json.Int(n))
-      None => {
-      }
-    }
-    match map_get<Text, F64>(final_totals, c) {
-      Some(t) => fields = map_set<Text, Json>(fields, "total", Json.Float(t))
-      None => {
-      }
-    }
+    fields = map_set<Text, Json>(fields, "orders", Json.Int(map_get_or<Text, I64>(final_counts, c, 0)))
+    fields = map_set<Text, Json>(fields, "total", Json.Float(map_get_or<Text, F64>(final_totals, c, 0.0)))
     return Json.Object(fields)
   }))
 }

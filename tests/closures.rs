@@ -232,3 +232,25 @@ fn mapping_a_million_elements_is_fast() {
         start.elapsed()
     );
 }
+
+#[test]
+fn reading_a_var_has_a_repair_that_copies_it_to_a_constant() {
+    let src = module(
+        "function f(xs: List<I64>) -> List<I64> {\n  var counts = map_empty<I64, I64>()\n  counts = map_set<I64, I64>(counts, 1, 10)\n  if true {\n    const out = list_map<I64, I64>(xs, fn(x: I64) -> I64 {\n      return map_get_or<I64, I64>(counts, x, 0) + list_length<I64>(xs) + map_size<I64, I64>(counts)\n    })\n    return out\n  }\n  return xs\n}\n",
+    );
+    let fixed = repair_fixes(&[("t.rift", &src)], "CLO001");
+    let text = &fixed[0].1;
+    assert!(
+        text.contains("  if true {\n    const counts_now = counts\n    const out = list_map<I64, I64>(xs, fn(x: I64) -> I64 {\n      return map_get_or<I64, I64>(counts_now, x, 0) + list_length<I64>(xs) + map_size<I64, I64>(counts_now)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_var_read_in_a_one_line_match_arm_has_no_line_to_copy_on() {
+    let items = "function f(o: Option<I64>) -> I64 {\n  var n = 1\n  n = 2\n  match o {\n    Some(_) => n = list_fold<I64, I64>([1], 0, fn(a: I64, b: I64) -> I64 { return a + b + n })\n    None => {\n    }\n  }\n  return n\n}\n";
+    let ws = build(&[("t.rift", &module(items))]);
+    let found: Vec<_> = diags_of(&ws).into_iter().filter(|d| d.code == "CLO001").collect();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].repairs.is_empty());
+}

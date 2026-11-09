@@ -151,28 +151,31 @@ function parse_unary(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
 function eval(e: Expr) -> Result<I64, Text> {
   match e {
     Expr.Lit(n) => return Ok(n)
-    Expr.Neg(inner) => return Ok(-eval(inner)?)
+    Expr.Neg(inner) => return apply("-", 0, eval(inner)?)
     Expr.Bin(op, l, r) => return apply(op, eval(l)?, eval(r)?)
   }
 }
 
 function apply(op: Text, a: I64, b: I64) -> Result<I64, Text> {
+  const result = match_op(op, a, b)
+  match result {
+    Some(n) => return Ok(n)
+    None => {
+      if (op == "/" || op == "%") && b == 0 {
+        return Err("division by zero")
+      }
+      return Err("the result does not fit in I64")
+    }
+  }
+}
+
+/// The result of `a op b`, or `None` when there is none or it does not fit in I64.
+function match_op(op: Text, a: I64, b: I64) -> Option<I64> {
   match op {
-    "+" => return Ok(a + b)
-    "-" => return Ok(a - b)
-    "*" => return Ok(a * b)
-    "/" => {
-      if b == 0 {
-        return Err("division by zero")
-      }
-      return Ok(a / b)
-    }
-    "%" => {
-      if b == 0 {
-        return Err("division by zero")
-      }
-      return Ok(a % b)
-    }
-    other => return Err("unknown operator " + other)
+    "+" => return int_add_checked(a, b)
+    "-" => return int_sub_checked(a, b)
+    "*" => return int_mul_checked(a, b)
+    "/" => return int_div_checked(a, b)
+    _ => return int_rem_checked(a, b)
   }
 }

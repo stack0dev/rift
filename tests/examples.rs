@@ -89,11 +89,11 @@ fn calc_evaluates_lines() {
     let (out, _, status) = run(
         "calc",
         &[],
-        "1 + 2 * 3\n(1 + 2) * -3\n10 / (5 - 5)\n2 *\n7 % 4 - -1\n\nx\n",
+        "1 + 2 * 3\n(1 + 2) * -3\n10 / (5 - 5)\n2 *\n7 % 4 - -1\n\nx\n9223372036854775807 + 1\n-(-9223372036854775807 - 1)\n",
     );
     assert_eq!(status, Some(0));
     assert_eq!(
         out,
-        "7\n-9\nerror: division by zero\nerror: the expression ends too early\n4\nerror: unexpected character `x`\n"
+        "7\n-9\nerror: division by zero\nerror: the expression ends too early\n4\nerror: unexpected character `x`\nerror: the result does not fit in I64\nerror: the result does not fit in I64\n"
     );
 }

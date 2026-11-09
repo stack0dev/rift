@@ -440,6 +440,22 @@ extern function text_of_codes(codes: List<I64>) -> Text
   `text_join` once.
 
 ```rift
+function int_min(a: I64, b: I64) -> I64
+function int_max(a: I64, b: I64) -> I64
+function int_abs(a: I64) -> I64
+extern function int_add_checked(a: I64, b: I64) -> Option<I64>
+extern function int_sub_checked(a: I64, b: I64) -> Option<I64>
+extern function int_mul_checked(a: I64, b: I64) -> Option<I64>
+extern function int_div_checked(a: I64, b: I64) -> Option<I64>
+extern function int_rem_checked(a: I64, b: I64) -> Option<I64>
+```
+
+- `+`, `-`, `*`, `/`, and `%` stop the program when the result does not fit. The
+  `_checked` functions return `None` instead, and also for division by zero. The
+  smallest I64 divided by -1, and its remainder, do not fit.
+- `int_abs` stops the program for the smallest I64.
+
+```rift
 extern function int_of_text(value: Text) -> Option<I64>
 extern function f64_of_text(value: Text) -> Option<F64>
 extern function text_of_f64(value: F64) -> Text
@@ -512,6 +528,7 @@ extern function map_has<K, V>(map: Map<K, V>, key: K) -> Bool
 extern function map_set<K, V>(map: Map<K, V>, key: K, value: V) -> Map<K, V>
 extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>
 extern function map_keys<K, V>(map: Map<K, V>) -> List<K>
+function map_get_or<K, V>(map: Map<K, V>, key: K, default: V) -> V
 extern function map_values<K, V>(map: Map<K, V>) -> List<V>
 ```
 
@@ -682,7 +699,7 @@ result that does not have the effect's return type stops the program with an err
 | EFF001 | Missing effect |
 | EFF002 | Unknown effect |
 | EFF003 | Effect listed twice |
-| CLO001 | Function value reads a `var` or changes a variable of the enclosing function |
+| CLO001 | Function value reads a `var` or changes a variable of the enclosing function. Repair for a read: copy the `var` to a `const` first |
 | MAT001 | `match` does not cover every case |
 | MAT002 | Pattern does not fit the value |
 | MAT003 | Case already covered |

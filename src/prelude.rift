@@ -65,6 +65,46 @@ type ProcessOutput = record {
 extern function process_run(program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
 effects { process }
 
+/// The smaller of two integers.
+function int_min(a: I64, b: I64) -> I64 {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+/// The larger of two integers.
+function int_max(a: I64, b: I64) -> I64 {
+  if a > b {
+    return a
+  }
+  return b
+}
+
+/// The integer without its sign. Stops the program for the smallest I64, whose
+/// positive value does not fit.
+function int_abs(a: I64) -> I64 {
+  if a < 0 {
+    return -a
+  }
+  return a
+}
+
+/// `a + b`, or `None` when the result does not fit in I64.
+extern function int_add_checked(a: I64, b: I64) -> Option<I64>
+
+/// `a - b`, or `None` when the result does not fit in I64.
+extern function int_sub_checked(a: I64, b: I64) -> Option<I64>
+
+/// `a * b`, or `None` when the result does not fit in I64.
+extern function int_mul_checked(a: I64, b: I64) -> Option<I64>
+
+/// `a / b`, or `None` when `b` is 0 or the result does not fit in I64.
+extern function int_div_checked(a: I64, b: I64) -> Option<I64>
+
+/// `a % b`, or `None` when `b` is 0 or the result does not fit in I64.
+extern function int_rem_checked(a: I64, b: I64) -> Option<I64>
+
 /// Format an integer as decimal text.
 extern function text_of_int(value: I64) -> Text
 
@@ -199,6 +239,14 @@ extern function map_set<K, V>(map: Map<K, V>, key: K, value: V) -> Map<K, V>
 
 /// The map without an entry for `key`.
 extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>
+
+/// The value for `key`, or `default` when the map has no entry for it.
+function map_get_or<K, V>(map: Map<K, V>, key: K, default: V) -> V {
+  match map_get<K, V>(map, key) {
+    Some(value) => return value
+    None => return default
+  }
+}
 
 /// The keys, in the order they were first set.
 extern function map_keys<K, V>(map: Map<K, V>) -> List<K>
