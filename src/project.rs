@@ -2118,7 +2118,7 @@ impl Project {
 
     /// Every parameter, variable, and pattern binding name in a function.
     fn local_names(&self, id: SymbolId) -> std::collections::HashSet<String> {
-        use crate::ast::{Block, Else, PatKind, Stmt};
+        use crate::ast::{Block, Else, Stmt};
         fn walk(b: &Block, out: &mut std::collections::HashSet<String>) {
             for st in &b.stmts {
                 match st {
@@ -2146,9 +2146,7 @@ impl Project {
                     }
                     Stmt::Match { arms, .. } => {
                         for arm in arms {
-                            if let PatKind::Ctor { binds, .. } = &arm.pat.kind {
-                                out.extend(binds.iter().map(|b| b.text.to_string()));
-                            }
+                            out.extend(arm.pat.binds().iter().map(|b| b.text.to_string()));
                             walk(&arm.body, out);
                         }
                     }

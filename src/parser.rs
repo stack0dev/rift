@@ -777,11 +777,60 @@ impl<'a> P<'a> {
     }
 
     fn pattern(&mut self) -> PResult<Pattern> {
-        let first = self.ident("a pattern such as `Some(x)`, `Kind.Empty`, or `_`")?;
+        self.nested(|p| p.pattern_inner())
+    }
+
+    fn pattern_inner(&mut self) -> PResult<Pattern> {
+        let t = self.tok();
+        let literal = |kind| Ok(Pattern { kind, span: t.span });
+        match t.tok {
+            Tok::Int => {
+                self.bump();
+                return literal(PatKind::Int {
+                    value: self.int_value(t)?,
+                    negative: false,
+                });
+            }
+            Tok::Minus => {
+                self.bump();
+                let n = self.tok();
+                if n.tok != Tok::Int {
+                    return Err(self.unexpected("an integer right after `-`"));
+                }
+                self.bump();
+                return Ok(Pattern {
+                    kind: PatKind::Int {
+                        value: self.int_value(n)?,
+                        negative: true,
+                    },
+                    span: t.span.to(n.span),
+                });
+            }
+            Tok::Text => {
+                self.bump();
+                return literal(PatKind::Text(unescape(self.src(t), t.span)?));
+            }
+            Tok::Kw(Kw::True) => {
+                self.bump();
+                return literal(PatKind::Bool(true));
+            }
+            Tok::Kw(Kw::False) => {
+                self.bump();
+                return literal(PatKind::Bool(false));
+            }
+            _ => {}
+        }
+        let first = self.ident("a pattern such as `Some(x)`, `Kind.Empty`, `name`, `0`, or `_`")?;
         if &*first.text == "_" {
             return Ok(Pattern {
                 kind: PatKind::Wild,
                 span: first.span,
+            });
+        }
+        if !self.at(Tok::Dot) && !self.at(Tok::LParen) && !is_upper(&first.text) {
+            return Ok(Pattern {
+                span: first.span,
+                kind: PatKind::Bind(first),
             });
         }
         let start = first.span;
@@ -790,11 +839,11 @@ impl<'a> P<'a> {
             path.push(self.ident("a variant name")?);
         }
         let mut end = path.last().expect("path is not empty").span;
-        let mut binds = Vec::new();
+        let mut args = Vec::new();
         if self.eat(Tok::LParen) {
             while !self.at(Tok::RParen) {
-                self.room_for(binds.len())?;
-                binds.push(self.ident("a binding name")?);
+                self.room_for(args.len())?;
+                args.push(self.pattern()?);
                 if !self.eat(Tok::Comma) {
                     break;
                 }
@@ -802,7 +851,7 @@ impl<'a> P<'a> {
             end = self.expect(Tok::RParen, "`,` or `)`")?.span;
         }
         Ok(Pattern {
-            kind: PatKind::Ctor { path, binds },
+            kind: PatKind::Ctor { path, args },
             span: start.to(end),
         })
     }
@@ -959,22 +1008,18 @@ impl<'a> P<'a> {
         self.push(ExprKind::Record { ty, fields }, span)
     }
 
+    /// The value of an integer literal token.
+    fn int_value(&self, t: Token) -> PResult<u64> {
+        let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();
+        digits
+            .parse::<u64>()
+            .map_err(|_| Diag::error("SYN004", "integer literal is too large", t.span))
+    }
+
     fn primary(&mut self, _nr: bool) -> PResult<ExprId> {
         let t = self.tok();
         let kind = match t.tok {
-            Tok::Int => {
-                let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();
-                match digits.parse::<u64>() {
-                    Ok(v) => ExprKind::Int(v),
-                    Err(_) => {
-                        return Err(Diag::error(
-                            "SYN004",
-                            "integer literal is too large",
-                            t.span,
-                        ));
-                    }
-                }
-            }
+            Tok::Int => ExprKind::Int(self.int_value(t)?),
             Tok::Float => {
                 let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();
                 ExprKind::Float(digits.parse::<f64>().unwrap_or(0.0))

@@ -89,10 +89,13 @@ fn a_bad_character_does_not_make_callers_report_an_unknown_name() {
     assert_eq!(codes(src), vec!["SYN003"]);
 }
 
+/// Integers can be matched since literal patterns were added; `F64` still cannot.
 #[test]
-fn a_wildcard_only_match_on_a_number_is_rejected() {
-    let src = "module t\n\nfunction f(x: I64) -> I64\n{\n  match x {\n    _ => return 1\n  }\n}\n";
+fn a_wildcard_only_match_on_a_float_is_rejected() {
+    let src = "module t\n\nfunction f(x: F64) -> I64\n{\n  match x {\n    _ => return 1\n  }\n}\n";
     assert_eq!(codes(src), vec!["MAT002"]);
+    let src = "module t\n\nfunction f(x: I64) -> I64\n{\n  match x {\n    _ => return 1\n  }\n}\n";
+    assert_eq!(codes(src), Vec::<&str>::new());
 }
 
 #[test]

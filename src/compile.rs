@@ -581,6 +581,90 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// Pushes the value at `path` inside the match temporary: each step takes one value
+    /// out of a case.
+    fn load_path(&mut self, tmp: u32, path: &[u16], span: Span) {
+        self.emit(Op::Load(tmp), span);
+        for &i in path {
+            self.emit(Op::Payload(i), span);
+        }
+    }
+
+    /// Emits the tests of `pat`, outer cases first, so a value is read only after its
+    /// case is known. Each failed test jumps to a jump in `fails`.
+    fn pattern_tests(
+        &mut self,
+        pat: &Pattern,
+        tmp: u32,
+        path: &mut Vec<u16>,
+        fails: &mut Vec<usize>,
+    ) {
+        let span = pat.span;
+        match &pat.kind {
+            PatKind::Wild | PatKind::Bind(_) => return,
+            PatKind::Ctor { args, .. } => {
+                let tag = *self
+                    .ann
+                    .patterns
+                    .get(&span.start)
+                    .expect("the checker records every pattern's tag");
+                self.load_path(tmp, path, span);
+                self.emit(Op::TagIs(tag), span);
+                fails.push(self.emit(Op::JumpIfFalse(0), span));
+                for (i, a) in args.iter().enumerate() {
+                    path.push(i as u16);
+                    self.pattern_tests(a, tmp, path, fails);
+                    path.pop();
+                }
+                return;
+            }
+            PatKind::Int { value, negative } => {
+                self.load_path(tmp, path, span);
+                // A `U64` above `i64::MAX` is stored as its bit pattern.
+                let v = if *negative {
+                    (*value as i128).wrapping_neg() as i64
+                } else {
+                    *value as i64
+                };
+                self.constant(Value::Int(v), span);
+            }
+            PatKind::Text(t) => {
+                self.load_path(tmp, path, span);
+                self.constant(Value::text(t), span);
+            }
+            PatKind::Bool(b) => {
+                self.load_path(tmp, path, span);
+                self.emit(if *b { Op::True } else { Op::False }, span);
+            }
+        }
+        self.emit(Op::Eq, span);
+        fails.push(self.emit(Op::JumpIfFalse(0), span));
+    }
+
+    /// Stores each value that `pat` binds in a new local.
+    fn pattern_binds(&mut self, pat: &'a Pattern, tmp: u32, path: &mut Vec<u16>) {
+        match &pat.kind {
+            PatKind::Bind(n) => {
+                self.load_path(tmp, path, n.span);
+                let clear = self
+                    .ann
+                    .bindings
+                    .get(&n.span.start)
+                    .is_none_or(may_hold_list);
+                let slot = self.declare(&n.text, clear);
+                self.emit(Op::Store(slot), n.span);
+            }
+            PatKind::Ctor { args, .. } => {
+                for (i, a) in args.iter().enumerate() {
+                    path.push(i as u16);
+                    self.pattern_binds(a, tmp, path);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], span: Span) {
         let outer = self.scope.len();
         self.expr(scrut);
@@ -590,36 +674,14 @@ impl<'a> Gen<'a> {
         for arm in arms {
             let mark = self.scope.len();
             let pspan = arm.pat.span;
-            let mut to_next = None;
-            if let PatKind::Ctor { binds, .. } = &arm.pat.kind {
-                let tag = *self
-                    .ann
-                    .patterns
-                    .get(&pspan.start)
-                    .expect("the checker records every pattern's tag");
-                self.emit(Op::Load(tmp), pspan);
-                self.emit(Op::TagIs(tag), pspan);
-                to_next = Some(self.emit(Op::JumpIfFalse(0), pspan));
-                for (i, b) in binds.iter().enumerate() {
-                    if &*b.text == "_" {
-                        continue;
-                    }
-                    self.emit(Op::Load(tmp), b.span);
-                    self.emit(Op::Payload(i as u16), b.span);
-                    let clear = self
-                        .ann
-                        .bindings
-                        .get(&b.span.start)
-                        .is_none_or(may_hold_list);
-                    let slot = self.declare(&b.text, clear);
-                    self.emit(Op::Store(slot), b.span);
-                }
-            }
+            let mut fails = Vec::new();
+            self.pattern_tests(&arm.pat, tmp, &mut Vec::new(), &mut fails);
+            self.pattern_binds(&arm.pat, tmp, &mut Vec::new());
             self.block(&arm.body);
             self.end_scope(mark, pspan);
             to_end.push(self.emit(Op::Jump(0), pspan));
-            if let Some(j) = to_next {
-                let next = self.here();
+            let next = self.here();
+            for j in fails {
                 self.patch(j, next);
             }
         }

@@ -259,7 +259,8 @@ const _ = text_length(name)      // discard a result on purpose
 
 ## Match
 
-`match` works on unions, `Option`, and `Result`. It must cover every case.
+`match` works on unions, `Option`, `Result`, `Bool`, integers, and `Text`. It must
+cover every case.
 
 ```rift
 match error {
@@ -275,13 +276,35 @@ match find(id) {
   Some(item) => print(item.name)
   None => print("none")
 }
+
+match json_parse(text) {
+  Ok(Json.Object(fields)) => print(text_of_int(map_size<Text, Json>(fields)))
+  Ok(_) => print("another value")
+  Err(message) => print(message)
+}
+
+match command {
+  "add" => add()
+  "remove" => remove()
+  other => print("unknown command: " + other)
+}
 ```
 
-- Write the union name in each pattern: `ReadError.Missing`, not `Missing`.
-- Bind each value of a case, or use `_`: `Kind.Named(_, count)`.
-- `_ => { ... }` covers the remaining cases.
+- A pattern is one of:
+  - a case with a pattern for each of its values: `Some(Json.Int(n))`,
+    `Kind.Named(_, 0)`;
+  - a lower-case name, which matches anything and binds it;
+  - `_`, which matches anything;
+  - a literal: `true`, `false`, an integer such as `-1`, or a text such as `"add"`.
+- Write the union name in each case: `ReadError.Missing`, not `Missing`.
+- Arms are tried in order. The first arm that matches runs.
+- A `match` on integers or `Text` needs an arm with `_` or a name, because literals
+  cannot list every value.
+- An arm that can never run, because earlier arms match all its values, is error
+  `MAT003`.
 - An arm body is a block, or one statement.
-- Error `MAT001` includes a repair that adds the missing arms.
+- Error `MAT001` names the missing values, such as `Some(Shape.Circle(_))`, and
+  includes a repair that adds arms for them.
 
 ## Expressions
 
@@ -596,8 +619,9 @@ result that does not have the effect's return type stops the program with an err
 | MAT001 | `match` does not cover every case |
 | MAT002 | Pattern does not fit the value |
 | MAT003 | Case already covered |
-| MAT004 | Pattern binds the wrong number of values |
+| MAT004 | Pattern has the wrong number of values |
 | MAT005 | Pattern is missing the union name |
+| MAT006 | `match` is too complex to check; split it |
 | RET001 | Function can end without returning a value |
 | RET002 | Code after `return`, `break`, or `continue` never runs |
 | LOP001 | `break` or `continue` outside a loop |

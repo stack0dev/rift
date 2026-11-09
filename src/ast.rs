@@ -171,11 +171,37 @@ pub struct Pattern {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PatKind {
     Wild,
-    /// `Some(x)`, `Kind.Empty`, `Kind.Named(a, b)`, or `other.Kind.Empty`.
+    /// A lower-case name: matches any value and binds it.
+    Bind(Ident),
+    /// An integer literal, written with an optional `-`.
+    Int {
+        value: u64,
+        negative: bool,
+    },
+    Text(Box<str>),
+    Bool(bool),
+    /// `Some(p)`, `Kind.Empty`, `Kind.Named(a, _)`, or `other.Kind.Empty`. Each value of
+    /// the case matches its own pattern.
     Ctor {
         path: Vec<Ident>,
-        binds: Vec<Ident>,
+        args: Vec<Pattern>,
     },
+}
+
+impl Pattern {
+    /// The names this pattern binds, in written order.
+    pub fn binds(&self) -> Vec<&Ident> {
+        let mut out = Vec::new();
+        let mut todo = vec![self];
+        while let Some(p) = todo.pop() {
+            match &p.kind {
+                PatKind::Bind(n) => out.push(n),
+                PatKind::Ctor { args, .. } => todo.extend(args.iter().rev()),
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

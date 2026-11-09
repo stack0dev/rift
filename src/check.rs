@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
+use crate::exhaust::{Case, Coverage, Lit, Pat, WITNESS_LIMIT};
 use crate::lexer::Tok;
 use crate::span::Span;
 
@@ -968,7 +969,8 @@ enum Scrutinee<'a> {
     Result(Ty, Ty),
     /// The scrutinee already has an error.
     Unknown,
-    Other(Ty),
+    /// A type without cases to match.
+    Other,
 }
 
 /// A variant written as `Union.Variant` or `module.Union.Variant`.
@@ -2461,10 +2463,10 @@ impl<'a> BodyCk<'a> {
             Ty::Result(a, b) => Scrutinee::Result(*a, *b),
             Ty::Named(id, args) => match self.r.iface(id) {
                 Some(Iface::Union { variants, .. }) => Scrutinee::Union { id, args, variants },
-                Some(_) => Scrutinee::Other(Ty::Named(id, args)),
+                Some(_) => Scrutinee::Other,
                 None => Scrutinee::Unknown,
             },
-            other => Scrutinee::Other(other),
+            _ => Scrutinee::Other,
         }
     }
 
@@ -2479,7 +2481,7 @@ impl<'a> BodyCk<'a> {
         match sc {
             Scrutinee::Unknown => None,
             // Reported once, in `match_stmt`.
-            Scrutinee::Other(_) => None,
+            Scrutinee::Other => None,
             Scrutinee::Option(t) => match (path.len(), &*last.text) {
                 (1, "Some") => Some((0, vec![t.clone()])),
                 (1, "None") => Some((1, Vec::new())),
@@ -2571,128 +2573,229 @@ impl<'a> BodyCk<'a> {
 
     fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> Exit {
         let st = self.expr(scrut, None);
-        let sc = self.scrutinee(st);
-        if let Scrutinee::Other(t) = &sc {
+        let matchable = match &st {
+            Ty::Error | Ty::Bool | Ty::Text | Ty::Int(_) | Ty::Option(_) | Ty::Result(..) => true,
+            Ty::Named(..) => !matches!(self.scrutinee(st.clone()), Scrutinee::Other),
+            _ => false,
+        };
+        if !matchable {
             let msg = format!(
-                "cannot match on `{}`; `match` works on unions, `Option`, and `Result`",
-                self.show(t)
+                "cannot match on `{}`; `match` works on unions, `Option`, `Result`, `Bool`, integers, and `Text`",
+                self.show(&st)
             );
             self.err(Diag::error("MAT002", msg, self.ex(scrut).span));
         }
-        let cases: Vec<(String, usize)> = match &sc {
-            Scrutinee::Union { id, variants, .. } => {
-                let q = self.qualified(*id);
-                variants
-                    .iter()
-                    .map(|(n, p)| (format!("{q}.{n}"), p.len()))
-                    .collect()
-            }
-            Scrutinee::Option(_) => vec![("Some".into(), 1), ("None".into(), 0)],
-            Scrutinee::Result(..) => vec![("Ok".into(), 1), ("Err".into(), 1)],
-            _ => Vec::new(),
-        };
-        let mut covered = vec![false; cases.len()];
-        let mut wild = false;
+        let pat_ty = if matchable { st.clone() } else { Ty::Error };
+        let mut rows = Vec::with_capacity(arms.len());
+        let mut pattern_errors = false;
         let mut exit: Option<Exit> = None;
         for arm in arms {
             let mark = self.locals.len();
-            match &arm.pat.kind {
-                PatKind::Wild => {
-                    if wild || (!covered.is_empty() && covered.iter().all(|c| *c)) {
-                        self.err(Diag::error(
-                            "MAT003",
-                            "this case is already covered",
-                            arm.pat.span,
-                        ));
-                    }
-                    wild = true;
-                }
-                PatKind::Ctor { path, binds } => {
-                    let case = self.pattern_case(&sc, path, arm.pat.span);
-                    let tys = case.map(|(idx, tys)| {
-                        if covered[idx] || wild {
-                            self.err(Diag::error(
-                                "MAT003",
-                                "this case is already covered",
-                                arm.pat.span,
-                            ));
-                        }
-                        covered[idx] = true;
-                        self.ann.patterns.insert(arm.pat.span.start, idx as u16);
-                        tys
-                    });
-                    match tys {
-                        Some(tys) => {
-                            if binds.len() != tys.len() {
-                                let msg = format!(
-                                    "this case has {} value(s), but the pattern binds {}",
-                                    tys.len(),
-                                    binds.len()
-                                );
-                                self.err(Diag::error("MAT004", msg, arm.pat.span));
-                            }
-                            for (i, b) in binds.iter().enumerate() {
-                                let t = tys.get(i).cloned().unwrap_or(Ty::Error);
-                                self.ann.bindings.insert(b.span.start, t.clone());
-                                self.bind(b, t, false, None, None);
-                            }
-                        }
-                        None => {
-                            for b in binds {
-                                self.bind(b, Ty::Error, false, None, None);
-                            }
-                        }
-                    }
-                }
-            }
+            let before = self.r.diags.len();
+            rows.push(vec![self.check_pattern(&arm.pat, &pat_ty)]);
+            pattern_errors |= self.r.diags.len() != before;
             let e = self.block(&arm.body);
             exit = Some(exit.map_or(e, |x| x.either(e)));
             self.drop_locals(mark);
         }
-        let missing: Vec<&(String, usize)> = cases
-            .iter()
-            .zip(&covered)
-            .filter(|(_, c)| !**c)
-            .map(|(m, _)| m)
-            .collect();
-        if !wild && !missing.is_empty() {
-            let (at, indent, needs_newline) = self.arm_insertion(close.start);
-            let arm_indent = format!("{indent}  ");
-            let mut text = String::new();
-            if needs_newline {
-                text.push('\n');
-            }
-            for (name, n) in &missing {
-                let binds = if *n == 0 {
-                    String::new()
-                } else {
-                    format!("({})", vec!["_"; *n].join(", "))
-                };
-                text.push_str(&format!(
-                    "{arm_indent}{name}{binds} => {{\n{arm_indent}}}\n"
-                ));
-            }
-            if needs_newline {
-                text.push_str(indent);
-            }
-            let names: Vec<&str> = missing.iter().map(|(n, _)| n.as_str()).collect();
-            let at = Span::new(at, at);
-            let msg = format!("`match` does not cover: {}", names.join(", "));
-            let fix = Repair::new(
-                "add_match_arms",
-                format!("Add arms for {}", names.join(", ")),
-                vec![Edit::def(at, text)],
-            );
-            self.err(
-                Diag::error(
-                    "MAT001",
-                    msg,
-                    Span::new(span.start as usize, span.start as usize + 5),
-                )
-                .repair(fix),
-            );
-            return Exit::Falls;
+        if pattern_errors || pat_ty == Ty::Error {
+            return exit.unwrap_or(Exit::Falls);
         }
-        exit.unwrap_or(Exit::Falls)
+        let tys = [pat_ty];
+        let coverage = {
+            let mut cases_of = |t: &Ty| self.cases_of(t);
+            let mut cov = Coverage::new(&mut cases_of);
+            let mut redundant = Vec::new();
+            let mut result = Ok(());
+            for i in 0..rows.len() {
+                match cov.useful(&rows[..i], &rows[i], &tys) {
+                    Ok(true) => {}
+                    Ok(false) => redundant.push(i),
+                    Err(e) => {
+                        result = Err(e);
+                        break;
+                    }
+                }
+            }
+            result
+                .and_then(|()| cov.missing(&rows, &tys))
+                .map(|missing| (redundant, missing))
+        };
+        let Ok((redundant, missing)) = coverage else {
+            self.err(Diag::error(
+                "MAT006",
+                "this `match` is too complex to check for missing cases; split it into smaller matches",
+                Span::new(span.start as usize, span.start as usize + 5),
+            ));
+            return exit.unwrap_or(Exit::Falls);
+        };
+        for i in redundant {
+            self.err(Diag::error(
+                "MAT003",
+                "this case is already covered",
+                arms[i].pat.span,
+            ));
+        }
+        if missing.is_empty() {
+            return exit.unwrap_or(Exit::Falls);
+        }
+        let names: Vec<String> = missing.iter().map(|w| w[0].text()).collect();
+        let (at, indent, needs_newline) = self.arm_insertion(close.start);
+        let arm_indent = format!("{indent}  ");
+        let mut text = String::new();
+        if needs_newline {
+            text.push('\n');
+        }
+        for name in &names {
+            text.push_str(&format!("{arm_indent}{name} => {{\n{arm_indent}}}\n"));
+        }
+        if needs_newline {
+            text.push_str(indent);
+        }
+        let mut msg = format!("`match` does not cover: {}", names.join(", "));
+        if names.len() >= WITNESS_LIMIT {
+            msg.push_str(", and more");
+        }
+        let fix = Repair::new(
+            "add_match_arms",
+            format!("Add arms for {}", names.join(", ")),
+            vec![Edit::def(Span::new(at, at), text)],
+        );
+        self.err(
+            Diag::error(
+                "MAT001",
+                msg,
+                Span::new(span.start as usize, span.start as usize + 5),
+            )
+            .repair(fix),
+        );
+        Exit::Falls
+    }
+
+    /// Checks `pat` against a value of type `t`, binds its names, and returns it reduced
+    /// for coverage. A pattern with an error becomes `Pat::Any`.
+    fn check_pattern(&mut self, pat: &'a Pattern, t: &Ty) -> Pat {
+        let span = pat.span;
+        match &pat.kind {
+            PatKind::Wild => Pat::Any,
+            PatKind::Bind(n) => {
+                self.ann.bindings.insert(n.span.start, t.clone());
+                self.bind(n, t.clone(), false, None, None);
+                Pat::Any
+            }
+            PatKind::Bool(b) => match t {
+                Ty::Bool => Pat::Ctor(usize::from(*b), Vec::new()),
+                _ => self.pattern_mismatch(t, span),
+            },
+            PatKind::Text(s) => match t {
+                Ty::Text => Pat::Lit(Lit::Text(s.clone())),
+                _ => self.pattern_mismatch(t, span),
+            },
+            PatKind::Int { value, negative } => match t {
+                Ty::Int(k) => {
+                    let fits = if *negative {
+                        k.signed() && *value <= k.max() + 1
+                    } else {
+                        *value <= k.max()
+                    };
+                    if !fits {
+                        let sign = if *negative { "-" } else { "" };
+                        let msg = format!("literal `{sign}{value}` does not fit in `{}`", k.name());
+                        self.err(Diag::error("TYP010", msg, span));
+                        return Pat::Any;
+                    }
+                    // The run-time value: a `U64` above `i64::MAX` is its bit pattern.
+                    let v = if *negative {
+                        (*value as i128).wrapping_neg() as i64
+                    } else {
+                        *value as i64
+                    };
+                    Pat::Lit(Lit::Int(v))
+                }
+                _ => self.pattern_mismatch(t, span),
+            },
+            PatKind::Ctor { path, args } => {
+                let sc = self.scrutinee(t.clone());
+                let case = match &sc {
+                    Scrutinee::Unknown => None,
+                    Scrutinee::Other => {
+                        self.pattern_mismatch(t, span);
+                        None
+                    }
+                    _ => self.pattern_case(&sc, path, span),
+                };
+                let Some((idx, tys)) = case else {
+                    for a in args {
+                        self.check_pattern(a, &Ty::Error);
+                    }
+                    return Pat::Any;
+                };
+                self.ann.patterns.insert(span.start, idx as u16);
+                if args.len() != tys.len() {
+                    let msg = format!(
+                        "this case has {} value(s), but the pattern has {}",
+                        tys.len(),
+                        args.len()
+                    );
+                    self.err(Diag::error("MAT004", msg, span));
+                }
+                let mut sub: Vec<Pat> = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| self.check_pattern(a, tys.get(i).unwrap_or(&Ty::Error)))
+                    .collect();
+                sub.resize(tys.len(), Pat::Any);
+                Pat::Ctor(idx, sub)
+            }
+        }
+    }
+
+    fn pattern_mismatch(&mut self, t: &Ty, span: Span) -> Pat {
+        if *t != Ty::Error {
+            let msg = format!(
+                "this pattern cannot match a value of type `{}`",
+                self.show(t)
+            );
+            self.err(Diag::error("MAT002", msg, span));
+        }
+        Pat::Any
+    }
+
+    /// The cases of `t` in the order `pattern_case` numbers them, or `None` for a type
+    /// whose values cannot be listed.
+    fn cases_of(&mut self, t: &Ty) -> Option<Vec<Case>> {
+        let case = |name: &str, fields: Vec<Ty>| Case {
+            name: name.to_string(),
+            fields,
+        };
+        match t {
+            Ty::Bool => Some(vec![case("false", Vec::new()), case("true", Vec::new())]),
+            Ty::Option(x) => Some(vec![
+                case("Some", vec![(**x).clone()]),
+                case("None", Vec::new()),
+            ]),
+            Ty::Result(a, b) => Some(vec![
+                case("Ok", vec![(**a).clone()]),
+                case("Err", vec![(**b).clone()]),
+            ]),
+            Ty::Named(..) => match self.scrutinee(t.clone()) {
+                Scrutinee::Union { id, args, variants } => {
+                    let q = self.qualified(id);
+                    Some(
+                        variants
+                            .iter()
+                            .map(|(n, fields)| {
+                                case(
+                                    &format!("{q}.{n}"),
+                                    fields.iter().map(|f| subst(f, &args)).collect(),
+                                )
+                            })
+                            .collect(),
+                    )
+                }
+                _ => None,
+            },
+            _ => None,
+        }
     }
 }

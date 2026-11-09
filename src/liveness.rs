@@ -138,10 +138,8 @@ impl<'a> Analysis<'a> {
                 let mut live = Live::new();
                 for arm in arms {
                     let mut arm_live = self.block(&arm.body, out.clone());
-                    if let PatKind::Ctor { binds, .. } = &arm.pat.kind {
-                        for b in binds {
-                            arm_live.remove(&*b.text);
-                        }
+                    for b in arm.pat.binds() {
+                        arm_live.remove(&*b.text);
                     }
                     live.extend(arm_live);
                 }
