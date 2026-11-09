@@ -83,7 +83,9 @@ struct Reader<'a> {
     text: &'a str,
 }
 
-const MAX_DEPTH: usize = 128;
+/// How deeply arrays and objects can nest. Reading is recursive, so this bounds the
+/// stack it uses.
+pub const MAX_DEPTH: usize = 512;
 
 impl Reader<'_> {
     fn ws(&mut self) {
@@ -161,26 +163,56 @@ impl Reader<'_> {
                 }
                 Ok(Json::Object(fields))
             }
-            Some(c) if *c == b'-' || c.is_ascii_digit() => {
-                let start = self.i;
-                self.i += 1;
-                while self.i < self.b.len()
-                    && matches!(
-                        self.b[self.i],
-                        b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'
-                    )
-                {
-                    self.i += 1;
-                }
-                Ok(Json::Num(self.text[start..self.i].to_string()))
-            }
+            Some(c) if *c == b'-' || c.is_ascii_digit() => self.number(),
             Some(_) => Err(format!("unexpected text at byte {}", self.i)),
+        }
+    }
+
+    /// `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`
+    fn number(&mut self) -> Result<Json, String> {
+        let start = self.i;
+        let bad = |at: usize| format!("bad number at byte {at}");
+        if self.b.get(self.i) == Some(&b'-') {
+            self.i += 1;
+        }
+        match self.b.get(self.i) {
+            Some(b'0') => self.i += 1,
+            Some(b'1'..=b'9') => self.digits(),
+            _ => return Err(bad(start)),
+        }
+        if self.b.get(self.i) == Some(&b'.') {
+            self.i += 1;
+            if !self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
+                return Err(bad(start));
+            }
+            self.digits();
+        }
+        if matches!(self.b.get(self.i), Some(b'e' | b'E')) {
+            self.i += 1;
+            if matches!(self.b.get(self.i), Some(b'+' | b'-')) {
+                self.i += 1;
+            }
+            if !self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
+                return Err(bad(start));
+            }
+            self.digits();
+        }
+        Ok(Json::Num(self.text[start..self.i].to_string()))
+    }
+
+    fn digits(&mut self) {
+        while self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
+            self.i += 1;
         }
     }
 
     /// Reads the four hex digits after `\u`.
     fn hex4(&mut self) -> Result<u32, String> {
         let hex = self.text.get(self.i..self.i + 4).ok_or("bad \\u escape")?;
+        // `from_str_radix` accepts a sign; JSON allows only hex digits.
+        if !hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("bad \\u escape".into());
+        }
         self.i += 4;
         u32::from_str_radix(hex, 16).map_err(|_| "bad \\u escape".to_string())
     }
@@ -236,6 +268,12 @@ impl Reader<'_> {
                         b'u' => self.unicode_escape()?,
                         _ => return Err(format!("bad escape at byte {}", self.i)),
                     });
+                }
+                c if (c as u32) < 0x20 => {
+                    return Err(format!(
+                        "a control character must be escaped in a string, at byte {}",
+                        self.i - 1
+                    ));
                 }
                 c => out.push(c),
             }

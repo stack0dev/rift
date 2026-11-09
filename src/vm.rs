@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Chunk, Num, Op, Rel};
 use crate::host::Host;
+use crate::json_value;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
@@ -266,6 +267,8 @@ fn call_extern(
             items.extend((start..end.max(start)).map(Value::Int));
             Ok(Value::List(items.into()))
         }
+        "json_parse" => Ok(json_value::parse(args[0].as_text())),
+        "json_text" => Ok(json_value::to_text(&args[0])),
         "map_empty" => Ok(Value::Map(Map::default())),
         "map_size" => Ok(Value::Int(args[0].as_map().len() as i64)),
         "map_get" => {

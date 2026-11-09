@@ -435,6 +435,32 @@ extern function map_values<K, V>(map: Map<K, V>) -> List<V>
 - `==` on maps compares the keys and values, not the order.
 - Go through a map with `for key in map_keys<K, V>(map)`.
 
+### JSON
+
+```rift
+type Json = union {
+  Null
+  Bool(Bool)
+  Int(I64)
+  Float(F64)
+  Text(Text)
+  Array(List<Json>)
+  Object(Map<Text, Json>)
+}
+
+extern function json_parse(text: Text) -> Result<Json, Text>
+extern function json_text(value: Json) -> Text
+```
+
+- `json_parse` reads a number without a fraction or exponent that fits in `I64` as
+  `Int`, and other numbers as `Float`. A number too large for `F64` becomes infinity.
+- Object keys keep the order of the text. A repeated key keeps its first place and
+  its last value.
+- `json_parse` accepts strict JSON only: no comments, no trailing commas, and arrays
+  and objects nested at most 512 deep.
+- `json_text` writes compact JSON with keys in map order. NaN and infinity become
+  `null`.
+
 ### Input and output
 
 ```rift
