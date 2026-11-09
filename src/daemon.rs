@@ -175,7 +175,11 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
                             // source of truth, so start over from them.
                             // Nothing from the old workspace is written; it may be wrong.
                             if let Err(e) = project.reopen() {
-                                eprintln!("rift: cannot reopen the project: {e}");
+                                // Standard error may be closed; the daemon stops either way.
+                                let _ = writeln!(
+                                    std::io::stderr(),
+                                    "rift: cannot reopen the project: {e}"
+                                );
                                 drop(project);
                                 stop_daemon(shared, path);
                             }

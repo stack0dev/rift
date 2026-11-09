@@ -8,6 +8,32 @@ use rift::par::default_threads;
 use rift::store::{Located, PRELUDE_PATH, Workspace};
 use rift::vm::{self, Limits, Trap};
 
+/// Writes a line to standard output, or returns from the enclosing function with an
+/// error when standard output is closed.
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        writeln!(std::io::stdout(), $($arg)*).map_err(output_error)?;
+    }};
+}
+
+/// `say!` without the newline.
+macro_rules! say_raw {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        write!(std::io::stdout(), $($arg)*).map_err(output_error)?;
+    }};
+}
+
+fn print_text(text: &str) -> Result<ExitCode, String> {
+    say_raw!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
+fn output_error(e: std::io::Error) -> String {
+    format!("cannot write output: {e}")
+}
+
 /// Writes a line to standard error. When standard error is closed there is nowhere left
 /// to report to, so a failed write is ignored; the exit status still shows the failure.
 macro_rules! report {
@@ -350,12 +376,12 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             out.push_str(&rift::report::located(d, None).to_string());
         }
         out.push_str("]}");
-        println!("{out}");
+        say!("{out}");
     } else {
         for d in &diags {
-            print!("{}", human(d));
+            say_raw!("{}", human(d));
         }
-        println!(
+        say!(
             "{} error(s), {} lint(s) in {} definition(s), {} file(s), {:.1} ms",
             errors,
             lints,
@@ -364,7 +390,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             elapsed.as_secs_f64() * 1000.0
         );
         if args.has("timing") {
-            println!(
+            say!(
                 "  split+parse {:.1} ms, names {:.1} ms, signatures {:.1} ms, bodies {:.1} ms, index {:.1} ms",
                 t.split_parse.as_secs_f64() * 1000.0,
                 t.register.as_secs_f64() * 1000.0,
@@ -401,7 +427,7 @@ fn cmd_daemon(raw: &[String]) -> Result<ExitCode, String> {
             &json::Json::Object(Vec::new()),
             "cli",
         )??;
-        println!("stopped");
+        say!("stopped");
         return Ok(ExitCode::SUCCESS);
     }
     let threads = args.num("threads", default_threads())?;
@@ -421,7 +447,7 @@ fn cmd_gen(raw: &[String]) -> Result<ExitCode, String> {
         let p = Path::new(out).join(name);
         std::fs::write(&p, text).map_err(|e| format!("cannot write `{}`: {e}", p.display()))?;
     }
-    println!("wrote {} files to {out}", files.len());
+    say!("wrote {} files to {out}", files.len());
     Ok(ExitCode::SUCCESS)
 }
 
@@ -432,7 +458,7 @@ fn cmd_bench(raw: &[String]) -> Result<ExitCode, String> {
         args.num("edits", 200)?,
         args.num("threads", default_threads())?,
     );
-    print!("{}", report.text);
+    say_raw!("{}", report.text);
     Ok(if report.ok {
         ExitCode::SUCCESS
     } else {
@@ -546,7 +572,7 @@ fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
     let lines: usize = inputs.iter().map(|(_, t)| t.lines().count()).sum();
     if args.has("check") {
         for (path, _) in &changed {
-            println!("{path}");
+            say!("{path}");
         }
     } else {
         for ((root, rel, shown), (before, after)) in files.iter().zip(inputs.iter().zip(&formatted))
@@ -600,18 +626,9 @@ fn main() -> ExitCode {
         Some("gen") => cmd_gen(rest),
         Some("bench") => cmd_bench(rest),
         Some("fmt") => cmd_fmt(rest),
-        Some("guide") => {
-            print!("{}", rift::GUIDE);
-            Ok(ExitCode::SUCCESS)
-        }
-        Some("version" | "--version") => {
-            println!("rift {}", rift::VERSION);
-            Ok(ExitCode::SUCCESS)
-        }
-        Some("help" | "--help" | "-h") | None => {
-            print!("{USAGE}");
-            Ok(ExitCode::SUCCESS)
-        }
+        Some("guide") => print_text(rift::GUIDE),
+        Some("version" | "--version") => print_text(&format!("rift {}\n", rift::VERSION)),
+        Some("help" | "--help" | "-h") | None => print_text(USAGE),
         Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
     };
     result.unwrap_or_else(|e| {

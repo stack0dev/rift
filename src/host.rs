@@ -313,6 +313,12 @@ impl<W: Write> Host for LiveHost<W> {
     fn exit_status(&self) -> u8 {
         self.exit_status
     }
+
+    fn finish(&mut self) -> Result<(), String> {
+        self.out
+            .flush()
+            .map_err(|e| format!("cannot write output: {e}"))
+    }
 }
 
 /// Returns recorded results instead of performing effects. `print` and `eprint` write the
@@ -362,6 +368,11 @@ impl<W: Write> Host for ReplayHost<W> {
                 "print" => writeln!(self.out, "{}", args[0].as_text())
                     .map_err(|e| format!("cannot write output: {e}"))?,
                 "eprint" => write_stderr(&mut self.out, args[0].as_text())?,
+                // The live run flushes a prompt before reading; so does the replay.
+                "read_line" => self
+                    .out
+                    .flush()
+                    .map_err(|e| format!("cannot write output: {e}"))?,
                 "set_exit_status" => self.exit_status = exit_status(args[0].as_int())?,
                 _ => {}
             }
@@ -380,7 +391,9 @@ impl<W: Write> Host for ReplayHost<W> {
                 "replay diverged: the program ended with {left} recorded effect(s) unused"
             ));
         }
-        Ok(())
+        self.out
+            .flush()
+            .map_err(|e| format!("cannot write output: {e}"))
     }
 }
 
