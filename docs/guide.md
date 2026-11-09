@@ -369,7 +369,8 @@ match command {
 - `x?` is the value inside `Ok(v)` or `Some(v)`. When `x` is an `Err(e)` or `None`,
   `?` returns it from the function at once. The function must return a `Result` with
   the same error type, or an `Option`. Inside a function value, `?` returns from that
-  value. `ensures` checks still run. `?` cannot appear in `requires` or `ensures`.
+  value. `ensures` checks still run. `?` cannot appear in `requires` or `ensures`,
+  except inside a function value written there.
 
   ```rift
   function total(fields: Map<Text, Json>) -> Result<F64, Text>

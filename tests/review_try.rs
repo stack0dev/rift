@@ -141,10 +141,9 @@ fn formatter_keeps_binary_minus_spacing_after_try() {
 
 #[test]
 fn formatter_keeps_index_attached_after_try() {
-    for src in ["function f(r: Option<List<I64>>) -> Option<I64> {\n  return Some(r?[0])\n}\n"] {
-        assert!(errors(&format!("module t\n{src}")).is_empty());
-        assert_eq!(rift::format::format_def(src), src);
-    }
+    let src = "function f(r: Option<List<I64>>) -> Option<I64> {\n  return Some(r?[0])\n}\n";
+    assert!(errors(&format!("module t\n{src}")).is_empty());
+    assert_eq!(rift::format::format_def(src), src);
 }
 
 #[test]

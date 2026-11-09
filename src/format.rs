@@ -267,6 +267,7 @@ fn is_prefix(toks: &[Token], generic: &[bool], i: usize) -> bool {
                     | Tok::RParen
                     | Tok::RBracket
                     | Tok::RBrace
+                    | Tok::Question
                     | Tok::Kw(Kw::True)
                     | Tok::Kw(Kw::False)
             ) || (p == Tok::Gt && generic[i - 1]))
@@ -307,7 +308,7 @@ fn space_between(toks: &[Token], generic: &[bool], p: usize, n: usize) -> bool {
     // `fn(` writes like a call: `fn(x: I64) -> I64`.
     let callable = matches!(
         a,
-        Tok::Ident | Tok::RParen | Tok::RBracket | Tok::Kw(Kw::Fn)
+        Tok::Ident | Tok::RParen | Tok::RBracket | Tok::Question | Tok::Kw(Kw::Fn)
     ) || (a == Tok::Gt && generic[p]);
     match b {
         Tok::LParen | Tok::LBracket => !callable,
