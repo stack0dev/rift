@@ -255,6 +255,8 @@ pub struct Annotations {
     pub res: Vec<Res>,
     /// The case tag of each constructor pattern, keyed by the pattern's start offset.
     pub patterns: HashMap<u32, u16>,
+    /// The type of each pattern binding, keyed by the binding's start offset.
+    pub bindings: HashMap<u32, Ty>,
 }
 
 enum Found {
@@ -992,6 +994,7 @@ pub fn check_body<'a>(
             tys: vec![Ty::Error; f.exprs.len()],
             res: vec![Res::None; f.exprs.len()],
             patterns: HashMap::new(),
+            bindings: HashMap::new(),
         },
         loops: 0,
     };
@@ -2498,13 +2501,9 @@ impl<'a> BodyCk<'a> {
                                 self.err(Diag::error("MAT004", msg, arm.pat.span));
                             }
                             for (i, b) in binds.iter().enumerate() {
-                                self.bind(
-                                    b,
-                                    tys.get(i).cloned().unwrap_or(Ty::Error),
-                                    false,
-                                    None,
-                                    None,
-                                );
+                                let t = tys.get(i).cloned().unwrap_or(Ty::Error);
+                                self.ann.bindings.insert(b.span.start, t.clone());
+                                self.bind(b, t, false, None, None);
                             }
                         }
                         None => {

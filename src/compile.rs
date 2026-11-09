@@ -626,7 +626,12 @@ impl<'a> Gen<'a> {
                     }
                     self.emit(Op::Load(tmp), b.span);
                     self.emit(Op::Payload(i as u16), b.span);
-                    let slot = self.declare(&b.text, true);
+                    let clear = self
+                        .ann
+                        .bindings
+                        .get(&b.span.start)
+                        .is_none_or(may_hold_list);
+                    let slot = self.declare(&b.text, clear);
                     self.emit(Op::Store(slot), b.span);
                 }
             }
