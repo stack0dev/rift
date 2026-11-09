@@ -138,8 +138,8 @@ pub fn parse_f64(s: &str) -> Value {
     }
 }
 
-/// The shortest text that reads back as the same number. Always has a `.` or an
-/// exponent, so `1.0` stays `1.0`.
+/// The fewest digits that read back as the same number, in decimal notation, or in
+/// exponent notation below 1e-4 or from 1e16. Always has a `.` or an exponent.
 pub fn of_f64(f: f64) -> Value {
     Value::text(&format!("{f:?}"))
 }

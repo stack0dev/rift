@@ -364,8 +364,9 @@ extern function int_of_f64(value: F64) -> I64
   It returns `None` for other text and for numbers outside `I64`.
 - `f64_of_text` accepts decimal and exponent notation (`1e3`), and `inf`, `infinity`,
   and `NaN` in any case.
-- `text_of_f64` returns the shortest text that `f64_of_text` reads back as the same
-  number: `1.0`, `0.1`, `1e19`, `NaN`, `-inf`.
+- `text_of_f64` returns the fewest digits that `f64_of_text` reads back as the same
+  number. It uses exponent notation below `1e-4` and from `1e16`, and decimal notation
+  between: `1.0`, `1000000.0`, `0.1`, `1e16`, `1e-5`, `NaN`, `-inf`.
 - `int_of_f64` drops the fraction (`-2.9` becomes `-2`). It stops the program when
   the number is NaN or outside `I64`.
 
