@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use rift::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use rift::host::{Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use rift::json;
 use rift::par::default_threads;
 use rift::store::{Located, PRELUDE_PATH, Workspace};
@@ -15,7 +15,9 @@ Commands:
   check [PATH...]     Check .rift files (default: the current directory)
       --json          Print diagnostics as JSON
       --timing        Print phase timings
-  run [PATH...]       Check, then run the program's `main` function
+  run [PATH...] [-- ARG...]
+                      Check, then run the program's `main` function.
+                      `program_args()` returns the ARGs.
       --entry M.F     Run function F in module M instead of `main`
       --record FILE   Write every effect to a trace file
       --replay FILE   Replay a trace: effects return recorded results
@@ -44,6 +46,8 @@ Common options:
 struct Args {
     positional: Vec<String>,
     flags: Vec<(String, Option<String>)>,
+    /// Everything after a bare `--`, unparsed.
+    rest: Vec<String>,
 }
 
 impl Args {
@@ -52,6 +56,14 @@ impl Args {
         let mut flags = Vec::new();
         let mut it = raw.iter();
         while let Some(a) = it.next() {
+            if a == "--" {
+                let rest = it.cloned().collect();
+                return Ok(Args {
+                    positional,
+                    flags,
+                    rest,
+                });
+            }
             if let Some(name) = a.strip_prefix("--") {
                 if with_value.contains(&name) {
                     let v = it.next().ok_or(format!("--{name} needs a value"))?;
@@ -63,7 +75,11 @@ impl Args {
                 positional.push(a.clone());
             }
         }
-        Ok(Args { positional, flags })
+        Ok(Args {
+            positional,
+            flags,
+            rest: Vec::new(),
+        })
     }
 
     fn has(&self, name: &str) -> bool {
@@ -241,12 +257,14 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 eprintln!("rift: note: the program changed since `{path}` was recorded");
             }
             let mut host = ReplayHost::new(stdout, trace);
-            (vm::run(&ws, entry, Vec::new(), &mut host, limits), None)
+            let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
+            (result.map(|_| host.exit_status()), None)
         }
         None => {
-            let mut host = LiveHost::new(stdout, args.value("record").is_some());
+            let mut host = LiveHost::new(stdout, args.value("record").is_some())
+                .with_args(args.rest.clone());
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
-            (result, host.recorded.take())
+            (result.map(|_| host.exit_status()), host.recorded.take())
         }
     };
     if let (Some(path), Some(entries)) = (args.value("record"), recorded) {
@@ -259,7 +277,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             .map_err(|e| format!("cannot write `{path}`: {e}"))?;
     }
     match result {
-        Ok(_) => Ok(ExitCode::SUCCESS),
+        Ok(status) => Ok(ExitCode::from(status)),
         Err(trap) => {
             print_trap(&ws, &trap, args.has("json"));
             Ok(ExitCode::FAILURE)

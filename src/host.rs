@@ -16,6 +16,11 @@ pub trait Host {
     /// Performs one effect. An `Err` stops the program with that message.
     fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String>;
 
+    /// The exit status the program set with `set_exit_status`, or 0.
+    fn exit_status(&self) -> u8 {
+        0
+    }
+
     /// Called when the program ends normally. Replay reports unused trace entries here.
     fn finish(&mut self) -> Result<(), String> {
         Ok(())
@@ -42,6 +47,9 @@ pub struct Trace {
 pub struct LiveHost<W: Write> {
     out: W,
     rng: u64,
+    /// What `program_args` returns.
+    args: Vec<String>,
+    exit_status: u8,
     pub recorded: Option<Vec<TraceEntry>>,
 }
 
@@ -54,8 +62,16 @@ impl<W: Write> LiveHost<W> {
         LiveHost {
             out,
             rng: seed | 1,
+            args: Vec::new(),
+            exit_status: 0,
             recorded: record.then(Vec::new),
         }
+    }
+
+    /// Sets the arguments that `program_args` returns.
+    pub fn with_args(mut self, args: Vec<String>) -> LiveHost<W> {
+        self.args = args;
+        self
     }
 
     fn next_random(&mut self) -> u64 {
@@ -89,9 +105,186 @@ impl<W: Write> LiveHost<W> {
                 }
                 Value::Int((self.next_random() % limit as u64) as i64)
             }
+            "eprint" => {
+                // Keep standard output and standard error in program order.
+                self.out
+                    .flush()
+                    .map_err(|e| format!("cannot write output: {e}"))?;
+                eprintln!("{}", args[0].as_text());
+                Value::Unit
+            }
+            "read_line" => {
+                self.out
+                    .flush()
+                    .map_err(|e| format!("cannot write output: {e}"))?;
+                let mut line = String::new();
+                let n = std::io::stdin()
+                    .read_line(&mut line)
+                    .map_err(|e| format!("cannot read standard input: {e}"))?;
+                if n == 0 {
+                    none()
+                } else {
+                    let end = line.trim_end_matches('\n').trim_end_matches('\r').len();
+                    line.truncate(end);
+                    some(Value::text(&line))
+                }
+            }
+            "set_exit_status" => {
+                let status = args[0].as_int();
+                self.exit_status = exit_status(status)?;
+                Value::Unit
+            }
+            "program_args" => Value::List(
+                self.args
+                    .iter()
+                    .map(|a| Value::text(a))
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+            "env_get" => match std::env::var(args[0].as_text()) {
+                Ok(v) => some(Value::text(&v)),
+                Err(_) => none(),
+            },
+            "file_read" => {
+                let path = args[0].as_text();
+                io_result(match std::fs::read(path) {
+                    Err(e) => Err(failed("read", path, e)),
+                    Ok(bytes) => match String::from_utf8(bytes) {
+                        Ok(t) => Ok(Value::text(&t)),
+                        Err(_) => Err(format!("cannot read `{path}`: the file is not UTF-8 text")),
+                    },
+                })
+            }
+            "file_write" => {
+                let path = args[0].as_text();
+                fs_unit(std::fs::write(path, args[1].as_text()), "write", path)
+            }
+            "file_append" => {
+                let path = args[0].as_text();
+                let appended = std::fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(path)
+                    .and_then(|mut f| f.write_all(args[1].as_text().as_bytes()));
+                fs_unit(appended, "append to", path)
+            }
+            "file_exists" => Value::Bool(std::path::Path::new(args[0].as_text()).exists()),
+            "file_remove" => {
+                let path = args[0].as_text();
+                fs_unit(std::fs::remove_file(path), "remove", path)
+            }
+            "dir_list" => {
+                let path = args[0].as_text();
+                io_result(list_dir(path).map_err(|e| failed("list", path, e)))
+            }
+            "dir_create" => {
+                let path = args[0].as_text();
+                fs_unit(std::fs::create_dir_all(path), "create", path)
+            }
+            "process_run" => {
+                let program = args[0].as_text();
+                io_result(run_process(program, args[1].as_list()))
+            }
             other => return Err(format!("the runtime has no effect `{other}`")),
         })
     }
+}
+
+fn some(v: Value) -> Value {
+    Value::variant(0, vec![v])
+}
+
+fn none() -> Value {
+    Value::variant(1, Vec::new())
+}
+
+/// An effect's `Result` value: `Ok(v)` or `Err(message)`. The program handles it; it does
+/// not stop the program.
+fn io_result(r: Result<Value, String>) -> Value {
+    match r {
+        Ok(v) => Value::variant(0, vec![v]),
+        Err(m) => Value::variant(1, vec![Value::text(&m)]),
+    }
+}
+
+/// `Ok(())` or the failure of a file operation, as a `Result<Unit, Text>` value.
+fn fs_unit(r: std::io::Result<()>, action: &str, path: &str) -> Value {
+    io_result(r.map(|()| Value::Unit).map_err(|e| failed(action, path, e)))
+}
+
+fn failed(action: &str, path: &str, e: std::io::Error) -> String {
+    format!("cannot {action} `{path}`: {}", io_message(&e))
+}
+
+/// The system's message without the trailing `(os error N)`.
+fn io_message(e: &std::io::Error) -> String {
+    let full = e.to_string();
+    match full.rfind(" (os error ") {
+        Some(i) => full[..i].to_string(),
+        None => full,
+    }
+}
+
+fn exit_status(status: i64) -> Result<u8, String> {
+    u8::try_from(status)
+        .map_err(|_| format!("`set_exit_status` needs a status from 0 to 255, but got {status}"))
+}
+
+/// The names in a directory, sorted, so the result does not depend on the file system.
+fn list_dir(path: &str) -> std::io::Result<Value> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(std::io::Error::other(format!(
+                "the name `{}` is not UTF-8 text",
+                name.to_string_lossy()
+            )));
+        };
+        names.push(name.to_string());
+    }
+    names.sort();
+    Ok(Value::List(
+        names
+            .iter()
+            .map(|n| Value::text(n))
+            .collect::<Vec<_>>()
+            .into(),
+    ))
+}
+
+/// Runs a program to completion with no standard input and returns a `ProcessOutput`
+/// record: status, then standard output and standard error as text. Bytes that are not
+/// UTF-8 become U+FFFD.
+fn run_process(program: &str, args: &[Value]) -> Result<Value, String> {
+    let out = std::process::Command::new(program)
+        .args(args.iter().map(Value::as_text))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run `{program}`: {}", io_message(&e)))?;
+    let status = match out.status.code() {
+        Some(c) => c as i64,
+        None => {
+            // Killed by a signal: report it the way a shell does.
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                128 + out.status.signal().unwrap_or(0) as i64
+            }
+            #[cfg(not(unix))]
+            {
+                -1
+            }
+        }
+    };
+    Ok(Value::Record(
+        vec![
+            Value::Int(status),
+            Value::text(&String::from_utf8_lossy(&out.stdout)),
+            Value::text(&String::from_utf8_lossy(&out.stderr)),
+        ]
+        .into(),
+    ))
 }
 
 impl<W: Write> Host for LiveHost<W> {
@@ -106,14 +299,19 @@ impl<W: Write> Host for LiveHost<W> {
         }
         result
     }
+
+    fn exit_status(&self) -> u8 {
+        self.exit_status
+    }
 }
 
-/// Returns recorded results instead of performing effects. `print` writes the recorded
-/// text to `out` so the replay shows the same output; nothing else touches the world.
+/// Returns recorded results instead of performing effects. `print` and `eprint` write the
+/// recorded text so the replay shows the same output; nothing else touches the world.
 pub struct ReplayHost<W: Write> {
     out: W,
     entries: Vec<TraceEntry>,
     pos: usize,
+    exit_status: u8,
 }
 
 impl<W: Write> ReplayHost<W> {
@@ -122,6 +320,7 @@ impl<W: Write> ReplayHost<W> {
             out,
             entries: trace.entries,
             pos: 0,
+            exit_status: 0,
         }
     }
 }
@@ -148,11 +347,25 @@ impl<W: Write> Host for ReplayHost<W> {
             ));
         }
         self.pos += 1;
-        if name == "print" && e.result.is_ok() {
-            writeln!(self.out, "{}", args[0].as_text())
-                .map_err(|e| format!("cannot write output: {e}"))?;
+        if e.result.is_ok() {
+            match name {
+                "print" => writeln!(self.out, "{}", args[0].as_text())
+                    .map_err(|e| format!("cannot write output: {e}"))?,
+                "eprint" => {
+                    self.out
+                        .flush()
+                        .map_err(|e| format!("cannot write output: {e}"))?;
+                    eprintln!("{}", args[0].as_text());
+                }
+                "set_exit_status" => self.exit_status = exit_status(args[0].as_int())?,
+                _ => {}
+            }
         }
         e.result.clone()
+    }
+
+    fn exit_status(&self) -> u8 {
+        self.exit_status
     }
 
     fn finish(&mut self) -> Result<(), String> {

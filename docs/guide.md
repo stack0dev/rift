@@ -12,6 +12,9 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N instructions.
+- `rift run PATH -- ARG...` passes the ARGs to the program; `program_args()` returns
+  them. The exit status is the one set with `set_exit_status`, 0 by default, or 1
+  after a run-time error.
 - `rift guide` prints this guide.
 
 ## Agent tools
@@ -203,7 +206,7 @@ Calls must write the type arguments: `identity<I64>(5)`. Rift does not infer the
 ### Effects
 
 A function that does I/O lists its effects. The effects are
-`io`, `net`, `fs`, `clock`, `random`, and `env`.
+`io`, `net`, `fs`, `clock`, `random`, `env`, and `process`.
 
 ```rift
 function report(item: Item) -> Unit
@@ -407,6 +410,55 @@ extern function map_values<K, V>(map: Map<K, V>) -> List<V>
 - `==` on maps compares the keys and values, not the order.
 - Go through a map with `for key in map_keys<K, V>(map)`.
 
+### Input and output
+
+```rift
+extern function eprint(text: Text) -> Unit
+effects { io }
+extern function read_line() -> Option<Text>
+effects { io }
+extern function set_exit_status(status: I64) -> Unit
+effects { io }
+extern function program_args() -> List<Text>
+effects { env }
+extern function env_get(name: Text) -> Option<Text>
+effects { env }
+
+extern function file_read(path: Text) -> Result<Text, Text>
+effects { fs }
+extern function file_write(path: Text, content: Text) -> Result<Unit, Text>
+effects { fs }
+extern function file_append(path: Text, content: Text) -> Result<Unit, Text>
+effects { fs }
+extern function file_exists(path: Text) -> Bool
+effects { fs }
+extern function file_remove(path: Text) -> Result<Unit, Text>
+effects { fs }
+extern function dir_list(path: Text) -> Result<List<Text>, Text>
+effects { fs }
+extern function dir_create(path: Text) -> Result<Unit, Text>
+effects { fs }
+
+type ProcessOutput = record {
+  status: I64
+  stdout: Text
+  stderr: Text
+}
+extern function process_run(program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
+effects { process }
+```
+
+- A failed file or process operation returns `Err` with a message, such as
+  ``cannot read `notes.txt`: No such file or directory``. It does not stop the
+  program.
+- `file_read` needs UTF-8 text. `dir_list` returns names, not paths, sorted.
+- `read_line` returns a line without its line ending, and `None` at the end of the
+  input.
+- `process_run` finds `program` on `PATH`, runs it without standard input, and waits.
+  It does not use a shell. A process stopped by signal N has status 128 + N. Output
+  bytes that are not UTF-8 become U+FFFD.
+- `set_exit_status` takes 0 to 255.
+
 ## Run-time errors
 
 These stop the program and print the call stack, innermost call first:
@@ -415,7 +467,7 @@ These stop the program and print the call stack, innermost call first:
 - Division by zero for integers. `F64` follows IEEE rules instead.
 - A false `requires` or `ensures` condition.
 - More than 100,000 nested calls.
-- `random_below` with a limit of 0 or less.
+- `random_below` with a limit of 0 or less, and `set_exit_status` outside 0 to 255.
 - A list index outside the list, in `items[i]` or `list_set`, and a `list_slice` range
   outside the list.
 - A `text_slice` range outside the text, an empty separator in `text_split` or

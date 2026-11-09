@@ -4,6 +4,67 @@ module prelude
 extern function print(text: Text) -> Unit
 effects { io }
 
+/// Write text and a newline to standard error.
+extern function eprint(text: Text) -> Unit
+effects { io }
+
+/// The next line of standard input without its line ending, or `None` at the end.
+extern function read_line() -> Option<Text>
+effects { io }
+
+/// Set the status the program exits with, from 0 to 255. The default is 0.
+extern function set_exit_status(status: I64) -> Unit
+effects { io }
+
+/// The arguments after `--` on the `rift run` command line.
+extern function program_args() -> List<Text>
+effects { env }
+
+/// The value of an environment variable, or `None` when it is not set or not UTF-8.
+extern function env_get(name: Text) -> Option<Text>
+effects { env }
+
+/// The contents of a UTF-8 text file.
+extern function file_read(path: Text) -> Result<Text, Text>
+effects { fs }
+
+/// Replace the contents of a file, or create it.
+extern function file_write(path: Text, content: Text) -> Result<Unit, Text>
+effects { fs }
+
+/// Add text to the end of a file, or create it.
+extern function file_append(path: Text, content: Text) -> Result<Unit, Text>
+effects { fs }
+
+/// Whether a file or directory exists at `path`.
+extern function file_exists(path: Text) -> Bool
+effects { fs }
+
+/// Remove a file.
+extern function file_remove(path: Text) -> Result<Unit, Text>
+effects { fs }
+
+/// The names in a directory, sorted.
+extern function dir_list(path: Text) -> Result<List<Text>, Text>
+effects { fs }
+
+/// Create a directory and any missing parent directories.
+extern function dir_create(path: Text) -> Result<Unit, Text>
+effects { fs }
+
+/// What a finished process wrote, and how it ended.
+type ProcessOutput = record {
+  /// The exit status. A process stopped by signal N has status 128 + N.
+  status: I64
+  stdout: Text
+  stderr: Text
+}
+
+/// Run a program with arguments and wait for it to finish. The program gets no
+/// standard input. Output bytes that are not UTF-8 become U+FFFD.
+extern function process_run(program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
+effects { process }
+
 /// Format an integer as decimal text.
 extern function text_of_int(value: I64) -> Text
 

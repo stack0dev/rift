@@ -105,7 +105,7 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
     }
 }
 
-pub const EFFECT_NAMES: [&str; 6] = ["io", "net", "fs", "clock", "random", "env"];
+pub const EFFECT_NAMES: [&str; 7] = ["io", "net", "fs", "clock", "random", "env", "process"];
 
 /// A set of effects, one bit per entry in `EFFECT_NAMES`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
