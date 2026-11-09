@@ -613,6 +613,8 @@ type ProcessOutput = record {
 }
 extern function process_run(program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
 effects { process }
+extern function process_run_in(dir: Text, program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
+effects { process }
 ```
 
 - A failed file or process operation returns `Err` with a message, such as
@@ -624,6 +626,8 @@ effects { process }
 - `process_run` finds `program` on `PATH`, runs it without standard input, and waits.
   It does not use a shell. A process stopped by signal N has status 128 + N. Output
   bytes that are not UTF-8 become U+FFFD.
+- `process_run_in` runs the program with `dir` as its working directory. A program
+  path such as `./tool` is relative to the running Rift program's directory.
 - `set_exit_status` takes 0 to 255.
 
 ## Run-time errors

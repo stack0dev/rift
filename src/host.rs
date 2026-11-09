@@ -189,7 +189,12 @@ impl<W: Write> LiveHost<W> {
             }
             "process_run" => {
                 let program = args[0].as_text();
-                io_result(run_process(program, args[1].as_list()))
+                io_result(run_process(program, args[1].as_list(), None))
+            }
+            "process_run_in" => {
+                let dir = args[0].as_text();
+                let program = args[1].as_text();
+                io_result(run_process(program, args[2].as_list(), Some(dir)))
             }
             other => return Err(format!("the runtime has no effect `{other}`")),
         })
@@ -271,12 +276,38 @@ fn list_dir(path: &str) -> std::io::Result<Value> {
 /// Runs a program to completion with no standard input and returns a `ProcessOutput`
 /// record: status, then standard output and standard error as text. Bytes that are not
 /// UTF-8 become U+FFFD.
-fn run_process(program: &str, args: &[Value]) -> Result<Value, String> {
-    let out = std::process::Command::new(program)
+fn run_process(program: &str, args: &[Value], dir: Option<&str>) -> Result<Value, String> {
+    let mut command = match dir {
+        Some(d) => {
+            if !std::path::Path::new(d).is_dir() {
+                return Err(format!(
+                    "cannot run `{program}` in `{d}`: no such directory"
+                ));
+            }
+            // A relative path like `./tool` names a file from this process's directory,
+            // not the child's; resolve it here so the meaning does not depend on the
+            // platform.
+            let resolved = if program.contains('/') && !program.starts_with('/') {
+                std::env::current_dir()
+                    .map(|c| c.join(program))
+                    .map_err(|e| format!("cannot run `{program}`: {}", io_message(&e)))?
+            } else {
+                std::path::PathBuf::from(program)
+            };
+            let mut c = std::process::Command::new(resolved);
+            c.current_dir(d);
+            c
+        }
+        None => std::process::Command::new(program),
+    };
+    let out = command
         .args(args.iter().map(Value::as_text))
         .stdin(std::process::Stdio::null())
         .output()
-        .map_err(|e| format!("cannot run `{program}`: {}", io_message(&e)))?;
+        .map_err(|e| match dir {
+            Some(d) => format!("cannot run `{program}` in `{d}`: {}", io_message(&e)),
+            None => format!("cannot run `{program}`: {}", io_message(&e)),
+        })?;
     let status = match out.status.code() {
         Some(c) => c as i64,
         None => {

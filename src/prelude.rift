@@ -65,6 +65,12 @@ type ProcessOutput = record {
 extern function process_run(program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
 effects { process }
 
+/// Like `process_run`, with `dir` as the program's working directory. A `program`
+/// path with a `/` that does not start with `/` is relative to this program's
+/// directory, not `dir`.
+extern function process_run_in(dir: Text, program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
+effects { process }
+
 /// The smaller of two integers.
 function int_min(a: I64, b: I64) -> I64 {
   if a < b {

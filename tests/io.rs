@@ -284,3 +284,30 @@ fn replay_returns_recorded_file_results_without_touching_files() {
     assert_eq!(String::from_utf8(replayed).unwrap(), "recorded\n");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn processes_can_run_in_a_directory() {
+    let dir = scratch("run-in");
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/marker.txt"), "here").unwrap();
+    let body = format!(
+        r#"  match process_run_in({sub}, "cat", ["marker.txt"]) {{
+    Ok(o) => print(o.stdout)
+    Err(m) => print(m)
+  }}
+  match process_run_in({missing}, "cat", []) {{
+    Ok(_) => print("ran")
+    Err(m) => print(m)
+  }}"#,
+        sub = quoted(&dir.join("sub")),
+        missing = quoted(&dir.join("missing")),
+    );
+    assert_eq!(
+        run(&body),
+        format!(
+            "here\ncannot run `cat` in `{}`: no such directory\n",
+            dir.join("missing").display()
+        )
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
