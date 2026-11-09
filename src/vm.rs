@@ -11,7 +11,7 @@ use crate::json_value;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
-use crate::value::{Callee, Func, Key, Map, Value};
+use crate::value::{Callee, Fields, Func, Key, Map, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
@@ -114,78 +114,232 @@ fn compare(op: Op, n: Num, a: &Value, b: &Value) -> bool {
     }
 }
 
+/// The prelude functions the runtime implements, found once by name so a call
+/// does not compare names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Builtin {
+    TextOfInt,
+    TextLength,
+    TextSlice,
+    TextFind,
+    TextContains,
+    TextStartsWith,
+    TextEndsWith,
+    TextSplit,
+    TextJoin,
+    TextTrim,
+    TextReplace,
+    TextUpper,
+    TextLower,
+    TextChars,
+    TextCodes,
+    TextOfCodes,
+    IntOfText,
+    F64OfText,
+    TextOfF64,
+    IntAddChecked,
+    IntSubChecked,
+    IntMulChecked,
+    IntDivChecked,
+    IntRemChecked,
+    F64Round,
+    F64Floor,
+    F64Ceil,
+    F64Abs,
+    F64Sqrt,
+    TextOfF64Fixed,
+    F64OfInt,
+    IntOfF64,
+    ListLength,
+    ListPush,
+    ListSet,
+    ListSlice,
+    ListSort,
+    ListSortByKeys,
+    ListContains,
+    ListIndexOf,
+    ListReverse,
+    ListInsert,
+    ListRemove,
+    ListRange,
+    JsonParse,
+    JsonText,
+    MapEmpty,
+    MapSize,
+    MapGet,
+    MapHas,
+    MapSet,
+    MapRemove,
+    MapKeys,
+    MapValues,
+    ListConcat,
+}
+
+impl Builtin {
+    fn of(name: &str) -> Option<Builtin> {
+        Some(match name {
+            "text_of_int" => Builtin::TextOfInt,
+            "text_length" => Builtin::TextLength,
+            "text_slice" => Builtin::TextSlice,
+            "text_find" => Builtin::TextFind,
+            "text_contains" => Builtin::TextContains,
+            "text_starts_with" => Builtin::TextStartsWith,
+            "text_ends_with" => Builtin::TextEndsWith,
+            "text_split" => Builtin::TextSplit,
+            "text_join" => Builtin::TextJoin,
+            "text_trim" => Builtin::TextTrim,
+            "text_replace" => Builtin::TextReplace,
+            "text_upper" => Builtin::TextUpper,
+            "text_lower" => Builtin::TextLower,
+            "text_chars" => Builtin::TextChars,
+            "text_codes" => Builtin::TextCodes,
+            "text_of_codes" => Builtin::TextOfCodes,
+            "int_of_text" => Builtin::IntOfText,
+            "f64_of_text" => Builtin::F64OfText,
+            "text_of_f64" => Builtin::TextOfF64,
+            "int_add_checked" => Builtin::IntAddChecked,
+            "int_sub_checked" => Builtin::IntSubChecked,
+            "int_mul_checked" => Builtin::IntMulChecked,
+            "int_div_checked" => Builtin::IntDivChecked,
+            "int_rem_checked" => Builtin::IntRemChecked,
+            "f64_round" => Builtin::F64Round,
+            "f64_floor" => Builtin::F64Floor,
+            "f64_ceil" => Builtin::F64Ceil,
+            "f64_abs" => Builtin::F64Abs,
+            "f64_sqrt" => Builtin::F64Sqrt,
+            "text_of_f64_fixed" => Builtin::TextOfF64Fixed,
+            "f64_of_int" => Builtin::F64OfInt,
+            "int_of_f64" => Builtin::IntOfF64,
+            "list_length" => Builtin::ListLength,
+            "list_push" => Builtin::ListPush,
+            "list_set" => Builtin::ListSet,
+            "list_slice" => Builtin::ListSlice,
+            "list_sort" => Builtin::ListSort,
+            "list_sort_by_keys" => Builtin::ListSortByKeys,
+            "list_contains" => Builtin::ListContains,
+            "list_index_of" => Builtin::ListIndexOf,
+            "list_reverse" => Builtin::ListReverse,
+            "list_insert" => Builtin::ListInsert,
+            "list_remove" => Builtin::ListRemove,
+            "list_range" => Builtin::ListRange,
+            "json_parse" => Builtin::JsonParse,
+            "json_text" => Builtin::JsonText,
+            "map_empty" => Builtin::MapEmpty,
+            "map_size" => Builtin::MapSize,
+            "map_get" => Builtin::MapGet,
+            "map_has" => Builtin::MapHas,
+            "map_set" => Builtin::MapSet,
+            "map_remove" => Builtin::MapRemove,
+            "map_keys" => Builtin::MapKeys,
+            "map_values" => Builtin::MapValues,
+            "list_concat" => Builtin::ListConcat,
+            _ => return None,
+        })
+    }
+}
+
 /// Prelude functions without effects run here. Functions with effects go to the host.
+/// How a prelude function runs, found once per run for each function called.
+#[derive(Clone, Copy)]
+enum Extern {
+    /// It has effects: the host performs it.
+    Effect,
+    Builtin(Builtin),
+    /// No implementation; calling it is an error.
+    Missing,
+}
+
+fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
+    let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
+    match &ws.ifaces[func as usize] {
+        Some(Iface::Function(sig)) if sig.effects.0 != 0 => Extern::Effect,
+        Some(Iface::Function(_)) => Builtin::of(name).map_or(Extern::Missing, Extern::Builtin),
+        _ => Extern::Missing,
+    }
+}
+
+/// `args` holds the arguments; the call may take them, and the caller clears it after.
 fn call_extern(
     ws: &Workspace,
     func: SymbolId,
-    mut args: Vec<Value>,
+    kind: Extern,
+    args: &mut Vec<Value>,
     types: &[Ty],
     host: &mut dyn Host,
 ) -> Result<Value, String> {
-    let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
-    let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
-        return Err(format!("`{name}` is not a function"));
-    };
-    if sig.effects.0 != 0 {
-        // A replay trace can hold anything, so check the value before the program uses it.
-        let v = host.effect(name, &args)?;
-        if !has_type(ws, &v, &sig.ret, 0) {
-            return Err(format!(
-                "effect `{name}` returned a value that does not have its return type"
-            ));
+    let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
+    let builtin = match kind {
+        Extern::Builtin(b) => b,
+        Extern::Missing => return Err(format!("the runtime has no function `{}`", name())),
+        Extern::Effect => {
+            let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
+                return Err(format!("`{}` is not a function", name()));
+            };
+            // A replay trace can hold anything, so check the value before the program
+            // uses it.
+            let v = host.effect(name(), args)?;
+            if !has_type(ws, &v, &sig.ret, 0) {
+                return Err(format!(
+                    "effect `{}` returned a value that does not have its return type",
+                    name()
+                ));
+            }
+            return Ok(v);
         }
-        return Ok(v);
-    }
-    match name {
-        "text_of_int" => Ok(Value::text(&args[0].as_int().to_string())),
-        "text_length" => {
+    };
+    match builtin {
+        Builtin::TextOfInt => Ok(Value::text(&args[0].as_int().to_string())),
+        Builtin::TextLength => {
             let (s, ascii) = args[0].as_text_ascii();
             Ok(Value::Int(text::length(s, ascii) as i64))
         }
-        "text_slice" => {
+        Builtin::TextSlice => {
             let (s, ascii) = args[0].as_text_ascii();
             text::slice(s, ascii, args[1].as_int(), args[2].as_int())
         }
-        "text_find" => {
+        Builtin::TextFind => {
             let (s, ascii) = args[0].as_text_ascii();
             Ok(text::find(s, ascii, args[1].as_text()))
         }
-        "text_contains" => Ok(Value::Bool(args[0].as_text().contains(args[1].as_text()))),
-        "text_starts_with" => Ok(Value::Bool(
+        Builtin::TextContains => Ok(Value::Bool(args[0].as_text().contains(args[1].as_text()))),
+        Builtin::TextStartsWith => Ok(Value::Bool(
             args[0].as_text().starts_with(args[1].as_text()),
         )),
-        "text_ends_with" => Ok(Value::Bool(args[0].as_text().ends_with(args[1].as_text()))),
-        "text_split" => {
+        Builtin::TextEndsWith => Ok(Value::Bool(args[0].as_text().ends_with(args[1].as_text()))),
+        Builtin::TextSplit => {
             let (s, ascii) = args[0].as_text_ascii();
             text::split(s, ascii, args[1].as_text())
         }
-        "text_join" => Ok(text::join(args[0].as_list(), args[1].as_text())),
-        "text_trim" => {
+        Builtin::TextJoin => Ok(text::join(args[0].as_list(), args[1].as_text())),
+        Builtin::TextTrim => {
             let (s, ascii) = args[0].as_text_ascii();
             Ok(text::part(s.trim(), ascii))
         }
-        "text_replace" => {
+        Builtin::TextReplace => {
             let (s, ascii) = args[0].as_text_ascii();
             text::replace(s, ascii, args[1].as_text(), args[2].as_text())
         }
-        "text_upper" | "text_lower" => {
+        Builtin::TextUpper | Builtin::TextLower => {
             let (s, ascii) = args[0].as_text_ascii();
-            Ok(text::case(s, ascii, name == "text_upper"))
+            Ok(text::case(s, ascii, builtin == Builtin::TextUpper))
         }
-        "text_chars" => Ok(text::chars(args[0].as_text())),
-        "text_codes" => Ok(text::codes(args[0].as_text())),
-        "text_of_codes" => text::of_codes(args[0].as_list()),
-        "int_of_text" => Ok(text::parse_int(args[0].as_text())),
-        "f64_of_text" => Ok(text::parse_f64(args[0].as_text())),
-        "text_of_f64" => Ok(text::of_f64(args[0].as_f64())),
-        "int_add_checked" | "int_sub_checked" | "int_mul_checked" | "int_div_checked"
-        | "int_rem_checked" => {
+        Builtin::TextChars => Ok(text::chars(args[0].as_text())),
+        Builtin::TextCodes => Ok(text::codes(args[0].as_text())),
+        Builtin::TextOfCodes => text::of_codes(args[0].as_list()),
+        Builtin::IntOfText => Ok(text::parse_int(args[0].as_text())),
+        Builtin::F64OfText => Ok(text::parse_f64(args[0].as_text())),
+        Builtin::TextOfF64 => Ok(text::of_f64(args[0].as_f64())),
+        Builtin::IntAddChecked
+        | Builtin::IntSubChecked
+        | Builtin::IntMulChecked
+        | Builtin::IntDivChecked
+        | Builtin::IntRemChecked => {
             let (a, b) = (args[0].as_int(), args[1].as_int());
-            let r = match name {
-                "int_add_checked" => a.checked_add(b),
-                "int_sub_checked" => a.checked_sub(b),
-                "int_mul_checked" => a.checked_mul(b),
-                "int_div_checked" => a.checked_div(b),
+            let r = match builtin {
+                Builtin::IntAddChecked => a.checked_add(b),
+                Builtin::IntSubChecked => a.checked_sub(b),
+                Builtin::IntMulChecked => a.checked_mul(b),
+                Builtin::IntDivChecked => a.checked_div(b),
                 _ => a.checked_rem(b),
             };
             Ok(match r {
@@ -193,12 +347,12 @@ fn call_extern(
                 None => Value::variant(1, Vec::new()),
             })
         }
-        "f64_round" => Ok(Value::F64(args[0].as_f64().round())),
-        "f64_floor" => Ok(Value::F64(args[0].as_f64().floor())),
-        "f64_ceil" => Ok(Value::F64(args[0].as_f64().ceil())),
-        "f64_abs" => Ok(Value::F64(args[0].as_f64().abs())),
-        "f64_sqrt" => Ok(Value::F64(args[0].as_f64().sqrt())),
-        "text_of_f64_fixed" => {
+        Builtin::F64Round => Ok(Value::F64(args[0].as_f64().round())),
+        Builtin::F64Floor => Ok(Value::F64(args[0].as_f64().floor())),
+        Builtin::F64Ceil => Ok(Value::F64(args[0].as_f64().ceil())),
+        Builtin::F64Abs => Ok(Value::F64(args[0].as_f64().abs())),
+        Builtin::F64Sqrt => Ok(Value::F64(args[0].as_f64().sqrt())),
+        Builtin::TextOfF64Fixed => {
             let decimals = args[1].as_int();
             if !(0..=17).contains(&decimals) {
                 return Err(format!(
@@ -214,16 +368,16 @@ fn call_extern(
                 &text
             }))
         }
-        "f64_of_int" => Ok(Value::F64(args[0].as_int() as f64)),
-        "int_of_f64" => text::int_of_f64(args[0].as_f64()),
-        "list_length" => Ok(Value::Int(args[0].as_list().len() as i64)),
-        "list_push" => {
+        Builtin::F64OfInt => Ok(Value::F64(args[0].as_int() as f64)),
+        Builtin::IntOfF64 => text::int_of_f64(args[0].as_f64()),
+        Builtin::ListLength => Ok(Value::Int(args[0].as_list().len() as i64)),
+        Builtin::ListPush => {
             let item = args.pop().expect("list_push takes two values");
             let mut list = args.pop().expect("list_push takes two values").into_list();
             list.make_mut().push(item);
             Ok(Value::List(list))
         }
-        "list_set" => {
+        Builtin::ListSet => {
             let item = args.pop().expect("list_set takes three values");
             let index = args.pop().expect("list_set takes three values").as_int();
             let mut list = args.pop().expect("list_set takes three values").into_list();
@@ -231,7 +385,7 @@ fn call_extern(
             list.make_mut()[i] = item;
             Ok(Value::List(list))
         }
-        "list_slice" => {
+        Builtin::ListSlice => {
             let end = args[2].as_int();
             let start = args[1].as_int();
             let list = args[0].as_list();
@@ -245,13 +399,13 @@ fn call_extern(
                 list[start as usize..end as usize].to_vec().into(),
             ))
         }
-        "list_sort" => {
+        Builtin::ListSort => {
             let elem = types.first().expect("the checker records list_sort's type");
             let mut list = args.pop().expect("list_sort takes one value").into_list();
             list.make_mut().sort_by(|a, b| order(ws, elem, a, b));
             Ok(Value::List(list))
         }
-        "list_sort_by_keys" => {
+        Builtin::ListSortByKeys => {
             let key_ty = types
                 .get(1)
                 .expect("the checker records list_sort_by_keys's types");
@@ -281,12 +435,12 @@ fn call_extern(
                     .into(),
             ))
         }
-        "list_contains" => Ok(Value::Bool(args[0].as_list().contains(&args[1]))),
-        "list_index_of" => Ok(match args[0].as_list().iter().position(|v| *v == args[1]) {
+        Builtin::ListContains => Ok(Value::Bool(args[0].as_list().contains(&args[1]))),
+        Builtin::ListIndexOf => Ok(match args[0].as_list().iter().position(|v| *v == args[1]) {
             Some(i) => Value::variant(0, vec![Value::Int(i as i64)]),
             None => Value::variant(1, Vec::new()),
         }),
-        "list_reverse" => {
+        Builtin::ListReverse => {
             let mut list = args
                 .pop()
                 .expect("list_reverse takes one value")
@@ -294,7 +448,7 @@ fn call_extern(
             list.make_mut().reverse();
             Ok(Value::List(list))
         }
-        "list_insert" => {
+        Builtin::ListInsert => {
             let item = args.pop().expect("list_insert takes three values");
             let index = args.pop().expect("list_insert takes three values").as_int();
             let mut list = args
@@ -311,7 +465,7 @@ fn call_extern(
             list.make_mut().insert(i, item);
             Ok(Value::List(list))
         }
-        "list_remove" => {
+        Builtin::ListRemove => {
             let index = args.pop().expect("list_remove takes two values").as_int();
             let mut list = args
                 .pop()
@@ -321,7 +475,7 @@ fn call_extern(
             list.make_mut().remove(i);
             Ok(Value::List(list))
         }
-        "list_range" => {
+        Builtin::ListRange => {
             let (start, end) = (args[0].as_int(), args[1].as_int());
             let len = end.saturating_sub(start).max(0) as u64;
             let mut items = Vec::new();
@@ -333,29 +487,29 @@ fn call_extern(
             items.extend((start..end.max(start)).map(Value::Int));
             Ok(Value::List(items.into()))
         }
-        "json_parse" => Ok(json_value::parse(args[0].as_text())),
-        "json_text" => Ok(json_value::to_text(&args[0])),
-        "map_empty" => Ok(Value::Map(Map::default())),
-        "map_size" => Ok(Value::Int(args[0].as_map().len() as i64)),
-        "map_get" => {
+        Builtin::JsonParse => Ok(json_value::parse(args[0].as_text())),
+        Builtin::JsonText => Ok(json_value::to_text(&args[0])),
+        Builtin::MapEmpty => Ok(Value::Map(Map::default())),
+        Builtin::MapSize => Ok(Value::Int(args[0].as_map().len() as i64)),
+        Builtin::MapGet => {
             let key = Key(args.pop().expect("map_get takes two values"));
             Ok(match args[0].as_map().get(&key) {
                 Some(v) => Value::variant(0, vec![v.clone()]),
                 None => Value::variant(1, Vec::new()),
             })
         }
-        "map_has" => {
+        Builtin::MapHas => {
             let key = Key(args.pop().expect("map_has takes two values"));
             Ok(Value::Bool(args[0].as_map().get(&key).is_some()))
         }
-        "map_set" => {
+        Builtin::MapSet => {
             let value = args.pop().expect("map_set takes three values");
             let key = Key(args.pop().expect("map_set takes three values"));
             let mut map = args.pop().expect("map_set takes three values").into_map();
             map.make_mut().insert(key, value);
             Ok(Value::Map(map))
         }
-        "map_remove" => {
+        Builtin::MapRemove => {
             let key = Key(args.pop().expect("map_remove takes two values"));
             let mut map = args.pop().expect("map_remove takes two values").into_map();
             // Removing a missing key leaves the map as it is, without a copy.
@@ -364,7 +518,7 @@ fn call_extern(
             }
             Ok(Value::Map(map))
         }
-        "map_keys" => Ok(Value::List(
+        Builtin::MapKeys => Ok(Value::List(
             args[0]
                 .as_map()
                 .iter()
@@ -372,7 +526,7 @@ fn call_extern(
                 .collect::<Vec<_>>()
                 .into(),
         )),
-        "map_values" => Ok(Value::List(
+        Builtin::MapValues => Ok(Value::List(
             args[0]
                 .as_map()
                 .iter()
@@ -380,7 +534,7 @@ fn call_extern(
                 .collect::<Vec<_>>()
                 .into(),
         )),
-        "list_concat" => {
+        Builtin::ListConcat => {
             let second = args
                 .pop()
                 .expect("list_concat takes two values")
@@ -392,7 +546,6 @@ fn call_extern(
             first.make_mut().extend(second.iter().cloned());
             Ok(Value::List(first))
         }
-        other => Err(format!("the runtime has no function `{other}`")),
     }
 }
 
@@ -416,6 +569,19 @@ fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
         },
         other => panic!("cannot order values of {other:?}; the checker should prevent this"),
     }
+}
+
+/// The bytecode of `func`, from this run's table, or from the store on its first call.
+fn chunk_of(
+    chunks: &mut [Option<Arc<Chunk>>],
+    ws: &Workspace,
+    func: SymbolId,
+) -> Option<Arc<Chunk>> {
+    let slot = &mut chunks[func as usize];
+    if slot.is_none() {
+        *slot = ws.chunk(func);
+    }
+    slot.clone()
 }
 
 /// Whether `func` is a prelude function the runtime implements.
@@ -535,6 +701,12 @@ pub fn run(
         base: 0,
     };
     let mut steps: u64 = 0;
+    // How each prelude function runs, found the first time it is called.
+    let mut externs: Vec<Option<Extern>> = vec![None; ws.headers.len()];
+    // Each function's bytecode, found in the store the first time it is called.
+    let mut chunks: Vec<Option<Arc<Chunk>>> = vec![None; ws.headers.len()];
+    // The arguments of a prelude call, reused so a call does not allocate.
+    let mut scratch: Vec<Value> = Vec::with_capacity(8);
     let max_steps = limits.max_steps.unwrap_or(u64::MAX);
     macro_rules! fail {
         ($msg:expr) => {
@@ -576,6 +748,66 @@ pub fn run(
                     .expect("the compiler keeps the stack balanced")
                     .clone();
                 stack.push(v);
+            }
+            // `I64`, the common case: checked 64-bit arithmetic on the top of the stack,
+            // without widening to 128 bits.
+            Op::Add(Num::I64)
+            | Op::Sub(Num::I64)
+            | Op::Mul(Num::I64)
+            | Op::Div(Num::I64)
+            | Op::Rem(Num::I64) => {
+                let b = pop!().as_int();
+                let top = stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced");
+                let a = top.as_int();
+                let (sym, r) = match op {
+                    Op::Add(_) => ("+", a.checked_add(b)),
+                    Op::Sub(_) => ("-", a.checked_sub(b)),
+                    Op::Mul(_) => ("*", a.checked_mul(b)),
+                    _ if b == 0 => fail!("division by zero".to_string()),
+                    Op::Div(_) => ("/", a.checked_div(b)),
+                    _ => ("%", a.checked_rem(b)),
+                };
+                match r {
+                    Some(v) => *top = Value::Int(v),
+                    None => fail!(format!(
+                        "integer overflow: the result of `{sym}` does not fit in I64"
+                    )),
+                }
+            }
+            Op::Lt(Num::I64) | Op::Le(Num::I64) | Op::Gt(Num::I64) | Op::Ge(Num::I64) => {
+                let b = pop!().as_int();
+                let top = stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced");
+                let a = top.as_int();
+                *top = Value::Bool(match op {
+                    Op::Lt(_) => a < b,
+                    Op::Le(_) => a <= b,
+                    Op::Gt(_) => a > b,
+                    _ => a >= b,
+                });
+            }
+            // `F64` follows IEEE rules: no errors, so the top of the stack is updated in
+            // place.
+            Op::Add(Num::F64)
+            | Op::Sub(Num::F64)
+            | Op::Mul(Num::F64)
+            | Op::Div(Num::F64)
+            | Op::Rem(Num::F64) => {
+                let b = pop!().as_f64();
+                let top = stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced");
+                let a = top.as_f64();
+                *top = Value::F64(match op {
+                    Op::Add(_) => a + b,
+                    Op::Sub(_) => a - b,
+                    Op::Mul(_) => a * b,
+                    Op::Div(_) => a / b,
+                    _ => a % b,
+                });
             }
             Op::Add(n) | Op::Sub(n) | Op::Mul(n) | Op::Div(n) | Op::Rem(n) => {
                 let b = pop!();
@@ -638,7 +870,17 @@ pub fn run(
                     Rel::Le => x <= y,
                     Rel::Gt => x > y,
                     Rel::Ge => x >= y,
+                    Rel::Eq => x == y,
+                    Rel::Ne => x != y,
                 }));
+            }
+            Op::EqInt | Op::NeInt => {
+                let b = pop!().as_int();
+                let top = stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced");
+                let same = top.as_int() == b;
+                *top = Value::Bool(if op == Op::EqInt { same } else { !same });
             }
             Op::Jump(t) => cur.pc = t as usize,
             Op::JumpIfFalse(t) => {
@@ -657,13 +899,62 @@ pub fn run(
                         "stack overflow: more than {MAX_FRAMES} nested calls"
                     ));
                 }
-                let Some(chunk) = ws.chunk(func) else {
+                let Some(chunk) = chunk_of(&mut chunks, ws, func) else {
                     fail!(format!("`{}` has no body", ws.qualified_name(func)));
                 };
                 let base = stack.len() - argc as usize;
                 stack.resize(base + chunk.nlocals as usize, Value::Unit);
                 let callee = Frame { chunk, pc: 0, base };
                 frames.push(std::mem::replace(&mut cur, callee));
+            }
+            Op::TagIsLocal { slot, tag } => {
+                let is =
+                    matches!(&stack[cur.base + slot as usize], Value::Variant(t, _) if *t == tag);
+                stack.push(Value::Bool(is));
+            }
+            Op::JumpUnlessTag { slot, tag, target } => {
+                if !matches!(&stack[cur.base + slot as usize], Value::Variant(t, _) if *t == tag) {
+                    cur.pc = target as usize;
+                }
+            }
+            Op::PayloadLocal { slot, index } => {
+                let v = match &stack[cur.base + slot as usize] {
+                    Value::Variant(_, Some(values)) => values[index as usize].clone(),
+                    other => panic!("payload of {other:?}; the checker should prevent this"),
+                };
+                stack.push(v);
+            }
+            Op::FieldLocal { slot, index } => {
+                let v = match &stack[cur.base + slot as usize] {
+                    Value::Record(fields) => fields[index as usize].clone(),
+                    other => panic!("field of {other:?}; the checker should prevent this"),
+                };
+                stack.push(v);
+            }
+            Op::JumpUnlessI64 { rel, target } => {
+                let b = pop!().as_int();
+                let a = pop!().as_int();
+                let holds = match rel {
+                    Rel::Lt => a < b,
+                    Rel::Le => a <= b,
+                    Rel::Gt => a > b,
+                    Rel::Ge => a >= b,
+                    Rel::Eq => a == b,
+                    Rel::Ne => a != b,
+                };
+                if !holds {
+                    cur.pc = target as usize;
+                }
+            }
+            Op::AddLocal { slot, konst } => {
+                let k = cur.chunk.consts[konst as usize].as_int();
+                let local = &mut stack[cur.base + slot as usize];
+                match local.as_int().checked_add(k) {
+                    Some(v) => *local = Value::Int(v),
+                    None => {
+                        fail!("integer overflow: the result of `+` does not fit in I64".to_string())
+                    }
+                }
             }
             Op::FuncRef(func) => {
                 stack.push(Value::Func(Func::new(Callee::Named(func), Vec::new())));
@@ -691,18 +982,22 @@ pub fn run(
                 let base = base - 1;
                 let chunk = match f.0.callee {
                     Callee::Named(func) if is_extern(ws, func) => {
-                        let args = stack.split_off(base);
-                        match call_extern(ws, func, args, &[], host) {
+                        let kind =
+                            *externs[func as usize].get_or_insert_with(|| resolve_extern(ws, func));
+                        scratch.extend(stack.drain(base..));
+                        let r = call_extern(ws, func, kind, &mut scratch, &[], host);
+                        scratch.clear();
+                        match r {
                             Ok(v) => stack.push(v),
                             Err(m) => fail!(m),
                         }
                         continue;
                     }
-                    Callee::Named(func) => match ws.chunk(func) {
+                    Callee::Named(func) => match chunk_of(&mut chunks, ws, func) {
                         Some(chunk) => chunk,
                         None => fail!(format!("`{}` has no body", ws.qualified_name(func))),
                     },
-                    Callee::Lambda { owner, index } => match ws.chunk(owner) {
+                    Callee::Lambda { owner, index } => match chunk_of(&mut chunks, ws, owner) {
                         Some(chunk) => chunk.lambdas[index as usize].clone(),
                         None => fail!(format!("`{}` has no body", ws.qualified_name(owner))),
                     },
@@ -713,9 +1008,13 @@ pub fn run(
                 frames.push(std::mem::replace(&mut cur, callee));
             }
             Op::CallExtern { func, argc, types } => {
-                let args = stack.split_off(stack.len() - argc as usize);
+                let kind = *externs[func as usize].get_or_insert_with(|| resolve_extern(ws, func));
+                let from = stack.len() - argc as usize;
+                scratch.extend(stack.drain(from..));
                 let types = cur.chunk.types.get(types as usize).map_or(&[][..], |t| t);
-                match call_extern(ws, func, args, types, host) {
+                let r = call_extern(ws, func, kind, &mut scratch, types, host);
+                scratch.clear();
+                match r {
                     Ok(v) => stack.push(v),
                     Err(m) => fail!(m),
                 }
@@ -737,16 +1036,22 @@ pub fn run(
                 }
             }
             Op::MakeRecord(n) => {
-                let fields = stack.split_off(stack.len() - n as usize);
-                stack.push(Value::Record(fields.into()));
+                let from = stack.len() - n as usize;
+                let fields: Fields = stack.drain(from..).collect();
+                stack.push(Value::Record(fields));
             }
             Op::Field(i) => match pop!() {
                 Value::Record(fields) => stack.push(fields[i as usize].clone()),
                 other => panic!("field of {other:?}; the checker should prevent this"),
             },
             Op::MakeVariant { tag, n } => {
-                let values = stack.split_off(stack.len() - n as usize);
-                stack.push(Value::variant(tag, values));
+                let v = if n == 0 {
+                    Value::Variant(tag, None)
+                } else {
+                    let from = stack.len() - n as usize;
+                    Value::Variant(tag, Some(stack.drain(from..).collect()))
+                };
+                stack.push(v);
             }
             Op::TagIs(t) => {
                 let v = pop!();

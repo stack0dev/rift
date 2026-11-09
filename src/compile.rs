@@ -55,6 +55,8 @@ pub enum Rel {
     Le,
     Gt,
     Ge,
+    Eq,
+    Ne,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +130,41 @@ pub enum Op {
     },
     /// Pushes a named function as a value.
     FuncRef(SymbolId),
+    /// Pops two integers and pushes whether they are equal, or not equal.
+    EqInt,
+    NeInt,
+    /// Pops two `I64`s and jumps to `target` unless `a rel b` holds. `Eq` and `Ne`
+    /// apply to every integer kind.
+    JumpUnlessI64 {
+        rel: Rel,
+        target: u32,
+    },
+    /// Adds the `I64` constant `konst` to local `slot`, stopping on overflow.
+    AddLocal {
+        slot: u32,
+        konst: u32,
+    },
+    /// Pushes whether the variant in local `slot` has case `tag`.
+    TagIsLocal {
+        slot: u32,
+        tag: u16,
+    },
+    /// Jumps to `target` unless the variant in local `slot` has case `tag`.
+    JumpUnlessTag {
+        slot: u32,
+        tag: u16,
+        target: u32,
+    },
+    /// Pushes value `index` of the variant in local `slot`.
+    PayloadLocal {
+        slot: u32,
+        index: u16,
+    },
+    /// Pushes field `index` of the record in local `slot`.
+    FieldLocal {
+        slot: u32,
+        index: u16,
+    },
     /// Pops `argc` arguments and a function value, and calls it.
     CallValue(u16),
 }
@@ -190,6 +227,9 @@ struct Gen<'a> {
     last_reads: std::collections::HashSet<ExprId>,
     /// The definition's function values compiled so far.
     lambdas: Vec<Chunk>,
+    /// The furthest position a jump targets so far. Instructions are not merged across
+    /// it.
+    labels: usize,
 }
 
 /// A slot with a name in scope. Hidden slots, such as a `for` loop's list, have names
@@ -252,7 +292,7 @@ pub fn compile(
     g.emit(Op::Unit, end);
     g.ret(end);
     if let Some(slot) = g.result_slot {
-        let epilogue = g.code.len();
+        let epilogue = g.here();
         for j in std::mem::take(&mut g.to_epilogue) {
             g.patch(j, epilogue);
         }
@@ -300,6 +340,7 @@ impl<'a> Gen<'a> {
             loops: Vec::new(),
             last_reads,
             lambdas: Vec::new(),
+            labels: 0,
         }
     }
 
@@ -359,9 +400,77 @@ impl<'a> Gen<'a> {
     }
 
     fn emit(&mut self, op: Op, span: Span) -> usize {
+        if let Some(at) = self.fuse(op) {
+            return at;
+        }
         self.code.push(op);
         self.spans.push(span);
         self.code.len() - 1
+    }
+
+    /// Merges `op` into the instructions just before it when they form a common
+    /// pattern, and returns the merged instruction's index. Never merges across a
+    /// position that a jump targets.
+    fn fuse(&mut self, op: Op) -> Option<usize> {
+        let len = self.code.len();
+        match (op, self.code.last().copied()) {
+            // `a < b` then a branch on it: one instruction.
+            (
+                Op::JumpIfFalse(target),
+                Some(
+                    Op::Lt(Num::I64)
+                    | Op::Le(Num::I64)
+                    | Op::Gt(Num::I64)
+                    | Op::Ge(Num::I64)
+                    | Op::EqInt
+                    | Op::NeInt,
+                ),
+            ) if self.labels < len => {
+                let rel = match self.code[len - 1] {
+                    Op::Lt(_) => Rel::Lt,
+                    Op::Le(_) => Rel::Le,
+                    Op::Gt(_) => Rel::Gt,
+                    Op::Ge(_) => Rel::Ge,
+                    Op::EqInt => Rel::Eq,
+                    _ => Rel::Ne,
+                };
+                self.code[len - 1] = Op::JumpUnlessI64 { rel, target };
+                Some(len - 1)
+            }
+            // Reading one part of a local without copying the whole value.
+            (Op::TagIs(tag), Some(Op::Load(slot))) if self.labels < len => {
+                self.code[len - 1] = Op::TagIsLocal { slot, tag };
+                Some(len - 1)
+            }
+            (Op::Payload(i), Some(Op::Load(slot))) if self.labels < len => {
+                self.code[len - 1] = Op::PayloadLocal { slot, index: i };
+                Some(len - 1)
+            }
+            (Op::Field(i), Some(Op::Load(slot))) if self.labels < len => {
+                self.code[len - 1] = Op::FieldLocal { slot, index: i };
+                Some(len - 1)
+            }
+            // A case test then a branch on it: one instruction.
+            (Op::JumpIfFalse(target), Some(Op::TagIsLocal { slot, tag })) if self.labels < len => {
+                self.code[len - 1] = Op::JumpUnlessTag { slot, tag, target };
+                Some(len - 1)
+            }
+            // `x = x + k` on an `I64` local: one instruction.
+            (Op::Store(slot), Some(Op::Add(Num::I64))) if len >= 3 && self.labels + 2 < len => {
+                match (self.code[len - 3], self.code[len - 2]) {
+                    (Op::Load(s), Op::Const(k))
+                        if s == slot && matches!(self.consts[k as usize], Value::Int(_)) =>
+                    {
+                        self.code.truncate(len - 3);
+                        self.spans.truncate(len - 2);
+                        self.code.push(Op::AddLocal { slot, konst: k });
+                        Some(len - 3)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn patch(&mut self, at: usize, target: usize) {
@@ -370,11 +479,19 @@ impl<'a> Gen<'a> {
             Op::Jump(_) => Op::Jump(t),
             Op::JumpIfFalse(_) => Op::JumpIfFalse(t),
             Op::JumpIfTrue(_) => Op::JumpIfTrue(t),
+            Op::JumpUnlessI64 { rel, .. } => Op::JumpUnlessI64 { rel, target: t },
+            Op::JumpUnlessTag { slot, tag, .. } => Op::JumpUnlessTag {
+                slot,
+                tag,
+                target: t,
+            },
             other => panic!("patching {other:?}, which is not a jump"),
         };
     }
 
-    fn here(&self) -> usize {
+    /// The position of the next instruction, as a jump target.
+    fn here(&mut self) -> usize {
+        self.labels = self.labels.max(self.code.len());
         self.code.len()
     }
 
@@ -1034,6 +1151,9 @@ impl<'a> Gen<'a> {
             BinOp::Le => Op::Le(Num::of(lt)),
             BinOp::Gt => Op::Gt(Num::of(lt)),
             BinOp::Ge => Op::Ge(Num::of(lt)),
+            // Integers of every kind compare by their stored bits.
+            BinOp::Eq if matches!(lt, Ty::Int(_)) => Op::EqInt,
+            BinOp::Ne if matches!(lt, Ty::Int(_)) => Op::NeInt,
             BinOp::Eq => Op::Eq,
             BinOp::Ne => Op::Ne,
             BinOp::And | BinOp::Or => unreachable!("handled above"),

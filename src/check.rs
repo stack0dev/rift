@@ -2225,10 +2225,21 @@ impl<'a> BodyCk<'a> {
                         }
                     };
                 }
-                let msg = "only functions can be called, and Rift has no methods; write `f(x)`, not `x.f()`";
-                self.err(Diag::error("TYP004", msg, span));
-                self.args_unknown(args);
-                Ty::Error
+                // A field that holds a function value: `handler.on_line(text)`.
+                let t = self.expr(callee, None);
+                match t {
+                    Ty::Fn(_) | Ty::Error => self.call_value(at, span, name, t, targs, args),
+                    _ => {
+                        let msg = format!(
+                            "field `{}` is a `{}`, not a function; Rift has no methods, so write `f(x)`, not `x.f()`",
+                            name.text,
+                            self.show(&t)
+                        );
+                        self.err(Diag::error("TYP004", msg, span));
+                        self.args_unknown(args);
+                        Ty::Error
+                    }
+                }
             }
             _ => {
                 self.err(Diag::error("TYP004", "only functions can be called", span));

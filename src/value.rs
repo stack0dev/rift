@@ -25,6 +25,14 @@ impl Deref for Fields {
     }
 }
 
+/// Builds the values in one allocation when the iterator knows its length, as a
+/// drain of the interpreter's stack does.
+impl FromIterator<Value> for Fields {
+    fn from_iter<I: IntoIterator<Item = Value>>(iter: I) -> Fields {
+        Fields(iter.into_iter().collect())
+    }
+}
+
 impl From<Vec<Value>> for Fields {
     fn from(values: Vec<Value>) -> Fields {
         Fields(values.into())
