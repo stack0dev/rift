@@ -364,6 +364,13 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
             let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
+            if trace.entry != ws.qualified_name(entry) {
+                return Err(format!(
+                    "`{path}` was recorded for `{}`, not `{}`",
+                    trace.entry,
+                    ws.qualified_name(entry)
+                ));
+            }
             if trace.program != ws.program_hash() {
                 report!("rift: note: the program changed since `{path}` was recorded");
             }

@@ -253,6 +253,41 @@ fn cli_passes_arguments_stdin_stderr_and_status_and_replays_them() {
 }
 
 #[test]
+fn cli_refuses_to_replay_a_trace_for_another_entry() {
+    let dir = scratch("entry");
+    let src = dir.join("main.rift");
+    std::fs::write(
+        &src,
+        "module app\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"one\")\n}\n\nfunction other() -> Unit\neffects { io }\n{\n  print(\"two\")\n}\n",
+    )
+    .unwrap();
+    let trace = dir.join("run.trace");
+    let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run"])
+        .arg(&src)
+        .arg("--record")
+        .arg(&trace)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run"])
+        .arg(&src)
+        .arg("--replay")
+        .arg(&trace)
+        .args(["--entry", "app.other"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("app.main") && stderr.contains("app.other"),
+        "{stderr}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn replay_returns_recorded_file_results_without_touching_files() {
     let dir = scratch("replay");
     let file = dir.join("data.txt");

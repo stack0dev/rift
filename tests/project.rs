@@ -628,6 +628,52 @@ fn search_context_references_and_run_tools_work() {
 }
 
 #[test]
+fn a_replay_for_another_entry_is_refused_and_a_changed_program_is_reported() {
+    let app = "module app\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"one\")\n}\n\nfunction other() -> Unit\neffects { io }\n{\n  print(\"two\")\n}\n";
+    let dir = project_dir(&[("app.rift", app)]);
+    let mut p = load(&dir);
+    let run = tool(&mut p, "rift_run", r#"{"record":true,"entry":"app.main"}"#);
+    let Some(Json::Str(trace)) = run.get("trace_file") else {
+        panic!("{run}")
+    };
+
+    let wrong = tool(
+        &mut p,
+        "rift_run",
+        &format!("{{\"replay\":\"{trace}\",\"entry\":\"app.other\"}}"),
+    );
+    assert_eq!(wrong.get("ok"), Some(&Json::Bool(false)), "{wrong}");
+    let Some(Json::Str(error)) = wrong.get("error") else {
+        panic!("{wrong}")
+    };
+    assert!(
+        error.contains("app.main") && error.contains("app.other"),
+        "{error}"
+    );
+
+    let same = tool(
+        &mut p,
+        "rift_run",
+        &format!("{{\"replay\":\"{trace}\",\"entry\":\"app.main\"}}"),
+    );
+    assert_eq!(same.get("ok"), Some(&Json::Bool(true)), "{same}");
+    assert!(same.get("program_changed").is_none(), "{same}");
+
+    let op = replace(&p, "app.main", "\"one\"", "\"three\"");
+    assert!(p.transact(vec![op], &opts()).unwrap().committed);
+    let changed = tool(
+        &mut p,
+        "rift_run",
+        &format!("{{\"replay\":\"{trace}\",\"entry\":\"app.main\"}}"),
+    );
+    assert_eq!(
+        changed.get("program_changed"),
+        Some(&Json::Bool(true)),
+        "{changed}"
+    );
+}
+
+#[test]
 fn rift_run_reports_omitted_frames() {
     let deep = "module t\n\nfunction depth(n: I64) -> I64\n{\n  if n == 0 {\n    return 0\n  }\n  return 1 + depth(n - 1)\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(depth(200000)))\n}\n";
     let dir = project_dir(&[("t.rift", deep)]);

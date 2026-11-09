@@ -802,12 +802,21 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         max_steps: Some(req.max_steps),
     };
     let mut recorded = None;
+    let mut program_changed = false;
     let result = match &req.replay {
         Some((path, text)) => {
             let trace = match read_trace(text) {
                 Ok(t) => t,
                 Err(e) => return run_failure(format!("`{path}`: {e}")),
             };
+            if trace.entry != ws.qualified_name(entry) {
+                return run_failure(format!(
+                    "`{path}` was recorded for `{}`, not `{}`",
+                    trace.entry,
+                    ws.qualified_name(entry)
+                ));
+            }
+            program_changed = trace.program != ws.program_hash();
             let mut host = ReplayHost::new(output.clone(), trace);
             vm::run(&ws, entry, Vec::new(), &mut host, limits)
         }
@@ -831,6 +840,9 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         ("output", s(text)),
         ("output_truncated", Json::Bool(truncated)),
     ];
+    if program_changed {
+        f.push(("program_changed", Json::Bool(true)));
+    }
     if let Err(trap) = &result {
         f.push(("error", s(trap.message.clone())));
         let frames = trap
