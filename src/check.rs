@@ -1701,18 +1701,23 @@ impl<'a> BodyCk<'a> {
             ExprKind::Record { ty, base, fields } => self.record(id, e.span, ty, *base, fields),
             ExprKind::If(c, a, b) => {
                 self.expect_expr(*c, &Ty::Bool);
-                let t = self.expr(*a, expected);
-                if t == Ty::Error {
-                    match expected {
-                        Some(x) => self.expect_expr(*b, x),
-                        None => {
-                            self.expr(*b, None);
-                        }
-                    }
-                    return expected.cloned().unwrap_or(Ty::Error);
+                // With an expected type, both branches fit it; a function value with
+                // fewer effects may appear in either branch.
+                if let Some(x) = expected {
+                    self.expect_expr(*a, x);
+                    self.expect_expr(*b, x);
+                    return x.clone();
                 }
-                self.expect_expr(*b, &t);
-                t
+                let ta = self.expr(*a, None);
+                let tb = self.expr(*b, Some(&ta));
+                if compatible(&ta, &tb) {
+                    ta
+                } else if compatible(&tb, &ta) {
+                    tb
+                } else {
+                    self.expect_ty(&ta, &tb, self.ex(*b).span);
+                    ta
+                }
             }
             ExprKind::Lambda(l) => self.lambda(id, l),
             ExprKind::Try(inner) => self.try_expr(*inner, e.span),
