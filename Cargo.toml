@@ -16,3 +16,6 @@ path = "src/main.rs"
 [profile.release]
 debug = false
 codegen-units = 16
+
+[dependencies]
+libc = "0.2"

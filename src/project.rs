@@ -21,6 +21,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::ast::{DefKind, Shape, is_lower_snake, is_upper_camel};
 use crate::check::Iface;
 use crate::check::SymbolId;
+use crate::format;
+use crate::fsafe::{Dir, Kind, Lock};
 use crate::json::{self, Json};
 use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
@@ -54,53 +56,6 @@ pub fn safe_join(root: &Path, rel: &str, allow_hidden: bool) -> Result<PathBuf, 
         }
     }
     Ok(cur)
-}
-
-/// A file inside the project's `.rift` directory, creating the directories on the way.
-/// Refuses symbolic links, so Rift's own files never land outside the project.
-pub fn rift_file(root: &Path, name: &str) -> Result<PathBuf, String> {
-    let path = safe_join(root, &format!(".rift/{name}"), true)?;
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    }
-    // Check again: a link could have appeared while the directories were created.
-    safe_join(root, &format!(".rift/{name}"), true)
-}
-
-/// Reads a regular file. A FIFO, device, or directory is refused, so a planted special
-/// file cannot block or confuse Rift.
-pub fn read_regular(path: &Path) -> std::io::Result<String> {
-    let meta = fs::symlink_metadata(path)?;
-    if !meta.file_type().is_file() {
-        return Err(std::io::Error::other(format!(
-            "{} is not a regular file",
-            path.display()
-        )));
-    }
-    fs::read_to_string(path)
-}
-
-/// Creates `path` as a new regular file, first removing any file or link already there.
-/// The file is opened with exclusive creation, which never follows a link.
-pub fn create_fresh(path: &Path) -> std::io::Result<fs::File> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.is_dir() {
-            return Err(std::io::Error::other(format!(
-                "{} is a directory",
-                path.display()
-            )));
-        }
-        fs::remove_file(path)?;
-    }
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-}
-
-/// Writes `bytes` to a fresh file at `path` (see `create_fresh`).
-pub fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    create_fresh(path)?.write_all(bytes)
 }
 
 fn hash(text: &str) -> u64 {
@@ -351,6 +306,16 @@ fn error_key(d: &Located) -> (String, Option<String>, &'static str, String) {
 pub struct Project {
     pub root: PathBuf,
     pub ws: Workspace,
+    /// The project root, opened once. Every file is reached from it without following
+    /// links (see `fsafe`).
+    dir: Dir,
+    /// `.rift`, opened once.
+    rift: Dir,
+    /// Held while the project is open, so no other Rift process opens it.
+    lock: Option<Lock>,
+    /// Set when `load` finishes. A project that failed to load, or that was abandoned,
+    /// writes nothing when it is dropped.
+    ready: bool,
     threads: usize,
     /// Increments on every committed change, including changes found on disk.
     pub snapshot: u64,
@@ -368,7 +333,8 @@ pub struct Project {
     wal_len: u64,
     /// Files written since the last checkpoint. A checkpoint flushes them to the disk.
     pending: BTreeSet<String>,
-    /// Committed files that could not be put in place. A checkpoint writes them again.
+    /// Committed files that could not be put in place. A checkpoint writes them from
+    /// the log.
     unplaced: BTreeSet<String>,
     /// A journal entry is in the log but could not be appended to the journal.
     journal_behind: bool,
@@ -384,6 +350,19 @@ fn new_tag(snapshot: u64) -> String {
     format!("s{snapshot}-p{}-t{}-n{count}", std::process::id(), now_ms())
 }
 
+/// Tags become parts of file names, so only letters, digits, and `-` are allowed.
+fn valid_tag(tag: &str) -> Result<(), String> {
+    if tag.is_empty()
+        || tag.len() > 100
+        || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(format!(
+            "`.rift/wal.log` has a record with the tag `{tag}`, which Rift does not write; move the file away to open the project"
+        ));
+    }
+    Ok(())
+}
+
 fn tagged(entry: &Json, tag: &str) -> Json {
     let mut entry = entry.clone();
     if let Json::Object(fields) = &mut entry {
@@ -392,8 +371,15 @@ fn tagged(entry: &Json, tag: &str) -> Json {
     entry
 }
 
-fn tmp_of(abs: &Path, tag: &str) -> PathBuf {
-    abs.with_extension(format!("rift.tmp-{tag}"))
+/// The temporary name for `name` during the commit `tag`.
+fn tmp_name(name: &str, tag: &str) -> String {
+    format!("{name}.tmp-{tag}")
+}
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h = Fnv::new();
+    h.write(bytes);
+    h.finish()
 }
 
 /// What `persist` saved.
@@ -414,7 +400,9 @@ impl Drop for Project {
     fn drop(&mut self) {
         // Best effort. The log keeps every commit until a checkpoint succeeds, and a
         // missing state file only makes the next load hand out new revisions.
-        let _ = self.save();
+        if self.ready {
+            let _ = self.save();
+        }
     }
 }
 
@@ -484,9 +472,28 @@ impl Project {
         let root = root
             .canonicalize()
             .map_err(|e| format!("cannot open {}: {e}", root.display()))?;
+        let dir = Dir::open(&root).map_err(|e| format!("cannot open {}: {e}", root.display()))?;
+        let rift_kind = dir.kind(".rift").map_err(|e| e.to_string())?;
+        if rift_kind == Some(Kind::Link) {
+            return Err("`.rift` is a symbolic link; Rift does not follow them".into());
+        }
+        let rift = dir
+            .child(".rift", true)
+            .map_err(|e| format!("cannot open `.rift`: {e}"))?;
+        if rift_kind.is_none() {
+            dir.flush()
+                .map_err(|e| format!("cannot flush the project folder: {e}"))?;
+        }
+        let lock = Lock::take(&rift, "lock")
+            .map_err(|e| format!("cannot lock the project: {e}"))?
+            .ok_or("another Rift process has this project open (`.rift/lock`)")?;
         let mut p = Project {
             ws: Workspace::build(Vec::new(), threads).0,
             root,
+            dir,
+            rift,
+            lock: Some(lock),
+            ready: false,
             threads,
             snapshot: 0,
             revisions: HashMap::new(),
@@ -500,9 +507,6 @@ impl Project {
             unplaced: BTreeSet::new(),
             journal_behind: false,
         };
-        if fs::symlink_metadata(p.root.join(".rift")).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err("`.rift` is a symbolic link; Rift does not follow them".into());
-        }
         p.recover()?;
         let saved = p.read_state();
         let journal_last = p.last_journal_snapshot();
@@ -517,9 +521,13 @@ impl Project {
             p.file_revisions = st.files.iter().map(|(k, (r, _))| (k.clone(), *r)).collect();
             p.file_hashes = st.files.iter().map(|(k, (_, h))| (k.clone(), *h)).collect();
         }
-        // A project with no history has handed out no revisions; it starts at 0. Its
-        // revisions are saved at once, so after a crash it is not "new" a second time.
-        let fresh = saved.is_none() && !p.journal_path()?.exists();
+        // A project with no history has handed out no revisions; it starts at 0. That is
+        // logged at once, so after a crash it is not "new" a second time.
+        let fresh = saved.is_none()
+            && p.rift
+                .kind("journal.jsonl")
+                .map_err(|e| e.to_string())?
+                .is_none();
         if fresh {
             p.reload()?;
             p.log_entry(Json::Object(vec![
@@ -527,52 +535,110 @@ impl Project {
                 ("time_ms".into(), Json::Num(now_ms().to_string())),
                 ("author".into(), Json::Str("init".into())),
             ]))?;
-            p.checkpoint()?;
             p.dirty = true;
-            p.save_state()?;
-            return Ok(p);
-        }
-        // Whatever differs from the saved state gets the next snapshot.
-        p.snapshot = base + 1;
-        let changed_files = p.reload()?;
-        let changed_defs = p.revisions.values().any(|&r| r == p.snapshot);
-        if saved.is_some() && changed_files.is_empty() && !changed_defs {
-            p.snapshot = base;
         } else {
-            p.journal_disk_change(changed_files)?;
-            p.dirty = true;
+            // Whatever differs from the saved state gets the next snapshot.
+            p.snapshot = base + 1;
+            let changed_files = p.reload()?;
+            let changed_defs = p.revisions.values().any(|&r| r == p.snapshot);
+            if saved.is_some() && changed_files.is_empty() && !changed_defs {
+                p.snapshot = base;
+            } else {
+                p.journal_disk_change(changed_files)?;
+                p.dirty = true;
+            }
         }
+        p.ready = true;
         p.save()?;
         Ok(p)
     }
 
+    /// Drops the project without writing anything, the way a crash would. The lock is
+    /// released. Used after an internal error, and by tests.
+    pub fn abandon(mut self) {
+        self.ready = false;
+    }
+
+    /// Opens the project again from disk, discarding everything in memory. Used after an
+    /// internal error left the workspace in an unknown state.
+    pub fn reopen(&mut self) -> Result<(), String> {
+        self.ready = false;
+        self.lock = None;
+        let fresh = Project::load(&self.root, self.threads)?;
+        drop(std::mem::replace(self, fresh));
+        Ok(())
+    }
+
+    /// Checks a path read from the log, without changing anything.
+    fn check_rel(&self, rel: &str) -> Result<(), String> {
+        safe_join(&self.root, rel, false)?;
+        if !rel.ends_with(".rift") {
+            return Err(format!(
+                "`.rift/wal.log` names `{rel}`, which is not a .rift file"
+            ));
+        }
+        Ok(())
+    }
+
     /// Puts every committed file in place after a crash, using `.rift/wal.log`, then
     /// makes a checkpoint. A record that a crash cut short was never committed and is
-    /// dropped. A file whose text on disk matches no committed or earlier text was
-    /// changed outside Rift; it is copied to `.rift/recovered/<tag>/` before the
-    /// committed text replaces it, so the commit stays whole and nothing is lost.
+    /// dropped. Nothing is changed until every record checks out, and the log is kept
+    /// until everything in it is on the disk.
     fn recover(&mut self) -> Result<(), String> {
-        let path = self.wal_path()?;
-        let bytes = match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(format!("cannot read `.rift/wal.log`: {e}")),
-            Ok(m) if !m.file_type().is_file() => {
-                return Err("`.rift/wal.log` is not a regular file".into());
-            }
-            Ok(_) => fs::read(&path).map_err(|e| format!("cannot read `.rift/wal.log`: {e}"))?,
+        let bytes = match self.rift.kind("wal.log").map_err(|e| e.to_string())? {
+            None => return Ok(()),
+            Some(Kind::File) => self
+                .rift
+                .read("wal.log")
+                .map_err(|e| format!("cannot read `.rift/wal.log`: {e}"))?,
+            Some(_) => return Err("`.rift/wal.log` is not a regular file".into()),
         };
         let (records, valid) = wal::read_records(&bytes);
+        for r in &records {
+            valid_tag(&r.tag)?;
+            for f in &r.files {
+                self.check_rel(&f.path)?;
+            }
+        }
         if valid < bytes.len() as u64 {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(&path)
+            self.rift
+                .open_regular("wal.log", true, false)
                 .and_then(|f| f.set_len(valid))
                 .map_err(|e| format!("cannot drop an unfinished record from the log: {e}"))?;
         }
         self.wal_len = valid;
+        let all: BTreeSet<String> = records
+            .iter()
+            .flat_map(|r| r.files.iter().map(|f| f.path.clone()))
+            .collect();
+        let kept = self.place_from_log(&records, &all)?;
+        // Every file in the log is flushed before the log is emptied, also the ones
+        // whose text already looks right: it may exist only in the system's cache.
+        self.pending.extend(all);
+        for r in &records {
+            for f in &r.files {
+                if let Ok((dir, name)) = self.dir.parent_of(&f.path, false) {
+                    let _ = dir.remove(&tmp_name(name, &r.tag));
+                }
+            }
+        }
+        self.replay_journal(&records)?;
+        self.journal_kept(kept)?;
+        self.checkpoint()
+    }
+
+    /// Writes each file in `only` with its last committed text from `records`, unless it
+    /// has that text already. A file whose text matches no text in the log was changed
+    /// outside Rift: it is first copied to `.rift/recovered/<tag>/`, and the copy is on
+    /// the disk before the file is replaced. Returns the files that were copied.
+    fn place_from_log(
+        &mut self,
+        records: &[wal::Record],
+        only: &BTreeSet<String>,
+    ) -> Result<Vec<String>, String> {
         let mut known: HashMap<&str, HashSet<u64>> = HashMap::new();
         let mut last: BTreeMap<&str, (&wal::WalFile, &str)> = BTreeMap::new();
-        for r in &records {
+        for r in records {
             for f in &r.files {
                 let set = known.entry(&f.path).or_default();
                 set.extend(f.old);
@@ -581,20 +647,18 @@ impl Project {
             }
         }
         let mut kept = Vec::new();
-        for (rel, (f, tag)) in &last {
-            let abs = self.safe_path(rel, false)?;
-            let current = match fs::symlink_metadata(&abs) {
-                Err(_) => None,
-                Ok(m) if m.file_type().is_file() => {
-                    Some(fs::read(&abs).map_err(|e| format!("cannot read {rel}: {e}"))?)
-                }
-                Ok(_) => return Err(format!("{rel} is not a regular file")),
+        for (rel, (f, tag)) in last {
+            if !only.contains(rel) {
+                continue;
+            }
+            let fail = |e: std::io::Error| format!("cannot write {rel}: {e}");
+            let (dir, name) = self.dir.parent_of(rel, true).map_err(fail)?;
+            let current = match dir.kind(name).map_err(fail)? {
+                None => None,
+                Some(Kind::File) => Some(dir.read(name).map_err(fail)?),
+                Some(_) => return Err(format!("cannot write {rel}: it is not a regular file")),
             };
-            let current_hash = current.as_deref().map(|c| {
-                let mut h = Fnv::new();
-                h.write(c);
-                h.finish()
-            });
+            let current_hash = current.as_deref().map(hash_bytes);
             if current_hash == Some(f.new) {
                 continue;
             }
@@ -602,37 +666,43 @@ impl Project {
                 && !text.is_empty()
                 && !known[rel].contains(&h)
             {
-                let copy = rift_file(&self.root, &format!("recovered/{tag}/{rel}"))?;
-                write_fresh(&copy, text)
-                    .map_err(|e| format!("cannot keep a copy of {rel}: {e}"))?;
-                kept.push(Json::Str((*rel).into()));
+                let copy = format!("recovered/{tag}/{rel}");
+                let keep_err = |e: std::io::Error| format!("cannot keep a copy of {rel}: {e}");
+                let (cdir, cname) = self.rift.parent_of(&copy, true).map_err(keep_err)?;
+                let file = cdir.create_fresh(cname).map_err(keep_err)?;
+                (&file).write_all(text).map_err(keep_err)?;
+                wal::flush(&file).map_err(keep_err)?;
+                self.rift.flush_path(&copy).map_err(keep_err)?;
+                wal::barrier(&file).map_err(keep_err)?;
+                kept.push(rel.to_string());
             }
-            if let Some(dir) = abs.parent() {
-                fs::create_dir_all(dir).map_err(|e| format!("cannot write {rel}: {e}"))?;
+            let tmp = tmp_name(name, tag);
+            let written = dir
+                .create_fresh(&tmp)
+                .and_then(|mut t| t.write_all(&f.text))
+                .and_then(|_| dir.rename(&tmp, name));
+            if let Err(e) = written {
+                let _ = dir.remove(&tmp);
+                return Err(fail(e));
             }
-            let tmp = tmp_of(&abs, tag);
-            write_fresh(&tmp, &f.text)
-                .and_then(|_| fs::rename(&tmp, &abs))
-                .map_err(|e| format!("cannot finish the commit for {rel}: {e}"))?;
-            self.pending.insert((*rel).into());
+            self.pending.insert(rel.to_string());
         }
-        // Temporary files of commits that a crash interrupted.
-        for r in &records {
-            for f in &r.files {
-                if let Ok(abs) = self.safe_path(&f.path, false) {
-                    let _ = fs::remove_file(tmp_of(&abs, &r.tag));
-                }
-            }
+        Ok(kept)
+    }
+
+    /// Notes in the journal which files `place_from_log` copied.
+    fn journal_kept(&mut self, kept: Vec<String>) -> Result<(), String> {
+        if kept.is_empty() {
+            return Ok(());
         }
-        self.replay_journal(&records)?;
-        if !kept.is_empty() {
-            self.append_journal(&Json::Object(vec![
-                ("time_ms".into(), Json::Num(now_ms().to_string())),
-                ("author".into(), Json::Str("recovery".into())),
-                ("kept".into(), Json::Array(kept)),
-            ]))?;
-        }
-        self.checkpoint()
+        self.append_journal(&Json::Object(vec![
+            ("time_ms".into(), Json::Num(now_ms().to_string())),
+            ("author".into(), Json::Str("recovery".into())),
+            (
+                "kept".into(),
+                Json::Array(kept.into_iter().map(Json::Str).collect()),
+            ),
+        ]))
     }
 
     /// Appends the journal entries of these records that the journal does not have.
@@ -640,11 +710,12 @@ impl Project {
         if records.is_empty() {
             return Ok(());
         }
-        let path = self.journal_path()?;
-        let journal = if path.exists() {
-            read_regular(&path).map_err(|e| format!("cannot read the journal: {e}"))?
-        } else {
-            String::new()
+        let journal = match self.rift.kind("journal.jsonl").map_err(|e| e.to_string())? {
+            None => String::new(),
+            Some(_) => self
+                .rift
+                .read_text("journal.jsonl")
+                .map_err(|e| format!("cannot read the journal: {e}"))?,
         };
         let logged: HashSet<String> = journal
             .lines()
@@ -662,8 +733,12 @@ impl Project {
         Ok(())
     }
 
-    fn wal_path(&self) -> Result<PathBuf, String> {
-        rift_file(&self.root, "wal.log")
+    fn read_log(&self) -> Result<Vec<wal::Record>, String> {
+        let bytes = self
+            .rift
+            .read("wal.log")
+            .map_err(|e| format!("cannot read the log: {e}"))?;
+        Ok(wal::read_records(&bytes).0)
     }
 
     /// Appends one record to the log and waits until the disk has stored it. Returns
@@ -674,20 +749,14 @@ impl Project {
         write_file: impl FnMut(usize, &mut dyn std::io::Write) -> std::io::Result<u64>,
     ) -> Result<u64, String> {
         use std::io::{Seek, SeekFrom};
-        let path = self.wal_path()?;
-        let created = match fs::symlink_metadata(&path) {
-            Ok(m) if !m.file_type().is_file() => {
-                return Err("`.rift/wal.log` is not a regular file".into());
-            }
-            Ok(_) => false,
-            Err(_) => true,
-        };
-        let mut f = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)
+        let created = self
+            .rift
+            .kind("wal.log")
+            .map_err(|e| format!("cannot open the log: {e}"))?
+            .is_none();
+        let mut f = self
+            .rift
+            .open_regular("wal.log", true, true)
             .map_err(|e| format!("cannot open the log: {e}"))?;
         let fail = |f: &fs::File, e: String| {
             let _ = f.set_len(self.wal_len);
@@ -708,11 +777,8 @@ impl Project {
             Ok(n) => n,
             Err(e) => return fail(&f, e.to_string()),
         };
-        if created {
-            let dir = path.parent().expect("the log is in `.rift`");
-            if let Err(e) = wal::flush_dir(dir).and_then(|_| wal::flush_dir(&self.root)) {
-                return fail(&f, e.to_string());
-            }
+        if created && let Err(e) = self.rift.flush() {
+            return fail(&f, e.to_string());
         }
         if let Err(e) = wal::barrier(&f) {
             return fail(&f, e.to_string());
@@ -737,52 +803,68 @@ impl Project {
         Ok(())
     }
 
-    /// Flushes every file written since the last checkpoint and the journal, then empties
-    /// the log. After this, the log is not needed to recover them.
+    /// Flushes every file written since the last checkpoint, the directories on the way
+    /// to them, and the journal, then empties the log. After this, the log is not needed
+    /// to recover them. On any failure the log stays as it is.
     pub fn checkpoint(&mut self) -> Result<(), String> {
         if self.wal_len == 0 {
             return Ok(());
         }
-        let wal_path = self.wal_path()?;
-        let flush_err = |what: &str, e: std::io::Error| format!("cannot flush {what}: {e}");
-        for rel in std::mem::take(&mut self.unplaced) {
-            if let Err(e) = self.place_again(&rel) {
-                self.unplaced.insert(rel);
-                return Err(e);
+        if !self.unplaced.is_empty() || self.journal_behind {
+            let records = self.read_log()?;
+            if !self.unplaced.is_empty() {
+                let only = self.unplaced.clone();
+                let kept = self.place_from_log(&records, &only)?;
+                self.unplaced.clear();
+                self.journal_kept(kept)?;
+            }
+            if self.journal_behind {
+                self.replay_journal(&records)?;
             }
         }
-        if self.journal_behind {
-            let bytes = fs::read(&wal_path).map_err(|e| format!("cannot read the log: {e}"))?;
-            let (records, _) = wal::read_records(&bytes);
-            self.replay_journal(&records)?;
-        }
-        let mut dirs = BTreeSet::new();
+        let flush_err = |what: &str, e: std::io::Error| format!("cannot flush {what}: {e}");
+        let mut dirs: BTreeSet<&str> = BTreeSet::new();
         for rel in &self.pending {
-            let abs = self.safe_path(rel, false)?;
-            match fs::File::open(&abs) {
-                Ok(f) => wal::flush(&f).map_err(|e| flush_err(rel, e))?,
+            match self.dir.parent_of(rel, false) {
+                Ok((dir, name)) => match dir.open_regular(name, false, false) {
+                    Ok(f) => wal::flush(&f).map_err(|e| flush_err(rel, e))?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(flush_err(rel, e)),
+                },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(flush_err(rel, e)),
             }
-            if let Some(dir) = abs.parent() {
-                dirs.insert(dir.to_path_buf());
+            // Every directory from the root down, so new directories are reachable.
+            let mut at = 0;
+            while let Some(i) = rel[at..].find('/') {
+                dirs.insert(&rel[..at + i]);
+                at += i + 1;
             }
         }
-        for dir in &dirs {
-            wal::flush_dir(dir).map_err(|e| flush_err(&dir.display().to_string(), e))?;
+        self.dir
+            .flush()
+            .map_err(|e| flush_err("the project folder", e))?;
+        for d in &dirs {
+            match self.dir.walk(d, false) {
+                Ok(dir) => dir.flush().map_err(|e| flush_err(d, e))?,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(flush_err(d, e)),
+            }
         }
-        let journal_path = self.journal_path()?;
-        let journal = fs::File::open(&journal_path).map_err(|e| flush_err("the journal", e))?;
-        wal::flush(&journal).map_err(|e| flush_err("the journal", e))?;
-        if let Some(dir) = journal_path.parent() {
-            wal::flush_dir(dir).map_err(|e| flush_err("`.rift`", e))?;
+        if self.rift.kind("journal.jsonl").map_err(|e| e.to_string())? == Some(Kind::File) {
+            let journal = self
+                .rift
+                .open_regular("journal.jsonl", false, false)
+                .map_err(|e| flush_err("the journal", e))?;
+            wal::flush(&journal).map_err(|e| flush_err("the journal", e))?;
         }
-        // One wait for the disk covers everything flushed above.
-        wal::barrier(&journal).map_err(|e| flush_err("the journal", e))?;
-        let log = fs::OpenOptions::new()
-            .write(true)
-            .open(&wal_path)
+        self.rift.flush().map_err(|e| flush_err("`.rift`", e))?;
+        let log = self
+            .rift
+            .open_regular("wal.log", true, false)
             .map_err(|e| format!("cannot open the log: {e}"))?;
+        // One wait for the disk covers everything flushed above.
+        wal::barrier(&log).map_err(|e| flush_err("the log", e))?;
         let len = log.metadata().map_err(|e| e.to_string())?.len();
         if len != self.wal_len {
             return Err("`.rift/wal.log` was changed by another process".into());
@@ -795,28 +877,6 @@ impl Project {
         Ok(())
     }
 
-    /// Writes a committed file whose first write failed.
-    fn place_again(&self, rel: &str) -> Result<(), String> {
-        let fid = self
-            .ws
-            .file_id(rel)
-            .ok_or_else(|| format!("{rel} is no longer in the project"))?;
-        let abs = self.safe_path(rel, false)?;
-        let tmp = tmp_of(&abs, "again");
-        let written = create_fresh(&tmp)
-            .and_then(|f| {
-                let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
-                self.write_text(fid, &mut out)?;
-                out.flush()
-            })
-            .and_then(|_| fs::rename(&tmp, &abs));
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
-            return Err(format!("cannot write {rel}: {e}"));
-        }
-        Ok(())
-    }
-
     /// Makes a checkpoint and saves revisions.
     pub fn save(&mut self) -> Result<(), String> {
         let flushed = self.checkpoint();
@@ -824,32 +884,23 @@ impl Project {
         flushed
     }
 
-    fn journal_path(&self) -> Result<PathBuf, String> {
-        rift_file(&self.root, "journal.jsonl")
-    }
-
-    fn state_path(&self) -> Result<PathBuf, String> {
-        rift_file(&self.root, "state.json")
-    }
-
+    /// The highest snapshot in the journal. Entries can be out of order: an entry that
+    /// could not be appended at first is appended later.
     fn last_journal_snapshot(&self) -> u64 {
-        let Ok(text) = self
-            .journal_path()
-            .and_then(|p| read_regular(&p).map_err(|e| e.to_string()))
-        else {
+        let Ok(text) = self.rift.read_text("journal.jsonl") else {
             return 0;
         };
         text.lines()
-            .rev()
-            .find_map(|l| match json::parse(l).ok()?.get("snapshot") {
-                Some(Json::Num(n)) => n.parse().ok(),
+            .filter_map(|l| match json::parse(l).ok()?.get("snapshot") {
+                Some(Json::Num(n)) => n.parse::<u64>().ok(),
                 _ => None,
             })
+            .max()
             .unwrap_or(0)
     }
 
     fn read_state(&self) -> Option<SavedState> {
-        let text = read_regular(&self.state_path().ok()?).ok()?;
+        let text = self.rift.read_text("state.json").ok()?;
         let j = json::parse(&text).ok()?;
         let snapshot = match j.get("snapshot")? {
             Json::Num(n) => n.parse().ok()?,
@@ -914,11 +965,16 @@ impl Project {
                 pairs(&self.file_revisions, &self.file_hashes),
             ),
         ]);
-        let path = self.state_path()?;
-        let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        write_fresh(&tmp, format!("{state}\n").as_bytes())
-            .map_err(|e| format!("cannot save revisions: {e}"))?;
-        fs::rename(&tmp, &path).map_err(|e| format!("cannot save revisions: {e}"))?;
+        let tmp = format!("state.json.tmp-{}", std::process::id());
+        let saved = self
+            .rift
+            .create_fresh(&tmp)
+            .and_then(|mut f| f.write_all(format!("{state}\n").as_bytes()))
+            .and_then(|_| self.rift.rename(&tmp, "state.json"));
+        if let Err(e) = saved {
+            let _ = self.rift.remove(&tmp);
+            return Err(format!("cannot save revisions: {e}"));
+        }
         self.dirty = false;
         Ok(())
     }
@@ -942,7 +998,10 @@ impl Project {
         let mut inputs = Vec::with_capacity(scanned.len());
         let mut disk = HashMap::new();
         for (rel, stamp) in &scanned {
-            let text = read_regular(&self.root.join(rel))
+            let text = self
+                .dir
+                .parent_of(rel, false)
+                .and_then(|(dir, name)| dir.read_text(name))
                 .map_err(|e| format!("cannot read {rel}: {e}"))?;
             disk.insert(rel.clone(), *stamp);
             inputs.push((rel.clone(), text));
@@ -971,16 +1030,46 @@ impl Project {
         // Flush earlier commits first. A crash later then cannot bring their text back
         // over the change made outside Rift.
         self.checkpoint()?;
+        let mut files: BTreeSet<String> = scanned
+            .iter()
+            .filter(|(rel, stamp)| self.disk.get(rel) != Some(stamp))
+            .map(|(rel, _)| rel.clone())
+            .collect();
+        let live: HashSet<&str> = scanned.iter().map(|(rel, _)| rel.as_str()).collect();
+        files.extend(
+            self.disk
+                .keys()
+                .filter(|rel| !live.contains(rel.as_str()))
+                .cloned(),
+        );
+        // The snapshot is on the disk before any revision that uses it can be read.
         self.snapshot += 1;
-        let changed = self.reload()?;
-        self.journal_disk_change(changed)?;
+        if let Err(e) = self.journal_disk_change(files.into_iter().collect()) {
+            self.snapshot -= 1;
+            return Err(e);
+        }
+        self.reload()?;
         Ok(true)
     }
 
-    /// Resolves a path from a tool argument inside the project. Refuses absolute paths,
-    /// `..`, hidden names (unless `allow_hidden`), and symbolic links anywhere on the way.
-    pub fn safe_path(&self, rel: &str, allow_hidden: bool) -> Result<PathBuf, String> {
-        safe_join(&self.root, rel, allow_hidden)
+    /// Reads a file inside the project, refusing links and special files. Hidden paths
+    /// are allowed only with `allow_hidden`.
+    pub fn read_file(&self, rel: &str, allow_hidden: bool) -> Result<String, String> {
+        safe_join(&self.root, rel, allow_hidden)?;
+        self.dir
+            .parent_of(rel, false)
+            .and_then(|(dir, name)| dir.read_text(name))
+            .map_err(|e| format!("cannot read {rel}: {e}"))
+    }
+
+    /// Writes a new file at `rel` inside `.rift`, replacing any file there.
+    pub fn write_rift_file(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {
+        safe_join(&self.root, &format!(".rift/{rel}"), true)?;
+        self.rift
+            .parent_of(rel, true)
+            .and_then(|(dir, name)| dir.create_fresh(name))
+            .and_then(|mut f| f.write_all(bytes))
+            .map_err(|e| format!("cannot write `.rift/{rel}`: {e}"))
     }
 
     /// `module.name` of every live definition, in program order.
@@ -1003,7 +1092,8 @@ impl Project {
         for name in names {
             match self.resolve(&name) {
                 Some(id) => {
-                    let h = hash(self.ws.def_text(id));
+                    // Blank lines after a definition are spacing, not part of it.
+                    let h = hash(self.ws.def_text(id).trim_end());
                     if self.def_hashes.get(&name) != Some(&h) {
                         self.def_hashes.insert(name.clone(), h);
                         self.revisions.insert(name, self.snapshot);
@@ -1072,19 +1162,15 @@ impl Project {
 
     fn append_journal(&self, entry: &Json) -> Result<(), String> {
         use std::io::{Read, Seek, SeekFrom};
-        let path = self.journal_path()?;
-        if fs::symlink_metadata(&path).is_ok_and(|m| !m.file_type().is_file()) {
-            return Err("`.rift/journal.jsonl` is not a regular file".into());
-        }
-        let mut f = fs::OpenOptions::new()
-            .create(true)
-            .read(true)
-            .append(true)
-            .open(&path)
+        let mut f = self
+            .rift
+            .open_regular("journal.jsonl", true, true)
             .map_err(|e| format!("cannot open the journal: {e}"))?;
         // A crash during an earlier append can leave half a line. End it first, so this
         // entry stays readable; the broken line is skipped when the journal is read.
-        let len = f.metadata().map_err(|e| e.to_string())?.len();
+        let len = f
+            .seek(SeekFrom::End(0))
+            .map_err(|e| format!("cannot read the journal: {e}"))?;
         if len > 0 {
             let mut last = [0u8; 1];
             f.seek(SeekFrom::Start(len - 1))
@@ -1109,7 +1195,7 @@ impl Project {
     /// Until then, `recover` can write them again from the log.
     fn persist(&mut self, only: Option<&[FileId]>, entry: &Json) -> Result<Persisted, String> {
         let all: Vec<FileId> = (0..self.ws.files.len() as FileId).collect();
-        let mut writes: Vec<(String, PathBuf, FileId)> = Vec::new();
+        let mut writes: Vec<(String, FileId)> = Vec::new();
         for &i in only.unwrap_or(&all) {
             let path = self.ws.files[i as usize].path.clone();
             if path == PRELUDE_PATH {
@@ -1122,33 +1208,33 @@ impl Project {
             {
                 continue;
             }
-            let abs = self.safe_path(&path, false)?;
-            writes.push((path, abs, i));
+            safe_join(&self.root, &path, false)?;
+            writes.push((path, i));
         }
         let tag = new_tag(self.snapshot + 1);
         let entry = tagged(entry, &tag);
-        let remove_tmps = |upto: usize| {
-            for (_, a, _) in &writes[..upto] {
-                let _ = fs::remove_file(tmp_of(a, &tag));
+
+        // 1. Temporary files, each in its directory, opened without following links.
+        let mut dirs: Vec<(Dir, String)> = Vec::with_capacity(writes.len());
+        let mut hashes = Vec::with_capacity(writes.len());
+        let remove_tmps = |dirs: &[(Dir, String)]| {
+            for (dir, name) in dirs {
+                let _ = dir.remove(&tmp_name(name, &tag));
             }
         };
-
-        // 1. Temporary files.
-        let mut hashes = Vec::with_capacity(writes.len());
-        for (k, (path, abs, fid)) in writes.iter().enumerate() {
-            let written = abs
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|_| create_fresh(&tmp_of(abs, &tag)))
-                .and_then(|f| {
-                    let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
-                    let h = self.write_text(*fid, &mut out)?;
-                    out.flush().map(|_| h)
-                });
+        for (path, fid) in &writes {
+            let written = self.dir.parent_of(path, true).and_then(|(dir, name)| {
+                let name = name.to_string();
+                let file = dir.create_fresh(&tmp_name(&name, &tag));
+                dirs.push((dir, name));
+                let mut out = std::io::BufWriter::with_capacity(1 << 20, file?);
+                let h = self.write_text(*fid, &mut out)?;
+                out.flush().map(|_| h)
+            });
             match written {
                 Ok(h) => hashes.push((path.clone(), h)),
                 Err(e) => {
-                    remove_tmps(k + 1);
+                    remove_tmps(&dirs);
                     return Err(format!("cannot write {path}: {e}"));
                 }
             }
@@ -1159,7 +1245,7 @@ impl Project {
             entry: &entry,
             files: writes
                 .iter()
-                .map(|(path, _, fid)| {
+                .map(|(path, fid)| {
                     let old = self
                         .disk
                         .contains_key(path)
@@ -1169,27 +1255,31 @@ impl Project {
                 })
                 .collect(),
         };
-        let logged = self.append_record(&header, |i, out| self.write_text(writes[i].2, out));
+        let logged = self.append_record(&header, |i, out| self.write_text(writes[i].1, out));
         let n = match logged {
             Ok(n) => n,
             Err(e) => {
-                remove_tmps(writes.len());
+                remove_tmps(&dirs);
                 return Err(e);
             }
         };
         self.wal_len += n;
         // 3. The commit stands. Put the files in place.
         let mut warnings = Vec::new();
-        for (path, abs, _) in &writes {
-            if let Err(e) = fs::rename(tmp_of(abs, &tag), abs) {
-                let _ = fs::remove_file(tmp_of(abs, &tag));
+        for ((path, _), (dir, name)) in writes.iter().zip(&dirs) {
+            let tmp = tmp_name(name, &tag);
+            if let Err(e) = dir.rename(&tmp, name) {
+                let _ = dir.remove(&tmp);
                 self.unplaced.insert(path.clone());
                 warnings.push(format!(
                     "{path} is committed, but Rift cannot write it yet: {e}. Rift tries again at the next checkpoint and when the project opens."
                 ));
             }
             self.pending.insert(path.clone());
-            if let Ok(meta) = fs::metadata(abs) {
+            if let Ok(meta) = dir
+                .open_regular(name, false, false)
+                .and_then(|f| f.metadata())
+            {
                 self.disk.insert(path.clone(), Stamp::of(&meta));
             }
         }
@@ -1278,6 +1368,8 @@ impl Project {
     /// Applies a transaction: every change or none.
     pub fn transact(&mut self, ops: Vec<Op>, opts: &TxOptions) -> Result<TxResult, String> {
         self.sync()?;
+        // Every text a transaction writes is in Rift's one layout.
+        let ops: Vec<Op> = ops.into_iter().map(formatted).collect();
         if ops.is_empty() {
             return Ok(TxResult::rejected(
                 self.snapshot,
@@ -1858,10 +1950,7 @@ impl Project {
     pub fn migrations(&self) -> Vec<Migration> {
         // Who made each old version, from the journal.
         let mut made: HashMap<String, (String, u64)> = HashMap::new();
-        if let Ok(text) = self
-            .journal_path()
-            .and_then(|p| read_regular(&p).map_err(|e| e.to_string()))
-        {
+        if let Ok(text) = self.rift.read_text("journal.jsonl") {
             for line in text.lines() {
                 let Ok(entry) = json::parse(line) else {
                     continue;
@@ -1997,6 +2086,20 @@ impl Project {
                 return Err(e);
             }
         }
+        touched.files.sort_unstable();
+        touched.files.dedup();
+        // One blank line between definitions and one newline at the end, in every file
+        // the transaction changed.
+        for &fid in &touched.files.clone() {
+            let chunks = self.ws.files[fid as usize].chunks.clone();
+            for (i, &c) in chunks.iter().enumerate() {
+                let last = i + 1 == chunks.len();
+                if !is_spaced(self.ws.def_text(c), last) {
+                    let want = spaced(self.ws.def_text(c), last);
+                    self.replace_touching(c, want, &mut undo, &mut touched);
+                }
+            }
+        }
         touched.recording = self.ws.stop_recording();
         touched.files.sort_unstable();
         touched.files.dedup();
@@ -2114,6 +2217,8 @@ impl Project {
     /// from the resulting texts. Slower than incremental edits, but it can change
     /// `module` and `import` lines and create files.
     fn apply_by_rebuild(&mut self, ops: &[Op]) -> Result<Applied, String> {
+        // The files this transaction changes; only these get their spacing normalized.
+        let mut changed: HashSet<String> = HashSet::new();
         // Each file as its preamble plus (symbol, text) chunks; rewritten chunks have no symbol.
         let mut files: Vec<DraftFile> = self
             .ws
@@ -2143,6 +2248,7 @@ impl Project {
                     let id = self.symbol_id(symbol)?;
                     let (fi, pos) = find(&files, id)
                         .ok_or(format!("`{symbol}` is in a file this transaction rewrites"))?;
+                    changed.insert(files[fi].0.clone());
                     match op {
                         Op::Replace { text, .. } => files[fi].2[pos].1 = one_definition(text)?,
                         _ => {
@@ -2162,6 +2268,7 @@ impl Project {
                         .iter_mut()
                         .find(|(p, _, _)| p == path)
                         .ok_or(format!("`{path}` is rewritten by this transaction"))?;
+                    changed.insert(path.clone());
                     let at = match after {
                         Some(a) => {
                             let id = self.symbol_id(a)?;
@@ -2204,7 +2311,8 @@ impl Project {
                     if !file.ends_with(".rift") {
                         return Err(format!("`{file}` must name a .rift file"));
                     }
-                    self.safe_path(file, false)?;
+                    safe_join(&self.root, file, false)?;
+                    changed.insert(file.clone());
                     let split = split_file(text);
                     let preamble = text[split.preamble.clone()].to_string();
                     let chunks = split
@@ -2225,9 +2333,19 @@ impl Project {
         let mut inputs: Vec<(String, String)> = files
             .into_iter()
             .map(|(path, preamble, chunks)| {
+                let normalize = changed.contains(&path);
                 let mut text = preamble;
-                for (_, c) in chunks {
-                    text.push_str(&c);
+                if normalize && !chunks.is_empty() && !text.trim_end().is_empty() {
+                    text.truncate(text.trim_end().len());
+                    text.push_str("\n\n");
+                }
+                let n = chunks.len();
+                for (i, (_, c)) in chunks.into_iter().enumerate() {
+                    if normalize {
+                        text.push_str(&spaced(&c, i + 1 == n));
+                    } else {
+                        text.push_str(&c);
+                    }
                 }
                 (path, text)
             })
@@ -2343,6 +2461,66 @@ fn ensure_newline(text: &str) -> String {
 }
 
 /// A new definition ends with a blank line, like the others.
+/// The op with its text formatted.
+fn formatted(op: Op) -> Op {
+    match op {
+        Op::Replace {
+            symbol,
+            text,
+            expected,
+        } => Op::Replace {
+            symbol,
+            text: format::format_def(&text),
+            expected,
+        },
+        Op::Add {
+            file,
+            module,
+            after,
+            text,
+        } => Op::Add {
+            file,
+            module,
+            after,
+            text: format::format_def(&text),
+        },
+        Op::ChangeSignature {
+            symbol,
+            text,
+            expected,
+            keep_old,
+        } => Op::ChangeSignature {
+            symbol,
+            text: format::format_def(&text),
+            expected,
+            keep_old,
+        },
+        Op::WriteFile {
+            file,
+            text,
+            expected,
+        } => Op::WriteFile {
+            file,
+            text: format::format_file(&text),
+            expected,
+        },
+        other => other,
+    }
+}
+
+/// A definition followed by one blank line, or by one newline when it ends the file.
+fn spaced(text: &str, last: bool) -> String {
+    let mut t = text.trim_end().to_string();
+    t.push_str(if last { "\n" } else { "\n\n" });
+    t
+}
+
+/// Whether `text` already ends the way `spaced` would end it.
+fn is_spaced(text: &str, last: bool) -> bool {
+    let body = text.trim_end().len();
+    &text[body..] == if last { "\n" } else { "\n\n" }
+}
+
 fn separated(text: &str) -> String {
     let mut t = text.trim_end().to_string();
     t.push_str("\n\n");

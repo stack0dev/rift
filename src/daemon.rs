@@ -19,9 +19,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::fsafe::Dir;
 use crate::json::{self, Json};
 use crate::lexer::Fnv;
-use crate::project::{Project, rift_file, write_fresh};
+use crate::project::Project;
 use crate::tools;
 
 /// The request that stops the daemon.
@@ -68,11 +69,7 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
         ("pid".into(), Json::Num(std::process::id().to_string())),
         ("socket".into(), Json::Str(path.display().to_string())),
     ]);
-    write_fresh(
-        &rift_file(&root, "daemon.json")?,
-        format!("{info}\n").as_bytes(),
-    )
-    .map_err(|e| e.to_string())?;
+    project.write_rift_file("daemon.json", format!("{info}\n").as_bytes())?;
 
     let shared = Arc::new(Mutex::new(project));
     let clients = Arc::new(AtomicUsize::new(0));
@@ -176,11 +173,11 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
                         Err(_) => {
                             // The workspace may be half-updated. Files on disk are the
                             // source of truth, so start over from them.
-                            let root = project.root.clone();
-                            let threads =
-                                std::thread::available_parallelism().map_or(4, |n| n.get());
-                            if let Ok(fresh) = Project::load(&root, threads) {
-                                *project = fresh;
+                            // Nothing from the old workspace is written; it may be wrong.
+                            if let Err(e) = project.reopen() {
+                                eprintln!("rift: cannot reopen the project: {e}");
+                                drop(project);
+                                stop_daemon(shared, path);
                             }
                             Err(format!(
                                 "internal error in `{tool}`; the project was reloaded from disk"
@@ -217,12 +214,10 @@ impl Client {
             return Err(format!("no daemon is running for {}", root.display()));
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let log_path = rift_file(&root, "daemon.log")?;
-        let log = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .map_err(|e| e.to_string())?;
+        let log = Dir::open(&root)
+            .and_then(|d| d.child(".rift", true))
+            .and_then(|d| d.open_append("daemon.log"))
+            .map_err(|e| format!("cannot open `.rift/daemon.log`: {e}"))?;
         Command::new(exe)
             .arg("daemon")
             .arg(&root)
@@ -242,7 +237,7 @@ impl Client {
         }
         Err(format!(
             "the daemon did not start; see {}",
-            log_path.display()
+            root.join(".rift/daemon.log").display()
         ))
     }
 

@@ -119,7 +119,7 @@ fn a_half_written_journal_line_does_not_hide_the_next_entry() {
         .committed
     );
     let read = p.revision("t.f").unwrap();
-    std::mem::forget(p);
+    p.abandon();
     fs::write(dir.join("t.rift"), F.replace("return 1", "return 3")).unwrap();
     let mut p = load(&dir);
     let stale = Op::Replace {
@@ -159,7 +159,7 @@ fn text_that_returns_to_a_saved_value_still_gets_a_new_revision_after_a_crash() 
         .unwrap()
         .committed
     );
-    std::mem::forget(p);
+    p.abandon();
     let mut p = load(&dir);
     let stale = Op::Replace {
         symbol: "t.f".into(),

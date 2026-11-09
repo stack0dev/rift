@@ -122,5 +122,8 @@ pub fn module_text(m: usize, rng: &mut Rng) -> String {
             }
         }
     }
+    // Formatted text ends with one newline.
+    s.truncate(s.trim_end().len());
+    s.push('\n');
     s
 }

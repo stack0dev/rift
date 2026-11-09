@@ -215,25 +215,15 @@ fn read_one(bytes: &[u8]) -> Option<(Record, usize)> {
     ))
 }
 
-/// Pushes a file's data from the operating system to the disk. On macOS this does not
-/// wait for the disk's own cache; `barrier` does.
+/// Pushes a file's data from the operating system to the disk (`fsync`). On macOS this
+/// does not wait for the disk's own cache; `barrier` does.
 pub fn flush(file: &File) -> io::Result<()> {
-    #[cfg(target_vendor = "apple")]
-    {
-        use std::os::fd::AsRawFd;
-        unsafe extern "C" {
-            fn fsync(fd: i32) -> i32;
-        }
-        // SAFETY: `fsync` only reads the descriptor, which `file` keeps open.
-        if unsafe { fsync(file.as_raw_fd()) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
-        }
-    }
-    #[cfg(not(target_vendor = "apple"))]
-    {
-        file.sync_all()
+    use std::os::fd::AsRawFd;
+    // SAFETY: `fsync` only reads the descriptor, which `file` keeps open.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -241,9 +231,4 @@ pub fn flush(file: &File) -> io::Result<()> {
 /// On macOS this is `F_FULLFSYNC`, which empties the whole disk cache.
 pub fn barrier(file: &File) -> io::Result<()> {
     file.sync_all()
-}
-
-/// Flushes a directory, so the names created or renamed in it reach the disk.
-pub fn flush_dir(dir: &std::path::Path) -> io::Result<()> {
-    flush(&File::open(dir)?)
 }

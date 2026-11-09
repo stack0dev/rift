@@ -105,6 +105,17 @@ pub struct Token {
 
 /// Lexes one chunk. The token list always ends with `Tok::Eof`.
 pub fn lex(text: &str) -> (Vec<Token>, Vec<Diag>) {
+    lex_inner(text, None)
+}
+
+/// Lexes one chunk and also returns the span of every `//` comment.
+pub fn lex_with_comments(text: &str) -> (Vec<Token>, Vec<Span>, Vec<Diag>) {
+    let mut comments = Vec::new();
+    let (toks, diags) = lex_inner(text, Some(&mut comments));
+    (toks, comments, diags)
+}
+
+fn lex_inner(text: &str, mut comments: Option<&mut Vec<Span>>) -> (Vec<Token>, Vec<Diag>) {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut toks = Vec::with_capacity(len / 4 + 1);
@@ -124,8 +135,12 @@ pub fn lex(text: &str) -> (Vec<Token>, Vec<Diag>) {
                 continue;
             }
             b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                let start = i;
                 while i < len && bytes[i] != b'\n' {
                     i += 1;
+                }
+                if let Some(c) = comments.as_deref_mut() {
+                    c.push(Span::new(start, i));
                 }
                 continue;
             }

@@ -187,7 +187,7 @@ fn a_real_commit_survives_losing_its_file_write() {
     assert!(r.committed && r.warnings.is_empty(), "{:?}", r.reason);
     assert!(wal_len(&dir) > 0);
     // A crash before any checkpoint, and the rename never reached the disk.
-    std::mem::forget(p);
+    p.abandon();
     fs::write(dir.join("a.rift"), A1).unwrap();
     let p = load(&dir);
     assert_eq!(read(&dir, "a.rift"), A2);
@@ -227,7 +227,7 @@ fn an_outside_change_seen_by_sync_is_not_undone_by_a_later_crash() {
     assert!(p.transact(vec![op], &opts()).unwrap().committed);
     fs::write(dir.join("a.rift"), A3).unwrap();
     assert!(p.sync().unwrap());
-    std::mem::forget(p);
+    p.abandon();
     load(&dir);
     assert_eq!(read(&dir, "a.rift"), A3);
     assert!(!dir.join(".rift/recovered").exists());
@@ -241,7 +241,7 @@ fn a_snapshot_found_on_disk_is_not_handed_out_again_after_losing_the_journal() {
     fs::write(dir.join("a.rift"), A2).unwrap();
     assert!(p.sync().unwrap());
     let seen = p.revision("a.x").unwrap();
-    std::mem::forget(p);
+    p.abandon();
     // Power loss: the journal append and the state file did not reach the disk.
     fs::write(dir.join(".rift/journal.jsonl"), journal_at_start).unwrap();
     let _ = fs::remove_file(dir.join(".rift/state.json"));

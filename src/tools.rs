@@ -636,9 +636,7 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
     let mut trace_file = None;
     let result = match arg_str(args, "replay")? {
         Some(path) => {
-            let abs = p.safe_path(path, true)?;
-            let text = crate::project::read_regular(&abs)
-                .map_err(|e| format!("cannot read `{path}`: {e}"))?;
+            let text = p.read_file(path, true)?;
             let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
             let mut host = ReplayHost::new(&mut output, trace);
             vm::run(&p.ws, entry, Vec::new(), &mut host, limits)
@@ -656,10 +654,8 @@ fn run(p: &mut Project, args: &Json) -> Result<Json, String> {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis());
                 let name = format!("traces/{ms}-{}.trace", trace_counter());
-                let abs = crate::project::rift_file(&p.root, &name)?;
                 let rel = format!(".rift/{name}");
-                crate::project::write_fresh(&abs, write_trace(&trace).as_bytes())
-                    .map_err(|e| format!("cannot write the trace: {e}"))?;
+                p.write_rift_file(&name, write_trace(&trace).as_bytes())?;
                 trace_file = Some(rel);
             }
             result

@@ -11,6 +11,8 @@ pub mod check;
 pub mod compile;
 pub mod daemon;
 pub mod diag;
+pub mod format;
+pub mod fsafe;
 pub mod host;
 pub mod json;
 pub mod lexer;

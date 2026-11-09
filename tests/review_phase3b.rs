@@ -71,7 +71,7 @@ fn revisions_handed_out_before_a_crash_cannot_be_reused() {
     let p = load(&dir);
     let read = p.revision("t.f").unwrap();
     // A crash: no destructor runs.
-    std::mem::forget(p);
+    p.abandon();
     fs::write(dir.join("t.rift"), one.replace("return 1", "return 2")).unwrap();
     let mut p = load(&dir);
     let stale = Op::Replace {

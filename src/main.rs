@@ -31,6 +31,8 @@ Commands:
                       Write a generated program with about N definitions
   bench [--defs N] [--edits K]
                       Measure cold and incremental check latency
+  fmt [PATH...]       Format .rift files in place
+      --check         Change nothing; list files that are not formatted
   guide               Print the agent guide for this version
   version             Print the version
 
@@ -374,6 +376,63 @@ fn cmd_bench(raw: &[String]) -> Result<ExitCode, String> {
     })
 }
 
+fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
+    let args = Args::parse(raw, &["threads"])?;
+    let threads = args.num("threads", default_threads())?;
+    let start = Instant::now();
+    let inputs = read_inputs(&args.positional)?;
+    let read = start.elapsed();
+    // Many files: one file per task. One big file: its definitions in parallel.
+    let (per_file, per_def) = if inputs.len() >= threads {
+        (threads, 1)
+    } else {
+        (1, threads)
+    };
+    let formatted = rift::par::par_map(&inputs, per_file, |_, (_, text)| {
+        rift::format::format_file_on(text, per_def)
+    });
+    let format_time = start.elapsed() - read;
+    let changed: Vec<(&str, &str)> = inputs
+        .iter()
+        .zip(&formatted)
+        .filter(|((_, before), after)| before != *after)
+        .map(|((path, _), after)| (path.as_str(), after.as_str()))
+        .collect();
+    let lines: usize = inputs.iter().map(|(_, t)| t.lines().count()).sum();
+    if args.has("check") {
+        for (path, _) in &changed {
+            println!("{path}");
+        }
+    } else {
+        for (path, text) in &changed {
+            let tmp = format!("{path}.fmt-{}", std::process::id());
+            std::fs::write(&tmp, text)
+                .and_then(|_| std::fs::rename(&tmp, path))
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(&tmp);
+                    format!("cannot write `{path}`: {e}")
+                })?;
+        }
+    }
+    eprintln!(
+        "{} of {} file(s) {}; {} lines formatted in {:.1} ms",
+        changed.len(),
+        inputs.len(),
+        if args.has("check") {
+            "need formatting"
+        } else {
+            "changed"
+        },
+        lines,
+        format_time.as_secs_f64() * 1000.0
+    );
+    Ok(if args.has("check") && !changed.is_empty() {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let rest = raw.get(1..).unwrap_or(&[]);
@@ -384,6 +443,7 @@ fn main() -> ExitCode {
         Some("daemon") => cmd_daemon(rest),
         Some("gen") => cmd_gen(rest),
         Some("bench") => cmd_bench(rest),
+        Some("fmt") => cmd_fmt(rest),
         Some("guide") => {
             print!("{}", rift::GUIDE);
             Ok(ExitCode::SUCCESS)

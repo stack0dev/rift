@@ -13,6 +13,7 @@ it exists today.
 cargo build --release
 ./target/release/rift check examples          # check .rift files
 ./target/release/rift check --json examples   # diagnostics with repairs, as JSON
+./target/release/rift fmt examples            # format in place (--check lists files)
 ./target/release/rift run examples/dice       # run main
 ./target/release/rift run examples/dice --record run.trace
 ./target/release/rift run examples/dice --replay run.trace
@@ -47,9 +48,10 @@ has 100,003 definitions in 500 modules, 1.19 million lines.
 | Signature edit, p99 | | 0.016 ms |
 | Union variant added, p99 | | 0.032 ms |
 | Edit with a typo, 100k names in one module, p99 | under 10 ms | 5.7 ms |
-| `rift_edit` transaction on disk (500 files), p99 | under 10 ms | 11.2 ms (p50 8.8 ms) |
-| `rift_edit` transaction, half of 100k functions old versions, p99 | under 10 ms | 11.2 ms (p50 8.5 ms) |
-| `rift_edit` transaction, 100k functions in one 5.3 MB file | under 10 ms | p50 20 ms; p99 28 ms |
+| `rift_edit` transaction on disk (500 files), p99 | under 10 ms | 10.6 ms (p50 8.1 ms) |
+| `rift_edit` transaction, half of 100k functions old versions, p99 | under 10 ms | 10.1 ms (p50 7.2 ms) |
+| `rift_edit` transaction, 100k functions in one 5.3 MB file | under 10 ms | p50 22 ms; p99 30 ms |
+| `rift fmt`, 1.19 million lines in 500 files | | 50–70 ms |
 
 Edit times are for the in-process store: re-parse, re-check, and dependency update. The
 transaction time also covers the revision check, the scan for outside changes, comparing
@@ -97,6 +99,8 @@ will need a tracing collector.
 | `src/host.rs` | Effects, traces, record and replay |
 | `src/value.rs` | Run-time values |
 | `src/project.rs` | Files, revisions, transactions, rename, journal, crash recovery |
+| `src/fsafe.rs` | File access through directory handles, without following links |
+| `src/format.rs` | The formatter |
 | `src/wal.rs` | Write-ahead log records and disk flushes |
 | `src/tools.rs` | The agent tools |
 | `src/daemon.rs` | Per-project daemon over a Unix socket |

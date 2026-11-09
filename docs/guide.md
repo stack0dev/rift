@@ -79,6 +79,16 @@ new revision.
 Each `replace` or `add` holds exactly one definition. Paths must stay inside the project;
 Rift does not follow symbolic links, including for `.rift`. The prelude cannot be edited.
 
+Rift formats every text it commits, so you do not need to format code. The format:
+
+- Two spaces of indent for each line of open brackets above.
+- One space around operators and after `,` and `:`.
+- One blank line between definitions.
+- Line breaks stay where you put them, because a line break ends a statement.
+
+`rift fmt` formats files that people edit. One Rift process opens a project at a time;
+the daemon holds `.rift/lock`.
+
 ## Files and modules
 
 A file starts with `module <name>`, then `import` lines, then definitions.
