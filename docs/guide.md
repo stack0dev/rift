@@ -351,7 +351,8 @@ result that does not have the effect's return type stops the program with an err
 - Codes are stable. Messages can change.
 - `severity` is `error` or `lint`. A lint marks code that works but should change. Lints
   do not count as errors: they do not block `rift_edit`, `rift_run`, or `rift check`.
-  A function gets lints only when it has no errors. Apply a lint's repair with
+  A function gets lints only when it has no errors, and a file gets import lints only
+  when none of its definitions has an error. Apply a lint's repair with
   `rift_fix`, like an error's.
 
 | Code | Meaning |
@@ -394,6 +395,7 @@ result that does not have the effect's return type stops the program with an err
 | LNT002 | Lint: a `var` never changes. Repair: declare it with `const`. |
 | LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |
 | LNT004 | Lint: a comparison with `true` or `false`. Repair: the simpler expression. |
+| LNT005 | Lint: no definition in the file uses an imported module. Repair: remove the `import` line. Not reported while the file has an error. |
 
 ## Not in v0
 

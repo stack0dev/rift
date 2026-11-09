@@ -57,6 +57,9 @@ pub fn split_file(text: &str) -> FileSplit {
 pub struct Preamble {
     pub module: Option<Ident>,
     pub imports: Vec<Ident>,
+    /// Each import statement, from `import` to the end of the module name, in the same
+    /// order as `imports`.
+    pub import_spans: Vec<Span>,
     /// Where a repair inserts a new `import` line: the end of the last `module` or `import` line.
     pub insert_at: u32,
 }
@@ -324,9 +327,13 @@ impl<'a> P<'a> {
         let m = self.ident("a module name")?;
         pre.insert_at = m.span.end;
         pre.module = Some(m);
-        while self.eat(Tok::Kw(Kw::Import)) {
+        while self.at(Tok::Kw(Kw::Import)) {
+            let start = self.tok().span.start;
+            self.bump();
             let i = self.ident("a module name")?;
             pre.insert_at = i.span.end;
+            pre.import_spans
+                .push(Span::new(start as usize, i.span.end as usize));
             pre.imports.push(i);
         }
         if !self.at(Tok::Eof) {

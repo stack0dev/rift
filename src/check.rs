@@ -361,6 +361,9 @@ struct Resolver<'a> {
     diags: Vec<Diag>,
     deps: Deps,
     refs: Refs,
+    /// Every module named as a qualifier, such as `m` in `m.f`, whether or not it
+    /// resolved. The unused-import lint reads this.
+    modules: Vec<Box<str>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -371,6 +374,7 @@ impl<'a> Resolver<'a> {
             diags: Vec::new(),
             deps: Deps::default(),
             refs: Vec::new(),
+            modules: Vec::new(),
         }
     }
 
@@ -397,6 +401,9 @@ impl<'a> Resolver<'a> {
     }
 
     fn module_ref(&mut self, m: &Ident) -> Option<ModuleId> {
+        if !self.modules.contains(&m.text) {
+            self.modules.push(m.text.clone());
+        }
         let imported = self.scope.imports.iter().any(|i| **i == *m.text);
         match self.env.modules.get(&m.text) {
             Some(id) if imported || id == self.scope.module => Some(id),
@@ -664,6 +671,8 @@ pub struct IfaceOut {
     pub diags: Vec<Diag>,
     pub deps: Deps,
     pub refs: Refs,
+    /// Modules the signature names as qualifiers.
+    pub modules: Vec<Box<str>>,
 }
 
 /// The result of checking one body.
@@ -673,6 +682,8 @@ pub struct BodyOut {
     pub deps: Deps,
     pub ann: Annotations,
     pub refs: Refs,
+    /// Modules the body names as qualifiers.
+    pub modules: Vec<Box<str>>,
 }
 
 /// Resolves one definition's signature.
@@ -846,6 +857,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
         diags: r.diags,
         deps: r.deps,
         refs: r.refs,
+        modules: r.modules,
     }
 }
 
@@ -1010,6 +1022,7 @@ pub fn check_body<'a>(
         deps: ck.r.deps,
         ann: ck.ann,
         refs: ck.r.refs,
+        modules: ck.r.modules,
     }
 }
 

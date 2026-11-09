@@ -1254,9 +1254,10 @@ impl Project {
 
     /// Errors, without lints.
     pub fn errors(&self) -> Vec<Located> {
-        self.diagnostics()
+        self.ws
+            .errors()
             .into_iter()
-            .filter(|d| !crate::diag::is_lint(d.code))
+            .filter(|d| d.at.file != PRELUDE_PATH)
             .collect()
     }
 

@@ -388,6 +388,33 @@ fn rift_fix_applies_repairs_inside_definitions_and_in_imports() {
 }
 
 #[test]
+fn rift_fix_removes_an_unused_import() {
+    let user = "module user\nimport util\n\nfunction show() -> I64\n{\n  return 2\n}\n";
+    let dir = project_dir(&[("util.rift", UTIL), ("user.rift", user)]);
+    let mut p = load(&dir);
+    let status = tool(&mut p, "rift_status", "{}");
+    assert_eq!(status.get("lints").map(num), Some(1), "{status}");
+    let d = tool(&mut p, "rift_diagnostics", "{}");
+    let Some(Json::Array(list)) = d.get("diagnostics") else {
+        panic!()
+    };
+    assert_eq!(list.len(), 1, "{d}");
+    assert_eq!(list[0].get("code"), Some(&Json::Str("LNT005".into())));
+    let Some(Json::Str(id)) = list[0].get("id") else {
+        panic!()
+    };
+    let r = tool(&mut p, "rift_fix", &format!("{{\"diagnostic\":\"{id}\"}}"));
+    assert_eq!(r.get("committed"), Some(&Json::Bool(true)), "{r}");
+    assert!(p.diagnostics().is_empty(), "{:#?}", p.diagnostics());
+    let text = fs::read_to_string(dir.join("user.rift")).unwrap();
+    assert_eq!(
+        text,
+        "module user\n\nfunction show() -> I64\n{\n  return 2\n}\n"
+    );
+    assert_matches_disk(&p);
+}
+
+#[test]
 fn an_old_diagnostic_id_is_refused() {
     let dir = project_dir(&[(
         "util.rift",

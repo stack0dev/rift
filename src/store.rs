@@ -14,7 +14,7 @@ use crate::check::{
     SymbolId,
 };
 use crate::compile::{Chunk, compile};
-use crate::diag::{Diag, is_lint};
+use crate::diag::{Diag, Edit, Repair, is_lint};
 use crate::lexer::Fnv;
 use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
@@ -54,6 +54,9 @@ pub struct DefEntry {
     /// Where the signature and the body name other definitions.
     pub iface_refs: Refs,
     pub body_refs: Refs,
+    /// Modules the signature and the body name as qualifiers.
+    pub iface_modules: Vec<Box<str>>,
+    pub body_modules: Vec<Box<str>>,
 }
 
 /// What definitions were before a transaction changed them. A definition is listed if it
@@ -312,6 +315,7 @@ impl Workspace {
             if let Some(e) = ws.defs[id].as_mut() {
                 e.iface_diags = out.diags;
                 e.iface_refs = out.refs;
+                e.iface_modules = out.modules;
             }
             iface_deps.push(out.deps);
         }
@@ -533,6 +537,7 @@ impl Workspace {
         if let Some(e) = self.defs[id as usize].as_mut() {
             e.iface_diags = out.diags;
             e.iface_refs = out.refs;
+            e.iface_modules = out.modules;
         }
         if let Some(rec) = &mut self.recording {
             let was_old = matches!(&self.ifaces[id as usize], Some(Iface::Function(sig)) if sig.replaced_by.is_some());
@@ -582,6 +587,7 @@ impl Workspace {
         if let Some(e) = self.defs[id as usize].as_mut() {
             e.body_diags = body.diags;
             e.body_refs = body.refs;
+            e.body_modules = body.modules;
             e.ann = has_body.then(|| Arc::new(body.ann));
         }
     }
@@ -918,6 +924,16 @@ impl Workspace {
 
     /// Every diagnostic with its file, line, and column, in file order.
     pub fn diagnostics(&self) -> Vec<Located> {
+        self.collect(true)
+    }
+
+    /// Errors with their file, line, and column, in file order. This skips the work of
+    /// finding lints.
+    pub fn errors(&self) -> Vec<Located> {
+        self.collect(false)
+    }
+
+    fn collect(&self, lints: bool) -> Vec<Located> {
         let mut out = Vec::new();
         let files_with_diags: HashSet<FileId> = self
             .with_diags
@@ -925,10 +941,18 @@ impl Workspace {
             .filter_map(|&id| self.defs[id as usize].as_ref().map(|e| e.file))
             .collect();
         for (fi, f) in self.files.iter().enumerate() {
-            if f.preamble_diags.is_empty() && !files_with_diags.contains(&(fi as FileId)) {
+            let import_lints = if lints {
+                self.unused_imports(fi as FileId)
+            } else {
+                Vec::new()
+            };
+            if f.preamble_diags.is_empty()
+                && import_lints.is_empty()
+                && !files_with_diags.contains(&(fi as FileId))
+            {
                 continue;
             }
-            for d in &f.preamble_diags {
+            for d in f.preamble_diags.iter().chain(&import_lints) {
                 out.push(locate(f, d, &f.preamble_text, 1, None));
             }
             let mut base = 1 + count_newlines(&f.preamble_text);
@@ -939,13 +963,73 @@ impl Workspace {
                 let symbol = self.headers[id as usize]
                     .as_ref()
                     .map(|h| h.name.to_string());
-                for d in entry_diags(e) {
+                for d in entry_diags(e).filter(|d| lints || !is_lint(d.code)) {
                     out.push(locate(f, d, &e.text, base, symbol.clone()));
                 }
                 base += count_newlines(&e.text);
             }
         }
         out
+    }
+}
+
+impl Workspace {
+    /// LNT005: imports that no definition in the file names as a qualifier. Left out
+    /// while the file has any error, because a definition that does not parse or resolve
+    /// records no modules.
+    fn unused_imports(&self, file: FileId) -> Vec<Diag> {
+        let f = &self.files[file as usize];
+        if f.preamble.imports.is_empty() || !f.preamble_diags.is_empty() {
+            return Vec::new();
+        }
+        let mut used: HashSet<&str> = HashSet::new();
+        for &id in &f.chunks {
+            let Some(e) = &self.defs[id as usize] else {
+                continue;
+            };
+            if self.with_diags.contains(&id) && entry_diags(e).any(|d| !is_lint(d.code)) {
+                return Vec::new();
+            }
+            used.extend(e.iface_modules.iter().chain(&e.body_modules).map(|m| &**m));
+        }
+        let pre = &f.preamble;
+        pre.imports
+            .iter()
+            .zip(&pre.import_spans)
+            .filter(|(i, _)| !used.contains(&*i.text))
+            .map(|(i, &span)| {
+                let edit = Edit::preamble(import_line(&f.preamble_text, span), "");
+                Diag::error(
+                    "LNT005",
+                    format!("module `{}` is imported but never used", i.text),
+                    i.span,
+                )
+                .repair(Repair::new(
+                    "remove_import",
+                    format!("Remove `import {}`", i.text),
+                    vec![edit],
+                ))
+            })
+            .collect()
+    }
+}
+
+/// What to delete to remove an import statement: its whole line, with one line break,
+/// when nothing else is on the line; otherwise the statement alone.
+fn import_line(text: &str, span: Span) -> Span {
+    let (start, end) = (span.start as usize, span.end as usize);
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[end..].find('\n').map_or(text.len(), |i| end + i);
+    let blank = |s: &str| s.chars().all(|c| c == ' ' || c == '\t');
+    if !blank(&text[line_start..start]) || !blank(&text[end..line_end]) {
+        return span;
+    }
+    if line_end < text.len() {
+        Span::new(line_start, line_end + 1)
+    } else if line_start > 0 {
+        Span::new(line_start - 1, line_end)
+    } else {
+        Span::new(line_start, line_end)
     }
 }
 
