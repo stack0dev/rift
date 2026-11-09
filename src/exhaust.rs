@@ -67,8 +67,9 @@ const STEP_LIMIT: u64 = 2_000_000;
 const TOTAL_LIMIT: u64 = 20_000_000;
 
 /// How many pattern comparisons one `match` may make when dropping rows that cannot
-/// overlap an arm: about a tenth of a second.
-const COMPARE_LIMIT: u64 = 50_000_000;
+/// overlap an arm: under half a second. A 6,000-arm dispatch on nested literals takes
+/// about a third of it.
+const COMPARE_LIMIT: u64 = 200_000_000;
 
 pub struct Coverage<'u> {
     /// The cases of a type, or `None` for a type whose values cannot be listed: an

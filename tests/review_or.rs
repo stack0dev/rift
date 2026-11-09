@@ -333,15 +333,15 @@ fn clo_repairs_for_several_vars_in_one_function_value() {
     let src = main_body(
         "  var a = 1\n  var b = 2\n  const f = fn() -> I64 { return a + b + a }\n  print(text_of_int(f()))",
     );
+    // One diagnostic names both variables; its repair copies both.
+    let found: Vec<_> = diags(&src)
+        .into_iter()
+        .filter(|d| d.code == "CLO001")
+        .collect();
+    assert_eq!(found.len(), 1);
     let mut files = vec![("test.rift".to_string(), src)];
-    // Recheck after each repair because both copies use the same insertion point.
-    for _ in 0..2 {
-        let found = diags(&files[0].1)
-            .into_iter()
-            .find(|d| d.code == "CLO001")
-            .unwrap();
-        apply(&mut files, &found.repairs[0]);
-    }
+    apply(&mut files, &found[0].repairs[0]);
+    assert!(!diags(&files[0].1).iter().any(|d| d.code == "CLO001"));
     assert_eq!(run(&files[0].1), "4\n");
 }
 

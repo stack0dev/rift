@@ -1937,42 +1937,58 @@ impl<'a> BodyCk<'a> {
     /// copies the variable to `NAME_now` on a line before the statement that creates
     /// the value, and reads the copy instead.
     fn report_var_reads(&mut self, frame: &LambdaFrame) {
+        let Some((_, first)) = frame.var_reads.first() else {
+            return;
+        };
         let mut names: Vec<&str> = Vec::new();
         for (n, _) in &frame.var_reads {
             if !names.contains(&&**n) {
                 names.push(n);
             }
         }
-        for name in names {
-            let spans: Vec<Span> = frame
-                .var_reads
-                .iter()
-                .filter(|(n, _)| **n == *name)
-                .map(|(_, s)| *s)
-                .collect();
-            let msg = format!(
-                "a function value cannot read `{name}`, a `var`; copy it to a `const` first"
-            );
-            let mut d = Diag::error("CLO001", msg, spans[0]).note(
-                "a function value copies what it reads when it is created, so it reads only constants",
-            );
-            let copy = self.fresh_name(&format!("{name}_now"));
-            if let Some(start) = frame.stmt_start
-                && let Some((line_start, indent)) = self.line_of(start)
-            {
-                let mut edits = vec![Edit::def(
-                    Span::new(line_start, line_start),
-                    format!("{indent}const {copy} = {name}\n"),
-                )];
-                edits.extend(spans.iter().map(|s| Edit::def(*s, copy.clone())));
-                d = d.repair(Repair::new(
-                    "copy_to_const",
-                    format!("Copy `{name}` to `const {copy}` before the function value"),
-                    edits,
-                ));
+        let listed: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+        let msg = if names.len() == 1 {
+            format!(
+                "a function value cannot read {}, a `var`; copy it to a `const` first",
+                listed[0]
+            )
+        } else {
+            format!(
+                "a function value cannot read {}, which are `var`s; copy them to constants first",
+                listed.join(", ")
+            )
+        };
+        let mut d = Diag::error("CLO001", msg, *first).note(
+            "a function value copies what it reads when it is created, so it reads only constants",
+        );
+        // One repair for every variable, so the edits of one function value never
+        // overlap each other.
+        if let Some(start) = frame.stmt_start
+            && let Some((line_start, indent)) = self.line_of(start)
+        {
+            let mut lines = String::new();
+            let mut edits = Vec::new();
+            let mut copies = Vec::new();
+            for name in &names {
+                let copy = self.fresh_name(&format!("{name}_now"));
+                lines.push_str(&format!("{indent}const {copy} = {name}\n"));
+                edits.extend(
+                    frame
+                        .var_reads
+                        .iter()
+                        .filter(|(n, _)| **n == **name)
+                        .map(|(_, s)| Edit::def(*s, copy.clone())),
+                );
+                copies.push(format!("`{name}` to `const {copy}`"));
             }
-            self.err(d);
+            edits.insert(0, Edit::def(Span::new(line_start, line_start), lines));
+            d = d.repair(Repair::new(
+                "copy_to_const",
+                format!("Copy {} before the function value", copies.join(", ")),
+                edits,
+            ));
         }
+        self.err(d);
     }
 
     /// `base`, or `base2`, `base3`, ...: the first that no word in this definition

@@ -666,6 +666,8 @@ result that does not have the effect's return type stops the program with an err
 - Lines and columns start at 1. Columns count characters.
 - A repair is a list of edits. Apply all edits of one repair, from the last
   position to the first. Each repair produces code that checks clean for that error.
+- Each repair is computed against the text as it is now. Apply one repair, then
+  check again before applying another; two repairs from one check can overlap.
 - Codes are stable. Messages can change.
 - `severity` is `error` or `lint`. A lint marks code that works but should change. Lints
   do not count as errors: they do not block `rift_edit`, `rift_run`, or `rift check`.
@@ -700,7 +702,7 @@ result that does not have the effect's return type stops the program with an err
 | EFF001 | Missing effect |
 | EFF002 | Unknown effect |
 | EFF003 | Effect listed twice |
-| CLO001 | Function value reads a `var` or changes a variable of the enclosing function. Repair for a read: copy the `var` to a `const` first |
+| CLO001 | Function value reads a `var` or changes a variable of the enclosing function. Repair for reads: copy the `var`s to constants first |
 | MAT001 | `match` does not cover every case |
 | MAT002 | Pattern does not fit the value |
 | MAT003 | Case already covered |
