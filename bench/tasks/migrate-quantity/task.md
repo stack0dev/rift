@@ -1,6 +1,6 @@
 `parse_quantity` returns -1 for bad input, and its callers silently drop the bad lines. Change it so errors are reported.
 
-- `parse_quantity` returns a Result: the quantity, or an error message. A quantity is a whole number from 1 to 999, with spaces allowed around it. The messages are exactly:
+- `parse_quantity` returns a Result: the quantity, or an error message. A quantity is written only with the digits 0 to 9 (no sign) and is from 1 to 999, with spaces allowed around it. The messages are exactly:
   - `"x" is not a whole number` (with the input in double quotes, as given, before trimming)
   - `quantity 1000 is outside 1 to 999` (with the parsed number)
 - `add_line` returns a Result: the cart with the new line, or the error from `parse_quantity` prefixed with the SKU and `: `, for example `pen: quantity 0 is outside 1 to 999`.
