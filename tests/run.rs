@@ -17,7 +17,10 @@ fn entry(ws: &Workspace) -> u32 {
 /// Checks `src` (module `t`), runs `t.main`, and returns its output and result.
 fn run_with(src: &str, limits: Limits) -> (String, Result<Value, Trap>, Option<Trace>) {
     let ws = build(&[("t.rift", src)]);
-    let found = diags_of(&ws);
+    let found: Vec<_> = diags_of(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
     assert!(found.is_empty(), "the program has errors: {found:#?}");
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, true);

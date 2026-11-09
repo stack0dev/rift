@@ -53,10 +53,13 @@ pub fn apply(files: &mut [(String, String)], repair: &LocatedRepair) {
     }
 }
 
-/// Checks `files`, expects exactly one diagnostic with `code`, applies its first repair,
-/// and expects the result to check clean.
+/// Checks `files`, expects exactly one diagnostic with `code` (lints with other codes
+/// aside), applies its first repair, and expects the result to have no errors.
 pub fn repair_fixes(files: &[(&str, &str)], code: &str) -> Vec<(String, String)> {
-    let found = diags_of(&build(files));
+    let found: Vec<_> = diags_of(&build(files))
+        .into_iter()
+        .filter(|d| d.code == code || !rift::diag::is_lint(d.code))
+        .collect();
     assert_eq!(found.len(), 1, "expected one diagnostic, got {found:#?}");
     assert_eq!(found[0].code, code);
     let repair = found[0]
@@ -72,7 +75,11 @@ pub fn repair_fixes(files: &[(&str, &str)], code: &str) -> Vec<(String, String)>
         .iter()
         .map(|(p, t)| (p.as_str(), t.as_str()))
         .collect();
-    let after = diags_of(&build(&refs));
+    // Lints may remain; errors may not.
+    let after: Vec<_> = diags_of(&build(&refs))
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
     assert!(
         after.is_empty(),
         "after applying `{}`:\n{}\n{after:#?}",

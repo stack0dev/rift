@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use crate::ast::Shape;
 use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
+use crate::diag::is_lint;
 use crate::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use crate::json::{self, Json};
 use crate::project::{Op, Project, TxOptions, TxResult};
@@ -121,6 +122,7 @@ fn status(p: &Project) -> Json {
         ("files", n(p.ws.files.len().saturating_sub(1))),
         ("definitions", n(p.ws.definition_count())),
         ("errors", n(p.errors().len())),
+        ("lints", n(p.diagnostics().len() - p.errors().len())),
         ("migrations", n(p.migrations().len())),
     ])
 }
@@ -156,7 +158,7 @@ fn diagnostics(p: &Project, args: &Json) -> Result<Json, String> {
     let file = arg_str(args, "file")?;
     let symbol = arg_str(args, "symbol")?;
     let limit = arg_u64(args, "limit")?.unwrap_or(50) as usize;
-    let all = p.errors();
+    let all = p.diagnostics();
     let symbol_name = symbol.map(|sym| sym.split_once('.').map_or(sym, |(_, name)| name));
     let picked: Vec<Json> = all
         .iter()
@@ -168,7 +170,8 @@ fn diagnostics(p: &Project, args: &Json) -> Result<Json, String> {
         .collect();
     Ok(obj(vec![
         ("snapshot", n(p.snapshot)),
-        ("errors", n(all.len())),
+        ("errors", n(all.iter().filter(|d| !is_lint(d.code)).count())),
+        ("lints", n(all.iter().filter(|d| is_lint(d.code)).count())),
         ("diagnostics", Json::Array(picked)),
     ]))
 }
@@ -599,10 +602,8 @@ fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
             p.snapshot
         ));
     }
-    let errors = p.errors();
-    let d = errors
-        .get(i)
-        .ok_or(format!("there is no diagnostic `{id}`"))?;
+    let all = p.diagnostics();
+    let d = all.get(i).ok_or(format!("there is no diagnostic `{id}`"))?;
     let repair = d
         .repairs
         .get(index)

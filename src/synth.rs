@@ -91,7 +91,7 @@ pub fn module_text(m: usize, rng: &mut Rng) -> String {
                 let r = record_of(i);
                 let _ = write!(
                     s,
-                    "function g{i}(r: Rec{r}) -> I64\n{{\n  var score = r.id.value + r.size\n  match r.kind {{\n    Kind{r}.Empty => {{\n      score = score + 1\n    }}\n    Kind{r}.Count(n) => {{\n      score = score + n\n    }}\n    Kind{r}.Named(label, n) => {{\n      score = score - n\n    }}\n  }}\n  return f{}(score, {})\n}}\n\n",
+                    "function g{i}(r: Rec{r}) -> I64\n{{\n  var score = r.id.value + r.size\n  match r.kind {{\n    Kind{r}.Empty => {{\n      score = score + 1\n    }}\n    Kind{r}.Count(n) => {{\n      score = score + n\n    }}\n    Kind{r}.Named(_, n) => {{\n      score = score - n\n    }}\n  }}\n  return f{}(score, {})\n}}\n\n",
                     i - 1,
                     rng.range(1, 100)
                 );

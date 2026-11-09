@@ -45,7 +45,13 @@ impl Repair {
     }
 }
 
-/// A compiler error. `code` is stable across versions; the message can change.
+/// Whether a diagnostic code names a lint. Lints point at code that works but should
+/// change; they never block a commit or a run.
+pub fn is_lint(code: &str) -> bool {
+    code.starts_with("LNT")
+}
+
+/// A compiler error or lint. `code` is stable across versions; the message can change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diag {
     pub code: &'static str,

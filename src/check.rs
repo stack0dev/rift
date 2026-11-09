@@ -854,6 +854,48 @@ struct Local<'a> {
     mutable: bool,
     /// The `const` keyword, so a repair can change it to `var`.
     const_kw: Option<Span>,
+    /// Where the name is declared; `None` for parameters and `result`, which are not
+    /// linted.
+    decl: Option<Span>,
+    /// The `var` keyword, so a lint can change it to `const`.
+    var_kw: Option<Span>,
+    /// The value is read somewhere.
+    used: bool,
+    /// The variable is assigned after its declaration.
+    assigned: bool,
+}
+
+/// Whether `text` is one parenthesized expression: its first `(` closes at its end.
+fn wrapped_in_parens(text: &str) -> bool {
+    if !text.starts_with('(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut in_text = false;
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if in_text {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, '"') => in_text = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_text = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i == text.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// What a `match` can match on.
@@ -887,6 +929,10 @@ struct BodyCk<'a> {
     text: &'a str,
     locals: Vec<Local<'a>>,
     reported_effects: u8,
+    /// Effects that calls in the body use.
+    used_effects: u8,
+    /// Lints, kept apart: they are reported only when the body has no errors.
+    lints: Vec<Diag>,
     ann: Annotations,
 }
 
@@ -911,6 +957,8 @@ pub fn check_body<'a>(
         text,
         locals: Vec::new(),
         reported_effects: 0,
+        used_effects: 0,
+        lints: Vec::new(),
         ann: Annotations {
             tys: vec![Ty::Error; f.exprs.len()],
             res: vec![Res::None; f.exprs.len()],
@@ -924,6 +972,10 @@ pub fn check_body<'a>(
             ty,
             mutable: false,
             const_kw: None,
+            decl: None,
+            var_kw: None,
+            used: false,
+            assigned: false,
         });
     }
     for &e in &f.requires {
@@ -947,12 +999,20 @@ pub fn check_body<'a>(
             ty: sig.ret.clone(),
             mutable: false,
             const_kw: None,
+            decl: None,
+            var_kw: None,
+            used: false,
+            assigned: false,
         });
         for &e in &f.ensures {
             ck.expect_expr(e, &Ty::Bool);
         }
     }
     ck.r.deps.finish();
+    if f.body.is_some() && ck.r.diags.is_empty() {
+        ck.lint_effects();
+        ck.r.diags.append(&mut ck.lints);
+    }
     BodyOut {
         diags: ck.r.diags,
         deps: ck.r.deps,
@@ -972,6 +1032,101 @@ impl<'a> BodyCk<'a> {
 
     fn local(&self, name: &str) -> Option<&Local<'a>> {
         self.locals.iter().rev().find(|l| l.name == name)
+    }
+
+    /// Ends the scope of every local after `mark`, linting the ones never read and the
+    /// `var`s never changed.
+    fn drop_locals(&mut self, mark: usize) {
+        for l in self.locals.drain(mark..).rev() {
+            let Some(decl) = l.decl else { continue };
+            if l.name.starts_with('_') {
+                continue;
+            }
+            if !l.used {
+                let mut d = Diag::error("LNT001", format!("`{}` is never used", l.name), decl);
+                // A `var` that is assigned cannot become `_`.
+                if !l.assigned {
+                    let mut edits = vec![Edit::def(decl, "_")];
+                    if let Some(kw) = l.var_kw {
+                        edits.insert(0, Edit::def(kw, "const"));
+                    }
+                    d = d.repair(Repair::new(
+                        "discard",
+                        format!("Replace `{}` with `_`", l.name),
+                        edits,
+                    ));
+                }
+                self.lints.push(d);
+            } else if let (Some(kw), false) = (l.var_kw, l.assigned) {
+                self.lints.push(
+                    Diag::error(
+                        "LNT002",
+                        format!("`{}` never changes; declare it with `const`", l.name),
+                        decl,
+                    )
+                    .repair(Repair::new(
+                        "make_const",
+                        format!("Declare `{}` with `const`", l.name),
+                        vec![Edit::def(kw, "const")],
+                    )),
+                );
+            }
+        }
+    }
+
+    /// Lints effects the function declares but no call in its body uses.
+    fn lint_effects(&mut self) {
+        let f = self.f;
+        let unused: Vec<&Ident> = f
+            .effects
+            .iter()
+            .filter(|e| {
+                Effects::from_name(&e.text).is_some_and(|bit| bit.0 & self.used_effects == 0)
+            })
+            .collect();
+        if unused.is_empty() {
+            return;
+        }
+        let names: Vec<&str> = unused.iter().map(|e| &*e.text).collect();
+        let kept: Vec<&str> = f
+            .effects
+            .iter()
+            .filter(|e| !unused.iter().any(|u| u.text == e.text))
+            .map(|e| &*e.text)
+            .collect();
+        let first = f.effects.first().expect("unused is not empty").span;
+        let last = f.effects.last().expect("unused is not empty").span;
+        let edit = match (kept.is_empty(), f.effects_close) {
+            (true, Some(close)) => {
+                Edit::def(Span::new(f.effects_insert as usize, close.end as usize), "")
+            }
+            _ => Edit::def(
+                Span::new(first.start as usize, last.end as usize),
+                kept.join(", "),
+            ),
+        };
+        let list = names
+            .iter()
+            .map(|n| format!("`{n}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.lints.push(
+            Diag::error(
+                "LNT003",
+                format!(
+                    "`{}` declares {list} but does not use {}",
+                    self.fn_name,
+                    if names.len() == 1 { "it" } else { "them" }
+                ),
+                first.to(last),
+            )
+            .note("a function should declare only the effects it uses")
+            .repair(Repair::new(
+                "remove_effect",
+                format!("Remove {list} from the effects of `{}`", self.fn_name),
+                vec![edit],
+            )),
+        );
     }
 
     fn show(&self, t: &Ty) -> String {
@@ -1066,6 +1221,7 @@ impl<'a> BodyCk<'a> {
     }
 
     fn require_effects(&mut self, need: Effects, callee: &str, span: Span) {
+        self.used_effects |= need.0;
         let missing = need.0 & !self.sig.effects.0 & !self.reported_effects;
         if missing == 0 {
             return;
@@ -1096,6 +1252,39 @@ impl<'a> BodyCk<'a> {
             format!("Add `{names}` to the effects of `{}`", self.fn_name),
             vec![edit],
         )));
+    }
+
+    /// Lints `x == true`, `x != false`, and the like.
+    fn lint_bool_compare(&mut self, span: Span, op: BinOp, l: ExprId, r: ExprId) {
+        let (lit, other) = match (&self.ex(l).kind, &self.ex(r).kind) {
+            (_, ExprKind::Bool(b)) => (*b, l),
+            (ExprKind::Bool(b), _) => (*b, r),
+            _ => return,
+        };
+        let o = self.ex(other);
+        let text = &self.text[o.span.start as usize..o.span.end as usize];
+        let keep = lit == (op == BinOp::Eq);
+        let simple = matches!(
+            o.kind,
+            ExprKind::Name(_) | ExprKind::Call { .. } | ExprKind::Field(..) | ExprKind::Bool(_)
+        ) || wrapped_in_parens(text);
+        let replacement = match (keep, simple) {
+            (true, _) => text.to_string(),
+            (false, true) => format!("!{text}"),
+            (false, false) => format!("!({text})"),
+        };
+        self.lints.push(
+            Diag::error(
+                "LNT004",
+                format!("compare with a Bool literal; write `{replacement}`"),
+                span,
+            )
+            .repair(Repair::new(
+                "simplify",
+                format!("Write `{replacement}`"),
+                vec![Edit::def(span, replacement.clone())],
+            )),
+        );
     }
 
     fn is_literal(&self, id: ExprId) -> bool {
@@ -1253,7 +1442,8 @@ impl<'a> BodyCk<'a> {
     }
 
     fn name_expr(&mut self, at: ExprId, n: &'a Ident, expected: Option<&Ty>) -> Ty {
-        if let Some(l) = self.local(&n.text) {
+        if let Some(l) = self.locals.iter_mut().rev().find(|l| l.name == &*n.text) {
+            l.used = true;
             return l.ty.clone();
         }
         match &*n.text {
@@ -1809,6 +1999,8 @@ impl<'a> BodyCk<'a> {
                         self.show(&rt)
                     );
                     self.err(Diag::error("TYP008", msg, span));
+                } else {
+                    self.lint_bool_compare(span, op, l, r);
                 }
                 Ty::Bool
             }
@@ -1835,7 +2027,14 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    fn bind(&mut self, name: &'a Ident, ty: Ty, mutable: bool, const_kw: Option<Span>) {
+    fn bind(
+        &mut self,
+        name: &'a Ident,
+        ty: Ty,
+        mutable: bool,
+        const_kw: Option<Span>,
+        var_kw: Option<Span>,
+    ) {
         if &*name.text == "_" {
             return;
         }
@@ -1852,6 +2051,10 @@ impl<'a> BodyCk<'a> {
             ty,
             mutable,
             const_kw,
+            decl: Some(name.span),
+            var_kw,
+            used: false,
+            assigned: false,
         });
     }
 
@@ -1870,7 +2073,7 @@ impl<'a> BodyCk<'a> {
             }
             returns = self.stmt(s);
         }
-        self.locals.truncate(mark);
+        self.drop_locals(mark);
         returns
     }
 
@@ -1894,9 +2097,13 @@ impl<'a> BodyCk<'a> {
                     }
                     None => vt,
                 };
-                let kw =
-                    (!mutable).then(|| Span::new(span.start as usize, span.start as usize + 5));
-                self.bind(name, ty, *mutable, kw);
+                let at = span.start as usize;
+                let (const_kw, var_kw) = if *mutable {
+                    (None, Some(Span::new(at, at + 3)))
+                } else {
+                    (Some(Span::new(at, at + 5)), None)
+                };
+                self.bind(name, ty, *mutable, const_kw, var_kw);
                 false
             }
             Stmt::Assign { target, value, .. } => {
@@ -1906,6 +2113,14 @@ impl<'a> BodyCk<'a> {
                     return false;
                 };
                 let (ty, mutable, kw) = (local.ty.clone(), local.mutable, local.const_kw);
+                if let Some(l) = self
+                    .locals
+                    .iter_mut()
+                    .rev()
+                    .find(|l| l.name == &*target.text)
+                {
+                    l.assigned = true;
+                }
                 if !mutable {
                     let msg = format!(
                         "`{}` is a constant; declare it with `var` to change it",
@@ -2158,19 +2373,25 @@ impl<'a> BodyCk<'a> {
                                 self.err(Diag::error("MAT004", msg, arm.pat.span));
                             }
                             for (i, b) in binds.iter().enumerate() {
-                                self.bind(b, tys.get(i).cloned().unwrap_or(Ty::Error), false, None);
+                                self.bind(
+                                    b,
+                                    tys.get(i).cloned().unwrap_or(Ty::Error),
+                                    false,
+                                    None,
+                                    None,
+                                );
                             }
                         }
                         None => {
                             for b in binds {
-                                self.bind(b, Ty::Error, false, None);
+                                self.bind(b, Ty::Error, false, None, None);
                             }
                         }
                     }
                 }
             }
             all_return &= self.block(&arm.body);
-            self.locals.truncate(mark);
+            self.drop_locals(mark);
         }
         let missing: Vec<&(String, usize)> = cases
             .iter()

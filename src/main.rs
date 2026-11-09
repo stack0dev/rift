@@ -115,8 +115,13 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 }
 
 fn human(d: &Located) -> String {
+    let kind = if rift::diag::is_lint(d.code) {
+        "lint"
+    } else {
+        "error"
+    };
     let mut s = format!(
-        "{}:{}:{}: error[{}] {}\n",
+        "{}:{}:{}: {kind}[{}] {}\n",
         d.at.file, d.at.line, d.at.col, d.code, d.message
     );
     if let Some(sym) = &d.symbol {
@@ -204,12 +209,18 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     let args = Args::parse(raw, &["threads", "entry", "record", "replay", "max-steps"])?;
     let threads = args.num("threads", default_threads())?;
     let (ws, _) = Workspace::build(read_inputs(&args.positional)?, threads);
-    let diags = user_diagnostics(&ws);
-    if !diags.is_empty() {
-        for d in &diags {
+    let errors: Vec<Located> = user_diagnostics(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
+    if !errors.is_empty() {
+        for d in &errors {
             eprint!("{}", human(d));
         }
-        return Err(format!("{} error(s); fix them before running", diags.len()));
+        return Err(format!(
+            "{} error(s); fix them before running",
+            errors.len()
+        ));
     }
     let entry = vm::find_entry(&ws, args.value("entry"))?;
     let limits = Limits {
@@ -263,14 +274,20 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let (ws, t) = Workspace::build(inputs, threads);
     let elapsed = start.elapsed();
     let diags = user_diagnostics(&ws);
+    let errors = diags
+        .iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .count();
+    let lints = diags.len() - errors;
     let defs = ws.definition_count();
     if args.has("json") {
         let mut out = String::from("{");
         let mut first = true;
         json::field_num(&mut out, &mut first, "version", 1);
         json::key(&mut out, &mut first, "ok");
-        out.push_str(if diags.is_empty() { "true" } else { "false" });
-        json::field_num(&mut out, &mut first, "errors", diags.len());
+        out.push_str(if errors == 0 { "true" } else { "false" });
+        json::field_num(&mut out, &mut first, "errors", errors);
+        json::field_num(&mut out, &mut first, "lints", lints);
         json::field_num(&mut out, &mut first, "definitions", defs);
         json::field_num(
             &mut out,
@@ -293,8 +310,9 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             print!("{}", human(d));
         }
         println!(
-            "{} error(s) in {} definition(s), {} file(s), {:.1} ms",
-            diags.len(),
+            "{} error(s), {} lint(s) in {} definition(s), {} file(s), {:.1} ms",
+            errors,
+            lints,
             defs,
             file_count,
             elapsed.as_secs_f64() * 1000.0
@@ -310,7 +328,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             );
         }
     }
-    Ok(if diags.is_empty() {
+    Ok(if errors == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

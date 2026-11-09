@@ -14,7 +14,7 @@ use crate::check::{
     SymbolId,
 };
 use crate::compile::{Chunk, compile};
-use crate::diag::Diag;
+use crate::diag::{Diag, is_lint};
 use crate::lexer::Fnv;
 use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
@@ -904,12 +904,13 @@ impl Workspace {
         self.defs.iter().filter(|d| d.is_some()).count()
     }
 
+    /// Errors only; lints are not counted.
     pub fn error_count(&self) -> usize {
         let defs: usize = self
             .with_diags
             .iter()
             .filter_map(|&id| self.defs[id as usize].as_ref())
-            .map(|e| entry_diags(e).count())
+            .map(|e| entry_diags(e).filter(|d| !is_lint(d.code)).count())
             .sum();
         let pre: usize = self.files.iter().map(|f| f.preamble_diags.len()).sum();
         defs + pre

@@ -24,7 +24,12 @@ pub fn located(d: &Located, id: Option<&str>) -> Json {
         fields.push(("id".into(), Json::Str(id.to_string())));
     }
     fields.push(("code".into(), Json::Str(d.code.into())));
-    fields.push(("severity".into(), Json::Str("error".into())));
+    let severity = if crate::diag::is_lint(d.code) {
+        "lint"
+    } else {
+        "error"
+    };
+    fields.push(("severity".into(), Json::Str(severity.into())));
     fields.push(("message".into(), Json::Str(d.message.clone())));
     fields.extend(location_fields(&d.at));
     fields.push((

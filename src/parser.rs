@@ -923,7 +923,9 @@ impl<'a> P<'a> {
             Tok::LParen => {
                 self.bump();
                 let e = self.expr(false)?;
-                self.expect(Tok::RParen, "`)`")?;
+                let close = self.expect(Tok::RParen, "`)`")?.span;
+                // The span covers the parentheses, so its text is still an expression.
+                self.exprs[e.0 as usize].span = t.span.to(close);
                 return Ok(e);
             }
             Tok::Ident => ExprKind::Name(Ident {

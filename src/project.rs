@@ -1152,7 +1152,16 @@ impl Project {
         self.file_revisions.get(file).copied()
     }
 
+    /// Errors, without lints.
     pub fn errors(&self) -> Vec<Located> {
+        self.diagnostics()
+            .into_iter()
+            .filter(|d| !crate::diag::is_lint(d.code))
+            .collect()
+    }
+
+    /// Errors and lints, in file order.
+    pub fn diagnostics(&self) -> Vec<Located> {
         self.ws
             .diagnostics()
             .into_iter()

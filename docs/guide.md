@@ -335,7 +335,7 @@ result that does not have the effect's return type stops the program with an err
 `rift check --json` prints one object:
 
 ```json
-{"version":1,"ok":false,"errors":1,"definitions":12,"elapsed_ms":0.8,
+{"version":1,"ok":false,"errors":1,"lints":0,"definitions":12,"elapsed_ms":0.8,
  "diagnostics":[{"code":"EFF001","severity":"error",
    "message":"`print` uses effect `io`, which `main` does not declare",
    "file":"app.rift","line":5,"column":3,"end_line":5,"end_column":14,
@@ -349,6 +349,10 @@ result that does not have the effect's return type stops the program with an err
 - A repair is a list of edits. Apply all edits of one repair, from the last
   position to the first. Each repair produces code that checks clean for that error.
 - Codes are stable. Messages can change.
+- `severity` is `error` or `lint`. A lint marks code that works but should change. Lints
+  do not count as errors: they do not block `rift_edit`, `rift_run`, or `rift check`.
+  A function gets lints only when it has no errors. Apply a lint's repair with
+  `rift_fix`, like an error's.
 
 | Code | Meaning |
 |---|---|
@@ -386,6 +390,10 @@ result that does not have the effect's return type stops the program with an err
 | VER001 | `replaced_by` names an unknown function or one in another module |
 | VER002 | `replaced_by` names something that is not a function |
 | VER003 | A function names itself in `replaced_by` |
+| LNT001 | Lint: a variable is never used. Repair: replace its name with `_`. Names that start with `_` and parameters are not linted. |
+| LNT002 | Lint: a `var` never changes. Repair: declare it with `const`. |
+| LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |
+| LNT004 | Lint: a comparison with `true` or `false`. Repair: the simpler expression. |
 
 ## Not in v0
 
