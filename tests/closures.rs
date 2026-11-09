@@ -250,7 +250,10 @@ fn reading_a_var_has_a_repair_that_copies_it_to_a_constant() {
 fn a_var_read_in_a_one_line_match_arm_has_no_line_to_copy_on() {
     let items = "function f(o: Option<I64>) -> I64 {\n  var n = 1\n  n = 2\n  match o {\n    Some(_) => n = list_fold<I64, I64>([1], 0, fn(a: I64, b: I64) -> I64 { return a + b + n })\n    None => {\n    }\n  }\n  return n\n}\n";
     let ws = build(&[("t.rift", &module(items))]);
-    let found: Vec<_> = diags_of(&ws).into_iter().filter(|d| d.code == "CLO001").collect();
+    let found: Vec<_> = diags_of(&ws)
+        .into_iter()
+        .filter(|d| d.code == "CLO001")
+        .collect();
     assert_eq!(found.len(), 1);
     assert!(found[0].repairs.is_empty());
 }

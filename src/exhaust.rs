@@ -66,6 +66,10 @@ const STEP_LIMIT: u64 = 2_000_000;
 /// How much work all the questions about one `match` may do together.
 const TOTAL_LIMIT: u64 = 20_000_000;
 
+/// How many pattern comparisons one `match` may make when dropping rows that cannot
+/// overlap an arm: about a tenth of a second.
+const COMPARE_LIMIT: u64 = 50_000_000;
+
 pub struct Coverage<'u> {
     /// The cases of a type, or `None` for a type whose values cannot be listed: an
     /// integer, `Text`, or a type with an error.
@@ -73,6 +77,7 @@ pub struct Coverage<'u> {
     cache: HashMap<Ty, Option<Vec<Case>>>,
     steps: u64,
     total: u64,
+    compares: u64,
     /// How many missing values `missing` collects.
     limit: usize,
 }
@@ -84,6 +89,7 @@ impl<'u> Coverage<'u> {
             cache: HashMap::new(),
             steps: 0,
             total: 0,
+            compares: 0,
             limit: 1,
         }
     }
@@ -121,12 +127,52 @@ impl<'u> Coverage<'u> {
         // Dropping those first keeps a long dispatch, like many `Some("name")` arms,
         // from copying every earlier row for each arm.
         self.step(rows.len(), 0, false)?;
-        let overlapping: Vec<Vec<Pat>> = rows
-            .iter()
-            .filter(|r| !r.iter().zip(q).any(|(a, b)| disjoint(a, b)))
-            .cloned()
-            .collect();
+        let mut overlapping: Vec<Vec<Pat>> = Vec::new();
+        for r in rows {
+            let mut apart = false;
+            for (a, b) in r.iter().zip(q) {
+                if self.disjoint(a, b)? {
+                    apart = true;
+                    break;
+                }
+            }
+            if !apart {
+                overlapping.push(r.clone());
+            }
+        }
         self.useful_from(&overlapping, q, tys, true)
+    }
+
+    /// Whether no value matches both `a` and `b`. Each comparison counts against
+    /// `COMPARE_LIMIT`, since alternatives multiply them.
+    fn disjoint(&mut self, a: &Pat, b: &Pat) -> Result<bool, TooComplex> {
+        self.compares += 1;
+        if self.compares > COMPARE_LIMIT {
+            return Err(TooComplex);
+        }
+        Ok(match (a, b) {
+            (Pat::Or(alts), other) | (other, Pat::Or(alts)) => {
+                for x in alts {
+                    if !self.disjoint(x, other)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Pat::Ctor(c, xs), Pat::Ctor(d, ys)) => {
+                if c != d {
+                    return Ok(true);
+                }
+                for (x, y) in xs.iter().zip(ys) {
+                    if self.disjoint(x, y)? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            (Pat::Lit(x), Pat::Lit(y)) => x != y,
+            _ => false,
+        })
     }
 
     fn useful_from(
@@ -318,18 +364,6 @@ fn expand(rows: &[Vec<Pat>]) -> Option<Vec<Vec<Pat>>> {
         }
     }
     Some(out)
-}
-
-/// Whether no value matches both `a` and `b`.
-fn disjoint(a: &Pat, b: &Pat) -> bool {
-    match (a, b) {
-        (Pat::Or(alts), other) | (other, Pat::Or(alts)) => alts.iter().all(|x| disjoint(x, other)),
-        (Pat::Ctor(c, xs), Pat::Ctor(d, ys)) => {
-            c != d || xs.iter().zip(ys).any(|(x, y)| disjoint(x, y))
-        }
-        (Pat::Lit(x), Pat::Lit(y)) => x != y,
-        _ => false,
-    }
 }
 
 fn head_cases(rows: &[Vec<Pat>]) -> Vec<usize> {

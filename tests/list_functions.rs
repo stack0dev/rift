@@ -154,7 +154,8 @@ fn sorting_a_million_elements_is_fast() {
 
 #[test]
 fn integer_and_map_helpers() {
-    let out = run(r#"  print(text_of_int(int_min(3, -2)) + " " + text_of_int(int_max(3, -2)) + " " + text_of_int(int_abs(-7)))
+    let out = run(
+        r#"  print(text_of_int(int_min(3, -2)) + " " + text_of_int(int_max(3, -2)) + " " + text_of_int(int_abs(-7)))
   for r in [int_add_checked(9223372036854775807, 1), int_sub_checked(-9223372036854775807, 2), int_mul_checked(4294967296, 4294967296), int_div_checked(1, 0), int_div_checked(-9223372036854775807 - 1, -1), int_rem_checked(5, 0), int_rem_checked(-9223372036854775807 - 1, -1), int_add_checked(2, 3), int_rem_checked(7, -3)] {
     match r {
       Some(n) => print(text_of_int(n))
@@ -162,7 +163,8 @@ fn integer_and_map_helpers() {
     }
   }
   const m = map_set<Text, I64>(map_empty<Text, I64>(), "a", 1)
-  print(text_of_int(map_get_or<Text, I64>(m, "a", 0) + map_get_or<Text, I64>(m, "b", 40)))"#);
+  print(text_of_int(map_get_or<Text, I64>(m, "a", 0) + map_get_or<Text, I64>(m, "b", 40)))"#,
+    );
     assert_eq!(
         out,
         "-2 3 7\nnone\nnone\nnone\nnone\nnone\nnone\nnone\n5\n1\n41\n"

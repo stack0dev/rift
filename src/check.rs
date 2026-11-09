@@ -1096,6 +1096,11 @@ struct BodyCk<'a> {
     in_contract: bool,
     /// The starts of the statements being checked, innermost last.
     stmt_starts: Vec<u32>,
+    /// How many `while` conditions enclose the current expression, inside the
+    /// innermost function value.
+    loop_conds: u32,
+    /// Names the CLO001 repairs of this body introduce, so no two are the same.
+    repair_names: Vec<String>,
 }
 
 /// A function value whose body is being checked.
@@ -1148,6 +1153,8 @@ pub fn check_body<'a>(
         lambdas: Vec::new(),
         in_contract: false,
         stmt_starts: Vec::new(),
+        loop_conds: 0,
+        repair_names: Vec::new(),
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -1892,12 +1899,20 @@ impl<'a> BodyCk<'a> {
             captures: Vec::new(),
             reported_effects: 0,
             var_reads: Vec::new(),
-            stmt_start: self.stmt_starts.last().copied(),
+            // A copy before a `while` would not see the changes the loop makes, so a
+            // function value in its condition gets no repair.
+            stmt_start: self
+                .stmt_starts
+                .last()
+                .copied()
+                .filter(|_| self.loop_conds == 0),
         });
+        let loop_conds = std::mem::replace(&mut self.loop_conds, 0);
         let loops = std::mem::replace(&mut self.loops, 0);
         let contract = std::mem::replace(&mut self.in_contract, false);
         let exit = self.block(&l.body);
         self.loops = loops;
+        self.loop_conds = loop_conds;
         self.in_contract = contract;
         if exit != Exit::Returns && ret != Ty::Unit && ret != Ty::Error {
             let end = l.body.span.end as usize;
@@ -1941,9 +1956,8 @@ impl<'a> BodyCk<'a> {
             let mut d = Diag::error("CLO001", msg, spans[0]).note(
                 "a function value copies what it reads when it is created, so it reads only constants",
             );
-            let copy = format!("{name}_now");
-            if self.local(&copy).is_none()
-                && let Some(start) = frame.stmt_start
+            let copy = self.fresh_name(&format!("{name}_now"));
+            if let Some(start) = frame.stmt_start
                 && let Some((line_start, indent)) = self.line_of(start)
             {
                 let mut edits = vec![Edit::def(
@@ -1958,6 +1972,30 @@ impl<'a> BodyCk<'a> {
                 ));
             }
             self.err(d);
+        }
+    }
+
+    /// `base`, or `base2`, `base3`, ...: the first that no word in this definition
+    /// uses and no other repair of this body introduces.
+    fn fresh_name(&mut self, base: &str) -> String {
+        let (toks, _) = crate::lexer::lex(self.text);
+        let used: std::collections::HashSet<&str> = toks
+            .iter()
+            .filter(|t| t.tok == crate::lexer::Tok::Ident)
+            .map(|t| &self.text[t.span.start as usize..t.span.end as usize])
+            .collect();
+        let mut n = 1;
+        loop {
+            let name = if n == 1 {
+                base.to_string()
+            } else {
+                format!("{base}{n}")
+            };
+            if !used.contains(name.as_str()) && !self.repair_names.contains(&name) {
+                self.repair_names.push(name.clone());
+                return name;
+            }
+            n += 1;
         }
     }
 
@@ -2766,7 +2804,9 @@ impl<'a> BodyCk<'a> {
                 t.either(e)
             }
             Stmt::While { cond, body, .. } => {
+                self.loop_conds += 1;
                 self.expect_expr(*cond, &Ty::Bool);
+                self.loop_conds -= 1;
                 self.loops += 1;
                 self.block(body);
                 self.loops -= 1;
