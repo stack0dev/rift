@@ -51,12 +51,12 @@ pub enum Op {
     Unit,
     True,
     False,
-    Load(u16),
+    Load(u32),
     /// Pushes a local's value and leaves `Unit` in the slot, so the value has one fewer
     /// reference. Used where the local is assigned again right after the call that
     /// reads it.
-    Take(u16),
-    Store(u16),
+    Take(u32),
+    Store(u32),
     Pop,
     Dup,
     Add(Num),
@@ -116,7 +116,7 @@ pub struct Chunk {
     pub consts: Vec<Value>,
     pub messages: Vec<String>,
     pub nparams: u16,
-    pub nlocals: u16,
+    pub nlocals: u32,
 }
 
 struct Gen<'a> {
@@ -129,20 +129,27 @@ struct Gen<'a> {
     consts: Vec<Value>,
     messages: Vec<String>,
     /// Names in scope and their slots. Slots are never reused.
-    scope: Vec<(&'a str, u16)>,
-    nlocals: u16,
+    scope: Vec<(&'a str, u32)>,
+    nlocals: u32,
     /// Where `return` stores its value when `ensures` must run first.
-    result_slot: Option<u16>,
+    result_slot: Option<u32>,
     /// Jumps from each `return` to the `ensures` checks.
     to_epilogue: Vec<usize>,
     /// For each enclosing loop, the jumps that `break` and `continue` emitted.
     loops: Vec<LoopJumps>,
+    /// Hidden slots that hold a value while their statement runs: a `for` loop's list
+    /// and a `match` scrutinee. They are emptied when the statement ends, so a later
+    /// push to the same list does not copy it.
+    hidden: Vec<u32>,
 }
 
 #[derive(Default)]
 struct LoopJumps {
     breaks: Vec<usize>,
     continues: Vec<usize>,
+    /// How many hidden slots were live when the loop body started. `break` and
+    /// `continue` empty the ones above this.
+    hidden: usize,
 }
 
 /// Compiles a function whose body checked clean. `text` is the definition's source.
@@ -167,6 +174,7 @@ pub fn compile(
         result_slot: None,
         to_epilogue: Vec::new(),
         loops: Vec::new(),
+        hidden: Vec::new(),
     };
     for (p, _) in &f.params {
         g.declare(&p.text);
@@ -239,14 +247,14 @@ impl<'a> Gen<'a> {
         self.emit(Op::Trap(i), span);
     }
 
-    fn declare(&mut self, name: &'a str) -> u16 {
+    fn declare(&mut self, name: &'a str) -> u32 {
         let slot = self.nlocals;
         self.nlocals += 1;
         self.scope.push((name, slot));
         slot
     }
 
-    fn slot(&self, name: &str) -> u16 {
+    fn slot(&self, name: &str) -> u32 {
         self.scope
             .iter()
             .rev()
@@ -361,7 +369,7 @@ impl<'a> Gen<'a> {
                 let start = self.here();
                 self.expr(*cond);
                 let to_end = self.emit(Op::JumpIfFalse(0), span);
-                self.loops.push(LoopJumps::default());
+                self.open_loop();
                 self.block(body);
                 self.emit(Op::Jump(start as u32), span);
                 let after = self.here();
@@ -375,6 +383,7 @@ impl<'a> Gen<'a> {
                 self.expr(*iter);
                 let list = self.declare("$list");
                 self.emit(Op::Store(list), span);
+                self.hidden.push(list);
                 let index = self.declare("$index");
                 self.constant(Value::Int(0), span);
                 self.emit(Op::Store(index), span);
@@ -394,7 +403,7 @@ impl<'a> Gen<'a> {
                     let slot = self.declare(&name.text);
                     self.emit(Op::Store(slot), name.span);
                 }
-                self.loops.push(LoopJumps::default());
+                self.open_loop();
                 self.block(body);
                 self.scope.truncate(mark);
                 let next = self.here();
@@ -406,8 +415,11 @@ impl<'a> Gen<'a> {
                 let after = self.here();
                 self.patch(to_end, after);
                 self.end_loop(next, after);
+                self.hidden.pop();
+                self.clear(list, span);
             }
             Stmt::Break { span } => {
+                self.clear_loop_hidden(*span);
                 let j = self.emit(Op::Jump(0), *span);
                 self.loops
                     .last_mut()
@@ -416,6 +428,7 @@ impl<'a> Gen<'a> {
                     .push(j);
             }
             Stmt::Continue { span } => {
+                self.clear_loop_hidden(*span);
                 let j = self.emit(Op::Jump(0), *span);
                 self.loops
                     .last_mut()
@@ -439,6 +452,29 @@ impl<'a> Gen<'a> {
                 self.expr(*expr);
                 self.emit(Op::Pop, *span);
             }
+        }
+    }
+
+    fn open_loop(&mut self) {
+        self.loops.push(LoopJumps {
+            hidden: self.hidden.len(),
+            ..LoopJumps::default()
+        });
+    }
+
+    fn clear(&mut self, slot: u32, span: Span) {
+        self.emit(Op::Unit, span);
+        self.emit(Op::Store(slot), span);
+    }
+
+    /// Empties the hidden slots opened inside the innermost loop's body, which `break`
+    /// and `continue` leave. A `for` loop's own list sits below the body's mark: it stays
+    /// for `continue`, and `break` jumps to the code that empties it.
+    fn clear_loop_hidden(&mut self, span: Span) {
+        let from = self.loops.last().map_or(self.hidden.len(), |l| l.hidden);
+        let slots: Vec<u32> = self.hidden[from..].to_vec();
+        for slot in slots.into_iter().rev() {
+            self.clear(slot, span);
         }
     }
 
@@ -491,7 +527,7 @@ impl<'a> Gen<'a> {
     }
 
     /// Compiles the call `value`, taking argument `arg` out of `slot`.
-    fn call_taking(&mut self, value: ExprId, arg: usize, slot: u16) {
+    fn call_taking(&mut self, value: ExprId, arg: usize, slot: u32) {
         let e = self.ex(value);
         let ExprKind::Call { args, .. } = &e.kind else {
             unreachable!("taken_arg returns a position only for calls");
@@ -528,6 +564,7 @@ impl<'a> Gen<'a> {
         self.expr(scrut);
         let tmp = self.declare("$match");
         self.emit(Op::Store(tmp), span);
+        self.hidden.push(tmp);
         let mut to_end = Vec::new();
         for arm in arms {
             let mark = self.scope.len();
@@ -566,6 +603,8 @@ impl<'a> Gen<'a> {
         for j in to_end {
             self.patch(j, after);
         }
+        self.hidden.pop();
+        self.clear(tmp, span);
     }
 
     fn expr(&mut self, id: ExprId) {
@@ -623,7 +662,7 @@ impl<'a> Gen<'a> {
                     panic!("record literal without a resolution");
                 };
                 // Evaluate in written order, then build in declaration order.
-                let mut slots: HashMap<u16, u16> = HashMap::new();
+                let mut slots: HashMap<u16, u32> = HashMap::new();
                 for ((_, v), &decl) in fields.iter().zip(order.iter()) {
                     self.expr(*v);
                     let slot = self.nlocals;
@@ -633,7 +672,7 @@ impl<'a> Gen<'a> {
                 }
                 for decl in 0..*total {
                     let slot = slots[&decl];
-                    self.emit(Op::Load(slot), span);
+                    self.emit(Op::Take(slot), span);
                 }
                 self.emit(Op::MakeRecord(*total), span);
             }

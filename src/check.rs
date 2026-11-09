@@ -924,6 +924,29 @@ struct VariantPath<'a> {
     vname: &'a Ident,
 }
 
+/// How control leaves a statement or block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exit {
+    /// Some path reaches the next statement.
+    Falls,
+    /// No path reaches the next statement, and some path leaves through `break` or
+    /// `continue`.
+    Jumps,
+    /// Every path returns.
+    Returns,
+}
+
+impl Exit {
+    /// The exit of a statement that runs one of two branches.
+    fn either(self, other: Exit) -> Exit {
+        match (self, other) {
+            (Exit::Returns, Exit::Returns) => Exit::Returns,
+            (Exit::Falls, _) | (_, Exit::Falls) => Exit::Falls,
+            _ => Exit::Jumps,
+        }
+    }
+}
+
 struct BodyCk<'a> {
     env: &'a Env<'a>,
     r: Resolver<'a>,
@@ -989,7 +1012,7 @@ pub fn check_body<'a>(
         ck.expect_expr(e, &Ty::Bool);
     }
     if let Some(body) = &f.body {
-        let returns = ck.block(body);
+        let returns = ck.block(body) == Exit::Returns;
         if !returns && sig.ret != Ty::Unit && sig.ret != Ty::Error {
             let end = body.span.end as usize;
             let msg = format!(
@@ -2113,32 +2136,33 @@ impl<'a> BodyCk<'a> {
         });
     }
 
-    /// Returns true when every path through the block returns.
-    fn block(&mut self, b: &'a Block) -> bool {
+    /// How control leaves the block: the exit of its first statement that does not
+    /// fall through.
+    fn block(&mut self, b: &'a Block) -> Exit {
         let mark = self.locals.len();
-        let mut returns = false;
-        let mut jumped: Option<&str> = None;
+        let mut exit = Exit::Falls;
+        let mut prev: Option<&Stmt> = None;
         for s in &b.stmts {
-            if returns || jumped.is_some() {
-                let msg = format!(
-                    "this code never runs; a `{}` comes before it",
-                    jumped.unwrap_or("return")
-                );
+            if exit != Exit::Falls {
+                let msg = match prev {
+                    Some(Stmt::Return { .. }) => "this code never runs; a `return` comes before it",
+                    Some(Stmt::Break { .. }) => "this code never runs; a `break` comes before it",
+                    Some(Stmt::Continue { .. }) => {
+                        "this code never runs; a `continue` comes before it"
+                    }
+                    _ => "this code never runs; every path before it returns, breaks, or continues",
+                };
                 self.err(Diag::error("RET002", msg, s.span()));
                 break;
             }
-            returns = self.stmt(s);
-            jumped = match s {
-                Stmt::Break { .. } => Some("break"),
-                Stmt::Continue { .. } => Some("continue"),
-                _ => None,
-            };
+            exit = self.stmt(s);
+            prev = Some(s);
         }
         self.drop_locals(mark);
-        returns
+        exit
     }
 
-    fn stmt(&mut self, s: &'a Stmt) -> bool {
+    fn stmt(&mut self, s: &'a Stmt) -> Exit {
         match s {
             Stmt::Let {
                 name,
@@ -2165,13 +2189,13 @@ impl<'a> BodyCk<'a> {
                     (Some(Span::new(at, at + 5)), None)
                 };
                 self.bind(name, ty, *mutable, const_kw, var_kw);
-                false
+                Exit::Falls
             }
             Stmt::Assign { target, value, .. } => {
                 let Some(local) = self.local(&target.text) else {
                     self.unknown_name(target);
                     self.expr(*value, None);
-                    return false;
+                    return Exit::Falls;
                 };
                 let (ty, mutable, kw) = (local.ty.clone(), local.mutable, local.const_kw);
                 if let Some(l) = self
@@ -2198,7 +2222,7 @@ impl<'a> BodyCk<'a> {
                     self.err(d);
                 }
                 self.expect_expr(*value, &ty);
-                false
+                Exit::Falls
             }
             Stmt::If {
                 cond, then, els, ..
@@ -2208,16 +2232,16 @@ impl<'a> BodyCk<'a> {
                 let e = match els.as_deref() {
                     Some(Else::Block(b)) => self.block(b),
                     Some(Else::If(s)) => self.stmt(s),
-                    None => false,
+                    None => Exit::Falls,
                 };
-                t && e
+                t.either(e)
             }
             Stmt::While { cond, body, .. } => {
                 self.expect_expr(*cond, &Ty::Bool);
                 self.loops += 1;
                 self.block(body);
                 self.loops -= 1;
-                false
+                Exit::Falls
             }
             Stmt::For {
                 name, iter, body, ..
@@ -2242,7 +2266,7 @@ impl<'a> BodyCk<'a> {
                 self.block(body);
                 self.loops -= 1;
                 self.drop_locals(mark);
-                false
+                Exit::Falls
             }
             Stmt::Break { span } | Stmt::Continue { span } => {
                 if self.loops == 0 {
@@ -2253,8 +2277,9 @@ impl<'a> BodyCk<'a> {
                     };
                     let msg = format!("`{kw}` is only allowed inside `while` or `for`");
                     self.err(Diag::error("LOP001", msg, *span));
+                    return Exit::Falls;
                 }
-                false
+                Exit::Jumps
             }
             Stmt::Match {
                 scrut,
@@ -2272,7 +2297,7 @@ impl<'a> BodyCk<'a> {
                     }
                     None => {}
                 }
-                true
+                Exit::Returns
             }
             Stmt::Expr { expr, span } => {
                 let is_call = matches!(self.ex(*expr).kind, ExprKind::Call { .. });
@@ -2290,7 +2315,7 @@ impl<'a> BodyCk<'a> {
                     );
                     self.err(Diag::error("TYP011", msg, *span));
                 }
-                false
+                Exit::Falls
             }
         }
     }
@@ -2410,7 +2435,7 @@ impl<'a> BodyCk<'a> {
         }
     }
 
-    fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> bool {
+    fn match_stmt(&mut self, scrut: ExprId, arms: &'a [Arm], close: Span, span: Span) -> Exit {
         let st = self.expr(scrut, None);
         let sc = self.scrutinee(st);
         if let Scrutinee::Other(t) = &sc {
@@ -2434,7 +2459,7 @@ impl<'a> BodyCk<'a> {
         };
         let mut covered = vec![false; cases.len()];
         let mut wild = false;
-        let mut all_return = !arms.is_empty();
+        let mut exit: Option<Exit> = None;
         for arm in arms {
             let mark = self.locals.len();
             match &arm.pat.kind {
@@ -2490,7 +2515,8 @@ impl<'a> BodyCk<'a> {
                     }
                 }
             }
-            all_return &= self.block(&arm.body);
+            let e = self.block(&arm.body);
+            exit = Some(exit.map_or(e, |x| x.either(e)));
             self.drop_locals(mark);
         }
         let missing: Vec<&(String, usize)> = cases
@@ -2535,8 +2561,8 @@ impl<'a> BodyCk<'a> {
                 )
                 .repair(fix),
             );
-            return false;
+            return Exit::Falls;
         }
-        all_return
+        exit.unwrap_or(Exit::Falls)
     }
 }

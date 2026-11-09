@@ -146,6 +146,9 @@ struct P<'a> {
 }
 
 /// Deeper nesting is rejected, so checking and running stay within stack limits.
+/// The most parameters, arguments, fields, variants, or bindings in one list.
+const MAX_ITEMS: usize = u16::MAX as usize;
+
 const MAX_NESTING: usize = 200;
 /// Taller expression trees are rejected, for the same reason. A long chain such as
 /// `a + b + c + ...` parses in a loop but makes a tall tree.
@@ -295,6 +298,19 @@ impl<'a> P<'a> {
         r
     }
 
+    /// Refuses a list with more than `MAX_ITEMS` entries before adding another one.
+    /// Parameters, arguments, fields, variants, and bindings are counted in 16 bits.
+    fn room_for(&self, len: usize) -> PResult<()> {
+        if len >= MAX_ITEMS {
+            return Err(Diag::error(
+                "SYN008",
+                format!("a list here can have at most {MAX_ITEMS} entries"),
+                self.tok().span,
+            ));
+        }
+        Ok(())
+    }
+
     fn span_of(&self, id: ExprId) -> Span {
         self.exprs[id.0 as usize].span
     }
@@ -363,6 +379,7 @@ impl<'a> P<'a> {
         let mut out = Vec::new();
         if self.eat(Tok::Lt) {
             while !self.at(Tok::Gt) {
+                self.room_for(out.len())?;
                 out.push(self.ident("a type parameter name")?);
                 if !self.eat(Tok::Comma) {
                     break;
@@ -401,6 +418,7 @@ impl<'a> P<'a> {
                 while !self.at(Tok::RBrace) {
                     let n = self.ident("a field name")?;
                     self.expect(Tok::Colon, "`:` and a type")?;
+                    self.room_for(fields.len())?;
                     fields.push((n, self.type_expr()?));
                     self.list_sep(Tok::RBrace, "`,`, a newline, or `}`")?;
                 }
@@ -416,6 +434,7 @@ impl<'a> P<'a> {
                     let mut payload = Vec::new();
                     if self.eat(Tok::LParen) {
                         while !self.at(Tok::RParen) {
+                            self.room_for(payload.len())?;
                             payload.push(self.type_expr()?);
                             if !self.eat(Tok::Comma) {
                                 break;
@@ -423,6 +442,7 @@ impl<'a> P<'a> {
                         }
                         self.expect(Tok::RParen, "`,` or `)`")?;
                     }
+                    self.room_for(variants.len())?;
                     variants.push((n, payload));
                     self.list_sep(Tok::RBrace, "`,`, a newline, or `}`")?;
                 }
@@ -451,6 +471,7 @@ impl<'a> P<'a> {
         while !self.at(Tok::RParen) {
             let n = self.ident("a parameter name")?;
             self.expect(Tok::Colon, "`:` and a type")?;
+            self.room_for(params.len())?;
             params.push((n, self.type_expr()?));
             if !self.eat(Tok::Comma) {
                 break;
@@ -540,6 +561,7 @@ impl<'a> P<'a> {
         let mut end = name.span;
         if self.eat(Tok::Lt) {
             while !self.at(Tok::Gt) {
+                self.room_for(args.len())?;
                 args.push(self.type_expr()?);
                 if !self.eat(Tok::Comma) {
                     break;
@@ -771,6 +793,7 @@ impl<'a> P<'a> {
         let mut binds = Vec::new();
         if self.eat(Tok::LParen) {
             while !self.at(Tok::RParen) {
+                self.room_for(binds.len())?;
                 binds.push(self.ident("a binding name")?);
                 if !self.eat(Tok::Comma) {
                     break;
@@ -903,6 +926,7 @@ impl<'a> P<'a> {
         self.expect(Tok::LParen, "`(`")?;
         let mut args = Vec::new();
         while !self.at(Tok::RParen) {
+            self.room_for(args.len())?;
             args.push(self.expr(false)?);
             if !self.eat(Tok::Comma) {
                 break;
@@ -926,6 +950,7 @@ impl<'a> P<'a> {
         while !self.at(Tok::RBrace) {
             let n = self.ident("a field name")?;
             self.expect(Tok::Colon, "`:` and a value")?;
+            self.room_for(fields.len())?;
             fields.push((n, self.expr(false)?));
             self.list_sep(Tok::RBrace, "`,`, a newline, or `}`")?;
         }

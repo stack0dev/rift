@@ -201,3 +201,38 @@ fn edited_list_code_checks_like_a_cold_build() {
     assert_eq!(normalized(&ws), normalized(&cold_rebuild(&ws)));
     assert!(ws.errors().is_empty());
 }
+
+#[test]
+fn break_and_continue_inside_match_arms_keep_the_loop_working() {
+    let src = main_body(
+        "  var seen: List<I64> = []\n  for x in [1, 2, 3, 4, 5] {\n    const half: Option<I64> = if_even(x)\n    match half {\n      Some(h) => {\n        if h == 2 {\n          break\n        }\n        seen = list_push<I64>(seen, h)\n      }\n      None => continue\n    }\n    seen = list_push<I64>(seen, 0)\n  }\n  for n in seen {\n    print(text_of_int(n))\n  }",
+    )
+    .replace(
+        "function main()",
+        "function if_even(x: I64) -> Option<I64>\n{\n  if x % 2 == 0 {\n    return Some(x / 2)\n  }\n  return None\n}\n\nfunction main()",
+    );
+    assert_eq!(run(&src).unwrap(), "1\n0\n");
+}
+
+#[test]
+fn code_after_branches_that_all_jump_is_unreachable_but_a_falling_branch_is_fine() {
+    let jumps = main_body(
+        "  for x in [1] {\n    if x > 0 {\n      break\n    } else {\n      return\n    }\n    print(\"x\")\n  }",
+    );
+    assert!(codes(&jumps).contains(&"RET002"), "{:?}", codes(&jumps));
+    let falls =
+        main_body("  for x in [1] {\n    if x > 0 {\n      break\n    }\n    print(\"x\")\n  }");
+    assert!(codes(&falls).is_empty(), "{:?}", codes(&falls));
+    // Every path breaks or returns, but not every path returns.
+    let src = program(
+        "function f(x: I64) -> I64\n{\n  while true {\n    if x > 0 {\n      break\n    } else {\n      return 1\n    }\n  }\n  return 2\n}\n",
+    );
+    assert!(codes(&src).is_empty(), "{:?}", codes(&src));
+}
+
+#[test]
+fn a_call_with_too_many_arguments_is_refused_by_the_parser() {
+    let args = vec!["1"; 65_536].join(", ");
+    let src = main_body(&format!("  print(text_of_int(f({args})))"));
+    assert!(codes(&src).contains(&"SYN008"), "{:?}", codes(&src));
+}
