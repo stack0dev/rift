@@ -64,9 +64,6 @@ const STEP_LIMIT: u64 = 2_000_000;
 /// How much work all the questions about one `match` may do together.
 const TOTAL_LIMIT: u64 = 20_000_000;
 
-/// At most this many missing cases are listed.
-pub const WITNESS_LIMIT: usize = 16;
-
 pub struct Coverage<'u> {
     /// The cases of a type, or `None` for a type whose values cannot be listed: an
     /// integer, `Text`, or a type with an error.
@@ -74,6 +71,8 @@ pub struct Coverage<'u> {
     cache: HashMap<Ty, Option<Vec<Case>>>,
     steps: u64,
     total: u64,
+    /// How many missing values `missing` collects.
+    limit: usize,
 }
 
 impl<'u> Coverage<'u> {
@@ -83,6 +82,7 @@ impl<'u> Coverage<'u> {
             cache: HashMap::new(),
             steps: 0,
             total: 0,
+            limit: 1,
         }
     }
 
@@ -115,7 +115,16 @@ impl<'u> Coverage<'u> {
     /// Whether a value matches `q` and none of `rows`. All rows have the types `tys`.
     pub fn useful(&mut self, rows: &[Vec<Pat>], q: &[Pat], tys: &[Ty]) -> Result<bool, TooComplex> {
         self.steps = 0;
-        self.useful_from(rows, q, tys, false)
+        // A row that cannot match any value `q` matches does not affect the answer.
+        // Dropping those first keeps a long dispatch, like many `Some("name")` arms,
+        // from copying every earlier row for each arm.
+        self.step(rows.len(), 0, false)?;
+        let overlapping: Vec<Vec<Pat>> = rows
+            .iter()
+            .filter(|r| !r.iter().zip(q).any(|(a, b)| disjoint(a, b)))
+            .cloned()
+            .collect();
+        self.useful_from(&overlapping, q, tys, true)
     }
 
     fn useful_from(
@@ -160,13 +169,15 @@ impl<'u> Coverage<'u> {
         }
     }
 
-    /// The values of types `tys` that no row matches, up to `WITNESS_LIMIT`.
+    /// The values of types `tys` that no row matches, up to `limit` of them.
     pub fn missing(
         &mut self,
         rows: &[Vec<Pat>],
         tys: &[Ty],
+        limit: usize,
     ) -> Result<Vec<Vec<Witness>>, TooComplex> {
         self.steps = 0;
+        self.limit = limit.max(1);
         self.missing_from(rows, tys, false)
     }
 
@@ -184,49 +195,58 @@ impl<'u> Coverage<'u> {
                 Vec::new()
             });
         };
-        let mut out = Vec::new();
-        if let Some(cases) = self.complete(rows, t) {
-            // Every case appears: a missing value is inside one of them.
-            for (c, case) in cases.iter().enumerate() {
-                let n = case.fields.len();
-                let rows = specialize(rows, c, n);
-                for w in self.missing_from(&rows, &concat(&case.fields, rest_tys), true)? {
-                    let (args, tail) = w.split_at(n);
-                    let mut full = vec![Witness::Ctor(case.name.clone(), args.to_vec())];
-                    full.extend_from_slice(tail);
-                    out.push(full);
-                    if out.len() >= WITNESS_LIMIT {
-                        return Ok(out);
-                    }
-                }
+        if rows.is_empty() {
+            // Nothing matches here, so `_` stands for every missing value.
+            return Ok(vec![vec![Witness::Any; tys.len()]]);
+        }
+        let used = head_cases(rows);
+        let cases = match self.cases(t) {
+            Some(cases) if !used.is_empty() => cases,
+            // No row names a case: one `_` stands for every value of this column.
+            _ => {
+                let tails = self.missing_from(&default_rows(rows), rest_tys, true)?;
+                return Ok(tails
+                    .into_iter()
+                    .take(self.limit)
+                    .map(|tail| std::iter::once(Witness::Any).chain(tail).collect())
+                    .collect());
             }
-            return Ok(out);
-        }
-        let tails = self.missing_from(&default_rows(rows), rest_tys, true)?;
-        if tails.is_empty() {
-            return Ok(out);
-        }
-        // Name the cases no row starts with, or write `_` for a type without cases.
-        let heads: Vec<Witness> = match self.cases(t) {
-            Some(cases) => {
-                let used = head_cases(rows);
-                cases
-                    .iter()
-                    .enumerate()
-                    .filter(|(c, _)| !used.contains(c))
-                    .map(|(_, case)| {
-                        Witness::Ctor(case.name.clone(), vec![Witness::Any; case.fields.len()])
+        };
+        let mut out = Vec::new();
+        // The values of a case no row names, which only rows with `_` here can match.
+        let mut absent_tails: Option<Vec<Vec<Witness>>> = None;
+        for (c, case) in cases.iter().enumerate() {
+            let n = case.fields.len();
+            let found: Vec<Vec<Witness>> = if used.contains(&c) {
+                // A row names this case: look for missing values inside it.
+                let rows = specialize(rows, c, n);
+                self.missing_from(&rows, &concat(&case.fields, rest_tys), true)?
+                    .into_iter()
+                    .map(|w| {
+                        let (args, tail) = w.split_at(n);
+                        std::iter::once(Witness::Ctor(case.name.clone(), args.to_vec()))
+                            .chain(tail.iter().cloned())
+                            .collect()
                     })
                     .collect()
-            }
-            None => vec![Witness::Any],
-        };
-        for h in heads {
-            for tail in &tails {
-                let mut full = vec![h.clone()];
-                full.extend_from_slice(tail);
-                out.push(full);
-                if out.len() >= WITNESS_LIMIT {
+            } else {
+                if absent_tails.is_none() {
+                    absent_tails = Some(self.missing_from(&default_rows(rows), rest_tys, true)?);
+                }
+                let head = Witness::Ctor(case.name.clone(), vec![Witness::Any; n]);
+                absent_tails
+                    .iter()
+                    .flatten()
+                    .map(|tail| {
+                        std::iter::once(head.clone())
+                            .chain(tail.iter().cloned())
+                            .collect()
+                    })
+                    .collect()
+            };
+            for w in found {
+                out.push(w);
+                if out.len() >= self.limit {
                     return Ok(out);
                 }
             }
@@ -247,6 +267,17 @@ impl<'u> Coverage<'u> {
             Some(cases) if c < cases.len() => cases[c].fields.clone(),
             _ => vec![Ty::Error; n],
         }
+    }
+}
+
+/// Whether no value matches both `a` and `b`.
+fn disjoint(a: &Pat, b: &Pat) -> bool {
+    match (a, b) {
+        (Pat::Ctor(c, xs), Pat::Ctor(d, ys)) => {
+            c != d || xs.iter().zip(ys).any(|(x, y)| disjoint(x, y))
+        }
+        (Pat::Lit(x), Pat::Lit(y)) => x != y,
+        _ => false,
     }
 }
 

@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
-use crate::exhaust::{Case, Coverage, Lit, Pat, WITNESS_LIMIT};
+use crate::exhaust::{Case, Coverage, Lit, Pat};
 use crate::lexer::Tok;
 use crate::span::Span;
 
@@ -370,6 +370,12 @@ fn may_be_key(t: &Ty) -> bool {
         Ty::Bool | Ty::Text | Ty::Int(_) | Ty::Named(..) | Ty::Param(_) | Ty::Error
     )
 }
+
+/// How many missing values MAT001 names.
+const SHOWN_MISSING: usize = 16;
+
+/// How many arms the MAT001 repair adds before it ends with `_`.
+const REPAIR_ARMS: usize = 64;
 
 /// What a prelude function needs of its first type argument.
 #[derive(Clone, Copy)]
@@ -2618,7 +2624,7 @@ impl<'a> BodyCk<'a> {
                 }
             }
             result
-                .and_then(|()| cov.missing(&rows, &tys))
+                .and_then(|()| cov.missing(&rows, &tys, REPAIR_ARMS + 1))
                 .map(|missing| (redundant, missing))
         };
         let Ok((redundant, missing)) = coverage else {
@@ -2640,25 +2646,40 @@ impl<'a> BodyCk<'a> {
             return exit.unwrap_or(Exit::Falls);
         }
         let names: Vec<String> = missing.iter().map(|w| w[0].text()).collect();
+        // More missing values than the repair lists: it ends with `_`, so applying it
+        // always completes the match.
+        let truncated = names.len() > REPAIR_ARMS;
+        let arms: Vec<&str> = if truncated {
+            names[..REPAIR_ARMS]
+                .iter()
+                .map(String::as_str)
+                .chain(["_"])
+                .collect()
+        } else {
+            names.iter().map(String::as_str).collect()
+        };
         let (at, indent, needs_newline) = self.arm_insertion(close.start);
         let arm_indent = format!("{indent}  ");
         let mut text = String::new();
         if needs_newline {
             text.push('\n');
         }
-        for name in &names {
+        for name in &arms {
             text.push_str(&format!("{arm_indent}{name} => {{\n{arm_indent}}}\n"));
         }
         if needs_newline {
             text.push_str(indent);
         }
-        let mut msg = format!("`match` does not cover: {}", names.join(", "));
-        if names.len() >= WITNESS_LIMIT {
+        let shown = names.len().min(SHOWN_MISSING);
+        let mut msg = format!("`match` does not cover: {}", names[..shown].join(", "));
+        if truncated {
             msg.push_str(", and more");
+        } else if names.len() > shown {
+            msg.push_str(&format!(", and {} more", names.len() - shown));
         }
         let fix = Repair::new(
             "add_match_arms",
-            format!("Add arms for {}", names.join(", ")),
+            format!("Add arms for {}", arms.join(", ")),
             vec![Edit::def(Span::new(at, at), text)],
         );
         self.err(
