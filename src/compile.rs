@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::check::{Annotations, IntKind, Res, SymbolId, Ty};
+use crate::liveness;
 use crate::span::Span;
 use crate::value::Value;
 
@@ -61,7 +62,7 @@ pub enum Op {
     False,
     Load(u32),
     /// Pushes a local's value and leaves `Unit` in the slot, so the value has one fewer
-    /// reference. Used for the temporaries of a record literal.
+    /// reference. Used at a variable's last read and for record literal temporaries.
     Take(u32),
     Store(u32),
     Pop,
@@ -146,6 +147,8 @@ struct Gen<'a> {
     to_epilogue: Vec<usize>,
     /// For each enclosing loop, the jumps that `break` and `continue` emitted.
     loops: Vec<LoopJumps>,
+    /// Variable reads after which the variable is not read again; see `liveness`.
+    last_reads: std::collections::HashSet<ExprId>,
 }
 
 /// A slot with a name in scope. Hidden slots, such as a `for` loop's list, have names
@@ -198,6 +201,7 @@ pub fn compile(
         result_slot: None,
         to_epilogue: Vec::new(),
         loops: Vec::new(),
+        last_reads: liveness::last_reads(f, ann),
     };
     for (p, _) in &f.params {
         g.declare(&p.text, false);
@@ -375,11 +379,7 @@ impl<'a> Gen<'a> {
                 span,
             } => {
                 let slot = self.slot(&target.text);
-                if self.passes_target(&target.text, *value) {
-                    self.call_releasing(*value, slot);
-                } else {
-                    self.expr(*value);
-                }
+                self.expr(*value);
                 self.emit(Op::Store(slot), *span);
             }
             Stmt::If {
@@ -541,36 +541,6 @@ impl<'a> Gen<'a> {
         }
     }
 
-    /// Whether `value` is a call `f(..., x, ...)` with `target` as a direct argument.
-    /// In `x = f(..., x, ...)` the old value of `x` is not read after the arguments, so
-    /// the slot can be emptied before the call and the call holds the only reference.
-    fn passes_target(&self, target: &str, value: ExprId) -> bool {
-        let ExprKind::Call { args, .. } = &self.ex(value).kind else {
-            return false;
-        };
-        matches!(self.res(value), Res::Call(_))
-            && args.iter().any(|&a| {
-                matches!(&self.ex(a).kind, ExprKind::Name(n) if &*n.text == target)
-                    && !matches!(self.res(a), Res::Variant(_))
-            })
-    }
-
-    /// Compiles the call `value` and empties `slot` after its arguments and before the
-    /// call. Other reads of the slot inside the arguments, like `map_size(m)` in
-    /// `m = map_set(m, k, map_size(m))`, have finished by then.
-    fn call_releasing(&mut self, value: ExprId, slot: u32) {
-        let e = self.ex(value);
-        let ExprKind::Call { args, .. } = &e.kind else {
-            unreachable!("passes_target is true only for calls");
-        };
-        for &a in args {
-            self.expr(a);
-        }
-        self.emit(Op::Unit, e.span);
-        self.emit(Op::Store(slot), e.span);
-        self.emit_call(value, args.len() as u16, e.span);
-    }
-
     fn emit_call(&mut self, id: ExprId, argc: u16, span: Span) {
         match self.res(id) {
             Res::Call(func) => {
@@ -659,7 +629,13 @@ impl<'a> Gen<'a> {
                 }
                 _ => {
                     let slot = self.slot(&n.text);
-                    self.emit(Op::Load(slot), span);
+                    // Moving the value out at its last read leaves one fewer reference,
+                    // so a list or map passed on can change in place.
+                    if self.last_reads.contains(&id) && may_hold_list(self.ty(id)) {
+                        self.emit(Op::Take(slot), span);
+                    } else {
+                        self.emit(Op::Load(slot), span);
+                    }
                 }
             },
             ExprKind::Field(base, _) => match self.res(id) {

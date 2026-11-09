@@ -16,6 +16,7 @@ pub mod fsafe;
 pub mod host;
 pub mod json;
 pub mod lexer;
+pub mod liveness;
 pub mod mcp;
 pub mod par;
 pub mod parser;

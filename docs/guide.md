@@ -300,6 +300,12 @@ match find(id) {
 - `items[i]` reads element `i`, counting from 0. `i` is an `I64`.
 - A list cannot change. The list functions in the prelude return a new list. Write
   `items = list_push<I64>(items, 4)` to add to a `var`; this does not copy the list.
+- The list and map functions change their argument in place, without a copy, when
+  nothing else refers to it. A variable gives up its reference at its last read before
+  it is assigned again or goes out of use, so
+  `items = list_set<I64>(items, 0, list_length<I64>(items))` and a helper that returns
+  `list_push<T>(items, x)` do not copy. Keeping another variable that holds the same
+  list, like `const saved = items`, makes the next change copy it once.
 - `Some(x)`, `None`, `Ok(x)`, and `Err(e)` take their full type from the context.
   When there is no context, give the variable a type:
   `const r: Result<I64, Text> = Ok(1)`.
