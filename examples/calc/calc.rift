@@ -1,0 +1,231 @@
+module calc
+
+type Token = union {
+  Num(I64)
+  Op(Text)
+  Open
+  Close
+}
+
+type Expr = union {
+  Lit(I64)
+  Neg(Expr)
+  Bin(Text, Expr, Expr)
+}
+
+/// A parser's position in the tokens, and the expression read so far.
+type Parsed = record {
+  expr: Expr
+  next: I64
+}
+
+/// Evaluates one arithmetic expression per line of standard input:
+/// integers, + - * / %, unary -, and parentheses.
+function main() -> Unit
+effects { io }
+{
+  var done = false
+  while !done {
+    match read_line() {
+      None => done = true
+      Some(line) => {
+        if text_trim(line) != "" {
+          print(evaluate_line(line))
+        }
+      }
+    }
+  }
+}
+
+function evaluate_line(line: Text) -> Text {
+  match tokenize(line) {
+    Err(message) => return "error: " + message
+    Ok(tokens) => {
+      match parse_sum(tokens, 0) {
+        Err(message) => return "error: " + message
+        Ok(p) => {
+          if p.next != list_length<Token>(tokens) {
+            return "error: unexpected text after the expression"
+          }
+          match eval(p.expr) {
+            Ok(n) => return text_of_int(n)
+            Err(message) => return "error: " + message
+          }
+        }
+      }
+    }
+  }
+}
+
+function tokenize(line: Text) -> Result<List<Token>, Text> {
+  var tokens: List<Token> = []
+  var digits = ""
+  for c in text_chars(line + " ") {
+    if c >= "0" && c <= "9" {
+      digits = digits + c
+    } else {
+      if digits != "" {
+        match int_of_text(digits) {
+          Some(n) => tokens = list_push<Token>(tokens, Token.Num(n))
+          None => return Err("number too large: " + digits)
+        }
+        digits = ""
+      }
+      match c {
+        " " => {
+        }
+        "\t" => {
+        }
+        "(" => tokens = list_push<Token>(tokens, Token.Open)
+        ")" => tokens = list_push<Token>(tokens, Token.Close)
+        "+" => tokens = list_push<Token>(tokens, Token.Op(c))
+        "-" => tokens = list_push<Token>(tokens, Token.Op(c))
+        "*" => tokens = list_push<Token>(tokens, Token.Op(c))
+        "/" => tokens = list_push<Token>(tokens, Token.Op(c))
+        "%" => tokens = list_push<Token>(tokens, Token.Op(c))
+        other => return Err("unexpected character `" + other + "`")
+      }
+    }
+  }
+  return Ok(tokens)
+}
+
+/// sum = product (("+" | "-") product)*
+function parse_sum(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
+  match parse_product(tokens, at) {
+    Err(message) => return Err(message)
+    Ok(first) => {
+      var left = first.expr
+      var next = first.next
+      while next < list_length<Token>(tokens) {
+        match tokens[next] {
+          Token.Op("+") => {
+            match parse_product(tokens, next + 1) {
+              Err(message) => return Err(message)
+              Ok(right) => {
+                left = Expr.Bin("+", left, right.expr)
+                next = right.next
+              }
+            }
+          }
+          Token.Op("-") => {
+            match parse_product(tokens, next + 1) {
+              Err(message) => return Err(message)
+              Ok(right) => {
+                left = Expr.Bin("-", left, right.expr)
+                next = right.next
+              }
+            }
+          }
+          _ => return Ok(Parsed { expr: left, next: next })
+        }
+      }
+      return Ok(Parsed { expr: left, next: next })
+    }
+  }
+}
+
+/// product = unary (("*" | "/" | "%") unary)*
+function parse_product(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
+  match parse_unary(tokens, at) {
+    Err(message) => return Err(message)
+    Ok(first) => {
+      var left = first.expr
+      var next = first.next
+      while next < list_length<Token>(tokens) {
+        match tokens[next] {
+          Token.Op(op) => {
+            if op != "*" && op != "/" && op != "%" {
+              return Ok(Parsed { expr: left, next: next })
+            }
+            match parse_unary(tokens, next + 1) {
+              Err(message) => return Err(message)
+              Ok(right) => {
+                left = Expr.Bin(op, left, right.expr)
+                next = right.next
+              }
+            }
+          }
+          _ => return Ok(Parsed { expr: left, next: next })
+        }
+      }
+      return Ok(Parsed { expr: left, next: next })
+    }
+  }
+}
+
+/// unary = "-" unary | number | "(" sum ")"
+function parse_unary(tokens: List<Token>, at: I64) -> Result<Parsed, Text> {
+  if at >= list_length<Token>(tokens) {
+    return Err("the expression ends too early")
+  }
+  match tokens[at] {
+    Token.Op("-") => {
+      match parse_unary(tokens, at + 1) {
+        Err(message) => return Err(message)
+        Ok(inner) => return Ok(Parsed { expr: Expr.Neg(inner.expr), next: inner.next })
+      }
+    }
+    Token.Num(n) => return Ok(Parsed { expr: Expr.Lit(n), next: at + 1 })
+    Token.Open => {
+      match parse_sum(tokens, at + 1) {
+        Err(message) => return Err(message)
+        Ok(inner) => {
+          if inner.next < list_length<Token>(tokens) {
+            match tokens[inner.next] {
+              Token.Close => return Ok(Parsed { expr: inner.expr, next: inner.next + 1 })
+              _ => {
+              }
+            }
+          }
+          return Err("expected `)`")
+        }
+      }
+    }
+    _ => return Err("expected a number, `-`, or `(`")
+  }
+}
+
+function eval(e: Expr) -> Result<I64, Text> {
+  match e {
+    Expr.Lit(n) => return Ok(n)
+    Expr.Neg(inner) => {
+      match eval(inner) {
+        Ok(n) => return Ok(-n)
+        Err(message) => return Err(message)
+      }
+    }
+    Expr.Bin(op, l, r) => {
+      match eval(l) {
+        Err(message) => return Err(message)
+        Ok(a) => {
+          match eval(r) {
+            Err(message) => return Err(message)
+            Ok(b) => return apply(op, a, b)
+          }
+        }
+      }
+    }
+  }
+}
+
+function apply(op: Text, a: I64, b: I64) -> Result<I64, Text> {
+  match op {
+    "+" => return Ok(a + b)
+    "-" => return Ok(a - b)
+    "*" => return Ok(a * b)
+    "/" => {
+      if b == 0 {
+        return Err("division by zero")
+      }
+      return Ok(a / b)
+    }
+    "%" => {
+      if b == 0 {
+        return Err("division by zero")
+      }
+      return Ok(a % b)
+    }
+    other => return Err("unknown operator " + other)
+  }
+}

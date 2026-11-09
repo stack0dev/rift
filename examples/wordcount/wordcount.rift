@@ -1,0 +1,96 @@
+module wordcount
+
+/// Counts the words in the files named on the command line and prints the most
+/// common ones: `rift run examples/wordcount -- FILE... [--top N]`.
+function main() -> Unit
+effects { io, fs, env }
+{
+  var files: List<Text> = []
+  var top = 10
+  var i = 0
+  const args = program_args()
+  while i < list_length<Text>(args) {
+    const arg = args[i]
+    if arg == "--top" && i + 1 < list_length<Text>(args) {
+      match int_of_text(args[i + 1]) {
+        Some(n) => top = n
+        None => {
+          eprint("--top needs a number")
+          set_exit_status(2)
+          return
+        }
+      }
+      i = i + 2
+    } else {
+      files = list_push<Text>(files, arg)
+      i = i + 1
+    }
+  }
+  if list_length<Text>(files) == 0 {
+    eprint("usage: wordcount FILE... [--top N]")
+    set_exit_status(2)
+    return
+  }
+  var counts = map_empty<Text, I64>()
+  for path in files {
+    match file_read(path) {
+      Ok(text) => counts = count_words(counts, text)
+      Err(message) => {
+        eprint(message)
+        set_exit_status(1)
+      }
+    }
+  }
+  const totals = counts
+  const words = map_keys<Text, I64>(totals)
+  const by_count = list_sort_by_keys<Text, I64>(words, list_map<Text, I64>(words, fn(w: Text) -> I64 {
+    match map_get<Text, I64>(totals, w) {
+      Some(n) => return -n
+      None => return 0
+    }
+  }))
+  for w in list_slice<Text>(by_count, 0, min(top, list_length<Text>(by_count))) {
+    match map_get<Text, I64>(totals, w) {
+      Some(n) => print(text_of_int(n) + " " + w)
+      None => {
+      }
+    }
+  }
+}
+
+function min(a: I64, b: I64) -> I64 {
+  if a < b {
+    return a
+  }
+  return b
+}
+
+/// Adds the words in `text` to `counts`. A word is a run of letters, digits, or
+/// apostrophes, in small letters.
+function count_words(counts: Map<Text, I64>, text: Text) -> Map<Text, I64> {
+  var out = counts
+  var word: List<Text> = []
+  for c in text_chars(text_lower(text)) {
+    if is_word_char(c) {
+      word = list_push<Text>(word, c)
+    } else if list_length<Text>(word) > 0 {
+      out = add_word(out, text_join(word, ""))
+      word = []
+    }
+  }
+  if list_length<Text>(word) > 0 {
+    out = add_word(out, text_join(word, ""))
+  }
+  return out
+}
+
+function add_word(counts: Map<Text, I64>, word: Text) -> Map<Text, I64> {
+  match map_get<Text, I64>(counts, word) {
+    Some(n) => return map_set<Text, I64>(counts, word, n + 1)
+    None => return map_set<Text, I64>(counts, word, 1)
+  }
+}
+
+function is_word_char(c: Text) -> Bool {
+  return (c >= "a" && c <= "z") || (c >= "0" && c <= "9") || c == "'"
+}

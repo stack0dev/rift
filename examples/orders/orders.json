@@ -1,0 +1,6 @@
+[
+  {"id": 1, "customer": "ada", "items": [{"sku": "pen", "price": 2.5, "qty": 4}]},
+  {"id": 2, "customer": "bob", "items": [{"sku": "desk", "price": 120.0, "qty": 1}, {"sku": "pen", "price": 2.5, "qty": 2}]},
+  {"id": 3, "customer": "ada", "items": [{"sku": "lamp", "price": 35.0, "qty": 1}]},
+  {"id": 4, "customer": "cy", "items": []}
+]

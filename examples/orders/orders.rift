@@ -1,0 +1,170 @@
+module orders
+
+type Order = record {
+  id: I64
+  customer: Text
+  total: F64
+}
+
+/// Reads orders as JSON and prints each customer's order count and total, largest
+/// total first, as JSON: `rift run examples/orders -- orders.json`.
+function main() -> Unit
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length<Text>(args) != 1 {
+    eprint("usage: orders FILE")
+    set_exit_status(2)
+    return
+  }
+  match file_read(args[0]) {
+    Ok(text) => {
+      match parse_orders(text) {
+        Ok(orders) => print(json_text(summarize(orders)))
+        Err(message) => {
+          eprint(message)
+          set_exit_status(1)
+        }
+      }
+    }
+    Err(message) => {
+      eprint(message)
+      set_exit_status(1)
+    }
+  }
+}
+
+function parse_orders(text: Text) -> Result<List<Order>, Text> {
+  match json_parse(text) {
+    Ok(Json.Array(items)) => {
+      var orders: List<Order> = []
+      for item in items {
+        match parse_order(item) {
+          Ok(order) => orders = list_push<Order>(orders, order)
+          Err(message) => return Err(message)
+        }
+      }
+      return Ok(orders)
+    }
+    Ok(_) => return Err("expected a JSON array of orders")
+    Err(message) => return Err(message)
+  }
+}
+
+function parse_order(j: Json) -> Result<Order, Text> {
+  match j {
+    Json.Object(fields) => {
+      match int_field(fields, "id") {
+        Ok(id) => {
+          match text_field(fields, "customer") {
+            Ok(customer) => {
+              match list_field(fields, "items") {
+                Ok(items) => {
+                  match items_total(items) {
+                    Ok(total) => return Ok(Order { id: id, customer: customer, total: total })
+                    Err(message) => return Err(message)
+                  }
+                }
+                Err(message) => return Err(message)
+              }
+            }
+            Err(message) => return Err(message)
+          }
+        }
+        Err(message) => return Err(message)
+      }
+    }
+    _ => return Err("an order must be a JSON object")
+  }
+}
+
+function items_total(items: List<Json>) -> Result<F64, Text> {
+  var total = 0.0
+  for item in items {
+    match item {
+      Json.Object(fields) => {
+        match number_field(fields, "price") {
+          Ok(price) => {
+            match int_field(fields, "qty") {
+              Ok(qty) => total = total + price * f64_of_int(qty)
+              Err(message) => return Err(message)
+            }
+          }
+          Err(message) => return Err(message)
+        }
+      }
+      _ => return Err("an item must be a JSON object")
+    }
+  }
+  return Ok(total)
+}
+
+function int_field(fields: Map<Text, Json>, name: Text) -> Result<I64, Text> {
+  match map_get<Text, Json>(fields, name) {
+    Some(Json.Int(n)) => return Ok(n)
+    _ => return Err("field `" + name + "` must be an integer")
+  }
+}
+
+function number_field(fields: Map<Text, Json>, name: Text) -> Result<F64, Text> {
+  match map_get<Text, Json>(fields, name) {
+    Some(Json.Int(n)) => return Ok(f64_of_int(n))
+    Some(Json.Float(f)) => return Ok(f)
+    _ => return Err("field `" + name + "` must be a number")
+  }
+}
+
+function text_field(fields: Map<Text, Json>, name: Text) -> Result<Text, Text> {
+  match map_get<Text, Json>(fields, name) {
+    Some(Json.Text(t)) => return Ok(t)
+    _ => return Err("field `" + name + "` must be text")
+  }
+}
+
+function list_field(fields: Map<Text, Json>, name: Text) -> Result<List<Json>, Text> {
+  match map_get<Text, Json>(fields, name) {
+    Some(Json.Array(items)) => return Ok(items)
+    _ => return Err("field `" + name + "` must be an array")
+  }
+}
+
+/// One JSON object per customer: name, order count, and total, largest total first.
+function summarize(orders: List<Order>) -> Json {
+  var counts = map_empty<Text, I64>()
+  var totals = map_empty<Text, F64>()
+  for order in orders {
+    const c = order.customer
+    match map_get<Text, I64>(counts, c) {
+      Some(n) => counts = map_set<Text, I64>(counts, c, n + 1)
+      None => counts = map_set<Text, I64>(counts, c, 1)
+    }
+    match map_get<Text, F64>(totals, c) {
+      Some(t) => totals = map_set<Text, F64>(totals, c, t + order.total)
+      None => totals = map_set<Text, F64>(totals, c, order.total)
+    }
+  }
+  const final_totals = totals
+  const final_counts = counts
+  const customers = map_keys<Text, F64>(final_totals)
+  const ranked = list_sort_by_keys<Text, F64>(customers, list_map<Text, F64>(customers, fn(c: Text) -> F64 {
+    match map_get<Text, F64>(final_totals, c) {
+      Some(t) => return -t
+      None => return 0.0
+    }
+  }))
+  return Json.Array(list_map<Text, Json>(ranked, fn(c: Text) -> Json {
+    var fields = map_empty<Text, Json>()
+    fields = map_set<Text, Json>(fields, "customer", Json.Text(c))
+    match map_get<Text, I64>(final_counts, c) {
+      Some(n) => fields = map_set<Text, Json>(fields, "orders", Json.Int(n))
+      None => {
+      }
+    }
+    match map_get<Text, F64>(final_totals, c) {
+      Some(t) => fields = map_set<Text, Json>(fields, "total", Json.Float(t))
+      None => {
+      }
+    }
+    return Json.Object(fields)
+  }))
+}
