@@ -228,6 +228,14 @@ if count > 10 {
 while count < 10 {
   count = count + 1
 }
+for item in items {              // each element of a List, in order
+  if item == 0 {
+    continue                     // go to the next element
+  }
+  if item < 0 {
+    break                        // leave the loop
+  }
+}
 return total
 const _ = text_length(name)      // discard a result on purpose
 ```
@@ -238,6 +246,8 @@ const _ = text_length(name)      // discard a result on purpose
 - A newline ends an expression. To continue a long expression, end the line with
   an operator.
 - A function that returns a value must return on every path.
+- `break` and `continue` work in `while` and `for`, and affect the innermost loop.
+- The `for` variable is a constant. Name it `_` when the body does not use it.
 
 ## Match
 
@@ -273,7 +283,13 @@ match find(id) {
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
   `+` `-`, `*` `/` `%`. Unary: `-`, `!`.
 - Both sides of an arithmetic or comparison operator have the same type.
-- `==` works on `Bool`, `Text`, numbers, `Unit`, and nominal types over those.
+- `==` works on `Bool`, `Text`, numbers, `Unit`, nominal types over those, and lists
+  of those.
+- Lists: `[1, 2, 3]`. The element type comes from the context, or from the first
+  element. An empty list needs a context: `const items: List<I64> = []`.
+- `items[i]` reads element `i`, counting from 0. `i` is an `I64`.
+- A list cannot change. The list functions in the prelude return a new list. Write
+  `items = list_push<I64>(items, 4)` to add to a `var`; this does not copy the list.
 - `Some(x)`, `None`, `Ok(x)`, and `Err(e)` take their full type from the context.
   When there is no context, give the variable a type:
   `const r: Result<I64, Text> = Ok(1)`.
@@ -303,6 +319,21 @@ effects { random }
 `text_length` counts characters. `random_below(limit)` returns 0 up to `limit - 1`,
 and `limit` must be above 0.
 
+```rift
+extern function list_length<T>(items: List<T>) -> I64
+
+extern function list_push<T>(items: List<T>, item: T) -> List<T>
+
+extern function list_set<T>(items: List<T>, index: I64, item: T) -> List<T>
+
+extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
+
+extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
+```
+
+`list_slice` returns the elements from `start` up to, but not including, `end`.
+Write the type argument in each call: `list_length<Text>(names)`.
+
 ## Run-time errors
 
 These stop the program and print the call stack, innermost call first:
@@ -312,6 +343,8 @@ These stop the program and print the call stack, innermost call first:
 - A false `requires` or `ensures` condition.
 - More than 100,000 nested calls.
 - `random_below` with a limit of 0 or less.
+- A list index outside the list, in `items[i]` or `list_set`, and a `list_slice` range
+  outside the list.
 
 With `--json`, the error goes to stderr as one object:
 
@@ -385,7 +418,8 @@ result that does not have the effect's return type stops the program with an err
 | MAT004 | Pattern binds the wrong number of values |
 | MAT005 | Pattern is missing the union name |
 | RET001 | Function can end without returning a value |
-| RET002 | Code after `return` never runs |
+| RET002 | Code after `return`, `break`, or `continue` never runs |
+| LOP001 | `break` or `continue` outside a loop |
 | EXT001 | `extern` outside the prelude |
 | SYN008 | Code is nested too deeply |
 | VER001 | `replaced_by` names an unknown function or one in another module |
@@ -401,7 +435,7 @@ result that does not have the effect's return type stops the program with an err
 
 These do not exist yet. Do not write them:
 
-- List literals, loops over lists, tasks
+- Maps, tasks
 - Closures, function values, methods, traits, interfaces
 - Exceptions; use `Result`
 - Mutable records or fields, references, pointers

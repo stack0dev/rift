@@ -116,7 +116,7 @@ fn compare(op: Op, n: Num, a: &Value, b: &Value) -> bool {
 fn call_extern(
     ws: &Workspace,
     func: SymbolId,
-    args: &[Value],
+    mut args: Vec<Value>,
     host: &mut dyn Host,
 ) -> Result<Value, String> {
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
@@ -125,7 +125,7 @@ fn call_extern(
     };
     if sig.effects.0 != 0 {
         // A replay trace can hold anything, so check the value before the program uses it.
-        let v = host.effect(name, args)?;
+        let v = host.effect(name, &args)?;
         if !has_type(ws, &v, &sig.ret, 0) {
             return Err(format!(
                 "effect `{name}` returned a value that does not have its return type"
@@ -136,8 +136,57 @@ fn call_extern(
     match name {
         "text_of_int" => Ok(Value::text(&args[0].as_int().to_string())),
         "text_length" => Ok(Value::Int(args[0].as_text().chars().count() as i64)),
+        "list_length" => Ok(Value::Int(args[0].as_list().len() as i64)),
+        "list_push" => {
+            let item = args.pop().expect("list_push takes two values");
+            let mut list = args.pop().expect("list_push takes two values").into_list();
+            list.make_mut().push(item);
+            Ok(Value::List(list))
+        }
+        "list_set" => {
+            let item = args.pop().expect("list_set takes three values");
+            let index = args.pop().expect("list_set takes three values").as_int();
+            let mut list = args.pop().expect("list_set takes three values").into_list();
+            let i = in_list(index, list.len())?;
+            list.make_mut()[i] = item;
+            Ok(Value::List(list))
+        }
+        "list_slice" => {
+            let end = args[2].as_int();
+            let start = args[1].as_int();
+            let list = args[0].as_list();
+            let len = list.len() as i64;
+            if start < 0 || end < start || end > len {
+                return Err(format!(
+                    "list_slice from {start} to {end} is outside the list (length {len})"
+                ));
+            }
+            Ok(Value::List(
+                list[start as usize..end as usize].to_vec().into(),
+            ))
+        }
+        "list_concat" => {
+            let second = args
+                .pop()
+                .expect("list_concat takes two values")
+                .into_list();
+            let mut first = args
+                .pop()
+                .expect("list_concat takes two values")
+                .into_list();
+            first.make_mut().extend(second.iter().cloned());
+            Ok(Value::List(first))
+        }
         other => Err(format!("the runtime has no function `{other}`")),
     }
+}
+
+/// The position `index` in a list of `len` elements, or the error that stops the program.
+fn in_list(index: i64, len: usize) -> Result<usize, String> {
+    if index < 0 || index as u64 >= len as u64 {
+        return Err(format!("index {index} is outside the list (length {len})"));
+    }
+    Ok(index as usize)
 }
 
 /// Whether `v` is a value of type `t`.
@@ -170,6 +219,7 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
         (Ty::Result(_, b), Value::Variant(1, Some(vals))) => {
             each(vals, std::slice::from_ref(b), &[])
         }
+        (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, v, t, depth + 1)),
         (Ty::Named(id, args), v) => match (&ws.ifaces[*id as usize], v) {
             (Some(Iface::Nominal { inner }), v) => has_type(ws, v, inner, depth + 1),
             (Some(Iface::Record { fields, .. }), Value::Record(vals)) => {
@@ -259,6 +309,10 @@ pub fn run(
             Op::True => stack.push(Value::Bool(true)),
             Op::False => stack.push(Value::Bool(false)),
             Op::Load(s) => stack.push(stack[cur.base + s as usize].clone()),
+            Op::Take(s) => {
+                let v = std::mem::replace(&mut stack[cur.base + s as usize], Value::Unit);
+                stack.push(v);
+            }
             Op::Store(s) => {
                 let v = pop!();
                 stack[cur.base + s as usize] = v;
@@ -350,7 +404,7 @@ pub fn run(
             }
             Op::CallExtern { func, argc } => {
                 let args = stack.split_off(stack.len() - argc as usize);
-                match call_extern(ws, func, &args, host) {
+                match call_extern(ws, func, args, host) {
                     Ok(v) => stack.push(v),
                     Err(m) => fail!(m),
                 }
@@ -392,6 +446,23 @@ pub fn run(
                 other => panic!("payload of {other:?}; the checker should prevent this"),
             },
             Op::Trap(i) => fail!(cur.chunk.messages[i as usize].clone()),
+            Op::MakeList(n) => {
+                let items = stack.split_off(stack.len() - n as usize);
+                stack.push(Value::List(items.into()));
+            }
+            Op::Index => {
+                let index = pop!().as_int();
+                let list = pop!();
+                let items = list.as_list();
+                match in_list(index, items.len()) {
+                    Ok(i) => stack.push(items[i].clone()),
+                    Err(m) => fail!(m),
+                }
+            }
+            Op::ListLen => {
+                let n = pop!().as_list().len();
+                stack.push(Value::Int(n as i64));
+            }
         }
     }
 }

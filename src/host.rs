@@ -177,6 +177,10 @@ pub fn encode_value(v: &Value) -> Json {
             "record".into(),
             Json::Array(fields.iter().map(encode_value).collect()),
         )]),
+        Value::List(items) => Json::Object(vec![(
+            "list".into(),
+            Json::Array(items.iter().map(encode_value).collect()),
+        )]),
         Value::Variant(tag, values) => Json::Object(vec![
             ("tag".into(), Json::Num(tag.to_string())),
             (
@@ -205,6 +209,13 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                 Value::F64(f.parse().map_err(|_| format!("bad F64 `{f}`"))?)
             }
             [(k, Json::Array(items))] if k == "record" => Value::Record(
+                items
+                    .iter()
+                    .map(decode_value)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into(),
+            ),
+            [(k, Json::Array(items))] if k == "list" => Value::List(
                 items
                     .iter()
                     .map(decode_value)

@@ -17,3 +17,19 @@ effects { clock }
 /// A random integer from 0 up to, but not including, `limit`. `limit` must be above 0.
 extern function random_below(limit: I64) -> I64
 effects { random }
+
+/// The number of elements in a list.
+extern function list_length<T>(items: List<T>) -> I64
+
+/// The list with `item` added at the end.
+extern function list_push<T>(items: List<T>, item: T) -> List<T>
+
+/// The list with the element at `index` replaced by `item`. `index` must be in the list.
+extern function list_set<T>(items: List<T>, index: I64, item: T) -> List<T>
+
+/// The elements from `start` up to, but not including, `end`.
+/// Requires 0 <= start <= end <= the list's length.
+extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
+
+/// The elements of `first`, then the elements of `second`.
+extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>

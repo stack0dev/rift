@@ -938,6 +938,8 @@ struct BodyCk<'a> {
     /// Lints, kept apart: they are reported only when the body has no errors.
     lints: Vec<Diag>,
     ann: Annotations,
+    /// How many `while` and `for` loops enclose the current statement.
+    loops: u32,
 }
 
 /// Checks one function body against the signatures it uses. `text` is the definition's
@@ -968,6 +970,7 @@ pub fn check_body<'a>(
             res: vec![Res::None; f.exprs.len()],
             patterns: HashMap::new(),
         },
+        loops: 0,
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -1327,6 +1330,7 @@ impl<'a> BodyCk<'a> {
         match t {
             // An error is already reported; do not add a second one.
             Ty::Error | Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => true,
+            Ty::List(t) => self.comparable_within(t, seen),
             Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
                 Some(Iface::Nominal { inner }) => {
                     seen.push(*id);
@@ -1448,7 +1452,48 @@ impl<'a> BodyCk<'a> {
                 Ty::Bool
             }
             ExprKind::Binary(op, l, r) => self.binary(e.span, *op, *l, *r, expected),
+            ExprKind::List(items) => self.list_lit(e.span, items, expected),
+            ExprKind::Index(base, index) => {
+                let bt = self.expr(*base, None);
+                self.expect_expr(*index, &Ty::Int(IntKind::I64));
+                match bt {
+                    Ty::List(t) => *t,
+                    Ty::Error => Ty::Error,
+                    other => {
+                        let msg = format!(
+                            "`[...]` reads an element of a `List`; this is a `{}`",
+                            self.show(&other)
+                        );
+                        self.err(Diag::error("TYP008", msg, self.ex(*base).span));
+                        Ty::Error
+                    }
+                }
+            }
         }
+    }
+
+    fn list_lit(&mut self, span: Span, items: &'a [ExprId], expected: Option<&Ty>) -> Ty {
+        let elem = match (expected, items.first()) {
+            (Some(Ty::List(t)), _) => (**t).clone(),
+            (_, Some(&first)) => self.expr(first, None),
+            (_, None) => {
+                self.err(Diag::error(
+                    "TYP007",
+                    "cannot tell the element type of `[]` here; give the variable a type, for example `const items: List<I64> = []`",
+                    span,
+                ));
+                return Ty::Error;
+            }
+        };
+        let rest = if matches!(expected, Some(Ty::List(_))) {
+            items
+        } else {
+            &items[1..]
+        };
+        for &item in rest {
+            self.expect_expr(item, &elem);
+        }
+        Ty::List(Box::new(elem))
     }
 
     fn name_expr(&mut self, at: ExprId, n: &'a Ident, expected: Option<&Ty>) -> Ty {
@@ -2072,16 +2117,22 @@ impl<'a> BodyCk<'a> {
     fn block(&mut self, b: &'a Block) -> bool {
         let mark = self.locals.len();
         let mut returns = false;
+        let mut jumped: Option<&str> = None;
         for s in &b.stmts {
-            if returns {
-                self.err(Diag::error(
-                    "RET002",
-                    "this code never runs; a `return` comes before it",
-                    s.span(),
-                ));
+            if returns || jumped.is_some() {
+                let msg = format!(
+                    "this code never runs; a `{}` comes before it",
+                    jumped.unwrap_or("return")
+                );
+                self.err(Diag::error("RET002", msg, s.span()));
                 break;
             }
             returns = self.stmt(s);
+            jumped = match s {
+                Stmt::Break { .. } => Some("break"),
+                Stmt::Continue { .. } => Some("continue"),
+                _ => None,
+            };
         }
         self.drop_locals(mark);
         returns
@@ -2163,7 +2214,46 @@ impl<'a> BodyCk<'a> {
             }
             Stmt::While { cond, body, .. } => {
                 self.expect_expr(*cond, &Ty::Bool);
+                self.loops += 1;
                 self.block(body);
+                self.loops -= 1;
+                false
+            }
+            Stmt::For {
+                name, iter, body, ..
+            } => {
+                let it = self.expr(*iter, None);
+                let elem = match it {
+                    Ty::List(t) => *t,
+                    Ty::Error => Ty::Error,
+                    other => {
+                        let msg = format!(
+                            "`for` goes through a `List`; this is a `{}`",
+                            self.show(&other)
+                        );
+                        self.err(Diag::error("TYP008", msg, self.ex(*iter).span));
+                        Ty::Error
+                    }
+                };
+                // The loop variable lives in the body's scope, so the body's end lints it.
+                let mark = self.locals.len();
+                self.bind(name, elem, false, None, None);
+                self.loops += 1;
+                self.block(body);
+                self.loops -= 1;
+                self.drop_locals(mark);
+                false
+            }
+            Stmt::Break { span } | Stmt::Continue { span } => {
+                if self.loops == 0 {
+                    let kw = if matches!(s, Stmt::Break { .. }) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
+                    let msg = format!("`{kw}` is only allowed inside `while` or `for`");
+                    self.err(Diag::error("LOP001", msg, *span));
+                }
                 false
             }
             Stmt::Match {

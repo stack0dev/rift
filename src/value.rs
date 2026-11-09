@@ -1,8 +1,9 @@
 //! Run-time values.
 //!
 //! Memory is reference counted. That is complete for the current language: heap values
-//! never change after they are built, and there are no closures or references, so a
-//! value can never point back to itself. Mutable heap objects or closures will need a
+//! never change after they are built (a list grows in place only when nothing else
+//! refers to it), and there are no closures or references, so a value can never point
+//! back to itself. Mutable heap objects or closures will need a
 //! tracing collector; see docs/plan.md.
 
 use std::ops::Deref;
@@ -36,29 +37,88 @@ impl PartialEq for Fields {
     }
 }
 
-/// Moves the nested containers of `fields` onto `work` when this is the last reference,
-/// leaving `Unit` in their place.
-fn take_children(fields: &mut Arc<[Value]>, work: &mut Vec<Fields>) {
-    let Some(items) = Arc::get_mut(fields) else {
-        return;
-    };
+/// A list's elements. A list cannot change once built, but a function that holds the
+/// only reference can extend it in place, so `items = list_push<T>(items, x)` in a loop
+/// does not copy the list each time.
+#[derive(Clone, Debug, Default)]
+pub struct Items(Arc<Vec<Value>>);
+
+impl Deref for Items {
+    type Target = [Value];
+
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
+impl From<Vec<Value>> for Items {
+    fn from(values: Vec<Value>) -> Items {
+        Items(Arc::new(values))
+    }
+}
+
+impl PartialEq for Items {
+    fn eq(&self, other: &Items) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+impl Items {
+    /// The elements to change: these, if this is the only reference, or a copy.
+    pub fn make_mut(&mut self) -> &mut Vec<Value> {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+/// Moves the containers in `items` onto `work`, leaving `Unit` in their place.
+fn take_children(items: &mut [Value], work: &mut Vec<Value>) {
     for v in items.iter_mut() {
-        if matches!(v, Value::Record(_) | Value::Variant(_, Some(_))) {
-            match std::mem::replace(v, Value::Unit) {
-                Value::Record(f) | Value::Variant(_, Some(f)) => work.push(f),
-                _ => unreachable!("matched above"),
-            }
+        if matches!(
+            v,
+            Value::Record(_) | Value::Variant(_, Some(_)) | Value::List(_)
+        ) {
+            work.push(std::mem::replace(v, Value::Unit));
         }
+    }
+}
+
+/// Releases the containers in `work` one at a time. A container whose last reference
+/// this is gives up its own containers first, so nothing is dropped recursively.
+fn release(mut work: Vec<Value>) {
+    while let Some(v) = work.pop() {
+        match v {
+            Value::Record(mut f) | Value::Variant(_, Some(mut f)) => {
+                if let Some(items) = Arc::get_mut(&mut f.0) {
+                    take_children(items, &mut work);
+                }
+            }
+            Value::List(mut l) => {
+                if let Some(items) = Arc::get_mut(&mut l.0) {
+                    take_children(items, &mut work);
+                }
+            }
+            _ => {}
+        }
+        // `v`'s container, if it was the last reference, now holds no containers.
     }
 }
 
 impl Drop for Fields {
     fn drop(&mut self) {
-        let mut work = Vec::new();
-        take_children(&mut self.0, &mut work);
-        while let Some(mut f) = work.pop() {
-            take_children(&mut f.0, &mut work);
-            // `f` now holds no nested containers, so dropping it does not recurse.
+        if let Some(items) = Arc::get_mut(&mut self.0) {
+            let mut work = Vec::new();
+            take_children(items, &mut work);
+            release(work);
+        }
+    }
+}
+
+impl Drop for Items {
+    fn drop(&mut self) {
+        if let Some(items) = Arc::get_mut(&mut self.0) {
+            let mut work = Vec::new();
+            take_children(items, &mut work);
+            release(work);
         }
     }
 }
@@ -75,6 +135,7 @@ pub enum Value {
     Record(Fields),
     /// A union variant, `Option`, or `Result` case: the tag and its values.
     Variant(u16, Option<Fields>),
+    List(Items),
 }
 
 impl PartialEq for Value {
@@ -86,6 +147,7 @@ impl PartialEq for Value {
             (Value::F64(a), Value::F64(b)) => a == b,
             (Value::Text(a), Value::Text(b)) => a == b,
             (Value::Record(a), Value::Record(b)) => a == b,
+            (Value::List(a), Value::List(b)) => a == b,
             (Value::Variant(t, a), Value::Variant(u, b)) => {
                 t == u && a.as_deref().unwrap_or(&[]) == b.as_deref().unwrap_or(&[])
             }
@@ -127,6 +189,20 @@ impl Value {
         match self {
             Value::Bool(b) => *b,
             other => panic!("expected a Bool, found {other:?}; the checker should prevent this"),
+        }
+    }
+
+    pub fn as_list(&self) -> &Items {
+        match self {
+            Value::List(l) => l,
+            other => panic!("expected a List, found {other:?}; the checker should prevent this"),
+        }
+    }
+
+    pub fn into_list(self) -> Items {
+        match self {
+            Value::List(l) => l,
+            other => panic!("expected a List, found {other:?}; the checker should prevent this"),
         }
     }
 

@@ -104,6 +104,19 @@ pub enum Stmt {
         body: Block,
         span: Span,
     },
+    /// `for item in items { ... }`: runs the body once per list element, in order.
+    For {
+        name: Ident,
+        iter: ExprId,
+        body: Block,
+        span: Span,
+    },
+    Break {
+        span: Span,
+    },
+    Continue {
+        span: Span,
+    },
     Match {
         scrut: ExprId,
         arms: Vec<Arm>,
@@ -127,6 +140,9 @@ impl Stmt {
             | Stmt::Assign { span, .. }
             | Stmt::If { span, .. }
             | Stmt::While { span, .. }
+            | Stmt::For { span, .. }
+            | Stmt::Break { span }
+            | Stmt::Continue { span }
             | Stmt::Match { span, .. }
             | Stmt::Return { span, .. }
             | Stmt::Expr { span, .. } => *span,
@@ -187,6 +203,10 @@ pub enum ExprKind {
     },
     Unary(UnOp, ExprId),
     Binary(BinOp, ExprId, ExprId),
+    /// `[a, b, c]`. The element type comes from the context or the first element.
+    List(Vec<ExprId>),
+    /// `items[i]`.
+    Index(ExprId, ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

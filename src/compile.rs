@@ -52,6 +52,10 @@ pub enum Op {
     True,
     False,
     Load(u16),
+    /// Pushes a local's value and leaves `Unit` in the slot, so the value has one fewer
+    /// reference. Used where the local is assigned again right after the call that
+    /// reads it.
+    Take(u16),
     Store(u16),
     Pop,
     Dup,
@@ -93,6 +97,13 @@ pub enum Op {
     Payload(u16),
     /// Stops the program with `messages[i]`.
     Trap(u32),
+    /// Pops n values and pushes a list of them, in order.
+    MakeList(u32),
+    /// Pops an index and a list and pushes the element. Stops the program when the
+    /// index is outside the list.
+    Index,
+    /// Pops a list and pushes its length.
+    ListLen,
 }
 
 /// Bytecode for one function. `spans[i]` is the source of `code[i]`, relative to the
@@ -124,6 +135,14 @@ struct Gen<'a> {
     result_slot: Option<u16>,
     /// Jumps from each `return` to the `ensures` checks.
     to_epilogue: Vec<usize>,
+    /// For each enclosing loop, the jumps that `break` and `continue` emitted.
+    loops: Vec<LoopJumps>,
+}
+
+#[derive(Default)]
+struct LoopJumps {
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
 }
 
 /// Compiles a function whose body checked clean. `text` is the definition's source.
@@ -147,6 +166,7 @@ pub fn compile(
         nlocals: 0,
         result_slot: None,
         to_epilogue: Vec::new(),
+        loops: Vec::new(),
     };
     for (p, _) in &f.params {
         g.declare(&p.text);
@@ -304,8 +324,11 @@ impl<'a> Gen<'a> {
                 value,
                 span,
             } => {
-                self.expr(*value);
                 let slot = self.slot(&target.text);
+                match self.taken_arg(&target.text, *value) {
+                    Some(arg) => self.call_taking(*value, arg, slot),
+                    None => self.expr(*value),
+                }
                 self.emit(Op::Store(slot), *span);
             }
             Stmt::If {
@@ -338,10 +361,67 @@ impl<'a> Gen<'a> {
                 let start = self.here();
                 self.expr(*cond);
                 let to_end = self.emit(Op::JumpIfFalse(0), span);
+                self.loops.push(LoopJumps::default());
                 self.block(body);
                 self.emit(Op::Jump(start as u32), span);
                 let after = self.here();
                 self.patch(to_end, after);
+                self.end_loop(start, after);
+            }
+            Stmt::For {
+                name, iter, body, ..
+            } => {
+                let span = self.ex(*iter).span;
+                self.expr(*iter);
+                let list = self.declare("$list");
+                self.emit(Op::Store(list), span);
+                let index = self.declare("$index");
+                self.constant(Value::Int(0), span);
+                self.emit(Op::Store(index), span);
+                let start = self.here();
+                self.emit(Op::Load(index), span);
+                self.emit(Op::Load(list), span);
+                self.emit(Op::ListLen, span);
+                self.emit(Op::Lt(Num::I64), span);
+                let to_end = self.emit(Op::JumpIfFalse(0), span);
+                let mark = self.scope.len();
+                self.emit(Op::Load(list), name.span);
+                self.emit(Op::Load(index), name.span);
+                self.emit(Op::Index, name.span);
+                if &*name.text == "_" {
+                    self.emit(Op::Pop, name.span);
+                } else {
+                    let slot = self.declare(&name.text);
+                    self.emit(Op::Store(slot), name.span);
+                }
+                self.loops.push(LoopJumps::default());
+                self.block(body);
+                self.scope.truncate(mark);
+                let next = self.here();
+                self.emit(Op::Load(index), span);
+                self.constant(Value::Int(1), span);
+                self.emit(Op::Add(Num::I64), span);
+                self.emit(Op::Store(index), span);
+                self.emit(Op::Jump(start as u32), span);
+                let after = self.here();
+                self.patch(to_end, after);
+                self.end_loop(next, after);
+            }
+            Stmt::Break { span } => {
+                let j = self.emit(Op::Jump(0), *span);
+                self.loops
+                    .last_mut()
+                    .expect("the checker allows `break` only in a loop")
+                    .breaks
+                    .push(j);
+            }
+            Stmt::Continue { span } => {
+                let j = self.emit(Op::Jump(0), *span);
+                self.loops
+                    .last_mut()
+                    .expect("the checker allows `continue` only in a loop")
+                    .continues
+                    .push(j);
             }
             Stmt::Match {
                 scrut, arms, span, ..
@@ -359,6 +439,88 @@ impl<'a> Gen<'a> {
                 self.expr(*expr);
                 self.emit(Op::Pop, *span);
             }
+        }
+    }
+
+    /// Points the innermost loop's `continue` jumps at `next` and its `break` jumps at
+    /// `after`.
+    fn end_loop(&mut self, next: usize, after: usize) {
+        let jumps = self.loops.pop().expect("a loop is open");
+        for j in jumps.continues {
+            self.patch(j, next);
+        }
+        for j in jumps.breaks {
+            self.patch(j, after);
+        }
+    }
+
+    /// In `x = f(..., x, ...)`, where `x` appears once in the right side and as a direct
+    /// argument, the position of that argument. The old value of `x` is never read again,
+    /// so the call can take it instead of a copy of the reference.
+    fn taken_arg(&self, target: &str, value: ExprId) -> Option<usize> {
+        let ExprKind::Call { args, .. } = &self.ex(value).kind else {
+            return None;
+        };
+        if !matches!(self.res(value), Res::Call(_)) || self.mentions(value, target) != 1 {
+            return None;
+        }
+        args.iter().position(|&a| {
+            matches!(&self.ex(a).kind, ExprKind::Name(n) if &*n.text == target)
+                && !matches!(self.res(a), Res::Variant(_))
+        })
+    }
+
+    /// How many times `name` appears as a variable in an expression.
+    fn mentions(&self, id: ExprId, name: &str) -> usize {
+        match &self.ex(id).kind {
+            ExprKind::Name(n) => usize::from(&*n.text == name),
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Text(_) | ExprKind::Bool(_) => 0,
+            ExprKind::Field(b, _) | ExprKind::Unary(_, b) => self.mentions(*b, name),
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
+                self.mentions(*l, name) + self.mentions(*r, name)
+            }
+            ExprKind::Call { callee, args, .. } => {
+                self.mentions(*callee, name)
+                    + args.iter().map(|a| self.mentions(*a, name)).sum::<usize>()
+            }
+            ExprKind::Record { fields, .. } => {
+                fields.iter().map(|(_, v)| self.mentions(*v, name)).sum()
+            }
+            ExprKind::List(items) => items.iter().map(|i| self.mentions(*i, name)).sum(),
+        }
+    }
+
+    /// Compiles the call `value`, taking argument `arg` out of `slot`.
+    fn call_taking(&mut self, value: ExprId, arg: usize, slot: u16) {
+        let e = self.ex(value);
+        let ExprKind::Call { args, .. } = &e.kind else {
+            unreachable!("taken_arg returns a position only for calls");
+        };
+        for (i, &a) in args.iter().enumerate() {
+            if i == arg {
+                self.emit(Op::Take(slot), self.ex(a).span);
+            } else {
+                self.expr(a);
+            }
+        }
+        self.emit_call(value, args.len() as u16, e.span);
+    }
+
+    fn emit_call(&mut self, id: ExprId, argc: u16, span: Span) {
+        match self.res(id) {
+            Res::Call(func) => {
+                let op = if (self.is_extern)(*func) {
+                    Op::CallExtern { func: *func, argc }
+                } else {
+                    Op::Call { func: *func, argc }
+                };
+                self.emit(op, span);
+            }
+            Res::Variant(tag) => {
+                self.emit(Op::MakeVariant { tag: *tag, n: argc }, span);
+            }
+            Res::Nominal => {}
+            other => panic!("call resolved to {other:?}"),
         }
     }
 
@@ -440,26 +602,21 @@ impl<'a> Gen<'a> {
                 other => panic!("field access resolved to {other:?}"),
             },
             ExprKind::Call { args, .. } => {
-                let res = self.res(id);
                 for &a in args {
                     self.expr(a);
                 }
-                let argc = args.len() as u16;
-                match res {
-                    Res::Call(func) => {
-                        let op = if (self.is_extern)(*func) {
-                            Op::CallExtern { func: *func, argc }
-                        } else {
-                            Op::Call { func: *func, argc }
-                        };
-                        self.emit(op, span);
-                    }
-                    Res::Variant(tag) => {
-                        self.emit(Op::MakeVariant { tag: *tag, n: argc }, span);
-                    }
-                    Res::Nominal => {}
-                    other => panic!("call resolved to {other:?}"),
+                self.emit_call(id, args.len() as u16, span);
+            }
+            ExprKind::List(items) => {
+                for &i in items {
+                    self.expr(i);
                 }
+                self.emit(Op::MakeList(items.len() as u32), span);
+            }
+            ExprKind::Index(base, index) => {
+                self.expr(*base);
+                self.expr(*index);
+                self.emit(Op::Index, span);
             }
             ExprKind::Record { fields, .. } => {
                 let Res::Record(order, total) = self.res(id) else {

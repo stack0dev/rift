@@ -2140,6 +2140,10 @@ impl Project {
                         }
                     }
                     Stmt::While { body, .. } => walk(body, out),
+                    Stmt::For { name, body, .. } => {
+                        out.insert(name.text.to_string());
+                        walk(body, out);
+                    }
                     Stmt::Match { arms, .. } => {
                         for arm in arms {
                             if let PatKind::Ctor { binds, .. } = &arm.pat.kind {

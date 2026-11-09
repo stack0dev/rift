@@ -261,6 +261,8 @@ impl<'a> P<'a> {
             ExprKind::Binary(_, l, r) => h(l).max(h(r)),
             ExprKind::Call { callee, args, .. } => args.iter().map(h).fold(h(callee), u16::max),
             ExprKind::Record { fields, .. } => fields.iter().map(|(_, e)| h(e)).max().unwrap_or(0),
+            ExprKind::List(items) => items.iter().map(h).max().unwrap_or(0),
+            ExprKind::Index(b, i) => h(b).max(h(i)),
             _ => 0,
         };
         if tallest >= MAX_EXPR_HEIGHT {
@@ -632,6 +634,27 @@ impl<'a> P<'a> {
                     body,
                 })
             }
+            Tok::Kw(Kw::For) => {
+                self.bump();
+                let name = self.ident("a variable name")?;
+                self.expect(Tok::Kw(Kw::In), "`in`")?;
+                let iter = self.expr(true)?;
+                let body = self.block()?;
+                Ok(Stmt::For {
+                    name,
+                    iter,
+                    span: start.to(body.span),
+                    body,
+                })
+            }
+            Tok::Kw(Kw::Break) => {
+                self.bump();
+                Ok(Stmt::Break { span: start })
+            }
+            Tok::Kw(Kw::Continue) => {
+                self.bump();
+                Ok(Stmt::Continue { span: start })
+            }
             Tok::Kw(Kw::Match) => {
                 self.bump();
                 let scrut = self.expr(true)?;
@@ -836,6 +859,13 @@ impl<'a> P<'a> {
                 Tok::LParen => {
                     e = self.call(e, Vec::new())?;
                 }
+                Tok::LBracket => {
+                    self.bump();
+                    let index = self.expr(false)?;
+                    let close = self.expect(Tok::RBracket, "`]`")?;
+                    let span = self.span_of(e).to(close.span);
+                    e = self.push(ExprKind::Index(e, index), span)?;
+                }
                 Tok::LBrace if !nr => {
                     let Some(ty) = self.record_type_of(e, Vec::new()) else {
                         break;
@@ -934,6 +964,16 @@ impl<'a> P<'a> {
                 // The span covers the parentheses, so its text is still an expression.
                 self.exprs[e.0 as usize].span = t.span.to(close);
                 return Ok(e);
+            }
+            Tok::LBracket => {
+                self.bump();
+                let mut items = Vec::new();
+                while !self.at(Tok::RBracket) {
+                    items.push(self.expr(false)?);
+                    self.list_sep(Tok::RBracket, "`,`, a newline, or `]`")?;
+                }
+                let close = self.bump();
+                return self.push(ExprKind::List(items), t.span.to(close.span));
             }
             Tok::Ident => ExprKind::Name(Ident {
                 text: self.src(t).into(),
