@@ -193,6 +193,27 @@ fn call_extern(
                 None => Value::variant(1, Vec::new()),
             })
         }
+        "f64_round" => Ok(Value::F64(args[0].as_f64().round())),
+        "f64_floor" => Ok(Value::F64(args[0].as_f64().floor())),
+        "f64_ceil" => Ok(Value::F64(args[0].as_f64().ceil())),
+        "f64_abs" => Ok(Value::F64(args[0].as_f64().abs())),
+        "f64_sqrt" => Ok(Value::F64(args[0].as_f64().sqrt())),
+        "text_of_f64_fixed" => {
+            let decimals = args[1].as_int();
+            if !(0..=17).contains(&decimals) {
+                return Err(format!(
+                    "text_of_f64_fixed needs 0 to 17 decimals, but got {decimals}"
+                ));
+            }
+            let text = format!("{:.*}", decimals as usize, args[0].as_f64());
+            // `-0.4` with no decimals is `0`, not `-0`.
+            let all_zero = text.bytes().all(|b| matches!(b, b'-' | b'0' | b'.'));
+            Ok(Value::text(if all_zero {
+                text.trim_start_matches('-')
+            } else {
+                &text
+            }))
+        }
         "f64_of_int" => Ok(Value::F64(args[0].as_int() as f64)),
         "int_of_f64" => text::int_of_f64(args[0].as_f64()),
         "list_length" => Ok(Value::Int(args[0].as_list().len() as i64)),

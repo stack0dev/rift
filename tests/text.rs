@@ -245,3 +245,26 @@ fn scanning_ascii_text_by_position_is_fast() {
         start.elapsed()
     );
 }
+
+#[test]
+fn float_rounding_math_and_fixed_text() {
+    let out = prints(&[
+        r#"text_of_f64(f64_round(2.5)) + " " + text_of_f64(f64_round(-2.5)) + " " + text_of_f64(f64_floor(-1.5)) + " " + text_of_f64(f64_ceil(1.2))"#,
+        r#"text_of_f64(f64_abs(-3.0)) + " " + text_of_f64(f64_sqrt(16.0)) + " " + text_of_f64(f64_sqrt(-1.0))"#,
+        r#"text_of_f64_fixed(2.0 / 3.0, 2) + " " + text_of_f64_fixed(0.125, 2) + " " + text_of_f64_fixed(1.005, 2) + " " + text_of_f64_fixed(1234.5, 0)"#,
+        r#"text_of_f64_fixed(-0.4, 0) + " " + text_of_f64_fixed(-0.001, 2) + " " + text_of_f64_fixed(-1.25, 1) + " " + text_of_f64_fixed(3.0, 3)"#,
+    ]);
+    assert_eq!(
+        out,
+        lines(&[
+            "3.0 -3.0 -2.0 2.0",
+            "3.0 4.0 NaN",
+            "0.67 0.12 1.00 1234",
+            "0 0.00 -1.2 3.000",
+        ])
+    );
+    assert_eq!(
+        run("  const _ = text_of_f64_fixed(1.0, 18)").unwrap_err(),
+        "text_of_f64_fixed needs 0 to 17 decimals, but got 18"
+    );
+}

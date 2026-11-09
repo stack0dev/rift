@@ -472,6 +472,12 @@ extern function int_of_text(value: Text) -> Option<I64>
 extern function f64_of_text(value: Text) -> Option<F64>
 extern function text_of_f64(value: F64) -> Text
 extern function f64_of_int(value: I64) -> F64
+extern function f64_round(value: F64) -> F64
+extern function f64_floor(value: F64) -> F64
+extern function f64_ceil(value: F64) -> F64
+extern function f64_abs(value: F64) -> F64
+extern function f64_sqrt(value: F64) -> F64
+extern function text_of_f64_fixed(value: F64, decimals: I64) -> Text
 extern function int_of_f64(value: F64) -> I64
 ```
 
@@ -482,6 +488,11 @@ extern function int_of_f64(value: F64) -> I64
 - `text_of_f64` returns the fewest digits that `f64_of_text` reads back as the same
   number. It uses exponent notation below `1e-4` and from `1e16`, and decimal notation
   between: `1.0`, `1000000.0`, `0.1`, `1e16`, `1e-5`, `NaN`, `-inf`.
+- `f64_round` rounds halfway cases away from zero. `text_of_f64_fixed(x, 2)` writes
+  exactly two digits after the point, for reports; `decimals` is 0 to 17. It rounds
+  the stored binary value, and an exact halfway value to the even digit: 0.125 gives
+  `0.12`, and 1.005, stored as slightly less, gives `1.00`. For money, count whole
+  cents in an integer.
 - `int_of_f64` drops the fraction (`-2.9` becomes `-2`). It stops the program when
   the number is NaN or outside `I64`.
 
@@ -644,7 +655,7 @@ These stop the program and print the call stack, innermost call first:
 - `list_sort_by_keys` with a different number of keys and items.
 - A `text_slice` range outside the text, an empty separator in `text_split` or
   `text_replace`, an invalid code in `text_of_codes`, and `int_of_f64` with NaN or a
-  number outside `I64`.
+  number outside `I64`, and `text_of_f64_fixed` with decimals outside 0 to 17.
 
 With `--json`, the error goes to stderr as one object:
 

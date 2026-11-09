@@ -169,6 +169,26 @@ extern function f64_of_text(value: Text) -> Option<F64>
 /// Text with the fewest digits that `f64_of_text` reads back as the same number.
 extern function text_of_f64(value: F64) -> Text
 
+/// The nearest whole number; halfway cases round away from zero (2.5 to 3.0).
+extern function f64_round(value: F64) -> F64
+
+/// The largest whole number not above the value.
+extern function f64_floor(value: F64) -> F64
+
+/// The smallest whole number not below the value.
+extern function f64_ceil(value: F64) -> F64
+
+/// The value without its sign.
+extern function f64_abs(value: F64) -> F64
+
+/// The square root; NaN for a value below zero.
+extern function f64_sqrt(value: F64) -> F64
+
+/// Decimal text with exactly `decimals` digits after the point, from 0 to 17,
+/// rounded to the nearest; `text_of_f64_fixed(2.0 / 3.0, 2)` is `0.67`. An exact
+/// halfway value rounds to the even digit.
+extern function text_of_f64_fixed(value: F64, decimals: I64) -> Text
+
 /// The nearest F64 to an integer.
 extern function f64_of_int(value: I64) -> F64
 

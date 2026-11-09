@@ -127,7 +127,7 @@ effects { io, fs, env, process, clock }
   for r in runs {
     eprint("running " + r.task + " in " + r.lang + " (" + text_of_int(r.index) + ")")
     const o = run_one(s, r)?
-    eprint("  " + (if o.pass { "pass" } else { "fail" }) + " in " + text_of_f64(o.seconds) + " s" + (if o.note == "" { "" } else { ": " + o.note }))
+    eprint("  " + (if o.pass { "pass" } else { "fail" }) + " in " + text_of_f64_fixed(o.seconds, 1) + " s" + (if o.note == "" { "" } else { ": " + o.note }))
     file_append(s.out, json_text(record_json(s, r, o)) + "\n")?
     total = map_set<Text, I64>(total, r.lang, map_get_or<Text, I64>(total, r.lang, 0) + 1)
     passed = map_set<Text, I64>(passed, r.lang, map_get_or<Text, I64>(passed, r.lang, 0) + (if o.pass { 1 } else { 0 }))
@@ -138,7 +138,7 @@ effects { io, fs, env, process, clock }
   for lang in map_keys<Text, I64>(total) {
     const n = map_get_or<Text, I64>(total, lang, 0)
     const p = map_get_or<Text, I64>(passed, lang, 0)
-    lines = list_push<Text>(lines, lang + ": " + text_of_int(p) + "/" + text_of_int(n) + " passed, " + text_of_f64(map_get_or<Text, F64>(seconds, lang, 0.0) / f64_of_int(n)) + " s per run, $" + text_of_f64(map_get_or<Text, F64>(cost, lang, 0.0)) + " in all")
+    lines = list_push<Text>(lines, lang + ": " + text_of_int(p) + "/" + text_of_int(n) + " passed, " + text_of_f64_fixed(map_get_or<Text, F64>(seconds, lang, 0.0) / f64_of_int(n), 1) + " s per run, $" + text_of_f64_fixed(map_get_or<Text, F64>(cost, lang, 0.0), 2) + " in all")
   }
   return Ok(lines)
 }
