@@ -1,0 +1,309 @@
+//! Regression tests for `rift_run` in a child process, outside the project lock.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use rift::json::{self, Json};
+
+fn project_dir(files: &[(&str, &str)]) -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "rift-run-test-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    for (path, text) in files {
+        fs::write(dir.join(path), text).unwrap();
+    }
+    dir
+}
+
+/// Stops the project's daemon and removes the directory.
+fn stop(dir: &Path) {
+    let _ = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["daemon", "--stop"])
+        .arg(dir)
+        .output();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// One agent session: a `rift mcp` process.
+struct Session {
+    child: std::process::Child,
+    out: BufReader<std::process::ChildStdout>,
+    next: u64,
+}
+
+impl Session {
+    fn start(dir: &Path, name: &str) -> Session {
+        Session::start_in(dir, name, None)
+    }
+
+    /// Starts the session with `cwd` as its working directory.
+    fn start_in(dir: &Path, name: &str, cwd: Option<&Path>) -> Session {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rift"));
+        cmd.arg("mcp")
+            .arg(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
+        }
+        let mut child = cmd.spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let mut s = Session {
+            child,
+            out,
+            next: 1,
+        };
+        let init = s.rpc("initialize", &format!(r#"{{"protocolVersion":"2025-06-18","capabilities":{{}},"clientInfo":{{"name":"{name}","version":"1"}}}}"#));
+        assert!(init.get("result").is_some(), "{init}");
+        s
+    }
+
+    fn rpc(&mut self, method: &str, params: &str) -> Json {
+        let id = self.next;
+        self.next += 1;
+        let msg = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#);
+        let stdin = self.child.stdin.as_mut().unwrap();
+        stdin.write_all(msg.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        json::parse(&line).unwrap_or_else(|e| panic!("bad reply {line:?}: {e}"))
+    }
+
+    /// Calls a tool and returns whether it reported an error, and its text.
+    fn tool_text(&mut self, name: &str, args: &str) -> (bool, String) {
+        let r = self.rpc(
+            "tools/call",
+            &format!(r#"{{"name":"{name}","arguments":{args}}}"#),
+        );
+        let result = r.get("result").unwrap_or_else(|| panic!("{r}"));
+        let Some(Json::Array(items)) = result.get("content") else {
+            panic!("{r}")
+        };
+        let Some(Json::Str(text)) = items[0].get("text") else {
+            panic!("{r}")
+        };
+        (
+            result.get("isError") == Some(&Json::Bool(true)),
+            text.clone(),
+        )
+    }
+
+    /// Calls a tool that must succeed and returns its result object.
+    fn tool(&mut self, name: &str, args: &str) -> Json {
+        let (is_error, text) = self.tool_text(name, args);
+        assert!(!is_error, "{text}");
+        json::parse(&text).unwrap_or_else(|e| panic!("bad result {text:?}: {e}"))
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn text_field<'a>(result: &'a Json, key: &str) -> &'a str {
+    match result.get(key) {
+        Some(Json::Str(t)) => t,
+        _ => panic!("no text field `{key}` in {result}"),
+    }
+}
+
+/// A program with a `main` that declares `effects` and runs `body`.
+fn program(effects: &str, body: &str) -> String {
+    format!("module app\n\nfunction main() -> Unit\neffects {{ {effects} }}\n{{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_slow_run_does_not_block_another_session() {
+    let src = program(
+        "io, process",
+        "  const _ = process_run(\"sleep\", [\"3\"])\n  print(\"done\")",
+    );
+    let dir = project_dir(&[("app.rift", &src)]);
+    let mut a = Session::start(&dir, "agent-a");
+    let mut b = Session::start(&dir, "agent-b");
+    let (tx, rx) = mpsc::channel();
+    let runner = std::thread::spawn(move || {
+        let result = a.tool("rift_run", "{}");
+        tx.send(()).unwrap();
+        (a, result)
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let started = Instant::now();
+    let status = b.tool("rift_status", "{}");
+    let waited = started.elapsed();
+    assert!(status.get("errors").is_some(), "{status}");
+    assert!(
+        waited < Duration::from_secs(1),
+        "rift_status took {waited:?}"
+    );
+    rx.recv_timeout(Duration::from_secs(30))
+        .expect("the run did not finish");
+    let (_a, result) = runner.join().unwrap();
+    assert_eq!(text_field(&result, "output"), "done\n", "{result}");
+    drop(b);
+    stop(&dir);
+}
+
+#[test]
+fn a_run_past_its_time_limit_is_stopped_with_its_output() {
+    let src = program(
+        "io, process",
+        "  print(\"before\")\n  const _ = process_run(\"sleep\", [\"31.7\"])",
+    );
+    let dir = project_dir(&[("app.rift", &src)]);
+    let mut a = Session::start(&dir, "agent");
+    let (tx, rx) = mpsc::channel();
+    let started = Instant::now();
+    let runner = std::thread::spawn(move || {
+        let result = a.tool("rift_run", r#"{"timeout_ms":500}"#);
+        tx.send(result).unwrap();
+        a
+    });
+    let result = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the run was not stopped within 5 seconds");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(result.get("ok"), Some(&Json::Bool(false)), "{result}");
+    assert_eq!(result.get("timed_out"), Some(&Json::Bool(true)), "{result}");
+    assert!(text_field(&result, "output").contains("before"), "{result}");
+    assert!(text_field(&result, "error").contains("500 ms"), "{result}");
+    let _a = runner.join().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let found = Command::new("pgrep")
+            .args(["-f", "sleep 31.7"])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        if !found {
+            break;
+        }
+        assert!(Instant::now() < deadline, "a `sleep 31.7` process is left");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    stop(&dir);
+}
+
+#[test]
+fn a_run_uses_the_project_root_as_its_working_directory() {
+    let src = program("io, fs", "  const _ = file_write(\"run-out.txt\", \"x\")");
+    let dir = project_dir(&[("app.rift", &src)]);
+    let elsewhere = std::env::temp_dir();
+    let stray = elsewhere.join("run-out.txt");
+    let _ = fs::remove_file(&stray);
+    let mut s = Session::start_in(&dir, "agent", Some(&elsewhere));
+    let result = s.tool("rift_run", "{}");
+    assert_eq!(result.get("ok"), Some(&Json::Bool(true)), "{result}");
+    let in_project = dir.join("run-out.txt").exists();
+    let in_cwd = stray.exists();
+    let _ = fs::remove_file(&stray);
+    assert!(in_project, "the file is not in the project");
+    assert!(!in_cwd, "the file was written to the session's directory");
+    drop(s);
+    stop(&dir);
+}
+
+#[test]
+fn eprint_output_comes_back_in_the_result() {
+    let src = program("io", "  eprint(\"warn\")\n  print(\"out\")");
+    let dir = project_dir(&[("app.rift", &src)]);
+    let mut s = Session::start(&dir, "agent");
+    let result = s.tool("rift_run", "{}");
+    assert_eq!(text_field(&result, "output"), "out\n", "{result}");
+    assert!(text_field(&result, "stderr").contains("warn"), "{result}");
+    drop(s);
+    stop(&dir);
+}
+
+#[test]
+fn output_is_cut_at_the_limit() {
+    let line = "x".repeat(98);
+    let src = program(
+        "io",
+        &format!("  var i = 0\n  while i < 3000 {{\n    print(\"{line}\")\n    i = i + 1\n  }}"),
+    );
+    let dir = project_dir(&[("app.rift", &src)]);
+    let mut s = Session::start(&dir, "agent");
+    let result = s.tool("rift_run", "{}");
+    assert_eq!(text_field(&result, "output").len(), 65_536, "{result}");
+    assert_eq!(
+        result.get("output_truncated"),
+        Some(&Json::Bool(true)),
+        "{result}"
+    );
+    drop(s);
+    stop(&dir);
+}
+
+#[test]
+fn record_and_replay_work_through_the_daemon() {
+    let src = program("io, random", "  print(text_of_int(random_below(1000000)))");
+    let dir = project_dir(&[("app.rift", &src)]);
+    let mut s = Session::start(&dir, "agent");
+    let recorded = s.tool("rift_run", r#"{"record":true}"#);
+    assert_eq!(recorded.get("ok"), Some(&Json::Bool(true)), "{recorded}");
+    let trace_file = text_field(&recorded, "trace_file").to_string();
+    assert!(dir.join(&trace_file).is_file(), "{trace_file}");
+    let replayed = s.tool("rift_run", &format!(r#"{{"replay":"{trace_file}"}}"#));
+    assert_eq!(replayed.get("ok"), Some(&Json::Bool(true)), "{replayed}");
+    assert_eq!(
+        text_field(&replayed, "output"),
+        text_field(&recorded, "output")
+    );
+    drop(s);
+    stop(&dir);
+}
+
+#[test]
+fn a_run_time_error_through_the_daemon_has_a_trace() {
+    let src = "module app\n\nfunction divide(n: I64) -> I64\n{\n  return 10 / n\n}\n\n\
+               function main() -> Unit\neffects { io }\n{\n  print(text_of_int(divide(0)))\n}\n";
+    let dir = project_dir(&[("app.rift", src)]);
+    let mut s = Session::start(&dir, "agent");
+    let result = s.tool("rift_run", "{}");
+    assert_eq!(result.get("ok"), Some(&Json::Bool(false)), "{result}");
+    assert!(
+        text_field(&result, "error").contains("division by zero"),
+        "{result}"
+    );
+    let Some(Json::Array(frames)) = result.get("trace") else {
+        panic!("{result}")
+    };
+    assert_eq!(frames.len(), 2, "{result}");
+    for frame in frames {
+        assert_eq!(text_field(frame, "file"), "app.rift", "{frame}");
+        assert!(frame.get("function").is_some(), "{frame}");
+        assert!(frame.get("line").is_some(), "{frame}");
+        assert!(frame.get("column").is_some(), "{frame}");
+    }
+    drop(s);
+    stop(&dir);
+}
+
+#[test]
+fn a_run_in_a_project_with_errors_is_refused() {
+    let src = "module app\n\nfunction main() -> Unit\n{\n  const n: I64 = \"text\"\n}\n";
+    let dir = project_dir(&[("app.rift", src)]);
+    let mut s = Session::start(&dir, "agent");
+    let (is_error, text) = s.tool_text("rift_run", "{}");
+    assert!(is_error, "{text}");
+    assert!(text.contains("fix them before running"), "{text}");
+    drop(s);
+    stop(&dir);
+}
