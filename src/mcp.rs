@@ -11,7 +11,15 @@ use crate::tools;
 
 const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Rift is a programming language for AI agents. Call rift_guide before you write Rift code. Read definitions with rift_read or rift_context. Pass the revisions you read to rift_edit. Use dry_run to see the errors a change causes before you commit it.";
+const INSTRUCTIONS: &str = "Rift is a programming language for AI agents. The guide below describes the whole language. Read definitions with rift_read or rift_context. Pass the revisions you read to rift_edit. Use dry_run to see the errors a change causes before you commit it.";
+
+/// The server's instructions: the usage notes, then the whole guide. Clients put
+/// instructions in the system prompt, where the guide is the same for every session
+/// of this version and so can be prompt-cached, instead of arriving later as a tool
+/// result.
+fn instructions() -> String {
+    format!("{INSTRUCTIONS}\n\n{}", crate::GUIDE)
+}
 
 struct Session {
     root: PathBuf,
@@ -119,7 +127,7 @@ fn handle(session: &mut Session, msg: &Json) -> Option<Json> {
                         ("version".into(), Json::Str(crate::VERSION.into())),
                     ]),
                 ),
-                ("instructions".into(), Json::Str(INSTRUCTIONS.into())),
+                ("instructions".into(), Json::Str(instructions())),
             ]))
         }
         "ping" => Ok(Json::Object(Vec::new())),

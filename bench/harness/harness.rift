@@ -166,7 +166,7 @@ effects { fs, env, process, clock }
   const agent = if s.agent == "solution" {
     copy_solution(task_dir + "/solution/" + r.lang, work)?
   } else {
-    process_run_in(work, "env", list_concat<Text>(["PATH=" + path, "timeout", text_of_int(s.timeout_seconds), "claude", "-p", prompt, "--output-format", "json", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence", "--allowedTools"], allowed_tools(r.lang)))?
+    process_run_in(work, "env", list_concat<Text>(list_concat<Text>(["PATH=" + path, "timeout", text_of_int(s.timeout_seconds), "claude", "-p", prompt, "--output-format", "json", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence"], system_prompt(s, r.lang)?), list_concat<Text>(["--allowedTools"], allowed_tools(r.lang))))?
   }
   const seconds = f64_of_int(now_ms() - started) / 1000.0
   copy_into(task_dir + "/oracle/" + r.lang, work)?
@@ -215,9 +215,24 @@ effects { process }
   return Ok(())
 }
 
+/// For Rift, the guide as an appended system prompt: the same text in every run, so
+/// it is prompt-cached after the first instead of read as a tool result each time.
+function system_prompt(s: Settings, lang: Text) -> Result<List<Text>, Text>
+effects { process }
+{
+  if lang != "rift" {
+    return Ok([])
+  }
+  const out = process_run(s.rift_bin + "/rift", ["guide"])?
+  if out.status != 0 {
+    return Err("cannot read the guide: " + out.stderr)
+  }
+  return Ok(["--append-system-prompt", out.stdout])
+}
+
 function language_note(lang: Text) -> Text {
   match lang {
-    "rift" => return "The project is written in Rift, a language you may not know. Run `rift guide` first: it describes the whole language. Check the code with `rift check .`. Run a function with no parameters with `rift run . --entry module.function`."
+    "rift" => return "The project is written in Rift, described by the guide in your instructions. Check the code with `rift check .`. Run a function with no parameters with `rift run . --entry module.function`."
     _ => return "The project is strict TypeScript. Type-check it with `tsc -p .`. Run a file with `node --experimental-strip-types FILE.ts`."
   }
 }
