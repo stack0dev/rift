@@ -34,10 +34,7 @@ fn round_trip(texts: &[&str]) -> Vec<String> {
             format!("  print(show({quoted}))")
         })
         .collect();
-    run(&body.join("\n"))
-        .lines()
-        .map(str::to_string)
-        .collect()
+    run(&body.join("\n")).lines().map(str::to_string).collect()
 }
 
 #[test]

@@ -122,7 +122,7 @@ impl Reader<'_> {
     }
 
     fn value(&mut self, depth: usize) -> Result<Json, String> {
-        if depth > MAX_DEPTH {
+        if depth >= MAX_DEPTH {
             return Err("JSON is nested too deeply".into());
         }
         self.ws();

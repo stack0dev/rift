@@ -1,0 +1,185 @@
+//! Tests from the JSON review.
+
+mod common;
+
+use common::*;
+use rift::host::{LiveHost, Trace, TraceEntry, read_trace, write_trace};
+use rift::json;
+use rift::json_value;
+use rift::value::Value;
+use rift::vm::{self, Limits};
+
+fn run(body: &str) -> String {
+    let src = format!("module t\nfunction main() -> Unit\neffects {{ io }}\n{{\n{body}\n}}\n");
+    let ws = build(&[("t.rift", &src)]);
+    let errors: Vec<_> = diags_of(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
+    assert!(errors.is_empty(), "the program has errors: {errors:#?}");
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    vm::run(
+        &ws,
+        ws.lookup("t", "main").unwrap(),
+        Vec::new(),
+        &mut host,
+        Limits::default(),
+    )
+    .unwrap();
+    drop(host);
+    String::from_utf8(out).unwrap()
+}
+
+fn parsed(text: &str) -> Value {
+    match json_value::parse(text) {
+        Value::Variant(0, Some(fields)) => fields[0].clone(),
+        other => panic!("parse failed for {text:?}: {other:?}"),
+    }
+}
+
+#[test]
+fn empty_containers_must_not_exceed_512_levels() {
+    let mut body = String::new();
+    for (open, close) in [("[", "]"), ("{\"k\":", "}")] {
+        for leaf in ["[]", "{}"] {
+            // 511 parents plus the empty leaf reach the documented limit.
+            let at_limit = format!("{}{leaf}{}", open.repeat(511), close.repeat(511));
+            assert!(json::parse(&at_limit).is_ok());
+            let too_deep = format!("{}{leaf}{}", open.repeat(512), close.repeat(512));
+            let mut quoted = String::new();
+            json::string(&mut quoted, &too_deep);
+            body.push_str(&format!(
+                "match json_parse({quoted}) {{\n  Ok(_) => print(\"accepted\")\n  Err(_) => print(\"rejected\")\n}}\n"
+            ));
+        }
+    }
+    assert_eq!(run(&body), "rejected\nrejected\nrejected\nrejected\n");
+}
+
+#[test]
+fn number_tags_and_float_bits_survive_text() {
+    for (text, expected) in [
+        ("-0", Value::variant(2, vec![Value::Int(0)])),
+        (
+            "9223372036854775807",
+            Value::variant(2, vec![Value::Int(i64::MAX)]),
+        ),
+        (
+            "-9223372036854775808",
+            Value::variant(2, vec![Value::Int(i64::MIN)]),
+        ),
+        (
+            "9223372036854775808",
+            Value::variant(3, vec![Value::F64(9223372036854775808.0)]),
+        ),
+        ("1e0", Value::variant(3, vec![Value::F64(1.0)])),
+    ] {
+        assert_eq!(parsed(text), expected, "{text}");
+    }
+    for f in [
+        0.0,
+        -0.0,
+        1.0,
+        f64::MAX,
+        f64::MIN,
+        f64::MIN_POSITIVE,
+        f64::from_bits(1),
+        0.1,
+    ] {
+        let text = json_value::to_text(&Value::variant(3, vec![Value::F64(f)]));
+        let Value::Variant(3, Some(fields)) = parsed(text.as_text()) else {
+            panic!("float tag was lost: {text:?}");
+        };
+        assert_eq!(fields[0].as_f64().to_bits(), f.to_bits());
+    }
+    for text in ["1e400", "-1e400", &"9".repeat(10000)] {
+        let Value::Variant(3, Some(fields)) = parsed(text) else {
+            panic!("expected Float");
+        };
+        assert!(fields[0].as_f64().is_infinite());
+    }
+}
+
+#[test]
+fn escapes_and_object_keys_keep_values_and_ascii_flags() {
+    for text in [
+        r#""\u0000\b\f\n\r\t\"\\\/""#,
+        r#""\u007f\u0080\ud800\udc00\udbff\udfff""#,
+        r#"{"\u00e9":"😀","ascii":"\u0001","\ud83d\ude00":false}"#,
+        r#"{"a":0,"\u0061":1,"z":2}"#,
+    ] {
+        let value = parsed(text);
+        let written = json_value::to_text(&value);
+        let (s, ascii) = written.as_text_ascii();
+        assert_eq!(ascii, s.is_ascii());
+        assert!(json::parse(s).is_ok());
+        assert_eq!(parsed(s), value);
+    }
+    assert_eq!(
+        parsed(r#""\ud83d\ude00""#),
+        Value::variant(4, vec![Value::text("😀")])
+    );
+    assert_eq!(
+        json_value::to_text(&parsed(r#"{"a":0,"\u0061":1,"z":2}"#)).as_text(),
+        r#"{"a":1,"z":2}"#
+    );
+}
+
+#[test]
+fn invalid_grammar_is_rejected_without_panics() {
+    for text in [
+        "00",
+        "-01",
+        ".1",
+        "1.",
+        "1e+",
+        "1e-",
+        "--1",
+        "NaN",
+        "Infinity",
+        "[0,]",
+        "{\"a\":0,}",
+        "[true false]",
+        "truefalse",
+        "/*x*/0",
+        "0\u{b}",
+        r#""\u+041""#,
+        r#""\u-041""#,
+        r#""\u００００""#,
+        r#""\é""#,
+        r#""\ud800\u0041""#,
+    ] {
+        assert!(json::parse(text).is_err(), "accepted {text:?}");
+        assert!(matches!(json_value::parse(text), Value::Variant(1, _)));
+    }
+    for c in 0..32u8 {
+        let text = format!("\"{}\"", char::from(c));
+        assert!(json::parse(&text).is_err(), "accepted control {c}");
+    }
+}
+
+#[test]
+fn strict_reader_accepts_written_traces() {
+    let trace = Trace {
+        entry: "t.main".into(),
+        program: "review".into(),
+        entries: [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0]
+            .into_iter()
+            .map(|f| TraceEntry {
+                effect: "sample".into(),
+                args: vec![Value::F64(f), Value::text("\0\n\té😀")],
+                result: Ok(Value::Int(i64::MIN)),
+            })
+            .collect(),
+    };
+    let back = read_trace(&write_trace(&trace)).unwrap();
+    for (before, after) in trace.entries.iter().zip(&back.entries) {
+        assert_eq!(
+            before.args[0].as_f64().to_bits(),
+            after.args[0].as_f64().to_bits()
+        );
+        assert_eq!(before.args[1], after.args[1]);
+        assert_eq!(before.result, after.result);
+    }
+}
