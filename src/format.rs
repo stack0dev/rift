@@ -16,48 +16,69 @@ use crate::parser::split_file;
 use crate::span::Span;
 
 /// Formats a whole file: the `module` and `import` lines, then each definition, with one
-/// blank line between them.
+/// blank line between them. Returns the input unchanged if any part does not lex or the
+/// result would split into definitions differently.
 pub fn format_file(text: &str) -> String {
     format_file_on(text, 1)
 }
 
 /// `format_file` on up to `threads` threads; definitions are formatted in parallel.
 pub fn format_file_on(text: &str, threads: usize) -> String {
+    try_file(text, threads).unwrap_or_else(|| text.to_string())
+}
+
+/// Formats one definition and ends it with a newline, as the store keeps it. Returns
+/// the input unchanged if it cannot be formatted safely.
+pub fn format_def(text: &str) -> String {
+    format_file(text)
+}
+
+fn try_file(text: &str, threads: usize) -> Option<String> {
     let split = split_file(text);
     let mut ranges = Vec::with_capacity(split.defs.len() + 1);
     ranges.push(split.preamble.clone());
     ranges.extend(split.defs.iter().cloned());
-    let parts = par_map(&ranges, threads, |_, r| format_chunk(&text[r.clone()]));
-    let mut out = parts
+    let parts: Vec<String> = par_map(&ranges, threads, |_, r| try_chunk(&text[r.clone()]))
         .into_iter()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n");
+        .collect::<Option<_>>()?;
+    let (preamble, defs) = parts.split_first().expect("the preamble is always there");
+    let mut out = String::with_capacity(text.len());
+    for p in std::iter::once(preamble).chain(defs) {
+        if p.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(p);
+    }
     if !out.is_empty() {
         out.push('\n');
     }
-    // The definitions must split the same way after formatting.
+    // The result must split at the same places: the same preamble and the same
+    // definitions, each exactly as formatted.
     let again = split_file(&out);
-    if again.defs.len() != split.defs.len() {
-        return text.to_string();
-    }
-    out
+    let same = again.defs.len() == defs.len()
+        && out[again.preamble.clone()].trim_end() == preamble.as_str()
+        && again
+            .defs
+            .iter()
+            .zip(defs)
+            .all(|(r, d)| out[r.clone()].trim_end() == d.as_str());
+    same.then_some(out)
 }
 
-/// Formats one definition, or a preamble. Returns the text without a final newline, or
-/// the input trimmed of its final blank lines if the input does not lex.
+/// Formats one definition, or a preamble, without its final newline. Returns `None` if
+/// the text does not lex or formatting would change it beyond layout.
+fn try_chunk(text: &str) -> Option<String> {
+    let out = layout(text)?;
+    same_program(text, &out).then_some(out)
+}
+
+/// Formats one definition or preamble without a final newline, or returns the input
+/// unchanged if that cannot be done safely.
 pub fn format_chunk(text: &str) -> String {
-    match layout(text) {
-        Some(out) if same_program(text, &out) => out,
-        _ => text.trim_end().to_string(),
-    }
-}
-
-/// Formats one definition and ends it with a newline, as the store keeps it.
-pub fn format_def(text: &str) -> String {
-    let mut out = format_chunk(text);
-    out.push('\n');
-    out
+    try_chunk(text).unwrap_or_else(|| text.to_string())
 }
 
 enum Item {
@@ -161,54 +182,47 @@ fn is_closer(t: Tok) -> bool {
 }
 
 /// Marks the `<` and `>` tokens that enclose type arguments, as in `List<I64>` or
-/// `first<T>(xs)`. Every other `<` and `>` is a comparison.
+/// `first<T>(xs)`. Every other `<` and `>` is a comparison. One pass: a `<` after a name
+/// opens a candidate list; a token that cannot appear in type arguments ends every open
+/// candidate.
 fn generic_angles(text: &str, toks: &[Token]) -> Vec<bool> {
     let mut out = vec![false; toks.len()];
     let word = |i: usize| &text[toks[i].span.start as usize..toks[i].span.end as usize];
+    // (index of `<`, index of the enclosing candidate `<`)
+    let mut open: Vec<(usize, Option<usize>)> = Vec::new();
+    // Matched pairs with their enclosing pair, by the index of `<`.
+    let mut pairs: Vec<(usize, usize, Option<usize>)> = Vec::new();
     for i in 0..toks.len() {
-        if toks[i].tok != Tok::Lt || i == 0 || toks[i - 1].tok != Tok::Ident {
-            continue;
-        }
-        let Some(close) = type_args_end(toks, i) else {
-            continue;
-        };
-        let after = toks.get(close + 1);
-        let type_name = word(i - 1).starts_with(|c: char| c.is_ascii_uppercase());
-        let call_or_record =
-            after.is_some_and(|t| matches!(t.tok, Tok::LParen | Tok::LBrace) && !t.nl_before);
-        if type_name || call_or_record {
-            mark_angles(toks, i, close, &mut out);
-        }
-    }
-    out
-}
-
-/// If a list of type arguments starts at the `<` at `open`, returns the index of its `>`.
-fn type_args_end(toks: &[Token], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = open;
-    loop {
-        match toks.get(i)?.tok {
-            Tok::Lt => depth += 1,
+        match toks[i].tok {
+            Tok::Lt if i > 0 && toks[i - 1].tok == Tok::Ident => {
+                let parent = open.last().map(|(o, _)| *o);
+                open.push((i, parent));
+            }
             Tok::Gt => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
+                if let Some((o, parent)) = open.pop() {
+                    pairs.push((o, i, parent));
                 }
             }
             Tok::Ident | Tok::Comma | Tok::Dot => {}
-            _ => return None,
-        }
-        i += 1;
-    }
-}
-
-fn mark_angles(toks: &[Token], open: usize, close: usize, out: &mut [bool]) {
-    for i in open..=close {
-        if matches!(toks[i].tok, Tok::Lt | Tok::Gt) {
-            out[i] = true;
+            _ => open.clear(),
         }
     }
+    // Outer pairs first, so an inner pair knows whether it sits in type arguments.
+    pairs.sort_unstable_by_key(|p| p.0);
+    let mut generic_open: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    for (o, c, parent) in pairs {
+        let after = toks.get(c + 1);
+        let type_name = word(o - 1).starts_with(|ch: char| ch.is_ascii_uppercase());
+        let call_or_record =
+            after.is_some_and(|t| matches!(t.tok, Tok::LParen | Tok::LBrace) && !t.nl_before);
+        let inside = parent.is_some_and(|p| generic_open.contains(&p));
+        if type_name || call_or_record || inside {
+            generic_open.insert(o);
+            out[o] = true;
+            out[c] = true;
+        }
+    }
+    out
 }
 
 /// Whether `-` or `!` at `i` is a prefix operator.

@@ -175,9 +175,7 @@ impl Dir {
             flags |= libc::O_CREAT;
         }
         let f = self.open_at(name, flags)?;
-        if !f.metadata()?.file_type().is_file() {
-            return Err(io::Error::other(format!("`{name}` is not a regular file")));
-        }
+        check_regular(&f, name, write)?;
         // Back to blocking reads and writes.
         // SAFETY: valid descriptor.
         unsafe {
@@ -195,9 +193,7 @@ impl Dir {
             name,
             libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_NONBLOCK,
         )?;
-        if !f.metadata()?.file_type().is_file() {
-            return Err(io::Error::other(format!("`{name}` is not a regular file")));
-        }
+        check_regular(&f, name, true)?;
         Ok(f)
     }
 
@@ -275,10 +271,26 @@ impl Dir {
     }
 }
 
+/// Refuses anything but a regular file. A file opened for writing must also have one
+/// name: a hard link from outside the project would let a write reach that file.
+fn check_regular(f: &File, name: &str, write: bool) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = f.metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::other(format!("`{name}` is not a regular file")));
+    }
+    if write && meta.nlink() > 1 {
+        return Err(io::Error::other(format!(
+            "`{name}` has more than one name (a hard link); Rift does not write to it"
+        )));
+    }
+    Ok(())
+}
+
 /// Holds an exclusive lock on a file for as long as it lives. The lock ends when the
 /// process ends, so a crash never leaves the project locked.
 pub struct Lock {
-    _file: File,
+    file: File,
 }
 
 impl Lock {
@@ -294,6 +306,19 @@ impl Lock {
                 Err(e)
             };
         }
-        Ok(Some(Lock { _file: f }))
+        Ok(Some(Lock { file: f }))
+    }
+
+    /// Whether `name` in `dir` is still the file this lock holds. Another process can
+    /// remove or replace the name; then a new lock on it would not exclude this one.
+    pub fn still_held(&self, dir: &Dir, name: &str) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let ours = self.file.metadata()?;
+        let now = match dir.open_regular(name, false, false) {
+            Ok(f) => f.metadata()?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        Ok(ours.ino() == now.ino() && ours.dev() == now.dev())
     }
 }

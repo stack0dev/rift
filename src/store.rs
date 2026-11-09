@@ -949,12 +949,22 @@ impl Workspace {
     }
 }
 
+/// A definition's diagnostics. Lints are left out while the definition has any error,
+/// wherever the error comes from.
 fn entry_diags(e: &DefEntry) -> impl Iterator<Item = &Diag> {
+    let has_error = !e.parse_diags.is_empty()
+        || !e.reg_diags.is_empty()
+        || !e.iface_diags.is_empty()
+        || e.body_diags.iter().any(|d| !is_lint(d.code));
     e.parse_diags
         .iter()
         .chain(&e.reg_diags)
         .chain(&e.iface_diags)
-        .chain(&e.body_diags)
+        .chain(
+            e.body_diags
+                .iter()
+                .filter(move |d| !has_error || !is_lint(d.code)),
+        )
 }
 
 #[derive(Clone, Debug, PartialEq)]

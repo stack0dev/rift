@@ -105,9 +105,10 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
         if hidden {
             continue;
         }
-        if p.is_dir() {
+        let kind = std::fs::symlink_metadata(&p)?.file_type();
+        if kind.is_dir() {
             collect_files(&p, out)?;
-        } else if p.extension().is_some_and(|e| e == "rift") {
+        } else if kind.is_file() && p.extension().is_some_and(|e| e == "rift") {
             out.push(p);
         }
     }
@@ -394,11 +395,92 @@ fn cmd_bench(raw: &[String]) -> Result<ExitCode, String> {
     })
 }
 
+/// The files `rift fmt` works on: an open directory for each argument, and each file as
+/// (directory, path relative to it, path to show). Links are not followed.
+#[allow(clippy::type_complexity)]
+fn fmt_files(
+    positional: &[String],
+) -> Result<(Vec<rift::fsafe::Dir>, Vec<(usize, String, String)>), String> {
+    use rift::fsafe::Dir;
+    let args = if positional.is_empty() {
+        vec![".".to_string()]
+    } else {
+        positional.to_vec()
+    };
+    let mut roots = Vec::new();
+    let mut files = Vec::new();
+    for arg in &args {
+        let path = Path::new(arg);
+        let meta =
+            std::fs::symlink_metadata(path).map_err(|e| format!("cannot read `{arg}`: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "`{arg}` is a symbolic link; Rift does not follow links"
+            ));
+        }
+        if meta.is_dir() {
+            let dir = Dir::open(path).map_err(|e| format!("cannot open `{arg}`: {e}"))?;
+            let mut rels = Vec::new();
+            let mut stack = vec![String::new()];
+            while let Some(sub) = stack.pop() {
+                let entries = std::fs::read_dir(path.join(&sub))
+                    .map_err(|e| format!("cannot read `{arg}/{sub}`: {e}"))?;
+                for entry in entries {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name == "target" {
+                        continue;
+                    }
+                    let kind = entry.file_type().map_err(|e| e.to_string())?;
+                    let rel = if sub.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{sub}/{name}")
+                    };
+                    if kind.is_dir() {
+                        stack.push(rel);
+                    } else if kind.is_file() && name.ends_with(".rift") {
+                        rels.push(rel);
+                    }
+                }
+            }
+            rels.sort();
+            let r = roots.len();
+            roots.push(dir);
+            for rel in rels {
+                let shown = path.join(&rel).display().to_string();
+                files.push((r, rel, shown));
+            }
+        } else {
+            let parent = match path.parent() {
+                Some(p) if !p.as_os_str().is_empty() => p,
+                _ => Path::new("."),
+            };
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or(format!("`{arg}` is not a file name"))?;
+            let dir = Dir::open(parent).map_err(|e| format!("cannot open `{arg}`: {e}"))?;
+            roots.push(dir);
+            files.push((roots.len() - 1, name.to_string(), arg.clone()));
+        }
+    }
+    Ok((roots, files))
+}
+
 fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
     let args = Args::parse(raw, &["threads"])?;
     let threads = args.num("threads", default_threads())?;
     let start = Instant::now();
-    let inputs = read_inputs(&args.positional)?;
+    let (roots, files) = fmt_files(&args.positional)?;
+    let mut inputs = Vec::with_capacity(files.len());
+    for (root, rel, shown) in &files {
+        let text = roots[*root]
+            .parent_of(rel, false)
+            .and_then(|(dir, name)| dir.read_text(name))
+            .map_err(|e| format!("cannot read `{shown}`: {e}"))?;
+        inputs.push((shown.clone(), text));
+    }
     let read = start.elapsed();
     // Many files: one file per task. One big file: its definitions in parallel.
     let (per_file, per_def) = if inputs.len() >= threads {
@@ -422,14 +504,25 @@ fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
             println!("{path}");
         }
     } else {
-        for (path, text) in &changed {
-            let tmp = format!("{path}.fmt-{}", std::process::id());
-            std::fs::write(&tmp, text)
-                .and_then(|_| std::fs::rename(&tmp, path))
-                .map_err(|e| {
-                    let _ = std::fs::remove_file(&tmp);
-                    format!("cannot write `{path}`: {e}")
-                })?;
+        for ((root, rel, shown), (before, after)) in files.iter().zip(inputs.iter().zip(&formatted))
+        {
+            if before.1 == *after {
+                continue;
+            }
+            // Through the directory handle: a link planted on the way or at the temporary
+            // name cannot send the write elsewhere.
+            let (dir, name) = roots[*root]
+                .parent_of(rel, false)
+                .map_err(|e| format!("cannot write `{shown}`: {e}"))?;
+            let tmp = format!("{name}.fmt-{}", std::process::id());
+            let written = dir
+                .create_fresh(&tmp)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, after.as_bytes()))
+                .and_then(|_| dir.rename(&tmp, name));
+            if let Err(e) = written {
+                let _ = dir.remove(&tmp);
+                return Err(format!("cannot write `{shown}`: {e}"));
+            }
         }
     }
     eprintln!(

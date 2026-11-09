@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
+use crate::lexer::Tok;
 use crate::span::Span;
 
 pub type SymbolId = u32;
@@ -865,31 +866,22 @@ struct Local<'a> {
     assigned: bool,
 }
 
-/// Whether `text` is one parenthesized expression: its first `(` closes at its end.
+/// Whether `text` is one parenthesized expression: its first `(` closes at its last
+/// token. Uses the lexer, so parentheses in comments and text literals do not count.
 fn wrapped_in_parens(text: &str) -> bool {
-    if !text.starts_with('(') {
+    let (toks, diags) = crate::lexer::lex(text);
+    let toks = &toks[..toks.len() - 1];
+    if !diags.is_empty() || toks.first().map(|t| t.tok) != Some(Tok::LParen) {
         return false;
     }
     let mut depth = 0usize;
-    let mut in_text = false;
-    let mut escaped = false;
-    for (i, c) in text.char_indices() {
-        if in_text {
-            match (escaped, c) {
-                (true, _) => escaped = false,
-                (false, '\\') => escaped = true,
-                (false, '"') => in_text = false,
-                _ => {}
-            }
-            continue;
-        }
-        match c {
-            '"' => in_text = true,
-            '(' => depth += 1,
-            ')' => {
+    for (i, t) in toks.iter().enumerate() {
+        match t.tok {
+            Tok::LParen => depth += 1,
+            Tok::RParen => {
                 depth -= 1;
                 if depth == 0 {
-                    return i == text.len() - 1;
+                    return i == toks.len() - 1;
                 }
             }
             _ => {}
@@ -1268,11 +1260,16 @@ impl<'a> BodyCk<'a> {
             o.kind,
             ExprKind::Name(_) | ExprKind::Call { .. } | ExprKind::Field(..) | ExprKind::Bool(_)
         ) || wrapped_in_parens(text);
-        let replacement = match (keep, simple) {
+        let mut replacement = match (keep, simple) {
             (true, _) => text.to_string(),
             (false, true) => format!("!{text}"),
             (false, false) => format!("!({text})"),
         };
+        // The comparison's own span includes its parentheses; keep the grouping.
+        let whole = &self.text[span.start as usize..span.end as usize];
+        if wrapped_in_parens(whole) && !wrapped_in_parens(&replacement) {
+            replacement = format!("({replacement})");
+        }
         self.lints.push(
             Diag::error(
                 "LNT004",

@@ -338,7 +338,14 @@ pub struct Project {
     unplaced: BTreeSet<String>,
     /// A journal entry is in the log but could not be appended to the journal.
     journal_behind: bool,
+    /// Set when Rift cannot tell whether a log record is on the disk: a failed write
+    /// could not be undone for certain. Nothing is written after that; the project must
+    /// be opened again, and recovery settles the outcome.
+    poisoned: std::cell::RefCell<Option<String>>,
 }
+
+/// Files in `.rift` that only Rift's own code writes. `write_rift_file` refuses them.
+const RESERVED: [&str; 4] = ["lock", "wal.log", "journal.jsonl", "state.json"];
 
 /// Records bigger than this together cause a checkpoint at the end of a commit.
 const WAL_LIMIT: u64 = 64 << 20;
@@ -400,7 +407,7 @@ impl Drop for Project {
     fn drop(&mut self) {
         // Best effort. The log keeps every commit until a checkpoint succeeds, and a
         // missing state file only makes the next load hand out new revisions.
-        if self.ready {
+        if self.ready && self.poisoned.borrow().is_none() {
             let _ = self.save();
         }
     }
@@ -506,6 +513,7 @@ impl Project {
             pending: BTreeSet::new(),
             unplaced: BTreeSet::new(),
             journal_behind: false,
+            poisoned: std::cell::RefCell::new(None),
         };
         p.recover()?;
         let saved = p.read_state();
@@ -666,14 +674,33 @@ impl Project {
                 && !text.is_empty()
                 && !known[rel].contains(&h)
             {
-                let copy = format!("recovered/{tag}/{rel}");
                 let keep_err = |e: std::io::Error| format!("cannot keep a copy of {rel}: {e}");
-                let (cdir, cname) = self.rift.parent_of(&copy, true).map_err(keep_err)?;
-                let file = cdir.create_fresh(cname).map_err(keep_err)?;
-                (&file).write_all(text).map_err(keep_err)?;
-                wal::flush(&file).map_err(keep_err)?;
-                self.rift.flush_path(&copy).map_err(keep_err)?;
-                wal::barrier(&file).map_err(keep_err)?;
+                let base = format!("recovered/{tag}/{rel}");
+                let (cdir, cname) = self.rift.parent_of(&base, true).map_err(keep_err)?;
+                // An earlier, interrupted recovery may have kept another version already.
+                // Every version keeps its own name; none is replaced.
+                let mut n = 0;
+                let saved = loop {
+                    let name = if n == 0 {
+                        cname.to_string()
+                    } else {
+                        format!("{cname}.{n}")
+                    };
+                    match cdir.kind(&name).map_err(keep_err)? {
+                        None => break Some(name),
+                        Some(Kind::File) if cdir.read(&name).map_err(keep_err)? == *text => {
+                            break None;
+                        }
+                        _ => n += 1,
+                    }
+                };
+                if let Some(name) = saved {
+                    let file = cdir.create_new(&name).map_err(keep_err)?;
+                    (&file).write_all(text).map_err(keep_err)?;
+                    wal::flush(&file).map_err(keep_err)?;
+                    self.rift.flush_path(&base).map_err(keep_err)?;
+                    wal::barrier(&file).map_err(keep_err)?;
+                }
                 kept.push(rel.to_string());
             }
             let tmp = tmp_name(name, tag);
@@ -712,10 +739,7 @@ impl Project {
         }
         let journal = match self.rift.kind("journal.jsonl").map_err(|e| e.to_string())? {
             None => String::new(),
-            Some(_) => self
-                .rift
-                .read_text("journal.jsonl")
-                .map_err(|e| format!("cannot read the journal: {e}"))?,
+            Some(_) => self.read_journal()?,
         };
         let logged: HashSet<String> = journal
             .lines()
@@ -730,6 +754,39 @@ impl Project {
             }
         }
         self.journal_behind = false;
+        Ok(())
+    }
+
+    /// The journal as text. A crash can cut a line in the middle of a character; that
+    /// line does not parse and is skipped like any other broken line.
+    fn read_journal(&self) -> Result<String, String> {
+        let bytes = self
+            .rift
+            .read("journal.jsonl")
+            .map_err(|e| format!("cannot read the journal: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Fails if Rift may no longer write: the outcome of a commit is unknown, or another
+    /// process removed or replaced `.rift/lock`.
+    fn guard(&self) -> Result<(), String> {
+        if let Some(why) = self.poisoned.borrow().as_ref() {
+            return Err(format!(
+                "{why}; Rift stopped writing to this project. Open it again (restart the daemon) so recovery can settle the outcome."
+            ));
+        }
+        let held = match &self.lock {
+            Some(lock) => lock
+                .still_held(&self.rift, "lock")
+                .map_err(|e| format!("cannot check `.rift/lock`: {e}"))?,
+            None => false,
+        };
+        if !held {
+            return Err(
+                "`.rift/lock` was removed or replaced, so another process may write this project; Rift stopped writing. Open the project again."
+                    .into(),
+            );
+        }
         Ok(())
     }
 
@@ -749,6 +806,7 @@ impl Project {
         write_file: impl FnMut(usize, &mut dyn std::io::Write) -> std::io::Result<u64>,
     ) -> Result<u64, String> {
         use std::io::{Seek, SeekFrom};
+        self.guard()?;
         let created = self
             .rift
             .kind("wal.log")
@@ -758,8 +816,18 @@ impl Project {
             .rift
             .open_regular("wal.log", true, true)
             .map_err(|e| format!("cannot open the log: {e}"))?;
+        // Cuts the log back and makes that durable. If even that fails, a complete
+        // record may survive on the disk, and recovery would apply it; the outcome is
+        // unknown, so the project stops writing.
         let fail = |f: &fs::File, e: String| {
-            let _ = f.set_len(self.wal_len);
+            if let Err(undo) = f.set_len(self.wal_len).and_then(|_| wal::barrier(f)) {
+                let why =
+                    format!("a commit failed ({e}) and could not be undone for certain ({undo})");
+                *self.poisoned.borrow_mut() = Some(why.clone());
+                return Err(format!(
+                    "{why}; the commit may still apply when the project is opened again"
+                ));
+            }
             Err(format!("cannot write the log: {e}"))
         };
         // Anything after `wal_len` is left from a write that failed.
@@ -807,6 +875,7 @@ impl Project {
     /// to them, and the journal, then empties the log. After this, the log is not needed
     /// to recover them. On any failure the log stays as it is.
     pub fn checkpoint(&mut self) -> Result<(), String> {
+        self.guard()?;
         if self.wal_len == 0 {
             return Ok(());
         }
@@ -887,7 +956,7 @@ impl Project {
     /// The highest snapshot in the journal. Entries can be out of order: an entry that
     /// could not be appended at first is appended later.
     fn last_journal_snapshot(&self) -> u64 {
-        let Ok(text) = self.rift.read_text("journal.jsonl") else {
+        let Ok(text) = self.read_journal() else {
             return 0;
         };
         text.lines()
@@ -1062,8 +1131,15 @@ impl Project {
             .map_err(|e| format!("cannot read {rel}: {e}"))
     }
 
-    /// Writes a new file at `rel` inside `.rift`, replacing any file there.
+    /// Writes a new file at `rel` inside `.rift`, replacing any file there. Rift's own
+    /// files (the lock, log, journal, and state) are refused.
     pub fn write_rift_file(&self, rel: &str, bytes: &[u8]) -> Result<(), String> {
+        let top = rel.split('/').next().unwrap_or("");
+        if RESERVED.contains(&top) || top.starts_with("state.json") || top == "recovered" {
+            return Err(format!(
+                "`.rift/{rel}` belongs to Rift and cannot be written"
+            ));
+        }
         safe_join(&self.root, &format!(".rift/{rel}"), true)?;
         self.rift
             .parent_of(rel, true)
@@ -1093,7 +1169,7 @@ impl Project {
             match self.resolve(&name) {
                 Some(id) => {
                     // Blank lines after a definition are spacing, not part of it.
-                    let h = hash(self.ws.def_text(id).trim_end());
+                    let h = hash(body_of(self.ws.def_text(id)));
                     if self.def_hashes.get(&name) != Some(&h) {
                         self.def_hashes.insert(name.clone(), h);
                         self.revisions.insert(name, self.snapshot);
@@ -1535,7 +1611,11 @@ impl Project {
             Ok(p) => p,
             Err(e) => {
                 applied.roll_back(self);
-                result.reason = Some(format!("{e}; nothing was changed"));
+                result.reason = Some(if self.poisoned.borrow().is_some() {
+                    e
+                } else {
+                    format!("{e}; nothing was changed")
+                });
                 return Ok(result);
             }
         };
@@ -1959,7 +2039,7 @@ impl Project {
     pub fn migrations(&self) -> Vec<Migration> {
         // Who made each old version, from the journal.
         let mut made: HashMap<String, (String, u64)> = HashMap::new();
-        if let Ok(text) = self.rift.read_text("journal.jsonl") {
+        if let Ok(text) = self.read_journal() {
             for line in text.lines() {
                 let Ok(entry) = json::parse(line) else {
                     continue;
@@ -2345,7 +2425,7 @@ impl Project {
                 let normalize = changed.contains(&path);
                 let mut text = preamble;
                 if normalize && !chunks.is_empty() && !text.trim_end().is_empty() {
-                    text.truncate(text.trim_end().len());
+                    text.truncate(body_of(&text).len());
                     text.push_str("\n\n");
                 }
                 let n = chunks.len();
@@ -2517,17 +2597,30 @@ fn formatted(op: Op) -> Op {
     }
 }
 
+/// The text without the whitespace that follows its last token or comment. A text that
+/// does not lex keeps everything but trailing blank lines: its trailing spaces may be
+/// inside an unfinished text literal.
+fn body_of(text: &str) -> &str {
+    if crate::lexer::lex(text).1.is_empty() {
+        text.trim_end()
+    } else {
+        text.trim_end_matches('\n')
+    }
+}
+
 /// A definition followed by one blank line, or by one newline when it ends the file.
 fn spaced(text: &str, last: bool) -> String {
-    let mut t = text.trim_end().to_string();
+    let mut t = body_of(text).to_string();
     t.push_str(if last { "\n" } else { "\n\n" });
     t
 }
 
-/// Whether `text` already ends the way `spaced` would end it.
+/// Whether `text` already ends the way `spaced` would end it. Checked without lexing
+/// first, since nearly every definition passes.
 fn is_spaced(text: &str, last: bool) -> bool {
+    let want = if last { "\n" } else { "\n\n" };
     let body = text.trim_end().len();
-    &text[body..] == if last { "\n" } else { "\n\n" }
+    &text[body..] == want || text.len() == body_of(text).len() + want.len()
 }
 
 fn separated(text: &str) -> String {
