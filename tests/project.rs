@@ -22,6 +22,9 @@ fn project_dir(files: &[(&str, &str)]) -> PathBuf {
         std::process::id(),
         N.fetch_add(1, Ordering::SeqCst)
     ));
+    // A directory left by an earlier run whose process had the same id would carry its
+    // `.rift` state into this test.
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     for (path, text) in files {
         let p = dir.join(path);
