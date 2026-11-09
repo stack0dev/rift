@@ -11,7 +11,7 @@ use crate::json_value;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
-use crate::value::{Key, Map, Value};
+use crate::value::{Callee, Func, Key, Map, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
@@ -215,6 +215,36 @@ fn call_extern(
             list.make_mut().sort_by(|a, b| order(ws, elem, a, b));
             Ok(Value::List(list))
         }
+        "list_sort_by_keys" => {
+            let key_ty = types
+                .get(1)
+                .expect("the checker records list_sort_by_keys's types");
+            let keys = args
+                .pop()
+                .expect("list_sort_by_keys takes two values")
+                .into_list();
+            let items = args
+                .pop()
+                .expect("list_sort_by_keys takes two values")
+                .into_list();
+            if keys.len() != items.len() {
+                return Err(format!(
+                    "list_sort_by_keys needs one key per item, but has {} keys for {} items",
+                    keys.len(),
+                    items.len()
+                ));
+            }
+            let mut order: Vec<usize> = (0..items.len()).collect();
+            // Stable: items with equal keys keep their order.
+            order.sort_by(|&a, &b| self::order(ws, key_ty, &keys[a], &keys[b]));
+            Ok(Value::List(
+                order
+                    .into_iter()
+                    .map(|i| items[i].clone())
+                    .collect::<Vec<_>>()
+                    .into(),
+            ))
+        }
         "list_contains" => Ok(Value::Bool(args[0].as_list().contains(&args[1]))),
         "list_index_of" => Ok(match args[0].as_list().iter().position(|v| *v == args[1]) {
             Some(i) => Value::variant(0, vec![Value::Int(i as i64)]),
@@ -352,6 +382,11 @@ fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
     }
 }
 
+/// Whether `func` is a prelude function the runtime implements.
+fn is_extern(ws: &Workspace, func: SymbolId) -> bool {
+    matches!(&ws.ifaces[func as usize], Some(Iface::Function(sig)) if sig.is_extern)
+}
+
 /// The position `index` in a list of `len` elements, or the error that stops the program.
 fn in_list(index: i64, len: usize) -> Result<usize, String> {
     if index < 0 || index as u64 >= len as u64 {
@@ -392,6 +427,9 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
         (Ty::Result(_, b), Value::Variant(1, Some(vals))) => {
             each(vals, std::slice::from_ref(b), &[])
         }
+        // A function value from outside the program is never accepted; no effect
+        // returns one.
+        (Ty::Fn(_), Value::Func(_)) => false,
         (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, v, t, depth + 1)),
         (Ty::Map(k, t), Value::Map(m)) => m
             .iter()
@@ -587,6 +625,53 @@ pub fn run(
                     fail!(format!("`{}` has no body", ws.qualified_name(func)));
                 };
                 let base = stack.len() - argc as usize;
+                stack.resize(base + chunk.nlocals as usize, Value::Unit);
+                let callee = Frame { chunk, pc: 0, base };
+                frames.push(std::mem::replace(&mut cur, callee));
+            }
+            Op::FuncRef(func) => {
+                stack.push(Value::Func(Func::new(Callee::Named(func), Vec::new())));
+            }
+            Op::MakeClosure { index, captures } => {
+                let held = stack.split_off(stack.len() - captures as usize);
+                let callee = Callee::Lambda {
+                    owner: cur.chunk.symbol,
+                    index,
+                };
+                stack.push(Value::Func(Func::new(callee, held)));
+            }
+            Op::CallValue(argc) => {
+                if frames.len() + 1 >= MAX_FRAMES {
+                    fail!(format!(
+                        "stack overflow: more than {MAX_FRAMES} nested calls"
+                    ));
+                }
+                let base = stack.len() - argc as usize;
+                let Value::Func(f) = stack.remove(base - 1) else {
+                    panic!(
+                        "called a value that is not a function; the checker should prevent this"
+                    );
+                };
+                let base = base - 1;
+                let chunk = match f.0.callee {
+                    Callee::Named(func) if is_extern(ws, func) => {
+                        let args = stack.split_off(base);
+                        match call_extern(ws, func, args, &[], host) {
+                            Ok(v) => stack.push(v),
+                            Err(m) => fail!(m),
+                        }
+                        continue;
+                    }
+                    Callee::Named(func) => match ws.chunk(func) {
+                        Some(chunk) => chunk,
+                        None => fail!(format!("`{}` has no body", ws.qualified_name(func))),
+                    },
+                    Callee::Lambda { owner, index } => match ws.chunk(owner) {
+                        Some(chunk) => chunk.lambdas[index as usize].clone(),
+                        None => fail!(format!("`{}` has no body", ws.qualified_name(owner))),
+                    },
+                };
+                stack.extend(f.0.captures.iter().cloned());
                 stack.resize(base + chunk.nlocals as usize, Value::Unit);
                 let callee = Frame { chunk, pc: 0, base };
                 frames.push(std::mem::replace(&mut cur, callee));

@@ -204,6 +204,41 @@ function identity<T>(value: T) -> T
 
 Calls must write the type arguments: `identity<I64>(5)`. Rift does not infer them.
 
+### Function values
+
+```rift
+function adder(n: I64) -> fn(I64) -> I64
+{
+  return fn(x: I64) -> I64 {
+    return x + n
+  }
+}
+
+const add2 = adder(2)
+const five = add2(3)
+const shown = list_map<I64, Text>([1, 2], text_of_int)
+const big = list_filter<I64>(items, fn(x: I64) -> Bool { return x > 10 })
+const log = fn(line: Text) -> Unit effects { io } {
+  print(line)
+}
+```
+
+- A function type is `fn(I64, Text) -> Bool`. A function with effects has them on
+  the same line: `fn(Text) -> Unit effects { io }`. An `effects` clause on the next
+  line belongs to the enclosing function's signature.
+- A function value is `fn(name: Type, ...) -> Type { ... }`, with the same body
+  rules as a function: it returns on every path, and its calls need its effects.
+- A function value can read the constants, parameters, and pattern bindings of the
+  code around it. It copies them when it is created. It cannot read or change a
+  `var` (`CLO001`); copy the value to a `const` first.
+- Call a function value in a variable or parameter: `f(x)`. Calling it needs its
+  effects.
+- A named function that is not generic is a value: `text_of_int`, `util.triple`. To
+  pass a generic function, wrap a call: `fn(x: I64) -> I64 { return identity<I64>(x) }`.
+- A function value with fewer effects fits where more are allowed.
+- Function values cannot be compared with `==`.
+- `break` and `continue` inside a function value affect only loops inside it.
+
 ### Effects
 
 A function that does I/O lists its effects. The effects are
@@ -424,6 +459,14 @@ extern function list_reverse<T>(items: List<T>) -> List<T>
 extern function list_insert<T>(items: List<T>, index: I64, item: T) -> List<T>
 extern function list_remove<T>(items: List<T>, index: I64) -> List<T>
 extern function list_range(start: I64, end: I64) -> List<I64>
+extern function list_sort_by_keys<T, K>(items: List<T>, keys: List<K>) -> List<T>
+
+function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U>
+function list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T>
+function list_fold<T, A>(items: List<T>, initial: A, f: fn(A, T) -> A) -> A
+function list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
+function list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
+function list_find<T>(items: List<T>, test: fn(T) -> Bool) -> Option<T>
 ```
 
 `list_slice` returns the elements from `start` up to, but not including, `end`.
@@ -439,6 +482,12 @@ Write the type argument in each call: `list_length<Text>(names)`.
 - `list_insert` puts the item at `index`, from 0 up to the length. `list_remove`
   removes the element at `index`.
 - `list_range(0, 3)` is `[0, 1, 2]`. Write `for i in list_range(0, n)` to count.
+- `list_sort_by_keys` sorts items by a key for each item; items with equal keys keep
+  their order. Build the keys with `list_map`:
+  `list_sort_by_keys<Person, I64>(people, list_map<Person, I64>(people, age_of))`.
+- `list_fold` combines from the first element: `list_fold<I64, I64>(xs, 0, add)` sums.
+- `list_any`, `list_all`, and `list_find` stop at the first element that decides the
+  answer.
 
 ```rift
 extern function map_empty<K, V>() -> Map<K, V>
@@ -544,6 +593,7 @@ These stop the program and print the call stack, innermost call first:
 - `random_below` with a limit of 0 or less, and `set_exit_status` outside 0 to 255.
 - A list index outside the list, in `items[i]` or `list_set`, and a `list_slice` range
   outside the list, and a `list_insert` or `list_remove` position outside the list.
+- `list_sort_by_keys` with a different number of keys and items.
 - A `text_slice` range outside the text, an empty separator in `text_split` or
   `text_replace`, an invalid code in `text_of_codes`, and `int_of_f64` with NaN or a
   number outside `I64`.
@@ -616,6 +666,7 @@ result that does not have the effect's return type stops the program with an err
 | EFF001 | Missing effect |
 | EFF002 | Unknown effect |
 | EFF003 | Effect listed twice |
+| CLO001 | Function value reads a `var` or changes a variable of the enclosing function |
 | MAT001 | `match` does not cover every case |
 | MAT002 | Pattern does not fit the value |
 | MAT003 | Case already covered |
@@ -641,7 +692,9 @@ result that does not have the effect's return type stops the program with an err
 These do not exist yet. Do not write them:
 
 - Tasks
-- Closures, function values, methods, traits, interfaces
+- Methods, traits, interfaces
+- Functions generic over effects: `list_map` and the other list functions that take a
+  function accept only functions without effects; use `for` to run effects
 - Exceptions; use `Result`
 - Mutable records or fields, references, pointers
 - Macros or code that runs at compile time

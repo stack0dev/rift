@@ -212,8 +212,49 @@ fn take_map_children(data: &mut MapData, work: &mut Vec<Value>) {
 fn is_container(v: &Value) -> bool {
     matches!(
         v,
-        Value::Record(_) | Value::Variant(_, Some(_)) | Value::List(_) | Value::Map(_)
+        Value::Record(_)
+            | Value::Variant(_, Some(_))
+            | Value::List(_)
+            | Value::Map(_)
+            | Value::Func(_)
     )
+}
+
+/// What a function value runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Callee {
+    /// A named function, which may be a prelude function.
+    Named(u32),
+    /// Function value `index` written inside definition `owner`.
+    Lambda { owner: u32, index: u32 },
+}
+
+#[derive(Debug)]
+pub struct FuncData {
+    pub callee: Callee,
+    /// The enclosing constants the body reads, copied when the value was created.
+    pub captures: Vec<Value>,
+}
+
+/// A function value. A closure can only capture values that existed before it, and
+/// values never change, so function values cannot form a cycle.
+#[derive(Clone, Debug)]
+pub struct Func(pub Arc<FuncData>);
+
+impl Func {
+    pub fn new(callee: Callee, captures: Vec<Value>) -> Func {
+        Func(Arc::new(FuncData { callee, captures }))
+    }
+}
+
+impl Drop for Func {
+    fn drop(&mut self) {
+        if let Some(data) = Arc::get_mut(&mut self.0) {
+            let mut work = Vec::new();
+            take_children(&mut data.captures, &mut work);
+            release(work);
+        }
+    }
 }
 
 /// Moves the containers in `items` onto `work`, leaving `Unit` in their place.
@@ -243,6 +284,11 @@ fn release(mut work: Vec<Value>) {
             Value::Map(mut m) => {
                 if let Some(data) = Arc::get_mut(&mut m.0) {
                     take_map_children(data, &mut work);
+                }
+            }
+            Value::Func(mut f) => {
+                if let Some(data) = Arc::get_mut(&mut f.0) {
+                    take_children(&mut data.captures, &mut work);
                 }
             }
             _ => {}
@@ -290,6 +336,7 @@ pub enum Value {
     Variant(u16, Option<Fields>),
     List(Items),
     Map(Map),
+    Func(Func),
 }
 
 impl PartialEq for Value {
@@ -303,6 +350,9 @@ impl PartialEq for Value {
             (Value::Record(a), Value::Record(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
+            // The checker does not let programs compare function values; this serves
+            // the runtime's own checks.
+            (Value::Func(a), Value::Func(b)) => Arc::ptr_eq(&a.0, &b.0),
             (Value::Variant(t, a), Value::Variant(u, b)) => {
                 t == u && a.as_deref().unwrap_or(&[]) == b.as_deref().unwrap_or(&[])
             }

@@ -23,15 +23,7 @@ pub fn last_reads(f: &FnDef, ann: &Annotations) -> HashSet<ExprId> {
     let Some(body) = &f.body else {
         return HashSet::new();
     };
-    let mut a = Analysis {
-        f,
-        ann,
-        loops: Vec::new(),
-        at_return: Live::new(),
-        record: true,
-        last: HashSet::new(),
-        heads: HashMap::new(),
-    };
+    let mut a = Analysis::new(f, ann);
     // `ensures` reads the parameters after `return`, so they stay live there.
     let mut ensured = Live::new();
     for &e in &f.ensures {
@@ -45,6 +37,14 @@ pub fn last_reads(f: &FnDef, ann: &Annotations) -> HashSet<ExprId> {
     for &r in f.requires.iter().rev() {
         live = a.expr(r, live);
     }
+    a.last
+}
+
+/// The last reads in the body of a function value written in `f`. Its parameters and
+/// captures are its own locals, and nothing is live when it returns.
+pub fn last_reads_in(f: &FnDef, ann: &Annotations, body: &Block) -> HashSet<ExprId> {
+    let mut a = Analysis::new(f, ann);
+    a.block(body, Live::new());
     a.last
 }
 
@@ -72,6 +72,18 @@ struct Analysis<'a> {
 }
 
 impl<'a> Analysis<'a> {
+    fn new(f: &'a FnDef, ann: &'a Annotations) -> Analysis<'a> {
+        Analysis {
+            f,
+            ann,
+            loops: Vec::new(),
+            at_return: Live::new(),
+            record: true,
+            last: HashSet::new(),
+            heads: HashMap::new(),
+        }
+    }
+
     fn ex(&self, id: ExprId) -> &'a Expr {
         &self.f.exprs[id.0 as usize]
     }
@@ -205,7 +217,10 @@ impl<'a> Analysis<'a> {
         match &self.ex(id).kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Text(_) | ExprKind::Bool(_) => out,
             ExprKind::Name(n) => {
-                if matches!(self.ann.res[id.0 as usize], Res::Variant(_)) {
+                if matches!(
+                    self.ann.res[id.0 as usize],
+                    Res::Variant(_) | Res::FuncRef(_)
+                ) {
                     return out;
                 }
                 let mut live = out;
@@ -215,10 +230,27 @@ impl<'a> Analysis<'a> {
                 live
             }
             ExprKind::Field(base, _) => match self.ann.res[id.0 as usize] {
-                Res::Variant(_) => out,
+                Res::Variant(_) | Res::FuncRef(_) => out,
                 _ => self.expr(*base, out),
             },
-            ExprKind::Call { args, .. } => self.exprs(args, out),
+            ExprKind::Call { callee, args, .. } => {
+                let live = self.exprs(args, out);
+                // A function value in a local is read before its arguments.
+                if matches!(self.ann.res[id.0 as usize], Res::CallValue) {
+                    self.expr(*callee, live)
+                } else {
+                    live
+                }
+            }
+            // Creating a function value reads its captures. Its body runs later, with
+            // its own copies, and is analyzed on its own.
+            ExprKind::Lambda(_) => {
+                let mut live = out;
+                if let Some(names) = self.ann.captures.get(&id.0) {
+                    live.extend(names.iter().map(|n| &**n));
+                }
+                live
+            }
             ExprKind::List(items) => self.exprs(items, out),
             ExprKind::Index(base, index) => {
                 let live = self.expr(*index, out);

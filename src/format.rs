@@ -274,8 +274,11 @@ fn space_between(toks: &[Token], generic: &[bool], p: usize, n: usize) -> bool {
         Tok::LBrace => return true,
         _ => {}
     }
-    let callable =
-        matches!(a, Tok::Ident | Tok::RParen | Tok::RBracket) || (a == Tok::Gt && generic[p]);
+    // `fn(` writes like a call: `fn(x: I64) -> I64`.
+    let callable = matches!(
+        a,
+        Tok::Ident | Tok::RParen | Tok::RBracket | Tok::Kw(Kw::Fn)
+    ) || (a == Tok::Gt && generic[p]);
     match b {
         Tok::LParen | Tok::LBracket => !callable,
         _ => true,

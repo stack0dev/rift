@@ -551,6 +551,9 @@ impl<'a> P<'a> {
     }
 
     fn type_expr_inner(&mut self) -> PResult<TypeExpr> {
+        if self.at(Tok::Kw(Kw::Fn)) {
+            return self.fn_type();
+        }
         let first = self.ident("a type")?;
         let (module, name) = if self.eat(Tok::Dot) {
             (Some(first), self.ident("a type name")?)
@@ -575,7 +578,105 @@ impl<'a> P<'a> {
             name,
             args,
             span: start.to(end),
+            func: None,
         })
+    }
+
+    /// `fn(I64, Text) -> Bool`, with `effects { ... }` on the same line.
+    fn fn_type(&mut self) -> PResult<TypeExpr> {
+        let kw = self.bump();
+        self.expect(Tok::LParen, "`(`")?;
+        let mut params = Vec::new();
+        while !self.at(Tok::RParen) {
+            self.room_for(params.len())?;
+            params.push(self.type_expr()?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        self.expect(Tok::Arrow, "`->` and a return type")?;
+        let ret = self.type_expr()?;
+        let mut end = ret.span;
+        let effects = match self.inline_effects()? {
+            Some((effects, close)) => {
+                end = close;
+                effects
+            }
+            None => Vec::new(),
+        };
+        Ok(TypeExpr {
+            module: None,
+            name: Ident {
+                text: "fn".into(),
+                span: kw.span,
+            },
+            args: Vec::new(),
+            span: kw.span.to(end),
+            func: Some(Box::new(FnTypeExpr {
+                params,
+                ret,
+                effects,
+            })),
+        })
+    }
+
+    /// `effects { a, b }` on the current line, and the span of its `}`. A clause on the
+    /// next line belongs to the enclosing function signature, not to a function type.
+    fn inline_effects(&mut self) -> PResult<Option<(Vec<Ident>, Span)>> {
+        let t = self.tok();
+        if t.tok != Tok::Kw(Kw::Effects) || t.nl_before {
+            return Ok(None);
+        }
+        self.bump();
+        self.expect(Tok::LBrace, "`{`")?;
+        let mut effects = Vec::new();
+        while !self.at(Tok::RBrace) {
+            self.room_for(effects.len())?;
+            effects.push(self.ident("an effect name")?);
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        let close = self.expect(Tok::RBrace, "`,` or `}`")?.span;
+        Ok(Some((effects, close)))
+    }
+
+    /// `fn(x: I64) -> Bool { ... }`, with `effects { ... }` after the return type.
+    fn lambda(&mut self) -> PResult<ExprId> {
+        let kw = self.bump();
+        self.expect(Tok::LParen, "`(`")?;
+        let mut params = Vec::new();
+        while !self.at(Tok::RParen) {
+            let n = self.ident("a parameter name")?;
+            self.expect(Tok::Colon, "`:` and a type")?;
+            self.room_for(params.len())?;
+            params.push((n, self.type_expr()?));
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        self.expect(Tok::RParen, "`,` or `)`")?;
+        self.expect(Tok::Arrow, "`->` and a return type")?;
+        let ret = self.type_expr()?;
+        let effects = match self.inline_effects()? {
+            Some((effects, _)) => effects,
+            None => Vec::new(),
+        };
+        if !self.at(Tok::LBrace) {
+            return Err(self.unexpected("`{` to start the function body"));
+        }
+        let body = self.block()?;
+        let span = kw.span.to(body.span);
+        self.push(
+            ExprKind::Lambda(Box::new(Lambda {
+                params,
+                ret,
+                effects,
+                body,
+            })),
+            span,
+        )
     }
 
     /// Parses `<T, U>` after a name. Restores the position and returns `None` when the
@@ -911,6 +1012,7 @@ impl<'a> P<'a> {
             name,
             args,
             span: ex.span,
+            func: None,
         })
     }
 
@@ -1019,6 +1121,7 @@ impl<'a> P<'a> {
     fn primary(&mut self, _nr: bool) -> PResult<ExprId> {
         let t = self.tok();
         let kind = match t.tok {
+            Tok::Kw(Kw::Fn) => return self.lambda(),
             Tok::Int => ExprKind::Int(self.int_value(t)?),
             Tok::Float => {
                 let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();

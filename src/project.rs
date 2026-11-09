@@ -2167,6 +2167,13 @@ impl Project {
             if let Some(body) = &f.body {
                 walk(body, &mut out);
             }
+            // Function values written in the body have their own parameters and locals.
+            for e in &f.exprs {
+                if let crate::ast::ExprKind::Lambda(l) = &e.kind {
+                    out.extend(l.params.iter().map(|(p, _)| p.text.to_string()));
+                    walk(&l.body, &mut out);
+                }
+            }
             if !f.ensures.is_empty() {
                 out.insert("result".into());
             }

@@ -157,6 +157,11 @@ extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
 /// `Bool`, `Text`, a number type, or a nominal type over one of those.
 extern function list_sort<T>(items: List<T>) -> List<T>
 
+/// The items in the ascending order of their keys: `keys[i]` is the key of `items[i]`.
+/// Items with equal keys keep their order. `K` must be `Bool`, `Text`, a number type, or
+/// a nominal type over one of those. Build the keys with `list_map`.
+extern function list_sort_by_keys<T, K>(items: List<T>, keys: List<K>) -> List<T>
+
 /// Whether an element equals `item`.
 extern function list_contains<T>(items: List<T>, item: T) -> Bool
 
@@ -220,3 +225,62 @@ extern function json_parse(text: Text) -> Result<Json, Text>
 
 /// Compact JSON text for a value. NaN and infinity become `null`.
 extern function json_text(value: Json) -> Text
+
+/// The result of `f` for each element, in order.
+function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U> {
+  var out: List<U> = []
+  for item in items {
+    out = list_push<U>(out, f(item))
+  }
+  return out
+}
+
+/// The elements for which `keep` returns true, in order.
+function list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T> {
+  var out: List<T> = []
+  for item in items {
+    if keep(item) {
+      out = list_push<T>(out, item)
+    }
+  }
+  return out
+}
+
+/// Combines the elements from the first to the last: `f(f(initial, a), b)` for `[a, b]`.
+function list_fold<T, A>(items: List<T>, initial: A, f: fn(A, T) -> A) -> A {
+  var total = initial
+  for item in items {
+    total = f(total, item)
+  }
+  return total
+}
+
+/// Whether `test` returns true for some element. Stops at the first one.
+function list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool {
+  for item in items {
+    if test(item) {
+      return true
+    }
+  }
+  return false
+}
+
+/// Whether `test` returns true for every element. Stops at the first false.
+function list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool {
+  for item in items {
+    if !test(item) {
+      return false
+    }
+  }
+  return true
+}
+
+/// The first element for which `test` returns true, or `None`.
+function list_find<T>(items: List<T>, test: fn(T) -> Bool) -> Option<T> {
+  for item in items {
+    if test(item) {
+      return Some(item)
+    }
+  }
+  return None
+}

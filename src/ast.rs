@@ -15,6 +15,24 @@ pub struct TypeExpr {
     pub name: Ident,
     pub args: Vec<TypeExpr>,
     pub span: Span,
+    /// A function type, `fn(I64) -> Bool effects { io }`. `name` is then `fn`.
+    pub func: Option<Box<FnTypeExpr>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FnTypeExpr {
+    pub params: Vec<TypeExpr>,
+    pub ret: TypeExpr,
+    pub effects: Vec<Ident>,
+}
+
+/// `fn(x: I64) -> Bool { return x > 0 }`: a function value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lambda {
+    pub params: Vec<(Ident, TypeExpr)>,
+    pub ret: TypeExpr,
+    pub effects: Vec<Ident>,
+    pub body: Block,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -233,6 +251,7 @@ pub enum ExprKind {
     List(Vec<ExprId>),
     /// `items[i]`.
     Index(ExprId, ExprId),
+    Lambda(Box<Lambda>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

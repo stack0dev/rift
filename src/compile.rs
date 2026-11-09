@@ -120,6 +120,16 @@ pub enum Op {
     Index,
     /// Pops a list and pushes its length.
     ListLen,
+    /// Pops `captures` values and pushes function value `index` of this definition
+    /// holding them.
+    MakeClosure {
+        index: u32,
+        captures: u16,
+    },
+    /// Pushes a named function as a value.
+    FuncRef(SymbolId),
+    /// Pops `argc` arguments and a function value, and calls it.
+    CallValue(u16),
 }
 
 /// Bytecode for one function. `spans[i]` is the source of `code[i]`, relative to the
@@ -135,9 +145,29 @@ pub struct Chunk {
     pub types: Vec<Box<[Ty]>>,
     pub nparams: u16,
     pub nlocals: u32,
+    /// The function values written in this definition, at any depth, by the index
+    /// `Op::MakeClosure` names. Empty in a function value's own chunk.
+    pub lambdas: Vec<std::sync::Arc<Chunk>>,
+}
+
+impl Chunk {
+    fn empty(symbol: SymbolId) -> Chunk {
+        Chunk {
+            symbol,
+            code: Vec::new(),
+            spans: Vec::new(),
+            consts: Vec::new(),
+            messages: Vec::new(),
+            types: Vec::new(),
+            nparams: 0,
+            nlocals: 0,
+            lambdas: Vec::new(),
+        }
+    }
 }
 
 struct Gen<'a> {
+    symbol: SymbolId,
     f: &'a FnDef,
     ann: &'a Annotations,
     text: &'a str,
@@ -158,6 +188,8 @@ struct Gen<'a> {
     loops: Vec<LoopJumps>,
     /// Variable reads after which the variable is not read again; see `liveness`.
     last_reads: std::collections::HashSet<ExprId>,
+    /// The definition's function values compiled so far.
+    lambdas: Vec<Chunk>,
 }
 
 /// A slot with a name in scope. Hidden slots, such as a `for` loop's list, have names
@@ -196,23 +228,14 @@ pub fn compile(
     text: &str,
     is_extern: &dyn Fn(SymbolId) -> bool,
 ) -> Chunk {
-    let mut g = Gen {
+    let mut g = Gen::new(
+        symbol,
         f,
         ann,
         text,
         is_extern,
-        code: Vec::new(),
-        spans: Vec::new(),
-        consts: Vec::new(),
-        messages: Vec::new(),
-        types: Vec::new(),
-        scope: Vec::new(),
-        nlocals: 0,
-        result_slot: None,
-        to_epilogue: Vec::new(),
-        loops: Vec::new(),
-        last_reads: liveness::last_reads(f, ann),
-    };
+        liveness::last_reads(f, ann),
+    );
     for (p, _) in &f.params {
         g.declare(&p.text, false);
     }
@@ -244,19 +267,97 @@ pub fn compile(
         g.emit(Op::Load(slot), end);
         g.emit(Op::Return, end);
     }
-    Chunk {
-        symbol,
-        code: g.code,
-        spans: g.spans,
-        consts: g.consts,
-        messages: g.messages,
-        types: g.types,
-        nparams: f.params.len() as u16,
-        nlocals: g.nlocals,
-    }
+    let lambdas = std::mem::take(&mut g.lambdas);
+    let mut chunk = g.into_chunk(f.params.len());
+    chunk.lambdas = lambdas.into_iter().map(std::sync::Arc::new).collect();
+    chunk
 }
 
 impl<'a> Gen<'a> {
+    fn new(
+        symbol: SymbolId,
+        f: &'a FnDef,
+        ann: &'a Annotations,
+        text: &'a str,
+        is_extern: &'a dyn Fn(SymbolId) -> bool,
+        last_reads: std::collections::HashSet<ExprId>,
+    ) -> Gen<'a> {
+        Gen {
+            symbol,
+            f,
+            ann,
+            text,
+            is_extern,
+            code: Vec::new(),
+            spans: Vec::new(),
+            consts: Vec::new(),
+            messages: Vec::new(),
+            types: Vec::new(),
+            scope: Vec::new(),
+            nlocals: 0,
+            result_slot: None,
+            to_epilogue: Vec::new(),
+            loops: Vec::new(),
+            last_reads,
+            lambdas: Vec::new(),
+        }
+    }
+
+    fn into_chunk(self, nparams: usize) -> Chunk {
+        Chunk {
+            code: self.code,
+            spans: self.spans,
+            consts: self.consts,
+            messages: self.messages,
+            types: self.types,
+            nparams: nparams as u16,
+            nlocals: self.nlocals,
+            ..Chunk::empty(self.symbol)
+        }
+    }
+
+    /// Compiles a function value into its own chunk, then pushes its captures and
+    /// builds the value. Its slots are its parameters, then its captures.
+    fn lambda(&mut self, id: ExprId, l: &'a Lambda, span: Span) {
+        let captures: &'a [Box<str>] = self.ann.captures.get(&id.0).map_or(&[], Vec::as_slice);
+        for c in captures {
+            let slot = self.slot(c);
+            self.emit(Op::Load(slot), span);
+        }
+        let index = self.lambdas.len();
+        // Reserve the index; nested function values compile while this one does.
+        self.lambdas.push(Chunk::empty(self.symbol));
+        let last_reads = liveness::last_reads_in(self.f, self.ann, &l.body);
+        let mut child = Gen::new(
+            self.symbol,
+            self.f,
+            self.ann,
+            self.text,
+            self.is_extern,
+            last_reads,
+        );
+        child.lambdas = std::mem::take(&mut self.lambdas);
+        for (p, _) in &l.params {
+            child.declare(&p.text, false);
+        }
+        for c in captures {
+            child.declare(c, false);
+        }
+        child.block(&l.body);
+        let end = Span::new(l.body.span.end as usize - 1, l.body.span.end as usize);
+        child.emit(Op::Unit, end);
+        child.emit(Op::Return, end);
+        self.lambdas = std::mem::take(&mut child.lambdas);
+        self.lambdas[index] = child.into_chunk(l.params.len());
+        self.emit(
+            Op::MakeClosure {
+                index: index as u32,
+                captures: captures.len() as u16,
+            },
+            span,
+        );
+    }
+
     fn emit(&mut self, op: Op, span: Span) -> usize {
         self.code.push(op);
         self.spans.push(span);
@@ -711,6 +812,9 @@ impl<'a> Gen<'a> {
                 Res::Variant(tag) => {
                     self.emit(Op::MakeVariant { tag: *tag, n: 0 }, span);
                 }
+                Res::FuncRef(func) => {
+                    self.emit(Op::FuncRef(*func), span);
+                }
                 _ => {
                     let slot = self.slot(&n.text);
                     // Moving the value out at its last read leaves one fewer reference,
@@ -731,14 +835,26 @@ impl<'a> Gen<'a> {
                     self.emit(Op::Field(*i), span);
                 }
                 Res::NominalValue => self.expr(*base),
+                Res::FuncRef(func) => {
+                    self.emit(Op::FuncRef(*func), span);
+                }
                 other => panic!("field access resolved to {other:?}"),
             },
-            ExprKind::Call { args, .. } => {
+            ExprKind::Call { callee, args, .. } => {
+                let value = matches!(self.res(id), Res::CallValue);
+                if value {
+                    self.expr(*callee);
+                }
                 for &a in args {
                     self.expr(a);
                 }
-                self.emit_call(id, args.len() as u16, span);
+                if value {
+                    self.emit(Op::CallValue(args.len() as u16), span);
+                } else {
+                    self.emit_call(id, args.len() as u16, span);
+                }
             }
+            ExprKind::Lambda(l) => self.lambda(id, l, span),
             ExprKind::List(items) => {
                 for &i in items {
                     self.expr(i);

@@ -425,6 +425,8 @@ pub fn encode_value(v: &Value) -> Json {
             "list".into(),
             Json::Array(items.iter().map(encode_value).collect()),
         )]),
+        // No effect takes or returns a function value; this keeps the encoder total.
+        Value::Func(_) => Json::Object(vec![("function".into(), Json::Null)]),
         Value::Map(m) => Json::Object(vec![(
             "map".into(),
             Json::Array(

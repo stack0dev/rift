@@ -68,6 +68,8 @@ pub enum Ty {
     Result(Box<Ty>, Box<Ty>),
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
+    /// A function value's type.
+    Fn(Box<FnTy>),
     /// The n-th type parameter of the enclosing definition.
     Param(u32),
     /// A type that failed to resolve. It matches everything, so one mistake gives one error.
@@ -80,6 +82,13 @@ impl Ty {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FnTy {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub effects: Effects,
+}
+
 pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
     match t {
         Ty::Param(i) => args.get(*i as usize).cloned().unwrap_or(Ty::Error),
@@ -88,12 +97,28 @@ pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
         Ty::Result(a, b) => Ty::Result(Box::new(subst(a, args)), Box::new(subst(b, args))),
         Ty::List(x) => Ty::List(Box::new(subst(x, args))),
         Ty::Map(k, v) => Ty::Map(Box::new(subst(k, args)), Box::new(subst(v, args))),
+        Ty::Fn(f) => Ty::Fn(Box::new(FnTy {
+            params: f.params.iter().map(|p| subst(p, args)).collect(),
+            ret: subst(&f.ret, args),
+            effects: f.effects,
+        })),
         other => other.clone(),
     }
 }
 
+/// Whether a value of type `b` can be used where `a` is expected. A function value with
+/// fewer effects fits where more are allowed.
 pub fn compatible(a: &Ty, b: &Ty) -> bool {
     match (a, b) {
+        (Ty::Fn(x), Ty::Fn(y)) => {
+            x.params.len() == y.params.len()
+                && x.params
+                    .iter()
+                    .zip(&y.params)
+                    .all(|(p, q)| compatible(q, p) && compatible(p, q))
+                && compatible(&x.ret, &y.ret)
+                && y.effects.0 & !x.effects.0 == 0
+        }
         (Ty::Error, _) | (_, Ty::Error) => true,
         (Ty::Named(x, xa), Ty::Named(y, ya)) => {
             x == y && xa.len() == ya.len() && xa.iter().zip(ya).all(|(p, q)| compatible(p, q))
@@ -251,6 +276,10 @@ pub enum Res {
     /// A record literal: the declaration position of each written field, in written
     /// order, and the number of fields in the declaration.
     Record(Box<[u16]>, u16),
+    /// A call of a function value held in a local.
+    CallValue,
+    /// A named function used as a value.
+    FuncRef(SymbolId),
 }
 
 /// The checker's results for one function body, indexed by `ExprId`.
@@ -264,6 +293,9 @@ pub struct Annotations {
     pub bindings: HashMap<u32, Ty>,
     /// The type arguments of calls to bounded prelude functions, by call `ExprId`.
     pub call_types: HashMap<u32, Box<[Ty]>>,
+    /// The enclosing locals each function value reads, in first-read order, by the
+    /// lambda's `ExprId`. They are copied into the value when it is created.
+    pub captures: HashMap<u32, Vec<Box<str>>>,
 }
 
 enum Found {
@@ -388,13 +420,15 @@ enum Bound {
     Equal,
 }
 
-/// The prelude functions with a bounded type parameter. The checker records their type
-/// arguments for the runtime, which needs them to order values.
-fn bound_of(name: &str) -> Option<Bound> {
+/// The prelude functions with a bounded type parameter, and which parameter. The
+/// checker records their type arguments for the runtime, which needs them to order
+/// values.
+fn bound_of(name: &str) -> Option<(usize, Bound)> {
     match name {
-        "map_empty" => Some(Bound::Key),
-        "list_sort" => Some(Bound::Ordered),
-        "list_contains" | "list_index_of" => Some(Bound::Equal),
+        "map_empty" => Some((0, Bound::Key)),
+        "list_sort" => Some((0, Bound::Ordered)),
+        "list_sort_by_keys" => Some((1, Bound::Ordered)),
+        "list_contains" | "list_index_of" => Some((0, Bound::Equal)),
         _ => None,
     }
 }
@@ -574,7 +608,55 @@ impl<'a> Resolver<'a> {
         suggest(target, items.chain(extra.iter().copied())).map(str::to_string)
     }
 
+    /// The effects named in an `effects { ... }` list, reporting unknown and repeated
+    /// names.
+    fn resolve_effects(&mut self, list: &[Ident]) -> Effects {
+        let mut effects = Effects::default();
+        let declared: Vec<&str> = list.iter().map(|e| &*e.text).collect();
+        for (i, e) in list.iter().enumerate() {
+            match Effects::from_name(&e.text) {
+                Some(bit) if effects.contains(bit) => {
+                    self.err(Diag::error(
+                        "EFF003",
+                        format!("effect `{}` is listed twice", e.text),
+                        e.span,
+                    ));
+                }
+                Some(bit) => effects.0 |= bit.0,
+                None => {
+                    let mut d =
+                        Diag::error("EFF002", format!("unknown effect `{}`", e.text), e.span)
+                            .note(format!("the effects are: {}", EFFECT_NAMES.join(", ")));
+                    if let Some(s) = suggest(&e.text, EFFECT_NAMES) {
+                        d = d.repair(if declared.contains(&s) {
+                            // The intended effect is already listed; drop the misspelling.
+                            remove_list_item(list, i, format!("Remove `{}`", e.text))
+                        } else {
+                            replace_repair(e.span, s)
+                        });
+                    }
+                    self.err(d);
+                }
+            }
+        }
+        effects
+    }
+
     fn resolve_type(&mut self, te: &TypeExpr, tparams: &[Box<str>]) -> Ty {
+        if let Some(f) = &te.func {
+            let params = f
+                .params
+                .iter()
+                .map(|p| self.resolve_type(p, tparams))
+                .collect();
+            let ret = self.resolve_type(&f.ret, tparams);
+            let effects = self.resolve_effects(&f.effects);
+            return Ty::Fn(Box::new(FnTy {
+                params,
+                ret,
+                effects,
+            }));
+        }
         if te.module.is_none() {
             let n = &*te.name.text;
             let builtin = match n {
@@ -837,34 +919,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 params.push((n.text.clone(), ty));
             }
             let ret = r.resolve_type(&f.ret, &tps);
-            let mut effects = Effects::default();
-            let declared: Vec<&str> = f.effects.iter().map(|e| &*e.text).collect();
-            for (i, e) in f.effects.iter().enumerate() {
-                match Effects::from_name(&e.text) {
-                    Some(bit) if effects.contains(bit) => {
-                        r.err(Diag::error(
-                            "EFF003",
-                            format!("effect `{}` is listed twice", e.text),
-                            e.span,
-                        ));
-                    }
-                    Some(bit) => effects.0 |= bit.0,
-                    None => {
-                        let mut d =
-                            Diag::error("EFF002", format!("unknown effect `{}`", e.text), e.span)
-                                .note(format!("the effects are: {}", EFFECT_NAMES.join(", ")));
-                        if let Some(s) = suggest(&e.text, EFFECT_NAMES) {
-                            d = d.repair(if declared.contains(&s) {
-                                // The intended effect is already listed; drop the misspelling.
-                                remove_list_item(&f.effects, i, format!("Remove `{}`", e.text))
-                            } else {
-                                replace_repair(e.span, s)
-                            });
-                        }
-                        r.err(d);
-                    }
-                }
-            }
+            let effects = r.resolve_effects(&f.effects);
             let replaced_by = f
                 .replaced_by
                 .as_ref()
@@ -1024,8 +1079,22 @@ struct BodyCk<'a> {
     /// Lints, kept apart: they are reported only when the body has no errors.
     lints: Vec<Diag>,
     ann: Annotations,
-    /// How many `while` and `for` loops enclose the current statement.
+    /// How many `while` and `for` loops enclose the current statement, inside the
+    /// innermost function value if there is one.
     loops: u32,
+    /// The function values being checked, innermost last.
+    lambdas: Vec<LambdaFrame>,
+}
+
+/// A function value whose body is being checked.
+struct LambdaFrame {
+    /// The `locals` index of its first parameter. Locals below belong to enclosing code.
+    base: usize,
+    ret: Ty,
+    effects: Effects,
+    /// Enclosing locals the body reads, in first-read order.
+    captures: Vec<Box<str>>,
+    reported_effects: u8,
 }
 
 /// Checks one function body against the signatures it uses. `text` is the definition's
@@ -1057,8 +1126,10 @@ pub fn check_body<'a>(
             patterns: HashMap::new(),
             bindings: HashMap::new(),
             call_types: HashMap::new(),
+            captures: HashMap::new(),
         },
         loops: 0,
+        lambdas: Vec::new(),
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -1248,6 +1319,14 @@ impl<'a> BodyCk<'a> {
             Ty::Result(a, b) => format!("Result<{}, {}>", self.show(a), self.show(b)),
             Ty::List(x) => format!("List<{}>", self.show(x)),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.show(k), self.show(v)),
+            Ty::Fn(f) => {
+                let params: Vec<String> = f.params.iter().map(|p| self.show(p)).collect();
+                let mut out = format!("fn({}) -> {}", params.join(", "), self.show(&f.ret));
+                if f.effects.0 != 0 {
+                    out.push_str(&format!(" effects {{ {} }}", f.effects.names().join(", ")));
+                }
+                out
+            }
             Ty::Param(i) => self
                 .sig
                 .tparams
@@ -1318,6 +1397,21 @@ impl<'a> BodyCk<'a> {
     }
 
     fn require_effects(&mut self, need: Effects, callee: &str, span: Span) {
+        if let Some(frame) = self.lambdas.last_mut() {
+            let missing = need.0 & !frame.effects.0 & !frame.reported_effects;
+            if missing == 0 {
+                return;
+            }
+            frame.reported_effects |= missing;
+            let names = Effects(missing).names().join(", ");
+            let msg = format!(
+                "`{callee}` uses effect `{names}`, which this function value does not declare"
+            );
+            self.err(Diag::error("EFF001", msg, span).note(format!(
+                "write `effects {{ {names} }}` after the function value's return type"
+            )));
+            return;
+        }
         self.used_effects |= need.0;
         let missing = need.0 & !self.sig.effects.0 & !self.reported_effects;
         if missing == 0 {
@@ -1561,14 +1655,10 @@ impl<'a> BodyCk<'a> {
                     && !is_upper(&m.text)
                 {
                     // `module.item` used as a value.
-                    if let Found::Sym(_) = self.r.lookup(Some(m), name) {
-                        let msg = format!(
-                            "`{}.{}` is a function; call it with `{}.{}(...)`",
-                            m.text, name.text, m.text, name.text
-                        );
-                        self.err(Diag::error("TYP004", msg, e.span));
-                    }
-                    return Ty::Error;
+                    return match self.r.lookup(Some(m), name) {
+                        Found::Sym(sym) => self.function_value(id, sym, name),
+                        _ => Ty::Error,
+                    };
                 }
                 let bt = self.expr(*base, None);
                 self.field_of(id, &bt, name)
@@ -1579,6 +1669,7 @@ impl<'a> BodyCk<'a> {
                 args,
             } => self.call(id, e.span, *callee, targs, args, expected),
             ExprKind::Record { ty, fields } => self.record(id, e.span, ty, fields),
+            ExprKind::Lambda(l) => self.lambda(id, l),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = self.ex(*x).kind {
                     let kind = match expected {
@@ -1654,10 +1745,36 @@ impl<'a> BodyCk<'a> {
         Ty::List(Box::new(elem))
     }
 
+    /// Reads a local: marks it used and, inside a function value, records it as a
+    /// capture. `None` when no local has this name.
+    fn read_local(&mut self, n: &Ident) -> Option<Ty> {
+        let i = self.locals.iter().rposition(|l| l.name == &*n.text)?;
+        self.locals[i].used = true;
+        let ty = self.locals[i].ty.clone();
+        if self.lambdas.last().is_some_and(|f| f.base > i) {
+            if self.locals[i].mutable {
+                let msg = format!(
+                    "a function value cannot read `{}`, a `var`; copy it to a `const` first",
+                    n.text
+                );
+                self.err(
+                    Diag::error("CLO001", msg, n.span)
+                        .note("a function value copies what it reads when it is created, so it reads only constants"),
+                );
+                return Some(Ty::Error);
+            }
+            for f in self.lambdas.iter_mut().filter(|f| f.base > i) {
+                if !f.captures.iter().any(|c| **c == *n.text) {
+                    f.captures.push(n.text.clone());
+                }
+            }
+        }
+        Some(ty)
+    }
+
     fn name_expr(&mut self, at: ExprId, n: &'a Ident, expected: Option<&Ty>) -> Ty {
-        if let Some(l) = self.locals.iter_mut().rev().find(|l| l.name == &*n.text) {
-            l.used = true;
-            return l.ty.clone();
+        if let Some(t) = self.read_local(n) {
+            return t;
         }
         match &*n.text {
             "None" => {
@@ -1684,25 +1801,87 @@ impl<'a> BodyCk<'a> {
             _ => {}
         }
         match self.r.lookup(None, n) {
-            Found::Sym(id) => {
-                let msg = match self.r.header(id).map(|h| h.shape) {
-                    Some(Shape::Function) => {
-                        format!(
-                            "`{0}` is a function, and functions are not values; call it with `{0}(...)`",
-                            n.text
-                        )
-                    }
-                    _ => format!("`{}` is a type, not a value", n.text),
-                };
-                self.err(Diag::error("TYP004", msg, n.span));
-                Ty::Error
-            }
+            Found::Sym(id) => self.function_value(at, id, n),
             Found::Missing => {
                 self.unknown_name(n);
                 Ty::Error
             }
             Found::ModuleError => Ty::Error,
         }
+    }
+
+    /// A named function used as a value, or an error for a type or a generic function.
+    fn function_value(&mut self, at: ExprId, id: SymbolId, n: &Ident) -> Ty {
+        match self.r.iface(id) {
+            Some(Iface::Function(sig)) if sig.tparams.is_empty() => {
+                self.resolved(at, Res::FuncRef(id));
+                Ty::Fn(Box::new(FnTy {
+                    params: sig.params.iter().map(|(_, t)| t.clone()).collect(),
+                    ret: sig.ret.clone(),
+                    effects: sig.effects,
+                }))
+            }
+            Some(Iface::Function(_)) => {
+                let msg = format!(
+                    "`{0}` is generic, so it is not one function value; wrap a call in one, for example `fn(x: I64) -> I64 {{ return {0}<I64>(x) }}`",
+                    n.text
+                );
+                self.err(Diag::error("TYP004", msg, n.span));
+                Ty::Error
+            }
+            Some(_) => {
+                self.err(Diag::error(
+                    "TYP004",
+                    format!("`{}` is a type, not a value", n.text),
+                    n.span,
+                ));
+                Ty::Error
+            }
+            None => Ty::Error,
+        }
+    }
+
+    /// Checks a function value: its parameters, its body against its own return type
+    /// and effects, and the enclosing constants it reads.
+    fn lambda(&mut self, at: ExprId, l: &'a Lambda) -> Ty {
+        let tparams = &self.sig.tparams;
+        let params: Vec<Ty> = l
+            .params
+            .iter()
+            .map(|(_, t)| self.r.resolve_type(t, tparams))
+            .collect();
+        let ret = self.r.resolve_type(&l.ret, tparams);
+        let effects = self.r.resolve_effects(&l.effects);
+        let base = self.locals.len();
+        for ((n, _), t) in l.params.iter().zip(&params) {
+            self.bind(n, t.clone(), false, None, None);
+        }
+        self.lambdas.push(LambdaFrame {
+            base,
+            ret: ret.clone(),
+            effects,
+            captures: Vec::new(),
+            reported_effects: 0,
+        });
+        let loops = std::mem::replace(&mut self.loops, 0);
+        let exit = self.block(&l.body);
+        self.loops = loops;
+        if exit != Exit::Returns && ret != Ty::Unit && ret != Ty::Error {
+            let end = l.body.span.end as usize;
+            let msg = format!(
+                "this function value can reach its end without returning a `{}`",
+                self.show(&ret)
+            );
+            self.err(Diag::error("RET001", msg, Span::new(end - 1, end)));
+        }
+        self.drop_locals(base);
+        let frame = self.lambdas.pop().expect("pushed above");
+        self.ann.captures.insert(at.0, frame.captures);
+        Ty::Fn(Box::new(FnTy {
+            params,
+            ret,
+            effects,
+        }))
     }
 
     fn field_of(&mut self, at: ExprId, bt: &Ty, name: &Ident) -> Ty {
@@ -1770,14 +1949,8 @@ impl<'a> BodyCk<'a> {
     ) -> Ty {
         match &self.ex(callee).kind {
             ExprKind::Name(n) => {
-                if self.local(&n.text).is_some() {
-                    self.err(Diag::error(
-                        "TYP004",
-                        format!("`{}` is a variable, not a function", n.text),
-                        n.span,
-                    ));
-                    self.args_unknown(args);
-                    return Ty::Error;
+                if let Some(t) = self.read_local(n) {
+                    return self.call_value(at, span, n, t, targs, args);
                 }
                 match &*n.text {
                     "Some" | "Ok" | "Err" => {
@@ -1834,6 +2007,49 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// A call of the function value in local `n`, of type `t`.
+    fn call_value(
+        &mut self,
+        at: ExprId,
+        span: Span,
+        n: &Ident,
+        t: Ty,
+        targs: &'a [TypeExpr],
+        args: &'a [ExprId],
+    ) -> Ty {
+        let f = match t {
+            Ty::Fn(f) => f,
+            Ty::Error => {
+                self.args_unknown(args);
+                return Ty::Error;
+            }
+            other => {
+                let msg = format!("`{}` is a `{}`, not a function", n.text, self.show(&other));
+                self.err(Diag::error("TYP004", msg, n.span));
+                self.args_unknown(args);
+                return Ty::Error;
+            }
+        };
+        self.no_type_args(targs, &n.text);
+        self.resolved(at, Res::CallValue);
+        if args.len() != f.params.len() {
+            let msg = format!(
+                "`{}` takes {} argument(s), but {} were given",
+                n.text,
+                f.params.len(),
+                args.len()
+            );
+            self.err(Diag::error("TYP002", msg, span));
+            self.args_unknown(args);
+        } else {
+            for (a, p) in args.iter().zip(&f.params) {
+                self.expect_expr(*a, p);
+            }
+        }
+        self.require_effects(f.effects, &n.text, span);
+        f.ret
+    }
+
     fn call_symbol(
         &mut self,
         at: ExprId,
@@ -1888,8 +2104,8 @@ impl<'a> BodyCk<'a> {
                 }
                 self.require_effects(sig.effects, &name.text, span);
                 if self.r.header(id).map(|h| h.module) == self.env.prelude
-                    && let Some(bound) = bound_of(&name.text)
-                    && let (Some(t), Some(te)) = (tys.first(), targs.first())
+                    && let Some((i, bound)) = bound_of(&name.text)
+                    && let (Some(t), Some(te)) = (tys.get(i), targs.get(i))
                 {
                     self.check_bound(bound, t, te.span);
                     self.ann.call_types.insert(at.0, tys.clone().into());
@@ -2339,6 +2555,20 @@ impl<'a> BodyCk<'a> {
                     self.expr(*value, None);
                     return Exit::Falls;
                 };
+                let index = self
+                    .locals
+                    .iter()
+                    .rposition(|l| l.name == &*target.text)
+                    .expect("found above");
+                if self.lambdas.last().is_some_and(|f| f.base > index) {
+                    let msg = format!(
+                        "a function value cannot change `{}`, which belongs to the enclosing function",
+                        target.text
+                    );
+                    self.err(Diag::error("CLO001", msg, target.span));
+                    self.expr(*value, None);
+                    return Exit::Falls;
+                }
                 let (ty, mutable, kw) = (local.ty.clone(), local.mutable, local.const_kw);
                 if let Some(l) = self
                     .locals
@@ -2430,7 +2660,10 @@ impl<'a> BodyCk<'a> {
                 span,
             } => self.match_stmt(*scrut, arms, *close, *span),
             Stmt::Return { value, span } => {
-                let ret = &self.sig.ret;
+                let ret = &self
+                    .lambdas
+                    .last()
+                    .map_or_else(|| self.sig.ret.clone(), |f| f.ret.clone());
                 match value {
                     Some(v) => self.expect_expr(*v, ret),
                     None if *ret != Ty::Unit && *ret != Ty::Error => {

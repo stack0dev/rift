@@ -338,6 +338,18 @@ pub fn type_text(ws: &Workspace, t: &Ty, tparams: &[Box<str>]) -> String {
             type_text(ws, b, tparams)
         ),
         Ty::List(x) => format!("List<{}>", type_text(ws, x, tparams)),
+        Ty::Fn(f) => {
+            let params: Vec<String> = f.params.iter().map(|p| type_text(ws, p, tparams)).collect();
+            let mut out = format!(
+                "fn({}) -> {}",
+                params.join(", "),
+                type_text(ws, &f.ret, tparams)
+            );
+            if f.effects.0 != 0 {
+                out.push_str(&format!(" effects {{ {} }}", f.effects.names().join(", ")));
+            }
+            out
+        }
         Ty::Map(k, v) => format!(
             "Map<{}, {}>",
             type_text(ws, k, tparams),
