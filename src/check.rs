@@ -272,12 +272,14 @@ pub struct Scope<'a> {
 }
 
 /// The symbols a phase read, the names it looked for but did not find, and the modules
-/// whose full list of names it searched for a suggestion.
+/// whose full list of names it searched for a suggestion. `missing_anywhere` holds names
+/// it looked for in every module, for the note about another module defining the name.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Deps {
     pub syms: Vec<SymbolId>,
     pub missing: Vec<(ModuleId, Box<str>)>,
     pub name_sets: Vec<ModuleId>,
+    pub missing_anywhere: Vec<Box<str>>,
 }
 
 impl Deps {
@@ -288,6 +290,8 @@ impl Deps {
         self.missing.dedup();
         self.name_sets.sort_unstable();
         self.name_sets.dedup();
+        self.missing_anywhere.sort_unstable();
+        self.missing_anywhere.dedup();
     }
 }
 
@@ -1442,12 +1446,8 @@ impl<'a> BodyCk<'a> {
             d = d.repair(replace_repair(n.span, &s));
         }
         let modules = self.env.modules;
-        // The note below searches every module, so a name added to or removed from any
-        // module changes it.
-        self.r
-            .deps
-            .name_sets
-            .extend(0..modules.items.len() as ModuleId);
+        // The note below asks whether any module defines exactly this name.
+        self.r.deps.missing_anywhere.push(n.text.clone());
         for (mi, items) in modules.items.iter().enumerate() {
             if mi as ModuleId != self.r.scope.module && items.contains_key(&*n.text) {
                 let m = &modules.names[mi];

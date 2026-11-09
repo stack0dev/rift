@@ -116,6 +116,9 @@ pub struct Workspace {
     missing_iface: HashMap<NameKey, Vec<SymbolId>>,
     /// Bodies that looked for a name that did not exist.
     missing_body: HashMap<NameKey, Vec<SymbolId>>,
+    /// Bodies that looked for a name in every module, for the note about another module
+    /// defining it. Only bodies reach that note, so there is no signature twin.
+    anywhere_body: HashMap<Box<str>, Vec<SymbolId>>,
     /// Signatures whose suggestions searched the names of each module.
     name_sets_iface: HashMap<ModuleId, Vec<SymbolId>>,
     /// Bodies whose suggestions searched the names of each module.
@@ -249,6 +252,7 @@ impl Workspace {
             claims: HashMap::new(),
             missing_iface: HashMap::new(),
             missing_body: HashMap::new(),
+            anywhere_body: HashMap::new(),
             name_sets_iface: HashMap::new(),
             name_sets_body: HashMap::new(),
             code: Vec::new(),
@@ -432,6 +436,9 @@ impl Workspace {
         // duplicates leaves the set of names unchanged, so it wakes none of them.
         if prev.is_some() != winner.is_some() {
             self.wake_name_sets(key.0, resolve, check);
+            if let Some(waiting) = self.anywhere_body.get(&key.1) {
+                check.extend(waiting);
+            }
         }
         if prev == winner {
             return;
@@ -547,6 +554,19 @@ impl Workspace {
             let list = missing.entry(k).or_default();
             if !list.contains(&id) {
                 list.push(id);
+            }
+        }
+        if phase == Phase::Body {
+            for k in &old.missing_anywhere {
+                if let Some(list) = self.anywhere_body.get_mut(k) {
+                    remove_from(list, id);
+                    if list.is_empty() {
+                        self.anywhere_body.remove(k);
+                    }
+                }
+            }
+            for k in &new.missing_anywhere {
+                self.anywhere_body.entry(k.clone()).or_default().push(id);
             }
         }
         let name_sets = match phase {

@@ -104,3 +104,59 @@ fn a_type_suggestion_follows_a_change_of_kind() {
     ws.remove_def(id);
     same_as_cold(&ws, "remove");
 }
+
+#[test]
+fn the_other_module_note_appears_when_the_name_is_added() {
+    let a = "module a\n\nfunction user() -> I64\n{\n  return helper()\n}\n";
+    let b = "module b\n\nfunction other() -> I64\n{\n  return 1\n}\n";
+    let mut ws = build(&[("a.rift", a), ("b.rift", b)]);
+    same_as_cold(&ws, "initial");
+    let file = ws.file_id("b.rift").unwrap();
+    ws.add_def(file, "function helper() -> I64\n{\n  return 1\n}\n".into());
+    same_as_cold(&ws, "add");
+    assert!(
+        diags_of(&ws).iter().any(|d| d
+            .notes
+            .iter()
+            .any(|n| n.contains("module `b` defines `helper`"))),
+        "{:#?}",
+        normalized_with_repairs(&ws)
+    );
+}
+
+#[test]
+fn an_unrelated_edit_does_not_re_check_bodies_with_unknown_names() {
+    let files: Vec<(String, String)> = (0..20)
+        .map(|i| {
+            let src =
+                format!("module m{i}\n\nfunction f() -> I64\n{{\n  return vanished_thing()\n}}\n");
+            (format!("m{i}.rift"), src)
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (&**p, &**t)).collect();
+    let mut ws = build(&refs);
+    let found = diags_of(&ws);
+    assert_eq!(found.len(), 20);
+    assert!(
+        found
+            .iter()
+            .all(|d| d.code == "NAM001" && d.repairs.is_empty())
+    );
+
+    let file = ws.file_id("m0.rift").unwrap();
+    let text = "function zebra_stripes() -> I64\n{\n  return 1\n}\n";
+    let (id, stats) = ws.add_def(file, text.into());
+    assert!(
+        stats.bodies_checked <= 2,
+        "add re-checked {}",
+        stats.bodies_checked
+    );
+    same_as_cold(&ws, "add");
+    let stats = ws.remove_def(id);
+    assert!(
+        stats.bodies_checked <= 2,
+        "remove re-checked {}",
+        stats.bodies_checked
+    );
+    same_as_cold(&ws, "remove");
+}
