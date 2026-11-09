@@ -408,6 +408,9 @@ match command {
   `items = list_set<I64>(items, 0, list_length<I64>(items))` and a helper that returns
   `list_push<T>(items, x)` do not copy. Keeping another variable that holds the same
   list, like `const saved = items`, makes the next change copy it once.
+  A list in a record field also changes in place in
+  `h = Holder { ..h, items: list_push<I64>(h.items, x) }`, where the statement
+  replaces `h` and reads `h.items` once.
 - `x?` is the value inside `Ok(v)` or `Some(v)`. When `x` is an `Err(e)` or `None`,
   `?` returns it from the function at once. The function must return a `Result` with
   the same error type, or an `Option`. Inside a function value, `?` returns from that

@@ -1093,6 +1093,16 @@ pub fn run(
                 Value::Record(fields) => stack.push(fields[i as usize].clone()),
                 other => panic!("field of {other:?}; the checker should prevent this"),
             },
+            Op::TakeField { slot, field } => {
+                let v = match &mut stack[cur.base + slot as usize] {
+                    Value::Record(fields) => match fields.get_mut() {
+                        Some(values) => std::mem::replace(&mut values[field as usize], Value::Unit),
+                        None => fields[field as usize].clone(),
+                    },
+                    other => panic!("field of {other:?}; the checker should prevent this"),
+                };
+                stack.push(v);
+            }
             Op::MakeVariant { tag, n } => {
                 let v = if n == 0 {
                     Value::Variant(tag, None)

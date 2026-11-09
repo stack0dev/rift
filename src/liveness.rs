@@ -329,3 +329,263 @@ impl<'a> Analysis<'a> {
         live
     }
 }
+
+/// The field reads `v.f` that can move the field's value out of the record in `v`
+/// instead of sharing it. The compiler also requires that the type of `v.f` can hold a
+/// list or map.
+///
+/// A field read `v.f` qualifies only when all of these hold. `S` is the innermost
+/// statement that contains the read.
+///
+/// 1. `v` is a local variable and the read is exactly `v.f`: one field of the variable.
+///    Not `v.f.g`, not a field of a call result, not a nominal `.value`.
+/// 2. Some name read of `v` inside `S` is in `last_reads`, so the value of `v` is not
+///    read after `S` before `v` is written.
+/// 3. Every other read of `v` inside `S` is a field read `v.g` of a different field, or
+///    the base of a record update `T { ..v, ... }` that writes `f`. Any other read
+///    disqualifies: `v` passed or returned whole, compared, used as a `match` or `for`
+///    subject, captured by a function value written in `S`, a second read of `v.f`, or
+///    the base of an update that does not write `f`.
+/// 4. `S` is not a `for`, `while`, `if`, or `match` statement. Only `const`, `var`,
+///    assignment, `return`, and expression statements qualify. A statement inside a loop
+///    or branch body is its own `S`.
+/// 5. Inside `S`, the read of `v.f` and every read under rule 3 run unconditionally:
+///    none is inside an arm of an `if` or `match` value, the right side of `&&` or `||`,
+///    or a function value body.
+///
+/// After the take, field `f` of the record in `v` holds `Unit`. By rules 2 and 3, the
+/// rest of `S` reads only other fields or overwrites `f`, and after `S` the value is
+/// dead. An expression kind this scan does not know counts as a whole read.
+pub fn field_takes(f: &FnDef, ann: &Annotations, last_reads: &HashSet<ExprId>) -> HashSet<ExprId> {
+    match &f.body {
+        Some(body) => field_takes_in(f, ann, body, last_reads),
+        None => HashSet::new(),
+    }
+}
+
+/// The same for the body of a function value written in `f`. Function values written
+/// inside it are scanned when they are compiled.
+pub fn field_takes_in(
+    f: &FnDef,
+    ann: &Annotations,
+    body: &Block,
+    last_reads: &HashSet<ExprId>,
+) -> HashSet<ExprId> {
+    let mut scan = TakeScan {
+        f,
+        ann,
+        last_reads,
+        takes: HashSet::new(),
+    };
+    scan.block(body);
+    scan.takes
+}
+
+/// How a statement reads a variable.
+enum Role<'a> {
+    /// Any read the rule does not allow next to a take.
+    Whole,
+    /// `v.f`, with the field expression's id and the field's position.
+    Field(ExprId, u16),
+    /// The base of `T { ..v, ... }`, with the positions of the written fields.
+    Update(&'a [u16]),
+}
+
+struct Use<'a> {
+    name: &'a str,
+    /// The `Name` expression that reads the variable.
+    read: ExprId,
+    role: Role<'a>,
+    /// Whether the read may not run when the statement runs.
+    conditional: bool,
+}
+
+struct TakeScan<'a> {
+    f: &'a FnDef,
+    ann: &'a Annotations,
+    last_reads: &'a HashSet<ExprId>,
+    takes: HashSet<ExprId>,
+}
+
+impl<'a> TakeScan<'a> {
+    fn ex(&self, id: ExprId) -> &'a Expr {
+        &self.f.exprs[id.0 as usize]
+    }
+
+    fn block(&mut self, b: &'a Block) {
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+    }
+
+    fn stmt(&mut self, s: &'a Stmt) {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => self.statement(&[*value]),
+            Stmt::Return { value, .. } => self.statement(value.as_slice()),
+            Stmt::Expr { expr, .. } => self.statement(&[*expr]),
+            Stmt::If { then, els, .. } => {
+                self.block(then);
+                match els.as_deref() {
+                    None => {}
+                    Some(Else::Block(b)) => self.block(b),
+                    Some(Else::If(s)) => self.stmt(s),
+                }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } => self.block(body),
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    self.block(&arm.body);
+                }
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        }
+    }
+
+    /// Applies the rule to one statement whose expressions are `roots`.
+    fn statement(&mut self, roots: &[ExprId]) {
+        let mut uses = Vec::new();
+        for &r in roots {
+            self.uses(r, false, &mut uses);
+        }
+        let mut names: Vec<&str> = uses.iter().map(|u| u.name).collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names {
+            let mine: Vec<&Use> = uses.iter().filter(|u| u.name == name).collect();
+            let plain = mine
+                .iter()
+                .all(|u| !u.conditional && !matches!(u.role, Role::Whole));
+            let last = mine.iter().any(|u| self.last_reads.contains(&u.read));
+            if !plain || !last {
+                continue;
+            }
+            for u in &mine {
+                let Role::Field(read, field) = u.role else {
+                    continue;
+                };
+                let once = mine
+                    .iter()
+                    .filter(|o| matches!(o.role, Role::Field(_, g) if g == field))
+                    .count()
+                    == 1;
+                let updates_write = mine
+                    .iter()
+                    .all(|o| !matches!(o.role, Role::Update(w) if !w.contains(&field)));
+                if once && updates_write {
+                    self.takes.insert(read);
+                }
+            }
+        }
+    }
+
+    /// Adds the variable reads in `id` to `out`. `conditional` is whether `id` may not
+    /// run when its statement runs.
+    fn uses(&self, id: ExprId, conditional: bool, out: &mut Vec<Use<'a>>) {
+        match &self.ex(id).kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Text(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit => {}
+            ExprKind::Name(n) => {
+                if !matches!(
+                    self.ann.res[id.0 as usize],
+                    Res::Variant(_) | Res::FuncRef(_)
+                ) {
+                    out.push(Use {
+                        name: &n.text,
+                        read: id,
+                        role: Role::Whole,
+                        conditional,
+                    });
+                }
+            }
+            ExprKind::Field(base, _) => match self.ann.res[id.0 as usize] {
+                Res::Variant(_) | Res::FuncRef(_) => {}
+                Res::Field(i) => match self.local(*base) {
+                    Some(name) => out.push(Use {
+                        name,
+                        read: *base,
+                        role: Role::Field(id, i),
+                        conditional,
+                    }),
+                    None => self.uses(*base, conditional, out),
+                },
+                _ => self.uses(*base, conditional, out),
+            },
+            ExprKind::Call { callee, args, .. } => {
+                for &a in args {
+                    self.uses(a, conditional, out);
+                }
+                if matches!(self.ann.res[id.0 as usize], Res::CallValue) {
+                    self.uses(*callee, conditional, out);
+                }
+            }
+            ExprKind::Try(inner) => self.uses(*inner, conditional, out),
+            // Creating a function value reads its captures. Its body is not scanned here.
+            ExprKind::Lambda(_) => {
+                for name in self.ann.captures.get(&id.0).into_iter().flatten() {
+                    out.push(Use {
+                        name,
+                        read: id,
+                        role: Role::Whole,
+                        conditional: true,
+                    });
+                }
+            }
+            ExprKind::List(items) => {
+                for &i in items {
+                    self.uses(i, conditional, out);
+                }
+            }
+            ExprKind::Index(base, index) => {
+                self.uses(*base, conditional, out);
+                self.uses(*index, conditional, out);
+            }
+            ExprKind::Record { fields, base, .. } => {
+                if let Some(b) = base {
+                    match (self.local(*b), &self.ann.res[id.0 as usize]) {
+                        (Some(name), Res::Record(order, _))
+                            if record_base_last(self.f, self.ann, *b) =>
+                        {
+                            out.push(Use {
+                                name,
+                                read: *b,
+                                role: Role::Update(order),
+                                conditional,
+                            });
+                        }
+                        _ => self.uses(*b, conditional, out),
+                    }
+                }
+                for (_, v) in fields {
+                    self.uses(*v, conditional, out);
+                }
+            }
+            ExprKind::Match(scrut, arms) => {
+                self.uses(*scrut, conditional, out);
+                for (_, value) in arms {
+                    self.uses(*value, true, out);
+                }
+            }
+            ExprKind::If(c, a, b) => {
+                self.uses(*c, conditional, out);
+                self.uses(*a, true, out);
+                self.uses(*b, true, out);
+            }
+            ExprKind::Unary(_, x) => self.uses(*x, conditional, out),
+            ExprKind::Binary(op, l, r) => {
+                self.uses(*l, conditional, out);
+                self.uses(*r, conditional || matches!(op, BinOp::And | BinOp::Or), out);
+            }
+        }
+    }
+
+    /// The name, if `id` reads a local variable.
+    fn local(&self, id: ExprId) -> Option<&'a str> {
+        match &self.ex(id).kind {
+            ExprKind::Name(n) if matches!(self.ann.res[id.0 as usize], Res::None) => Some(&n.text),
+            _ => None,
+        }
+    }
+}

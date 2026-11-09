@@ -105,6 +105,13 @@ pub enum Op {
     Return,
     MakeRecord(u16),
     Field(u16),
+    /// Pushes field `field` of the record in slot `slot`. When the slot holds the only
+    /// reference to the record, the value is moved out and the field is left as `Unit`;
+    /// the compiler emits this only where nothing reads that field again.
+    TakeField {
+        slot: u32,
+        field: u16,
+    },
     MakeVariant {
         tag: u16,
         n: u16,
@@ -238,6 +245,8 @@ struct Gen<'a> {
     loops: Vec<LoopJumps>,
     /// Variable reads after which the variable is not read again; see `liveness`.
     last_reads: std::collections::HashSet<ExprId>,
+    /// Field reads that move the field out of a local record; see `liveness::field_takes`.
+    field_takes: std::collections::HashSet<ExprId>,
     /// The definition's function values compiled so far.
     lambdas: Vec<Chunk>,
     /// The furthest position a jump targets so far. Instructions are not merged across
@@ -281,14 +290,9 @@ pub fn compile(
     text: &str,
     is_extern: &dyn Fn(SymbolId) -> bool,
 ) -> Chunk {
-    let mut g = Gen::new(
-        symbol,
-        f,
-        ann,
-        text,
-        is_extern,
-        liveness::last_reads(f, ann),
-    );
+    let last_reads = liveness::last_reads(f, ann);
+    let field_takes = liveness::field_takes(f, ann, &last_reads);
+    let mut g = Gen::new(symbol, f, ann, text, is_extern, last_reads, field_takes);
     for (p, _) in &f.params {
         g.declare(&p.text, false);
     }
@@ -334,6 +338,7 @@ impl<'a> Gen<'a> {
         text: &'a str,
         is_extern: &'a dyn Fn(SymbolId) -> bool,
         last_reads: std::collections::HashSet<ExprId>,
+        field_takes: std::collections::HashSet<ExprId>,
     ) -> Gen<'a> {
         Gen {
             symbol,
@@ -353,6 +358,7 @@ impl<'a> Gen<'a> {
             to_epilogue: Vec::new(),
             loops: Vec::new(),
             last_reads,
+            field_takes,
             lambdas: Vec::new(),
             labels: 0,
         }
@@ -384,6 +390,7 @@ impl<'a> Gen<'a> {
         // Reserve the index; nested function values compile while this one does.
         self.lambdas.push(Chunk::empty(self.symbol));
         let last_reads = liveness::last_reads_in(self.f, self.ann, &l.body);
+        let field_takes = liveness::field_takes_in(self.f, self.ann, &l.body, &last_reads);
         let mut child = Gen::new(
             self.symbol,
             self.f,
@@ -391,6 +398,7 @@ impl<'a> Gen<'a> {
             self.text,
             self.is_extern,
             last_reads,
+            field_takes,
         );
         child.lambdas = std::mem::take(&mut self.lambdas);
         for (p, _) in &l.params {
@@ -1015,8 +1023,22 @@ impl<'a> Gen<'a> {
                     self.emit(Op::MakeVariant { tag: *tag, n: 0 }, span);
                 }
                 Res::Field(i) => {
-                    self.expr(*base);
-                    self.emit(Op::Field(*i), span);
+                    let local = match &self.f.exprs[base.0 as usize].kind {
+                        ExprKind::Name(n) => Some(&n.text),
+                        _ => None,
+                    };
+                    match local {
+                        Some(name)
+                            if self.field_takes.contains(&id) && may_hold_list(self.ty(id)) =>
+                        {
+                            let slot = self.slot(name);
+                            self.emit(Op::TakeField { slot, field: *i }, span);
+                        }
+                        _ => {
+                            self.expr(*base);
+                            self.emit(Op::Field(*i), span);
+                        }
+                    }
                 }
                 Res::NominalValue => self.expr(*base),
                 Res::FuncRef(func) => {
