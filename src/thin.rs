@@ -1,0 +1,282 @@
+//! `Thin<T>`: a reference-counted, fixed-length array whose length and one flag live
+//! in the same allocation as the elements, so the pointer is one word.
+//!
+//! `Arc<[T]>` and `Arc<str>` keep the length beside the pointer, which made every Rift
+//! value 24 bytes. With a one-word pointer a value fits in 16. This is the technique of
+//! the `triomphe` crate, written here because Rift depends only on `libc`.
+//!
+//! Layout of an allocation: the reference count, the length with the flag in its top
+//! bit, then the elements. The header is 16 bytes, like `Arc`'s.
+
+use std::alloc::{self, Layout};
+use std::marker::PhantomData;
+use std::ptr::NonNull;
+use std::sync::atomic::{self, AtomicUsize, Ordering};
+
+#[repr(C)]
+struct Head {
+    count: AtomicUsize,
+    /// The length, with the flag in the top bit. No array is that long.
+    len_flag: usize,
+}
+
+const FLAG: usize = 1 << (usize::BITS - 1);
+
+pub struct Thin<T> {
+    ptr: NonNull<Head>,
+    _owns: PhantomData<T>,
+}
+
+// The count is atomic and the contents are shared only immutably, as with `Arc`.
+unsafe impl<T: Send + Sync> Send for Thin<T> {}
+unsafe impl<T: Send + Sync> Sync for Thin<T> {}
+
+/// The allocation's layout and the offset of the first element.
+fn layout<T>(len: usize) -> (Layout, usize) {
+    let (layout, offset) = Layout::new::<Head>()
+        .extend(Layout::array::<T>(len).expect("array too large"))
+        .expect("array too large");
+    (layout.pad_to_align(), offset)
+}
+
+impl<T> Thin<T> {
+    /// An array of the items, which must number exactly `iter.len()`, with a flag.
+    pub fn new<I>(flag: bool, iter: I) -> Thin<T>
+    where
+        I: IntoIterator<Item = T>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let mut iter = iter.into_iter();
+        let len = iter.len();
+        assert!(len & FLAG == 0, "array too large");
+        let (layout, offset) = layout::<T>(len);
+        // SAFETY: the layout has a non-zero size, since `Head` is not empty.
+        let raw = unsafe { alloc::alloc(layout) };
+        let Some(ptr) = NonNull::new(raw.cast::<Head>()) else {
+            alloc::handle_alloc_error(layout);
+        };
+        /// Owns the allocation until every element is written. If the iterator panics
+        /// or gives too few items, it drops the elements written and frees the memory
+        /// with the layout it was allocated with.
+        struct Building<T> {
+            raw: *mut u8,
+            data: *mut T,
+            written: usize,
+            layout: Layout,
+        }
+        impl<T> Drop for Building<T> {
+            fn drop(&mut self) {
+                // SAFETY: exactly `written` elements were initialized, and `raw` was
+                // allocated with `layout`. The header is not initialized yet.
+                unsafe {
+                    std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
+                        self.data,
+                        self.written,
+                    ));
+                    alloc::dealloc(self.raw, self.layout);
+                }
+            }
+        }
+        let mut building = Building {
+            raw,
+            // SAFETY: the elements start `offset` bytes into the allocation.
+            data: unsafe { raw.add(offset).cast::<T>() },
+            written: 0,
+            layout,
+        };
+        while building.written < len {
+            let Some(item) = iter.next() else {
+                panic!(
+                    "the iterator gave {} items but said {len}",
+                    building.written
+                );
+            };
+            // SAFETY: slot `written` is inside the allocation and not yet initialized.
+            unsafe { building.data.add(building.written).write(item) };
+            building.written += 1;
+        }
+        assert!(
+            iter.next().is_none(),
+            "the iterator gave more than the {len} items it said"
+        );
+        std::mem::forget(building);
+        // SAFETY: offset 0 holds space for a properly aligned `Head`.
+        unsafe {
+            ptr.as_ptr().write(Head {
+                count: AtomicUsize::new(1),
+                len_flag: len | if flag { FLAG } else { 0 },
+            });
+        }
+        Thin {
+            ptr,
+            _owns: PhantomData,
+        }
+    }
+
+    fn head(&self) -> &Head {
+        // SAFETY: `ptr` points to a live allocation while this handle exists.
+        unsafe { self.ptr.as_ref() }
+    }
+
+    fn len(&self) -> usize {
+        self.head().len_flag & !FLAG
+    }
+
+    fn data(&self) -> *mut T {
+        let (_, offset) = layout::<T>(self.len());
+        // SAFETY: the elements start `offset` bytes into the allocation.
+        unsafe { self.ptr.as_ptr().cast::<u8>().add(offset).cast::<T>() }
+    }
+
+    pub fn flag(&self) -> bool {
+        self.head().len_flag & FLAG != 0
+    }
+
+    pub fn as_slice(&self) -> &[T] {
+        // SAFETY: the first `len` elements are initialized and live as long as `self`.
+        unsafe { std::slice::from_raw_parts(self.data(), self.len()) }
+    }
+
+    /// The elements, when this is the only reference to them.
+    pub fn get_mut(&mut self) -> Option<&mut [T]> {
+        // Acquire pairs with the Release in `drop`, so writes made through other
+        // handles before they were dropped are visible here.
+        if self.head().count.load(Ordering::Acquire) != 1 {
+            return None;
+        }
+        // SAFETY: no other handle exists, and `&mut self` excludes other borrows.
+        Some(unsafe { std::slice::from_raw_parts_mut(self.data(), self.len()) })
+    }
+
+    pub fn ptr_eq(a: &Thin<T>, b: &Thin<T>) -> bool {
+        a.ptr == b.ptr
+    }
+}
+
+impl<T> Clone for Thin<T> {
+    fn clone(&self) -> Thin<T> {
+        // Relaxed is enough to add a reference, as in `Arc::clone`.
+        let old = self.head().count.fetch_add(1, Ordering::Relaxed);
+        if old > isize::MAX as usize {
+            // Wrapping the count would free memory still in use.
+            std::process::abort();
+        }
+        Thin {
+            ptr: self.ptr,
+            _owns: PhantomData,
+        }
+    }
+}
+
+impl<T> Drop for Thin<T> {
+    fn drop(&mut self) {
+        if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        // Acquire pairs with the Release of every other handle's drop, so their uses
+        // happen before the memory is freed.
+        atomic::fence(Ordering::Acquire);
+        let len = self.len();
+        let (layout, _) = layout::<T>(len);
+        // SAFETY: this was the last handle. The elements are initialized; each is
+        // dropped once, then the memory is freed with its layout. `Head` needs no drop.
+        unsafe {
+            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.data(), len));
+            alloc::dealloc(self.ptr.as_ptr().cast::<u8>(), layout);
+        }
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Thin<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.as_slice()).finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Thin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn holds_its_items_and_header() {
+        let t: Thin<u64> = Thin::new(true, [1, 2, 3]);
+        assert_eq!(t.as_slice(), &[1, 2, 3]);
+        assert!(t.flag());
+        assert!(!Thin::<u8>::new(false, [1]).flag());
+        assert_eq!(
+            std::mem::size_of::<std::sync::atomic::AtomicUsize>() * 2,
+            16
+        );
+        let empty: Thin<String> = Thin::new(false, Vec::new());
+        assert!(empty.as_slice().is_empty());
+        assert_eq!(std::mem::size_of::<Thin<u8>>(), 8);
+        assert_eq!(std::mem::size_of::<Option<Thin<u8>>>(), 8);
+    }
+
+    #[test]
+    fn get_mut_only_when_unshared() {
+        let mut a: Thin<u32> = Thin::new(false, [1, 2]);
+        a.get_mut().unwrap()[0] = 9;
+        let b = a.clone();
+        assert!(a.get_mut().is_none());
+        assert_eq!(b.as_slice(), &[9, 2]);
+        drop(b);
+        assert!(a.get_mut().is_some());
+    }
+
+    #[test]
+    fn drops_every_item_once() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        struct Count(Arc<AtomicUsize>);
+        impl Drop for Count {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let t: Thin<Count> = Thin::new(false, (0..5).map(|_| Count(counter.clone())));
+        let u = t.clone();
+        drop(t);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+        drop(u);
+        assert_eq!(counter.load(Ordering::SeqCst), 5);
+    }
+
+    #[test]
+    fn a_panicking_iterator_drops_the_items_already_written() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        struct Count(Arc<AtomicUsize>);
+        impl Drop for Count {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let c = counter.clone();
+        let made = std::panic::catch_unwind(move || {
+            let items = (0..4).map(move |i| {
+                if i == 3 {
+                    panic!("third");
+                }
+                Count(c.clone())
+            });
+            let _t: Thin<Count> = Thin::new(false, items);
+        });
+        assert!(made.is_err());
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn shared_across_threads() {
+        let t: Thin<u64> = Thin::new(false, (0..1000u32).map(u64::from));
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let t = t.clone();
+                std::thread::spawn(move || t.as_slice().iter().sum::<u64>())
+            })
+            .collect();
+        for h in handles {
+            assert_eq!(h.join().unwrap(), 499500);
+        }
+    }
+}

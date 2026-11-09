@@ -611,9 +611,7 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
     };
     match (t, v) {
         (Ty::Error | Ty::Param(_), _) => true,
-        (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text { .. }) => {
-            true
-        }
+        (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text(_)) => true,
         (Ty::F64, Value::F64(_)) => true,
         (Ty::Int(k), Value::Int(i)) => match k {
             IntKind::I64 | IntKind::U64 => true,
@@ -1037,7 +1035,7 @@ pub fn run(
             }
             Op::MakeRecord(n) => {
                 let from = stack.len() - n as usize;
-                let fields: Fields = stack.drain(from..).collect();
+                let fields = Fields::from_exact(stack.drain(from..));
                 stack.push(Value::Record(fields));
             }
             Op::Field(i) => match pop!() {
@@ -1049,7 +1047,7 @@ pub fn run(
                     Value::Variant(tag, None)
                 } else {
                     let from = stack.len() - n as usize;
-                    Value::Variant(tag, Some(stack.drain(from..).collect()))
+                    Value::Variant(tag, Some(Fields::from_exact(stack.drain(from..))))
                 };
                 stack.push(v);
             }

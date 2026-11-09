@@ -9,39 +9,83 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
+use crate::thin::Thin;
+
 /// The values inside a record or variant.
 ///
 /// Dropping a deeply nested value with the default destructor recurses once per level
 /// and can overflow the Rust stack (a list of 300,000 links, for example). `Fields`
 /// releases nested values with a work list instead, so dropping uses bounded stack.
 #[derive(Clone, Debug)]
-pub struct Fields(Arc<[Value]>);
+pub struct Fields(Thin<Value>);
 
 impl Deref for Fields {
     type Target = [Value];
 
     fn deref(&self) -> &[Value] {
-        &self.0
+        self.0.as_slice()
     }
 }
 
-/// Builds the values in one allocation when the iterator knows its length, as a
-/// drain of the interpreter's stack does.
-impl FromIterator<Value> for Fields {
-    fn from_iter<I: IntoIterator<Item = Value>>(iter: I) -> Fields {
-        Fields(iter.into_iter().collect())
+impl Fields {
+    /// The values in one allocation, from an iterator that knows its length, such as a
+    /// drain of the interpreter's stack.
+    pub fn from_exact<I>(values: I) -> Fields
+    where
+        I: IntoIterator<Item = Value>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        Fields(Thin::new(false, values))
+    }
+
+    /// The values to change in place, when nothing else refers to them.
+    pub fn get_mut(&mut self) -> Option<&mut [Value]> {
+        self.0.get_mut()
     }
 }
 
 impl From<Vec<Value>> for Fields {
     fn from(values: Vec<Value>) -> Fields {
-        Fields(values.into())
+        Fields(Thin::new(false, values))
     }
 }
 
 impl PartialEq for Fields {
     fn eq(&self, other: &Fields) -> bool {
-        *self.0 == *other.0
+        Thin::ptr_eq(&self.0, &other.0) || **self == **other
+    }
+}
+
+/// A text value: its bytes, and whether every character is ASCII, so character
+/// positions are byte positions. One allocation, behind a one-word pointer.
+#[derive(Clone)]
+pub struct Text(Thin<u8>);
+
+impl Text {
+    pub fn new(s: &str, ascii: bool) -> Text {
+        debug_assert_eq!(ascii, s.is_ascii());
+        Text(Thin::new(ascii, s.bytes()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        // SAFETY: a `Text` is only built from a `&str`, so its bytes are UTF-8.
+        unsafe { std::str::from_utf8_unchecked(self.0.as_slice()) }
+    }
+
+    pub fn ascii(&self) -> bool {
+        self.0.flag()
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Text) -> bool {
+        Thin::ptr_eq(&self.0, &other.0) || self.as_str() == other.as_str()
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
     }
 }
 
@@ -95,7 +139,7 @@ impl std::hash::Hash for Key {
         match &self.0 {
             Value::Bool(b) => b.hash(h),
             Value::Int(i) => i.hash(h),
-            Value::Text { s, .. } => s.hash(h),
+            Value::Text(t) => t.as_str().hash(h),
             other => panic!("{other:?} is not a map key; the checker should prevent this"),
         }
     }
@@ -104,7 +148,7 @@ impl std::hash::Hash for Key {
 impl Key {
     /// Whether `v` can be a key. Used for values from outside the program, like traces.
     pub fn allowed(v: &Value) -> bool {
-        matches!(v, Value::Bool(_) | Value::Int(_) | Value::Text { .. })
+        matches!(v, Value::Bool(_) | Value::Int(_) | Value::Text(_))
     }
 }
 
@@ -280,7 +324,7 @@ fn release(mut work: Vec<Value>) {
     while let Some(v) = work.pop() {
         match v {
             Value::Record(mut f) | Value::Variant(_, Some(mut f)) => {
-                if let Some(items) = Arc::get_mut(&mut f.0) {
+                if let Some(items) = f.get_mut() {
                     take_children(items, &mut work);
                 }
             }
@@ -307,7 +351,7 @@ fn release(mut work: Vec<Value>) {
 
 impl Drop for Fields {
     fn drop(&mut self) {
-        if let Some(items) = Arc::get_mut(&mut self.0) {
+        if let Some(items) = self.0.get_mut() {
             let mut work = Vec::new();
             take_children(items, &mut work);
             release(work);
@@ -332,12 +376,8 @@ pub enum Value {
     /// Every integer type. A `U64` above `i64::MAX` is stored as its bit pattern.
     Int(i64),
     F64(f64),
-    /// `ascii` is true when every character is ASCII, so character positions are byte
-    /// positions. Build text with `Value::text` or `Value::text_of`, which set it.
-    Text {
-        s: Arc<str>,
-        ascii: bool,
-    },
+    /// Build text with `Value::text` or `Value::text_of`, which set its ASCII flag.
+    Text(Text),
     /// Fields in declaration order.
     Record(Fields),
     /// A union variant, `Option`, or `Result` case: the tag and its values.
@@ -354,7 +394,7 @@ impl PartialEq for Value {
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::F64(a), Value::F64(b)) => a == b,
-            (Value::Text { s: a, .. }, Value::Text { s: b, .. }) => a == b,
+            (Value::Text(a), Value::Text(b)) => a == b,
             (Value::Record(a), Value::Record(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
@@ -371,19 +411,12 @@ impl PartialEq for Value {
 
 impl Value {
     pub fn text(s: &str) -> Value {
-        Value::Text {
-            ascii: s.is_ascii(),
-            s: Arc::from(s),
-        }
+        Value::Text(Text::new(s, s.is_ascii()))
     }
 
     /// Text whose ASCII flag the caller already knows, so it is not scanned again.
     pub fn text_of(s: String, ascii: bool) -> Value {
-        debug_assert_eq!(ascii, s.is_ascii());
-        Value::Text {
-            s: Arc::from(s),
-            ascii,
-        }
+        Value::Text(Text::new(&s, ascii))
     }
 
     pub fn variant(tag: u16, values: Vec<Value>) -> Value {
@@ -452,8 +485,19 @@ impl Value {
     /// The text and whether every character is ASCII.
     pub fn as_text_ascii(&self) -> (&str, bool) {
         match self {
-            Value::Text { s, ascii } => (s, *ascii),
+            Value::Text(t) => (t.as_str(), t.ascii()),
             other => panic!("expected Text, found {other:?}; the checker should prevent this"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Value;
+
+    #[test]
+    fn a_value_is_16_bytes() {
+        // Lists of values cost this much per element; see `crate::thin`.
+        assert_eq!(std::mem::size_of::<Value>(), 16);
     }
 }

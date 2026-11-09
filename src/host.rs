@@ -447,7 +447,7 @@ pub fn encode_value(v: &Value) -> Json {
         Value::Bool(b) => Json::Bool(*b),
         Value::Int(i) => Json::Num(i.to_string()),
         Value::F64(f) => Json::Object(vec![("f64".into(), Json::Str(f.to_string()))]),
-        Value::Text { s, .. } => Json::Str(s.to_string()),
+        Value::Text(t) => Json::Str(t.as_str().to_string()),
         Value::Record(fields) => Json::Object(vec![(
             "record".into(),
             Json::Array(fields.iter().map(encode_value).collect()),

@@ -28,6 +28,7 @@ pub mod span;
 pub mod store;
 pub mod synth;
 pub mod text;
+pub mod thin;
 pub mod tools;
 pub mod value;
 pub mod vm;
