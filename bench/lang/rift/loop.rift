@@ -1,0 +1,13 @@
+module loop
+
+function main() -> Unit
+effects { io }
+{
+  var total = 0
+  var i = 0
+  while i < 100000000 {
+    total = (total + i * 7) % 1000000007
+    i = i + 1
+  }
+  print(text_of_int(total))
+}

@@ -1,0 +1,131 @@
+module run
+
+/// One way to run a benchmark program.
+type Lang = record {
+  name: Text
+  program: Text
+  args: fn(Text) -> List<Text>
+}
+
+type Timing = record {
+  seconds: F64
+  peak_mb: F64
+  output: Text
+}
+
+/// Runs each benchmark in each language several times and prints the best time and
+/// the peak memory: `rift run bench/lang/run.rift -- RIFT GO_BINARY [RUNS]`. Times are
+/// CPU seconds, user plus system.
+function main() -> Unit
+effects { io, env, process }
+{
+  const args = program_args()
+  if list_length<Text>(args) < 2 {
+    eprint("usage: run RIFT GO_BINARY [RUNS]")
+    set_exit_status(2)
+    return
+  }
+  const rift = args[0]
+  const go = args[1]
+  const runs = if list_length<Text>(args) > 2 { whole(args[2]) } else { 3 }
+  const langs = [
+    Lang { name: "rift", program: rift, args: fn(p: Text) -> List<Text> { return ["run", "bench/lang/rift/" + p + ".rift"] } },
+    Lang { name: "python", program: "python3", args: fn(p: Text) -> List<Text> { return ["bench/lang/py/" + py_name(p) + ".py"] } },
+    Lang { name: "node", program: "node", args: fn(p: Text) -> List<Text> { return ["bench/lang/js/" + py_name(p) + ".js"] } },
+    Lang { name: "go", program: go, args: fn(p: Text) -> List<Text> { return [p] } }
+  ]
+  const programs = ["fib", "loop", "sieve", "wordfreq", "sort", "json", "strings", "trees", "nbody"]
+  print("| program | " + text_join(list_map<Lang, Text>(langs, fn(l: Lang) -> Text { return l.name }), " | ") + " |")
+  print("|---|" + text_join(list_map<Lang, Text>(langs, fn(l: Lang) -> Text { return "---" }), "|") + "|")
+  for p in programs {
+    var cells: List<Text> = []
+    var expected = ""
+    for l in langs {
+      match best(l, p, runs) {
+        Ok(t) => {
+          if expected == "" {
+            expected = t.output
+          }
+          const mark = if t.output == expected { "" } else { " (wrong output)" }
+          cells = list_push<Text>(cells, text_of_f64_fixed(t.seconds, 2) + " s, " + text_of_f64_fixed(t.peak_mb, 0) + " MB" + mark)
+        }
+        Err(m) => cells = list_push<Text>(cells, "error: " + m)
+      }
+    }
+    print("| " + p + " | " + text_join(cells, " | ") + " |")
+  }
+}
+
+function whole(text: Text) -> I64 {
+  match int_of_text(text) {
+    Some(n) => return n
+    None => return 3
+  }
+}
+
+/// Python and JavaScript name the JSON program `json_bench`, so it does not shadow
+/// their own `json` modules.
+function py_name(p: Text) -> Text {
+  return if p == "json" { "json_bench" } else { p }
+}
+
+/// The fastest of `runs` runs, with its peak memory, measured by `/usr/bin/time -l`.
+function best(l: Lang, p: Text, runs: I64) -> Result<Timing, Text>
+effects { process }
+{
+  var fastest: Option<Timing> = None
+  for _ in list_range(0, runs) {
+    const out = process_run("/usr/bin/time", list_concat<Text>(["-l", l.program], l.args(p)))?
+    const seconds = cpu_seconds(out.stderr)
+    if out.status != 0 {
+      return Err(text_trim(out.stderr))
+    }
+    const t = Timing { seconds: seconds, peak_mb: peak_mb(out.stderr), output: text_trim(out.stdout) }
+    fastest = match fastest {
+      Some(f) => if f.seconds <= t.seconds { Some(f) } else { Some(t) }
+      None => Some(t)
+    }
+  }
+  match fastest {
+    Some(t) => return Ok(t)
+    None => return Err("no runs")
+  }
+}
+
+/// User plus system CPU time from the first line of `/usr/bin/time -l`: `1.2 real
+/// 1.0 user 0.1 sys`. CPU time depends less than wall time on other programs running.
+function cpu_seconds(stderr: Text) -> F64 {
+  for line in text_split(stderr, "\n") {
+    if text_contains(line, " real ") && text_contains(line, " user ") {
+      const words = list_filter<Text>(text_split(text_trim(line), " "), fn(w: Text) -> Bool { return w != "" })
+      var total = 0.0
+      var i = 1
+      while i < list_length<Text>(words) {
+        if words[i] == "user" || words[i] == "sys" {
+          match f64_of_text(words[i - 1]) {
+            Some(f) => total = total + f
+            None => {
+            }
+          }
+        }
+        i = i + 1
+      }
+      return total
+    }
+  }
+  return 0.0
+}
+
+/// The "maximum resident set size" line of `/usr/bin/time -l`, in megabytes.
+function peak_mb(stderr: Text) -> F64 {
+  for line in text_split(stderr, "\n") {
+    if text_contains(line, "maximum resident set size") {
+      const number = text_trim(text_slice(line, 0, text_length(line) - text_length("maximum resident set size")))
+      match int_of_text(number) {
+        Some(bytes) => return f64_of_int(bytes) / 1048576.0
+        None => return 0.0
+      }
+    }
+  }
+  return 0.0
+}

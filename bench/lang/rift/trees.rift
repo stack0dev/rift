@@ -1,0 +1,40 @@
+module trees
+
+type Tree = union {
+  Leaf
+  Node(Tree, Tree)
+}
+
+function make(depth: I64) -> Tree {
+  if depth == 0 {
+    return Tree.Leaf
+  }
+  return Tree.Node(make(depth - 1), make(depth - 1))
+}
+
+function check(t: Tree) -> I64 {
+  match t {
+    Tree.Leaf => return 1
+    Tree.Node(l, r) => return 1 + check(l) + check(r)
+  }
+}
+
+/// Builds and walks many binary trees: the allocation stress test from the benchmarks
+/// game, at depth 16.
+function main() -> Unit
+effects { io }
+{
+  const max_depth = 16
+  const long_lived = make(max_depth)
+  var total = 0
+  var depth = 4
+  while depth <= max_depth {
+    var i = 0
+    while i < 64 {
+      total = total + check(make(depth))
+      i = i + 1
+    }
+    depth = depth + 4
+  }
+  print(text_of_int(total) + " " + text_of_int(check(long_lived)))
+}

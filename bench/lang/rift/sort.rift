@@ -1,0 +1,22 @@
+module sort
+
+function main() -> Unit
+effects { io }
+{
+  var xs: List<I64> = []
+  var seed = 42
+  var i = 0
+  while i < 1000000 {
+    seed = seed * 48271 % 2147483647
+    xs = list_push<I64>(xs, seed % 1000000)
+    i = i + 1
+  }
+  const sorted = list_sort<I64>(xs)
+  var check = 0
+  var j = 0
+  while j < 1000000 {
+    check = (check * 31 + sorted[j]) % 1000000007
+    j = j + 1000
+  }
+  print(text_of_int(sorted[0]) + " " + text_of_int(sorted[999999]) + " " + text_of_int(check))
+}

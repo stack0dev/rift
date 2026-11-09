@@ -1,0 +1,25 @@
+module strings
+
+/// Builds a large text from pieces, then searches and slices it.
+function main() -> Unit
+effects { io }
+{
+  var parts: List<Text> = []
+  var i = 0
+  while i < 1000000 {
+    parts = list_push<Text>(parts, "line " + text_of_int(i) + ";")
+    i = i + 1
+  }
+  const text = text_join(parts, "")
+  var found = 0
+  var j = 0
+  while j < 1000 {
+    const needle = "line " + text_of_int(j * 997) + ";"
+    if text_contains(text, needle) {
+      found = found + 1
+    }
+    j = j + 1
+  }
+  const upper = text_upper(text_slice(text, 0, 1000))
+  print(text_of_int(text_length(text)) + " " + text_of_int(found) + " " + text_slice(upper, 0, 6))
+}

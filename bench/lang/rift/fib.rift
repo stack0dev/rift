@@ -1,0 +1,14 @@
+module fib
+
+function fib(n: I64) -> I64 {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(fib(32)))
+}
