@@ -3091,12 +3091,23 @@ impl<'a> BodyCk<'a> {
             let before = self.r.diags.len();
             rows.push(vec![self.check_pattern(pat, &pat_ty)]);
             pattern_errors |= self.r.diags.len() != before;
-            match &result {
-                Some(t) => {
+            match (&result, expected) {
+                (Some(t), Some(_)) => {
                     let t = t.clone();
                     self.expect_expr(*value, &t);
                 }
-                None => result = Some(self.expr(*value, None)),
+                // The same rule as `if` values: a later arm may hold a function value
+                // with more effects.
+                (Some(t), None) => {
+                    let current = t.clone();
+                    let found = self.expr(*value, Some(&current));
+                    if compatible(&found, &current) && !compatible(&current, &found) {
+                        result = Some(found);
+                    } else {
+                        self.expect_ty(&current, &found, self.ex(*value).span);
+                    }
+                }
+                (None, _) => result = Some(self.expr(*value, None)),
             }
             self.drop_locals(mark);
         }
