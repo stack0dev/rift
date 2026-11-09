@@ -110,8 +110,9 @@ import pricing
   You must import the module first.
 - Items in the `prelude` module are visible everywhere without an import.
 
-Every top-level definition starts at column 0 with `type`, `function`, or `extern`.
-Nothing else starts at column 0. Indent everything inside a definition.
+Every top-level definition starts at column 0 with `type` or `function`. Nothing
+else starts at column 0. Indent everything inside a definition. The prelude also
+uses `extern function`; `extern` is an error anywhere else (`EXT001`).
 
 ## Types
 
@@ -193,7 +194,7 @@ ensures true
   `change_signature` writes it for you.
 - `requires` and `ensures` take `Bool` expressions. `ensures` can use `result`.
   They are checked on every call. A false condition stops the program.
-- Functions are not values. Call them directly.
+- A named function that is not generic is also a value; see "Function values".
 - There are no methods. Write `total(order)`, not `order.total()`.
 - There is no overloading. Each name means one function.
 - `///` lines above a definition are its documentation.
@@ -219,13 +220,14 @@ function adder(n: I64) -> fn(I64) -> I64
   }
 }
 
-const add2 = adder(2)
-const five = add2(3)
-const shown = list_map<I64, Text>([1, 2], text_of_int)
-const big = list_filter<I64>(items, fn(x: I64) -> Bool { return x > 10 })
-const log = fn(line: Text) -> Unit effects { io } {
-  print(line)
-}
+  // The lines below are from inside a function body.
+  const add2 = adder(2)
+  const five = add2(3)
+  const shown = list_map<I64, Text>([1, 2], text_of_int)
+  const big = list_filter<I64>(items, fn(x: I64) -> Bool { return x > 10 })
+  const log = fn(line: Text) -> Unit effects { io } {
+    print(line)
+  }
 ```
 
 - A function type is `fn(I64, Text) -> Bool`. A function with effects has them on
@@ -288,7 +290,10 @@ return total
 const _ = text_length(name)      // discard a result on purpose
 ```
 
-- A name can be declared once per function. There is no shadowing.
+- A name cannot be declared again while an earlier declaration of it is in scope:
+  there is no shadowing, also not in a nested block or a function value
+  (`NAM006`). After a block ends, its names are free again, so the two branches
+  of an `if` can each declare `x`.
 - Only a call, or a call followed by `?`, can stand alone as a statement, and its
   result must be `Unit`: `save(path, tasks)?`. Discard other results with
   `const _ = ...`.
@@ -547,14 +552,15 @@ Write the type argument in each call: `list_length<Text>(names)`.
   `-0.0` before `0.0` and NaN after infinity.
 - `list_contains` and `list_index_of` compare with `==`, so `T` must be a type that
   `==` works on.
-- These three need a concrete `T` where they are called, not a type parameter
-  (TYP014).
 - `list_insert` puts the item at `index`, from 0 up to the length. `list_remove`
   removes the element at `index`.
 - `list_range(0, 3)` is `[0, 1, 2]`. Write `for i in list_range(0, n)` to count.
 - `list_sort_by_keys` sorts items by a key for each item; items with equal keys keep
   their order. Build the keys with `list_map`:
   `list_sort_by_keys<Person, I64>(people, list_map<Person, I64>(people, age_of))`.
+- `list_sort`, `list_contains`, `list_index_of`, and the key type `K` of
+  `list_sort_by_keys` need a concrete type where they are called, not a type
+  parameter (TYP014).
 - `list_fold` combines from the first element: `list_fold<I64, I64>(xs, 0, add)` sums.
 - `list_any`, `list_all`, and `list_find` stop at the first element that decides the
   answer.
@@ -693,6 +699,10 @@ Replay stops with an error when the program makes a different effect call than t
 trace has.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
+
+A trace holds the arguments and the result of every effect, including values read
+with `env_get` and the text of files read with `file_read`. Do not commit or share
+a trace of a program that read a secret.
 
 ## Diagnostics
 
