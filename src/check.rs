@@ -66,6 +66,7 @@ pub enum Ty {
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
     List(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
     /// The n-th type parameter of the enclosing definition.
     Param(u32),
     /// A type that failed to resolve. It matches everything, so one mistake gives one error.
@@ -85,6 +86,7 @@ pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
         Ty::Option(x) => Ty::Option(Box::new(subst(x, args))),
         Ty::Result(a, b) => Ty::Result(Box::new(subst(a, args)), Box::new(subst(b, args))),
         Ty::List(x) => Ty::List(Box::new(subst(x, args))),
+        Ty::Map(k, v) => Ty::Map(Box::new(subst(k, args)), Box::new(subst(v, args))),
         other => other.clone(),
     }
 }
@@ -96,7 +98,9 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
             x == y && xa.len() == ya.len() && xa.iter().zip(ya).all(|(p, q)| compatible(p, q))
         }
         (Ty::Option(x), Ty::Option(y)) | (Ty::List(x), Ty::List(y)) => compatible(x, y),
-        (Ty::Result(a1, b1), Ty::Result(a2, b2)) => compatible(a1, a2) && compatible(b1, b2),
+        (Ty::Result(a1, b1), Ty::Result(a2, b2)) | (Ty::Map(a1, b1), Ty::Map(a2, b2)) => {
+            compatible(a1, a2) && compatible(b1, b2)
+        }
         _ => a == b,
     }
 }
@@ -350,9 +354,27 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
-const BUILTIN_TYPES: [&str; 12] = [
+const BUILTIN_TYPES: [&str; 13] = [
     "Unit", "Bool", "Text", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result", "List",
+    "Map",
 ];
+
+/// Whether `t` can be a map key as far as the type alone shows. A nominal type is
+/// checked where a map is created, in `map_empty`, because that needs its interface.
+fn may_be_key(t: &Ty) -> bool {
+    matches!(
+        t,
+        Ty::Bool | Ty::Text | Ty::Int(_) | Ty::Named(..) | Ty::Param(_) | Ty::Error
+    )
+}
+
+fn not_a_key(span: Span) -> Diag {
+    Diag::error(
+        "TYP013",
+        "a map key must be `Bool`, `Text`, an integer type, or a nominal type over one of those",
+        span,
+    )
+}
 
 /// Where a definition's text names another definition: the name's span and the symbol.
 pub type Refs = Vec<(Span, SymbolId)>;
@@ -535,7 +557,7 @@ impl<'a> Resolver<'a> {
                 "U32" => Some((Ty::Int(IntKind::U32), 0)),
                 "U64" => Some((Ty::Int(IntKind::U64), 0)),
                 "Option" | "List" => Some((Ty::Error, 1)),
-                "Result" => Some((Ty::Error, 2)),
+                "Result" | "Map" => Some((Ty::Error, 2)),
                 _ => None,
             };
             if let Some((base, arity)) = builtin {
@@ -561,6 +583,13 @@ impl<'a> Resolver<'a> {
                     "Result" => {
                         let ok = args.remove(0);
                         Ty::Result(Box::new(ok), Box::new(args.remove(0)))
+                    }
+                    "Map" => {
+                        let key = args.remove(0);
+                        if !may_be_key(&key) {
+                            self.err(not_a_key(te.args[0].span));
+                        }
+                        Ty::Map(Box::new(key), Box::new(args.remove(0)))
                     }
                     _ => base,
                 };
@@ -1185,6 +1214,7 @@ impl<'a> BodyCk<'a> {
             Ty::Option(x) => format!("Option<{}>", self.show(x)),
             Ty::Result(a, b) => format!("Result<{}, {}>", self.show(a), self.show(b)),
             Ty::List(x) => format!("List<{}>", self.show(x)),
+            Ty::Map(k, v) => format!("Map<{}, {}>", self.show(k), self.show(v)),
             Ty::Param(i) => self
                 .sig
                 .tparams
@@ -1356,11 +1386,26 @@ impl<'a> BodyCk<'a> {
         match t {
             // An error is already reported; do not add a second one.
             Ty::Error | Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => true,
-            Ty::List(t) => self.comparable_within(t, seen),
+            Ty::List(t) | Ty::Map(_, t) => self.comparable_within(t, seen),
             Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
                 Some(Iface::Nominal { inner }) => {
                     seen.push(*id);
                     self.comparable_within(inner, seen)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether `t` can be a map key. `seen` holds the nominal types already unwrapped.
+    fn is_key(&mut self, t: &Ty, seen: &mut Vec<SymbolId>) -> bool {
+        match t {
+            Ty::Error | Ty::Bool | Ty::Text | Ty::Int(_) => true,
+            Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
+                Some(Iface::Nominal { inner }) => {
+                    seen.push(*id);
+                    self.is_key(inner, seen)
                 }
                 _ => false,
             },
@@ -1755,6 +1800,19 @@ impl<'a> BodyCk<'a> {
                     }
                 }
                 self.require_effects(sig.effects, &name.text, span);
+                if &*name.text == "map_empty"
+                    && self.r.header(id).map(|h| h.module) == self.env.prelude
+                    && let Some(key) = tys.first()
+                    && !self.is_key(key, &mut Vec::new())
+                {
+                    let d = not_a_key(targs[0].span);
+                    let d = if matches!(key, Ty::Param(_)) {
+                        d.note("a map needs a concrete key type where it is created; a type parameter can be a key in other places")
+                    } else {
+                        d
+                    };
+                    self.err(d);
+                }
                 subst(&sig.ret, &tys)
             }
             Some(Iface::Nominal { inner }) => {

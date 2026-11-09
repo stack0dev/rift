@@ -10,7 +10,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, Json};
-use crate::value::Value;
+use crate::value::{Key, Map, Value};
 
 pub trait Host {
     /// Performs one effect. An `Err` stops the program with that message.
@@ -181,6 +181,14 @@ pub fn encode_value(v: &Value) -> Json {
             "list".into(),
             Json::Array(items.iter().map(encode_value).collect()),
         )]),
+        Value::Map(m) => Json::Object(vec![(
+            "map".into(),
+            Json::Array(
+                m.iter()
+                    .map(|(k, v)| Json::Array(vec![encode_value(k), encode_value(v)]))
+                    .collect(),
+            ),
+        )]),
         Value::Variant(tag, values) => Json::Object(vec![
             ("tag".into(), Json::Num(tag.to_string())),
             (
@@ -222,6 +230,28 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                     .collect::<Result<Vec<_>, _>>()?
                     .into(),
             ),
+            [(k, Json::Array(pairs))] if k == "map" => {
+                let mut map = Map::default();
+                let data = map.make_mut();
+                for pair in pairs {
+                    let Json::Array(kv) = pair else {
+                        return Err(format!("bad map entry in trace: {pair}"));
+                    };
+                    let [k, v] = kv.as_slice() else {
+                        return Err(format!("bad map entry in trace: {pair}"));
+                    };
+                    let key = decode_value(k)?;
+                    if !Key::allowed(&key) {
+                        return Err(format!("bad map key in trace: {k}"));
+                    }
+                    let key = Key(key);
+                    if data.get(&key).is_some() {
+                        return Err(format!("repeated map key in trace: {k}"));
+                    }
+                    data.insert(key, decode_value(v)?);
+                }
+                Value::Map(map)
+            }
             [(t, Json::Num(tag)), (v, Json::Array(items))] if t == "tag" && v == "values" => {
                 let tag = tag.parse().map_err(|_| format!("bad tag `{tag}`"))?;
                 let values = items.iter().map(decode_value).collect::<Result<_, _>>()?;

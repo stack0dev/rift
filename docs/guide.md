@@ -110,7 +110,11 @@ Nothing else starts at column 0. Indent everything inside a definition.
 ## Types
 
 Built-in types: `Unit`, `Bool`, `Text`, `F64`, `I32`, `I64`, `U8`, `U32`, `U64`,
-`Option<T>`, `Result<T, E>`, `List<T>`.
+`Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`.
+
+A map key type is `Bool`, `Text`, an integer type, or a nominal type over one of
+those. A type parameter can be a key type in a signature, but `map_empty` needs a
+concrete key type.
 
 There are no implicit conversions. `I64` and `U32` do not mix.
 
@@ -286,7 +290,7 @@ match find(id) {
 - `<` `<=` `>` `>=` work on numbers and on `Text`. Text orders by Unicode code point,
   so `"Z" < "a"`.
 - `==` works on `Bool`, `Text`, numbers, `Unit`, nominal types over those, and lists
-  of those.
+  and maps of those.
 - Lists: `[1, 2, 3]`. The element type comes from the context, or from the first
   element. An empty list needs a context: `const items: List<I64> = []`.
 - `items[i]` reads element `i`, counting from 0. `i` is an `I64`.
@@ -385,6 +389,24 @@ extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
 `list_slice` returns the elements from `start` up to, but not including, `end`.
 Write the type argument in each call: `list_length<Text>(names)`.
 
+```rift
+extern function map_empty<K, V>() -> Map<K, V>
+extern function map_size<K, V>(map: Map<K, V>) -> I64
+extern function map_get<K, V>(map: Map<K, V>, key: K) -> Option<V>
+extern function map_has<K, V>(map: Map<K, V>, key: K) -> Bool
+extern function map_set<K, V>(map: Map<K, V>, key: K, value: V) -> Map<K, V>
+extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>
+extern function map_keys<K, V>(map: Map<K, V>) -> List<K>
+extern function map_values<K, V>(map: Map<K, V>) -> List<V>
+```
+
+- Keys keep the order in which they were first set. Setting an existing key keeps
+  its place. A removed key that is set again goes at the end.
+- A map cannot change. Like `list_push`, `ages = map_set<Text, I64>(ages, "ada", 36)`
+  changes the map in place when the variable holds the only reference.
+- `==` on maps compares the keys and values, not the order.
+- Go through a map with `for key in map_keys<K, V>(map)`.
+
 ## Run-time errors
 
 These stop the program and print the call stack, innermost call first:
@@ -463,6 +485,7 @@ result that does not have the effect's return type stops the program with an err
 | TYP010 | Number literal does not fit its type |
 | TYP011 | Unused value, or a statement that does nothing |
 | TYP012 | Union without variants |
+| TYP013 | Map key type is not `Bool`, `Text`, an integer type, or a nominal type over one |
 | EFF001 | Missing effect |
 | EFF002 | Unknown effect |
 | EFF003 | Effect listed twice |
@@ -489,7 +512,7 @@ result that does not have the effect's return type stops the program with an err
 
 These do not exist yet. Do not write them:
 
-- Maps, tasks
+- Tasks
 - Closures, function values, methods, traits, interfaces
 - Exceptions; use `Result`
 - Mutable records or fields, references, pointers

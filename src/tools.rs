@@ -338,6 +338,11 @@ pub fn type_text(ws: &Workspace, t: &Ty, tparams: &[Box<str>]) -> String {
             type_text(ws, b, tparams)
         ),
         Ty::List(x) => format!("List<{}>", type_text(ws, x, tparams)),
+        Ty::Map(k, v) => format!(
+            "Map<{}, {}>",
+            type_text(ws, k, tparams),
+            type_text(ws, v, tparams)
+        ),
         Ty::Param(i) => tparams
             .get(*i as usize)
             .map_or("?".into(), |p| p.to_string()),

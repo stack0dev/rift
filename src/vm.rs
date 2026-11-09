@@ -10,7 +10,7 @@ use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
-use crate::value::Value;
+use crate::value::{Key, Map, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
@@ -207,6 +207,51 @@ fn call_extern(
                 list[start as usize..end as usize].to_vec().into(),
             ))
         }
+        "map_empty" => Ok(Value::Map(Map::default())),
+        "map_size" => Ok(Value::Int(args[0].as_map().len() as i64)),
+        "map_get" => {
+            let key = Key(args.pop().expect("map_get takes two values"));
+            Ok(match args[0].as_map().get(&key) {
+                Some(v) => Value::variant(0, vec![v.clone()]),
+                None => Value::variant(1, Vec::new()),
+            })
+        }
+        "map_has" => {
+            let key = Key(args.pop().expect("map_has takes two values"));
+            Ok(Value::Bool(args[0].as_map().get(&key).is_some()))
+        }
+        "map_set" => {
+            let value = args.pop().expect("map_set takes three values");
+            let key = Key(args.pop().expect("map_set takes three values"));
+            let mut map = args.pop().expect("map_set takes three values").into_map();
+            map.make_mut().insert(key, value);
+            Ok(Value::Map(map))
+        }
+        "map_remove" => {
+            let key = Key(args.pop().expect("map_remove takes two values"));
+            let mut map = args.pop().expect("map_remove takes two values").into_map();
+            // Removing a missing key leaves the map as it is, without a copy.
+            if map.get(&key).is_some() {
+                map.make_mut().remove(&key);
+            }
+            Ok(Value::Map(map))
+        }
+        "map_keys" => Ok(Value::List(
+            args[0]
+                .as_map()
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>()
+                .into(),
+        )),
+        "map_values" => Ok(Value::List(
+            args[0]
+                .as_map()
+                .iter()
+                .map(|(_, v)| v.clone())
+                .collect::<Vec<_>>()
+                .into(),
+        )),
         "list_concat" => {
             let second = args
                 .pop()
@@ -262,6 +307,9 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
             each(vals, std::slice::from_ref(b), &[])
         }
         (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, v, t, depth + 1)),
+        (Ty::Map(k, t), Value::Map(m)) => m
+            .iter()
+            .all(|(key, v)| has_type(ws, key, k, depth + 1) && has_type(ws, v, t, depth + 1)),
         (Ty::Named(id, args), v) => match (&ws.ifaces[*id as usize], v) {
             (Some(Iface::Nominal { inner }), v) => has_type(ws, v, inner, depth + 1),
             (Some(Iface::Record { fields, .. }), Value::Record(vals)) => {

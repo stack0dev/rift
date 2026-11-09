@@ -1,10 +1,10 @@
 //! Run-time values.
 //!
 //! Memory is reference counted. That is complete for the current language: heap values
-//! never change after they are built (a list grows in place only when nothing else
-//! refers to it), and there are no closures or references, so a value can never point
-//! back to itself. Mutable heap objects or closures will need a
-//! tracing collector; see docs/plan.md.
+//! never change after they are built (a list or map changes in place only when nothing
+//! else refers to it), and there are no closures or references, so a value can never
+//! point back to itself. Mutable heap objects or closures will need a tracing collector;
+//! see docs/plan.md.
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -70,13 +70,156 @@ impl Items {
     }
 }
 
+/// A map key: a `Bool`, an integer, or a `Text`. The checker allows no other key types.
+#[derive(Clone, Debug)]
+pub struct Key(pub Value);
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Key) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for Key {}
+
+impl std::hash::Hash for Key {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        match &self.0 {
+            Value::Bool(b) => b.hash(h),
+            Value::Int(i) => i.hash(h),
+            Value::Text { s, .. } => s.hash(h),
+            other => panic!("{other:?} is not a map key; the checker should prevent this"),
+        }
+    }
+}
+
+impl Key {
+    /// Whether `v` can be a key. Used for values from outside the program, like traces.
+    pub fn allowed(v: &Value) -> bool {
+        matches!(v, Value::Bool(_) | Value::Int(_) | Value::Text { .. })
+    }
+}
+
+/// A map's entries in insertion order. Removed entries leave a gap until there are more
+/// gaps than entries, so removal does not shift the rest.
+#[derive(Clone, Debug, Default)]
+pub struct MapData {
+    entries: Vec<Option<(Key, Value)>>,
+    index: std::collections::HashMap<Key, usize>,
+}
+
+impl MapData {
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    pub fn get(&self, key: &Key) -> Option<&Value> {
+        let &i = self.index.get(key)?;
+        self.entries[i].as_ref().map(|(_, v)| v)
+    }
+
+    /// Sets the value for `key`. A new key goes at the end; an existing key keeps its place.
+    pub fn insert(&mut self, key: Key, value: Value) {
+        match self.index.get(&key) {
+            Some(&i) => {
+                if let Some((_, v)) = &mut self.entries[i] {
+                    *v = value;
+                }
+            }
+            None => {
+                self.index.insert(key.clone(), self.entries.len());
+                self.entries.push(Some((key, value)));
+            }
+        }
+    }
+
+    pub fn remove(&mut self, key: &Key) {
+        let Some(i) = self.index.remove(key) else {
+            return;
+        };
+        self.entries[i] = None;
+        if self.entries.len() > 2 * self.index.len() + 8 {
+            self.entries.retain(Option::is_some);
+            for (i, e) in self.entries.iter().enumerate() {
+                if let Some((k, _)) = e {
+                    *self.index.get_mut(k).expect("every entry is in the index") = i;
+                }
+            }
+        }
+    }
+
+    /// The entries in insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Value, &Value)> {
+        self.entries.iter().flatten().map(|(k, v)| (&k.0, v))
+    }
+}
+
+impl PartialEq for MapData {
+    /// Two maps are equal when they have the same keys with equal values, in any order.
+    fn eq(&self, other: &MapData) -> bool {
+        self.len() == other.len()
+            && self
+                .entries
+                .iter()
+                .flatten()
+                .all(|(k, v)| other.get(k) == Some(v))
+    }
+}
+
+/// A map value. Like a list, it cannot change once built, but a function that holds the
+/// only reference can change it in place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Map(Arc<MapData>);
+
+impl Deref for Map {
+    type Target = MapData;
+
+    fn deref(&self) -> &MapData {
+        &self.0
+    }
+}
+
+impl Map {
+    /// The map to change: this one, if this is the only reference, or a copy.
+    pub fn make_mut(&mut self) -> &mut MapData {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        if let Some(data) = Arc::get_mut(&mut self.0) {
+            let mut work = Vec::new();
+            take_map_children(data, &mut work);
+            release(work);
+        }
+    }
+}
+
+/// Moves the containers among a map's values onto `work`. Keys are never containers.
+fn take_map_children(data: &mut MapData, work: &mut Vec<Value>) {
+    for (_, v) in data.entries.iter_mut().flatten() {
+        if is_container(v) {
+            work.push(std::mem::replace(v, Value::Unit));
+        }
+    }
+}
+
+fn is_container(v: &Value) -> bool {
+    matches!(
+        v,
+        Value::Record(_) | Value::Variant(_, Some(_)) | Value::List(_) | Value::Map(_)
+    )
+}
+
 /// Moves the containers in `items` onto `work`, leaving `Unit` in their place.
 fn take_children(items: &mut [Value], work: &mut Vec<Value>) {
     for v in items.iter_mut() {
-        if matches!(
-            v,
-            Value::Record(_) | Value::Variant(_, Some(_)) | Value::List(_)
-        ) {
+        if is_container(v) {
             work.push(std::mem::replace(v, Value::Unit));
         }
     }
@@ -95,6 +238,11 @@ fn release(mut work: Vec<Value>) {
             Value::List(mut l) => {
                 if let Some(items) = Arc::get_mut(&mut l.0) {
                     take_children(items, &mut work);
+                }
+            }
+            Value::Map(mut m) => {
+                if let Some(data) = Arc::get_mut(&mut m.0) {
+                    take_map_children(data, &mut work);
                 }
             }
             _ => {}
@@ -138,6 +286,7 @@ pub enum Value {
     /// A union variant, `Option`, or `Result` case: the tag and its values.
     Variant(u16, Option<Fields>),
     List(Items),
+    Map(Map),
 }
 
 impl PartialEq for Value {
@@ -150,6 +299,7 @@ impl PartialEq for Value {
             (Value::Text { s: a, .. }, Value::Text { s: b, .. }) => a == b,
             (Value::Record(a), Value::Record(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
+            (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Variant(t, a), Value::Variant(u, b)) => {
                 t == u && a.as_deref().unwrap_or(&[]) == b.as_deref().unwrap_or(&[])
             }
@@ -217,6 +367,20 @@ impl Value {
         match self {
             Value::List(l) => l,
             other => panic!("expected a List, found {other:?}; the checker should prevent this"),
+        }
+    }
+
+    pub fn as_map(&self) -> &Map {
+        match self {
+            Value::Map(m) => m,
+            other => panic!("expected a Map, found {other:?}; the checker should prevent this"),
+        }
+    }
+
+    pub fn into_map(self) -> Map {
+        match self {
+            Value::Map(m) => m,
+            other => panic!("expected a Map, found {other:?}; the checker should prevent this"),
         }
     }
 

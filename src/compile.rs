@@ -154,13 +154,13 @@ struct Gen<'a> {
 struct Local<'a> {
     name: &'a str,
     slot: u32,
-    /// Whether the slot can hold a list, directly or inside another value. Such a slot
-    /// is emptied when its scope ends, so its value does not keep a list shared and a
-    /// later `list_push` does not copy it.
+    /// Whether the slot can hold a list or map, directly or inside another value. Such a
+    /// slot is emptied when its scope ends, so its value does not keep a list or map
+    /// shared and a later `list_push` or `map_set` does not copy it.
     clear: bool,
 }
 
-/// Whether a value of type `t` can hold a list.
+/// Whether a value of type `t` can hold a list or map.
 fn may_hold_list(t: &Ty) -> bool {
     !matches!(
         t,

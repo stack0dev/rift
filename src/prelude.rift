@@ -59,7 +59,7 @@ extern function int_of_text(value: Text) -> Option<I64>
 /// The number in decimal or exponent text, or `None`.
 extern function f64_of_text(value: Text) -> Option<F64>
 
-/// The shortest text that reads back as the same number.
+/// Text with the fewest digits that `f64_of_text` reads back as the same number.
 extern function text_of_f64(value: F64) -> Text
 
 /// The nearest F64 to an integer.
@@ -91,3 +91,28 @@ extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
 
 /// The elements of `first`, then the elements of `second`.
 extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
+
+/// A map with no entries. `K` must be `Bool`, `Text`, an integer type, or a nominal type
+/// over one of those.
+extern function map_empty<K, V>() -> Map<K, V>
+
+/// The number of entries in a map.
+extern function map_size<K, V>(map: Map<K, V>) -> I64
+
+/// The value for `key`, or `None`.
+extern function map_get<K, V>(map: Map<K, V>, key: K) -> Option<V>
+
+/// Whether the map has an entry for `key`.
+extern function map_has<K, V>(map: Map<K, V>, key: K) -> Bool
+
+/// The map with `key` set to `value`. A new key goes after the existing keys.
+extern function map_set<K, V>(map: Map<K, V>, key: K, value: V) -> Map<K, V>
+
+/// The map without an entry for `key`.
+extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>
+
+/// The keys, in the order they were first set.
+extern function map_keys<K, V>(map: Map<K, V>) -> List<K>
+
+/// The values, in the order of their keys.
+extern function map_values<K, V>(map: Map<K, V>) -> List<V>
