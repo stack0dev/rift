@@ -8,7 +8,7 @@
 
 use std::fs;
 use std::hash::Hasher;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::fsafe::Dir;
@@ -155,6 +155,123 @@ fn answer(id: &Json, result: Result<Json, String>) -> Json {
     }
 }
 
+/// Runs `f` on the project under the lock. A panic reloads the project from disk, as
+/// an internal error in any tool does.
+fn locked<T>(
+    shared: &Mutex<Project>,
+    path: &Path,
+    tool: &str,
+    f: impl FnOnce(&mut Project) -> Result<T, String>,
+) -> Result<T, String> {
+    let mut project = lock(shared);
+    match catch_unwind(AssertUnwindSafe(|| f(&mut project))) {
+        Ok(r) => r,
+        Err(_) => {
+            // The workspace may be half-updated. Files on disk are the
+            // source of truth, so start over from them.
+            // Nothing from the old workspace is written; it may be wrong.
+            if let Err(e) = project.reopen() {
+                // Standard error may be closed; the daemon stops either way.
+                let _ = writeln!(std::io::stderr(), "rift: cannot reopen the project: {e}");
+                drop(project);
+                stop_daemon(shared, path);
+            }
+            Err(format!(
+                "internal error in `{tool}`; the project was reloaded from disk"
+            ))
+        }
+    }
+}
+
+/// Runs `rift_run`. The lock is held to check the project and take a snapshot, and
+/// again to write a trace. It is not held while the program runs.
+fn run_tool(shared: &Mutex<Project>, path: &Path, args: &Json) -> Result<Json, String> {
+    if !matches!(args, Json::Object(_) | Json::Null) {
+        return Err("the arguments must be a JSON object".into());
+    }
+    let (req, root) = locked(shared, path, "rift_run", |p| {
+        p.sync()?;
+        Ok((tools::run_request(p, args)?, p.root.clone()))
+    })?;
+    let result = run_child(&root, &req)?;
+    locked(shared, path, "rift_run", |p| tools::finish_run(p, result))
+}
+
+/// The most bytes read from a program's process on standard output.
+const MAX_CHILD_OUTPUT: u64 = 64 * 1024 * 1024;
+/// The most bytes kept from a program's process on standard error.
+const MAX_CHILD_STDERR: usize = 64 * 1024;
+
+/// Reads `reader` to the end and keeps the first `keep` bytes. The rest is read and
+/// dropped, so the writer never blocks on a full pipe.
+fn read_capped(mut reader: impl Read, keep: u64) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let _ = (&mut reader).take(keep).read_to_end(&mut kept);
+    let _ = std::io::copy(&mut reader, &mut std::io::sink());
+    kept
+}
+
+/// Runs a request in a `rift run-snapshot` process with the project root as its
+/// working directory. The process leads its own group, so the group can be stopped.
+fn run_child(root: &Path, req: &tools::RunRequest) -> Result<Json, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = Command::new(exe)
+        .arg("run-snapshot")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot start the program's process: {e}"))?;
+    let (Some(mut stdin), Some(stdout), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err("cannot connect to the program's process".into());
+    };
+    let request = format!("{}\n", req.to_json());
+    // A write error means the process already ended; the missing result is reported below.
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(request.as_bytes());
+    });
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(read_capped(stdout, MAX_CHILD_OUTPUT));
+    });
+    let stderr_thread = std::thread::spawn(move || read_capped(stderr, MAX_CHILD_STDERR as u64));
+    let grace = Duration::from_millis(req.timeout_ms) + Duration::from_secs(2);
+    let mut out = rx.recv_timeout(grace);
+    if out.is_err() {
+        // The process did not stop itself. It leads a group, so `-pid` is the group.
+        // SAFETY: `kill` takes two integers and reads no memory. The child is not
+        // waited for yet, so its pid still names its group.
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        out = rx.recv_timeout(Duration::from_secs(2));
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("cannot wait for the program's process: {e}"))?;
+    let stdout = out.unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    let stderr = String::from_utf8_lossy(&stderr).into_owned();
+    let stdout = String::from_utf8_lossy(&stdout);
+    let last = stdout.lines().rev().find(|l| !l.trim().is_empty());
+    match last.map(json::parse) {
+        Some(Ok(Json::Object(mut fields))) => {
+            if !stderr.is_empty() {
+                fields.push(("stderr".into(), Json::Str(stderr)));
+            }
+            Ok(Json::Object(fields))
+        }
+        _ => Err(format!(
+            "the program's process ended without a result ({status}); {}",
+            stderr.trim()
+        )),
+    }
+}
+
 fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant>, path: &Path) {
     let Ok(mut writer) = stream.try_clone() else {
         return;
@@ -187,31 +304,12 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
                 let args = req.get("args").cloned().unwrap_or(Json::Object(Vec::new()));
                 if tool == SHUTDOWN {
                     (id, Ok(Json::Str("stopped".into())), true)
+                } else if tool == "rift_run" {
+                    (id, run_tool(shared, path, &args), false)
                 } else {
-                    let mut project = lock(shared);
-                    let outcome = catch_unwind(AssertUnwindSafe(|| {
-                        tools::call(&mut project, &tool, &args, &client)
-                    }));
-                    let result = match outcome {
-                        Ok(r) => r,
-                        Err(_) => {
-                            // The workspace may be half-updated. Files on disk are the
-                            // source of truth, so start over from them.
-                            // Nothing from the old workspace is written; it may be wrong.
-                            if let Err(e) = project.reopen() {
-                                // Standard error may be closed; the daemon stops either way.
-                                let _ = writeln!(
-                                    std::io::stderr(),
-                                    "rift: cannot reopen the project: {e}"
-                                );
-                                drop(project);
-                                stop_daemon(shared, path);
-                            }
-                            Err(format!(
-                                "internal error in `{tool}`; the project was reloaded from disk"
-                            ))
-                        }
-                    };
+                    let result = locked(shared, path, &tool, |p| {
+                        tools::call(p, &tool, &args, &client)
+                    });
                     (id, result, false)
                 }
             }
