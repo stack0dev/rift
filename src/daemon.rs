@@ -117,19 +117,26 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
 }
 
 /// Stops this process and every process in its group after `limit`, first printing
-/// `last_words()` as one line on standard output. Used by `rift run-snapshot`, which
-/// is the leader of its own process group.
+/// `last_words()` as one line on standard output. Used by `rift run-snapshot`. The
+/// group is killed only when this process leads it, which is how the daemon starts
+/// the command. Otherwise only this process ends, with status 124.
 pub fn stop_group_after(limit: Duration, last_words: impl FnOnce() -> String + Send + 'static) {
     std::thread::spawn(move || {
         std::thread::sleep(limit);
         let mut out = std::io::stdout().lock();
         let _ = writeln!(out, "{}", last_words());
         let _ = out.flush();
-        // SAFETY: `kill` takes two integers and reads no memory. Process id 0 means
-        // the caller's own process group, which the daemon made for this process.
-        unsafe {
-            libc::kill(0, libc::SIGKILL);
+        // SAFETY: `getpgrp` and `getpid` take no arguments and cannot fail.
+        let leads_group = unsafe { libc::getpgrp() == libc::getpid() };
+        if leads_group {
+            // SAFETY: `kill` takes two integers and reads no memory. Process id 0 means
+            // the caller's own process group, and this process leads it, so no other
+            // program's processes are in it.
+            unsafe {
+                libc::kill(0, libc::SIGKILL);
+            }
         }
+        std::process::exit(124);
     });
 }
 

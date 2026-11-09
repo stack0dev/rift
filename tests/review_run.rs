@@ -307,3 +307,46 @@ fn a_run_in_a_project_with_errors_is_refused() {
     drop(s);
     stop(&dir);
 }
+
+#[test]
+fn a_run_snapshot_outside_its_own_group_stops_only_itself() {
+    // This child shares the test binary's process group. Before the watchdog checked
+    // that it leads its group, it killed the whole group, including this test binary.
+    let req = rift::tools::RunRequest {
+        files: vec![(
+            "app.rift".into(),
+            program("process", "  const _ = process_run(\"sleep\", [\"2\"])"),
+        )],
+        entry: None,
+        max_steps: 1_000_000,
+        record: false,
+        replay: None,
+        timeout_ms: 300,
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .arg("run-snapshot")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", req.to_json()).unwrap();
+    drop(stdin);
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let lines: Vec<String> = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .collect();
+        let _ = tx.send(lines);
+    });
+    let lines = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the child did not stop within 10 seconds");
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(124));
+    let last = lines.iter().rev().find(|l| !l.trim().is_empty()).unwrap();
+    let result = json::parse(last).unwrap();
+    assert_eq!(result.get("timed_out"), Some(&Json::Bool(true)), "{result}");
+}
