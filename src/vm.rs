@@ -336,8 +336,11 @@ fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
     match t {
         Ty::Int(IntKind::U64) => (a.as_int() as u64).cmp(&(b.as_int() as u64)),
         Ty::Int(_) => a.as_int().cmp(&b.as_int()),
-        // A total order: -NaN first, then -inf up to inf, then NaN; -0.0 before 0.0.
-        Ty::F64 => a.as_f64().total_cmp(&b.as_f64()),
+        // -inf up to inf, with -0.0 before 0.0, then every NaN whatever its sign.
+        Ty::F64 => {
+            let (x, y) = (a.as_f64(), b.as_f64());
+            x.is_nan().cmp(&y.is_nan()).then(x.total_cmp(&y))
+        }
         // UTF-8 byte order is code point order.
         Ty::Text => a.as_text().cmp(b.as_text()),
         Ty::Bool => a.as_bool().cmp(&b.as_bool()),
