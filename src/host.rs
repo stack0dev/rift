@@ -405,6 +405,11 @@ impl<W: Write> ReplayHost<W> {
             divergence: None,
         }
     }
+
+    /// How many effect calls have matched the trace so far.
+    pub fn matched(&self) -> usize {
+        self.pos
+    }
 }
 
 fn show_call(effect: &str, args: &[Value]) -> String {

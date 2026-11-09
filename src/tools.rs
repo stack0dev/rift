@@ -12,6 +12,7 @@ use crate::json::{self, Json};
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult};
 use crate::report;
+use crate::span::Span;
 use crate::store::{Location, PRELUDE_PATH, Workspace};
 use crate::vm::{self, Limits};
 
@@ -860,13 +861,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         let frames = trap
             .frames
             .iter()
-            .map(|(id, span)| {
-                let mut fr = vec![("function", s(ws.qualified_name(*id)))];
-                if let Some(at) = ws.locate_span(*id, *span) {
-                    fr.extend(location_json(&at));
-                }
-                obj(fr)
-            })
+            .map(|(id, span)| frame_json(&ws, *id, *span))
             .collect();
         f.push(("trace", Json::Array(frames)));
         if trap.omitted > 0 {
@@ -877,6 +872,148 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         f.push(("recorded", s(text)));
     }
     obj(f)
+}
+
+fn frame_json(ws: &Workspace, id: SymbolId, span: Span) -> Json {
+    let mut fr = vec![("function", s(ws.qualified_name(id)))];
+    if let Some(at) = ws.locate_span(id, span) {
+        fr.extend(location_json(&at));
+    }
+    obj(fr)
+}
+
+/// How many stack frames a `behavior` error reports.
+const BEHAVIOR_FRAMES: usize = 3;
+
+/// Replays each trace against the program in `files` and says how its behavior
+/// compares with the recording.
+pub fn behavior(
+    files: &[(String, String)],
+    traces: &[(String, String)],
+    threads: usize,
+    max_steps: u64,
+) -> Json {
+    let ws = Workspace::build(files.to_vec(), threads).0;
+    let errors = ws
+        .errors()
+        .into_iter()
+        .filter(|d| d.at.file != PRELUDE_PATH)
+        .count();
+    if errors > 0 {
+        return obj(vec![
+            ("runnable", Json::Bool(false)),
+            ("errors", n(errors)),
+        ]);
+    }
+    let mut counts = [0usize; 4];
+    let runs: Vec<Json> = traces
+        .iter()
+        .map(|(path, text)| {
+            let (outcome, run) = behavior_of_trace(&ws, path, text, max_steps);
+            counts[outcome as usize] += 1;
+            run
+        })
+        .collect();
+    obj(vec![
+        ("runnable", Json::Bool(true)),
+        ("runs", Json::Array(runs)),
+        ("same", n(counts[Outcome::Same as usize])),
+        ("different", n(counts[Outcome::Different as usize])),
+        ("error", n(counts[Outcome::Error as usize])),
+        ("not_runnable", n(counts[Outcome::NotRunnable as usize])),
+    ])
+}
+
+#[derive(Clone, Copy)]
+enum Outcome {
+    Same,
+    Different,
+    Error,
+    NotRunnable,
+}
+
+impl Outcome {
+    fn name(self) -> &'static str {
+        match self {
+            Outcome::Same => "same",
+            Outcome::Different => "different",
+            Outcome::Error => "error",
+            Outcome::NotRunnable => "not_runnable",
+        }
+    }
+}
+
+/// Replays one trace. Returns the outcome and the result object.
+fn behavior_of_trace(
+    ws: &Workspace,
+    path: &str,
+    text: &str,
+    max_steps: u64,
+) -> (Outcome, Json) {
+    let not_runnable = |entry: Option<&str>, reason: String| {
+        let mut f = vec![("trace", s(path))];
+        if let Some(e) = entry {
+            f.push(("entry", s(e)));
+        }
+        f.push(("outcome", s(Outcome::NotRunnable.name())));
+        f.push(("reason", s(reason)));
+        f.push(("effects", n(0)));
+        (Outcome::NotRunnable, obj(f))
+    };
+    let trace = match read_trace(text) {
+        Ok(t) => t,
+        Err(e) => return not_runnable(None, e),
+    };
+    let entry_name = trace.entry.clone();
+    let entry = match vm::find_entry(ws, Some(&entry_name)) {
+        Ok(id) => id,
+        Err(e) => return not_runnable(Some(&entry_name), e),
+    };
+    // A recorded effect error also stops the replay, with the same message.
+    let recorded_stop = trace.entries.last().and_then(|e| e.result.clone().err());
+    let total = trace.entries.len();
+    let mut host = ReplayHost::new(std::io::sink(), trace);
+    let limits = Limits {
+        max_steps: Some(max_steps),
+    };
+    let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
+    let mut f = vec![("trace", s(path)), ("entry", s(entry_name))];
+    let outcome = match (&result, &host.divergence) {
+        (_, Some(d)) => {
+            f.push(("outcome", s(Outcome::Different.name())));
+            f.push(("at", n(d.at)));
+            f.push(("recorded", d.recorded.clone().map_or(Json::Null, s)));
+            f.push(("called", d.called.clone().map_or(Json::Null, s)));
+            Outcome::Different
+        }
+        (Ok(_), None) => Outcome::Same,
+        (Err(trap), None)
+            if host.matched() == total && recorded_stop.as_ref() == Some(&trap.message) =>
+        {
+            Outcome::Same
+        }
+        (Err(trap), None) => {
+            f.push(("outcome", s(Outcome::Error.name())));
+            f.push(("error", s(trap.message.clone())));
+            let frames = trap
+                .frames
+                .iter()
+                .take(BEHAVIOR_FRAMES)
+                .map(|(id, span)| frame_json(ws, *id, *span))
+                .collect();
+            f.push(("trace_frames", Json::Array(frames)));
+            Outcome::Error
+        }
+    };
+    if matches!(outcome, Outcome::Same) {
+        f.push(("outcome", s(Outcome::Same.name())));
+    }
+    let effects = match &host.divergence {
+        Some(d) => d.at - 1,
+        None => host.matched(),
+    };
+    f.push(("effects", n(effects)));
+    (outcome, obj(f))
 }
 
 /// Writes the recorded trace of a finished run to `.rift/traces/` and names the file
