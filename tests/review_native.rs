@@ -8,7 +8,7 @@ mod common;
 use common::*;
 use rift::host::LiveHost;
 use rift::store::Workspace;
-use rift::vm::{self, Limits};
+use rift::vm::{self, Limits, Native};
 
 /// Where a run stopped: the message and each frame's function, line, and column.
 #[derive(Debug, PartialEq)]
@@ -52,9 +52,10 @@ fn run_counted(ws: &Workspace, max_steps: Option<u64>, native: bool) -> (Outcome
     let entry = ws.lookup("t", "main").expect("test programs define t.main");
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);
+    let native = if native { Native::Loops } else { Native::Off };
     let limits = Limits { max_steps, native };
     let (result, stats) = vm::run_with_stats(ws, entry, Vec::new(), &mut host, limits);
-    if !native {
+    if native == Native::Off {
         assert_eq!(stats.native_entries, 0);
     }
     let result = match result {

@@ -174,7 +174,7 @@ function main() -> I64
         &mut host,
         Limits {
             max_steps: None,
-            native: true,
+            ..Limits::default()
         },
     );
     assert_eq!(result, Ok(Value::Int(499_500)));

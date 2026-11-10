@@ -622,7 +622,7 @@ fn a_loop_that_never_ends_stops_at_the_step_limit() {
     let mut host = LiveHost::new(&mut out, false);
     let limits = Limits {
         max_steps: Some(1000),
-        native: true,
+        ..Limits::default()
     };
     let trap = vm::run(&ws, entry, Vec::new(), &mut host, limits).unwrap_err();
     assert_eq!(trap.message, "the program ran more than 1000 steps");

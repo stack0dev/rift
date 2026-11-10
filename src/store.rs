@@ -1355,7 +1355,7 @@ impl Workspace {
     fn run_examples_of(&self, id: SymbolId, key: u64, first: usize, n: usize) -> ExampleResults {
         let limits = Limits {
             max_steps: Some(EXAMPLE_STEPS),
-            native: true,
+            ..Limits::default()
         };
         let run = |i: usize, part: usize| {
             let entry = EXAMPLE_IDS + (first + 3 * i + part) as SymbolId;
@@ -1730,7 +1730,7 @@ mod tests {
         assert_eq!(ws.error_count(), 0, "{:#?}", ws.errors());
         let limits = Limits {
             max_steps: Some(EXAMPLE_STEPS),
-            native: true,
+            ..Limits::default()
         };
         for (name, effect) in [
             ("say", "print"),

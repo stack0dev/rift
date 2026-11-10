@@ -69,20 +69,63 @@ impl ErrorPath {
     }
 }
 
+/// Which code runs a program. The results are the same in every mode. Where the
+/// platform has no native code, every mode runs the interpreter only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Native {
+    /// The interpreter only.
+    Off,
+    /// The interpreter, with number loops as native code.
+    Loops,
+    /// Every function as native code, with number loops as in `Loops`.
+    Functions,
+}
+
+impl Native {
+    /// The mode named `off`, `loops`, or `functions`.
+    pub fn parse(name: &str) -> Option<Native> {
+        match name {
+            "off" => Some(Native::Off),
+            "loops" => Some(Native::Loops),
+            "functions" => Some(Native::Functions),
+            _ => None,
+        }
+    }
+
+    /// The mode in the environment variable `RIFT_NATIVE`, read once, or `Loops` when
+    /// it is not set. A value that names no mode is reported once on stderr, and
+    /// `Loops` is used.
+    pub fn from_env() -> Native {
+        static MODE: std::sync::OnceLock<Native> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| {
+            let Some(value) = std::env::var_os("RIFT_NATIVE") else {
+                return Native::Loops;
+            };
+            value.to_str().and_then(Native::parse).unwrap_or_else(|| {
+                eprintln!(
+                    "rift: RIFT_NATIVE is `{}`, which is not off, loops, or functions; using loops",
+                    value.to_string_lossy()
+                );
+                Native::Loops
+            })
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Stop after this many instructions. `None` runs without a limit.
     pub max_steps: Option<u64>,
-    /// Run number loops as native code where the platform has it. The results are the
-    /// same either way.
-    pub native: bool,
+    /// Which code runs the program. The results are the same in every mode.
+    pub native: Native,
 }
 
 impl Default for Limits {
+    /// No step limit, and the mode from `Native::from_env`.
     fn default() -> Limits {
         Limits {
             max_steps: None,
-            native: true,
+            native: Native::from_env(),
         }
     }
 }
@@ -90,8 +133,10 @@ impl Default for Limits {
 /// What a run counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// How many times the run entered native code.
+    /// How many times the run entered a native number loop.
     pub native_entries: u64,
+    /// How many steps the run counted: backward jumps, calls, and prelude calls.
+    pub steps: u64,
 }
 
 /// One call's place on the value stack. Its slots start at `base`: the locals, then
@@ -936,6 +981,7 @@ pub fn run_with_stats(
     let result = m.run();
     let stats = Stats {
         native_entries: m.native_run.entries,
+        steps: m.steps,
     };
     (result, stats)
 }
@@ -968,7 +1014,7 @@ pub struct Machine<'w, 'h> {
     steps: u64,
     max_steps: u64,
     /// Whether number loops run as native code.
-    native: bool,
+    loops: bool,
     /// How each prelude function runs, found the first time it is called.
     externs: Vec<Option<Extern>>,
     /// Each function's bytecode, found in the store the first time it is called.
@@ -1020,7 +1066,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             },
             steps: 0,
             max_steps: limits.max_steps.unwrap_or(u64::MAX),
-            native: limits.native,
+            loops: limits.native != Native::Off,
             externs: vec![None; ws.headers.len()],
             chunks: vec![None; ws.headers.len()],
             scratch: Vec::with_capacity(8),
@@ -1253,7 +1299,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     pub fn jump_native(&mut self, target: u32) -> Result<(), String> {
         self.count_step()?;
         self.cur.pc = target as usize;
-        if self.native
+        if self.loops
             && let Some(exit) = enter_native(
                 self.cur.chunk,
                 self.cur.pc,

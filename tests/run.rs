@@ -353,7 +353,7 @@ fn runaway_programs_stop() {
         &looping,
         Limits {
             max_steps: Some(10_000),
-            native: true,
+            ..Limits::default()
         },
     );
     assert_eq!(

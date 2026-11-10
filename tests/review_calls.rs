@@ -67,7 +67,7 @@ fn stack_of(src: &str) -> (String, Vec<(String, u32, u32)>) {
 fn steps(n: u64) -> Limits {
     Limits {
         max_steps: Some(n),
-        native: true,
+        ..Limits::default()
     }
 }
 
