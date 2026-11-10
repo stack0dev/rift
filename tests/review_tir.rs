@@ -314,7 +314,8 @@ fn every_function_of_the_benchmarks_examples_and_prelude_lowers() {
             "strings.main",
             "trees.make",
             "trees.check",
-            "trees.main"
+            "trees.main",
+            "wordfreq.main"
         ]
     );
     assert!(examples.contains(&"dice.fib".to_string()), "{examples:?}");

@@ -1,8 +1,9 @@
 //! Builds the typed form of one function from its checked source.
 //!
-//! A function has a typed form when it has no type parameters; its parameters, result,
-//! locals, and every expression are integers, `F64`, `Bool`, `Unit`, `Text`, lists and
-//! maps of those, records, unions, `Option`, `Result`, or nominal types (`kind_of`); and
+//! A function has a typed form when its parameters, result, locals, and every
+//! expression are integers, `F64`, `Bool`, `Unit`, `Text`, lists and maps of those,
+//! records, unions, `Option`, `Result`, nominal types, or type parameters (`kind_of`);
+//! and
 //! it uses only literals, names, unary and binary operators, `if`, `match`, `while`,
 //! `for`, `let`, `var`, assignment, `return`, `break`, `continue`, `requires`,
 //! `ensures`, `?`, list and record literals, record updates, `list[index]`, field reads,
@@ -58,9 +59,6 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     let Some(Iface::Function(sig)) = &ws.ifaces[id as usize] else {
         return Err("it has no signature".into());
     };
-    if !sig.tparams.is_empty() {
-        return Err("it has type parameters".into());
-    }
     if !ws.compile_options.typed_arith {
         return Err("the bytecode compiler does not use typed instructions".into());
     }
@@ -1419,18 +1417,27 @@ impl<'a> Lowerer<'a> {
             ));
         };
         if !sig.is_extern {
+            // A generic function has one typed form, which holds a value of a type
+            // parameter as an owned value: a number, `Bool`, or `Unit` the call passes
+            // for one is boxed, and one it returns is unboxed.
             let mut vals = Vec::with_capacity(args.len());
-            for &a in args {
-                vals.push(self.expr(a)?);
-            }
-            self.emit(Op::Step, None, span);
-            if !self.callees.iter().any(|c| c.symbol == func) {
-                self.callees.push(Callee {
-                    symbol: func,
-                    name: self.ws.qualified_name(func).into(),
+            for (&a, (_, t)) in args.iter().zip(&sig.params) {
+                let v = self.expr(a)?;
+                vals.push(match kind_of(self.ws, t) {
+                    Some(Kind::Value) => self.boxed(v, span),
+                    _ => v,
                 });
             }
-            return Ok(self.value(Op::Call { func, args: vals }, kind, span));
+            self.emit(Op::Step, None, span);
+            self.add_callee(func);
+            let op = Op::Call { func, args: vals };
+            return Ok(match kind_of(self.ws, &sig.ret) {
+                Some(Kind::Value) => {
+                    let v = self.value(op, Kind::Value, span);
+                    self.unboxed(v, kind, span)
+                }
+                _ => self.value(op, kind, span),
+            });
         }
         let header = self.ws.headers[func as usize].as_ref();
         if !header.is_some_and(|h| Some(h.module) == self.ws.prelude) {
@@ -1489,6 +1496,17 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.value(op, kind, span),
         })
+    }
+
+    /// Adds `func`, a function with a body, to the functions this definition calls or
+    /// names.
+    fn add_callee(&mut self, func: SymbolId) {
+        if !self.callees.iter().any(|c| c.symbol == func) {
+            self.callees.push(Callee {
+                symbol: func,
+                name: self.ws.qualified_name(func).into(),
+            });
+        }
     }
 
     fn binary(
