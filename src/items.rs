@@ -50,8 +50,12 @@ impl Kind {
 
     /// The kind of a list whose first element is `v`.
     pub fn of(v: &Value) -> Kind {
-        let _ = v;
-        Kind::Values
+        match v {
+            Value::Int(_) => Kind::Ints,
+            Value::F64(_) => Kind::F64s,
+            Value::Bool(_) => Kind::Bools,
+            _ => Kind::Values,
+        }
     }
 
     /// Whether an allocation of this kind can store `v`.
@@ -711,16 +715,15 @@ impl Items {
             return Some(Items::new());
         }
         let len = usize::try_from(end.abs_diff(start)).ok()?;
-        let mut fresh = Items::try_allocate(Kind::of(&Value::Int(start)), len)?;
+        let mut fresh = Items::try_allocate(Kind::Ints, len)?;
+        let data = fresh.data().cast::<i64>();
         for (i, n) in (start..end).enumerate() {
-            // SAFETY: the handle is unique, slot `i` is below the capacity `len` (the
-            // range has `len` numbers) and not initialized, and the kind holds integers.
-            // The length counts it after.
-            unsafe {
-                fresh.write(i, Value::Int(n));
-                fresh.set_len(i + 1);
-            }
+            // SAFETY: the allocation holds `len` integers and the range has `len` numbers,
+            // so slot `i` is inside it.
+            unsafe { data.add(i).write(n) };
         }
+        // SAFETY: the handle is unique and every one of the `len` slots was written.
+        unsafe { fresh.set_len(len) };
         Some(fresh)
     }
 }
@@ -1274,7 +1277,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[ignore = "lists are stored flat from step 3 of plan 054"]
     fn a_vec_of_one_tag_of_numbers_makes_a_flat_list() {
         assert_eq!(
             Items::from(vec![Value::Int(1), Value::Int(-1)]).kind(),
