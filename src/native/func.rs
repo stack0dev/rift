@@ -1,11 +1,15 @@
 //! Function code: a whole chunk as arm64 machine code.
 //!
 //! Each instruction becomes a short piece of code. A jump is a machine jump, after a
-//! call that counts a step or tests the condition when the instruction needs one.
-//! Every other instruction is a call of its runtime function in `rt.rs`. A call, a
-//! return, and a number loop continue at the address their runtime function returns,
-//! so a Rift call does not use the machine stack, and one entry from Rust runs calls
-//! of any depth.
+//! call that counts a step or tests the condition when the instruction needs one. The
+//! typed number instructions on local slots are inline machine code (`num.rs`) that
+//! reads and writes the slots' values through `value::layout`. Where such an
+//! instruction would stop the program, it branches to a short block after the last
+//! instruction that calls its runtime function, which runs the whole instruction again
+//! and stops the program with the interpreter's message. Every other instruction is a
+//! call of its runtime function in `rt.rs`. A call, a return, and a number loop
+//! continue at the address their runtime function returns, so a Rift call does not use
+//! the machine stack, and one entry from Rust runs calls of any depth.
 //!
 //! Registers: `x19` holds the machine pointer and `x20` the address of the runtime
 //! function table, for the whole run. `x21` holds the address of the current frame's
@@ -16,11 +20,15 @@
 //! `x22`, `x29`, and `x30`, and the exit restores them. Every chunk's exit undoes the
 //! same entry, so the code of one chunk can exit a run that entered through another.
 
-use super::arm64::{Asm, Label, X};
+use super::Kind;
+use super::arm64::{Asm, D, INDEX_LIMIT, Label, X};
+use super::loops::move_kinds;
 use super::mem::{Enter, ExecMem};
+use super::num::{self, F2, Operands};
 use super::rt::{Rt, table_address};
-use crate::compile::{Chunk, Num, Op};
+use crate::compile::{Arith, Chunk, Num, Op, Src};
 use crate::native::depth::UNREACHABLE;
+use crate::value::{Value, layout};
 use crate::vm::FRAME_ADDRESS_OFFSET;
 
 /// The machine pointer, for the whole run.
@@ -31,15 +39,50 @@ const TABLE: X = X(20);
 const FRAME: X = X(21);
 /// The entry saves it with `FRAME`, so the stack stays 16-byte aligned.
 const PAIRED: X = X(22);
-/// `Machine::frame_address` as an index for `ldr_x` and `str_x`, which count 8-byte
-/// words.
-const FRAME_ADDRESS: u32 = {
-    let word = std::mem::size_of::<u64>();
-    assert!(FRAME_ADDRESS_OFFSET.is_multiple_of(word) && FRAME_ADDRESS_OFFSET / word < 4096);
-    (FRAME_ADDRESS_OFFSET / word) as u32
-};
 /// The address of the runtime function being called.
 const CALLEE: X = X(16);
+/// Holds the tag an inline instruction writes.
+const TAG: X = X(9);
+
+/// The bytes in one offset unit of the load and store forms.
+const WORD: usize = std::mem::size_of::<u64>();
+
+/// `Machine::frame_address` as an offset for `ldr_x` and `str_x`.
+const FRAME_ADDRESS: u32 = {
+    assert!(FRAME_ADDRESS_OFFSET.is_multiple_of(WORD));
+    assert!(FRAME_ADDRESS_OFFSET / WORD < INDEX_LIMIT as usize);
+    (FRAME_ADDRESS_OFFSET / WORD) as u32
+};
+
+// An inline instruction writes a number as a whole word at `PAYLOAD` and its tag as a
+// whole word at `TAG`. arm64 is little-endian, so the tag is the low byte of that word,
+// and the other bytes of the word are padding in an `Int` or an `F64`.
+const _: () = {
+    assert!(layout::SIZE.is_multiple_of(WORD));
+    assert!(layout::TAG.is_multiple_of(WORD) && layout::PAYLOAD.is_multiple_of(WORD));
+    assert!(layout::TAG + WORD <= layout::PAYLOAD && layout::PAYLOAD + WORD <= layout::SIZE);
+};
+
+/// The offset for `ldr_x` and `str_x` from `FRAME` of the word at byte `field` of local
+/// `slot`, or `None` when the instruction cannot reach it.
+fn slot_word(slot: u16, field: usize) -> Option<u32> {
+    let word = (slot as usize * layout::SIZE + field) / WORD;
+    u32::try_from(word).ok().filter(|&w| w < INDEX_LIMIT)
+}
+
+/// Whether the load and store forms reach the number of every local in `slots` and of
+/// every local operand in `srcs`. The number is after the tag in a slot.
+fn reach(slots: &[u16], srcs: &[Src]) -> bool {
+    let local = srcs
+        .iter()
+        .filter(|s| !s.is_const())
+        .map(|s| s.index() as u16);
+    slots
+        .iter()
+        .copied()
+        .chain(local)
+        .all(|slot| slot_word(slot, layout::PAYLOAD).is_some())
+}
 
 /// The function code of one chunk, in its own mapping of executable memory.
 pub struct FuncCode {
@@ -67,7 +110,7 @@ impl FuncCode {
     }
 
     fn build(chunk: &Chunk) -> Option<FuncCode> {
-        let (words, starts) = generate(chunk)?;
+        let (words, starts, _) = generate(chunk)?;
         let mem = ExecMem::new(&words)?;
         Some(FuncCode { mem, starts })
     }
@@ -83,13 +126,21 @@ impl FuncCode {
     }
 }
 
-/// The code of `chunk` and the word where each instruction's code starts. `None` when
-/// a branch is too far for its instruction.
-fn generate(chunk: &Chunk) -> Option<(Vec<u32>, Box<[u32]>)> {
+/// The code of `chunk`, the word where each instruction's code starts, and the word
+/// where the blocks for failed checks start, after the last instruction. `None` when a
+/// branch is too far for its instruction.
+fn generate(chunk: &Chunk) -> Option<(Vec<u32>, Box<[u32]>, usize)> {
     let mut a = Asm::new();
     let labels = chunk.code.iter().map(|_| a.label()).collect();
     let exit = a.label();
-    let mut g = Gen { a, labels, exit };
+    let mut g = Gen {
+        a,
+        labels,
+        exit,
+        consts: &chunk.consts,
+        move_kinds: move_kinds(&chunk.code, &chunk.consts),
+        failed: Vec::new(),
+    };
     g.entry();
     let mut starts = Vec::with_capacity(chunk.code.len());
     for (k, &op) in chunk.code.iter().enumerate() {
@@ -106,20 +157,69 @@ fn generate(chunk: &Chunk) -> Option<(Vec<u32>, Box<[u32]>)> {
             g.op(k, op);
         }
     }
+    let tail = g.a.position();
+    g.failed_checks();
     g.exit();
     let words = g.a.finish()?;
-    Some((words, starts.into_boxed_slice()))
+    Some((words, starts.into_boxed_slice(), tail))
 }
 
-struct Gen {
+struct Gen<'c> {
     a: Asm,
     /// The label of each instruction.
     labels: Vec<Label>,
     /// The shared exit, which returns the status in `x0`.
     exit: Label,
+    consts: &'c [Value],
+    /// The kind each `MoveNum` copies, by instruction, when it is known.
+    move_kinds: Vec<Option<Kind>>,
+    /// The block for each check that can fail: its label, the instruction, and the
+    /// runtime function that runs the instruction.
+    failed: Vec<(Label, usize, Rt)>,
 }
 
-impl Gen {
+/// The slots of function code are in the current frame, at `FRAME`.
+impl Operands for Gen<'_> {
+    fn asm(&mut self) -> &mut Asm {
+        &mut self.a
+    }
+
+    fn consts(&self) -> &[Value] {
+        self.consts
+    }
+
+    fn x_local(&mut self, slot: u16, scratch: X) -> X {
+        self.a.ldr_x(scratch, FRAME, number_word(slot));
+        scratch
+    }
+
+    fn d_local(&mut self, slot: u16, scratch: D) -> D {
+        self.a.ldr_d(scratch, FRAME, number_word(slot));
+        scratch
+    }
+
+    /// The slot held a number or `Unit`, so nothing needs releasing.
+    fn put_x(&mut self, dst: u16, r: X) {
+        self.a.str_x(r, FRAME, number_word(dst));
+        self.put_tag(dst, layout::TAG_INT);
+    }
+
+    fn put_d(&mut self, dst: u16, r: D) {
+        self.a.str_d(r, FRAME, number_word(dst));
+        self.put_tag(dst, layout::TAG_F64);
+    }
+
+    fn result_d(&self, _dst: u16) -> D {
+        F2
+    }
+}
+
+/// The offset of the number in local `slot`, which `reach` has checked.
+fn number_word(slot: u16) -> u32 {
+    slot_word(slot, layout::PAYLOAD).expect("`reach` checks every slot")
+}
+
+impl Gen<'_> {
     /// `Enter(m, at)`: saves the registers the code uses, loads the machine pointer, the
     /// table address, and the frame address, and jumps to `at`.
     fn entry(&mut self) {
@@ -175,9 +275,59 @@ impl Gen {
         self.a.br(X(1));
     }
 
+    /// Writes `tag` as the tag of local `dst`.
+    fn put_tag(&mut self, dst: u16, tag: u8) {
+        let at = slot_word(dst, layout::TAG).expect("the tag is before the number");
+        self.a.mov_imm(TAG, tag as u64);
+        self.a.str_x(TAG, FRAME, at);
+    }
+
+    /// A label for a failed check of instruction `k`, whose block calls `rt`.
+    fn failed_check(&mut self, k: usize, rt: Rt) -> Label {
+        let l = self.a.label();
+        self.failed.push((l, k, rt));
+        l
+    }
+
+    /// The block of each failed check: it calls the runtime function, which runs the
+    /// instruction from its operands, which nothing has changed, and stops the program.
+    /// The code continues after the instruction if the function does not stop it.
+    fn failed_checks(&mut self) {
+        for (l, k, rt) in std::mem::take(&mut self.failed) {
+            self.a.bind(l);
+            self.call_checked(rt, k, &[]);
+            self.a.b(self.labels[k + 1]);
+        }
+    }
+
     /// The code of instruction `k`.
     fn op(&mut self, k: usize, op: Op) {
         match op {
+            // The typed number instructions, inline when every local is in reach.
+            Op::I64Bin { op, dst, a, b } if reach(&[dst], &[a, b]) => {
+                let fail = self.failed_check(k, Rt::Arith);
+                num::i64_bin(self, op, dst, a, b, fail);
+            }
+            Op::F64Bin { op, dst, a, b } if op != Arith::Rem && reach(&[dst], &[a, b]) => {
+                num::f64_bin(self, op, dst, a, b);
+            }
+            Op::I64Neg { dst, a } if reach(&[dst], &[a]) => {
+                let fail = self.failed_check(k, Rt::DoOp);
+                num::i64_neg(self, dst, a, fail);
+            }
+            Op::F64Neg { dst, a } if reach(&[dst], &[a]) => num::f64_neg(self, dst, a),
+            Op::MoveNum { dst, src } if reach(&[dst], &[src]) && self.move_kinds[k].is_some() => {
+                let kind = self.move_kinds[k].expect("the guard checks the kind");
+                num::move_num(self, kind, dst, src);
+            }
+            Op::JumpUnlessI64L { rel, a, b, target } if reach(&[], &[a, b]) => {
+                let to = self.labels[target as usize];
+                num::jump_unless_i64(self, rel, a, b, to);
+            }
+            Op::JumpUnlessF64L { rel, a, b, target } if reach(&[], &[a, b]) => {
+                let to = self.labels[target as usize];
+                num::jump_unless_f64(self, rel, a, b, to);
+            }
             // Only a loop's `Jump` goes backward, and it counts a step.
             Op::Jump(t) if t as usize > k => self.a.b(self.labels[t as usize]),
             Op::Jump(t) => {
@@ -249,6 +399,11 @@ mod tests {
         words.len() - 4
     }
 
+    /// How many runtime functions `words` call: each call is `blr x16`.
+    fn calls(words: &[u32]) -> usize {
+        words.iter().filter(|&&w| w == 0xd63f0200).count()
+    }
+
     /// The target of the branch in `word` at word `at`, when it is `b`, `b.cond`,
     /// `cbz`, or `cbnz`.
     fn branch_target(word: u32, at: usize) -> Option<usize> {
@@ -298,7 +453,7 @@ mod tests {
     #[test]
     fn every_instruction_has_a_start_after_the_entry_in_order() {
         let c = sample();
-        let (words, starts) = generate(&c).unwrap();
+        let (words, starts, _) = generate(&c).unwrap();
         assert_eq!(starts.len(), c.code.len());
         // The entry: three pairs saved, two moves, the table address in one to four
         // words, the frame address, and `br`. Instruction 0 loads the frame address.
@@ -308,13 +463,13 @@ mod tests {
     }
 
     #[test]
-    fn every_jump_goes_to_the_start_of_its_target_or_the_exit() {
+    fn every_jump_goes_to_the_start_of_its_target_the_exit_or_a_failed_check() {
         let c = sample();
-        let (words, starts) = generate(&c).unwrap();
+        let (words, starts, tail) = generate(&c).unwrap();
         let exit = exit_of(&words);
         for (k, op) in c.code.iter().enumerate() {
             let from = starts[k] as usize;
-            let to = starts.get(k + 1).map_or(exit, |&s| s as usize);
+            let to = starts.get(k + 1).map_or(tail, |&s| s as usize);
             let targets: Vec<usize> = (from..to)
                 .filter_map(|at| branch_target(words[at], at))
                 .collect();
@@ -326,35 +481,105 @@ mod tests {
             };
             for &t in &targets {
                 assert!(
-                    Some(t) == jump || t == exit,
+                    Some(t) == jump || t == exit || (tail..exit).contains(&t),
                     "instruction {k} ({op:?}) branches to word {t}"
                 );
             }
             if let Some(j) = jump {
                 assert!(targets.contains(&j), "instruction {k} ({op:?}) never jumps");
             }
-            // A forward `Jump` is a single `b`; everything else calls the runtime. The
-            // first instruction and the one after a call also load the frame address.
-            let forward = matches!(*op, Op::Jump(t) if t as usize > k);
+            // The first instruction and the one after a call load the frame address.
             let reload = k == 0 || matches!(c.code[k - 1], Op::Call { .. });
             if reload {
                 let mut a = Asm::new();
                 a.ldr_x(FRAME, MACHINE, FRAME_ADDRESS);
                 assert_eq!(words[from..from + 1], a.finish().unwrap()[..], "{k}");
             }
+            // A forward `Jump` is a single `b`, and the typed number instructions are
+            // inline; everything else calls the runtime once.
+            let forward = matches!(*op, Op::Jump(t) if t as usize > k);
+            if forward {
+                assert_eq!(to - from, 1 + reload as usize, "instruction {k} ({op:?})");
+            }
+            let inline = matches!(op, Op::JumpUnlessI64L { .. } | Op::I64Bin { .. });
+            let expected = if forward || inline { 0 } else { 1 };
             assert_eq!(
-                to - from == 1 + reload as usize,
-                forward,
+                calls(&words[from..to]),
+                expected,
                 "instruction {k} ({op:?})"
             );
         }
+        // One block for the add's overflow: it calls the runtime, exits unless the
+        // status is "continue", and goes on after the add.
+        let block = &words[tail..exit];
+        assert_eq!(calls(block), 1);
+        let targets: Vec<usize> = (tail..exit)
+            .filter_map(|at| branch_target(words[at], at))
+            .collect();
+        assert_eq!(targets, [exit, starts[2] as usize]);
+    }
+
+    /// The code of `op` as instruction 1 of a chunk with `nlocals` locals and `consts`,
+    /// between `Unit` and `Return`.
+    fn code_of(nlocals: u32, consts: Vec<Value>, op: Op) -> Vec<u32> {
+        let mut c = chunk(vec![Op::Unit, op, Op::Return], nlocals);
+        c.consts = consts;
+        let (words, starts, _) = generate(&c).unwrap();
+        words[starts[1] as usize..starts[2] as usize].to_vec()
+    }
+
+    #[test]
+    fn an_instruction_with_a_slot_out_of_reach_calls_the_runtime() {
+        use crate::compile::Arith;
+        let add = |dst: u16| Op::I64Bin {
+            op: Arith::Add,
+            dst,
+            a: Src::local(0),
+            b: Src::constant(0),
+        };
+        let consts = vec![Value::Int(1)];
+        // Slot 2047's number is at byte 32,760, the last offset a load reaches.
+        assert_eq!(calls(&code_of(2100, consts.clone(), add(2047))), 0);
+        assert_eq!(calls(&code_of(2100, consts.clone(), add(2048))), 1);
+        let jump = |a: usize| Op::JumpUnlessI64L {
+            rel: Rel::Lt,
+            a: Src::local(a),
+            b: Src::constant(0),
+            target: 2,
+        };
+        assert_eq!(calls(&code_of(2100, consts.clone(), jump(2047))), 0);
+        assert_eq!(calls(&code_of(2100, consts, jump(2048))), 1);
+    }
+
+    #[test]
+    fn a_move_whose_kind_is_unknown_calls_the_runtime() {
+        let consts = vec![Value::F64(0.5)];
+        let from_constant = Op::MoveNum {
+            dst: 1,
+            src: Src::constant(0),
+        };
+        assert_eq!(calls(&code_of(2, consts.clone(), from_constant)), 0);
+        // Nothing else in the chunk gives slot 0 a kind.
+        let from_slot = Op::MoveNum {
+            dst: 1,
+            src: Src::local(0),
+        };
+        assert_eq!(calls(&code_of(2, consts.clone(), from_slot)), 1);
+        // An F64 remainder has no inline code.
+        let rem = Op::F64Bin {
+            op: crate::compile::Arith::Rem,
+            dst: 1,
+            a: Src::local(0),
+            b: Src::constant(0),
+        };
+        assert_eq!(calls(&code_of(2, consts, rem)), 1);
     }
 
     #[test]
     fn an_unreachable_instruction_calls_the_runtime_and_exits() {
         let c = sample();
         assert_eq!(c.depths.before[10], UNREACHABLE);
-        let (words, starts) = generate(&c).unwrap();
+        let (words, starts, _) = generate(&c).unwrap();
         let at = starts[11] as usize - 1;
         assert_eq!(branch_target(words[at], at), Some(exit_of(&words)));
     }

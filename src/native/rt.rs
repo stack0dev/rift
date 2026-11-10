@@ -29,8 +29,8 @@ use crate::vm::{Machine, NativeExit, Trap};
 /// code runs, one at a time, since the code is one thread that calls them one after
 /// another, and none of them keeps a reference past its own return. Between those
 /// calls the code itself loads the machine's frame address through the pointer, and in
-/// a debug build stores its frame register there; no reference to the machine is live
-/// then. The pointer's type has no lifetimes; nothing outlives the `Machine`'s, because
+/// a debug build stores its frame register there, and it reads and writes number slots
+/// of the current frame at that address; no reference to the machine is live then. The pointer's type has no lifetimes; nothing outlives the `Machine`'s, because
 /// the code returns before `run_functions` does.
 pub enum RawMachine {}
 

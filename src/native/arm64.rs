@@ -10,6 +10,9 @@ pub struct X(pub u8);
 pub struct D(pub u8);
 
 pub const XZR: X = X(31);
+
+/// The load and store forms take an offset of at most `INDEX_LIMIT - 1` 8-byte words.
+pub const INDEX_LIMIT: u32 = 4096;
 const SP: X = X(31);
 
 /// A branch condition, by its 4-bit code.
@@ -107,28 +110,42 @@ impl Asm {
     }
 
     // ---- Loads and stores ----
+    //
+    // Each takes the offset as a count of 8-byte words, below `INDEX_LIMIT`.
 
     /// `ldr rt, [rn, #8*index]`.
     pub fn ldr_x(&mut self, rt: X, rn: X, index: u32) {
-        assert!(index < 4096, "the offset does not fit in the instruction");
+        assert!(
+            index < INDEX_LIMIT,
+            "the offset does not fit in the instruction"
+        );
         self.put(0xF940_0000 | index << 10 | x(rn) << 5 | x(rt));
     }
 
     /// `str rt, [rn, #8*index]`.
     pub fn str_x(&mut self, rt: X, rn: X, index: u32) {
-        assert!(index < 4096, "the offset does not fit in the instruction");
+        assert!(
+            index < INDEX_LIMIT,
+            "the offset does not fit in the instruction"
+        );
         self.put(0xF900_0000 | index << 10 | x(rn) << 5 | x(rt));
     }
 
     /// `ldr dt, [rn, #8*index]`.
     pub fn ldr_d(&mut self, dt: D, rn: X, index: u32) {
-        assert!(index < 4096, "the offset does not fit in the instruction");
+        assert!(
+            index < INDEX_LIMIT,
+            "the offset does not fit in the instruction"
+        );
         self.put(0xFD40_0000 | index << 10 | x(rn) << 5 | d(dt));
     }
 
     /// `str dt, [rn, #8*index]`.
     pub fn str_d(&mut self, dt: D, rn: X, index: u32) {
-        assert!(index < 4096, "the offset does not fit in the instruction");
+        assert!(
+            index < INDEX_LIMIT,
+            "the offset does not fit in the instruction"
+        );
         self.put(0xFD00_0000 | index << 10 | x(rn) << 5 | d(dt));
     }
 

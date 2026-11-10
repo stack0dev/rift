@@ -2,15 +2,19 @@
 //!
 //! Two kinds of native code exist. Number loops (`loops.rs`) run loops whose body is
 //! only typed number instructions. Function code (`func.rs`, `rt.rs`) runs every
-//! instruction of a chunk: jumps are machine jumps, and every other instruction is a
-//! call of a runtime function that runs it on the `Machine` with the interpreter's own
-//! code.
+//! instruction of a chunk: jumps are machine jumps, the typed number instructions are
+//! inline, and every other instruction is a call of a runtime function that runs it on
+//! the `Machine` with the interpreter's own code. Both use the same code for the typed
+//! number instructions (`num.rs`).
 //!
-//! Native code never reads or writes a `Value`. The interpreter copies the loop's slots
-//! into an array of 64-bit words, calls the code, and copies the written slots back.
-//! The code stops before any instruction that would stop the program and before the
-//! step limit, and the interpreter then runs that instruction itself, so errors keep
-//! the interpreter's messages and positions.
+//! A number loop never reads or writes a `Value`. The interpreter copies the loop's
+//! slots into an array of 64-bit words, calls the code, and copies the written slots
+//! back. Function code reads and writes the `Int` and `F64` values of the current
+//! frame's slots in place, at the offsets in `value::layout`. Neither writes an error:
+//! a number loop stops before any instruction that would stop the program and before
+//! the step limit, and the interpreter then runs that instruction itself; function
+//! code calls the instruction's runtime function. So errors keep the interpreter's
+//! messages and positions.
 
 /// The number type a slot holds in a native loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

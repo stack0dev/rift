@@ -145,6 +145,53 @@ fn fix(kinds: &mut BTreeMap<u32, Kind>, consts: &[Value], s: Src, kind: Kind) ->
 /// The kind of every slot `ops` use, or `None` when an instruction is not a number
 /// instruction, a slot's kind cannot be found, or a slot is used as both kinds.
 fn slot_kinds(ops: &[Op], consts: &[Value]) -> Option<BTreeMap<u32, Kind>> {
+    let (kinds, moves) = found_kinds(ops, consts)?;
+    for &(dst, src) in &moves {
+        if !kinds.contains_key(&dst)
+            || (!src.is_const() && !kinds.contains_key(&(src.index() as u32)))
+        {
+            return None;
+        }
+    }
+    Some(kinds)
+}
+
+/// The kind of the number that each `MoveNum` of a whole chunk copies, by instruction:
+/// the analysis of `slot_kinds` run over the chunk's number instructions. `None` for
+/// every other instruction, for a move whose kind is not found, and for every move when
+/// a slot is used as both kinds.
+pub fn move_kinds(code: &[Op], consts: &[Value]) -> Vec<Option<Kind>> {
+    let numbers: Vec<Op> = code
+        .iter()
+        .copied()
+        .filter(|op| match *op {
+            Op::F64Bin { op, .. } => op != Arith::Rem,
+            Op::I64Bin { .. }
+            | Op::I64Neg { .. }
+            | Op::F64Neg { .. }
+            | Op::MoveNum { .. }
+            | Op::JumpUnlessI64L { .. }
+            | Op::JumpUnlessF64L { .. } => true,
+            _ => false,
+        })
+        .collect();
+    let kinds = found_kinds(&numbers, consts).map(|(kinds, _)| kinds);
+    code.iter()
+        .map(|op| match (*op, &kinds) {
+            // A move's source has the kind of its destination when either has one.
+            (Op::MoveNum { src, .. }, Some(_)) if src.is_const() => {
+                consts.get(src.index()).and_then(const_kind)
+            }
+            (Op::MoveNum { src, .. }, Some(kinds)) => kinds.get(&(src.index() as u32)).copied(),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The kinds that the instructions of `ops` give the slots they use, and the moves among
+/// them. `None` when an instruction is not a number instruction or a jump, or a slot is
+/// used as both kinds. A slot that only moves use can be left without a kind.
+fn found_kinds(ops: &[Op], consts: &[Value]) -> Option<FoundKinds> {
     use Kind::{F64, I64};
     let mut kinds = BTreeMap::new();
     let mut moves = Vec::new();
@@ -200,15 +247,11 @@ fn slot_kinds(ops: &[Op], consts: &[Value]) -> Option<BTreeMap<u32, Kind>> {
             break;
         }
     }
-    for &(dst, src) in &moves {
-        if !kinds.contains_key(&dst)
-            || (!src.is_const() && !kinds.contains_key(&(src.index() as u32)))
-        {
-            return None;
-        }
-    }
-    Some(kinds)
+    Some((kinds, moves))
 }
+
+/// The kind of each slot, and each move's destination and source.
+type FoundKinds = (BTreeMap<u32, Kind>, Vec<(u32, Src)>);
 
 /// The slots `ops` write.
 fn written(ops: &[Op]) -> Vec<u32> {
