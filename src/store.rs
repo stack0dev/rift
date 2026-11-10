@@ -4,7 +4,7 @@
 //!
 //! Definitions are identified by a stable `SymbolId`. Renaming a definition keeps its id.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -128,22 +128,22 @@ pub struct Workspace {
     pub modules: Modules,
     pub prelude: Option<ModuleId>,
     /// Definitions whose signature names this symbol.
-    iface_dependents: Vec<Vec<SymbolId>>,
+    iface_dependents: Vec<BTreeSet<SymbolId>>,
     /// Definitions whose body uses this symbol.
-    body_dependents: Vec<Vec<SymbolId>>,
+    body_dependents: Vec<BTreeSet<SymbolId>>,
     /// Every definition that claims each name. The earliest in program order wins.
     claims: HashMap<NameKey, Vec<SymbolId>>,
     /// Signatures that looked for a name that did not exist.
-    missing_iface: HashMap<NameKey, Vec<SymbolId>>,
+    missing_iface: HashMap<NameKey, BTreeSet<SymbolId>>,
     /// Bodies that looked for a name that did not exist.
-    missing_body: HashMap<NameKey, Vec<SymbolId>>,
+    missing_body: HashMap<NameKey, BTreeSet<SymbolId>>,
     /// Bodies that looked for a name in every module, for the note about another module
     /// defining it. Only bodies reach that note, so there is no signature twin.
-    anywhere_body: HashMap<Box<str>, Vec<SymbolId>>,
+    anywhere_body: HashMap<Box<str>, BTreeSet<SymbolId>>,
     /// Signatures whose suggestions searched the names of each module.
-    name_sets_iface: HashMap<ModuleId, Vec<SymbolId>>,
+    name_sets_iface: HashMap<ModuleId, BTreeSet<SymbolId>>,
     /// Bodies whose suggestions searched the names of each module.
-    name_sets_body: HashMap<ModuleId, Vec<SymbolId>>,
+    name_sets_body: HashMap<ModuleId, BTreeSet<SymbolId>>,
     /// Bytecode per definition, compiled on first use and dropped when the body is
     /// checked again.
     code: Vec<OnceLock<Arc<Chunk>>>,
@@ -210,12 +210,6 @@ fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
         format!("`{name}` is already defined in module `{module}`"),
         span,
     )
-}
-
-fn remove_from(list: &mut Vec<SymbolId>, id: SymbolId) {
-    if let Some(i) = list.iter().position(|x| *x == id) {
-        list.swap_remove(i);
-    }
 }
 
 impl Workspace {
@@ -304,8 +298,8 @@ impl Workspace {
             ws.headers.push(header);
         }
         ws.ifaces = vec![None; n];
-        ws.iface_dependents = vec![Vec::new(); n];
-        ws.body_dependents = vec![Vec::new(); n];
+        ws.iface_dependents = vec![BTreeSet::new(); n];
+        ws.body_dependents = vec![BTreeSet::new(); n];
         ws.code = (0..n).map(|_| OnceLock::new()).collect();
         // Ids follow program order here, so the first claim of a name wins.
         for id in 0..n {
@@ -416,7 +410,9 @@ impl Workspace {
     fn unclaim(&mut self, id: SymbolId, h: &Header) {
         let key = name_key(h);
         if let Some(list) = self.claims.get_mut(&key) {
-            remove_from(list, id);
+            if let Some(i) = list.iter().position(|&c| c == id) {
+                list.swap_remove(i);
+            }
             if list.is_empty() {
                 self.claims.remove(&key);
             }
@@ -554,10 +550,10 @@ impl Workspace {
             Phase::Body => &mut self.body_dependents,
         };
         for s in old.syms {
-            remove_from(&mut dependents[s as usize], id);
+            dependents[s as usize].remove(&id);
         }
         for s in new.syms {
-            dependents[s as usize].push(id);
+            dependents[s as usize].insert(id);
         }
         let missing = match phase {
             Phase::Iface => &mut self.missing_iface,
@@ -565,29 +561,26 @@ impl Workspace {
         };
         for k in old.missing {
             if let Some(list) = missing.get_mut(&k) {
-                remove_from(list, id);
+                list.remove(&id);
                 if list.is_empty() {
                     missing.remove(&k);
                 }
             }
         }
         for k in new.missing {
-            let list = missing.entry(k).or_default();
-            if !list.contains(&id) {
-                list.push(id);
-            }
+            missing.entry(k).or_default().insert(id);
         }
         if phase == Phase::Body {
             for k in &old.missing_anywhere {
                 if let Some(list) = self.anywhere_body.get_mut(k) {
-                    remove_from(list, id);
+                    list.remove(&id);
                     if list.is_empty() {
                         self.anywhere_body.remove(k);
                     }
                 }
             }
             for k in &new.missing_anywhere {
-                self.anywhere_body.entry(k.clone()).or_default().push(id);
+                self.anywhere_body.entry(k.clone()).or_default().insert(id);
             }
         }
         let name_sets = match phase {
@@ -596,14 +589,14 @@ impl Workspace {
         };
         for m in old.name_sets {
             if let Some(list) = name_sets.get_mut(&m) {
-                remove_from(list, id);
+                list.remove(&id);
                 if list.is_empty() {
                     name_sets.remove(&m);
                 }
             }
         }
         for m in new.name_sets {
-            name_sets.entry(m).or_default().push(id);
+            name_sets.entry(m).or_default().insert(id);
         }
     }
 
@@ -771,8 +764,8 @@ impl Workspace {
         self.defs.push(None);
         self.headers.push(None);
         self.ifaces.push(None);
-        self.iface_dependents.push(Vec::new());
-        self.body_dependents.push(Vec::new());
+        self.iface_dependents.push(BTreeSet::new());
+        self.body_dependents.push(BTreeSet::new());
         self.code.push(OnceLock::new());
         (id, self.place(id, file, at, text))
     }
@@ -818,8 +811,9 @@ impl Workspace {
 
     /// Removes a definition. Code that used it is re-checked and reports the missing name.
     pub fn remove_def(&mut self, id: SymbolId) -> EditStats {
-        let mut resolve: Vec<SymbolId> = self.iface_dependents[id as usize].clone();
-        let mut check: Vec<SymbolId> = self.body_dependents[id as usize].clone();
+        let mut resolve: Vec<SymbolId> =
+            self.iface_dependents[id as usize].iter().copied().collect();
+        let mut check: Vec<SymbolId> = self.body_dependents[id as usize].iter().copied().collect();
         self.set_deps(id, Phase::Iface, Deps::default());
         self.set_deps(id, Phase::Body, Deps::default());
         let header = self.headers[id as usize].take();
