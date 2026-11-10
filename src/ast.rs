@@ -79,6 +79,8 @@ pub struct FnDef {
     pub params: Vec<(Ident, TypeExpr)>,
     pub ret: TypeExpr,
     pub effects: Vec<Ident>,
+    /// The parameters named with `..` in the `effects { ... }` clause.
+    pub effect_spreads: Vec<Ident>,
     /// The closing `}` of the `effects { ... }` clause, if there is one.
     pub effects_close: Option<Span>,
     /// Where to insert an `effects` clause when there is none: the end of the return type.

@@ -169,6 +169,14 @@ pub const EFFECT_NAMES: [&str; 7] = ["io", "net", "fs", "clock", "random", "env"
 pub struct Effects(pub u8);
 
 impl Effects {
+    /// Inside a function with spread parameters: whatever those parameters do. It never
+    /// appears in a signature that callers see or in a written type.
+    pub const SPREAD: Effects = Effects(1 << 7);
+
+    pub fn without_spread(self) -> Effects {
+        Effects(self.0 & !Effects::SPREAD.0)
+    }
+
     pub fn from_name(name: &str) -> Option<Effects> {
         EFFECT_NAMES
             .iter()
@@ -194,6 +202,9 @@ pub struct FnSig {
     pub params: Vec<(Box<str>, Ty)>,
     pub ret: Ty,
     pub effects: Effects,
+    /// The positions of the parameters named with `..` in the effects clause, in order.
+    /// A call also needs the effects of the arguments at these positions.
+    pub spread: Vec<u16>,
     /// Callers compile to a different instruction for an `extern` function, so
     /// changing this must re-check them.
     pub is_extern: bool,
@@ -652,7 +663,7 @@ impl<'a> Resolver<'a> {
 
     /// The effects named in an `effects { ... }` list, reporting unknown and repeated
     /// names.
-    fn resolve_effects(&mut self, list: &[Ident]) -> Effects {
+    fn resolve_effects(&mut self, list: &[Ident], has_spreads: bool) -> Effects {
         let mut effects = Effects::default();
         let declared: Vec<&str> = list.iter().map(|e| &*e.text).collect();
         for (i, e) in list.iter().enumerate() {
@@ -670,18 +681,63 @@ impl<'a> Resolver<'a> {
                         Diag::error("EFF002", format!("unknown effect `{}`", e.text), e.span)
                             .note(format!("the effects are: {}", EFFECT_NAMES.join(", ")));
                     if let Some(s) = suggest(&e.text, EFFECT_NAMES) {
-                        d = d.repair(if declared.contains(&s) {
+                        if !declared.contains(&s) {
+                            d = d.repair(replace_repair(e.span, s));
+                        } else if !has_spreads {
                             // The intended effect is already listed; drop the misspelling.
-                            remove_list_item(list, i, format!("Remove `{}`", e.text))
-                        } else {
-                            replace_repair(e.span, s)
-                        });
+                            // With `..name` items in the clause, the list positions do not
+                            // show where the commas are, so there is no repair.
+                            d = d.repair(remove_list_item(list, i, format!("Remove `{}`", e.text)));
+                        }
                     }
                     self.err(d);
                 }
             }
         }
         effects
+    }
+
+    /// The positions of the parameters named with `..` in an effects clause. Reports a
+    /// name that is not a parameter with a function type (`EFF004`) and a parameter
+    /// named twice (`EFF003`).
+    fn resolve_spreads(&mut self, spreads: &[Ident], params: &[(Box<str>, Ty)]) -> Vec<u16> {
+        let mut positions: Vec<u16> = Vec::new();
+        for s in spreads {
+            let Some(i) = params.iter().position(|(n, _)| *n == s.text) else {
+                let mut d = Diag::error(
+                    "EFF004",
+                    format!("`..{0}` needs a parameter named `{0}`", s.text),
+                    s.span,
+                );
+                let fns: Vec<String> = params
+                    .iter()
+                    .filter(|(_, t)| matches!(t, Ty::Fn(_)))
+                    .map(|(n, _)| format!("`{n}`"))
+                    .collect();
+                if !fns.is_empty() {
+                    d = d.note(format!("parameters with a function type: {}", fns.join(", ")));
+                }
+                self.err(d);
+                continue;
+            };
+            if !matches!(params[i].1, Ty::Fn(_) | Ty::Error) {
+                self.err(Diag::error(
+                    "EFF004",
+                    format!("`..{0}` needs a parameter whose type is a function type, but `{0}` is not one", s.text),
+                    s.span,
+                ));
+            } else if positions.contains(&(i as u16)) {
+                self.err(Diag::error(
+                    "EFF003",
+                    format!("`..{}` is listed twice", s.text),
+                    s.span,
+                ));
+            } else {
+                positions.push(i as u16);
+            }
+        }
+        positions.sort_unstable();
+        positions
     }
 
     fn resolve_type(&mut self, te: &TypeExpr, tparams: &[Box<str>]) -> Ty {
@@ -692,7 +748,7 @@ impl<'a> Resolver<'a> {
                 .map(|p| self.resolve_type(p, tparams))
                 .collect();
             let ret = self.resolve_type(&f.ret, tparams);
-            let effects = self.resolve_effects(&f.effects);
+            let effects = self.resolve_effects(&f.effects, false);
             return Ty::Fn(Box::new(FnTy {
                 params,
                 ret,
@@ -961,7 +1017,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 params.push((n.text.clone(), ty));
             }
             let ret = r.resolve_type(&f.ret, &tps);
-            let effects = r.resolve_effects(&f.effects);
+            let effects = r.resolve_effects(&f.effects, !f.effect_spreads.is_empty());
             let replaced_by = f
                 .replaced_by
                 .as_ref()
@@ -1000,11 +1056,13 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                         None
                     }
                 });
+            let spread = r.resolve_spreads(&f.effect_spreads, &params);
             Iface::Function(FnSig {
                 tparams: tps,
                 params,
                 ret,
                 effects,
+                spread,
                 is_extern: f.is_extern,
                 replaced_by,
             })
@@ -1112,6 +1170,9 @@ struct BodyCk<'a> {
     r: Resolver<'a>,
     f: &'a FnDef,
     sig: &'a FnSig,
+    /// The effects the body may use: the signature's, and the spread effect when the
+    /// function has spread parameters.
+    allowed: Effects,
     fn_name: &'a str,
     text: &'a str,
     locals: Vec<Local<'a>>,
@@ -1169,6 +1230,11 @@ pub fn check_body<'a>(
         r: Resolver::new(env, scope),
         f,
         sig,
+        allowed: if sig.spread.is_empty() {
+            sig.effects
+        } else {
+            Effects(sig.effects.0 | Effects::SPREAD.0)
+        },
         fn_name: &def.name.text,
         text,
         locals: Vec::new(),
@@ -1191,7 +1257,12 @@ pub fn check_body<'a>(
         repair_names: Vec::new(),
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
-        let ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
+        let mut ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
+        if sig.spread.contains(&(i as u16))
+            && let Ty::Fn(ft) = &mut ty
+        {
+            ft.effects.0 |= Effects::SPREAD.0;
+        }
         ck.locals.push(Local {
             name: &p.text,
             ty,
@@ -1327,6 +1398,19 @@ impl<'a> BodyCk<'a> {
         let first = f.effects.first().expect("unused is not empty").span;
         let last = f.effects.last().expect("unused is not empty").span;
         let edit = match (kept.is_empty(), f.effects_close) {
+            // Names and `..name` items are in two lists, so the clause is written again
+            // when it has both.
+            (_, Some(close)) if !f.effect_spreads.is_empty() => {
+                let items: Vec<String> = kept
+                    .iter()
+                    .map(|k| k.to_string())
+                    .chain(f.effect_spreads.iter().map(|s| format!("..{}", s.text)))
+                    .collect();
+                Edit::def(
+                    Span::new(f.effects_insert as usize, close.end as usize),
+                    format!("\neffects {{ {} }}", items.join(", ")),
+                )
+            }
             (true, Some(close)) => {
                 Edit::def(Span::new(f.effects_insert as usize, close.end as usize), "")
             }
@@ -1386,7 +1470,12 @@ impl<'a> BodyCk<'a> {
                 let params: Vec<String> = f.params.iter().map(|p| self.show(p)).collect();
                 let mut out = format!("fn({}) -> {}", params.join(", "), self.show(&f.ret));
                 if f.effects.0 != 0 {
-                    out.push_str(&format!(" effects {{ {} }}", f.effects.names().join(", ")));
+                    let mut items: Vec<String> =
+                        f.effects.names().iter().map(|n| n.to_string()).collect();
+                    if f.effects.contains(Effects::SPREAD) {
+                        items.push("..".into());
+                    }
+                    out.push_str(&format!(" effects {{ {} }}", items.join(", ")));
                 }
                 out
             }
@@ -1468,26 +1557,56 @@ impl<'a> BodyCk<'a> {
                 return;
             }
             frame.reported_effects |= missing;
-            let names = Effects(missing).names().join(", ");
-            let msg = format!(
-                "`{callee}` uses effect `{names}`, which this function value does not declare"
-            );
-            self.err(Diag::error("EFF001", msg, span).note(format!(
-                "write `effects {{ {names} }}` after the function value's return type"
-            )));
+            let spread = missing & Effects::SPREAD.0 != 0;
+            let names = Effects(missing).without_spread().names().join(", ");
+            let msg = if names.is_empty() {
+                format!(
+                    "`{callee}` has the effects of a function parameter, and a function value cannot have those"
+                )
+            } else {
+                format!(
+                    "`{callee}` uses effect `{names}`, which this function value does not declare"
+                )
+            };
+            let mut d = Diag::error("EFF001", msg, span);
+            if !names.is_empty() {
+                d = d.note(format!(
+                    "write `effects {{ {names} }}` after the function value's return type"
+                ));
+            }
+            if spread {
+                d = d.note("call the function parameter outside the function value");
+            }
+            self.err(d);
             return;
         }
-        self.used_effects |= need.0;
-        let missing = need.0 & !self.sig.effects.0 & !self.reported_effects;
+        self.used_effects |= need.without_spread().0;
+        let missing = need.0 & !self.allowed.0 & !self.reported_effects;
         if missing == 0 {
             return;
         }
         self.reported_effects |= missing;
-        let names = Effects(missing).names().join(", ");
         let f = self.f;
-        let edit = match (f.effects_close, f.effects.last()) {
-            (_, Some(last)) => Edit::def(
-                Span::new(last.span.end as usize, last.span.end as usize),
+        if missing & Effects::SPREAD.0 != 0 {
+            // The body of a function without `..name` cannot hold a value with the spread
+            // effect, so this is not reachable; report it without a repair if it is.
+            let msg = format!(
+                "`{callee}` has the effects of a function parameter; add `..name` to the effects of `{}`",
+                self.fn_name
+            );
+            self.err(Diag::error("EFF001", msg, span));
+            return;
+        }
+        let names = Effects(missing).names().join(", ");
+        let last_item = f
+            .effects
+            .iter()
+            .chain(&f.effect_spreads)
+            .map(|i| i.span.end)
+            .max();
+        let edit = match (f.effects_close, last_item) {
+            (_, Some(end)) => Edit::def(
+                Span::new(end as usize, end as usize),
                 format!(", {names}"),
             ),
             (Some(close), None) => Edit::def(
@@ -1910,6 +2029,14 @@ impl<'a> BodyCk<'a> {
     /// A named function used as a value, or an error for a type or a generic function.
     fn function_value(&mut self, at: ExprId, id: SymbolId, n: &Ident) -> Ty {
         match self.r.iface(id) {
+            Some(Iface::Function(sig)) if !sig.spread.is_empty() => {
+                let msg = format!(
+                    "`{}` has the effects of its argument, so it is not one function value; wrap a call in a function value",
+                    n.text
+                );
+                self.err(Diag::error("TYP004", msg, n.span));
+                Ty::Error
+            }
             Some(Iface::Function(sig)) if sig.tparams.is_empty() => {
                 self.resolved(at, Res::FuncRef(id));
                 Ty::Fn(Box::new(FnTy {
@@ -1948,7 +2075,7 @@ impl<'a> BodyCk<'a> {
             .map(|(_, t)| self.r.resolve_type(t, tparams))
             .collect();
         let ret = self.r.resolve_type(&l.ret, tparams);
-        let effects = self.r.resolve_effects(&l.effects);
+        let effects = self.r.resolve_effects(&l.effects, false);
         let base = self.locals.len();
         for ((n, _), t) in l.params.iter().zip(&params) {
             self.bind(n, t.clone(), false, None, None);
@@ -2349,6 +2476,7 @@ impl<'a> BodyCk<'a> {
         match self.r.iface(id) {
             Some(Iface::Function(sig)) => {
                 self.resolved(at, Res::Call(id));
+                let mut need = sig.effects;
                 if targs.len() != sig.tparams.len() {
                     let msg = format!(
                         "`{}` takes {} type argument(s), but {} were given",
@@ -2385,11 +2513,17 @@ impl<'a> BodyCk<'a> {
                     )));
                     self.args_unknown(args);
                 } else {
-                    for (a, (_, pt)) in args.iter().zip(&sig.params) {
-                        self.expect_expr(*a, &subst(pt, &tys));
+                    for (i, (a, (_, pt))) in args.iter().zip(&sig.params).enumerate() {
+                        let expected = subst(pt, &tys);
+                        if sig.spread.contains(&(i as u16)) {
+                            // The argument may have any effects; the caller pays for them.
+                            need.0 |= self.spread_argument(*a, &expected).0;
+                        } else {
+                            self.expect_expr(*a, &expected);
+                        }
                     }
                 }
-                self.require_effects(sig.effects, &name.text, span);
+                self.require_effects(need, &name.text, span);
                 if self.r.header(id).map(|h| h.module) == self.env.prelude
                     && let Some((i, bound)) = bound_of(&name.text)
                     && let (Some(t), Some(te)) = (tys.get(i), targs.get(i))
@@ -2437,6 +2571,25 @@ impl<'a> BodyCk<'a> {
                 self.args_unknown(args);
                 Ty::Error
             }
+        }
+    }
+
+    /// Checks the argument for a spread parameter against its function type with any
+    /// effects allowed, and returns the effects of the argument's type.
+    fn spread_argument(&mut self, arg: ExprId, expected: &Ty) -> Effects {
+        let Ty::Fn(ft) = expected else {
+            self.expect_expr(arg, expected);
+            return Effects::default();
+        };
+        let open = Ty::Fn(Box::new(FnTy {
+            effects: Effects(u8::MAX),
+            ..(**ft).clone()
+        }));
+        let found = self.expr(arg, Some(&open));
+        self.expect_ty(&open, &found, self.ex(arg).span);
+        match found {
+            Ty::Fn(f) => f.effects,
+            _ => Effects::default(),
         }
     }
 

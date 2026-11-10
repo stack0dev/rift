@@ -496,11 +496,18 @@ impl<'a> P<'a> {
         let ret = self.type_expr()?;
         let effects_insert = ret.span.end;
         let mut effects = Vec::new();
+        let mut effect_spreads = Vec::new();
         let mut effects_close = None;
         if self.eat(Tok::Kw(Kw::Effects)) {
             self.expect(Tok::LBrace, "`{`")?;
             while !self.at(Tok::RBrace) {
-                effects.push(self.ident("an effect name")?);
+                if self.at(Tok::Dot) {
+                    self.bump();
+                    self.expect(Tok::Dot, "`..` and a parameter name")?;
+                    effect_spreads.push(self.ident("a parameter name")?);
+                } else {
+                    effects.push(self.ident("an effect name")?);
+                }
                 if !self.eat(Tok::Comma) {
                     break;
                 }
@@ -544,6 +551,7 @@ impl<'a> P<'a> {
             params,
             ret,
             effects,
+            effect_spreads,
             effects_close,
             effects_insert,
             requires,
@@ -646,6 +654,13 @@ impl<'a> P<'a> {
         self.expect(Tok::LBrace, "`{`")?;
         let mut effects = Vec::new();
         while !self.at(Tok::RBrace) {
+            if self.at(Tok::Dot) {
+                return Err(Diag::error(
+                    "SYN001",
+                    "a spread (`..name`) is allowed only in a function's own effects clause",
+                    self.tok().span,
+                ));
+            }
             self.room_for(effects.len())?;
             effects.push(self.ident("an effect name")?);
             if !self.eat(Tok::Comma) {
