@@ -3404,3 +3404,674 @@ function weight(e: Expr) -> I64 {
         (src, count, g.rng)
     }
 }
+
+/// Programs with generic functions and function values (plan 047), and a generator of
+/// such programs. `tests/review_values.rs` runs them in `off`, `tir`, and `typed` mode.
+pub mod values {
+    use super::numbers::Rng;
+
+    /// Generic functions called with `I64`, `F64`, `Bool`, `Unit`, `Text`, a list, a
+    /// record, an `Option`, and a `U64` above `i64::MAX`; a generic function that calls
+    /// another; and an overflow on a result the caller unboxes.
+    pub const GENERICS: &str = r#"type Point = record {
+  x: I64
+  label: Text
+}
+
+function identity<T>(value: T) -> T {
+  return value
+}
+
+function pair_up<T>(a: T, b: T) -> List<T> {
+  return [identity<T>(a), b]
+}
+
+function count<T>(items: List<T>) -> I64 {
+  var n = 0
+  for item in items {
+    const kept = identity<T>(item)
+    n = n + 1
+  }
+  return n
+}
+
+function first_or<T>(items: List<T>, default: T) -> T {
+  if list_length<T>(items) == 0 {
+    return default
+  }
+  return items[0]
+}
+
+function wrap<T>(value: T) -> Option<T> {
+  return Some(value)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(identity<I64>(41) + 1))
+  print(text_of_f64(identity<F64>(1.5) * 2.0))
+  if identity<Bool>(true) && !identity<Bool>(false) {
+    print("bools")
+  }
+  const u = identity<Unit>(())
+  if u == () {
+    print("unit")
+  }
+  print(identity<Text>("text"))
+  print(text_of_int(list_length<I64>(identity<List<I64>>([1, 2, 3]))))
+  const p = identity<Point>(Point { x: 7, label: "p" })
+  print(p.label + text_of_int(p.x))
+  match identity<Option<I64>>(Some(5)) {
+    Some(v) => print(text_of_int(v))
+    None => print("none")
+  }
+  const both = pair_up<I64>(3, 4)
+  print(text_of_int(both[0] + both[1]))
+  print(text_of_int(count<Text>(["a", "b"]) + count<F64>([0.5]) * 10))
+  print(text_of_int(first_or<I64>([], 9)) + " " + first_or<Text>(["x"], "y"))
+  match wrap<F64>(2.5) {
+    Some(f) => print(text_of_f64(f))
+    None => print("none")
+  }
+  const big: U64 = 18446744073709551615
+  if identity<U64>(big) == big && pair_up<U64>(big, 1)[0] == big {
+    print("u64")
+  }
+  print(text_of_int(identity<I64>(9223372036854775807) + 1))
+}
+"#;
+
+    pub const GENERICS_OUTPUT: &str =
+        "42\n3.0\nbools\nunit\ntext\n3\np7\n5\n7\n12\n9 x\n2.5\nu64\n";
+
+    /// A generic function that returns its argument, called `n` times in a loop.
+    pub const IDENTITY_LOOP: &str = r#"function identity<T>(value: T) -> T {
+  return value
+}
+
+function go(n: I64) -> I64 {
+  var x = 0
+  var held = ["held"]
+  var i = 0
+  while i < n {
+    x = identity<I64>(x) + 1
+    held = identity<List<Text>>(held)
+    i = i + 1
+  }
+  return x + list_length<Text>(held)
+}
+"#;
+
+    /// `map_get_or`, the prelude's one generic function without a function value, on
+    /// text keys and number values, as `wordfreq` uses it.
+    pub const GET_OR: &str = r#"function main() -> Unit
+effects { io }
+{
+  var counts = map_empty<Text, I64>()
+  for w in text_split("a b a c b a", " ") {
+    counts = map_set<Text, I64>(counts, w, map_get_or<Text, I64>(counts, w, 0) + 1)
+  }
+  var shown = ""
+  for k in map_keys<Text, I64>(counts) {
+    shown = shown + k + text_of_int(map_get_or<Text, I64>(counts, k, 0)) + " "
+  }
+  print(shown + text_of_f64(map_get_or<Text, F64>(map_empty<Text, F64>(), "z", 0.5)))
+}
+"#;
+
+    pub const GET_OR_OUTPUT: &str = "a3 b2 c1 0.5\n";
+
+    /// A named function as a value; function values with no captures and with number,
+    /// text, and list captures; a capture at its last read; nested function values; one
+    /// in a record and in a list, called later; one returned from a function; one that
+    /// returns early; a prelude function as a value; and `fn(I64) -> I64` passed where
+    /// `fn(T) -> U` is expected.
+    pub const VALUES: &str = r#"type Handler = record {
+  name: Text
+  run: fn(I64) -> I64
+}
+
+function double(x: I64) -> I64 {
+  return x * 2
+}
+
+function adder(n: I64) -> fn(I64) -> I64 {
+  return fn(x: I64) -> I64 {
+    return x + n
+  }
+}
+
+function apply<T, U>(f: fn(T) -> U, x: T) -> U {
+  return f(x)
+}
+
+function sign(x: I64) -> I64 {
+  const f = fn(v: I64) -> I64 {
+    if v > 0 {
+      return 1
+    }
+    if v < 0 {
+      return 0 - 1
+    }
+    return 0
+  }
+  return f(x)
+}
+
+function main() -> Unit
+effects { io }
+{
+  const named = double
+  print(text_of_int(named(21)))
+  const square = fn(x: I64) -> I64 {
+    return x * x
+  }
+  print(text_of_int(square(9)))
+  const n = 3
+  const s = "ab"
+  const xs = [1, 2, 3, 4]
+  const f = 0.25
+  const show = fn(x: I64) -> Text {
+    return s + text_of_int(x + n + list_length<I64>(xs)) + text_of_f64(f)
+  }
+  print(show(1))
+  print(show(2))
+  const big = list_range(0, 100)
+  const last = fn() -> I64 {
+    return list_length<I64>(big)
+  }
+  print(text_of_int(last()))
+  const base = 1000
+  const outer = fn(a: I64) -> fn(I64) -> I64 {
+    return fn(b: I64) -> I64 {
+      const inner = fn(c: I64) -> I64 {
+        return base + a * 100 + b * 10 + c
+      }
+      return inner(7)
+    }
+  }
+  const g = outer(1)
+  print(text_of_int(g(2)))
+  const handlers = [Handler { name: "double", run: double }, Handler { name: "add5", run: adder(5) }]
+  for h in handlers {
+    print(h.name + " " + text_of_int(h.run(10)))
+  }
+  const fs = [square, adder(100), named]
+  var total = 0
+  for each in fs {
+    total = total + each(3)
+  }
+  print(text_of_int(total))
+  const add2 = adder(2)
+  print(text_of_int(add2(40)))
+  print(text_of_int(sign(5) + sign(0 - 5) * 10 + sign(0) * 100))
+  print(text_of_int(apply<I64, I64>(double, 4) + 1))
+  print(apply<I64, Text>(text_of_int, 77))
+  print(apply<Text, Text>(fn(t: Text) -> Text { return t + "!" }, "hey"))
+  const out: fn(Text) -> Unit effects { io } = print
+  out("printed")
+}
+"#;
+
+    pub const VALUES_OUTPUT: &str = "42\n81\nab80.25\nab90.25\n100\n1127\ndouble 20\nadd5 15\n118\n42\n-9\n9\n77\nhey!\nprinted\n";
+
+    /// Every higher-order prelude function, on numbers and on text, with `list_update`
+    /// and `map_update`, then an index outside the list in `list_update`.
+    pub const HIGHER: &str = r#"function main() -> Unit
+effects { io }
+{
+  const xs = [5, 3, 8, 1, 9, 2]
+  const words = ["pear", "fig", "apple", "kiwi"]
+  const limit = 2
+  print(text_join(list_map<I64, Text>(xs, text_of_int), ","))
+  print(text_join(list_map<Text, Text>(words, fn(w: Text) -> Text { return text_upper(w) + text_of_int(limit) }), ","))
+  print(text_join(list_map<I64, Text>(list_filter<I64>(xs, fn(x: I64) -> Bool { return x > limit }), text_of_int), ","))
+  print(text_join(list_filter<Text>(words, fn(w: Text) -> Bool { return text_length(w) == 4 }), ","))
+  print(text_of_int(list_fold<I64, I64>(xs, 0, fn(a: I64, x: I64) -> I64 { return a * 2 + x })))
+  print(list_fold<Text, Text>(words, ">", fn(a: Text, w: Text) -> Text { return a + w }))
+  if list_any<I64>(xs, fn(x: I64) -> Bool { return x == 9 }) && !list_all<I64>(xs, fn(x: I64) -> Bool { return x > 1 }) {
+    print("any not all")
+  }
+  if list_all<Text>(words, fn(w: Text) -> Bool { return text_length(w) > 2 }) && !list_any<Text>(words, fn(w: Text) -> Bool { return w == "plum" }) {
+    print("all not any")
+  }
+  match list_find<I64>(xs, fn(x: I64) -> Bool { return x > 6 }) {
+    Some(v) => print("found " + text_of_int(v))
+    None => print("none")
+  }
+  match list_find<Text>(words, fn(w: Text) -> Bool { return text_starts_with(w, "z") }) {
+    Some(w) => print("found " + w)
+    None => print("no z")
+  }
+  print(text_join(list_map<I64, Text>(list_sort_by<I64>(xs, fn(a: I64, b: I64) -> Bool { return a > b }), text_of_int), ","))
+  print(text_join(list_sort_by<Text>(words, fn(a: Text, b: Text) -> Bool { return text_length(a) < text_length(b) }), ","))
+  match list_index_by<I64>(xs, fn(x: I64) -> Bool { return x == 1 }) {
+    Some(i) => print("at " + text_of_int(i))
+    None => print("none")
+  }
+  match list_index_by<Text>(words, fn(w: Text) -> Bool { return w == "kiwi" }) {
+    Some(i) => print("at " + text_of_int(i))
+    None => print("none")
+  }
+  match list_min_by<I64>(xs, fn(a: I64, b: I64) -> Bool { return a < b }) {
+    Some(v) => print("min " + text_of_int(v))
+    None => print("empty")
+  }
+  match list_max_by<Text>(words, fn(a: Text, b: Text) -> Bool { return text_length(a) < text_length(b) }) {
+    Some(v) => print("max " + v)
+    None => print("empty")
+  }
+  match list_min_by<Text>([], fn(a: Text, b: Text) -> Bool { return a < b }) {
+    Some(v) => print("min " + v)
+    None => print("empty")
+  }
+  const bumped = list_update<I64>(xs, 2, fn(x: I64) -> I64 { return x * 100 + limit })
+  print(text_join(list_map<I64, Text>(bumped, text_of_int), ",") + " " + text_of_int(xs[2]))
+  const marked = list_update<Text>(words, 0, fn(w: Text) -> Text { return w + "!" })
+  print(text_join(marked, ",") + " " + words[0])
+  var counts = map_empty<Text, I64>()
+  for w in ["a", "b", "a", "c", "a"] {
+    counts = map_update<Text, I64>(counts, w, 0, fn(n: I64) -> I64 { return n + limit })
+  }
+  print(text_join(map_keys<Text, I64>(counts), ",") + " " + text_join(list_map<I64, Text>(map_values<Text, I64>(counts), text_of_int), ","))
+  var names = map_empty<I64, Text>()
+  for x in xs {
+    names = map_update<I64, Text>(names, x % 3, "", fn(t: Text) -> Text { return t + text_of_int(x) })
+  }
+  print(text_join(map_values<I64, Text>(names), ","))
+  print(text_of_int(list_update<I64>(xs, 10, fn(x: I64) -> I64 { return x })[0]))
+}
+"#;
+
+    pub const HIGHER_OUTPUT: &str = "5,3,8,1,9,2\nPEAR2,FIG2,APPLE2,KIWI2\n5,3,8,9\npear,kiwi\n296\n>pearfigapplekiwi\nany not all\nall not any\nfound 8\nno z\n9,8,5,3,2,1\nfig,pear,kiwi,apple\nat 3\nat 3\nmin 1\nmax apple\nempty\n5,3,802,1,9,2 8\npear!,fig,apple,kiwi pear\na,b,c 6,2,2\n582,39,1\n";
+
+    /// A function value that calls a function value, and one that makes and passes an
+    /// `Err`, for `DEEP` and `ERR`.
+    const PARSING: &str = r#"function apply_at(f: fn(I64) -> I64, x: I64) -> I64 {
+  return f(x)
+}
+
+function middle(x: I64) -> I64 {
+  const k = 10
+  const label = "k"
+  return apply_at(fn(v: I64) -> I64 {
+    const shown = label + text_of_int(v)
+    return k / v + text_length(shown)
+  }, x)
+}
+
+function parse(t: Text) -> Result<I64, Text> {
+  const read = fn(s: Text) -> Result<I64, Text> {
+    match int_of_text(s) {
+      Some(v) => return Ok(v)
+      None => return Err("not a number: " + s)
+    }
+  }
+  const v = read(t)?
+  return Ok(v * 2)
+}
+
+function sum_all(items: List<Text>) -> Result<I64, Text> {
+  var total = 0
+  for t in items {
+    total = total + parse(t)?
+  }
+  return Ok(total)
+}
+
+"#;
+
+    /// A division by zero inside a function value, three calls deep: the frames are
+    /// the function value (named as the function it is written in), `apply_at`,
+    /// `middle`, and `main`.
+    pub fn deep() -> String {
+        format!(
+            "{PARSING}function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(middle(5)))
+  match sum_all([\"4\", \"x\", \"5\"]) {{
+    Ok(v) => print(text_of_int(v))
+    Err(e) => print(e)
+  }}
+  print(text_of_int(middle(0)))
+}}
+"
+        )
+    }
+
+    /// An `Err` made inside a function value, passed by a `?` outside it, twice more,
+    /// and returned by `main`.
+    pub fn err() -> String {
+        format!(
+            "{PARSING}function main() -> Result<Unit, Text>
+effects {{ io }}
+{{
+  print(text_of_int(sum_all([\"1\", \"2\", \"3\"])?))
+  const late = sum_all([\"7\", \"y\"])?
+  print(text_of_int(late))
+  return Ok(())
+}}
+"
+        )
+    }
+
+    /// `list_update` and `map_update`, each 100,000 times on one list or map. A copy on
+    /// each pass copies five billion elements.
+    pub const IN_PLACE: &str = r#"function main() -> Unit
+effects { io }
+{
+  var items = list_range(0, 100000)
+  var i = 0
+  while i < 100000 {
+    const step = i % 3
+    items = list_update<I64>(items, i, fn(x: I64) -> I64 {
+      return x + step
+    })
+    i = i + 1
+  }
+  var lists = map_empty<I64, List<I64>>()
+  var j = 0
+  while j < 100000 {
+    const at = j
+    lists = map_update<I64, List<I64>>(lists, j % 4, [], fn(xs: List<I64>) -> List<I64> {
+      return list_push<I64>(xs, at)
+    })
+    j = j + 1
+  }
+  var lengths = 0
+  for k in map_keys<I64, List<I64>>(lists) {
+    match map_get<I64, List<I64>>(lists, k) {
+      Some(xs) => lengths = lengths + list_length<I64>(xs)
+      None => lengths = lengths - 1
+    }
+  }
+  print(text_of_int(items[99999]) + " " + text_of_int(items[2]) + " " + text_of_int(lengths))
+}
+"#;
+
+    pub const IN_PLACE_OUTPUT: &str = "99999 4 100000\n";
+
+    /// Lists held by function values and by `list_update` and `map_update` while the
+    /// program stops: `how` 0 ends normally, 1 divides by zero in a function value that
+    /// holds a list, 2 slices text outside its bounds inside `list_update`'s function, 3
+    /// divides by zero inside `map_update`'s function, and 4 recurses `n` calls deep
+    /// through function values and then divides by zero.
+    pub const HOLDS: &str = r#"function down(f: fn(I64) -> I64, n: I64) -> I64 {
+  if n == 0 {
+    return f(0)
+  }
+  const held = [text_of_int(n)]
+  const next = fn(x: I64) -> I64 {
+    return f(x) + list_length<Text>(held)
+  }
+  return down(next, n - 1)
+}
+
+function hold(n: I64, how: I64) -> I64 {
+  const held = list_range(0, n + 3)
+  const names = ["a" + text_of_int(n), "b"]
+  const f = fn(x: I64) -> I64 {
+    if how == 1 {
+      return list_length<I64>(held) / x
+    }
+    if how == 4 {
+      return 1 / x
+    }
+    return list_length<I64>(held) + x
+  }
+  var items = [names, names, ["c"]]
+  if how == 2 {
+    items = list_update<List<Text>>(items, 0, fn(t: List<Text>) -> List<Text> {
+      return list_push<Text>(t, text_slice("ab", 0, 10))
+    })
+  }
+  var m = map_set<Text, List<Text>>(map_empty<Text, List<Text>>(), "k", names)
+  if how == 3 {
+    m = map_update<Text, List<Text>>(m, "k", [], fn(t: List<Text>) -> List<Text> {
+      return [text_of_int(10 / (n - n))]
+    })
+  }
+  if how == 4 {
+    return down(f, n)
+  }
+  var x = 1
+  if how == 1 {
+    x = 0
+  }
+  items = list_update<List<Text>>(items, 1, fn(t: List<Text>) -> List<Text> {
+    return list_push<Text>(t, "more")
+  })
+  m = map_update<Text, List<Text>>(m, "new", ["d"], fn(t: List<Text>) -> List<Text> {
+    return list_push<Text>(t, "e")
+  })
+  return f(x) + list_length<List<Text>>(items) * 100 + list_length<Text>(items[1]) * 1000 + map_size<Text, List<Text>>(m) * 10000
+}
+"#;
+
+    /// A function whose typed form only makes a function value, and one whose graph
+    /// calls a function value, for a `main` that has no typed form.
+    const MIXED_FUNCTIONS: &str = r#"function make_adder(n: I64) -> fn(I64) -> I64 {
+  return fn(x: I64) -> I64 {
+    return x + n
+  }
+}
+
+function sum_with(xs: List<I64>, f: fn(I64) -> I64) -> I64 {
+  return list_fold<I64, I64>(xs, 0, fn(total: I64, x: I64) -> I64 {
+    return total + f(x)
+  })
+}
+
+"#;
+
+    /// A `main` with 8,200 locals, which has no typed form (`tests/review_tir.rs` pins
+    /// the reason), that calls the functions of `MIXED_FUNCTIONS`.
+    pub fn mixed() -> String {
+        let mut locals = String::new();
+        for i in 0..8200 {
+            locals.push_str(&format!("  var v{i} = {i}\n"));
+        }
+        format!(
+            "{MIXED_FUNCTIONS}function main() -> Unit
+effects {{ io }}
+{{
+{locals}  const add3 = make_adder(3)
+  print(text_of_int(add3(4)))
+  print(text_of_int(sum_with([1, 2, 3], add3) + v8199))
+  print(text_of_int(sum_with([10], make_adder(v1))))
+}}
+"
+        )
+    }
+
+    pub const MIXED_OUTPUT: &str = "7\n8214\n11\n";
+
+    /// The declarations every generated program starts with.
+    const PRELUDE: &str = r#"module t
+
+function twice<T>(f: fn(T) -> T, x: T) -> T {
+  return f(f(x))
+}
+
+function pick<T>(flag: Bool, a: T, b: T) -> T {
+  if flag {
+    return a
+  }
+  return b
+}
+
+function compose<A, B, C>(f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
+  return fn(x: A) -> C {
+    return g(f(x))
+  }
+}
+
+function inc(x: I64) -> I64 {
+  return x + 1
+}
+
+"#;
+
+    /// The generator's state.
+    struct Gen {
+        rng: Rng,
+        counters: usize,
+    }
+
+    impl Gen {
+        /// An `I64` expression over `x`, `v`, `a`, and the constant `c`, as the body of a
+        /// function value or a statement picks them from `names`.
+        fn int(&mut self, names: &[&str], depth: u32) -> String {
+            if depth == 0 || self.rng.chance(35) {
+                let mut leaves: Vec<&str> = names.to_vec();
+                leaves.extend(["0", "1", "2", "3", "7"]);
+                return self.rng.pick(&leaves).to_string();
+            }
+            let op = self.rng.pick(&["+", "+", "-", "*", "/", "%"]);
+            let l = self.int(names, depth - 1);
+            let r = self.int(names, depth - 1);
+            format!("({l} {op} {r})")
+        }
+
+        /// A constant that copies `x`, which a function value can capture.
+        fn constant(&mut self, indent: &str, out: &mut String) -> String {
+            let c = format!("c{}", self.counters);
+            self.counters += 1;
+            out.push_str(&format!("{indent}const {c} = x\n"));
+            c
+        }
+
+        fn statement(&mut self, indent: &str, level: u32) -> String {
+            let mut out = String::new();
+            let inner = format!("{indent}  ");
+            let line = match self.rng.below(16) {
+                0 => format!(
+                    "{indent}x = {}\n",
+                    self.int(&["x", "list_length<I64>(xs)"], 2)
+                ),
+                1 => {
+                    let c = self.constant(indent, &mut out);
+                    let body = self.int(&["a", "v", &c], 2);
+                    format!(
+                        "{indent}x = x + list_fold<I64, I64>(xs, {}, fn(a: I64, v: I64) -> I64 {{ return {body} }})\n",
+                        self.rng.pick(&["0", "1", "x"])
+                    )
+                }
+                2 => {
+                    let c = self.constant(indent, &mut out);
+                    let body = self.int(&["v", &c], 2);
+                    format!(
+                        "{indent}xs = list_map<I64, I64>(xs, fn(v: I64) -> I64 {{ return {body} }})\n"
+                    )
+                }
+                3 => {
+                    let c = self.constant(indent, &mut out);
+                    format!(
+                        "{indent}xs = list_filter<I64>(xs, fn(v: I64) -> Bool {{ return v % 3 != {c} % 3 }})\n"
+                    )
+                }
+                4 => format!("{indent}x = x + twice<I64>(inc, x)\n"),
+                5 => {
+                    let c = self.constant(indent, &mut out);
+                    let body = self.int(&["v", &c], 1);
+                    format!("{indent}x = twice<I64>(fn(v: I64) -> I64 {{ return {body} }}, x)\n")
+                }
+                6 => format!(
+                    "{indent}t = pick<Text>(x > {}, t + \"a\", t)\n",
+                    self.rng.below(6)
+                ),
+                7 => {
+                    let c = self.constant(indent, &mut out);
+                    let body = self.int(&["v", &c], 1);
+                    format!(
+                        "{indent}xs = list_update<I64>(xs, {}, fn(v: I64) -> I64 {{ return {body} }})\n",
+                        self.rng
+                            .pick(&["0", "1", "x % 3", "list_length<I64>(xs) - 1"])
+                    )
+                }
+                8 => {
+                    let c = self.constant(indent, &mut out);
+                    let body = self.int(&["v", &c], 1);
+                    format!(
+                        "{indent}const h{c} = compose<I64, I64, Text>(fn(v: I64) -> I64 {{ return {body} }}, text_of_int)\n{indent}t = t + h{c}(x)\n"
+                    )
+                }
+                9 => {
+                    let c = self.constant(indent, &mut out);
+                    format!(
+                        "{indent}if list_any<I64>(xs, fn(v: I64) -> Bool {{ return v > {c} }}) {{\n{inner}x = x + 1\n{indent}}}\n"
+                    )
+                }
+                10 => format!(
+                    "{indent}xs = list_sort_by<I64>(xs, fn(a: I64, b: I64) -> Bool {{ return a {} b }})\n",
+                    self.rng.pick(&["<", ">"])
+                ),
+                11 => {
+                    let c = self.constant(indent, &mut out);
+                    format!(
+                        "{indent}match list_find<I64>(xs, fn(v: I64) -> Bool {{ return v % 4 == {c} % 4 }}) {{\n{inner}Some(v) => x = x + v\n{inner}None => x = x - 1\n{indent}}}\n"
+                    )
+                }
+                12 => {
+                    let c = self.constant(indent, &mut out);
+                    format!(
+                        "{indent}m = map_update<Text, I64>(m, t, 0, fn(v: I64) -> I64 {{ return v + {c} }})\n{indent}x = x + map_get_or<Text, I64>(m, t, 0)\n"
+                    )
+                }
+                13 => format!("{indent}x = x / (list_length<I64>(xs) % 3)\n"),
+                14 | 15 if level < 2 => self.while_loop(indent, level + 1),
+                _ => format!("{indent}xs = list_push<I64>(xs, x % 10)\n"),
+            };
+            out.push_str(&line);
+            out
+        }
+
+        fn while_loop(&mut self, indent: &str, level: u32) -> String {
+            let n = format!("n{}", self.counters);
+            self.counters += 1;
+            let bound = self.rng.pick(&["2", "3", "5", "1000000"]);
+            let inner = format!("{indent}  ");
+            let mut out = format!("{indent}var {n} = 0\n{indent}while {n} < {bound} {{\n");
+            for _ in 0..2 + self.rng.below(4) {
+                out.push_str(&self.statement(&inner, level));
+            }
+            out.push_str(&format!("{inner}{n} = {n} + 1\n{indent}}}\n"));
+            out
+        }
+
+        fn function(&mut self, k: usize) -> String {
+            let mut body = String::new();
+            for _ in 0..3 + self.rng.below(5) {
+                body.push_str(&self.statement("  ", 0));
+            }
+            format!(
+                "function f{k}(xs0: List<I64>, x0: I64, t0: Text) -> I64 {{\n  var xs = xs0\n  var x = x0\n  var t = t0\n  var m = map_empty<Text, I64>()\n{body}  return x + list_length<I64>(xs) + text_length(t) + map_size<Text, I64>(m)\n}}\n\n"
+            )
+        }
+    }
+
+    /// A program with generic functions, function values with captures, and calls of the
+    /// higher-order prelude functions: two to four functions `t.f0`, `t.f1`, and so on,
+    /// and a `main` that calls each and prints the result. Also returns the number of
+    /// functions.
+    pub fn generated_program(rng: Rng) -> (String, usize, Rng) {
+        let mut g = Gen { rng, counters: 0 };
+        let count = 2 + g.rng.below(3) as usize;
+        let mut src = PRELUDE.to_string();
+        let mut calls = String::new();
+        for k in 0..count {
+            src.push_str(&g.function(k));
+            let xs = g
+                .rng
+                .pick(&["[]", "[1, 2, 3]", "[5, 0, 9, 4]", "list_range(0, 7)"]);
+            let x = g.rng.below(9);
+            calls.push_str(&format!("  print(text_of_int(f{k}({xs}, {x}, \"s\")))\n"));
+        }
+        src.push_str(&format!(
+            "function main() -> Unit\neffects {{ io }}\n{{\n{calls}}}\n"
+        ));
+        (src, count, g.rng)
+    }
+}

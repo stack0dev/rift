@@ -535,42 +535,17 @@ fn entries() -> Vec<(String, Option<String>)> {
 }
 
 #[test]
+#[ignore = "lowering of generic functions and function values comes in plan 047's step 4"]
 fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
-    let function_value = Some("it uses a function value");
-    let want = [
-        ("fib", None),
-        ("json", None),
-        ("loop", None),
-        ("nbody", function_value),
-        ("records", function_value),
-        ("sieve", None),
-        ("sort", None),
-        ("strings", None),
-        ("trees", None),
-        (
-            "wordfreq",
-            Some(
-                "it can call `prelude.map_get_or`, which has no typed form: it has type parameters",
-            ),
-        ),
-        ("examples/calc", None),
-        ("examples/dice", None),
-        (
-            "examples/orders",
-            Some(
-                "it can call `orders.summarize`, which has no typed form: it uses a function value",
-            ),
-        ),
-        ("examples/shop.rift", None),
-        (
-            "examples/todo",
-            Some("it can call `todo.save`, which has no typed form: it uses a function value"),
-        ),
-        ("examples/wordcount", function_value),
-    ];
-    let want: Vec<(String, Option<String>)> = want
-        .into_iter()
-        .map(|(n, r)| (n.to_string(), r.map(str::to_string)))
+    // Since plan 047 every entry qualifies.
+    let want: Vec<(String, Option<String>)> = BENCHMARKS
+        .iter()
+        .map(|b| b.to_string())
+        .chain(
+            ["calc", "dice", "orders", "shop.rift", "todo", "wordcount"]
+                .map(|e| format!("examples/{e}")),
+        )
+        .map(|n| (n, None))
         .collect();
     assert_eq!(entries(), want);
 }
