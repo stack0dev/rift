@@ -12,6 +12,7 @@ Rift is a programming language for AI agents. It has a checker, a bytecode inter
 - `cargo clippy --release --all-targets -- -D warnings`
 - `cargo test --release`
 - `RIFT_NATIVE=functions cargo test --release` (the whole suite with every function as machine code)
+- `RIFT_NATIVE=tir cargo test --release` (the whole suite with number functions in the typed interpreter)
 - `sh tests/fault/run.sh` (fault-injection tests, macOS only)
 - `cargo +nightly miri test --lib -- thin:: value::` (Miri on the unsafe code)
 
@@ -27,6 +28,7 @@ The script skips the fault-injection tests and Miri with a message when the plat
 - The invariant for `rt.rs`: function code runs only inside `run_functions`, which holds `&mut Machine` for the whole call and does not use it until the code returns. The pointer the code gets is made from that `&mut Machine`. Only the runtime functions use it while the code runs, one at a time, and none keeps a reference past its own return. A runtime function catches every panic, so no panic unwinds through machine code; `run_functions` raises it again after the code returns.
 - Function code reads and writes the number values in the current frame's slots directly, at the offsets in `value::layout`, so a change to that layout changes the generated code.
 - Miri cannot run generated machine code. The guards are `tests/review_native.rs` and `tests/review_functions.rs`, which run programs in the interpreter and as native code and compare the results, and the whole suite run with `RIFT_NATIVE=functions`.
+- `src/tir/` is the typed form of a function, the start of the compiler that replaces bytecode: basic blocks whose values are each defined once and have a machine-level kind (`mod.rs`), built from the checked source (`lower.rs`), checked by `verify` (`verify.rs`), printed for tests (`print.rs`), and run by a reference interpreter (`run.rs`) in the `tir` mode. Stage 1 covers number functions; `qualify.rs` decides per run which functions qualify. The order of operations, errors, and step counts follows `src/compile.rs`, and arithmetic, comparisons, built-ins, and error messages come from the functions in `src/vm.rs`, so a program's results are the same in every mode. `tests/review_tir.rs` compares the `off` and `tir` modes. A new language feature needs lowering here as well as bytecode. No `unsafe` in `src/tir/`.
 - File access for a project goes through `src/fsafe.rs` (directory handles, no symbolic links). Do not use `std::fs` with a path built from tool input.
 
 ## Tests
