@@ -245,28 +245,17 @@ fn a_typed_run_of_each_benchmark_builds_no_bytecode() {
 }
 
 #[test]
-fn a_run_whose_entry_is_held_back_builds_the_bytecode_it_runs() {
-    let src = program(
-        "function double(n: I64) -> I64 {
-  return n * 2
-}
-
-function main() -> Unit
-effects { io }
-{
-  print(text_of_int(double(21)))
-}
-",
-    );
-    for mode in [Native::Tir, Native::Typed] {
-        let mut ws = workspace(&[("t.rift", &src)]);
-        let main = ws.lookup("t", "main").unwrap();
-        ws.hold_back(main);
-        let (o, stats) = run_entry(&ws, main, Vec::new(), mode, None);
-        assert_eq!(o.output, "42\n");
+fn an_entry_without_a_body_is_an_error_in_every_mode() {
+    let ws = workspace(&[("t.rift", &program("function main() -> Unit {\n}\n"))]);
+    let read_line = ws.lookup("prelude", "read_line").unwrap();
+    for mode in [Native::Off, Native::Tir, Native::Typed] {
+        let (o, stats) = run_entry(&ws, read_line, Vec::new(), mode, None);
+        let f = o.result.expect_err("an entry without a body does not run");
+        assert_eq!(
+            f.message, "the entry is not a function with a body",
+            "{mode:?}"
+        );
         assert!(!stats.entry_typed, "{mode:?}");
-        // `double` runs in the typed form, called from the bytecode of `main`.
-        assert_eq!(stats.typed_entries, 1, "{mode:?}");
-        assert_eq!(ws.chunk_builds(), 1, "{mode:?}");
     }
+    assert_eq!(ws.chunk_builds(), 0);
 }

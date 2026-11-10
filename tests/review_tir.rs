@@ -92,8 +92,8 @@ fn generated_number_functions_agree() {
 }
 
 #[test]
-fn holding_back_and_editing_a_callee_keeps_the_next_run_right() {
-    modes::holding_back_and_editing_a_callee_keeps_the_next_run_right(M);
+fn editing_a_callee_keeps_the_next_run_right() {
+    modes::editing_a_callee_keeps_the_next_run_right(M);
 }
 
 #[test]

@@ -16,10 +16,7 @@ use rift::vm::{self, Limits, Native};
 /// The modes that use the typed form.
 const TYPED_MODES: [Native; 2] = [Native::Tir, Native::Typed];
 
-/// `probe` runs in the typed form from its start. `wide` is held back
-/// (`Workspace::hold_back`), so it runs as bytecode, and calls `caller` and `step`;
-/// `step` calls a function value, so in a run whose entry is bytecode it runs as bytecode
-/// too.
+/// `probe` and `wide` both call `caller` and `step`; `step` calls a function value.
 fn edit_workspace() -> Workspace {
     let src = program(
         "function helper(n: I64) -> I64 {
@@ -45,10 +42,7 @@ function wide(n: I64) -> I64 {
 }
 ",
     );
-    let mut ws = workspace(&[("t.rift", &src)]);
-    let wide = ws.lookup("t", "wide").unwrap();
-    ws.hold_back(wide);
-    ws
+    workspace(&[("t.rift", &src)])
 }
 
 /// Runs `t.name(n)` in `mode`, checks that it agrees with bytecode, and returns the
@@ -260,11 +254,10 @@ fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
         // One decision for `probe` sets the answers of its whole graph.
         assert_eq!(ws.typed_decisions(), 1, "{mode:?}");
         assert_eq!(run(&ws, wide, 10), "Int(35)");
-        // `wide` is held back; `caller` and `step` were decided with `probe`.
+        // One more for `wide`; `caller` and `step` were decided with `probe`.
         assert_eq!(ws.typed_decisions(), 2, "{mode:?}");
         let builds = ws.typed_code_builds();
-        // In `typed` mode: the code of the graph of `probe`, and of `caller`, which `wide`
-        // calls.
+        // In `typed` mode: the code of the graphs of `probe` and `wide`.
         assert_eq!(builds, 2 * u64::from(mode == Native::Typed), "{mode:?}");
         for n in 0..1000 {
             assert_eq!(run(&ws, probe, n), format!("Int({})", 3 * n + 5));
@@ -282,9 +275,8 @@ fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
         for n in 0..100 {
             assert_eq!(run(&ws, probe, n), format!("Int({})", 3 * n + 7));
         }
-        // `probe` is decided again; the answer for `wide` read only its own typed form,
-        // which the edit keeps.
-        assert_eq!(ws.typed_decisions(), 3, "{mode:?}");
+        // `probe` and `wide` are each decided again, once.
+        assert_eq!(ws.typed_decisions(), 4, "{mode:?}");
         assert_eq!(ws.typed_code_builds(), 2 * builds, "{mode:?}");
     }
 }

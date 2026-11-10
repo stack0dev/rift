@@ -2152,8 +2152,7 @@ function fib(n: I64) -> I64 {
                 let Ok(f) = ws.typed(id) else { continue };
                 println!("{f}");
                 if crate::tir::qualifies(&ws, id).is_ok() {
-                    let mut numbers = crate::tir::NumberFunctions::new(&ws);
-                    numbers.entry(id);
+                    let numbers = crate::tir::NumberFunctions::new(&ws);
                     print_code(generate(&numbers.graph(id), &[], false));
                 }
                 // The forms of the definition's lines, and the code of the graph they run
@@ -2327,7 +2326,7 @@ function fib(n: I64) -> I64 {
             let text = std::fs::read_to_string(&path).unwrap();
             let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
             let main = ws.lookup(name, "main").unwrap();
-            let mut numbers = crate::tir::NumberFunctions::new(&ws);
+            let numbers = crate::tir::NumberFunctions::new(&ws);
             numbers.entry(main).expect("`main` qualifies");
             let graph = numbers.graph(main);
             let g = generate(&graph, &[], false).expect("the graph has machine code");

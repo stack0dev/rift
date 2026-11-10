@@ -72,17 +72,17 @@ impl ErrorPath {
     }
 }
 
-/// Which code runs a program. The results are the same in every mode. Where the
-/// platform has no native code, every mode runs the interpreter only.
+/// Which code runs a program. The results are the same in every mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Native {
-    /// The interpreter only.
+    /// The bytecode interpreter runs the whole program. It is the oracle that the tests
+    /// compare the other modes with.
     Off,
-    /// The interpreter as in `Off`, with number functions in the typed interpreter
-    /// (`tir::run`). It is the reference for machine code built from the typed form.
+    /// The typed interpreter (`tir::run`) runs the whole program in the typed form. It
+    /// is the reference for machine code built from the typed form.
     Tir,
-    /// As `Tir`, with number functions as machine code built from the typed form
-    /// (`native::TypedCode`) where their call graph has it.
+    /// As `Tir`, with every call graph that has machine code (`native::TypedCode`) run
+    /// as machine code. Where the platform has no native code, this is `Tir`.
     Typed,
 }
 
@@ -145,19 +145,19 @@ pub struct Stats {
     /// How many steps the run counted: backward jumps, calls, and prelude calls.
     pub steps: u64,
     /// How many calls entered a graph of number functions (one whose functions hold only
-    /// numbers, `Bool`, and `Unit`) from outside it: from the bytecode interpreter, at
-    /// the start of the run, or from a function of the typed form whose graph holds
-    /// owned values, in the typed interpreter or in machine code.
+    /// numbers, `Bool`, and `Unit`) from outside it: at the start of the run, or from a
+    /// function of the typed form whose graph holds owned values, in the typed
+    /// interpreter or in machine code.
     pub typed_entries: u64,
     /// How many of those ran as machine code.
     pub machine_entries: u64,
-    /// How many calls went from the bytecode interpreter, or the start of the run, to a
-    /// function of the typed form whose graph holds owned values.
+    /// 1 when the run started at a function of the typed form whose graph holds owned
+    /// values, else 0.
     pub owned_entries: u64,
     /// How many of those ran as machine code, in `typed` mode.
     pub owned_machine_entries: u64,
-    /// Whether the run's entry ran in the typed form, so the bytecode interpreter ran
-    /// none of the program.
+    /// Whether the run's entry ran in the typed form (`tir` and `typed` mode), so the
+    /// bytecode interpreter ran none of the program.
     pub entry_typed: bool,
 }
 
@@ -1258,7 +1258,7 @@ pub fn run_with_stats(
         machine_entries: typed.map_or(0, |t| t.machine_entries),
         owned_entries: typed.map_or(0, |t| t.owned_entries),
         owned_machine_entries: typed.map_or(0, |t| t.owned_machine_entries),
-        entry_typed: typed.is_some_and(|t| t.entry_typed),
+        entry_typed: typed.is_some(),
     };
     (result, stats)
 }
@@ -1298,16 +1298,15 @@ pub struct Machine<'w, 'h> {
     scratch: Vec<Value>,
     /// The last `Err` the run made, if any.
     error_path: Option<ErrorPath>,
-    /// The state for number functions in `tir` and `typed` mode, else `None`. Boxed, so
-    /// it adds one word to `Machine`.
+    /// The state of a run in `tir` and `typed` mode, which runs the whole program in the
+    /// typed form, else `None`. Boxed, so it adds one word to `Machine`.
     typed: Option<Box<Typed<'w>>>,
 }
 
 /// What a run in `tir` or `typed` mode keeps for the typed form.
 struct Typed<'w> {
     numbers: tir::NumberFunctions<'w>,
-    /// Where the run starts when the whole run is in the typed form, until `run` starts
-    /// it.
+    /// Where the run starts, until `run` starts it.
     entry: Option<tir::Start<'w>>,
     interpreter: tir::run::Interpreter,
     /// Whether number functions run as machine code where they have it (`typed` mode).
@@ -1315,11 +1314,8 @@ struct Typed<'w> {
     /// The stack machine code runs on, taken the first time the run needs it and reused
     /// for every call after.
     stack: native::RunStack,
-    /// The error of the typed call that stopped the program, with the bytecode frames
-    /// of its callers, until `Machine::trap` reports it.
-    pending: Option<Trap>,
-    /// How many calls from the bytecode interpreter, or the start of the run, entered a
-    /// graph of number functions (`Stats::typed_entries`).
+    /// How many calls entered a graph of number functions from the start of the run or
+    /// from machine code (`Stats::typed_entries`).
     entries: u64,
     /// How many calls entered a graph of number functions as machine code.
     machine_entries: u64,
@@ -1327,8 +1323,6 @@ struct Typed<'w> {
     owned_entries: u64,
     /// `Stats::owned_machine_entries`.
     owned_machine_entries: u64,
-    /// `Stats::entry_typed`.
-    entry_typed: bool,
 }
 
 /// The bytecode of a frame that has none: the first frame of a run whose entry runs in the
@@ -1359,6 +1353,10 @@ fn no_frames(message: String) -> Trap {
     }
 }
 
+fn not_a_body() -> Trap {
+    no_frames("the entry is not a function with a body".into())
+}
+
 fn wrong_count(takes: usize, given: usize) -> Trap {
     no_frames(format!(
         "the entry takes {takes} argument(s), but {given} were given"
@@ -1366,12 +1364,15 @@ fn wrong_count(takes: usize, given: usize) -> Trap {
 }
 
 impl<'w, 'h> Machine<'w, 'h> {
-    /// A machine about to run `entry` with `args`. In `tir` and `typed` mode, when the
-    /// entry qualifies (`NumberFunctions::entry`), or is a part of the tests of a
-    /// definition whose tests qualify (`Workspace::test_entry`,
-    /// `NumberFunctions::tests_entry`), the whole run is in the typed form and no
-    /// function's bytecode is built. Otherwise the machine is about to run the first
-    /// instruction of the entry's bytecode, as `new_bytecode` makes it.
+    /// A machine about to run `entry` with `args`. In `tir` and `typed` mode the whole
+    /// run is in the typed form: the entry's (`NumberFunctions::entry`), or, for a part
+    /// of the tests of a definition (`Workspace::test_entry`), the tests'
+    /// (`NumberFunctions::tests_entry`), and no function's bytecode is built. In `off`
+    /// mode the machine is about to run the first instruction of the entry's bytecode, as
+    /// `new_bytecode` makes it.
+    ///
+    /// Panics when an entry with a body does not run in the typed form: every function
+    /// with a body has a typed form, so that is a compiler bug.
     pub fn new(
         ws: &'w Workspace,
         entry: SymbolId,
@@ -1379,36 +1380,65 @@ impl<'w, 'h> Machine<'w, 'h> {
         host: &'h mut dyn Host,
         limits: Limits,
     ) -> Result<Machine<'w, 'h>, Trap> {
-        if matches!(limits.native, Native::Tir | Native::Typed) {
-            let mut numbers = tir::NumberFunctions::new(ws);
-            let start = match ws.test_entry(entry) {
-                Some((owner, line)) => numbers.tests_entry(owner, line),
-                None => numbers.entry(entry),
-            };
-            if let Some(f) = start {
-                let params = f.func.params.len();
-                if args.len() != params {
-                    return Err(wrong_count(params, args.len()));
-                }
-                let mut stack: Vec<Value> = Vec::with_capacity(1024);
-                stack.extend(args);
-                let top = stack.len();
-                let mut m = Machine::with_frame(ws, host, limits, stack, no_code(), top);
-                let typed = m
-                    .typed
-                    .as_mut()
-                    .expect("`tir` and `typed` mode keep the typed state");
-                typed.numbers = numbers;
-                typed.entry = Some(f);
-                return Ok(m);
-            }
+        if limits.native == Native::Off {
+            return Machine::new_bytecode(ws, entry, args, host, limits);
         }
-        Machine::new_bytecode(ws, entry, args, host, limits)
+        let numbers = tir::NumberFunctions::new(ws);
+        let start = match ws.test_entry(entry) {
+            Some((owner, line)) => numbers.tests_entry(owner, line).unwrap_or_else(|| {
+                panic!(
+                    "the tests of `{}` have no typed form: {}",
+                    ws.qualified_name(owner),
+                    ws.tests(owner)
+                        .err()
+                        .unwrap_or("a function they call has none")
+                )
+            }),
+            None => {
+                if ws.typed(entry).is_err() {
+                    return Err(not_a_body());
+                }
+                numbers.entry(entry).unwrap_or_else(|| {
+                    panic!(
+                        "the entry `{}` does not run in the typed form: {}",
+                        ws.qualified_name(entry),
+                        tir::qualifies(ws, entry).err().unwrap_or_default()
+                    )
+                })
+            }
+        };
+        let params = start.func.params.len();
+        if args.len() != params {
+            return Err(wrong_count(params, args.len()));
+        }
+        let mut stack: Vec<Value> = Vec::with_capacity(1024);
+        stack.extend(args);
+        let top = stack.len();
+        let typed = Typed {
+            numbers,
+            entry: Some(start),
+            interpreter: tir::run::Interpreter::default(),
+            machine: limits.native == Native::Typed,
+            stack: native::RunStack::default(),
+            entries: 0,
+            machine_entries: 0,
+            owned_entries: 0,
+            owned_machine_entries: 0,
+        };
+        let typed = Some(Box::new(typed));
+        Ok(Machine::with_frame(
+            ws,
+            host,
+            limits,
+            stack,
+            no_code(),
+            top,
+            typed,
+        ))
     }
 
     /// A machine about to run the first instruction of the bytecode of `entry` with
-    /// `args`. In `tir` and `typed` mode the functions it calls that qualify run in the
-    /// typed form, as in a run whose entry does not qualify.
+    /// `args`. The whole run is bytecode, whatever `limits.native` names.
     pub fn new_bytecode(
         ws: &'w Workspace,
         entry: SymbolId,
@@ -1416,9 +1446,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         host: &'h mut dyn Host,
         limits: Limits,
     ) -> Result<Machine<'w, 'h>, Trap> {
-        let chunk = ws
-            .chunk_ref(entry)
-            .ok_or_else(|| no_frames("the entry is not a function with a body".into()))?;
+        let chunk = ws.chunk_ref(entry).ok_or_else(not_a_body)?;
         if args.len() != chunk.nparams as usize {
             return Err(wrong_count(chunk.nparams as usize, args.len()));
         }
@@ -1426,7 +1454,9 @@ impl<'w, 'h> Machine<'w, 'h> {
         stack.extend(args);
         stack.resize(frame_size(chunk), Value::Unit);
         let top = chunk.nlocals as usize;
-        Ok(Machine::with_frame(ws, host, limits, stack, chunk, top))
+        Ok(Machine::with_frame(
+            ws, host, limits, stack, chunk, top, None,
+        ))
     }
 
     /// A machine whose first frame runs `chunk` on `stack`, with its operands from `top`.
@@ -1437,6 +1467,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         stack: Vec<Value>,
         chunk: &'w Chunk,
         top: usize,
+        typed: Option<Box<Typed<'w>>>,
     ) -> Machine<'w, 'h> {
         Machine {
             ws,
@@ -1455,32 +1486,12 @@ impl<'w, 'h> Machine<'w, 'h> {
             chunks: vec![None; ws.headers.len()],
             scratch: Vec::with_capacity(8),
             error_path: None,
-            typed: matches!(limits.native, Native::Tir | Native::Typed).then(|| {
-                Box::new(Typed {
-                    numbers: tir::NumberFunctions::new(ws),
-                    entry: None,
-                    interpreter: tir::run::Interpreter::default(),
-                    machine: limits.native == Native::Typed,
-                    stack: native::RunStack::default(),
-                    pending: None,
-                    entries: 0,
-                    machine_entries: 0,
-                    owned_entries: 0,
-                    owned_machine_entries: 0,
-                    entry_typed: false,
-                })
-            }),
+            typed,
         }
     }
 
     /// The run-time error `message` at the current instruction, with the call stack.
-    /// When a call to the typed interpreter just stopped with `message`, it is that
-    /// call's error, with the typed frames inside the bytecode ones.
-    pub fn trap(&mut self, message: String) -> Trap {
-        if let Some(t) = self.typed.as_mut().and_then(|t| t.pending.take()) {
-            debug_assert_eq!(t.message, message);
-            return t;
-        }
+    pub fn trap(&self, message: String) -> Trap {
         trap(message, &self.cur, &self.frames)
     }
 
@@ -1542,12 +1553,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// first slots of the stack. Ends as `ret` does when the entry returns.
     #[inline(never)]
     fn run_typed_entry(&mut self, start: tir::Start<'w>) -> Result<Value, Trap> {
-        if let Some(t) = self.typed.as_mut() {
-            t.entry_typed = true;
-        }
-        let top = self.cur.base + start.func.params.len();
-        self.cur.top = top;
-        let result = match self.typed_call(start, 0, 1) {
+        let result = match self.typed_call(start) {
             Ok(v) => v,
             Err(stop) => {
                 return Err(shortened_trap(stop.message.clone(), stop.count(), |i| {
@@ -1772,20 +1778,13 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     /// `Op::Call`: counts a step and starts a frame for `func`, whose arguments are the
-    /// top `argc` operands. The next instruction is the callee's first. In `tir` mode a
-    /// number function runs at once in the typed interpreter, its result is pushed, and
-    /// the next instruction is the one after the call.
+    /// top `argc` operands. The next instruction is the callee's first.
     #[inline(always)]
     pub fn call(&mut self, func: SymbolId, argc: u16) -> Result<(), String> {
         self.count_step()?;
         check_nesting(self.frames.len() + 1)?;
         // The arguments become the callee's first locals where they are.
         let base = self.cur.top - argc as usize;
-        if self.typed.is_some()
-            && let Some(f) = self.number_function(func)
-        {
-            return self.call_typed(f, base, base);
-        }
         let Some(chunk) = chunk_of(&mut self.chunks, self.ws, func) else {
             return Err(format!("`{}` has no body", self.ws.qualified_name(func)));
         };
@@ -1793,76 +1792,24 @@ impl<'w, 'h> Machine<'w, 'h> {
         Ok(())
     }
 
-    /// The typed form of `func` when this run is in `tir` or `typed` mode and `func` and
-    /// every function it can call have one.
-    fn number_function(&mut self, func: SymbolId) -> Option<&'w tir::Func> {
-        self.typed.as_mut()?.numbers.get(func)
-    }
-
-    /// Runs function `f` of the typed form on the operands from `from` to the top, which
-    /// it takes, and puts the result at `result`, the new top. The steps and the nested
-    /// calls carry over in both directions. When the program stops, the error gets the
-    /// bytecode frames of the callers outside the typed ones, and waits in
-    /// `Typed::pending` for `trap`.
-    #[inline(never)]
-    fn call_typed(&mut self, f: &'w tir::Func, from: usize, result: usize) -> Result<(), String> {
-        let n = self.frames.len();
-        let start = match self.typed.as_deref() {
-            Some(t) => tir::Start::of(t.numbers.answer(f.symbol), f),
-            None => unreachable!("only `tir` and `typed` mode call the typed form"),
-        };
-        let outcome = self.typed_call(start, from, n + 2);
-        match outcome {
-            Ok(v) => {
-                self.cur.top = result;
-                self.push(v);
-                Ok(())
-            }
-            Err(stop) => {
-                self.cur.top = result;
-                let inner = stop.count();
-                let message = stop.message.clone();
-                let trap = shortened_trap(message.clone(), inner + n + 1, |i| {
-                    if i < inner {
-                        stop.frame(i)
-                    } else if i == inner {
-                        at(&self.cur)
-                    } else {
-                        at(&self.frames[n - (i - inner)])
-                    }
-                });
-                if let Some(t) = self.typed.as_mut() {
-                    t.pending = Some(trap);
-                }
-                Err(message)
-            }
-        }
-    }
-
-    /// Runs `start` in the typed form on the operands from `from` to the top, which it
-    /// takes, with `depth` frames running including its own. Its graph runs as machine
-    /// code in `typed` mode when it has it; else it runs in the typed interpreter, which
-    /// runs the calls it makes into graphs of number functions as machine code the same
-    /// way.
-    fn typed_call(
-        &mut self,
-        start: tir::Start<'w>,
-        from: usize,
-        depth: usize,
-    ) -> Result<Value, tir::run::Stop> {
+    /// Runs `start` in the typed form on its arguments, the operands of the first frame,
+    /// which it takes. Its graph runs as machine code in `typed` mode when it has it; else
+    /// it runs in the typed interpreter, which runs the calls it makes into graphs of
+    /// number functions as machine code the same way.
+    fn typed_call(&mut self, start: tir::Start<'w>) -> Result<Value, tir::run::Stop> {
         let mut typed = self
             .typed
             .take()
-            .expect("only `tir` and `typed` mode call the typed form");
-        let mut args: Vec<Value> = self.stack[from..self.cur.top]
+            .expect("only a run in `tir` and `typed` mode runs the typed form");
+        let mut args: Vec<Value> = self.stack[..self.cur.top]
             .iter_mut()
             .map(take_unit)
             .collect();
-        self.cur.top = from;
+        self.cur.top = 0;
         let mut counters = tir::run::Counters {
             steps: self.steps,
             max_steps: self.max_steps,
-            depth,
+            depth: 1,
         };
         let Typed {
             numbers,
@@ -1965,9 +1912,8 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     /// `Op::CallValue`: counts a step and calls the function value below the top `argc`
-    /// operands. A prelude function runs at once and its result is pushed; so does a
-    /// number function in `tir` mode. Any other function gets a frame, and the next
-    /// instruction is its first.
+    /// operands. A prelude function runs at once and its result is pushed. Any other
+    /// function gets a frame, and the next instruction is its first.
     pub fn call_value(&mut self, argc: u16) -> Result<(), String> {
         self.count_step()?;
         check_nesting(self.frames.len() + 1)?;
@@ -1992,12 +1938,6 @@ impl<'w, 'h> Machine<'w, 'h> {
             }
             ValueTarget::Body(callee) => callee,
         };
-        if self.typed.is_some()
-            && let Callee::Named(func) = callee
-            && let Some(tf) = self.number_function(func)
-        {
-            return self.call_typed(tf, base, at);
-        }
         let chunk = match callee {
             Callee::Named(func) => match chunk_of(&mut self.chunks, self.ws, func) {
                 Some(chunk) => chunk,

@@ -291,9 +291,6 @@ pub struct Workspace {
     typed_code_builds: AtomicU64,
     /// How many times a definition's bytecode was compiled (`shared_chunk`).
     chunk_builds: AtomicU64,
-    /// The functions `hold_back` named: each of them, and every function that can call
-    /// one, does not run in the typed form.
-    held_back: HashSet<SymbolId>,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
     /// every definition.
     with_diags: std::collections::BTreeSet<SymbolId>,
@@ -440,7 +437,6 @@ impl Workspace {
             answers: tir::Answers::default(),
             typed_code_builds: AtomicU64::new(0),
             chunk_builds: AtomicU64::new(0),
-            held_back: HashSet::new(),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
@@ -1111,20 +1107,6 @@ impl Workspace {
     /// How many times this workspace compiled the bytecode of a definition.
     pub fn chunk_builds(&self) -> u64 {
         self.chunk_builds.load(Ordering::Relaxed)
-    }
-
-    /// Makes function `id` and every function that can call it run as bytecode in the
-    /// `tir` and `typed` modes, as if `id` had no typed form. Only tests use it: every
-    /// function with a body has a typed form, and the tests of bytecode that calls typed
-    /// code need a function that does not.
-    pub fn hold_back(&mut self, id: SymbolId) {
-        self.held_back.insert(id);
-        self.answers.forget(id);
-    }
-
-    /// Whether `hold_back` named function `id`.
-    pub fn held_back(&self, id: SymbolId) -> bool {
-        self.held_back.contains(&id)
     }
 
     /// Bytecode for a function with a body, compiled on first use. The workspace must

@@ -503,12 +503,8 @@ fn the_typed_interpreter_leaks_nothing_with_function_values_that_hold_lists() {
 }
 
 #[test]
-fn a_bytecode_entry_runs_a_graph_that_calls_a_function_value_as_bytecode() {
-    let mut ws = workspace(&[("t.rift", &program(&values::mixed()))]);
-    let main = vm::find_entry(&ws, None).unwrap();
-    ws.hold_back(main);
-    let reason = rift::tir::qualifies(&ws, main).unwrap_err();
-    assert!(reason.contains("held back"), "{reason}");
+fn a_main_that_makes_and_calls_function_values_agrees() {
+    let ws = workspace(&[("t.rift", &program(&values::mixed()))]);
     assert_eq!(qualifies(&ws, "make_adder"), Ok(()));
     assert_eq!(qualifies(&ws, "sum_with"), Ok(()));
     let calls = |name: &str| rift::tir::calls_values(&ws, ws.lookup("t", name).unwrap());
@@ -519,10 +515,7 @@ fn a_bytecode_entry_runs_a_graph_that_calls_a_function_value_as_bytecode() {
     for m in [M, T] {
         let (o, stats) = agree_typed(m, &ws, None, "mixed");
         assert_eq!(o.output, values::MIXED_OUTPUT);
-        assert!(!stats.entry_typed);
-        // `make_adder` runs in the typed form, twice; bytecode calls the value it makes.
-        // `sum_with` calls a function value, so it runs as bytecode.
-        assert_eq!(stats.owned_entries, 2, "{m:?}");
+        assert!(stats.entry_typed, "{m:?}");
     }
 }
 

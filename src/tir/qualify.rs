@@ -1,7 +1,7 @@
 //! Which functions run in the typed form. Every checked function with a body has a
-//! typed form (`lower`), so a function qualifies unless it or a function it can call is
-//! held back (`Workspace::hold_back`, which tests use to get bytecode that calls typed
-//! code). The name `NumberFunctions` dates from when the typed form held only numbers.
+//! typed form (`lower`), so a function qualifies when it has one: every function it can
+//! call has one too. The name `NumberFunctions` dates from when the typed form held only
+//! numbers.
 //!
 //! A function's own typed form is kept with its bytecode and dropped under the same
 //! rule. A caller's typed form is not dropped when only a callee's body changes, so the
@@ -54,8 +54,8 @@ pub struct Answer {
     symbol: SymbolId,
     /// Whether this is the answer for the tests of `symbol`.
     tests: bool,
-    /// `None` when the function or one it can call is held back. Else whether the graph
-    /// calls a function value (rule 2 above).
+    /// `None` when the function has no typed form. Else whether the graph calls a
+    /// function value (rule 2 above).
     calls_values: Option<bool>,
     /// Whether every function of the graph of `symbol`'s own form holds only numbers,
     /// `Bool`, and `Unit`.
@@ -391,27 +391,20 @@ impl Answers {
 /// The functions of one run that qualify, from the workspace's `Answers`.
 pub struct NumberFunctions<'w> {
     ws: &'w Workspace,
-    /// Whether the run's entry runs in the typed form, so no bytecode runs and a graph
-    /// that calls a function value can be used (rule 2 above).
-    typed_entry: bool,
 }
 
 impl<'w> NumberFunctions<'w> {
     pub fn new(ws: &'w Workspace) -> NumberFunctions<'w> {
-        NumberFunctions {
-            ws,
-            typed_entry: false,
-        }
+        NumberFunctions { ws }
     }
 
-    /// The typed form of the run's entry `id` when it qualifies, before the run starts.
-    /// The whole run is then in the typed form, so its graph may call function values.
-    pub fn entry(&mut self, id: SymbolId) -> Option<Start<'w>> {
+    /// The start of a run whose entry is function `id`, when it qualifies. The whole run
+    /// is then in the typed form.
+    pub fn entry(&self, id: SymbolId) -> Option<Start<'w>> {
         let answer = self.ws.typed_answer(id)?;
         if !answer.qualifies() {
             return None;
         }
-        self.typed_entry = true;
         Some(Start::of(answer, typed(self.ws, id)))
     }
 
@@ -419,7 +412,7 @@ impl<'w> NumberFunctions<'w> {
     /// run starts: form `line` of its lines (`Tests::parts`), or for `None` the
     /// definition's own form, which is how a law's body runs. The whole run is then in
     /// the typed form.
-    pub fn tests_entry(&mut self, id: SymbolId, line: Option<u32>) -> Option<Start<'w>> {
+    pub fn tests_entry(&self, id: SymbolId, line: Option<u32>) -> Option<Start<'w>> {
         let answer = self.ws.tests_answer(id)?;
         if !answer.qualifies() {
             return None;
@@ -429,19 +422,11 @@ impl<'w> NumberFunctions<'w> {
             Some(k) => t.parts().nth(k as usize)?,
             None => &t.owner,
         };
-        self.typed_entry = true;
         Some(Start { func, answer, line })
     }
 
-    /// The typed form of `id` when it qualifies and the run can use it: in a run whose
-    /// entry is bytecode, not when its graph calls a function value.
-    pub fn get(&self, id: SymbolId) -> Option<&'w Func> {
-        let a = self.ws.typed_answer(id)?;
-        let usable = a.qualifies() && (self.typed_entry || !a.calls_values());
-        usable.then(|| typed(self.ws, id))
-    }
-
-    /// The answer for a function that `get` or `entry` accepted, or for one it can call.
+    /// The answer for a function that qualifies, such as one that `entry` accepted or one
+    /// it can call.
     pub fn answer(&self, id: SymbolId) -> &'w Answer {
         match self.ws.typed_answer(id) {
             Some(a) if a.qualifies() => a,
@@ -449,15 +434,14 @@ impl<'w> NumberFunctions<'w> {
         }
     }
 
-    /// The typed form of a function that `get` or `entry` accepted, or of one it can
-    /// call.
+    /// The typed form of a function that qualifies.
     pub fn func(&self, id: SymbolId) -> &'w Func {
         self.answer(id);
         typed(self.ws, id)
     }
 
-    /// The typed forms of a function that `get` accepted and of every function it can
-    /// call, that function first.
+    /// The typed forms of a function that qualifies and of every function it can call,
+    /// that function first.
     pub fn graph(&self, id: SymbolId) -> Vec<&'w Func> {
         self.answer(id).funcs(self.ws)
     }
@@ -559,9 +543,6 @@ fn reach<'w>(
     let mut seen = HashSet::from([id]);
     let mut todo = Vec::new();
     read.push(id);
-    if ws.held_back(id) {
-        return Err("it is held back (`Workspace::hold_back`)".into());
-    }
     let mut push = |todo: &mut Vec<SymbolId>, callees: &[Callee]| {
         for c in callees {
             if seen.insert(c.symbol) {
@@ -573,12 +554,6 @@ fn reach<'w>(
     out.push(first);
     while let Some(n) = todo.pop() {
         read.push(n);
-        if ws.held_back(n) {
-            return Err(format!(
-                "it can call `{}`, which is held back",
-                ws.qualified_name(n)
-            ));
-        }
         let f = ws.typed(n).map_err(|reason| {
             format!(
                 "it can call `{}`, which has no typed form: {reason}",
