@@ -277,8 +277,7 @@ fn incremental_results_match_a_cold_rebuild() {
 
 #[test]
 fn cli_prints_json_diagnostics() {
-    let dir = std::env::temp_dir().join(format!("rift-cli-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("rift-cli-test");
     let file = dir.join("app.rift");
     std::fs::write(
         &file,
@@ -290,8 +289,6 @@ fn cli_prints_json_diagnostics() {
         .arg(&dir)
         .output()
         .unwrap();
-    std::fs::remove_file(&file).unwrap();
-    std::fs::remove_dir(&dir).unwrap();
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(!out.status.success());
     assert!(

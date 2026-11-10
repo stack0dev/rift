@@ -126,8 +126,7 @@ fn lints_do_not_count_as_errors() {
 
 #[test]
 fn the_cli_reports_lints_and_succeeds() {
-    let dir = std::env::temp_dir().join(format!("rift-lint-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("rift-lint-cli");
     std::fs::write(
         dir.join("t.rift"),
         module("function f() -> I64\n{\n  var n = 2\n  return n\n}\n"),

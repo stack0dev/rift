@@ -97,8 +97,7 @@ fn import_use_follows_all_store_edit_operations() {
 #[test]
 fn import_use_follows_project_commit_rollback_preamble_and_sync() {
     use rift::project::{Op, Project, TxOptions};
-    let dir = std::env::temp_dir().join(format!("rift-review-lnt5-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("rift-review-lnt5");
     std::fs::write(dir.join("lib.rift"), LIB).unwrap();
     std::fs::write(
         dir.join("t.rift"),
