@@ -1,0 +1,143 @@
+//! The text form of a function, for tests and for reading. One instruction per line,
+//! each followed by the line and column of its source within the definition:
+//!
+//! ```text
+//! func fib.fib(v0: I64) -> I64
+//! b0:
+//!   v1 = const 2                  ; 4:10
+//!   v2 = lt.I64 v0, v1            ; 4:6
+//!   branch v2, b1(), b2()
+//! ```
+
+use std::fmt::{self, Display, Formatter, Write};
+
+use super::{Const, End, Func, Inst, Kind, Op, Target, Val};
+use crate::compile::{Arith, Rel};
+use crate::span::line_col;
+
+/// Instructions are padded to this width before their position.
+const POSITION_COLUMN: usize = 32;
+
+impl Display for Val {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        write!(f, "v{}", self.0)
+    }
+}
+
+impl Display for Kind {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl Display for Func {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let params: Vec<String> = self
+            .params
+            .iter()
+            .map(|&p| format!("{p}: {}", self.kind(p)))
+            .collect();
+        writeln!(
+            f,
+            "func {}({}) -> {}",
+            self.name,
+            params.join(", "),
+            self.ret
+        )?;
+        for (i, b) in self.blocks.iter().enumerate() {
+            if b.params.is_empty() {
+                writeln!(f, "b{i}:")?;
+            } else {
+                let params: Vec<String> = b
+                    .params
+                    .iter()
+                    .map(|&p| format!("{p}: {}", self.kind(p)))
+                    .collect();
+                writeln!(f, "b{i}({}):", params.join(", "))?;
+            }
+            for inst in &b.insts {
+                let mut line = format!("  {}", self.inst(inst));
+                let (l, c) = line_col(&self.text, inst.span.start);
+                let pad = POSITION_COLUMN.saturating_sub(line.chars().count()).max(1);
+                let _ = write!(line, "{:pad$}; {l}:{c}", "");
+                writeln!(f, "{line}")?;
+            }
+            writeln!(f, "  {}", end(&b.end))?;
+        }
+        Ok(())
+    }
+}
+
+impl Func {
+    /// One instruction without its position.
+    fn inst(&self, inst: &Inst) -> String {
+        let op = match &inst.op {
+            Op::Const(c) => format!("const {}", constant(*c)),
+            Op::IntArith { kind, op, a, b } => format!("{}.{} {a}, {b}", arith(*op), kind.name()),
+            Op::IntNeg { kind, a } => format!("neg.{} {a}", kind.name()),
+            Op::F64Arith { op, a, b } => format!("{}.F64 {a}, {b}", arith(*op)),
+            Op::F64Neg { a } => format!("neg.F64 {a}"),
+            Op::Compare { kind, rel, a, b } => format!("{}.{kind} {a}, {b}", relation(*rel)),
+            Op::Not { a } => format!("not {a}"),
+            Op::Call { func, args } => format!("call {}({})", self.callee_name(*func), list(args)),
+            Op::CallBuiltin { builtin, args } => {
+                format!("builtin {}({})", builtin.name(), list(args))
+            }
+            Op::Step => "step".to_string(),
+            Op::Check { cond, message } => format!("check {cond}, {message:?}"),
+        };
+        match inst.dst {
+            Some(d) => format!("{d} = {op}"),
+            None => op,
+        }
+    }
+}
+
+fn constant(c: Const) -> String {
+    match c {
+        Const::Int(v) => v.to_string(),
+        Const::F64(v) => format!("{v:?}"),
+        Const::Bool(b) => b.to_string(),
+        Const::Unit => "()".to_string(),
+    }
+}
+
+fn arith(op: Arith) -> &'static str {
+    match op {
+        Arith::Add => "add",
+        Arith::Sub => "sub",
+        Arith::Mul => "mul",
+        Arith::Div => "div",
+        Arith::Rem => "rem",
+    }
+}
+
+fn relation(rel: Rel) -> &'static str {
+    match rel {
+        Rel::Lt => "lt",
+        Rel::Le => "le",
+        Rel::Gt => "gt",
+        Rel::Ge => "ge",
+        Rel::Eq => "eq",
+        Rel::Ne => "ne",
+    }
+}
+
+fn list(vals: &[Val]) -> String {
+    let parts: Vec<String> = vals.iter().map(Val::to_string).collect();
+    parts.join(", ")
+}
+
+fn target(t: &Target) -> String {
+    format!("b{}({})", t.block.0, list(&t.args))
+}
+
+fn end(e: &End) -> String {
+    match e {
+        End::Jump(t) => format!("jump {}", target(t)),
+        End::Branch { cond, then, els } => {
+            format!("branch {cond}, {}, {}", target(then), target(els))
+        }
+        End::Return(v) => format!("return {v}"),
+    }
+}

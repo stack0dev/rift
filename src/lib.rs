@@ -31,6 +31,7 @@ pub mod store;
 pub mod synth;
 pub mod text;
 pub mod thin;
+pub mod tir;
 pub mod tools;
 pub mod value;
 pub mod vm;
