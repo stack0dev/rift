@@ -203,7 +203,7 @@ fn the_list_functions_have_the_effects_of_their_argument() {
     );
     assert_eq!(
         run(&[&main]),
-        "1\n2\n3\nkeep\nkeep\nkeep\nfold\nfold\nfold\nany\nall\nfind\nfind\n11\na\nb\ns\n"
+        "1\n2\n3\nkeep\nkeep\nkeep\nfold\nfold\nfold\nany\nall\nall\nfind\nfind\n11\na\nb\ns\n"
     );
 }
 

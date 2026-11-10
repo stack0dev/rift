@@ -301,7 +301,9 @@ extern function json_parse(text: Text) -> Result<Json, Text>
 extern function json_text(value: Json) -> Text
 
 /// The result of `f` for each element, in order.
-function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U> {
+function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U>
+effects { ..f }
+{
   var out: List<U> = []
   for item in items {
     out = list_push<U>(out, f(item))
@@ -310,7 +312,9 @@ function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U> {
 }
 
 /// The elements for which `keep` returns true, in order.
-function list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T> {
+function list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T>
+effects { ..keep }
+{
   var out: List<T> = []
   for item in items {
     if keep(item) {
@@ -321,7 +325,9 @@ function list_filter<T>(items: List<T>, keep: fn(T) -> Bool) -> List<T> {
 }
 
 /// Combines the elements from the first to the last: `f(f(initial, a), b)` for `[a, b]`.
-function list_fold<T, A>(items: List<T>, initial: A, f: fn(A, T) -> A) -> A {
+function list_fold<T, A>(items: List<T>, initial: A, f: fn(A, T) -> A) -> A
+effects { ..f }
+{
   var total = initial
   for item in items {
     total = f(total, item)
@@ -330,7 +336,9 @@ function list_fold<T, A>(items: List<T>, initial: A, f: fn(A, T) -> A) -> A {
 }
 
 /// Whether `test` returns true for some element. Stops at the first one.
-function list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool {
+function list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
+effects { ..test }
+{
   for item in items {
     if test(item) {
       return true
@@ -340,7 +348,9 @@ function list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool {
 }
 
 /// Whether `test` returns true for every element. Stops at the first false.
-function list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool {
+function list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
+effects { ..test }
+{
   for item in items {
     if !test(item) {
       return false
@@ -350,7 +360,9 @@ function list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool {
 }
 
 /// The first element for which `test` returns true, or `None`.
-function list_find<T>(items: List<T>, test: fn(T) -> Bool) -> Option<T> {
+function list_find<T>(items: List<T>, test: fn(T) -> Bool) -> Option<T>
+effects { ..test }
+{
   for item in items {
     if test(item) {
       return Some(item)

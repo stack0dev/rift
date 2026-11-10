@@ -274,6 +274,28 @@ effects { io }
 A function without `effects` is pure. A function can only call functions whose
 effects it also lists. Error `EFF001` includes a repair that adds the effect.
 
+A function that takes a function can have the effects of that function. Write
+`..name` in its `effects` clause, where `name` is a parameter with a function type:
+
+```rift
+function each<T>(items: List<T>, f: fn(T) -> Unit) -> Unit
+effects { ..f }
+{
+  for item in items {
+    f(item)
+  }
+}
+```
+
+A caller needs the effects of the function it passes. `each<I64>(xs, quiet)` needs no
+effects when `quiet` has none, and `each<I64>(xs, say)` needs `io` when `say` has `io`.
+The clause can mix names and spreads: `effects { io, ..f, ..g }`. Inside the function,
+`f` can be called, also through a `const`, and passed as the argument for another
+spread parameter. It cannot be returned, stored, or passed where a function type
+without `..` is expected (`TYP001`), and a function value written inside the function
+cannot call it (`EFF001`). A function with a spread parameter is not a function value
+(`TYP004`). A spread is not allowed in a function type or on a function value.
+
 ## Statements
 
 ```rift
@@ -576,6 +598,8 @@ Write the type argument in each call: `list_length<Text>(names)`.
 - `list_sort`, `list_contains`, `list_index_of`, and the key type `K` of
   `list_sort_by_keys` need a concrete type where they are called, not a type
   parameter (TYP014).
+- `list_map`, `list_filter`, `list_fold`, `list_any`, `list_all`, and `list_find` have
+  the effects of the function they are given.
 - `list_fold` combines from the first element: `list_fold<I64, I64>(xs, 0, add)` sums.
 - `list_any`, `list_all`, and `list_find` stop at the first element that decides the
   answer.
@@ -777,7 +801,8 @@ a trace of a program that read a secret.
 | TYP015 | `?` does not fit: not a `Result` or `Option`, a different error type, or a function that returns something else |
 | EFF001 | Missing effect |
 | EFF002 | Unknown effect |
-| EFF003 | Effect listed twice |
+| EFF003 | Effect or `..name` listed twice |
+| EFF004 | `..name` in an effects clause does not name a function parameter |
 | CLO001 | Function value reads a `var` or changes a variable of the enclosing function. Repair for reads: copy the `var`s to constants first |
 | MAT001 | `match` does not cover every case |
 | MAT002 | Pattern does not fit the value |
@@ -806,8 +831,6 @@ These do not exist yet. Do not write them:
 
 - Tasks
 - Methods, traits, interfaces
-- Functions generic over effects: `list_map` and the other list functions that take a
-  function accept only functions without effects; use `for` to run effects
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers
 - Macros or code that runs at compile time
