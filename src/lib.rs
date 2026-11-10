@@ -20,6 +20,7 @@ pub mod json_value;
 pub mod lexer;
 pub mod liveness;
 pub mod mcp;
+pub mod native;
 pub mod par;
 pub mod parser;
 pub mod project;
