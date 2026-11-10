@@ -2096,6 +2096,12 @@ function fib(n: I64) -> I64 {
             for id in 0..ws.headers.len() as crate::check::SymbolId {
                 let Ok(f) = ws.typed(id) else { continue };
                 println!("{f}");
+                let tests = ws
+                    .tests(id)
+                    .expect("a definition with a typed form has tests");
+                if !tests.lines.is_empty() {
+                    println!("{tests}");
+                }
                 if crate::tir::qualifies(&ws, id).is_err() {
                     continue;
                 }

@@ -420,17 +420,11 @@ fn three_hundred_generated_functions_with_examples_give_the_same_results_in_ever
 
 /// How many definitions of `ws` have examples or are laws.
 fn tested(ws: &Workspace) -> u64 {
-    let (examples, _) = ws.example_counts();
-    let mut n = 0;
-    for d in ws.defs.iter().flatten() {
-        match d.parsed.as_ref().map(|p| &p.kind) {
-            Some(rift::ast::DefKind::Function(f)) if !f.examples.is_empty() => n += 1,
-            Some(rift::ast::DefKind::Law(_)) => n += 1,
-            _ => {}
-        }
-    }
-    assert!(examples > 0 || n > 0);
-    n
+    let n = (0..ws.headers.len() as rift::check::SymbolId)
+        .filter(|&id| has_tests(ws, id))
+        .count();
+    assert!(n > 0);
+    n as u64
 }
 
 #[test]
@@ -601,4 +595,35 @@ requires n > 0 && n < 5
     println!("{after_100} live allocations after check 100, {after_1000} after check 1000");
     assert_eq!(after_100, after_1000, "checks leak");
     assert_eq!(ws.chunk_builds(), 0);
+}
+
+/// Whether definition `id` has `example` lines or is a law.
+fn has_tests(ws: &Workspace, id: rift::check::SymbolId) -> bool {
+    match ws.defs[id as usize]
+        .as_ref()
+        .and_then(|d| d.parsed.as_ref())
+        .map(|d| &d.kind)
+    {
+        Some(rift::ast::DefKind::Function(f)) => !f.is_extern && !f.examples.is_empty(),
+        Some(rift::ast::DefKind::Law(_)) => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn function_values_in_examples_and_law_conditions_are_numbered_as_their_bytecode() {
+    let mut rng = Rng(53);
+    let generated = generated_program(300, &mut rng);
+    for src in [EXAMPLES, LAWS, &generated] {
+        let ws = build(&[("test.rift", src)]);
+        let mut in_lines = 0;
+        for id in 0..ws.headers.len() as rift::check::SymbolId {
+            if has_tests(&ws, id) {
+                common::assert_lambdas_numbered_as_bytecode(&ws, id);
+                let tests = ws.tests(id).unwrap();
+                in_lines += tests.owner.lambdas.len() - tests.first_line_lambda;
+            }
+        }
+        assert!(in_lines > 0, "the lines of {src} make function values");
+    }
 }

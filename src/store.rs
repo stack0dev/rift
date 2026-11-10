@@ -276,6 +276,10 @@ pub struct Workspace {
     /// The typed form per definition (`tir::lower`), built on first use and dropped with
     /// the bytecode. `Err` for a definition that is not a checked function with a body.
     typed: Vec<OnceLock<Result<tir::Func, String>>>,
+    /// The typed forms of each definition's `example` lines or law's `requires` lines
+    /// (`tir::lower_tests`), built the first time its tests run in the `tir` or `typed`
+    /// mode and dropped with the typed form.
+    tests: Vec<OnceLock<Result<tir::Tests, String>>>,
     /// What runs decided from the typed forms about each function's call graph, with
     /// the graph's machine code and its code for the typed interpreter. `drop_code`
     /// drops what depended on a typed form it drops.
@@ -428,6 +432,7 @@ impl Workspace {
             name_sets_body: HashMap::new(),
             code: Vec::new(),
             typed: Vec::new(),
+            tests: Vec::new(),
             answers: tir::Answers::default(),
             typed_code_builds: AtomicU64::new(0),
             chunk_builds: AtomicU64::new(0),
@@ -469,6 +474,7 @@ impl Workspace {
         ws.body_dependents = vec![BTreeSet::new(); n];
         ws.code = (0..n).map(|_| OnceLock::new()).collect();
         ws.typed = (0..n).map(|_| OnceLock::new()).collect();
+        ws.tests = (0..n).map(|_| OnceLock::new()).collect();
         ws.answers = tir::Answers::new(n);
         // Ids follow program order here, so the first claim of a name wins.
         for id in 0..n {
@@ -948,6 +954,7 @@ impl Workspace {
         self.body_dependents.push(BTreeSet::new());
         self.code.push(OnceLock::new());
         self.typed.push(OnceLock::new());
+        self.tests.push(OnceLock::new());
         self.answers.push();
         (id, self.place(id, file, at, text))
     }
@@ -1016,23 +1023,37 @@ impl Workspace {
         self.propagate(resolve, check)
     }
 
-    /// Drops the bytecode and the typed form of a definition, to be built again on next
-    /// use, and every answer about a call graph decided from that typed form.
+    /// Drops the bytecode, the typed form, and the typed forms of the tests of a
+    /// definition, to be built again on next use, and every answer about a call graph
+    /// decided from that typed form.
     fn drop_code(&mut self, id: SymbolId) {
         self.code[id as usize] = OnceLock::new();
         self.typed[id as usize] = OnceLock::new();
+        self.tests[id as usize] = OnceLock::new();
         self.answers.forget(id);
     }
 
-    /// The typed form of a function with a body (`tir::lower`), built on first use from
-    /// the checked source; it needs no bytecode. `Err` when `id` is not a checked function
-    /// with a body. Whether its call graph runs in the typed form is decided separately
+    /// The typed form of a function with a body or of a law (`tir::lower`), built on first
+    /// use from the checked source; it needs no bytecode. `Err` when `id` is not a checked
+    /// function with a body or a checked law. Whether its call graph runs in the typed form is decided separately
     /// (`typed_answer`). The workspace must have no errors.
     pub fn typed(&self, id: SymbolId) -> Result<&tir::Func, &str> {
         let Some(cell) = self.typed.get(id as usize) else {
             return Err("it is not a definition");
         };
         cell.get_or_init(|| tir::lower(self, id))
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    /// The typed forms of the `example` lines of function `id`, or of the `requires` lines
+    /// of law `id`, with the definition's own form (`tir::lower_tests`), built on first
+    /// use. `Err` when `id` has no typed form. The workspace must have no errors.
+    pub fn tests(&self, id: SymbolId) -> Result<&tir::Tests, &str> {
+        let Some(cell) = self.tests.get(id as usize) else {
+            return Err("it is not a definition");
+        };
+        cell.get_or_init(|| tir::lower_tests(self, id))
             .as_ref()
             .map_err(String::as_str)
     }
