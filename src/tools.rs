@@ -598,6 +598,9 @@ fn tx_json(r: &TxResult) -> Json {
     ])
 }
 
+/// Runs `rift_edit`. With `behavior`, it replays the traces in this process, under the
+/// caller's hold on the project, and with no time limit. The daemon must not call
+/// this for `behavior`; it uses `behavior_preview` and a child process instead.
 fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
     if !wants_behavior(args)? {
         let (changes, opts) = edit_input(args, client)?;
