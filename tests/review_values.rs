@@ -3,11 +3,12 @@
 //! runs must print the same output, end the same way with the same error message and
 //! frames, count the same steps, record the same trace, and report the same last `Err`.
 //! The programs are in `common::values`. The same programs also run in `typed` mode,
-//! where a graph that holds a function value has no machine code and runs in the typed
-//! interpreter.
+//! where they run as machine code (plan 048) and must agree with `tir` mode the same way.
 //!
 //! This test binary counts the live allocations of each thread, as
-//! `tests/review_shapes.rs` does, so a run in `tir` mode that leaks a value fails here.
+//! `tests/review_shapes.rs` does, so a run in `tir` or `typed` mode that leaks a value
+//! fails here, and the allocations of 1 MB or more, so a list copied where it should
+//! change in place shows.
 
 mod common;
 
@@ -610,7 +611,6 @@ fn ran_as_machine_code(stats: &vm::Stats, what: &str) {
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_and_runs_as_machine_code() {
     let mut mains: Vec<(&str, String)> = programs()
         .into_iter()
@@ -619,13 +619,23 @@ fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_and_runs_as_mac
     mains.push(("in place", values::IN_PLACE.to_string()));
     for (name, src) in mains {
         let ws = workspace(&[("t.rift", &program(&src))]);
+        // `generics` calls `identity<U64>`, and machine code has no `U64`, so its graph
+        // runs in the typed interpreter.
+        let check = |stats: &vm::Stats, what: &str| {
+            if name == "generics" {
+                assert!(stats.entry_typed, "{what}");
+                assert_eq!(stats.owned_machine_entries, 0, "{what}");
+            } else {
+                ran_as_machine_code(stats, what);
+            }
+        };
         let (full, stats) = agree_typed(T, &ws, None, name);
-        ran_as_machine_code(&stats, name);
+        check(&stats, name);
         let mut stopped = 0;
         for limit in 1..=300 {
             let what = format!("{name} at {limit}");
             let (o, stats) = agree_typed(T, &ws, Some(limit), &what);
-            ran_as_machine_code(&stats, &what);
+            check(&stats, &what);
             if o.result
                 .as_ref()
                 .is_err_and(|f| f.message.starts_with("the program ran more than"))
@@ -659,7 +669,6 @@ fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_and_runs_as_mac
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn generated_programs_with_function_values_agree_in_tir_and_typed_mode_and_run_as_machine_code() {
     let mut rng = numbers::Rng(numbers::SEED ^ 0x47);
     let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
@@ -681,7 +690,6 @@ fn generated_programs_with_function_values_agree_in_tir_and_typed_mode_and_run_a
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn machine_code_leaks_nothing_with_function_values_that_hold_lists() {
     let ws = workspace(&[("t.rift", &program(values::HOLDS))]);
     let (o, stats) = run_hold(&ws, Native::Typed, 2, 0, None);
@@ -730,7 +738,6 @@ fn machine_code_leaks_nothing_with_function_values_that_hold_lists() {
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn a_division_by_zero_three_value_calls_deep_reports_the_same_frames_in_machine_code() {
     let (o, stats) = agree_owned(T, &program(&values::deep()), None);
     ran_as_machine_code(&stats, "deep");
@@ -744,7 +751,6 @@ fn a_division_by_zero_three_value_calls_deep_reports_the_same_frames_in_machine_
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn the_last_err_through_a_function_value_is_the_same_in_machine_code() {
     let ws = workspace(&[("t.rift", &program(&values::err()))]);
     let main = vm::find_entry(&ws, None).unwrap();
@@ -765,7 +771,6 @@ fn the_last_err_through_a_function_value_is_the_same_in_machine_code() {
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways() {
     for src in [values::VALUES, values::HIGHER] {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -791,7 +796,6 @@ fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn a_list_update_and_a_map_update_100_000_times_change_in_place_in_machine_code() {
     let ws = workspace(&[("t.rift", &program(values::IN_PLACE))]);
     let main = vm::find_entry(&ws, None).unwrap();
@@ -821,7 +825,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn a_captured_list_updated_in_a_function_value_called_once_allocates_the_same_in_tir_and_typed_mode()
  {
     let ws = workspace(&[("t.rift", &program(CAPTURED_UPDATE))]);
@@ -874,7 +877,6 @@ function go(n: I64) -> I64 {
 "#;
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn function_values_that_call_themselves_stop_at_the_nesting_limit_the_same_way() {
     let ws = workspace(&[("t.rift", &program(SPIN))]);
     for how in 0..3 {
@@ -910,7 +912,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn a_prelude_function_the_runtime_implements_runs_as_a_function_value_from_machine_code() {
     let ws = workspace(&[("t.rift", &program(EXTERN_VALUES))]);
     let (o, stats) = agree_typed(T, &ws, None, "extern values");

@@ -195,7 +195,6 @@ fn the_owned_programs_run_as_machine_code() {
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
 fn the_main_of_every_benchmark_runs_as_machine_code() {
     let ran = owned::the_benchmark_programs_agree(M);
     assert_eq!(ran.len(), 10);

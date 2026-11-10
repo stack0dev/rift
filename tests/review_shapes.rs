@@ -560,9 +560,11 @@ fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
 }
 
 #[test]
-#[ignore = "function values get machine code in step 3 of plan 048"]
-fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
-    // Since plan 048 every one has it.
+fn the_graph_of_each_benchmark_and_example_entry_has_machine_code_but_shop() {
+    // Since plan 048 function values have machine code. `examples/shop.rift` keeps a
+    // `U32` stock, and machine code has no `U32`, so `shop.remove_one` does not fit and
+    // its graph runs in the typed interpreter.
+    let mut without = Vec::new();
     for (name, ws) in entry_programs() {
         let entry = vm::find_entry(&ws, None).unwrap();
         let mut numbers = rift::tir::NumberFunctions::new(&ws);
@@ -575,8 +577,23 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
             graph.len(),
             code.is_some()
         );
-        assert!(code.is_some(), "{name}");
+        if code.is_none() {
+            without.push(name);
+        }
     }
+    assert_eq!(without, ["examples/shop.rift"]);
+    let ws = workspace(&[(
+        "shop.rift",
+        &std::fs::read_to_string(manifest("examples/shop.rift")).unwrap(),
+    )]);
+    let remove_one = ws.lookup("shop", "remove_one").unwrap();
+    let mut numbers = rift::tir::NumberFunctions::new(&ws);
+    let f = numbers.entry(remove_one).expect("`remove_one` qualifies");
+    assert!(
+        f.kinds
+            .contains(&rift::tir::Kind::Int(rift::check::IntKind::U32))
+    );
+    assert!(rift::native::TypedCode::build(&[f]).is_none());
 }
 
 // Machine code for records, cases, `match`, and the `Err` path (plan 045): the same
