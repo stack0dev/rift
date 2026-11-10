@@ -184,6 +184,19 @@ fn i64_neg(a: i64) -> Result<i64, &'static str> {
         .ok_or("integer overflow: the result of `-` does not fit in I64")
 }
 
+/// The operator of `Op::Add` through `Op::Rem`.
+#[inline(always)]
+fn arith_of(op: Op) -> Arith {
+    match op {
+        Op::Add(_) => Arith::Add,
+        Op::Sub(_) => Arith::Sub,
+        Op::Mul(_) => Arith::Mul,
+        Op::Div(_) => Arith::Div,
+        Op::Rem(_) => Arith::Rem,
+        other => unreachable!("{other:?} is not an arithmetic instruction"),
+    }
+}
+
 /// `F64` arithmetic follows IEEE rules and never stops the program.
 #[inline(always)]
 fn f64_arith(op: Arith, a: f64, b: f64) -> f64 {
@@ -1008,42 +1021,112 @@ impl<'w, 'h> Machine<'w, 'h> {
 
     /// Runs until the entry returns or the program stops.
     pub fn run(&mut self) -> Result<Value, Trap> {
+        // The next instruction's index and the current frame's code stay in locals. `pc`
+        // goes back to `self.cur.pc` before anything that reads it: a call, a return,
+        // native code, and building a trap.
+        let mut pc = self.cur.pc;
+        let mut code: &'w [Op] = &self.cur.chunk.code;
+        // The value of a step that succeeded, or the run stops with the step's message.
+        macro_rules! check {
+            ($step:expr) => {
+                match $step {
+                    Ok(v) => v,
+                    Err(m) => {
+                        self.cur.pc = pc;
+                        return Err(self.trap(m));
+                    }
+                }
+            };
+        }
         loop {
             debug_assert_eq!(
                 self.cur.top - self.cur.base - self.cur.chunk.nlocals as usize,
-                self.cur.chunk.depths.before[self.cur.pc] as usize,
+                self.cur.chunk.depths.before[pc] as usize,
                 "the operand count differs from the computed depth before instruction {} ({:?}) of symbol {}",
-                self.cur.pc,
-                self.cur.chunk.code[self.cur.pc],
+                pc,
+                code[pc],
                 self.cur.chunk.symbol
             );
-            let op = self.cur.chunk.code[self.cur.pc];
-            self.cur.pc += 1;
-            let done = match op {
-                Op::Jump(t) => self.jump(t),
-                Op::JumpNative(t) => self.jump_native(t),
-                Op::JumpIfFalse(t)
-                | Op::JumpIfTrue(t)
-                | Op::JumpUnlessI64 { target: t, .. }
-                | Op::JumpUnlessTag { target: t, .. }
-                | Op::JumpUnlessI64L { target: t, .. }
-                | Op::JumpUnlessF64L { target: t, .. } => {
-                    if self.branch(op) {
-                        self.cur.pc = t as usize;
+            let op = code[pc];
+            pc += 1;
+            match op {
+                Op::Jump(t) => {
+                    // Only a loop's `Jump` goes backward: the compiler patches every other
+                    // jump to a later instruction.
+                    if (t as usize) < pc {
+                        check!(self.count_step());
                     }
-                    Ok(())
+                    pc = t as usize;
                 }
-                Op::Call { func, argc } => self.call(func, argc),
-                Op::CallValue(argc) => self.call_value(argc),
-                Op::Return => match self.ret() {
-                    Ok(Some(v)) => return Ok(v),
-                    Ok(None) => Ok(()),
-                    Err(m) => Err(m),
-                },
-                _ => self.do_op(op),
-            };
-            if let Err(m) = done {
-                return Err(self.trap(m));
+                Op::JumpNative(t) => {
+                    self.cur.pc = pc;
+                    check!(self.jump_native(t));
+                    pc = self.cur.pc;
+                }
+                Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
+                    if self.branch(op) {
+                        pc = t as usize;
+                    }
+                }
+                Op::JumpUnlessI64 { target, .. } => {
+                    if self.branch(op) {
+                        pc = target as usize;
+                    }
+                }
+                // The conditional jumps that the benchmarks run most test their condition
+                // with the same helper as `branch`.
+                Op::JumpUnlessTag { slot, tag, target } => {
+                    if !self.has_tag(slot, tag) {
+                        pc = target as usize;
+                    }
+                }
+                Op::JumpUnlessI64L { rel, a, b, target } => {
+                    if !self.i64_holds(rel, a, b) {
+                        pc = target as usize;
+                    }
+                }
+                Op::JumpUnlessF64L { rel, a, b, target } => {
+                    if !self.f64_holds(rel, a, b) {
+                        pc = target as usize;
+                    }
+                }
+                // The hottest instructions in the benchmarks. Each does what `do_op` does,
+                // through the same helper.
+                Op::Load(s) => self.load(s),
+                Op::Store(s) => self.store(s),
+                Op::Take(s) => self.take(s),
+                Op::Const(i) => self.konst(i),
+                Op::I64Bin { op, dst, a, b } => check!(self.i64_bin(op, dst, a, b)),
+                Op::F64Bin { op, dst, a, b } => self.f64_bin(op, dst, a, b),
+                Op::FieldLocal { slot, index } => self.field_local(slot, index),
+                Op::Add(Num::I64) => check!(self.i64_top(Arith::Add)),
+                Op::Add(Num::F64) => self.f64_top(Arith::Add),
+                Op::Sub(Num::F64) => self.f64_top(Arith::Sub),
+                Op::Index => check!(self.index()),
+                Op::CallExtern { func, argc, types } => {
+                    check!(self.call_builtin(func, argc, types))
+                }
+                Op::Call { func, argc } => {
+                    self.cur.pc = pc;
+                    check!(self.call(func, argc));
+                    pc = 0;
+                    code = &self.cur.chunk.code;
+                }
+                Op::CallValue(argc) => {
+                    self.cur.pc = pc;
+                    check!(self.call_value(argc));
+                    pc = self.cur.pc;
+                    code = &self.cur.chunk.code;
+                }
+                Op::Return => {
+                    self.cur.pc = pc;
+                    if let Some(v) = check!(self.ret()) {
+                        return Ok(v);
+                    }
+                    pc = self.cur.pc;
+                    code = &self.cur.chunk.code;
+                }
+                _ => check!(self.do_op(op)),
             }
         }
     }
@@ -1068,6 +1151,7 @@ impl<'w, 'h> Machine<'w, 'h> {
 
     /// Counts one step. A program runs without end only through a backward jump or a
     /// call, so those are the only places that count. Plan 033 uses it.
+    #[inline(always)]
     pub fn count_step(&mut self) -> Result<(), String> {
         self.steps += 1;
         if self.steps > self.max_steps {
@@ -1128,27 +1212,40 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let a = self.pop().as_int();
                 !holds(rel, a, b)
             }
-            Op::JumpUnlessTag { slot, tag, .. } => {
-                !matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag)
-            }
-            Op::JumpUnlessI64L { rel, a, b, .. } => {
-                let consts = &self.cur.chunk.consts;
-                let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
-                let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
-                !holds(rel, x, y)
-            }
-            Op::JumpUnlessF64L { rel, a, b, .. } => {
-                let consts = &self.cur.chunk.consts;
-                let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
-                let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
-                !holds(rel, x, y)
-            }
+            Op::JumpUnlessTag { slot, tag, .. } => !self.has_tag(slot, tag),
+            Op::JumpUnlessI64L { rel, a, b, .. } => !self.i64_holds(rel, a, b),
+            Op::JumpUnlessF64L { rel, a, b, .. } => !self.f64_holds(rel, a, b),
             other => unreachable!("{other:?} is not a conditional jump"),
         }
     }
 
+    /// Whether the variant in local `slot` has case `tag`.
+    #[inline(always)]
+    fn has_tag(&self, slot: u32, tag: u16) -> bool {
+        matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag)
+    }
+
+    /// Whether `a rel b` holds on the `I64`s in locals or constants.
+    #[inline(always)]
+    fn i64_holds(&self, rel: Rel, a: Src, b: Src) -> bool {
+        let consts = &self.cur.chunk.consts;
+        let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
+        let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
+        holds(rel, x, y)
+    }
+
+    /// Whether `a rel b` holds on the `F64`s in locals or constants.
+    #[inline(always)]
+    fn f64_holds(&self, rel: Rel, a: Src, b: Src) -> bool {
+        let consts = &self.cur.chunk.consts;
+        let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
+        let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
+        holds(rel, x, y)
+    }
+
     /// `Op::Call`: counts a step and starts a frame for `func`, whose arguments are the
     /// top `argc` operands. The next instruction is the callee's first. Plan 033 uses it.
+    #[inline(always)]
     pub fn call(&mut self, func: SymbolId, argc: u16) -> Result<(), String> {
         self.count_step()?;
         if self.frames.len() + 1 >= MAX_FRAMES {
@@ -1217,6 +1314,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// from the frame's base up is `Unit` afterward. The result goes to the caller's
     /// next operand slot, and `None` comes back. When the entry returns, the host
     /// finishes and the result comes back. Plan 033 uses it.
+    #[inline(always)]
     pub fn ret(&mut self) -> Result<Option<Value>, String> {
         let v = self.pop();
         self.stack[self.cur.base..self.cur.top].fill(Value::Unit);
@@ -1233,25 +1331,134 @@ impl<'w, 'h> Machine<'w, 'h> {
         }
     }
 
+    // The instructions below run in `do_op`, and the hottest of them also as their own
+    // arms in `run`, so the loop does not dispatch twice. Both call these.
+
+    #[inline(always)]
+    fn konst(&mut self, i: u32) {
+        self.push(self.cur.chunk.consts[i as usize].clone());
+    }
+
+    #[inline(always)]
+    fn load(&mut self, slot: u32) {
+        self.push(self.stack[self.cur.base + slot as usize].clone());
+    }
+
+    #[inline(always)]
+    fn take(&mut self, slot: u32) {
+        let v = take_unit(&mut self.stack[self.cur.base + slot as usize]);
+        self.push(v);
+    }
+
+    #[inline(always)]
+    fn store(&mut self, slot: u32) {
+        let v = self.pop();
+        self.stack[self.cur.base + slot as usize] = v;
+    }
+
+    /// `I64` arithmetic on the top two operands, without widening to 128 bits.
+    #[inline(always)]
+    fn i64_top(&mut self, op: Arith) -> Result<(), String> {
+        let b = self.pop().as_int();
+        let top = self.last_mut();
+        *top = Value::Int(i64_arith(op, top.as_int(), b)?);
+        Ok(())
+    }
+
+    /// `F64` arithmetic on the top two operands. It never fails, so the top operand is
+    /// updated in place.
+    #[inline(always)]
+    fn f64_top(&mut self, op: Arith) {
+        let b = self.pop().as_f64();
+        let top = self.last_mut();
+        *top = Value::F64(f64_arith(op, top.as_f64(), b));
+    }
+
+    #[inline(always)]
+    fn field_local(&mut self, slot: u32, index: u16) {
+        let v = match &self.stack[self.cur.base + slot as usize] {
+            Value::Record(fields) => fields[index as usize].clone(),
+            other => panic!("field of {other:?}; the checker should prevent this"),
+        };
+        self.push(v);
+    }
+
+    #[inline(always)]
+    fn i64_bin(&mut self, op: Arith, dst: u16, a: Src, b: Src) -> Result<(), String> {
+        let consts = &self.cur.chunk.consts;
+        let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
+        let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
+        set_int(
+            &mut self.stack[self.cur.base + dst as usize],
+            i64_arith(op, x, y)?,
+        );
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn f64_bin(&mut self, op: Arith, dst: u16, a: Src, b: Src) {
+        let consts = &self.cur.chunk.consts;
+        let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
+        let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
+        set_f64(
+            &mut self.stack[self.cur.base + dst as usize],
+            f64_arith(op, x, y),
+        );
+    }
+
+    /// `Op::CallExtern`: counts a step and runs a prelude function on the top `argc`
+    /// operands.
+    #[inline(always)]
+    fn call_builtin(&mut self, func: SymbolId, argc: u16, types: u32) -> Result<(), String> {
+        self.count_step()?;
+        let kind =
+            *self.externs[func as usize].get_or_insert_with(|| resolve_extern(self.ws, func));
+        let from = self.cur.top - argc as usize;
+        self.scratch
+            .extend(self.stack[from..self.cur.top].iter_mut().map(take_unit));
+        self.cur.top = from;
+        let types = self
+            .cur
+            .chunk
+            .types
+            .get(types as usize)
+            .map_or(&[][..], |t| t);
+        let r = call_extern(
+            self.ws,
+            func,
+            kind,
+            &mut self.scratch,
+            types,
+            &mut *self.host,
+        );
+        self.scratch.clear();
+        self.push(r?);
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn index(&mut self) -> Result<(), String> {
+        let index = self.pop().as_int();
+        let list = self.pop();
+        let items = list.as_list();
+        let i = in_list(index, items.len())?;
+        self.push(items[i].clone());
+        Ok(())
+    }
+
     /// Runs one instruction that does not jump, call, or return. `Err` is the message
     /// of a run-time error; `trap` adds the call stack. The interpreter loop calls it,
     /// and plan 033's machine code calls it for the instructions it does not translate.
     #[inline(always)]
     pub fn do_op(&mut self, op: Op) -> Result<(), String> {
         match op {
-            Op::Const(i) => self.push(self.cur.chunk.consts[i as usize].clone()),
+            Op::Const(i) => self.konst(i),
             Op::Unit => self.push(Value::Unit),
             Op::True => self.push(Value::Bool(true)),
             Op::False => self.push(Value::Bool(false)),
-            Op::Load(s) => self.push(self.stack[self.cur.base + s as usize].clone()),
-            Op::Take(s) => {
-                let v = std::mem::replace(&mut self.stack[self.cur.base + s as usize], Value::Unit);
-                self.push(v);
-            }
-            Op::Store(s) => {
-                let v = self.pop();
-                self.stack[self.cur.base + s as usize] = v;
-            }
+            Op::Load(s) => self.load(s),
+            Op::Take(s) => self.take(s),
+            Op::Store(s) => self.store(s),
             Op::Pop => {
                 self.pop();
             }
@@ -1267,22 +1474,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             | Op::Sub(Num::I64)
             | Op::Mul(Num::I64)
             | Op::Div(Num::I64)
-            | Op::Rem(Num::I64) => {
-                let b = self.pop().as_int();
-                let top = self.last_mut();
-                let a = top.as_int();
-                let which = match op {
-                    Op::Add(_) => Arith::Add,
-                    Op::Sub(_) => Arith::Sub,
-                    Op::Mul(_) => Arith::Mul,
-                    Op::Div(_) => Arith::Div,
-                    _ => Arith::Rem,
-                };
-                match i64_arith(which, a, b) {
-                    Ok(v) => *top = Value::Int(v),
-                    Err(m) => return Err(m.to_string()),
-                }
-            }
+            | Op::Rem(Num::I64) => self.i64_top(arith_of(op))?,
             Op::Lt(Num::I64) | Op::Le(Num::I64) | Op::Gt(Num::I64) | Op::Ge(Num::I64) => {
                 let b = self.pop().as_int();
                 let top = self.last_mut();
@@ -1300,19 +1492,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             | Op::Sub(Num::F64)
             | Op::Mul(Num::F64)
             | Op::Div(Num::F64)
-            | Op::Rem(Num::F64) => {
-                let b = self.pop().as_f64();
-                let top = self.last_mut();
-                let a = top.as_f64();
-                let which = match op {
-                    Op::Add(_) => Arith::Add,
-                    Op::Sub(_) => Arith::Sub,
-                    Op::Mul(_) => Arith::Mul,
-                    Op::Div(_) => Arith::Div,
-                    _ => Arith::Rem,
-                };
-                *top = Value::F64(f64_arith(which, a, b));
-            }
+            | Op::Rem(Num::F64) => self.f64_top(arith_of(op)),
             Op::Add(n) | Op::Sub(n) | Op::Mul(n) | Op::Div(n) | Op::Rem(n) => {
                 let b = self.pop();
                 let a = self.pop();
@@ -1400,13 +1580,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 };
                 self.push(v);
             }
-            Op::FieldLocal { slot, index } => {
-                let v = match &self.stack[self.cur.base + slot as usize] {
-                    Value::Record(fields) => fields[index as usize].clone(),
-                    other => panic!("field of {other:?}; the checker should prevent this"),
-                };
-                self.push(v);
-            }
+            Op::FieldLocal { slot, index } => self.field_local(slot, index),
             Op::AddLocal { slot, konst } => {
                 let k = self.cur.chunk.consts[konst as usize].as_int();
                 let local = &mut self.stack[self.cur.base + slot as usize];
@@ -1419,24 +1593,8 @@ impl<'w, 'h> Machine<'w, 'h> {
                     }
                 }
             }
-            Op::I64Bin { op, dst, a, b } => {
-                let consts = &self.cur.chunk.consts;
-                let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
-                let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
-                match i64_arith(op, x, y) {
-                    Ok(v) => set_int(&mut self.stack[self.cur.base + dst as usize], v),
-                    Err(m) => return Err(m.to_string()),
-                }
-            }
-            Op::F64Bin { op, dst, a, b } => {
-                let consts = &self.cur.chunk.consts;
-                let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
-                let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
-                set_f64(
-                    &mut self.stack[self.cur.base + dst as usize],
-                    f64_arith(op, x, y),
-                );
-            }
+            Op::I64Bin { op, dst, a, b } => self.i64_bin(op, dst, a, b)?,
+            Op::F64Bin { op, dst, a, b } => self.f64_bin(op, dst, a, b),
             Op::I64Neg { dst, a } => {
                 let x = num_at(&self.stack, self.cur.base, &self.cur.chunk.consts, a).as_int();
                 match i64_neg(x) {
@@ -1515,31 +1673,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 };
                 map.make_mut().insert(key, value);
             }
-            Op::CallExtern { func, argc, types } => {
-                self.count_step()?;
-                let kind = *self.externs[func as usize]
-                    .get_or_insert_with(|| resolve_extern(self.ws, func));
-                let from = self.cur.top - argc as usize;
-                self.scratch
-                    .extend(self.stack[from..self.cur.top].iter_mut().map(take_unit));
-                self.cur.top = from;
-                let types = self
-                    .cur
-                    .chunk
-                    .types
-                    .get(types as usize)
-                    .map_or(&[][..], |t| t);
-                let r = call_extern(
-                    self.ws,
-                    func,
-                    kind,
-                    &mut self.scratch,
-                    types,
-                    &mut *self.host,
-                );
-                self.scratch.clear();
-                self.push(r?);
-            }
+            Op::CallExtern { func, argc, types } => self.call_builtin(func, argc, types)?,
             Op::UpdateRecord { table, base_last } => {
                 let chunk = self.cur.chunk;
                 let positions = &chunk.updates[table as usize];
@@ -1605,13 +1739,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let items: Vec<Value> = self.take_top(n as usize).collect();
                 self.push(Value::List(items.into()));
             }
-            Op::Index => {
-                let index = self.pop().as_int();
-                let list = self.pop();
-                let items = list.as_list();
-                let i = in_list(index, items.len())?;
-                self.push(items[i].clone());
-            }
+            Op::Index => self.index()?,
             Op::ListLen => {
                 let n = self.pop().as_list().len();
                 self.push(Value::Int(n as i64));
