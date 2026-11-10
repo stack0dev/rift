@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
 use crate::exhaust::{Case, Coverage, DefBudget, Lit, Pat, TextLit, TooComplex};
+use crate::r#gen::Problem;
 use crate::lexer::Tok;
 use crate::span::Span;
 
@@ -227,6 +228,8 @@ pub enum Iface {
         variants: Vec<(Box<str>, Vec<Ty>)>,
     },
     Function(FnSig),
+    /// A law's parameters. Its return type is `Bool`, and nothing can call it.
+    Law(FnSig),
 }
 
 /// What other definitions see before signatures resolve.
@@ -856,6 +859,14 @@ impl<'a> Resolver<'a> {
                     ));
                     Ty::Error
                 }
+                Some(Shape::Law) => {
+                    self.err(Diag::error(
+                        "NAM003",
+                        format!("`{}` is a law, not a type", te.name.text),
+                        te.name.span,
+                    ));
+                    Ty::Error
+                }
                 None => Ty::Error,
             },
             Found::Missing => {
@@ -896,6 +907,28 @@ impl<'a> Resolver<'a> {
                 n.span,
             ));
         }
+    }
+
+    /// The names and types of a function's or a law's parameters.
+    fn params(
+        &mut self,
+        params: &[(Ident, TypeExpr)],
+        tparams: &[Box<str>],
+    ) -> Vec<(Box<str>, Ty)> {
+        let mut out: Vec<(Box<str>, Ty)> = Vec::new();
+        for (n, t) in params {
+            self.check_name(n, "parameter", false);
+            if out.iter().any(|(m, _)| *m == n.text) {
+                self.err(Diag::error(
+                    "NAM002",
+                    format!("parameter `{}` is listed twice", n.text),
+                    n.span,
+                ));
+            }
+            let ty = self.resolve_type(t, tparams);
+            out.push((n.text.clone(), ty));
+        }
+        out
     }
 
     fn param_names(&mut self, params: &[Ident]) -> Vec<Box<str>> {
@@ -1012,19 +1045,7 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 ));
             }
             let tps = r.param_names(&f.tparams);
-            let mut params: Vec<(Box<str>, Ty)> = Vec::new();
-            for (n, t) in &f.params {
-                r.check_name(n, "parameter", false);
-                if params.iter().any(|(m, _)| *m == n.text) {
-                    r.err(Diag::error(
-                        "NAM002",
-                        format!("parameter `{}` is listed twice", n.text),
-                        n.span,
-                    ));
-                }
-                let ty = r.resolve_type(t, &tps);
-                params.push((n.text.clone(), ty));
-            }
+            let params = r.params(&f.params, &tps);
             let ret = r.resolve_type(&f.ret, &tps);
             let effects = r.resolve_effects(&f.effects, !f.effect_spreads.is_empty());
             let replaced_by = f
@@ -1074,6 +1095,18 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 spread,
                 is_extern: f.is_extern,
                 replaced_by,
+            })
+        }
+        DefKind::Law(f) => {
+            r.check_name(&def.name, "law", false);
+            Iface::Law(FnSig {
+                tparams: Vec::new(),
+                params: r.params(&f.params, &[]),
+                ret: Ty::Bool,
+                effects: Effects::default(),
+                spread: Vec::new(),
+                is_extern: false,
+                replaced_by: None,
             })
         }
     };
@@ -1271,6 +1304,8 @@ struct BodyCk<'a> {
     in_contract: bool,
     /// Checking an `example`, inside function values too.
     in_example: bool,
+    /// Checking a law, inside function values too.
+    in_law: bool,
     /// The function being checked, so an example can tell whether it calls it.
     id: SymbolId,
     /// The current example calls the function being checked.
@@ -1309,7 +1344,7 @@ pub fn check_body<'a>(
     scope: &'a Scope<'a>,
     text: &'a str,
 ) -> BodyOut {
-    let DefKind::Function(f) = &def.kind else {
+    let (DefKind::Function(f) | DefKind::Law(f)) = &def.kind else {
         return BodyOut::default();
     };
     let mut ck = BodyCk {
@@ -1341,6 +1376,7 @@ pub fn check_body<'a>(
         match_budget: DefBudget::default(),
         in_contract: false,
         in_example: false,
+        in_law: matches!(def.kind, DefKind::Law(_)),
         id,
         example_calls_self: false,
         stmt_starts: Vec::new(),
@@ -1364,6 +1400,9 @@ pub fn check_body<'a>(
             used: false,
             assigned: false,
         });
+    }
+    if ck.in_law {
+        ck.law_params();
     }
     ck.in_contract = true;
     for &e in &f.requires {
@@ -1635,11 +1674,53 @@ impl<'a> BodyCk<'a> {
         }
     }
 
+    /// LAW005: a law named where a function or a value goes.
+    fn law_used(&mut self, n: &Ident) {
+        let msg = format!("`{}` is a law and cannot be called", n.text);
+        self.err(Diag::error("LAW005", msg, n.span));
+    }
+
+    /// LAW004 and TYP013: a law parameter whose type cannot be generated.
+    fn law_params(&mut self) {
+        let f = self.f;
+        let sig = self.sig;
+        for ((name, te), (_, ty)) in f.params.iter().zip(&sig.params) {
+            let r = &mut self.r;
+            let found = crate::r#gen::problem(ty, |id| r.iface(id));
+            let written = &self.text[te.span.start as usize..te.span.end as usize];
+            let d = match found {
+                None => continue,
+                Some(Problem::Function) => Diag::error(
+                    "LAW004",
+                    format!(
+                        "a law cannot take a function; parameter `{}` has type `{written}`",
+                        name.text
+                    ),
+                    te.span,
+                ),
+                Some(Problem::Key(_)) => not_a_key(te.span),
+                Some(Problem::Infinite) => Diag::error(
+                    "LAW004",
+                    format!(
+                        "parameter `{}` cannot be generated; `{written}` has no finite value",
+                        name.text
+                    ),
+                    te.span,
+                ),
+            };
+            self.err(d);
+        }
+    }
+
     fn unknown_name(&mut self, n: &Ident) {
         let mut extra: Vec<&str> = self.locals.iter().map(|l| l.name).collect();
         extra.extend(["Some", "None", "Ok", "Err"]);
         let mut d = Diag::error("NAM001", format!("unknown name `{}`", n.text), n.span);
-        if let Some(s) = self.r.suggest_visible(&n.text, &extra, |_| true) {
+        // A law cannot be used here, so its name is not a suggestion.
+        if let Some(s) = self
+            .r
+            .suggest_visible(&n.text, &extra, |h| h.shape != Shape::Law)
+        {
             d = d.repair(replace_repair(n.span, &s));
         }
         let modules = self.env.modules;
@@ -1659,14 +1740,19 @@ impl<'a> BodyCk<'a> {
     }
 
     fn require_effects(&mut self, need: Effects, callee: &str, span: Span) {
-        if self.in_example {
+        if self.in_example || self.in_law {
             let names = need.without_spread().names();
             if !names.is_empty() {
+                let (code, what) = if self.in_law {
+                    ("LAW003", "a law")
+                } else {
+                    ("EXA003", "an example")
+                };
                 let msg = format!(
-                    "an example cannot use effects; `{callee}` uses `{}`",
+                    "{what} cannot use effects; `{callee}` uses `{}`",
                     names.join(", ")
                 );
-                self.err(Diag::error("EXA003", msg, span));
+                self.err(Diag::error(code, msg, span));
             }
             return;
         }
@@ -2172,6 +2258,10 @@ impl<'a> BodyCk<'a> {
                     n.text
                 );
                 self.err(Diag::error("TYP004", msg, n.span));
+                Ty::Error
+            }
+            Some(Iface::Law(_)) => {
+                self.law_used(n);
                 Ty::Error
             }
             Some(_) => {
@@ -2698,6 +2788,11 @@ impl<'a> BodyCk<'a> {
                     name.text
                 );
                 self.err(Diag::error("TYP004", msg, span));
+                self.args_unknown(args);
+                Ty::Error
+            }
+            Some(Iface::Law(_)) => {
+                self.law_used(name);
                 self.args_unknown(args);
                 Ty::Error
             }

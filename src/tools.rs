@@ -23,7 +23,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_diagnostics","description":"Return the current errors. Each error has an id for rift_fix and repairs that you can apply.","inputSchema":{"type":"object","properties":{"file":{"type":"string","description":"Only errors in this file."},"symbol":{"type":"string","description":"Only errors in this definition, as module.name."},"limit":{"type":"integer","description":"The most errors to return. The default is 50."}},"additionalProperties":false}},
 {"name":"rift_read","description":"Return the text and revision of definitions or of a whole file. Pass the revision to rift_edit.","inputSchema":{"type":"object","properties":{"symbols":{"type":"array","items":{"type":"string"},"description":"Definitions as module.name."},"file":{"type":"string","description":"A file path relative to the project root."}},"additionalProperties":false}},
 {"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
-{"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env","process"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
+{"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type","law"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env","process"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
 {"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
@@ -201,11 +201,19 @@ fn location_json(at: &Location) -> Vec<(&'static str, Json)> {
     ]
 }
 
+/// The `kind` of a definition in tool results.
+fn kind_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Function => "function",
+        Shape::Type(_) => "type",
+        Shape::Law => "law",
+    }
+}
+
 fn def_json(p: &Project, symbol: &str, id: SymbolId) -> Json {
-    let kind = match p.ws.headers[id as usize].as_ref().map(|h| h.shape) {
-        Some(Shape::Function) => "function",
-        _ => "type",
-    };
+    let kind = p.ws.headers[id as usize]
+        .as_ref()
+        .map_or("type", |h| kind_name(h.shape));
     let mut f = vec![
         ("symbol", s(symbol)),
         ("kind", s(kind)),
@@ -408,8 +416,7 @@ fn search(p: &Project, args: &Json) -> Result<Json, String> {
         {
             continue;
         }
-        let is_fn = h.shape == Shape::Function;
-        if kind == Some("function") && !is_fn || kind == Some("type") && is_fn {
+        if kind.is_some_and(|k| k != kind_name(h.shape)) {
             continue;
         }
         let sig = match &p.ws.ifaces[id as usize] {

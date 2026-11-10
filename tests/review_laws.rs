@@ -266,7 +266,6 @@ fn a_law_whose_cases_are_slow_ends_at_the_total_step_limit_without_a_failure() {
 }
 
 #[test]
-#[ignore = "the static rules land in step 3"]
 fn a_law_cannot_use_effects() {
     let d = only("module m\n\nlaw says(n: I64)\n{\n  print(text_of_int(n))\n  return true\n}\n");
     assert_eq!(d.code, "LAW003");
@@ -284,7 +283,6 @@ fn a_law_cannot_use_effects() {
 }
 
 #[test]
-#[ignore = "the static rules land in step 3"]
 fn a_law_cannot_take_a_function_or_a_type_with_no_finite_value() {
     let d = only("module m\n\nlaw calls(f: fn(I64) -> I64)\n{\n  return f(1) == f(1)\n}\n");
     assert_eq!(d.code, "LAW004");
@@ -312,7 +310,6 @@ fn a_law_cannot_take_a_function_or_a_type_with_no_finite_value() {
 }
 
 #[test]
-#[ignore = "the static rules land in step 3"]
 fn a_law_cannot_be_called_or_used_as_a_value() {
     let src = "module m\n\nlaw always(n: I64)\n{\n  return n == n\n}\n\nfunction f() -> Bool\n{\n  return always(1)\n}\n";
     let d = only(src);
@@ -325,7 +322,6 @@ fn a_law_cannot_be_called_or_used_as_a_value() {
 }
 
 #[test]
-#[ignore = "the static rules land in step 3"]
 fn a_law_body_returns_bool() {
     let d = only("module m\n\nlaw count(n: I64)\n{\n  return n\n}\n");
     assert_eq!(d.code, "TYP001");
@@ -358,7 +354,6 @@ fn a_law_is_skipped_when_a_definition_it_reaches_has_an_error() {
 }
 
 #[test]
-#[ignore = "the syntax lands in step 3"]
 fn formatting_a_law_twice_gives_the_same_text() {
     let src =
         "/// Doc.\nlaw  l( n:I64,m : I64 )\nrequires n>0\nrequires  m>0\n{\nreturn n+m>0\n}\n";
@@ -382,7 +377,6 @@ fn tool(p: &mut Project, name: &str, args: &str) -> Json {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn change_signature_refuses_a_law() {
     let dir = TestDir::with_files("rift-laws", &[("m.rift", CLAMP)]);
     let mut p = Project::load(&dir, 1).unwrap();

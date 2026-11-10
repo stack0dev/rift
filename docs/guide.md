@@ -158,8 +158,8 @@ import pricing
   You must import the module first.
 - Items in the `prelude` module are visible everywhere without an import.
 
-Every top-level definition starts at column 0 with `type` or `function`. Nothing
-else starts at column 0. Indent everything inside a definition. The prelude also
+Every top-level definition starts at column 0 with `type`, `function`, or `law`.
+Nothing else starts at column 0. Indent everything inside a definition. The prelude also
 uses `extern function`; `extern` is an error anywhere else (`EXT001`).
 
 ## Types
@@ -992,6 +992,9 @@ a trace of a program that read a secret.
 | EXA002 | Example: an example stopped with a run-time error or at the step limit |
 | EXA003 | An example uses an effect |
 | EXA004 | An example does not call its function |
+| LAW003 | A law uses an effect |
+| LAW004 | A law parameter has a function type, or a type with no finite value |
+| LAW005 | A law is called or used as a value |
 | LNT001 | Lint: a variable is never used. Repair: replace its name with `_`. Names that start with `_` and parameters are not linted. |
 | LNT002 | Lint: a `var` never changes. Repair: declare it with `const`. |
 | LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |

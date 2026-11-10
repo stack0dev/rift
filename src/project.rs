@@ -1849,16 +1849,11 @@ impl Project {
         let header = self.ws.headers[id as usize]
             .as_ref()
             .ok_or("the definition has no name")?;
-        let ok = match header.shape {
-            Shape::Type(_) => is_upper_camel(new_name),
-            Shape::Function => is_lower_snake(new_name),
+        let (ok, style) = match header.shape {
+            Shape::Type(_) => (is_upper_camel(new_name), "UpperCamelCase"),
+            Shape::Function | Shape::Law => (is_lower_snake(new_name), "lower_snake_case"),
         };
         if !ok {
-            let style = if matches!(header.shape, Shape::Function) {
-                "lower_snake_case"
-            } else {
-                "UpperCamelCase"
-            };
             return Err(format!(
                 "`{new_name}` is not a valid name here; use {style}"
             ));
@@ -1947,6 +1942,9 @@ impl Project {
             .as_ref()
             .and_then(|e| e.parsed.as_ref())
             .ok_or(format!("`{symbol}` does not parse now; use replace"))?;
+        if matches!(current.kind, DefKind::Law(_)) {
+            return Err("a law has no versions; change it with replace".into());
+        }
         let both_functions = matches!(new_def.kind, DefKind::Function(_))
             && matches!(current.kind, DefKind::Function(_));
         if !both_functions {
@@ -2650,7 +2648,7 @@ impl Project {
             .as_ref()
             .and_then(|e| e.parsed.as_ref());
         let end = match parsed.map(|d| &d.kind) {
-            Some(DefKind::Function(f)) => f
+            Some(DefKind::Function(f) | DefKind::Law(f)) => f
                 .body
                 .as_ref()
                 .map_or(text.len(), |b| b.span.start as usize),

@@ -1,6 +1,6 @@
 //! Parsing works one definition at a time. `split_file` finds the definitions without
-//! parsing: every top-level definition starts at column 0 with `type`, `function`, or
-//! `extern`, and nothing else does. A syntax error stays inside its own definition.
+//! parsing: every top-level definition starts at column 0 with `type`, `function`, `law`,
+//! or `extern`, and nothing else does. A syntax error stays inside its own definition.
 
 use std::ops::Range;
 
@@ -15,7 +15,7 @@ pub struct FileSplit {
 }
 
 fn starts_def(line: &str) -> bool {
-    ["type ", "function ", "extern "]
+    ["type ", "function ", "law ", "extern "]
         .iter()
         .any(|k| line.starts_with(k))
 }
@@ -110,7 +110,7 @@ pub fn parse_def(text: &str) -> ParsedDef {
             } else {
                 0
             };
-            if let DefKind::Function(f) = &mut def.kind {
+            if let DefKind::Function(f) | DefKind::Law(f) = &mut def.kind {
                 f.exprs = std::mem::take(&mut p.exprs);
             }
             ParsedDef {
@@ -344,7 +344,7 @@ impl<'a> P<'a> {
         } else {
             Err(self
                 .unexpected("the end of the definition")
-                .note("the next top-level definition must start at column 0 with `type`, `function`, or `extern`"))
+                .note("the next top-level definition must start at column 0 with `type`, `function`, `law`, or `extern`"))
         }
     }
 
@@ -378,6 +378,7 @@ impl<'a> P<'a> {
         match self.peek() {
             Tok::Kw(Kw::Type) => self.type_def(),
             Tok::Kw(Kw::Function) => self.fn_def(false),
+            Tok::Kw(Kw::Law) => self.law_def(),
             Tok::Kw(Kw::Extern) => {
                 self.bump();
                 if !self.at(Tok::Kw(Kw::Function)) {
@@ -385,7 +386,7 @@ impl<'a> P<'a> {
                 }
                 self.fn_def(true)
             }
-            _ => Err(self.unexpected("`type`, `function`, or `extern`")),
+            _ => Err(self.unexpected("`type`, `function`, `law`, or `extern`")),
         }
     }
 
@@ -480,18 +481,7 @@ impl<'a> P<'a> {
         self.name = Some(name.clone());
         self.shape = Some(Shape::Function);
         let tparams = self.tparams()?;
-        self.expect(Tok::LParen, "`(`")?;
-        let mut params = Vec::new();
-        while !self.at(Tok::RParen) {
-            let n = self.ident("a parameter name")?;
-            self.expect(Tok::Colon, "`:` and a type")?;
-            self.room_for(params.len())?;
-            params.push((n, self.type_expr()?));
-            if !self.eat(Tok::Comma) {
-                break;
-            }
-        }
-        self.expect(Tok::RParen, "`,` or `)`")?;
+        let (params, _) = self.params()?;
         self.expect(Tok::Arrow, "`->` and a return type")?;
         let ret = self.type_expr()?;
         let effects_insert = ret.span.end;
@@ -576,6 +566,102 @@ impl<'a> P<'a> {
         Ok(Def {
             name,
             kind: DefKind::Function(Box::new(f)),
+            iface_hash: 0,
+            body_hash: 0,
+        })
+    }
+
+    /// `(name: Type, ...)`, and the span of the `)`.
+    fn params(&mut self) -> PResult<(Vec<(Ident, TypeExpr)>, Span)> {
+        self.expect(Tok::LParen, "`(`")?;
+        let mut params = Vec::new();
+        while !self.at(Tok::RParen) {
+            let n = self.ident("a parameter name")?;
+            self.expect(Tok::Colon, "`:` and a type")?;
+            self.room_for(params.len())?;
+            params.push((n, self.type_expr()?));
+            if !self.eat(Tok::Comma) {
+                break;
+            }
+        }
+        let close = self.expect(Tok::RParen, "`,` or `)`")?;
+        Ok((params, close.span))
+    }
+
+    /// `law name(params)`, then `requires` lines, then the body, which returns `Bool`.
+    fn law_def(&mut self) -> PResult<Def> {
+        self.bump();
+        let name = self.ident("a law name")?;
+        self.name = Some(name.clone());
+        self.shape = Some(Shape::Law);
+        if self.at(Tok::Lt) {
+            let at = self.tok().span;
+            return Err(Diag::error(
+                "SYN007",
+                "a law cannot have type parameters",
+                at,
+            ));
+        }
+        let (params, close) = self.params()?;
+        if self.at(Tok::Arrow) {
+            let at = self.tok().span;
+            return Err(Diag::error(
+                "SYN007",
+                "a law has no return type; its body returns `Bool`",
+                at,
+            ));
+        }
+        let mut requires = Vec::new();
+        loop {
+            let t = self.tok();
+            match t.tok {
+                Tok::Kw(Kw::Requires) => {
+                    self.bump();
+                    requires.push(self.expr(true)?);
+                }
+                Tok::Kw(Kw::Effects | Kw::Ensures | Kw::Example | Kw::ReplacedBy) => {
+                    let msg = format!("a law cannot have `{}`", self.src(t));
+                    return Err(Diag::error("SYN007", msg, t.span));
+                }
+                _ => break,
+            }
+        }
+        if !self.at(Tok::LBrace) {
+            return Err(self.unexpected("`{` to start the law body"));
+        }
+        self.body_start = Some(self.pos);
+        let body = self.block()?;
+        self.end()?;
+        // A law returns `Bool`. The type has no text of its own, so it points at the `)`.
+        let ret = TypeExpr {
+            module: None,
+            name: Ident {
+                text: "Bool".into(),
+                span: close,
+            },
+            args: Vec::new(),
+            span: close,
+            func: None,
+        };
+        let f = FnDef {
+            is_extern: false,
+            tparams: Vec::new(),
+            params,
+            ret,
+            effects: Vec::new(),
+            effect_spreads: Vec::new(),
+            effects_close: None,
+            effects_insert: close.end,
+            requires,
+            ensures: Vec::new(),
+            examples: Vec::new(),
+            replaced_by: None,
+            body: Some(body),
+            exprs: Vec::new(),
+        };
+        Ok(Def {
+            name,
+            kind: DefKind::Law(Box::new(f)),
             iface_hash: 0,
             body_hash: 0,
         })

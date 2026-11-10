@@ -300,7 +300,7 @@ fn check_entry(
 ) -> Option<BodyOut> {
     let d = d?;
     let def = d.parsed.as_ref()?;
-    let Some(Some(Iface::Function(sig))) = env.ifaces.get(id as usize) else {
+    let Some(Some(Iface::Function(sig) | Iface::Law(sig))) = env.ifaces.get(id as usize) else {
         return None;
     };
     let scope = scope_of(&files[d.file as usize])?;
@@ -760,7 +760,11 @@ impl Workspace {
             && self.defs[id as usize]
                 .as_ref()
                 .and_then(|e| e.parsed.as_ref())
-                .is_some_and(|d| matches!(&d.kind, DefKind::Function(f) if !f.is_extern));
+                .is_some_and(|d| match &d.kind {
+                    DefKind::Function(f) => !f.is_extern,
+                    DefKind::Law(_) => true,
+                    _ => false,
+                });
         self.set_deps(id, Phase::Body, body.deps);
         self.code[id as usize] = OnceLock::new();
         if let Some(rec) = &mut self.recording {

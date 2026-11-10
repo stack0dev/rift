@@ -44,6 +44,9 @@ pub enum Shape {
     /// A type with this many type parameters.
     Type(usize),
     Function,
+    /// A law: a property that the checker tests with generated inputs. It cannot be
+    /// called.
+    Law,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +73,10 @@ pub enum DefKind {
         variants: Vec<(Ident, Vec<TypeExpr>)>,
     },
     Function(Box<FnDef>),
+    /// `law name(params) requires ... { body }`. The body returns `Bool`; `ret` is `Bool`
+    /// and there are no type parameters, effects, `ensures`, or examples. Each `requires`
+    /// picks the inputs the law is tested on.
+    Law(Box<FnDef>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
