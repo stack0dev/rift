@@ -84,6 +84,14 @@ impl Asm {
         Asm::default()
     }
 
+    /// An assembler with room for `words` words before its buffer grows.
+    pub fn with_capacity(words: usize) -> Asm {
+        Asm {
+            words: Vec::with_capacity(words),
+            ..Asm::default()
+        }
+    }
+
     /// The position of the next word.
     pub fn position(&self) -> usize {
         self.words.len()

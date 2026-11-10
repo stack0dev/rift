@@ -259,7 +259,13 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     if stack_size > STACK_LIMIT {
         return None;
     }
-    let mut a = Asm::new();
+    // Room for the code at once, so that the buffer is not copied as it grows: about 13
+    // words per instruction in the benchmarks, and twice that as a margin. Pages of the
+    // room that the code does not reach are never touched.
+    let insts: usize = (all.iter())
+        .map(|(_, f)| f.blocks.iter().map(|b| b.insts.len() + 1).sum::<usize>())
+        .sum();
+    let mut a = Asm::with_capacity(32 * insts + 1024);
     stub(&mut a);
     let labels: HashMap<Key, Label> = all.iter().map(|(k, _)| (*k, a.label())).collect();
     let numbers = number_graphs(graph);
