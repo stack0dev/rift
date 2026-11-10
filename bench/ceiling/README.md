@@ -49,7 +49,7 @@ sh bench/ceiling/build.sh
 target/ceiling/fib            # fib(32); `fib 40` for the larger size
 target/ceiling/sieve-large    # n = 50,000,000
 target/ceiling/nbody 1000     # a step budget of 1000: stops with a trap
-python3 -I bench/ceiling/time.py ...
+python3 -I bench/ceiling/time.py bench/ceiling/times.spec
 ```
 
 The drivers take a step budget as an argument, and have test entries that reach the
@@ -62,7 +62,10 @@ programs (fib, sieve, nbody, sort, records) in Rift, Go, and Rust into
 language at the normal size.
 
 `time.py` runs a list of commands 10 times each and prints the minimum user plus
-system time and the peak memory, from `os.wait4`.
+system time and the peak memory, from `os.wait4`. `times.spec` lists every binary
+plan 039 timed, with the checksum line each must print. `times-no-checks.spec` lists
+the runs with every check off. Build Rift (`cargo build --release`) and the Go
+program (see `bench/lang/README.md`) first.
 
 When Rift has a typed compiler, compare its code for these three programs with these
 files.
