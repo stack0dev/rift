@@ -2,8 +2,6 @@
 //! base. Integer arithmetic is checked: overflow and division by zero stop the program
 //! with a stack trace instead of wrapping.
 
-use std::sync::Arc;
-
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
@@ -37,8 +35,8 @@ pub struct Limits {
     pub max_steps: Option<u64>,
 }
 
-struct Frame {
-    chunk: Arc<Chunk>,
+struct Frame<'w> {
+    chunk: &'w Chunk,
     pc: usize,
     base: usize,
 }
@@ -671,17 +669,17 @@ fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
     }
 }
 
-/// The bytecode of `func`, from this run's table, or from the store on its first call.
-fn chunk_of(
-    chunks: &mut [Option<Arc<Chunk>>],
-    ws: &Workspace,
+/// The bytecode of `func`, from this run's table, or from the workspace on its first call.
+fn chunk_of<'w>(
+    chunks: &mut [Option<&'w Chunk>],
+    ws: &'w Workspace,
     func: SymbolId,
-) -> Option<Arc<Chunk>> {
+) -> Option<&'w Chunk> {
     let slot = &mut chunks[func as usize];
     if slot.is_none() {
-        *slot = ws.chunk(func);
+        *slot = ws.chunk_ref(func);
     }
-    slot.clone()
+    *slot
 }
 
 /// Whether `func` is a prelude function the runtime implements.
@@ -794,7 +792,7 @@ pub fn run(
         omitted: 0,
     };
     let chunk = ws
-        .chunk(entry)
+        .chunk_ref(entry)
         .ok_or_else(|| no_frames("the entry is not a function with a body".into()))?;
     if args.len() != chunk.nparams as usize {
         return Err(no_frames(format!(
@@ -816,7 +814,7 @@ pub fn run(
     // How each prelude function runs, found the first time it is called.
     let mut externs: Vec<Option<Extern>> = vec![None; ws.headers.len()];
     // Each function's bytecode, found in the store the first time it is called.
-    let mut chunks: Vec<Option<Arc<Chunk>>> = vec![None; ws.headers.len()];
+    let mut chunks: Vec<Option<&Chunk>> = vec![None; ws.headers.len()];
     // The arguments of a prelude call, reused so a call does not allocate.
     let mut scratch: Vec<Value> = Vec::with_capacity(8);
     let max_steps = limits.max_steps.unwrap_or(u64::MAX);
@@ -1164,7 +1162,7 @@ pub fn run(
                         None => fail!(format!("`{}` has no body", ws.qualified_name(func))),
                     },
                     Callee::Lambda { owner, index } => match chunk_of(&mut chunks, ws, owner) {
-                        Some(chunk) => chunk.lambdas[index as usize].clone(),
+                        Some(chunk) => &*chunk.lambdas[index as usize],
                         None => fail!(format!("`{}` has no body", ws.qualified_name(owner))),
                     },
                 };

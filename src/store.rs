@@ -840,6 +840,16 @@ impl Workspace {
     /// Bytecode for a function with a body, compiled on first use. The workspace must
     /// have no errors.
     pub fn chunk(&self, id: SymbolId) -> Option<Arc<Chunk>> {
+        self.shared_chunk(id).cloned()
+    }
+
+    /// The bytecode of `id` borrowed from the workspace, compiled on first use. It
+    /// lives as long as the borrow, so a run can hold it without a reference count.
+    pub fn chunk_ref(&self, id: SymbolId) -> Option<&Chunk> {
+        self.shared_chunk(id).map(|chunk| &**chunk)
+    }
+
+    fn shared_chunk(&self, id: SymbolId) -> Option<&Arc<Chunk>> {
         let e = self.defs.get(id as usize)?.as_ref()?;
         let DefKind::Function(f) = &e.parsed.as_ref()?.kind else {
             return None;
@@ -850,9 +860,10 @@ impl Workspace {
         let ann = e.ann.as_ref()?;
         let is_extern = |s: SymbolId| self.is_extern(s);
         let options = self.compile_options;
-        let chunk = self.code[id as usize]
-            .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &is_extern, options)));
-        Some(chunk.clone())
+        Some(
+            self.code[id as usize]
+                .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &is_extern, options))),
+        )
     }
 
     fn is_extern(&self, id: SymbolId) -> bool {
