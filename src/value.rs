@@ -377,22 +377,53 @@ impl Drop for Items {
     }
 }
 
+/// The layout is fixed with `repr(u8)`, so native code can read and write values
+/// directly. See `layout` for the offsets.
 #[derive(Clone, Debug)]
+#[repr(u8)]
 pub enum Value {
-    Unit,
-    Bool(bool),
+    Unit = 0,
+    Bool(bool) = 1,
     /// Every integer type. A `U64` above `i64::MAX` is stored as its bit pattern.
-    Int(i64),
-    F64(f64),
+    Int(i64) = 2,
+    F64(f64) = 3,
     /// Build text with `Value::text` or `Value::text_of`, which set its ASCII flag.
-    Text(Text),
+    Text(Text) = 4,
     /// Fields in declaration order.
-    Record(Fields),
+    Record(Fields) = 5,
     /// A union variant, `Option`, or `Result` case: the tag and its values.
-    Variant(u16, Option<Fields>),
-    List(Items),
-    Map(Map),
-    Func(Func),
+    Variant(u16, Option<Fields>) = 6,
+    List(Items) = 7,
+    Map(Map) = 8,
+    Func(Func) = 9,
+}
+
+/// Byte offsets inside a `Value`, which is `SIZE` bytes with 8-byte alignment.
+///
+/// Byte `TAG` holds the variant number (`TAG_*`). `Bool` keeps its `bool` at `BOOL`.
+/// `Variant` keeps its `u16` tag at `VARIANT_TAG`. At `PAYLOAD` there is the `i64` of
+/// `Int`, the `f64` of `F64`, or the one-word pointer of `Text`, `Record`, `List`,
+/// `Map`, and `Func`. For `Variant` the word at `PAYLOAD` is the pointer to the
+/// fields, or zero when there are none. Bytes that a variant does not use are padding.
+///
+/// A change to the variants or their order changes these constants and the tests
+/// `the_layout_of_*` in the same commit.
+pub mod layout {
+    pub const SIZE: usize = 16;
+    pub const TAG: usize = 0;
+    pub const TAG_UNIT: u8 = 0;
+    pub const TAG_BOOL: u8 = 1;
+    pub const TAG_INT: u8 = 2;
+    pub const TAG_F64: u8 = 3;
+    pub const TAG_TEXT: u8 = 4;
+    pub const TAG_RECORD: u8 = 5;
+    pub const TAG_VARIANT: u8 = 6;
+    pub const TAG_LIST: u8 = 7;
+    pub const TAG_MAP: u8 = 8;
+    pub const TAG_FUNC: u8 = 9;
+    pub const BOOL: usize = 1;
+    pub const VARIANT_TAG: usize = 2;
+    pub const PAYLOAD: usize = 8;
 }
 
 impl PartialEq for Value {
@@ -501,11 +532,108 @@ impl Value {
 
 #[cfg(test)]
 mod tests {
-    use super::Value;
+    use super::{Callee, Fields, Func, Items, Map, Value, layout};
+
+    // Each read below names bytes that the variant under test sets. The padding
+    // bytes of a value are never read.
+
+    fn byte(v: &Value, offset: usize) -> u8 {
+        assert!(offset < layout::SIZE);
+        // SAFETY: `v` is a live 16-byte value and `offset` is in range. The caller
+        // passes only offsets that the variant under test initializes.
+        unsafe { (v as *const Value as *const u8).add(offset).read() }
+    }
+
+    fn half(v: &Value, offset: usize) -> u16 {
+        assert!(offset + 2 <= layout::SIZE && offset.is_multiple_of(2));
+        // SAFETY: as in `byte`, and the offset is 2-byte aligned within the value.
+        unsafe {
+            (v as *const Value as *const u8)
+                .add(offset)
+                .cast::<u16>()
+                .read()
+        }
+    }
+
+    fn word(v: &Value, offset: usize) -> u64 {
+        assert!(offset + 8 <= layout::SIZE && offset.is_multiple_of(8));
+        // SAFETY: as in `byte`, and the offset is 8-byte aligned within the value,
+        // which has 8-byte alignment.
+        unsafe {
+            (v as *const Value as *const u8)
+                .add(offset)
+                .cast::<u64>()
+                .read()
+        }
+    }
 
     #[test]
     fn a_value_is_16_bytes() {
         // Lists of values cost this much per element; see `crate::thin`.
-        assert_eq!(std::mem::size_of::<Value>(), 16);
+        assert_eq!(std::mem::size_of::<Value>(), layout::SIZE);
+        assert_eq!(std::mem::align_of::<Value>(), 8);
+    }
+
+    #[test]
+    fn the_layout_of_unit_is_its_tag() {
+        assert_eq!(byte(&Value::Unit, layout::TAG), layout::TAG_UNIT);
+    }
+
+    #[test]
+    fn the_layout_of_bool_has_the_flag_at_offset_1() {
+        let yes = Value::Bool(true);
+        assert_eq!(byte(&yes, layout::TAG), layout::TAG_BOOL);
+        assert_eq!(byte(&yes, layout::BOOL), 1);
+        let no = Value::Bool(false);
+        assert_eq!(byte(&no, layout::TAG), layout::TAG_BOOL);
+        assert_eq!(byte(&no, layout::BOOL), 0);
+    }
+
+    #[test]
+    fn the_layout_of_int_has_the_number_at_offset_8() {
+        let v = Value::Int(0x1122_3344_5566_7788);
+        assert_eq!(byte(&v, layout::TAG), layout::TAG_INT);
+        assert_eq!(word(&v, layout::PAYLOAD), 0x1122_3344_5566_7788);
+    }
+
+    #[test]
+    fn the_layout_of_f64_has_the_bits_at_offset_8() {
+        let v = Value::F64(1.5);
+        assert_eq!(byte(&v, layout::TAG), layout::TAG_F64);
+        assert_eq!(word(&v, layout::PAYLOAD), 1.5f64.to_bits());
+    }
+
+    #[test]
+    fn the_layout_of_variant_has_the_tag_at_offset_2_and_the_fields_at_offset_8() {
+        let bare = Value::Variant(0xBEEF, None);
+        assert_eq!(byte(&bare, layout::TAG), layout::TAG_VARIANT);
+        assert_eq!(half(&bare, layout::VARIANT_TAG), 0xBEEF);
+        assert_eq!(word(&bare, layout::PAYLOAD), 0);
+        let fields = Fields::from_exact(vec![Value::Int(1)]);
+        let full = Value::Variant(7, Some(fields));
+        assert_eq!(byte(&full, layout::TAG), layout::TAG_VARIANT);
+        assert_eq!(half(&full, layout::VARIANT_TAG), 7);
+        assert_ne!(word(&full, layout::PAYLOAD), 0);
+    }
+
+    #[test]
+    fn the_layout_of_pointer_variants_has_a_pointer_at_offset_8() {
+        let cases = [
+            (Value::text("hi"), layout::TAG_TEXT),
+            (
+                Value::Record(Fields::from_exact(vec![Value::Int(1)])),
+                layout::TAG_RECORD,
+            ),
+            (Value::List(Items::default()), layout::TAG_LIST),
+            (Value::Map(Map::default()), layout::TAG_MAP),
+            (
+                Value::Func(Func::new(Callee::Named(0), Vec::new())),
+                layout::TAG_FUNC,
+            ),
+        ];
+        for (v, tag) in &cases {
+            assert_eq!(byte(v, layout::TAG), *tag);
+            assert_ne!(word(v, layout::PAYLOAD), 0);
+        }
     }
 }
