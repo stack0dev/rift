@@ -67,6 +67,9 @@ impl Display for Func {
                 e => writeln!(f, "  {}", end(e))?,
             }
         }
+        for l in &self.lambdas {
+            write!(f, "{l}")?;
+        }
         Ok(())
     }
 }
@@ -145,6 +148,15 @@ impl Func {
             Op::Payload { a, index } => format!("payload {a}, {index}"),
             Op::ErrMade { a } => format!("err_made {a}"),
             Op::ErrPassed { a } => format!("err_passed {a}"),
+            Op::FuncRef(func) => format!("func {}", self.callee_name(*func)),
+            Op::MakeClosure { index, captures } => format!("closure {index} [{}]", list(captures)),
+            Op::CallValue { f, args } => format!("call_value {f}({})", list(args)),
+            Op::ListTakeAt { list, index } => format!("list_take_at {list}, {index}"),
+            Op::ListPutAt { list, index, value } => {
+                format!("list_put_at {list}, {index}, {value}")
+            }
+            Op::MapTakeAt { map, key, default } => format!("map_take_at {map}, {key}, {default}"),
+            Op::MapPutAt { map, key, value } => format!("map_put_at {map}, {key}, {value}"),
         };
         match inst.dst {
             Some(d) => format!("{d} = {op}"),

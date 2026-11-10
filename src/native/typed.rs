@@ -260,10 +260,18 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
 }
 
 /// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, `Unit`, or an
-/// owned value, and at most eight arguments go in each kind of register, where an owned
-/// argument takes an integer register. A function with another integer kind runs in
+/// owned value, at most eight arguments go in each kind of register, where an owned
+/// argument takes an integer register, and it holds no instruction on function values
+/// or `list_update` and `map_update` (`needs_interpreter`), which have no machine code
+/// yet. A function with another integer kind or with one of those instructions runs in
 /// the typed interpreter.
 fn fits(f: &Func) -> bool {
+    if f.blocks
+        .iter()
+        .any(|b| b.insts.iter().any(|i| needs_interpreter(&i.op)))
+    {
+        return false;
+    }
     let kinds = f.kinds.iter().all(|k| {
         matches!(
             k,
@@ -277,6 +285,22 @@ fn fits(f: &Func) -> bool {
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
     kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+}
+
+/// Whether `op` runs only in the typed interpreter: the instructions that make and call
+/// function values, and the take and put instructions of `list_update` and
+/// `map_update`.
+fn needs_interpreter(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::FuncRef(_)
+            | Op::MakeClosure { .. }
+            | Op::CallValue { .. }
+            | Op::ListTakeAt { .. }
+            | Op::ListPutAt { .. }
+            | Op::MapTakeAt { .. }
+            | Op::MapPutAt { .. }
+    )
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -1072,6 +1096,15 @@ impl<'g> FnGen<'g> {
             }
             Op::ErrMade { a } => self.err_path(span, *a, typed_rt::err_made_address()),
             Op::ErrPassed { a } => self.err_path(span, *a, typed_rt::err_passed_address()),
+            Op::FuncRef(_)
+            | Op::MakeClosure { .. }
+            | Op::CallValue { .. }
+            | Op::ListTakeAt { .. }
+            | Op::ListPutAt { .. }
+            | Op::MapTakeAt { .. }
+            | Op::MapPutAt { .. } => {
+                unreachable!("`fits` refuses a function that holds {:?}", inst.op)
+            }
         }
     }
 
@@ -1682,6 +1715,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             externs: Vec::new(),
             values: Vec::new(),
             text: "".into(),
+            lambdas: Vec::new(),
         };
         assert_eq!(crate::tir::verify(&f), Ok(()), "{f}");
         f

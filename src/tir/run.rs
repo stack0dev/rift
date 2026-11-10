@@ -804,6 +804,13 @@ fn translate<'w>(
                 },
                 Op::ErrMade { a } => Ins::ErrMade { a: owned_of(*a) },
                 Op::ErrPassed { a } => Ins::ErrPassed { a: owned_of(*a) },
+                Op::FuncRef(_)
+                | Op::MakeClosure { .. }
+                | Op::CallValue { .. }
+                | Op::ListTakeAt { .. }
+                | Op::ListPutAt { .. }
+                | Op::MapTakeAt { .. }
+                | Op::MapPutAt { .. } => unreachable!("lowering does not make {:?} yet", inst.op),
             };
             code.ins.push(ins);
             code.spans.push(span);

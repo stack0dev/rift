@@ -108,6 +108,7 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
         externs: l.externs,
         values: l.values,
         text: entry.text.as_str().into(),
+        lambdas: Vec::new(),
     };
     super::own::insert(&mut func);
     if let Err(e) = super::verify(&func) {
@@ -120,11 +121,15 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
 }
 
 /// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
-/// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, or a
-/// nominal type over one of those. This is the one list of the owned types.
+/// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, a type
+/// parameter, or a nominal type over one of those. This is the one list of the owned
+/// types. A generic function has one typed form, so a value of a type parameter is an
+/// owned value whatever type a call gives it.
 pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
     match t {
-        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Option(_) | Ty::Result(..) => true,
+        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Option(_) | Ty::Result(..) | Ty::Param(_) => {
+            true
+        }
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Record { .. } | Iface::Union { .. }) => true,
             Some(Iface::Nominal { inner }) => owned_type(ws, inner),

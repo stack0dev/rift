@@ -566,6 +566,48 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             check_builtin(*builtin, args, &expect)?;
             Some(builtin.ret())
         }
+        Op::FuncRef(_) => Some(Kind::Value),
+        // The index names a function value of the definition, which the owner's form
+        // holds; lowering makes the two together.
+        Op::MakeClosure { captures, .. } => {
+            for &v in captures {
+                expect(v, Kind::Value)?;
+            }
+            Some(Kind::Value)
+        }
+        Op::CallValue { f, args } => {
+            expect(*f, Kind::Value)?;
+            for &v in args {
+                expect(v, Kind::Value)?;
+            }
+            Some(Kind::Value)
+        }
+        Op::ListTakeAt { list, index } => {
+            expect(*list, Kind::Value)?;
+            expect(*index, Kind::Int(IntKind::I64))?;
+            Some(Kind::Value)
+        }
+        Op::ListPutAt { list, index, value } => {
+            expect(*list, Kind::Value)?;
+            expect(*index, Kind::Int(IntKind::I64))?;
+            expect(*value, Kind::Value)?;
+            Some(Kind::Value)
+        }
+        Op::MapTakeAt {
+            map: a,
+            key: b,
+            default: c,
+        }
+        | Op::MapPutAt {
+            map: a,
+            key: b,
+            value: c,
+        } => {
+            for v in [*a, *b, *c] {
+                expect(v, Kind::Value)?;
+            }
+            Some(Kind::Value)
+        }
         Op::Step => None,
         Op::Check { cond, .. } => {
             expect(*cond, Kind::Bool)?;
@@ -633,6 +675,7 @@ mod tests {
             externs: Vec::new(),
             values: Vec::new(),
             text: "function f() -> I64 {}".into(),
+            lambdas: Vec::new(),
         }
     }
 
@@ -1179,6 +1222,153 @@ b3(v5: I64):
         fails(
             &f,
             "v2 is owned on the jump from b0 to b2 but not on the jump from b1",
+        );
+    }
+
+    /// `f(v0: Value, v1: I64) -> Value`: makes a function value that holds `v0`, calls
+    /// it with the boxed `v1`, and returns the result.
+    fn calling() -> Func {
+        func(
+            &[0, 1],
+            VALUE,
+            vec![VALUE, I64, VALUE, VALUE, VALUE],
+            vec![block(
+                &[],
+                vec![
+                    inst(
+                        Some(2),
+                        Op::MakeClosure {
+                            index: 0,
+                            captures: vec![Val(0)],
+                        },
+                    ),
+                    inst(Some(3), Op::Box { a: Val(1) }),
+                    inst(
+                        Some(4),
+                        Op::CallValue {
+                            f: Val(2),
+                            args: vec![Val(3)],
+                        },
+                    ),
+                ],
+                End::Return(Val(4)),
+            )],
+        )
+    }
+
+    #[test]
+    fn a_function_that_makes_and_calls_a_function_value_passes() {
+        assert_eq!(verify(&calling()), Ok(()));
+    }
+
+    #[test]
+    fn a_capture_used_after_the_function_value_took_it_fails() {
+        let mut f = calling();
+        f.blocks[0].insts.push(inst(None, Op::Drop { a: Val(0) }));
+        fails(
+            &f,
+            "in `t.f`, v0 is used after it is given up, at b0, instruction 3, on the path b0",
+        );
+    }
+
+    #[test]
+    fn a_function_value_used_after_its_call_took_it_fails() {
+        let mut f = calling();
+        f.kinds.push(VALUE);
+        f.blocks[0].insts.push(inst(Some(5), Op::Dup { a: Val(2) }));
+        fails(
+            &f,
+            "in `t.f`, v2 is used after it is given up, at b0, instruction 3, on the path b0",
+        );
+    }
+
+    #[test]
+    fn a_call_of_a_number_as_a_function_value_fails() {
+        let mut f = calling();
+        f.blocks[0].insts[2].op = Op::CallValue {
+            f: Val(1),
+            args: vec![Val(3)],
+        };
+        fails(&f, "v1 is I64, but Value is needed");
+    }
+
+    #[test]
+    fn the_printed_form_shows_function_values_and_their_calls() {
+        assert_eq!(
+            calling().to_string(),
+            "func t.f(v0: Value, v1: I64) -> Value
+b0:
+  v2 = closure 0 [v0]           ; 1:1
+  v3 = box v1                   ; 1:1
+  v4 = call_value v2(v3)        ; 1:1
+  return v4
+"
+        );
+    }
+
+    /// `f(v0: Value, v1: I64, v2: Value) -> Value`: `list_update(v0, v1, v2)` on a list
+    /// no other place holds.
+    fn updating() -> Func {
+        func(
+            &[0, 1, 2],
+            VALUE,
+            vec![VALUE, I64, VALUE, VALUE, VALUE, VALUE],
+            vec![block(
+                &[],
+                vec![
+                    inst(
+                        Some(3),
+                        Op::ListTakeAt {
+                            list: Val(0),
+                            index: Val(1),
+                        },
+                    ),
+                    inst(
+                        Some(4),
+                        Op::CallValue {
+                            f: Val(2),
+                            args: vec![Val(3)],
+                        },
+                    ),
+                    inst(
+                        Some(5),
+                        Op::ListPutAt {
+                            list: Val(0),
+                            index: Val(1),
+                            value: Val(4),
+                        },
+                    ),
+                ],
+                End::Return(Val(5)),
+            )],
+        )
+    }
+
+    #[test]
+    fn a_list_update_that_puts_the_new_element_back_passes() {
+        assert_eq!(verify(&updating()), Ok(()));
+        assert_eq!(
+            updating().to_string(),
+            "func t.f(v0: Value, v1: I64, v2: Value) -> Value
+b0:
+  v3 = list_take_at v0, v1      ; 1:1
+  v4 = call_value v2(v3)        ; 1:1
+  v5 = list_put_at v0, v1, v4   ; 1:1
+  return v5
+"
+        );
+    }
+
+    #[test]
+    fn a_list_read_after_the_put_took_it_fails() {
+        let mut f = updating();
+        f.kinds.push(I64);
+        f.blocks[0]
+            .insts
+            .push(inst(Some(6), Op::ListLen { list: Val(0) }));
+        fails(
+            &f,
+            "in `t.f`, v0 is used after it is given up, at b0, instruction 3, on the path b0",
         );
     }
 

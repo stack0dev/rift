@@ -5,7 +5,9 @@
 //!
 //! A value is a number, a `Bool`, `Unit`, or an owned value (`Kind::Value`): any other
 //! Rift value, held as the same `Value` the bytecode interpreter uses and changed only
-//! by calls into the runtime (see `lower` for what qualifies).
+//! by calls into the runtime (see `lower` for what qualifies). A function value is an
+//! owned value, and so is a value whose type is a type parameter: a generic function has
+//! one typed form, and its callers box and unbox numbers around its calls.
 //!
 //! A value that differs by the path that reached a block is a parameter of that block,
 //! and each jump passes it. There are no variables and no memory.
@@ -45,7 +47,8 @@ pub enum Kind {
     Bool,
     Unit,
     /// An owned value: text, a list, a map, a record, a case of a union, `Option`, or
-    /// `Result`, or a number boxed as a `Value`. See the ownership rule above.
+    /// `Result`, a function value, a value of a type parameter, or a number boxed as a
+    /// `Value`. See the ownership rule above.
     Value,
 }
 
@@ -71,11 +74,13 @@ pub struct Func {
     pub kinds: Vec<Kind>,
     /// `blocks[0]` is the entry. No jump goes to it.
     pub blocks: Vec<Block>,
-    /// The functions with a body that this function calls, each once, in the order of
-    /// their first call.
+    /// The functions with a body that this function or its function values call or
+    /// name in `Op::FuncRef`, each once, in the order of their first use. A function
+    /// value's form has its owner's list. So every function a typed function can make a
+    /// function value of is in its call graph.
     pub callees: Vec<Callee>,
-    /// The prelude functions the runtime implements that `Op::CallExtern` calls, each
-    /// once, in the order of their first call.
+    /// The prelude functions the runtime implements that `Op::CallExtern` calls or
+    /// `Op::FuncRef` names, each once, in the order of their first use.
     pub externs: Vec<Callee>,
     /// The constants of `Op::ConstValue`: text literals, and the values `match`
     /// patterns compare with.
@@ -83,6 +88,12 @@ pub struct Func {
     /// The definition's text. Spans index it, and the printer shows the line and column
     /// of each instruction within it.
     pub text: Box<str>,
+    /// The function values written in this definition, at any depth, by the index
+    /// `Op::MakeClosure` names, as `Chunk::lambdas` holds their bytecode. Each has the
+    /// definition's `symbol` and `text`, so a call stack names the definition, as in
+    /// bytecode. Its parameters are its declared parameters, then its captures. Empty in
+    /// a function value's own form.
+    pub lambdas: Vec<Func>,
 }
 
 /// A function that `Op::Call` or `Op::CallExtern` names.
@@ -272,6 +283,57 @@ pub enum Op {
     ErrPassed {
         a: Val,
     },
+    /// Defines the named function `func` as a function value: a function with a body, or
+    /// a prelude function the runtime implements.
+    FuncRef(SymbolId),
+    /// Defines function value `index` of the definition (`Func::lambdas`), holding
+    /// `captures`: the values its body reads from the code around it, in the order of
+    /// `Annotations::captures`, each boxed.
+    MakeClosure {
+        index: u32,
+        captures: Vec<Val>,
+    },
+    /// Calls the function value `f` with `args`. Every argument and the result is an
+    /// owned value, whatever the value's type: a value of type `fn(I64) -> I64` can be
+    /// passed where `fn(T) -> U` is expected, so the caller does not know the kinds of
+    /// the function it calls. A `Step` comes before it. Stops the program when the call
+    /// would nest too deeply.
+    CallValue {
+        f: Val,
+        args: Vec<Val>,
+    },
+    /// The first half of `list_update`: defines the element of `list` at `index`, moved
+    /// out, which leaves `Unit` in its place, as the bytecode's `ListTakeAt` does. Stops
+    /// the program when the index is outside the list. `list` changes in place when it
+    /// has one reference, else it is copied first. Lowering gives it a list that no
+    /// other place holds, a `Dup` of the argument, so nothing reads the hole before
+    /// `ListPutAt` fills it.
+    ListTakeAt {
+        list: Val,
+        index: Val,
+    },
+    /// Defines `list` with `value` at `index`: the second half of `list_update`. The
+    /// index was checked by `ListTakeAt`.
+    ListPutAt {
+        list: Val,
+        index: Val,
+        value: Val,
+    },
+    /// The first half of `map_update`: defines the value of `map` for `key`, moved out,
+    /// which leaves `Unit` in its place, or `default` when the key is new, as the
+    /// bytecode's `MapTakeAt` does. `map` follows the rule of `ListTakeAt`.
+    MapTakeAt {
+        map: Val,
+        key: Val,
+        default: Val,
+    },
+    /// Defines `map` with `value` for `key`; a new key goes last. The second half of
+    /// `map_update`.
+    MapPutAt {
+        map: Val,
+        key: Val,
+        value: Val,
+    },
     /// Counts one step. Stops the program when the run is out of steps. Placed where the
     /// bytecode interpreter counts: before every call and at every jump back to the
     /// start of a loop.
@@ -410,7 +472,7 @@ impl Op {
     pub fn operands(&self) -> Vec<(Val, Use)> {
         use Use::{Borrow, Take};
         match self {
-            Op::Const(_) | Op::ConstValue(_) | Op::Step => Vec::new(),
+            Op::Const(_) | Op::ConstValue(_) | Op::FuncRef(_) | Op::Step => Vec::new(),
             Op::IntArith { a, b, .. }
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
@@ -442,6 +504,18 @@ impl Op {
                 .chain(values)
                 .map(|&a| (a, Take))
                 .collect(),
+            Op::MakeClosure { captures, .. } => captures.iter().map(|&a| (a, Take)).collect(),
+            Op::CallValue { f, args } => {
+                std::iter::once(f).chain(args).map(|&a| (a, Take)).collect()
+            }
+            Op::ListTakeAt { list, index } => vec![(*list, Borrow), (*index, Borrow)],
+            Op::ListPutAt { list, index, value } => {
+                vec![(*list, Take), (*index, Borrow), (*value, Take)]
+            }
+            Op::MapTakeAt { map, key, default } => {
+                vec![(*map, Borrow), (*key, Borrow), (*default, Take)]
+            }
+            Op::MapPutAt { map, key, value } => vec![(*map, Take), (*key, Take), (*value, Take)],
         }
     }
 }
