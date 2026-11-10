@@ -174,3 +174,176 @@ fn integer_and_map_helpers() {
         "integer overflow: the result of `-` does not fit in I64"
     );
 }
+
+fn person_src(body: &str) -> String {
+    format!(
+        "module t\n\ntype Person = record {{\n  name: Text\n  age: I64\n}}\n\nfunction by_age(a: Person, b: Person) -> Bool\n{{\n  return a.age < b.age\n}}\n\nfunction name_of(p: Person) -> Text\n{{\n  return p.name\n}}\n\nfunction names(people: List<Person>) -> Text\n{{\n  return text_join(list_map<Person, Text>(people, name_of), \",\")\n}}\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n{body}\n}}\n"
+    )
+}
+
+#[test]
+fn list_sort_by_sorts_records() {
+    let out = run_src(&person_src(
+        r#"  const people = [Person { name: "ada", age: 36 }, Person { name: "bob", age: 12 }, Person { name: "cy", age: 70 }, Person { name: "di", age: 5 }, Person { name: "ed", age: 41 }]
+  print(names(list_sort_by<Person>(people, by_age)))"#,
+    ))
+    .unwrap();
+    assert_eq!(out, "di,bob,ada,ed,cy\n");
+}
+
+#[test]
+fn list_sort_by_is_stable() {
+    let out = run_src(&person_src(
+        r#"  const people = [Person { name: "a", age: 3 }, Person { name: "b", age: 1 }, Person { name: "c", age: 3 }, Person { name: "d", age: 2 }, Person { name: "e", age: 3 }, Person { name: "f", age: 1 }, Person { name: "g", age: 2 }]
+  print(names(list_sort_by<Person>(people, by_age)))"#,
+    ))
+    .unwrap();
+    assert_eq!(out, "b,f,d,g,a,c,e\n");
+}
+
+#[test]
+fn list_sort_by_handles_small_and_sorted_lists() {
+    let out = run(&[
+        "  const less = fn(a: I64, b: I64) -> Bool { return a < b }\n  const empty: List<I64> = []"
+            .to_string(),
+        ints("list_sort_by<I64>(empty, less)"),
+        ints("list_sort_by<I64>([7], less)"),
+        ints("list_sort_by<I64>([1, 2, 3, 4, 5], less)"),
+        ints("list_sort_by<I64>([5, 4, 3, 2, 1], less)"),
+    ]
+    .join("\n"));
+    assert_eq!(out, "\n7\n1,2,3,4,5\n1,2,3,4,5\n");
+}
+
+#[test]
+fn list_sort_by_agrees_with_list_sort() {
+    let out = run(r#"  var xs: List<I64> = []
+  for i in list_range(0, 1000) {
+    xs = list_push<I64>(xs, (i * 7919) % 1009)
+  }
+  const by = list_sort_by<I64>(xs, fn(a: I64, b: I64) -> Bool { return a < b })
+  if by == list_sort<I64>(xs) {
+    print("same")
+  } else {
+    print("different")
+  }"#);
+    assert_eq!(out, "same\n");
+}
+
+#[test]
+fn list_sort_by_is_not_quadratic() {
+    let start = std::time::Instant::now();
+    let out = run(r#"  var xs: List<I64> = []
+  for i in list_range(0, 200000) {
+    xs = list_push<I64>(xs, (i * 7919) % 1009)
+  }
+  const sorted = list_sort_by<I64>(xs, fn(a: I64, b: I64) -> Bool { return a < b })
+  print(text_of_int(sorted[0]) + " " + text_of_int(sorted[199999]))"#);
+    assert_eq!(out, "0 1008\n");
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(20),
+        "took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn list_sort_by_in_a_generic_function() {
+    let out = run_src(
+        r#"module t
+
+function sorted_desc<T>(items: List<T>, less: fn(T, T) -> Bool) -> List<T>
+effects { ..less }
+{
+  return list_reverse<T>(list_sort_by<T>(items, less))
+}
+
+function main() -> Unit
+effects { io }
+{
+  const numbers = sorted_desc<I64>([3, 1, 2], fn(a: I64, b: I64) -> Bool { return a < b })
+  print(text_join(list_map<I64, Text>(numbers, text_of_int), ","))
+  const words = sorted_desc<Text>(["pear", "apple", "fig"], fn(a: Text, b: Text) -> Bool { return a < b })
+  print(text_join(words, ","))
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(out, "3,2,1\npear,fig,apple\n");
+}
+
+#[test]
+fn list_sort_by_with_an_effect() {
+    let out = run_src(
+        r#"module t
+
+function noisy(a: I64, b: I64) -> Bool
+effects { io }
+{
+  print(".")
+  return a < b
+}
+
+function main() -> Unit
+effects { io }
+{
+  const sorted = list_sort_by<I64>([3, 1, 2], noisy)
+  print(text_join(list_map<I64, Text>(sorted, text_of_int), ","))
+}
+"#,
+    )
+    .unwrap();
+    assert!(out.contains('.'), "{out}");
+    assert!(out.ends_with("1,2,3\n"), "{out}");
+    let found = codes(
+        r#"module t
+
+function noisy(a: I64, b: I64) -> Bool
+effects { io }
+{
+  print(".")
+  return a < b
+}
+
+function quiet() -> List<I64>
+{
+  return list_sort_by<I64>([3, 1, 2], noisy)
+}
+"#,
+    );
+    assert!(found.contains(&"EFF001"), "{found:?}");
+}
+
+#[test]
+fn list_index_by_min_by_and_max_by() {
+    let out = run_src(&person_src(
+        r#"  const people = [Person { name: "a", age: 5 }, Person { name: "b", age: 2 }, Person { name: "c", age: 9 }, Person { name: "d", age: 2 }, Person { name: "e", age: 9 }]
+  const nobody: List<Person> = []
+  match list_index_by<Person>(people, fn(p: Person) -> Bool { return p.age == 9 }) {
+    Some(i) => print(text_of_int(i))
+    None => print("none")
+  }
+  match list_index_by<Person>(people, fn(p: Person) -> Bool { return p.age == 100 }) {
+    Some(i) => print(text_of_int(i))
+    None => print("none")
+  }
+  match list_min_by<Person>(nobody, by_age) {
+    Some(p) => print(p.name)
+    None => print("none")
+  }
+  match list_max_by<Person>(nobody, by_age) {
+    Some(p) => print(p.name)
+    None => print("none")
+  }
+  match list_min_by<Person>(people, by_age) {
+    Some(p) => print(p.name)
+    None => print("none")
+  }
+  match list_max_by<Person>(people, by_age) {
+    Some(p) => print(p.name)
+    None => print("none")
+  }"#,
+    ))
+    .unwrap();
+    assert_eq!(out, "2\nnone\nnone\nnone\nb\ne\n");
+}

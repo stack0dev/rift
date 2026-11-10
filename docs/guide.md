@@ -580,13 +580,17 @@ function list_fold<T, A>(items: List<T>, initial: A, f: fn(A, T) -> A) -> A
 function list_any<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
 function list_all<T>(items: List<T>, test: fn(T) -> Bool) -> Bool
 function list_find<T>(items: List<T>, test: fn(T) -> Bool) -> Option<T>
+function list_sort_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> List<T>
+function list_index_by<T>(items: List<T>, test: fn(T) -> Bool) -> Option<I64>
+function list_min_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
+function list_max_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
 ```
 
 `list_slice` returns the elements from `start` up to, but not including, `end`.
 Write the type argument in each call: `list_length<Text>(names)`.
 
 - `list_sort` sorts in ascending order. `T` must be `Bool`, `Text`, a number type, or
-  a nominal type over one of those. Text sorts by Unicode code point. `F64` sorts
+  a nominal type over one of those. For other types, use `list_sort_by`. Text sorts by Unicode code point. `F64` sorts
   `-0.0` before `0.0` and NaN after infinity.
 - `list_contains` and `list_index_of` compare with `==`, so `T` must be a type that
   `==` works on.
@@ -599,11 +603,20 @@ Write the type argument in each call: `list_length<Text>(names)`.
 - `list_sort`, `list_contains`, `list_index_of`, and the key type `K` of
   `list_sort_by_keys` need a concrete type where they are called, not a type
   parameter (TYP014).
-- `list_map`, `list_filter`, `list_fold`, `list_any`, `list_all`, and `list_find` have
-  the effects of the function they are given.
+- `list_map`, `list_filter`, `list_fold`, `list_any`, `list_all`, `list_find`,
+  `list_sort_by`, `list_index_by`, `list_min_by`, and `list_max_by` have the effects of
+  the function they are given.
 - `list_fold` combines from the first element: `list_fold<I64, I64>(xs, 0, add)` sums.
 - `list_any`, `list_all`, and `list_find` stop at the first element that decides the
   answer.
+- `list_sort_by` sorts with a function that says whether its first argument goes before
+  its second: `list_sort_by<Person>(people, younger)`, where `younger(a, b)` returns
+  `a.age < b.age`. Items that tie keep their order. It works for any `T`, also inside a
+  generic function that takes the comparison function as a parameter.
+- `list_min_by` and `list_max_by` return the element that goes first or last by the same
+  kind of function, and `None` for an empty list. With a tie, `list_min_by` returns the
+  first such element and `list_max_by` the last. `list_index_by` returns the position
+  of the first element for which the test returns true, or `None` when there is none.
 
 ```rift
 extern function map_empty<K, V>() -> Map<K, V>

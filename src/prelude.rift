@@ -370,3 +370,87 @@ effects { ..test }
   }
   return None
 }
+
+/// The items in order by `less`, which says whether its first argument goes before
+/// its second. Items that neither goes before the other keep their order.
+function list_sort_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> List<T>
+effects { ..less }
+{
+  const count = list_length<T>(items)
+  if count < 2 {
+    return items
+  }
+  const middle = count / 2
+  const left = list_sort_by<T>(list_slice<T>(items, 0, middle), less)
+  const right = list_sort_by<T>(list_slice<T>(items, middle, count), less)
+  const right_count = count - middle
+  var merged: List<T> = []
+  var i = 0
+  var j = 0
+  while i < middle && j < right_count {
+    if less(right[j], left[i]) {
+      merged = list_push<T>(merged, right[j])
+      j = j + 1
+    } else {
+      merged = list_push<T>(merged, left[i])
+      i = i + 1
+    }
+  }
+  while i < middle {
+    merged = list_push<T>(merged, left[i])
+    i = i + 1
+  }
+  while j < right_count {
+    merged = list_push<T>(merged, right[j])
+    j = j + 1
+  }
+  return merged
+}
+
+/// The position of the first element for which `test` returns true, or `None`.
+function list_index_by<T>(items: List<T>, test: fn(T) -> Bool) -> Option<I64>
+effects { ..test }
+{
+  var index = 0
+  for item in items {
+    if test(item) {
+      return Some(index)
+    }
+    index = index + 1
+  }
+  return None
+}
+
+/// The element that goes before every other by `less`, or `None` for an empty list.
+/// Of several such elements, the first.
+function list_min_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
+effects { ..less }
+{
+  if list_length<T>(items) == 0 {
+    return None
+  }
+  var best = items[0]
+  for item in items {
+    if less(item, best) {
+      best = item
+    }
+  }
+  return Some(best)
+}
+
+/// The element that every other goes before by `less`, or `None` for an empty list.
+/// Of several such elements, the last.
+function list_max_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
+effects { ..less }
+{
+  if list_length<T>(items) == 0 {
+    return None
+  }
+  var best = items[0]
+  for item in items {
+    if !less(item, best) {
+      best = item
+    }
+  }
+  return Some(best)
+}
