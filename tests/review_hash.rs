@@ -1,12 +1,14 @@
 //! The program hash does not depend on how a path was spelled, and `rift_run` takes
 //! standard input.
 
+mod common;
+
+use common::TestDir;
 use rift::json::{self, Json};
 use rift::project::Project;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,18 +18,11 @@ const SHOUT: &str = "module t\n\nfunction main() -> Unit\neffects { io }\n{\n  v
 
 /// A scratch directory that is removed when the test ends. The project is in its
 /// `project` directory; traces go in `traces`, outside the project.
-struct Scratch(PathBuf);
+struct Scratch(TestDir);
 
 impl Scratch {
     fn new(files: &[(&str, &str)]) -> Scratch {
-        static N: AtomicUsize = AtomicUsize::new(0);
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "review-hash-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new("review-hash");
         for (path, text) in files {
             let p = dir.join("project").join(path);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -43,12 +38,6 @@ impl Scratch {
 
     fn trace(&self, name: &str) -> PathBuf {
         self.0.join("traces").join(name)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

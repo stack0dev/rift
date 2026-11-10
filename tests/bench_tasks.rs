@@ -2,8 +2,12 @@
 //! solution, in each language. TypeScript tasks are skipped when `tsc` is not
 //! installed.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use common::TestDir;
 
 fn tasks_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/tasks")
@@ -32,12 +36,10 @@ fn have(program: &str) -> bool {
 /// Runs the task's oracle on the starter, with the solution laid over it when
 /// `solved`, and returns whether the check passed.
 fn check(task: &Path, lang: &str, solved: bool) -> bool {
-    let work = std::env::temp_dir().join(format!(
-        "rift-bench-task-{}-{}-{lang}-{solved}",
-        std::process::id(),
+    let work = TestDir::new(&format!(
+        "rift-bench-task-{}-{lang}-{solved}",
         task.file_name().unwrap().to_string_lossy()
     ));
-    let _ = std::fs::remove_dir_all(&work);
     copy_dir(&task.join(lang), &work);
     if solved {
         copy_dir(&task.join("solution").join(lang), &work);
@@ -57,7 +59,6 @@ fn check(task: &Path, lang: &str, solved: bool) -> bool {
         .output()
         .unwrap()
         .status;
-    std::fs::remove_dir_all(&work).unwrap();
     status.success()
 }
 

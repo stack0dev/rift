@@ -2,17 +2,14 @@
 //! values and through inferred types.
 mod common;
 
-use common::codes;
-use std::fs;
+use common::{TestDir, codes};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 /// Checks `src` with `rift check --json` in a child process, so a stack overflow is a
 /// test failure and not a crash of the test binary.
 fn check_in_child(name: &str, src: &str) -> (Output, Duration) {
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("test.rift"), src).unwrap();
+    let dir = TestDir::with_files(name, &[("test.rift", src)]);
     let start = Instant::now();
     let out = Command::new(env!("CARGO_BIN_EXE_rift"))
         .args(["check", "--json"])
@@ -20,8 +17,6 @@ fn check_in_child(name: &str, src: &str) -> (Output, Duration) {
         .output()
         .unwrap();
     let took = start.elapsed();
-    fs::remove_file(dir.join("test.rift")).unwrap();
-    fs::remove_dir(&dir).unwrap();
     (out, took)
 }
 

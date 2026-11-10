@@ -1,16 +1,17 @@
-use std::path::{Path, PathBuf};
+mod common;
+
+use std::path::Path;
 use std::process::{Command, Output};
+
+use common::TestDir;
 
 const GOOD: &str = "module app\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"hi\")\n}\n";
 const BAD_LAYOUT: &str =
     "module app\n\nfunction main() -> Unit\neffects { io }\n{\n      print(\"hi\")\n}\n";
 const ARGS_PROGRAM: &str = "module app\n\nfunction main() -> Unit\neffects { io, env }\n{\n  print(text_join(program_args(), \",\"))\n}\n";
 
-fn project(name: &str, source: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli_flags_{name}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("app.rift"), source).unwrap();
-    dir
+fn project(name: &str, source: &str) -> TestDir {
+    TestDir::with_files(&format!("cli_flags_{name}"), &[("app.rift", source)])
 }
 
 /// Runs `rift ARGS... DIR`.
@@ -22,11 +23,6 @@ fn rift(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn finish(dir: PathBuf) {
-    std::fs::remove_file(dir.join("app.rift")).unwrap();
-    std::fs::remove_dir(dir).unwrap();
-}
-
 #[test]
 fn an_unknown_flag_is_an_error() {
     let dir = project("unknown_flag", GOOD);
@@ -34,7 +30,6 @@ fn an_unknown_flag_is_an_error() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--jsn"));
     assert!(out.stdout.is_empty());
-    finish(dir);
 }
 
 #[test]
@@ -46,7 +41,6 @@ fn fmt_with_an_unknown_flag_changes_nothing() {
         std::fs::read_to_string(dir.join("app.rift")).unwrap(),
         BAD_LAYOUT
     );
-    finish(dir);
 }
 
 #[test]
@@ -63,7 +57,6 @@ fn help_after_a_command_prints_usage_and_changes_nothing() {
         std::fs::read_to_string(dir.join("app.rift")).unwrap(),
         BAD_LAYOUT
     );
-    finish(dir);
 }
 
 #[test]
@@ -75,7 +68,6 @@ fn known_flags_still_work() {
     assert_eq!(out.status.code(), Some(0));
     let out = rift(&dir, &["run"]);
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
-    finish(dir);
 }
 
 #[test]
@@ -89,7 +81,6 @@ fn flags_after_a_bare_dash_dash_go_to_the_program() {
         .unwrap();
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&out.stdout), "--jsn,x\n");
-    finish(dir);
 }
 
 #[test]
@@ -103,5 +94,4 @@ fn a_flag_that_needs_a_value_says_so() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--entry needs a value"));
-    finish(dir);
 }
