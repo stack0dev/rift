@@ -302,7 +302,17 @@ fn every_function_of_the_benchmarks_examples_and_prelude_lowers() {
         examples.len()
     );
     println!("prelude: {} of {prelude_total}: {prelude:?}", prelude.len());
-    assert_eq!(bench, ["fib.fib"]);
+    assert_eq!(
+        bench,
+        [
+            "fib.fib",
+            "fib.main",
+            "loop.main",
+            "sieve.main",
+            "sort.main",
+            "strings.main"
+        ]
+    );
     assert!(examples.contains(&"dice.fib".to_string()), "{examples:?}");
     for f in ["prelude.int_min", "prelude.int_max", "prelude.int_abs"] {
         assert!(prelude.contains(&f.to_string()), "{prelude:?}");

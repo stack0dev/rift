@@ -6,8 +6,9 @@
 //! answer for a whole call graph is not kept on the definition: each run decides it
 //! again, once per function.
 
-use super::{Func, Op};
-use crate::check::SymbolId;
+use super::lower::kind_of;
+use super::{Func, Kind, Op, Val};
+use crate::check::{Iface, SymbolId, Ty};
 use crate::store::Workspace;
 
 #[derive(Clone, Copy)]
@@ -104,7 +105,7 @@ fn reach<'w>(
             Some(State::Yes(_)) => continue,
             Some(State::No) => {
                 return Err(format!(
-                    "it can call `{}`, which is not a number function",
+                    "it can call `{}`, which has no typed form",
                     ws.qualified_name(n)
                 ));
             }
@@ -115,7 +116,7 @@ fn reach<'w>(
             Err(reason) if n == id => return Err(reason.to_string()),
             Err(reason) => {
                 return Err(format!(
-                    "it can call `{}`, which is not a number function: {reason}",
+                    "it can call `{}`, which has no typed form: {reason}",
                     ws.qualified_name(n)
                 ));
             }
@@ -133,10 +134,15 @@ fn reach<'w>(
     Ok(out)
 }
 
-/// Panics when a call in `f` does not match its callee's typed form: the caller's form
-/// is dropped whenever a callee's signature changes, so a mismatch is a compiler bug.
+/// Panics when a call in `f` does not match its callee's typed form or signature: the
+/// caller's form is dropped whenever a callee's signature changes, so a mismatch is a
+/// compiler bug.
 fn check_calls(ws: &Workspace, f: &Func) {
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+        if let Op::CallExtern { func, args, .. } = &inst.op {
+            check_extern(ws, f, *func, args, inst.dst);
+            continue;
+        }
         let Op::Call { func, args } = &inst.op else {
             continue;
         };
@@ -154,4 +160,30 @@ fn check_calls(ws: &Workspace, f: &Func) {
             callee.ret
         );
     }
+}
+
+/// Panics when a call of a prelude function in `f` does not pass and define the kinds
+/// its signature gives: an owned value for text, a list, a map, or a type parameter,
+/// and a number, `Bool`, or `Unit` as itself.
+fn check_extern(ws: &Workspace, f: &Func, func: SymbolId, args: &[Val], dst: Option<Val>) {
+    let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
+        panic!(
+            "the typed form of `{}` calls `{func}`, which is not a function",
+            f.name
+        );
+    };
+    let kind = |t: &Ty| match t {
+        Ty::Param(_) | Ty::Text | Ty::List(_) | Ty::Map(..) => Some(Kind::Value),
+        t => kind_of(t),
+    };
+    let given: Vec<_> = args.iter().map(|&a| Some(f.kind(a))).collect();
+    let taken: Vec<_> = sig.params.iter().map(|(_, t)| kind(t)).collect();
+    let result = dst.map(|d| f.kind(d));
+    assert!(
+        given == taken && result == kind(&sig.ret),
+        "the typed form of `{}` calls `{}` with {given:?} for {result:?}, but it takes {taken:?} and returns {:?}",
+        f.name,
+        ws.qualified_name(func),
+        kind(&sig.ret)
+    );
 }

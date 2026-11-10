@@ -1,0 +1,229 @@
+//! Inserts `Dup` and `Drop` so that a function follows the ownership rule (see the
+//! module notes in `mod.rs`). Lowering builds a function without them and runs this
+//! last, before `verify`.
+//!
+//! The rule is applied with the live values of each block (`live`):
+//!
+//! - An operand that takes a value that is used again later gets a `Dup` before the
+//!   instruction, and the copy is taken. The last use of a value takes it without one,
+//!   so a list passed on at its last use has one reference and changes in place.
+//! - A value whose last use borrows it is dropped after that use. A value that is never
+//!   used is dropped where it is defined, or at the start of its block for a parameter.
+//! - A value that is live at the end of a block but not at the start of a successor is
+//!   dropped on the way there. A jump argument that the successor also reads gets a
+//!   `Dup`. When a branch's side needs either, the side gets a new block for them.
+
+use std::collections::BTreeSet;
+
+use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, liveness};
+use crate::span::Span;
+
+/// Inserts `Dup` and `Drop` into `func`.
+pub fn insert(func: &mut Func) {
+    if !func.holds_owned() {
+        return;
+    }
+    let live = liveness(func);
+    let original = func.blocks.len();
+    for b in 0..original {
+        let live_out: BTreeSet<Val> = live.live_out[b]
+            .iter()
+            .filter(|&v| func.kind(v) == Kind::Value)
+            .collect();
+        let entry_params = if b == 0 {
+            func.params.clone()
+        } else {
+            Vec::new()
+        };
+        let block = std::mem::replace(
+            &mut func.blocks[b],
+            Block {
+                params: Vec::new(),
+                insts: Vec::new(),
+                end: End::Return(Val(0)),
+            },
+        );
+        let rebuilt = rewrite_block(func, block, &entry_params, &live_out);
+        func.blocks[b] = rebuilt;
+        rewrite_edges(func, b, &live);
+    }
+}
+
+/// Rewrites the instructions of one block: copies before taking uses of values used
+/// again, and drops after last borrows and unused definitions.
+fn rewrite_block(
+    func: &mut Func,
+    block: Block,
+    entry_params: &[Val],
+    live_out: &BTreeSet<Val>,
+) -> Block {
+    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
+    // The owned values read after the current point, starting with the end's.
+    let mut after = live_out.clone();
+    after.extend(block.end.uses().into_iter().filter(|&v| owned(func, v)));
+    let mut out: Vec<Inst> = Vec::with_capacity(block.insts.len());
+    for mut inst in block.insts.into_iter().rev() {
+        let mut post = Vec::new();
+        if let Some(d) = inst.dst.filter(|&d| owned(func, d))
+            && !after.remove(&d)
+        {
+            post.push(drop(d, inst.span));
+        }
+        let operands: Vec<(Val, Use)> = inst
+            .op
+            .operands()
+            .into_iter()
+            .filter(|&(v, _)| owned(func, v))
+            .collect();
+        let mut pre = Vec::new();
+        let distinct: BTreeSet<Val> = operands.iter().map(|&(v, _)| v).collect();
+        for v in distinct {
+            let count = |how: Use| operands.iter().filter(|&&o| o == (v, how)).count();
+            let (takes, borrows) = (count(Use::Take), count(Use::Borrow));
+            let later = after.contains(&v);
+            if takes == 0 {
+                if !later {
+                    post.push(drop(v, inst.span));
+                }
+            } else {
+                let copies = if later || borrows > 0 {
+                    takes
+                } else {
+                    takes - 1
+                };
+                for _ in 0..copies {
+                    let copy = new_val(func);
+                    pre.push(Inst {
+                        dst: Some(copy),
+                        op: Op::Dup { a: v },
+                        span: inst.span,
+                    });
+                    replace_take(&mut inst.op, v, copy);
+                }
+                if !later && borrows > 0 {
+                    post.push(drop(v, inst.span));
+                }
+            }
+            after.insert(v);
+        }
+        // `out` is built backward.
+        out.extend(post.into_iter().rev());
+        out.push(inst);
+        out.extend(pre.into_iter().rev());
+    }
+    let start = out.last().map_or(Span::default(), |i| i.span);
+    for &p in block.params.iter().chain(entry_params).rev() {
+        if owned(func, p) && !after.contains(&p) {
+            out.push(drop(p, start));
+        }
+    }
+    out.reverse();
+    Block {
+        params: block.params,
+        insts: out,
+        end: block.end,
+    }
+}
+
+/// Puts the copies and drops of each jump out of block `b` on that jump: at the end of
+/// the block for a `Jump`, and in a new block for a side of a `Branch`.
+fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness) {
+    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
+    let held: BTreeSet<Val> = {
+        let block = &func.blocks[b];
+        let mut held: BTreeSet<Val> = live.live_out[b]
+            .iter()
+            .filter(|&v| owned(func, v))
+            .collect();
+        held.extend(block.end.uses().into_iter().filter(|&v| owned(func, v)));
+        held
+    };
+    let span = func.blocks[b]
+        .insts
+        .last()
+        .map_or(Span::default(), |i| i.span);
+    let targets: Vec<Target> = func.blocks[b].end.targets().into_iter().cloned().collect();
+    let is_branch = matches!(func.blocks[b].end, End::Branch { .. });
+    for (side, t) in targets.into_iter().enumerate() {
+        let to = t.block.0 as usize;
+        let mut actions = Vec::new();
+        let mut args = t.args.clone();
+        for (i, &a) in t.args.iter().enumerate() {
+            if !owned(func, a) {
+                continue;
+            }
+            // A copy when the successor reads the value too, or a later argument takes
+            // it.
+            let again = live.live_in[to].contains(a) || t.args[i + 1..].contains(&a);
+            if again {
+                let copy = new_val(func);
+                actions.push(Inst {
+                    dst: Some(copy),
+                    op: Op::Dup { a },
+                    span,
+                });
+                args[i] = copy;
+            }
+        }
+        for &v in &held {
+            if !live.live_in[to].contains(v) && !t.args.contains(&v) {
+                actions.push(drop(v, span));
+            }
+        }
+        if actions.is_empty() {
+            continue;
+        }
+        let target = Target {
+            block: t.block,
+            args,
+        };
+        if !is_branch {
+            func.blocks[b].insts.extend(actions);
+            func.blocks[b].end = End::Jump(target);
+            continue;
+        }
+        func.blocks.push(Block {
+            params: Vec::new(),
+            insts: actions,
+            end: End::Jump(target),
+        });
+        let edge = Target {
+            block: BlockId(func.blocks.len() as u32 - 1),
+            args: Vec::new(),
+        };
+        match &mut func.blocks[b].end {
+            End::Branch { then, .. } if side == 0 => *then = edge,
+            End::Branch { els, .. } => *els = edge,
+            _ => unreachable!("only a branch has two sides"),
+        }
+    }
+}
+
+fn drop(v: Val, span: Span) -> Inst {
+    Inst {
+        dst: None,
+        op: Op::Drop { a: v },
+        span,
+    }
+}
+
+fn new_val(func: &mut Func) -> Val {
+    func.kinds.push(Kind::Value);
+    Val(func.kinds.len() as u32 - 1)
+}
+
+/// Replaces the first operand of `op` that takes `v` with `copy`.
+fn replace_take(op: &mut Op, v: Val, copy: Val) {
+    let slot = match op {
+        Op::Drop { a } | Op::Unbox { a, .. } => Some(a),
+        Op::Call { args, .. }
+        | Op::CallBuiltin { args, .. }
+        | Op::CallExtern { args, .. }
+        | Op::MakeList { items: args } => args.iter_mut().find(|a| **a == v),
+        _ => None,
+    };
+    match slot {
+        Some(a) if *a == v => *a = copy,
+        _ => unreachable!("{op:?} does not take {v}"),
+    }
+}

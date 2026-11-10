@@ -1,11 +1,17 @@
 //! Builds the typed form of one function from its checked source.
 //!
-//! A number function has no type parameters and no effects; its parameters, result,
-//! locals, and every expression are integers, `F64`, `Bool`, or `Unit`; and it uses only
-//! literals, names, unary and binary operators, `if`, `while`, `let`, `var`, assignment,
-//! `return`, `break`, `continue`, `requires`, `ensures`, and calls of other functions
-//! and of the built-ins in `Builtin`. Whether the functions it calls are number
-//! functions is decided per run (`NumberFunctions`).
+//! A function has a typed form when it has no type parameters; its parameters, result,
+//! locals, and every expression are integers, `F64`, `Bool`, `Unit`, `Text`, or lists
+//! and maps of those; and it uses only literals, names, unary and binary operators,
+//! `if`, `while`, `for`, `let`, `var`, assignment, `return`, `break`, `continue`,
+//! `requires`, `ensures`, list literals, `list[index]`, and calls of other functions and
+//! of the prelude functions the runtime implements whose parameters and result have
+//! those types. It may have effects. Whether the functions it calls have a typed form
+//! is decided per run (`NumberFunctions`).
+//!
+//! Text, lists, and maps are owned values (`Kind::Value`). Lowering treats them like
+//! numbers, then `own::insert` adds the `Dup` and `Drop` instructions of the ownership
+//! rule.
 //!
 //! The order of operations, of possible errors, and of step counts follows the bytecode
 //! compiler (`src/compile.rs`) exactly.
@@ -23,15 +29,16 @@ use crate::check::{Annotations, Iface, IntKind, Res, SymbolId, Ty};
 use crate::compile::{Arith, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
+use crate::value::Value;
 
 /// The bytecode compiler stops using its typed number instructions in a chunk with this
 /// many constants or locals (`LOWER_ROOM` in `src/compile.rs`). It then turns `x = x + k`
 /// into `AddLocal`, whose overflow error reports the span of `x`. A function whose chunk
-/// is that large is not a number function, so its errors stay the bytecode's.
+/// is that large has no typed form, so its errors stay the bytecode's.
 const BYTECODE_ROOM: usize = 0x2000;
 
 /// Builds the typed form of function `id` and checks it with `verify`. `Err` says why
-/// the function is not a number function by itself. The workspace must have no errors.
+/// the function has no typed form by itself. The workspace must have no errors.
 ///
 /// Panics when `verify` rejects the result: that is a bug in this lowering.
 pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
@@ -50,9 +57,6 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     };
     if !sig.tparams.is_empty() {
         return Err("it has type parameters".into());
-    }
-    if sig.effects.0 != 0 {
-        return Err("it has effects".into());
     }
     if !ws.compile_options.typed_arith {
         return Err("the bytecode compiler does not use typed instructions".into());
@@ -81,7 +85,7 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
         });
     }
     l.body(ret)?;
-    let func = Func {
+    let mut func = Func {
         symbol: id,
         name: ws.qualified_name(id).into(),
         params,
@@ -97,10 +101,11 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
             })
             .collect(),
         callees: l.callees,
-        externs: Vec::new(),
-        values: Vec::new(),
+        externs: l.externs,
+        values: l.values,
         text: entry.text.as_str().into(),
     };
+    super::own::insert(&mut func);
     if let Err(e) = super::verify(&func) {
         panic!(
             "the typed form of `{}` is not well formed: {e}\n{func}",
@@ -110,30 +115,34 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     Ok(func)
 }
 
-/// The kind of a value of type `t`, when it is a number, `Bool`, or `Unit`.
-fn kind_of(t: &Ty) -> Option<Kind> {
+/// The kind of a value of type `t`, when the typed form holds it: a number, `Bool`, or
+/// `Unit` as itself, and `Text`, or a list or map of types it holds, as an owned value.
+pub(super) fn kind_of(t: &Ty) -> Option<Kind> {
     match t {
         Ty::Int(k) => Some(Kind::Int(*k)),
         Ty::F64 => Some(Kind::F64),
         Ty::Bool => Some(Kind::Bool),
         Ty::Unit => Some(Kind::Unit),
+        Ty::Text => Some(Kind::Value),
+        Ty::List(item) => kind_of(item).map(|_| Kind::Value),
+        Ty::Map(key, value) => kind_of(key).and(kind_of(value)).map(|_| Kind::Value),
         _ => None,
     }
 }
 
-/// A short description of a type that is not a number, for the reason a function does
-/// not qualify.
-fn type_name(t: &Ty) -> &'static str {
+/// A short description of the part of type `t` that the typed form does not hold, for
+/// the reason a function does not qualify.
+fn type_name(t: &Ty) -> String {
     match t {
-        Ty::Text => "`Text`",
-        Ty::List(_) => "a list",
-        Ty::Map(..) => "a map",
-        Ty::Option(_) => "an `Option`",
-        Ty::Result(..) => "a `Result`",
-        Ty::Fn(_) => "a function value",
-        Ty::Named(..) => "a record, union, or nominal type",
-        Ty::Param(_) => "a type parameter",
-        _ => "of a type the typed form does not hold",
+        Ty::List(item) => format!("a list of {}", type_name(item)),
+        Ty::Map(key, value) if kind_of(key).is_some() => format!("a map to {}", type_name(value)),
+        Ty::Map(key, _) => format!("a map from {}", type_name(key)),
+        Ty::Option(_) => "an `Option`".into(),
+        Ty::Result(..) => "a `Result`".into(),
+        Ty::Fn(_) => "a function value".into(),
+        Ty::Named(..) => "a record, union, or nominal type".into(),
+        Ty::Param(_) => "a type parameter".into(),
+        _ => "a type the typed form does not hold".into(),
     }
 }
 
@@ -178,6 +187,9 @@ struct Loop {
     assigned: Vec<usize>,
     /// Where `break` goes.
     exit: Join,
+    /// Where `continue` goes in a `for` loop: the step to the next element. A `while`
+    /// loop's `continue` jumps back to the header.
+    next: Option<Join>,
 }
 
 struct Lowerer<'a> {
@@ -195,6 +207,9 @@ struct Lowerer<'a> {
     /// Where `return` goes when there are `ensures` checks.
     epilogue: Option<Join>,
     callees: Vec<Callee>,
+    externs: Vec<Callee>,
+    /// The constants of `Op::ConstValue`.
+    values: Vec<Value>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -215,6 +230,8 @@ impl<'a> Lowerer<'a> {
             loops: Vec::new(),
             epilogue: None,
             callees: Vec::new(),
+            externs: Vec::new(),
+            values: Vec::new(),
         }
     }
 
@@ -250,6 +267,23 @@ impl<'a> Lowerer<'a> {
     fn kind(&self, id: ExprId) -> Result<Kind, String> {
         let t = self.ty(id);
         kind_of(t).ok_or_else(|| format!("it uses {}", type_name(t)))
+    }
+
+    /// An owned copy of the number, `Bool`, or `Unit` `v`, or `v` itself when it is
+    /// owned already.
+    fn boxed(&mut self, v: Val, span: Span) -> Val {
+        if self.kinds[v.0 as usize] == Kind::Value {
+            return v;
+        }
+        self.value(Op::Box { a: v }, Kind::Value, span)
+    }
+
+    /// The value of kind `kind` in the owned value `v`: `v` itself when `kind` is owned.
+    fn unboxed(&mut self, v: Val, kind: Kind, span: Span) -> Val {
+        if kind == Kind::Value {
+            return v;
+        }
+        self.value(Op::Unbox { a: v, kind }, kind, span)
     }
 
     /// Adds an instruction to the current block and returns the value it defines.
@@ -529,12 +563,15 @@ impl<'a> Lowerer<'a> {
                 self.loops.push(l);
             }
             Stmt::Continue { span } => {
-                let l = self
+                let mut l = self
                     .loops
-                    .last()
+                    .pop()
                     .expect("the checker allows `continue` only in a loop");
-                let (header, assigned) = (l.header, l.assigned.clone());
-                self.back_edge(header, &assigned, *span);
+                match &mut l.next {
+                    Some(next) => self.jump_to(next, Vec::new()),
+                    None => self.back_edge(l.header, &l.assigned, *span),
+                }
+                self.loops.push(l);
             }
             Stmt::Return { value, span } => {
                 let v = match value {
@@ -546,7 +583,9 @@ impl<'a> Lowerer<'a> {
             Stmt::Expr { expr, .. } => {
                 self.expr(*expr)?;
             }
-            Stmt::For { .. } => return Err("it uses `for`".into()),
+            Stmt::For {
+                name, iter, body, ..
+            } => self.for_loop(name, *iter, body)?,
             Stmt::Match { .. } => return Err("it uses `match`".into()),
         }
         Ok(())
@@ -650,6 +689,7 @@ impl<'a> Lowerer<'a> {
             header,
             assigned: assigned.clone(),
             exit,
+            next: None,
         });
         self.block(body)?;
         if self.cur.is_some() {
@@ -658,6 +698,113 @@ impl<'a> Lowerer<'a> {
         let l = self.loops.pop().expect("pushed above");
         self.restore(&at_header);
         self.finish(l.exit);
+        Ok(())
+    }
+
+    /// `for name in iter { body }`, as the bytecode compiles it: the list is evaluated
+    /// once and held, and an index goes from 0 while it is below the list's length,
+    /// read again before each element. The end of the body and each `continue` go to
+    /// the step to the next element, which counts a step on its jump back.
+    fn for_loop(
+        &mut self,
+        name: &'a ast::Ident,
+        iter: ExprId,
+        body: &'a ast::Block,
+    ) -> Result<(), String> {
+        let span = self.ex(iter).span;
+        let item = match self.ty(iter) {
+            Ty::List(t) => kind_of(t).ok_or_else(|| format!("it uses {}", type_name(t)))?,
+            other => return Err(format!("it goes through {}", type_name(other))),
+        };
+        let list = self.expr(iter)?;
+        let outer = self.vars.len();
+        let i64 = Kind::Int(IntKind::I64);
+        let zero = self.value(Op::Const(Const::Int(0)), i64, span);
+        // A name no program can write, so `lookup` never finds it.
+        self.vars.push(Var {
+            name: "$index".into(),
+            kind: i64,
+            value: zero,
+        });
+        let mut assigned = self.assigned_in(body);
+        assigned.push(outer);
+        let header = self.new_block();
+        let args: Vec<Val> = assigned.iter().map(|&i| self.vars[i].value).collect();
+        self.end(End::Jump(Target {
+            block: BlockId(header as u32),
+            args,
+        }));
+        self.enter(header);
+        for &i in &assigned {
+            let p = self.new_val(self.vars[i].kind);
+            self.blocks[header].params.push(p);
+            self.vars[i].value = p;
+        }
+        let index = self.vars[outer].value;
+        let len = self.value(Op::ListLen { list }, i64, span);
+        let more = self.value(
+            Op::Compare {
+                kind: i64,
+                rel: Rel::Lt,
+                a: index,
+                b: len,
+            },
+            Kind::Bool,
+            span,
+        );
+        let mut exit = Join {
+            vars: outer,
+            extra: Vec::new(),
+            edges: Vec::new(),
+        };
+        let at_header = self.snapshot(self.vars.len());
+        self.branch_to(more, &mut exit, 1, Vec::new());
+        let element = self.value(Op::Index { list, index }, Kind::Value, name.span);
+        let element = self.unboxed(element, item, name.span);
+        let next = Join {
+            vars: self.vars.len(),
+            extra: Vec::new(),
+            edges: Vec::new(),
+        };
+        if &*name.text != "_" {
+            self.vars.push(Var {
+                name: name.text.to_string(),
+                kind: item,
+                value: element,
+            });
+        }
+        self.loops.push(Loop {
+            header,
+            assigned: assigned.clone(),
+            exit,
+            next: Some(next),
+        });
+        self.block(body)?;
+        let mut l = self.loops.pop().expect("pushed above");
+        let mut next = l.next.take().expect("set above");
+        if self.cur.is_some() {
+            self.jump_to(&mut next, Vec::new());
+        }
+        self.finish(next);
+        if self.cur.is_some() {
+            let one = self.value(Op::Const(Const::Int(1)), i64, span);
+            let index = self.vars[outer].value;
+            let after = self.value(
+                Op::IntArith {
+                    kind: IntKind::I64,
+                    op: Arith::Add,
+                    a: index,
+                    b: one,
+                },
+                i64,
+                span,
+            );
+            self.vars[outer].value = after;
+            self.back_edge(header, &assigned, span);
+        }
+        self.restore(&at_header);
+        self.finish(l.exit);
+        self.vars.truncate(outer);
         Ok(())
     }
 
@@ -794,12 +941,34 @@ impl<'a> Lowerer<'a> {
                 self.value(Op::Not { a }, kind, span)
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, *l, *r, kind, span)?,
-            ExprKind::Text(_) => return Err("it uses `Text`".into()),
+            ExprKind::Text(t) => {
+                let text = Value::text(t);
+                let i = match self.values.iter().position(|v| *v == text) {
+                    Some(i) => i,
+                    None => {
+                        self.values.push(text);
+                        self.values.len() - 1
+                    }
+                };
+                self.value(Op::ConstValue(i as u32), kind, span)
+            }
+            ExprKind::List(items) => {
+                let mut vals = Vec::with_capacity(items.len());
+                for &i in items {
+                    let v = self.expr(i)?;
+                    vals.push(self.boxed(v, span));
+                }
+                self.value(Op::MakeList { items: vals }, kind, span)
+            }
+            ExprKind::Index(base, index) => {
+                let list = self.expr(*base)?;
+                let index = self.expr(*index)?;
+                let element = self.value(Op::Index { list, index }, Kind::Value, span);
+                self.unboxed(element, kind, span)
+            }
             ExprKind::Field(..) => return Err("it reads a field".into()),
             ExprKind::Record { .. } => return Err("it makes a record".into()),
             ExprKind::Match(..) => return Err("it uses `match`".into()),
-            ExprKind::List(_) => return Err("it makes a list".into()),
-            ExprKind::Index(..) => return Err("it reads a list element".into()),
             ExprKind::Lambda(_) => return Err("it makes a function value".into()),
             ExprKind::Try(_) => return Err("it uses `?`".into()),
         })
@@ -818,42 +987,77 @@ impl<'a> Lowerer<'a> {
                 self.ws.qualified_name(func)
             ));
         };
-        let builtin = if sig.is_extern {
-            let name = self.ws.headers[func as usize].as_ref();
-            let in_prelude = name.is_some_and(|h| Some(h.module) == self.ws.prelude);
-            match name.and_then(|h| Builtin::of(&h.name)) {
-                Some(b) if in_prelude && sig.effects.0 == 0 => Some(b),
-                _ => {
-                    return Err(format!(
-                        "it calls `{}`, which the typed form does not run",
-                        self.ws.qualified_name(func)
-                    ));
-                }
+        if !sig.is_extern {
+            let mut vals = Vec::with_capacity(args.len());
+            for &a in args {
+                vals.push(self.expr(a)?);
             }
-        } else {
-            None
-        };
+            self.emit(Op::Step, None, span);
+            if !self.callees.iter().any(|c| c.symbol == func) {
+                self.callees.push(Callee {
+                    symbol: func,
+                    name: self.ws.qualified_name(func).into(),
+                });
+            }
+            return Ok(self.value(Op::Call { func, args: vals }, kind, span));
+        }
+        let header = self.ws.headers[func as usize].as_ref();
+        if !header.is_some_and(|h| Some(h.module) == self.ws.prelude) {
+            return Err(format!(
+                "it calls `{}`, which the typed form does not run",
+                self.ws.qualified_name(func)
+            ));
+        }
+        if let Some(builtin) = header.and_then(|h| Builtin::of(&h.name))
+            && sig.effects.0 == 0
+        {
+            let mut vals = Vec::with_capacity(args.len());
+            for &a in args {
+                vals.push(self.expr(a)?);
+            }
+            self.emit(Op::Step, None, span);
+            return Ok(self.value(
+                Op::CallBuiltin {
+                    builtin,
+                    args: vals,
+                },
+                kind,
+                span,
+            ));
+        }
+        // The type arguments the bytecode passes: only those of a function whose type
+        // parameter has a bound, such as `list_sort`. The argument and result kinds come
+        // from the types of the expressions, which `expr` checks.
+        let types: Box<[Ty]> = self.ann.call_types.get(&id.0).cloned().unwrap_or_default();
+        // A parameter whose type is a type parameter takes an owned value, which the
+        // runtime reads as any type.
         let mut vals = Vec::with_capacity(args.len());
-        for &a in args {
-            vals.push(self.expr(a)?);
+        for (&a, (_, t)) in args.iter().zip(&sig.params) {
+            let v = self.expr(a)?;
+            vals.push(match t {
+                Ty::Param(_) => self.boxed(v, span),
+                _ => v,
+            });
         }
         self.emit(Op::Step, None, span);
-        let op = match builtin {
-            Some(builtin) => Op::CallBuiltin {
-                builtin,
-                args: vals,
-            },
-            None => {
-                if !self.callees.iter().any(|c| c.symbol == func) {
-                    self.callees.push(Callee {
-                        symbol: func,
-                        name: self.ws.qualified_name(func).into(),
-                    });
-                }
-                Op::Call { func, args: vals }
-            }
+        if !self.externs.iter().any(|c| c.symbol == func) {
+            self.externs.push(Callee {
+                symbol: func,
+                name: self.ws.qualified_name(func).into(),
+            });
+        }
+        let op = Op::CallExtern {
+            func,
+            types,
+            args: vals,
         };
-        Ok(self.value(op, kind, span))
+        Ok(match sig.ret {
+            Ty::Param(_) => {
+                let v = self.value(op, Kind::Value, span);
+                self.unboxed(v, kind, span)
+            }
+            _ => self.value(op, kind, span),
+        })
     }
 
     fn binary(
@@ -882,6 +1086,22 @@ impl<'a> Lowerer<'a> {
         let operand = self.kind(l)?;
         let a = self.expr(l)?;
         let b = self.expr(r)?;
+        if operand == Kind::Value {
+            if *self.ty(l) != Ty::Text {
+                return Err("it compares lists or maps".into());
+            }
+            let op = match op {
+                BinOp::Add => Op::Concat { a, b },
+                BinOp::Lt => Op::CompareText { rel: Rel::Lt, a, b },
+                BinOp::Le => Op::CompareText { rel: Rel::Le, a, b },
+                BinOp::Gt => Op::CompareText { rel: Rel::Gt, a, b },
+                BinOp::Ge => Op::CompareText { rel: Rel::Ge, a, b },
+                BinOp::Eq => Op::CompareText { rel: Rel::Eq, a, b },
+                BinOp::Ne => Op::CompareText { rel: Rel::Ne, a, b },
+                _ => return Err("it does arithmetic on text".into()),
+            };
+            return Ok(self.value(op, kind, span));
+        }
         let arith = match op {
             BinOp::Add => Some(Arith::Add),
             BinOp::Sub => Some(Arith::Sub),
