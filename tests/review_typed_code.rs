@@ -7,11 +7,12 @@
 mod common;
 
 use common::modes::{self, *};
+use rift::host::LiveHost;
 use rift::value::Value;
-use rift::vm::Native;
+use rift::vm::{self, Limits, Native};
 
 /// The mode under test.
-const NEW: Native = Native::Tir;
+const NEW: Native = Native::Typed;
 
 const M: Modes = Modes {
     base: Native::Tir,
@@ -90,7 +91,9 @@ fn a_number_function_passed_as_a_function_value_to_list_map_agrees() {
 
 #[test]
 fn generated_number_functions_agree() {
-    modes::generated_number_functions_agree(M);
+    let total = modes::generated_number_functions_agree(M);
+    // Every generated function holds only `I64` and `F64` values.
+    assert_eq!(total.machine_entries, total.typed_entries);
 }
 
 #[test]
@@ -173,19 +176,25 @@ fn eight_integer_and_eight_float_parameters_agree() {
             Value::Int(12),
             Value::F64(7.5),
         ];
-        agree_entry(M, &ws, "probe_wide", &args, None);
-        agree_entry(M, &ws, "probe_call_wide", &[Value::Int(k)], None);
+        let (_, stats) = agree_entry_counted(M, &ws, "probe_wide", &args, None);
+        assert_eq!(stats.machine_entries, 1);
+        let (_, stats) = agree_entry_counted(M, &ws, "probe_call_wide", &[Value::Int(k)], None);
+        assert_eq!(stats.machine_entries, 1);
     }
 }
 
 #[test]
 fn nine_integer_or_nine_float_parameters_agree() {
     let ws = workspace(&[("t.rift", &program(PARAMETERS))]);
+    // Nine arguments of a kind do not fit in the registers, so these run in the typed
+    // interpreter.
     for k in [0, 5, i64::MAX / 40] {
-        agree_entry(M, &ws, "probe_nine_ints", &[Value::Int(k)], None);
+        let (_, stats) = agree_entry_counted(M, &ws, "probe_nine_ints", &[Value::Int(k)], None);
+        assert_eq!(stats.machine_entries, 0);
     }
     for k in [0.0, 5.5, f64::NAN] {
-        agree_entry(M, &ws, "probe_nine_floats", &[Value::F64(k)], None);
+        let (_, stats) = agree_entry_counted(M, &ws, "probe_nine_floats", &[Value::F64(k)], None);
+        assert_eq!(stats.machine_entries, 0);
     }
 }
 
@@ -569,10 +578,143 @@ effects { io }
 }
 ",
     );
-    let o = agree(M, &src, None);
+    let (o, stats) = agree_counted_src(M, &src, None);
+    assert_eq!(stats.machine_entries, 0);
     assert_eq!(o.output, "fits\n");
     assert_eq!(
         message(&o),
         "integer overflow: the result of `*` does not fit in I32"
     );
+}
+
+/// Runs `t.name` with `args` in `typed` mode, and returns what the run counted.
+fn typed_run(ws: &rift::store::Workspace, name: &str, args: Vec<Value>) -> vm::Stats {
+    let entry = ws.lookup("t", name).expect("the program defines the entry");
+    let limits = Limits {
+        max_steps: None,
+        native: Native::Typed,
+    };
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let (result, stats) = vm::run_with_stats(ws, entry, args, &mut host, limits);
+    result.expect("the run ends normally");
+    stats
+}
+
+#[test]
+fn the_shared_programs_run_as_machine_code() {
+    let src = program(&format!(
+        "{FIB}\nfunction probe(n: I64) -> I64 {{\n  return fib(n)\n}}\n"
+    ));
+    let probe = workspace(&[("t.rift", &src)]);
+    let stats = typed_run(&probe, "probe", vec![Value::Int(15)]);
+    assert_eq!((stats.typed_entries, stats.machine_entries), (1, 1));
+    let ws = workspace(&[("t.rift", &program(F64_PROGRAM))]);
+    for (name, arg) in [
+        ("probe_builtins", Value::F64(2.5)),
+        ("probe_to_int", Value::F64(-3.5)),
+        ("probe_of_int", Value::Int(7)),
+        ("probe_relations", Value::F64(1.0)),
+    ] {
+        let args = match name {
+            "probe_relations" => vec![arg, Value::F64(2.0)],
+            _ => vec![arg],
+        };
+        let stats = typed_run(&ws, name, args);
+        assert_eq!(
+            (stats.typed_entries, stats.machine_entries),
+            (1, 1),
+            "{name}"
+        );
+    }
+    let ws = workspace(&[("t.rift", &program(CONTRACTS))]);
+    let stats = typed_run(&ws, "probe_root", vec![Value::Int(17)]);
+    assert_eq!((stats.typed_entries, stats.machine_entries), (1, 1));
+}
+
+#[test]
+fn two_runs_of_the_same_program_build_its_code_once() {
+    let src = program(&format!(
+        "{FIB}\nfunction probe(n: I64) -> I64 {{\n  return fib(n)\n}}\n"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    assert_eq!(ws.typed_code_builds(), 0);
+    typed_run(&ws, "probe", vec![Value::Int(10)]);
+    assert_eq!(ws.typed_code_builds(), 1);
+    typed_run(&ws, "probe", vec![Value::Int(12)]);
+    assert_eq!(ws.typed_code_builds(), 1);
+    // Many short runs, as examples make, build nothing more.
+    for n in 0..200 {
+        typed_run(&ws, "probe", vec![Value::Int(n % 20)]);
+    }
+    assert_eq!(ws.typed_code_builds(), 1);
+}
+
+#[test]
+fn an_edit_to_a_callee_builds_the_callers_code_again() {
+    let src = program(
+        "function helper(n: I64) -> I64 {
+  return n + 1
+}
+
+function caller(n: I64) -> I64 {
+  return helper(n) * 2
+}
+
+function probe(n: I64) -> I64 {
+  return caller(n)
+}
+",
+    );
+    let mut ws = workspace(&[("t.rift", &src)]);
+    let o = agree_entry(M, &ws, "probe", &[Value::Int(41)], None);
+    assert_eq!(o.result, Ok("Int(84)".into()));
+    assert_eq!(ws.typed_code_builds(), 1);
+    let helper = ws.lookup("t", "helper").unwrap();
+    // The signature stays, so the caller's typed form stays; only the callee changes.
+    let text = ws.def_text(helper).replace("return n + 1", "return n + 2");
+    ws.replace_def(helper, text);
+    let o = agree_entry(M, &ws, "probe", &[Value::Int(41)], None);
+    assert_eq!(o.result, Ok("Int(86)".into()));
+    assert_eq!(ws.typed_code_builds(), 2);
+    let o = agree_entry(M, &ws, "probe", &[Value::Int(1)], None);
+    assert_eq!(o.result, Ok("Int(6)".into()));
+    assert_eq!(ws.typed_code_builds(), 2);
+}
+
+#[test]
+fn a_law_over_a_number_function_builds_its_code_once_for_its_cases() {
+    let src = "module t
+
+function clamp(value: I64, low: I64, high: I64) -> I64
+requires low <= high
+{
+  if value < low {
+    return low
+  }
+  if value > high {
+    return high
+  }
+  return value
+}
+
+law clamp_stays_in_range(value: I64, low: I64, high: I64)
+requires low <= high
+{
+  const r = clamp(value, low, high)
+  return r >= low && r <= high
+}
+";
+    let mut ws = workspace(&[("t.rift", src)]);
+    ws.run_examples();
+    let errors: Vec<_> = common::diags_of(&ws);
+    assert!(errors.is_empty(), "{errors:#?}");
+    // Laws run in the mode `RIFT_NATIVE` names; `scripts/verify.sh` runs the whole suite
+    // in `typed` mode too.
+    let builds = if Native::from_env() == Native::Typed {
+        1
+    } else {
+        0
+    };
+    assert_eq!(ws.typed_code_builds(), builds);
 }

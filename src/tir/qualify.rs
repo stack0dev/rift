@@ -62,6 +62,24 @@ impl<'w> NumberFunctions<'w> {
             _ => panic!("symbol {id} is not a number function of this run"),
         }
     }
+
+    /// The typed forms of a function that `get` accepted and of every function it can
+    /// call, that function first.
+    pub fn graph(&self, id: SymbolId) -> Vec<&'w Func> {
+        let mut out = vec![self.func(id)];
+        let mut seen = std::collections::HashSet::from([id]);
+        let mut i = 0;
+        while i < out.len() {
+            let f = out[i];
+            i += 1;
+            for c in &f.callees {
+                if seen.insert(c.symbol) {
+                    out.push(self.func(c.symbol));
+                }
+            }
+        }
+        out
+    }
 }
 
 /// Whether function `id` runs in the typed interpreter, and if not, why.

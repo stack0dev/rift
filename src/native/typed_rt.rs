@@ -3,14 +3,30 @@
 //!
 //! The code reads and writes the leading words of the `Context` directly, at the
 //! offsets below. The runtime functions turn the context pointer back into a reference
-//! to build an error and its call stack. No Rust code reads the machine stack, and no
+//! to record an error and its call stack. No Rust code reads the machine stack, and no
 //! panic unwinds through machine code: each runtime function catches it, and `run`
 //! raises it again after the code has returned.
+//!
+//! A stop: the code calls `rt_stop`, which records the error and the innermost frame;
+//! the code then sets the stop flag and returns. After every call, a caller that sees
+//! the flag calls `rt_frame`, which adds its own frame, and returns too. So the frames
+//! arrive innermost first, one per return. `Stopped` keeps the ones that
+//! `vm::shortened_trap` reports, and counts the rest.
 
 use std::any::Any;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::mem::{Stack, TypedEnter};
+use super::rt::Out;
+use super::typed::TypedCode;
+use crate::check::SymbolId;
+use crate::compile::Arith;
+use crate::span::Span;
+use crate::tir::run::{Counters, word};
+use crate::tir::{Builtin, Kind};
+use crate::value::Value;
+use crate::vm::{self, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES};
 
 /// A `Context` as machine code holds it: an opaque pointer.
 ///
@@ -26,7 +42,7 @@ pub enum RawContext {}
 
 /// What the code and the runtime functions share during one call.
 #[repr(C)]
-pub struct Context {
+pub struct Context<'c> {
     /// The arguments: the integers and `Bool`s for `x0` to `x7`, then the `F64`s for
     /// `d0` to `d7`, each in order.
     pub args: [u64; 16],
@@ -42,32 +58,42 @@ pub struct Context {
     /// The operands of the integer instruction that stopped the program.
     pub operands: [u64; 2],
     /// The rest is read and written only by Rust code.
-    pub rust: Rust,
+    pub rust: Rust<'c>,
 }
 
 /// The part of a `Context` that only the runtime functions and `run` use.
-#[derive(Default)]
-pub struct Rust {
+pub struct Rust<'c> {
+    /// The places where the code can stop or add a frame (`TypedCode::sites`).
+    sites: &'c [Site],
+    max_steps: u64,
+    /// The error that stopped the program, and its frames so far.
+    stop: Option<Stopped>,
     /// A runtime function caught this panic.
-    pub panic: Option<Box<dyn Any + Send>>,
+    panic: Option<Box<dyn Any + Send>>,
 }
 
 /// The offset of a word of `Context`, in the 8-byte units of the load and store forms.
-const fn word(offset: usize) -> u32 {
+const fn word_of(offset: usize) -> u32 {
     assert!(offset.is_multiple_of(8) && offset / 8 < 4096);
     (offset / 8) as u32
 }
 
-pub const ARGS: u32 = word(std::mem::offset_of!(Context, args));
-pub const STEPS_LEFT: u32 = word(std::mem::offset_of!(Context, steps_left));
-pub const CALLS_LEFT: u32 = word(std::mem::offset_of!(Context, calls_left));
-pub const RESULT_X: u32 = word(std::mem::offset_of!(Context, result_x));
-pub const RESULT_D: u32 = word(std::mem::offset_of!(Context, result_d));
-pub const SAVED_SP: u32 = word(std::mem::offset_of!(Context, saved_sp));
-pub const OPERANDS: u32 = word(std::mem::offset_of!(Context, operands));
+pub const ARGS: u32 = word_of(std::mem::offset_of!(Context, args));
+pub const STEPS_LEFT: u32 = word_of(std::mem::offset_of!(Context, steps_left));
+pub const CALLS_LEFT: u32 = word_of(std::mem::offset_of!(Context, calls_left));
+pub const RESULT_X: u32 = word_of(std::mem::offset_of!(Context, result_x));
+pub const RESULT_D: u32 = word_of(std::mem::offset_of!(Context, result_d));
+pub const SAVED_SP: u32 = word_of(std::mem::offset_of!(Context, saved_sp));
+pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 
-impl Context {
-    pub fn new(args: [u64; 16], steps_left: u64, calls_left: u64) -> Context {
+impl<'c> Context<'c> {
+    pub fn new(
+        args: [u64; 16],
+        steps_left: u64,
+        calls_left: u64,
+        sites: &'c [Site],
+        max_steps: u64,
+    ) -> Context<'c> {
         Context {
             args,
             steps_left,
@@ -76,8 +102,91 @@ impl Context {
             result_d: 0,
             saved_sp: 0,
             operands: [0; 2],
-            rust: Rust::default(),
+            rust: Rust {
+                sites,
+                max_steps,
+                stop: None,
+                panic: None,
+            },
         }
+    }
+}
+
+/// A place in the code where the program can stop, or where a caller adds its frame
+/// to the call stack of a stop: the function, the span of its instruction, and what
+/// happens there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Site {
+    pub func: SymbolId,
+    pub span: Span,
+    pub kind: SiteKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SiteKind {
+    /// A call: a callee stopped, and this is the caller's frame.
+    Frame,
+    /// A `Step` when no steps are left.
+    Steps,
+    /// A call when no more calls may start.
+    Nesting,
+    /// `I64` arithmetic that fails on its operands in `Context::operands`.
+    Arith(Arith),
+    /// `I64` negation that fails on its operand in `Context::operands`.
+    Neg,
+    /// A `requires` or `ensures` check with this message.
+    Check(Box<str>),
+    /// `int_of_f64`, which stops when its runtime function fails.
+    IntOfF64,
+}
+
+/// The error that stopped the program in machine code, and its frames, innermost first.
+#[derive(Debug)]
+pub struct Stopped {
+    pub message: String,
+    /// The innermost `TRAP_INNER_FRAMES` frames.
+    first: Vec<(SymbolId, Span)>,
+    /// The outermost `TRAP_OUTER_FRAMES` frames after those.
+    last: VecDeque<(SymbolId, Span)>,
+    /// Every frame, kept or not.
+    pub count: usize,
+    /// The step limit stopped the program, which counts one step past the limit.
+    past_limit: bool,
+}
+
+impl Stopped {
+    fn new(message: String, past_limit: bool) -> Stopped {
+        Stopped {
+            message,
+            first: Vec::with_capacity(TRAP_INNER_FRAMES),
+            last: VecDeque::with_capacity(TRAP_OUTER_FRAMES + 1),
+            count: 0,
+            past_limit,
+        }
+    }
+
+    /// Adds the frame outside the ones so far.
+    fn push(&mut self, frame: (SymbolId, Span)) {
+        self.count += 1;
+        if self.first.len() < TRAP_INNER_FRAMES {
+            self.first.push(frame);
+            return;
+        }
+        if self.last.len() == TRAP_OUTER_FRAMES {
+            self.last.pop_front();
+        }
+        self.last.push_back(frame);
+    }
+
+    /// Frame `i`, counting from the innermost. Only the innermost `TRAP_INNER_FRAMES`
+    /// and the outermost `TRAP_OUTER_FRAMES` are kept; `vm::shortened_trap` asks for no
+    /// others.
+    pub fn frame(&self, i: usize) -> (SymbolId, Span) {
+        if i < self.first.len() {
+            return self.first[i];
+        }
+        let dropped = self.count - self.first.len() - self.last.len();
+        self.last[i - self.first.len() - dropped]
     }
 }
 
@@ -104,6 +213,111 @@ unsafe fn with_context<R>(raw: *mut RawContext, f: impl FnOnce(&mut Context) -> 
     }
 }
 
+/// Records the error of the instruction at `site` and its frame. The code then sets the
+/// stop flag and returns.
+unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
+    // SAFETY: the code passes the pointer it was entered with (see `RawContext`).
+    unsafe {
+        with_context(raw, |cx| {
+            let s = &cx.rust.sites[site as usize];
+            let [a, b] = cx.operands.map(|w| w as i64);
+            let (message, past_limit) = match &s.kind {
+                SiteKind::Steps => {
+                    let mut steps = cx.rust.max_steps;
+                    let m = vm::take_step(&mut steps, cx.rust.max_steps);
+                    (m.expect_err("no steps are left"), true)
+                }
+                SiteKind::Nesting => {
+                    let m = vm::check_nesting(MAX_FRAMES);
+                    (m.expect_err("no more calls may start"), false)
+                }
+                SiteKind::Arith(op) => {
+                    let m = vm::i64_arith(*op, a, b);
+                    (m.expect_err("the arithmetic fails").to_string(), false)
+                }
+                SiteKind::Neg => {
+                    let m = vm::i64_neg(a);
+                    (m.expect_err("the negation fails").to_string(), false)
+                }
+                SiteKind::Check(message) => (message.to_string(), false),
+                SiteKind::Frame | SiteKind::IntOfF64 => {
+                    unreachable!("{:?} has its own runtime function", s.kind)
+                }
+            };
+            let mut stop = Stopped::new(message, past_limit);
+            stop.push((s.func, s.span));
+            cx.rust.stop = Some(stop);
+        });
+    }
+}
+
+/// Adds the frame of the caller at `site` to the stop's call stack. The code then
+/// returns.
+unsafe extern "C" fn rt_frame(raw: *mut RawContext, site: u64) {
+    // SAFETY: as in `rt_stop`.
+    unsafe {
+        with_context(raw, |cx| {
+            let s = &cx.rust.sites[site as usize];
+            // After a panic there is no stop; the code returns all the same.
+            if let Some(stop) = &mut cx.rust.stop {
+                stop.push((s.func, s.span));
+            }
+        });
+    }
+}
+
+/// `int_of_f64` at `site`. Returns status 0 and the integer, or status 1 when the
+/// program stops, after recording the error as `rt_stop` does.
+unsafe extern "C" fn rt_int_of_f64(raw: *mut RawContext, site: u64, x: f64) -> Out {
+    // SAFETY: as in `rt_stop`.
+    let out = unsafe {
+        with_context(raw, |cx| {
+            match vm::number_builtin(Builtin::IntOfF64, &Value::F64(x)) {
+                Ok(v) => Out {
+                    status: 0,
+                    value: word(&v),
+                },
+                Err(message) => {
+                    let s = &cx.rust.sites[site as usize];
+                    let mut stop = Stopped::new(message, false);
+                    stop.push((s.func, s.span));
+                    cx.rust.stop = Some(stop);
+                    Out {
+                        status: 1,
+                        value: 0,
+                    }
+                }
+            }
+        })
+    };
+    out.unwrap_or(Out {
+        status: 1,
+        value: 0,
+    })
+}
+
+/// `F64` remainder, which has no instruction.
+extern "C" fn rt_f64_rem(a: f64, b: f64) -> f64 {
+    vm::f64_arith(Arith::Rem, a, b)
+}
+
+/// The addresses of the runtime functions, for the code to call.
+pub fn stop_address() -> u64 {
+    rt_stop as *const () as u64
+}
+
+pub fn frame_address() -> u64 {
+    rt_frame as *const () as u64
+}
+
+pub fn int_of_f64_address() -> u64 {
+    rt_int_of_f64 as *const () as u64
+}
+
+pub fn f64_rem_address() -> u64 {
+    rt_f64_rem as *const () as u64
+}
+
 /// Calls the function at `at` through the entry stub `enter` on `stack`, with the
 /// arguments and counters in `cx`. Returns the stop flag: 0 when the function
 /// returned, else 1.
@@ -121,6 +335,68 @@ unsafe fn call(enter: TypedEnter, at: *const u8, cx: &mut Context, stack: &mut S
     // arm64 calling convention, keep `sp` 16-byte aligned, call only each other and the
     // runtime functions in this file, and fit in `stack`.
     unsafe { enter(raw, at, stack.top()) }
+}
+
+/// Calls `entry` of `code` with `args`, one word per parameter, on `stack`, and returns
+/// the result's word. The caller has counted the step of this call and checked its
+/// nesting, as for the typed interpreter (`tir::run::Interpreter::call`); the counters
+/// carry in and back out the same way.
+pub fn run(
+    code: &TypedCode,
+    entry: SymbolId,
+    args: &[u64],
+    stack: &mut Stack,
+    counters: &mut Counters,
+) -> Result<u64, Stopped> {
+    assert!(
+        stack.size() >= code.stack_size(),
+        "the stack is smaller than the code needs"
+    );
+    let (f, address) = code.func(entry);
+    let mut regs = [0u64; 16];
+    let (mut x, mut d) = (0, 8);
+    for (&kind, &w) in f.params.iter().zip(args) {
+        match kind {
+            Kind::Unit => {}
+            Kind::F64 => {
+                regs[d] = w;
+                d += 1;
+            }
+            _ => {
+                regs[x] = w;
+                x += 1;
+            }
+        }
+    }
+    let mut cx = Context::new(
+        regs,
+        counters.max_steps - counters.steps,
+        MAX_FRAMES.saturating_sub(counters.depth) as u64,
+        code.sites(),
+        counters.max_steps,
+    );
+    // SAFETY: `TypedCode::build` generated the stub and the function, `code` keeps their
+    // mapping alive for the call, and the stack holds at least `code.stack_size()`
+    // bytes, checked above.
+    let stopped = unsafe { call(code.enter(), address, &mut cx, stack) };
+    if let Some(payload) = cx.rust.panic.take() {
+        resume_unwind(payload);
+    }
+    counters.steps = counters.max_steps - cx.steps_left;
+    if stopped != 0 {
+        let stop = cx
+            .rust
+            .stop
+            .take()
+            .expect("the code stops only after recording the error");
+        counters.steps += stop.past_limit as u64;
+        return Err(stop);
+    }
+    Ok(match f.ret {
+        Kind::F64 => cx.result_d,
+        Kind::Unit => 0,
+        _ => cx.result_x,
+    })
 }
 
 #[cfg(test)]
@@ -163,7 +439,7 @@ mod tests {
                 a.fmov(D(0), D(k));
                 a.ret();
             });
-            let mut cx = Context::new(args, 7, 9);
+            let mut cx = Context::new(args, 7, 9, &[], 0);
             assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
             assert_eq!(cx.result_x, 100 + k as u64, "{k}");
             assert_eq!(f64::from_bits(cx.result_d), 8.5 + k as f64, "{k}");
@@ -182,7 +458,7 @@ mod tests {
             a.ret();
         });
         let mut stack = Stack::new(1 << 16).unwrap();
-        let mut cx = Context::new([0; 16], 10, 20);
+        let mut cx = Context::new([0; 16], 10, 20, &[], 0);
         let address = &cx as *const Context as u64;
         assert_eq!(run(&mem, start, &mut cx, &mut stack), 1);
         assert_eq!((cx.steps_left, cx.calls_left), (7, 21));
@@ -208,7 +484,7 @@ mod tests {
             a.add_imm_lsl12(SP, SP, 256);
             a.ret();
         });
-        let mut cx = Context::new([0; 16], 0, 0);
+        let mut cx = Context::new([0; 16], 0, 0, &[], 0);
         assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
         let sp = cx.result_x;
         assert!(

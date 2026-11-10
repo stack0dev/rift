@@ -220,6 +220,11 @@ impl Asm {
         self.put(0x9E67_0000 | x(xn) << 5 | d(dd));
     }
 
+    /// `fmov xd, dn`: the bits of `dn` into `xd`.
+    pub fn fmov_to_x(&mut self, xd: X, dn: D) {
+        self.put(0x9E66_0000 | d(dn) << 5 | x(xd));
+    }
+
     // ---- Integer arithmetic ----
 
     /// `adds rd, rn, rm`.
@@ -287,6 +292,7 @@ impl Asm {
     }
 
     /// `add rd, rn, #imm, lsl #12`: adds `imm * 4096`.
+    #[cfg(test)]
     pub fn add_imm_lsl12(&mut self, rd: X, rn: X, imm: u32) {
         assert!(imm < 4096, "the immediate does not fit in the instruction");
         self.put(0x9140_0000 | imm << 10 | x(rn) << 5 | x(rd));
@@ -448,6 +454,9 @@ mod tests {
         assert_eq!(one(|a| a.movk(X(28), 0xffff, 2)), [0xf2dffffc]); // movk x28, #0xffff, lsl #32
         assert_eq!(one(|a| a.fmov_from_x(D(3), X(12))), [0x9e670183]); // fmov d3, x12
         assert_eq!(one(|a| a.fmov_from_x(D(31), X(28))), [0x9e67039f]); // fmov d31, x28
+        assert_eq!(one(|a| a.fmov_to_x(X(17), D(3))), [0x9e660071]); // fmov x17, d3
+        assert_eq!(one(|a| a.fmov_to_x(X(16), D(31))), [0x9e6603f0]); // fmov x16, d31
+        assert_eq!(one(|a| a.fmov_to_x(X(0), D(8))), [0x9e660100]); // fmov x0, d8
         assert_eq!(one(|a| a.mov(X(9), X(0))), [0xaa0003e9]); // mov x9, x0
         assert_eq!(one(|a| a.mov(X(28), X(1))), [0xaa0103fc]); // mov x28, x1
         assert_eq!(one(|a| a.fmov(D(8), D(2))), [0x1e604048]); // fmov d8, d2

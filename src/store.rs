@@ -5,7 +5,8 @@
 //! Definitions are identified by a stable `SymbolId`. Renaming a definition keeps its id.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::ast::{Def, DefKind, Ident, Shape};
@@ -18,6 +19,7 @@ use crate::diag::{Diag, Edit, Repair, is_error, is_lint};
 use crate::r#gen::Generator;
 use crate::host::Host;
 use crate::lexer::Fnv;
+use crate::native;
 use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
 use crate::span::{Span, count_newlines, line_col};
@@ -274,6 +276,12 @@ pub struct Workspace {
     /// The typed form per definition (`tir::lower`), built on first use and dropped with
     /// the bytecode. `Err` says why the definition is not a number function by itself.
     typed: Vec<OnceLock<Result<tir::Func, String>>>,
+    /// Machine code for the call graph of each number function, with the key of the
+    /// definitions it was built from; see `typed_code`. `None` when the graph has no
+    /// machine code.
+    typed_code: Mutex<HashMap<SymbolId, KeyedCode>>,
+    /// How many times `typed_code` built a graph's code.
+    typed_code_builds: AtomicU64,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
     /// every definition.
     with_diags: std::collections::BTreeSet<SymbolId>,
@@ -296,6 +304,9 @@ pub struct Workspace {
 }
 
 type NameKey = (ModuleId, Box<str>);
+
+/// The key of the definitions a graph's machine code was built from, and the code.
+type KeyedCode = (u64, Option<Arc<native::TypedCode>>);
 
 fn name_key(h: &Header) -> NameKey {
     (h.module, h.name.clone())
@@ -412,6 +423,8 @@ impl Workspace {
             name_sets_body: HashMap::new(),
             code: Vec::new(),
             typed: Vec::new(),
+            typed_code: Mutex::new(HashMap::new()),
+            typed_code_builds: AtomicU64::new(0),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
@@ -1011,6 +1024,51 @@ impl Workspace {
         cell.get_or_init(|| tir::lower(self, id))
             .as_ref()
             .map_err(String::as_str)
+    }
+
+    /// The machine code of the call graph of number function `entry`: `graph` holds
+    /// `entry` and every function it can call, as `tir::NumberFunctions::graph` gives
+    /// them. The code is built once and kept. It is keyed like example results, by a
+    /// hash of the text of every definition in the graph, and the key is checked on
+    /// each call, because a callee's edit does not drop its callers' typed forms.
+    /// `None` when the graph has no machine code (`native::TypedCode::build`).
+    pub fn typed_code(
+        &self,
+        entry: SymbolId,
+        graph: &[&tir::Func],
+    ) -> Option<Arc<native::TypedCode>> {
+        let key = {
+            use std::hash::Hasher;
+            let mut funcs: Vec<&tir::Func> = graph.to_vec();
+            funcs.sort_by_key(|f| f.symbol);
+            let mut h = Fnv::new();
+            for f in funcs {
+                h.write(&f.symbol.to_le_bytes());
+                h.write(f.name.as_bytes());
+                h.write(&[0]);
+                h.write(f.text.as_bytes());
+                h.write(&[0]);
+            }
+            h.finish()
+        };
+        let mut cache = self
+            .typed_code
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((k, code)) = cache.get(&entry)
+            && *k == key
+        {
+            return code.clone();
+        }
+        self.typed_code_builds.fetch_add(1, Ordering::Relaxed);
+        let code = native::TypedCode::build(graph).map(Arc::new);
+        cache.insert(entry, (key, code.clone()));
+        code
+    }
+
+    /// How many times this workspace built the machine code of a call graph.
+    pub fn typed_code_builds(&self) -> u64 {
+        self.typed_code_builds.load(Ordering::Relaxed)
     }
 
     /// Bytecode for a function with a body, compiled on first use. The workspace must

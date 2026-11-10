@@ -1,11 +1,13 @@
 //! Native code on arm64 macOS. Everywhere else the interpreter runs everything.
 //!
-//! Two kinds of native code exist. Number loops (`loops.rs`) run loops whose body is
+//! Three kinds of native code exist. Number loops (`loops.rs`) run loops whose body is
 //! only typed number instructions. Function code (`func.rs`, `rt.rs`) runs every
 //! instruction of a chunk: jumps are machine jumps, the typed number instructions are
 //! inline, and every other instruction is a call of a runtime function that runs it on
 //! the `Machine` with the interpreter's own code. Both use the same code for the typed
-//! number instructions (`num.rs`).
+//! number instructions (`num.rs`). Typed code (`typed.rs`, `regs.rs`, `typed_rt.rs`) is
+//! a call graph of number functions built from the typed form (`src/tir/`), with values
+//! in registers and frame slots, real calls, and its own stack.
 //!
 //! A number loop never reads or writes a `Value`. The interpreter copies the loop's
 //! slots into an array of 64-bit words, calls the code, and copies the written slots
@@ -44,38 +46,41 @@ pub struct Exit {
 pub mod depth;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-#[allow(dead_code)]
 mod arm64;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod func;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod loops;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-#[allow(dead_code)]
 mod mem;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod num;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-mod rt;
-// Plan 041 step 2: the stub and the stack, used by code generation from step 3.
+mod regs;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-#[allow(dead_code)]
+mod rt;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod typed;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-#[allow(dead_code)]
 mod typed_rt;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use func::FuncCode;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use loops::{Loop, Loops, loop_ends};
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use mem::Stack;
 #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
 pub(crate) use mem::tests::limit_mappings;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use rt::run_functions;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use typed::TypedCode;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use typed_rt::{Stopped, run as run_typed};
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-pub use none::{FuncCode, Loop, Loops, run_functions};
+pub use none::{FuncCode, Loop, Loops, Stack, Stopped, TypedCode, run_functions, run_typed};
 
 /// No native code on this platform: no chunk has a native loop or function code.
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
@@ -104,6 +109,57 @@ mod none {
         pub fn run(&self, _slots: &mut [u64], _budget: u64) -> Exit {
             match self.never {}
         }
+    }
+
+    /// Never built: number functions run in the typed interpreter.
+    pub struct TypedCode {
+        never: std::convert::Infallible,
+    }
+
+    impl TypedCode {
+        pub fn build(_graph: &[&crate::tir::Func]) -> Option<TypedCode> {
+            None
+        }
+
+        pub fn stack_size(&self) -> usize {
+            match self.never {}
+        }
+    }
+
+    pub struct Stack {
+        never: std::convert::Infallible,
+    }
+
+    impl Stack {
+        pub fn new(_size: usize) -> Option<Stack> {
+            None
+        }
+
+        pub fn size(&self) -> usize {
+            match self.never {}
+        }
+    }
+
+    pub struct Stopped {
+        pub message: String,
+        pub count: usize,
+        never: std::convert::Infallible,
+    }
+
+    impl Stopped {
+        pub fn frame(&self, _i: usize) -> (crate::check::SymbolId, crate::span::Span) {
+            match self.never {}
+        }
+    }
+
+    pub fn run_typed(
+        code: &TypedCode,
+        _entry: crate::check::SymbolId,
+        _args: &[u64],
+        _stack: &mut Stack,
+        _counters: &mut crate::tir::run::Counters,
+    ) -> Result<u64, Stopped> {
+        match code.never {}
     }
 
     #[derive(Debug)]

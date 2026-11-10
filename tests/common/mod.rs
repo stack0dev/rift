@@ -1227,6 +1227,7 @@ effects { io }
             }
             let (o, stats) = agree_main(m, &ws, Some(5000), &format!("program {n}:\n{src}"));
             total.typed_entries += stats.typed_entries;
+            total.machine_entries += stats.machine_entries;
             // `main` calls the functions in order and stops at the first error.
             called += match &o.result {
                 Ok(_) => count,
@@ -1239,8 +1240,8 @@ effects { io }
             }
         }
         println!(
-            "functions: {functions}, number functions: {qualify}; calls: {called}, to number functions: {}",
-            total.typed_entries
+            "functions: {functions}, number functions: {qualify}; calls: {called}, to number functions: {}, as machine code: {}",
+            total.typed_entries, total.machine_entries
         );
         println!(
             "ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}"

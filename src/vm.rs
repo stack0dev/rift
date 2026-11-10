@@ -83,16 +83,20 @@ pub enum Native {
     /// The interpreter as in `Off`, with number functions in the typed interpreter
     /// (`tir::run`). It is the reference for machine code built from the typed form.
     Tir,
+    /// As `Tir`, with number functions as machine code built from the typed form
+    /// (`native::TypedCode`) where their call graph has it.
+    Typed,
 }
 
 impl Native {
-    /// The mode named `off`, `loops`, `functions`, or `tir`.
+    /// The mode named `off`, `loops`, `functions`, `tir`, or `typed`.
     pub fn parse(name: &str) -> Option<Native> {
         match name {
             "off" => Some(Native::Off),
             "loops" => Some(Native::Loops),
             "functions" => Some(Native::Functions),
             "tir" => Some(Native::Tir),
+            "typed" => Some(Native::Typed),
             _ => None,
         }
     }
@@ -108,7 +112,7 @@ impl Native {
             };
             value.to_str().and_then(Native::parse).unwrap_or_else(|| {
                 eprintln!(
-                    "rift: RIFT_NATIVE is `{}`, which is not off, loops, functions, or tir; using loops",
+                    "rift: RIFT_NATIVE is `{}`, which is not off, loops, functions, tir, or typed; using loops",
                     value.to_string_lossy()
                 );
                 Native::Loops
@@ -142,8 +146,11 @@ pub struct Stats {
     pub native_entries: u64,
     /// How many steps the run counted: backward jumps, calls, and prelude calls.
     pub steps: u64,
-    /// How many calls went from the bytecode interpreter to the typed interpreter.
+    /// How many calls went from the bytecode interpreter to a number function, in the
+    /// typed interpreter or as machine code.
     pub typed_entries: u64,
+    /// How many of those ran as machine code.
+    pub machine_entries: u64,
 }
 
 /// One call's place on the value stack. Its slots start at `base`: the locals, then
@@ -972,6 +979,38 @@ fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
     })
 }
 
+/// How a number call stopped the program: the message and the typed frames, innermost
+/// first.
+enum Frames {
+    /// From the typed interpreter, with every frame.
+    Typed(tir::run::Stop),
+    /// From machine code, with the frames `shortened_trap` reports.
+    Machine(native::Stopped),
+}
+
+impl Frames {
+    fn message(&self) -> &str {
+        match self {
+            Frames::Typed(stop) => &stop.message,
+            Frames::Machine(stop) => &stop.message,
+        }
+    }
+
+    fn count(&self) -> usize {
+        match self {
+            Frames::Typed(stop) => stop.frames.len(),
+            Frames::Machine(stop) => stop.count,
+        }
+    }
+
+    fn get(&self, i: usize) -> (SymbolId, Span) {
+        match self {
+            Frames::Typed(stop) => stop.frames[i],
+            Frames::Machine(stop) => stop.frame(i),
+        }
+    }
+}
+
 /// What a run keeps for native code: the slot array, reused for each entry, and how many
 /// times the run entered native code.
 #[derive(Default)]
@@ -1054,6 +1093,7 @@ pub fn run_with_stats(
         native_entries: m.native_run.entries,
         steps: m.steps,
         typed_entries: m.typed.as_ref().map_or(0, |t| t.entries),
+        machine_entries: m.typed.as_ref().map_or(0, |t| t.machine_entries),
     };
     (result, stats)
 }
@@ -1112,20 +1152,57 @@ pub struct Machine<'w, 'h> {
     /// The address of the current frame's slot 0, as a number. Function code loads it
     /// into a register (`FRAME_ADDRESS_OFFSET`); `sync_frame_address` keeps it right.
     frame_address: usize,
-    /// The typed interpreter's state in `tir` mode, else `None`. Boxed, so it adds one
-    /// word to `Machine`.
+    /// The state for number functions in `tir` and `typed` mode, else `None`. Boxed, so
+    /// it adds one word to `Machine`.
     typed: Option<Box<Typed<'w>>>,
 }
 
-/// What a run in `tir` mode keeps for the typed interpreter.
+/// What a run in `tir` or `typed` mode keeps for number functions.
 struct Typed<'w> {
     numbers: tir::NumberFunctions<'w>,
     interpreter: tir::run::Interpreter<'w>,
+    /// Whether number functions run as machine code where they have it (`typed` mode).
+    machine: bool,
+    /// The machine code of each number function's call graph, by symbol, found the first
+    /// time the run calls it: `Some(None)` when the graph has none.
+    code: Vec<Option<Option<std::sync::Arc<native::TypedCode>>>>,
+    /// The stack machine code runs on, made the first time the run needs it and reused
+    /// for every call after.
+    stack: Option<native::Stack>,
     /// The error of the typed call that stopped the program, with the bytecode frames
     /// of its callers, until `Machine::trap` reports it.
     pending: Option<Trap>,
-    /// How many calls went from the bytecode interpreter to the typed interpreter.
+    /// How many calls went from the bytecode interpreter to a number function.
     entries: u64,
+    /// How many of those ran as machine code.
+    machine_entries: u64,
+}
+
+impl Typed<'_> {
+    /// The machine code for a call of number function `f`, with a stack large enough
+    /// for it, or `None` when the call runs in the typed interpreter.
+    fn machine_code(
+        &mut self,
+        ws: &Workspace,
+        f: &tir::Func,
+    ) -> Option<(std::sync::Arc<native::TypedCode>, &mut native::Stack)> {
+        if !self.machine {
+            return None;
+        }
+        let id = f.symbol as usize;
+        if self.code.len() <= id {
+            self.code.resize(id + 1, None);
+        }
+        let numbers = &self.numbers;
+        let code = self.code[id]
+            .get_or_insert_with(|| ws.typed_code(f.symbol, &numbers.graph(f.symbol)))
+            .clone()?;
+        let size = code.stack_size();
+        if self.stack.as_ref().is_none_or(|s| s.size() < size) {
+            self.stack = native::Stack::new(size);
+        }
+        Some((code, self.stack.as_mut()?))
+    }
 }
 
 /// Where `Machine::frame_address` is inside a `Machine`, for function code.
@@ -1182,12 +1259,16 @@ impl<'w, 'h> Machine<'w, 'h> {
             native_run: NativeRun::default(),
             error_path: None,
             frame_address,
-            typed: (limits.native == Native::Tir).then(|| {
+            typed: matches!(limits.native, Native::Tir | Native::Typed).then(|| {
                 Box::new(Typed {
                     numbers: tir::NumberFunctions::new(ws),
                     interpreter: tir::run::Interpreter::default(),
+                    machine: limits.native == Native::Typed,
+                    code: Vec::new(),
+                    stack: None,
                     pending: None,
                     entries: 0,
+                    machine_entries: 0,
                 })
             }),
         })
@@ -1563,17 +1644,18 @@ impl<'w, 'h> Machine<'w, 'h> {
         self.typed.as_mut()?.numbers.get(func)
     }
 
-    /// Runs number function `f` in the typed interpreter on the operands from `from` to
-    /// the top, which it takes, and puts the result at `result`, the new top. The steps
-    /// and the nested calls carry over in both directions. When the program stops, the
-    /// error gets the bytecode frames of the callers outside the typed ones, and waits in
+    /// Runs number function `f` on the operands from `from` to the top, which it takes,
+    /// and puts the result at `result`, the new top. It runs as machine code in `typed`
+    /// mode when its call graph has it, and else in the typed interpreter. The steps and
+    /// the nested calls carry over in both directions. When the program stops, the error
+    /// gets the bytecode frames of the callers outside the typed ones, and waits in
     /// `Typed::pending` for `trap`.
     #[inline(never)]
     fn call_typed(&mut self, f: &'w tir::Func, from: usize, result: usize) -> Result<(), String> {
         let mut typed = self
             .typed
             .take()
-            .expect("only `tir` mode calls the typed interpreter");
+            .expect("only `tir` and `typed` mode call number functions");
         typed.entries += 1;
         let args: Vec<u64> = self.stack[from..self.cur.top]
             .iter_mut()
@@ -1586,21 +1668,32 @@ impl<'w, 'h> Machine<'w, 'h> {
             // The bytecode frames and the callee's.
             depth: self.frames.len() + 2,
         };
-        let numbers = &typed.numbers;
-        let outcome = typed
-            .interpreter
-            .call(f, &args, &|id| numbers.func(id), &mut counters);
+        let outcome = match typed.machine_code(self.ws, f) {
+            Some((code, stack)) => {
+                let r = native::run_typed(&code, f.symbol, &args, stack, &mut counters);
+                typed.machine_entries += 1;
+                r.map_err(Frames::Machine)
+            }
+            None => {
+                let numbers = &typed.numbers;
+                let r = typed
+                    .interpreter
+                    .call(f, &args, &|id| numbers.func(id), &mut counters);
+                r.map_err(Frames::Typed)
+            }
+        };
         self.steps = counters.steps;
         let out = match outcome {
             Ok(word) => {
                 self.push(tir::run::value(f.ret, word));
                 Ok(())
             }
-            Err(stop) => {
-                let (inner, n) = (stop.frames.len(), self.frames.len());
-                let trap = shortened_trap(stop.message.clone(), inner + n + 1, |i| {
+            Err(frames) => {
+                let (inner, n) = (frames.count(), self.frames.len());
+                let message = frames.message().to_string();
+                let trap = shortened_trap(message.clone(), inner + n + 1, |i| {
                     if i < inner {
-                        stop.frames[i]
+                        frames.get(i)
                     } else if i == inner {
                         at(&self.cur)
                     } else {
@@ -1608,7 +1701,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                     }
                 });
                 typed.pending = Some(trap);
-                Err(stop.message)
+                Err(message)
             }
         };
         self.typed = Some(typed);

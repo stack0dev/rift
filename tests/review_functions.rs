@@ -679,7 +679,7 @@ fn rift_run_takes_the_native_mode_and_refuses_the_old_flag() {
             .output()
             .unwrap()
     };
-    let outputs: Vec<_> = ["off", "loops", "functions"]
+    let outputs: Vec<_> = ["off", "loops", "functions", "tir", "typed"]
         .into_iter()
         .map(|mode| run(&["--native", mode]))
         .collect();
@@ -691,7 +691,7 @@ fn rift_run_takes_the_native_mode_and_refuses_the_old_flag() {
     assert_eq!(bad.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&bad.stderr)
-            .contains("--native takes off, loops, functions, or tir"),
+            .contains("--native takes off, loops, functions, tir, or typed"),
     );
     let old = run(&["--no-native"]);
     assert_eq!(old.status.code(), Some(2));

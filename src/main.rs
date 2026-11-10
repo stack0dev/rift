@@ -66,8 +66,9 @@ Commands:
       --replay FILE   Replay a trace: effects return recorded results
       --max-steps N   Stop after N loop passes and calls
       --native MODE   Run the program with native code: off, loops (the
-                      default), functions, or tir (number functions in
-                      the typed interpreter)
+                      default), functions, tir (number functions in
+                      the typed interpreter), or typed (number
+                      functions as machine code)
       --json          Print a run-time error as JSON on stderr
   mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
                       (starts the project's daemon if needed)
@@ -446,7 +447,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         },
         native: match args.value("native") {
             Some(name) => Native::parse(name).ok_or_else(|| {
-                format!("--native takes off, loops, functions, or tir, not `{name}`")
+                format!("--native takes off, loops, functions, tir, or typed, not `{name}`")
             })?,
             None => Native::from_env(),
         },
