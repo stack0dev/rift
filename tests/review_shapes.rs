@@ -566,7 +566,7 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
     let mut without = Vec::new();
     for (name, ws) in entry_programs() {
         let entry = vm::find_entry(&ws, None).unwrap();
-        let numbers = rift::tir::NumberFunctions::new(&ws);
+        let numbers = rift::tir::Qualified::new(&ws);
         numbers.entry(entry).expect("the entry qualifies");
         let graph = numbers.graph(entry);
         let lambdas: usize = graph.iter().map(|f| f.lambdas.len()).sum();
@@ -586,7 +586,7 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
         &std::fs::read_to_string(manifest("examples/shop.rift")).unwrap(),
     )]);
     let remove_one = ws.lookup("shop", "remove_one").unwrap();
-    let numbers = rift::tir::NumberFunctions::new(&ws);
+    let numbers = rift::tir::Qualified::new(&ws);
     let f = (numbers.entry(remove_one))
         .expect("`remove_one` qualifies")
         .func;

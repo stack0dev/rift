@@ -507,11 +507,6 @@ fn a_main_that_makes_and_calls_function_values_agrees() {
     let ws = workspace(&[("t.rift", &program(&values::mixed()))]);
     assert_eq!(qualifies(&ws, "make_adder"), Ok(()));
     assert_eq!(qualifies(&ws, "sum_with"), Ok(()));
-    let calls = |name: &str| rift::tir::calls_values(&ws, ws.lookup("t", name).unwrap());
-    assert_eq!(calls("make_adder"), Ok(false));
-    assert_eq!(calls("sum_with"), Ok(true));
-    let fold = ws.lookup("prelude", "list_fold").unwrap();
-    assert_eq!(rift::tir::calls_values(&ws, fold), Ok(true));
     for m in [M, T] {
         let (o, stats) = agree_typed(m, &ws, None, "mixed");
         assert_eq!(o.output, values::MIXED_OUTPUT);

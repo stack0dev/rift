@@ -23,7 +23,8 @@
 
 use std::collections::HashMap;
 
-use super::{Answer, Builtin, Const, End, Func, Kind, NumberFunctions, Op, Start, Target, Val};
+use super::qualify::calls_a_value;
+use super::{Answer, Builtin, Const, End, Func, Kind, Op, Qualified, Start, Target, Val};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
@@ -83,7 +84,7 @@ pub struct Env<'a, 'w> {
     pub host: &'a mut dyn Host,
     /// The typed forms of this run. The function called and everything it can call are
     /// decided already.
-    pub numbers: &'a NumberFunctions<'w>,
+    pub numbers: &'a Qualified<'w>,
     pub counters: Counters,
     /// Runs calls that enter a graph of number functions, in `typed` mode.
     pub machine: Option<&'a mut MachineCall<'a, 'w>>,
@@ -507,7 +508,7 @@ impl Program {
     pub(super) fn new(ws: &Workspace, answer: &Answer) -> Program {
         let graph = answer.funcs(ws);
         let lines = answer.lines(ws);
-        let calls_values = answer.calls_values();
+        let graph_calls_a_value = graph.iter().chain(&lines).any(|f| calls_a_value(f));
         let first = graph[0].symbol;
         // Whether a function's own graph holds only numbers. The first function's answer
         // is `answer`'s: for tests, the graph of the definition's own form.
@@ -522,7 +523,7 @@ impl Program {
         let first_callees = answer.first_callees(ws);
         let mut index = HashMap::with_capacity(graph.len());
         let mut targets = Targets::default();
-        if calls_values {
+        if graph_calls_a_value {
             let symbols = ws.headers.len();
             targets.named.resize(symbols, NONE);
             targets.lambdas.resize(symbols, NONE);
@@ -531,7 +532,7 @@ impl Program {
         for f in &graph {
             let s = f.symbol;
             index.insert(s, next);
-            if calls_values {
+            if graph_calls_a_value {
                 targets.named[s as usize] = next;
                 if !f.lambdas.is_empty() {
                     targets.lambdas[s as usize] = next + 1;

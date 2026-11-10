@@ -1,7 +1,6 @@
 //! Which functions run in the typed form. Every checked function with a body has a
 //! typed form (`lower`), so a function qualifies when it has one: every function it can
-//! call has one too. The name `NumberFunctions` dates from when the typed form held only
-//! numbers.
+//! call has one too.
 //!
 //! A function's own typed form is kept with its bytecode and dropped under the same
 //! rule. A caller's typed form is not dropped when only a callee's body changes, so the
@@ -19,17 +18,10 @@
 //! that graph's code once for all the lines, and a run of the definition never builds it.
 //!
 //! A call of a function value (`Op::CallValue`) can reach any function value, so its
-//! target is not known where the call is written. Two rules keep every target typed:
-//!
-//! 1. `Func::callees` lists every function a typed function or its function values name
-//!    in `Op::FuncRef`, so every function value a typed function can make has its target
-//!    in the graph.
-//! 2. A graph that calls a function value is used only in a run whose entry is typed
-//!    (`NumberFunctions::entry`). No bytecode runs then, so every function value was made
-//!    by a typed function, and by rule 1 its target is typed. In a run whose entry is
-//!    bytecode, such a function runs as bytecode. A typed function that only makes or
-//!    passes function values has no such limit: bytecode can call the values it makes,
-//!    because the typed form and bytecode hold the same `Value::Func`.
+//! target is not known where the call is written. `Func::callees` lists every function a
+//! typed function or its function values name in `Op::FuncRef`, so every function value
+//! a typed function can make has its target in the graph. A run in the typed form runs
+//! no bytecode, so every function value it calls was made by a typed function.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,9 +46,8 @@ pub struct Answer {
     symbol: SymbolId,
     /// Whether this is the answer for the tests of `symbol`.
     tests: bool,
-    /// `None` when the function has no typed form. Else whether the graph calls a
-    /// function value (rule 2 above).
-    calls_values: Option<bool>,
+    /// Whether the function and every function it can call have a typed form.
+    qualifies: bool,
     /// Whether every function of the graph of `symbol`'s own form holds only numbers,
     /// `Bool`, and `Unit`.
     numbers: bool,
@@ -70,11 +61,11 @@ pub struct Answer {
 }
 
 impl Answer {
-    fn new(symbol: SymbolId, calls_values: Option<bool>, numbers: bool) -> Answer {
+    fn new(symbol: SymbolId, qualifies: bool, numbers: bool) -> Answer {
         Answer {
             symbol,
             tests: false,
-            calls_values,
+            qualifies,
             numbers,
             lines_numbers: false,
             graph: OnceLock::new(),
@@ -85,13 +76,7 @@ impl Answer {
 
     /// Whether the function and every function it can call have a typed form.
     pub fn qualifies(&self) -> bool {
-        self.calls_values.is_some()
-    }
-
-    /// Whether the graph calls a function value, so that it runs in the typed form only
-    /// in a run whose entry does.
-    pub fn calls_values(&self) -> bool {
-        self.calls_values == Some(true)
+        self.qualifies
     }
 
     /// Whether every function of the graph holds only numbers, `Bool`, and `Unit`. For
@@ -338,7 +323,7 @@ impl Answers {
         // Each answer, and the cell it goes in.
         let answers: Vec<(Answer, bool)> = match reached {
             Err(_) => {
-                let mut a = Answer::new(id, None, false);
+                let mut a = Answer::new(id, false, false);
                 a.tests = for_tests;
                 vec![(a, for_tests)]
             }
@@ -348,23 +333,17 @@ impl Answers {
                 if let Root::Tests(id, _) = root {
                     graph[0] = typed(ws, id);
                 }
-                let calls = calls_values_in(&graph);
                 let numbers = numbers_in(&graph);
-                let mut answers: Vec<(Answer, bool)> = (graph.iter().zip(&calls).zip(&numbers))
-                    .map(|((f, &c), &n)| (Answer::new(f.symbol, Some(c), n), false))
+                let mut answers: Vec<(Answer, bool)> = (graph.iter().zip(&numbers))
+                    .map(|(f, &n)| (Answer::new(f.symbol, true, n), false))
                     .collect();
                 if let Root::Tests(_, t) = root {
                     let at: HashMap<SymbolId, usize> = (graph.iter().enumerate())
                         .map(|(i, f)| (f.symbol, i))
                         .collect();
-                    let lines_call = (t.parts())
-                        .chain(&t.owner.lambdas[t.first_line_lambda..])
-                        .any(calls_a_value);
-                    let callees_call = t.callees.iter().any(|c| calls[at[&c.symbol]]);
                     let callees_numbers = t.callees.iter().all(|c| numbers[at[&c.symbol]]);
                     let first = &mut answers[0].0;
                     first.tests = true;
-                    first.calls_values = Some(calls[0] || lines_call || callees_call);
                     first.lines_numbers = callees_numbers && t.parts().all(|p| !p.holds_owned());
                     answers[0].1 = true;
                 }
@@ -388,14 +367,16 @@ impl Answers {
     }
 }
 
-/// The functions of one run that qualify, from the workspace's `Answers`.
-pub struct NumberFunctions<'w> {
+/// The functions of a workspace that qualify, with their typed forms and the answers
+/// for their graphs, read from the workspace's `Answers`. A run in the typed form starts
+/// at one of them (`entry`, `tests_entry`) and looks up the functions it calls here.
+pub struct Qualified<'w> {
     ws: &'w Workspace,
 }
 
-impl<'w> NumberFunctions<'w> {
-    pub fn new(ws: &'w Workspace) -> NumberFunctions<'w> {
-        NumberFunctions { ws }
+impl<'w> Qualified<'w> {
+    pub fn new(ws: &'w Workspace) -> Qualified<'w> {
+        Qualified { ws }
     }
 
     /// The start of a run whose entry is function `id`, when it qualifies. The whole run
@@ -453,15 +434,6 @@ pub fn qualifies(ws: &Workspace, id: SymbolId) -> Result<(), String> {
     reach(ws, Root::Func(f), &mut Vec::new()).map(|_| ())
 }
 
-/// Whether the graph of function `id`, which qualifies, calls a function value, so that
-/// it runs in the typed form only in a run whose entry does; if it does not qualify,
-/// why.
-pub fn calls_values(ws: &Workspace, id: SymbolId) -> Result<bool, String> {
-    let f = ws.typed(id)?;
-    let funcs = reach(ws, Root::Func(f), &mut Vec::new())?;
-    Ok(calls_values_in(&funcs)[0])
-}
-
 /// For each function of a call graph, whether every function it can call, and itself,
 /// holds only numbers, `Bool`, and `Unit`: machine code can run such a graph. `graph`
 /// holds every function each of them can call.
@@ -486,35 +458,11 @@ fn numbers_in(graph: &[&Func]) -> Vec<bool> {
     numbers
 }
 
-/// Whether `f` itself has an `Op::CallValue`.
-fn calls_a_value(f: &Func) -> bool {
-    (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::CallValue { .. }))
-}
-
-/// For each function of a call graph, whether it or a function it can call has an
-/// `Op::CallValue`, in itself or in one of its function values. `graph` holds every
-/// function each of them can call; its first is the function the graph is of.
-fn calls_values_in(graph: &[&Func]) -> Vec<bool> {
-    let at: HashMap<SymbolId, usize> = graph
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.symbol, i))
-        .collect();
-    let own = |f: &Func| std::iter::once(f).chain(&f.lambdas).any(calls_a_value);
-    let mut calls: Vec<bool> = graph.iter().map(|f| own(f)).collect();
-    // A function calls a function value when a callee does; repeat until no answer
-    // changes.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (i, f) in graph.iter().enumerate() {
-            if !calls[i] && f.callees.iter().any(|c| calls[at[&c.symbol]]) {
-                calls[i] = true;
-                changed = true;
-            }
-        }
-    }
-    calls
+/// Whether `f` or one of its function values has an `Op::CallValue`.
+pub(super) fn calls_a_value(f: &Func) -> bool {
+    std::iter::once(f).chain(&f.lambdas).any(|f| {
+        (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::CallValue { .. }))
+    })
 }
 
 /// Where a walk of a call graph starts: a function's typed form, or the tests of a

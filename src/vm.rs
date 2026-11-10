@@ -1305,7 +1305,7 @@ pub struct Machine<'w, 'h> {
 
 /// What a run in `tir` or `typed` mode keeps for the typed form.
 struct Typed<'w> {
-    numbers: tir::NumberFunctions<'w>,
+    numbers: tir::Qualified<'w>,
     /// Where the run starts, until `run` starts it.
     entry: Option<tir::Start<'w>>,
     interpreter: tir::run::Interpreter,
@@ -1365,9 +1365,9 @@ fn wrong_count(takes: usize, given: usize) -> Trap {
 
 impl<'w, 'h> Machine<'w, 'h> {
     /// A machine about to run `entry` with `args`. In `tir` and `typed` mode the whole
-    /// run is in the typed form: the entry's (`NumberFunctions::entry`), or, for a part
+    /// run is in the typed form: the entry's (`Qualified::entry`), or, for a part
     /// of the tests of a definition (`Workspace::test_entry`), the tests'
-    /// (`NumberFunctions::tests_entry`), and no function's bytecode is built. In `off`
+    /// (`Qualified::tests_entry`), and no function's bytecode is built. In `off`
     /// mode the machine is about to run the first instruction of the entry's bytecode, as
     /// `new_bytecode` makes it.
     ///
@@ -1383,7 +1383,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         if limits.native == Native::Off {
             return Machine::new_bytecode(ws, entry, args, host, limits);
         }
-        let numbers = tir::NumberFunctions::new(ws);
+        let numbers = tir::Qualified::new(ws);
         let start = match ws.test_entry(entry) {
             Some((owner, line)) => numbers.tests_entry(owner, line).unwrap_or_else(|| {
                 panic!(
