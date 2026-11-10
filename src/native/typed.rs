@@ -1,5 +1,5 @@
 //! Machine code built from the typed form (`src/tir/`), for a call graph of functions
-//! whose values are all `I64`, `F64`, `Bool`, `Unit`, or owned values.
+//! whose values are all integers, `F64`, `Bool`, `Unit`, or owned values.
 //!
 //! All functions of one graph are compiled together into one mapping, so a call is a
 //! `bl` to a known place. A function follows the arm64 calling convention: integer and
@@ -11,7 +11,8 @@
 //! `x21` the calls that may still start, and `x22` the stop flag, which is zero while
 //! the program runs. `x18` is never used.
 //!
-//! Rift's rules: integer arithmetic uses the checked sequences of `num.rs`; a `Step`
+//! Rift's rules: `I64` arithmetic uses the checked sequences of `num.rs`, and the other
+//! integer kinds the checked sequences of `FnGen::int_arith`; a `Step`
 //! stops the program when `x20` is zero and else subtracts one; a call stops it when
 //! `x21` is zero, else subtracts one, calls, and adds one back, then tests `x22`. A
 //! check that fails branches to an out-of-line block that calls `rt_stop` with its
@@ -48,7 +49,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::arm64::{Asm, Cond, D, INDEX_LIMIT, Label, SP, X, XZR};
+use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Label, SP, X, XZR};
 use super::mem::{ExecMem, TypedEnter};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Loc};
@@ -377,25 +378,26 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
         .collect()
 }
 
-/// Whether machine code can run `f`, a function or a function value: every value is
-/// `I64`, `F64`, `Bool`, `Unit`, or an owned value, and at most eight arguments go in
-/// each kind of register, where an owned argument takes an integer register. A function
-/// value's parameters are its declared parameters and its captures. A graph with a
-/// function that does not fit runs in the typed interpreter.
+/// Whether machine code can run `f`, a function or a function value: at most eight
+/// arguments go in each kind of register, where an integer, a `Bool`, and an owned
+/// argument take an integer register. A function value's parameters are its declared
+/// parameters and its captures. A graph with a function that does not fit runs in the
+/// typed interpreter.
+///
+/// Every kind of value has machine code. An integer of each kind is held in a 64-bit
+/// register as the typed interpreter's word and `Value::Int` hold it: an `I64` or an
+/// `I32` as its value, which for an `I32` is the 32-bit value sign-extended; a `U8` or a
+/// `U32` as its value, zero-extended; and a `U64` as its 64 bits. So boxing, unboxing,
+/// block parameters, calls, and runtime calls move the word unchanged, and only the
+/// arithmetic and the comparisons differ by kind.
 fn fits(f: &Func) -> bool {
-    let kinds = f.kinds.iter().all(|k| {
-        matches!(
-            k,
-            Kind::Int(IntKind::I64) | Kind::F64 | Kind::Bool | Kind::Unit | Kind::Value
-        )
-    });
     let floats = f.params.iter().filter(|&&p| f.kind(p) == Kind::F64).count();
     let ints = f
         .params
         .iter()
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
-    kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+    floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -759,6 +761,18 @@ fn int_cond(rel: Rel) -> Cond {
         Rel::Le => Cond::Le,
         Rel::Gt => Cond::Gt,
         Rel::Ge => Cond::Ge,
+        Rel::Eq => Cond::Eq,
+        Rel::Ne => Cond::Ne,
+    }
+}
+
+/// The condition that holds after `cmp a, b` when `a rel b` holds on unsigned integers.
+fn uint_cond(rel: Rel) -> Cond {
+    match rel {
+        Rel::Lt => Cond::Lo,
+        Rel::Le => Cond::Ls,
+        Rel::Gt => Cond::Hi,
+        Rel::Ge => Cond::Hs,
         Rel::Eq => Cond::Eq,
         Rel::Ne => Cond::Ne,
     }
@@ -1157,13 +1171,30 @@ impl<'g> FnGen<'g> {
         let out = || dst.expect("the instruction has a result");
         match &inst.op {
             Op::Const(c) => self.constant(out(), *c),
-            Op::IntArith { op, a, b, .. } => {
-                let fail = self.stop_at(span, SiteKind::Arith(*op), vec![*a, *b]);
-                num::i64_bin(self, *op, slot(out()), src(*a), src(*b), fail);
+            Op::IntArith { kind, op, a, b } => {
+                let fail = self.stop_at(span, SiteKind::Arith(*kind, *op), vec![*a, *b]);
+                match kind {
+                    IntKind::I64 => num::i64_bin(self, *op, slot(out()), src(*a), src(*b), fail),
+                    _ => self.int_arith(*kind, *op, out(), *a, *b, fail),
+                }
             }
-            Op::IntNeg { a, .. } => {
-                let fail = self.stop_at(span, SiteKind::Neg, vec![*a]);
-                num::i64_neg(self, slot(out()), src(*a), fail);
+            Op::IntNeg { kind, a } => {
+                let fail = self.stop_at(span, SiteKind::Neg(*kind), vec![*a]);
+                match kind {
+                    IntKind::I64 => num::i64_neg(self, slot(out()), src(*a), fail),
+                    IntKind::I32 => {
+                        // The negation of a sign-extended `I32` fits in 64 bits; only
+                        // the smallest `I32` has none in 32.
+                        let x = self.read_x(*a, T0);
+                        self.a.negs(T2, x);
+                        self.a.cmp_extended(T2, T2, Extend::Sxtw);
+                        self.a.b_cond(Cond::Ne, fail);
+                        self.write_x(out(), T2);
+                    }
+                    IntKind::U8 | IntKind::U32 | IntKind::U64 => {
+                        unreachable!("`verify` rejects a negation of {}", kind.name())
+                    }
+                }
             }
             Op::F64Arith {
                 op: Arith::Rem,
@@ -1607,6 +1638,65 @@ impl<'g> FnGen<'g> {
         self.unit(SP, from);
     }
 
+    /// `v = a op b` on `I32`, `U8`, `U32`, or `U64`, held as `fits` states. Branches to
+    /// `fail`, with nothing written, where the typed interpreter stops (`vm::int_arith`).
+    /// The result goes to `T2` first, so a value's register keeps its value on that
+    /// branch.
+    ///
+    /// `I32`, `U8`, and `U32` compute in 64 bits, where no operation on two values of the
+    /// kind overflows, and the result fits in the kind when it equals its own low bits
+    /// widened as the kind is (`cmp_extended`). `U64` tests the carry of `adds` and
+    /// `subs` and the high half of the product.
+    fn int_arith(&mut self, kind: IntKind, op: Arith, v: Val, a: Val, b: Val, fail: Label) {
+        let x = self.read_x(a, T0);
+        let y = self.read_x(b, T1);
+        let narrow = match kind {
+            IntKind::I32 => Some(Extend::Sxtw),
+            IntKind::U8 => Some(Extend::Uxtb),
+            IntKind::U32 => Some(Extend::Uxtw),
+            IntKind::U64 => None,
+            IntKind::I64 => unreachable!("`num::i64_bin` computes `I64` arithmetic"),
+        };
+        let signed = kind == IntKind::I32;
+        let a = &mut *self.a;
+        match op {
+            Arith::Add => a.adds(T2, x, y),
+            Arith::Sub => a.subs(T2, x, y),
+            Arith::Mul => {
+                if narrow.is_none() {
+                    a.umulh(T3, x, y);
+                    a.cbnz(T3, fail);
+                }
+                a.mul(T2, x, y);
+            }
+            Arith::Div | Arith::Rem => {
+                a.cbz(y, fail);
+                if signed {
+                    a.sdiv(T2, x, y);
+                } else {
+                    a.udiv(T2, x, y);
+                }
+            }
+        }
+        match (op, narrow) {
+            // An unsigned quotient is never larger than the dividend.
+            (Arith::Div | Arith::Rem, _) if !signed => {}
+            // The only signed quotient that does not fit is the smallest `I32` by -1,
+            // and its remainder fails with it, as `vm::int_arith` has it.
+            (_, Some(extend)) => {
+                a.cmp_extended(T2, T2, extend);
+                a.b_cond(Cond::Ne, fail);
+            }
+            (Arith::Add, None) => a.b_cond(Cond::Hs, fail),
+            (Arith::Sub, None) => a.b_cond(Cond::Lo, fail),
+            (Arith::Mul | Arith::Div | Arith::Rem, None) => {}
+        }
+        if op == Arith::Rem {
+            a.msub(T2, T2, y, x);
+        }
+        self.write_x(v, T2);
+    }
+
     fn constant(&mut self, v: Val, c: Const) {
         match c {
             Const::Int(i) => {
@@ -1645,7 +1735,11 @@ impl<'g> FnGen<'g> {
                 let x = self.read_x(a, T0);
                 let y = self.read_x(b, T1);
                 self.a.cmp(x, y);
-                self.a.cset(r, int_cond(rel));
+                let cond = match kind {
+                    Kind::Int(IntKind::U8 | IntKind::U32 | IntKind::U64) => uint_cond(rel),
+                    _ => int_cond(rel),
+                };
+                self.a.cset(r, cond);
             }
             Kind::Value => unreachable!("`fits` refuses an owned value"),
         }
@@ -2110,7 +2204,37 @@ function fib(n: I64) -> I64 {
     }
 
     #[test]
-    fn a_graph_with_owned_values_or_built_ins_has_machine_code_and_one_with_i32_has_none() {
+    fn the_arithmetic_and_compares_of_every_integer_kind_call_the_runtime_only_to_stop() {
+        let mut src = String::from("module t\n\n");
+        for k in ["I32", "U8", "U32", "U64"] {
+            let neg = if k == "I32" { "-a" } else { "a" };
+            src.push_str(&format!(
+                "function f_{k}(a: {k}, b: {k}) -> Bool {{
+  return (a + b) - a * b < b / a + {neg} % b
+}}
+
+"
+            ));
+        }
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), src)], 1);
+        for (k, ops) in [("I32", 7), ("U8", 6), ("U32", 6), ("U64", 6)] {
+            let id = ws.lookup("t", &format!("f_{k}")).unwrap();
+            let g = generate(&[ws.typed(id).unwrap()]).unwrap();
+            let words = &g.words[g.funcs[&(id, None)].word..];
+            // One stop for each operator, out of line, and nothing else.
+            assert_eq!(runtime_calls(words), vec!["stop"; ops], "{k}");
+            let sites: Vec<_> = g.tables.sites.iter().map(|s| &s.kind).collect();
+            assert!(
+                sites
+                    .iter()
+                    .all(|s| matches!(s, SiteKind::Arith(..) | SiteKind::Neg(_))),
+                "{k}: {sites:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_graph_of_any_value_kind_has_machine_code_and_one_with_nine_integer_arguments_has_none() {
         let src = "module t
 
 function size(s: Text) -> I64 {
@@ -2127,22 +2251,27 @@ function small(a: I32) -> I32 {
   return a + a
 }
 
+function unsigned(a: U8, b: U32, c: U64) -> U64 {
+  if a == 0 && b == 0 {
+    return c * c
+  }
+  return c
+}
+
 function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i: I64) -> I64 {
   return b
 }
 ";
         let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
         let f = |name| ws.typed(ws.lookup("t", name).unwrap()).unwrap();
-        for name in ["size", "clock"] {
+        for name in ["size", "clock", "small", "unsigned"] {
             assert!(fits(f(name)), "{name}");
             assert!(generate(&[f(name)]).is_some(), "{name}");
         }
-        // Another integer kind, and nine arguments for the integer registers, one of
-        // them the address of an owned value.
-        for name in ["small", "nine"] {
-            assert!(!fits(f(name)), "{name}");
-            assert!(generate(&[f(name)]).is_none(), "{name}");
-        }
+        // Nine arguments for the integer registers, one of them the address of an owned
+        // value.
+        assert!(!fits(f("nine")));
+        assert!(generate(&[f("nine")]).is_none());
         let fib = Workspace::build(vec![("t.rift".into(), FIB.into())], 1).0;
         assert!(fits(fib.typed(fib.lookup("t", "fib").unwrap()).unwrap()));
     }

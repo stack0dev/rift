@@ -560,10 +560,9 @@ fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
 }
 
 #[test]
-fn the_graph_of_each_benchmark_and_example_entry_has_machine_code_but_shop() {
-    // Since plan 048 function values have machine code. `examples/shop.rift` keeps a
-    // `U32` stock, and machine code has no `U32`, so `shop.remove_one` does not fit and
-    // its graph runs in the typed interpreter.
+fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
+    // Since plan 048 function values have machine code, and since plan 050 every integer
+    // kind, so the `U32` stock of `examples/shop.rift` has machine code too.
     let mut without = Vec::new();
     for (name, ws) in entry_programs() {
         let entry = vm::find_entry(&ws, None).unwrap();
@@ -581,7 +580,7 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code_but_shop() {
             without.push(name);
         }
     }
-    assert_eq!(without, ["examples/shop.rift"]);
+    assert_eq!(without, Vec::<String>::new());
     let ws = workspace(&[(
         "shop.rift",
         &std::fs::read_to_string(manifest("examples/shop.rift")).unwrap(),
@@ -593,7 +592,7 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code_but_shop() {
         f.kinds
             .contains(&rift::tir::Kind::Int(rift::check::IntKind::U32))
     );
-    assert!(rift::native::TypedCode::build(&[f]).is_none());
+    assert!(rift::native::TypedCode::build(&[f]).is_some());
 }
 
 // Machine code for records, cases, `match`, and the `Err` path (plan 045): the same
@@ -909,4 +908,46 @@ fn a_list_field_written_back_100_000_times_changes_in_place_in_machine_code() {
     // A copy on each pass copies five billion elements.
     let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
     assert!(took.as_secs_f64() < limit, "100,000 passes took {took:?}");
+}
+
+// Records and lists that hold `I32`, `U8`, `U32`, and `U64` (plan 050).
+
+#[test]
+fn a_record_and_lists_of_every_integer_kind_agree_in_off_and_tir_mode() {
+    let src = program(&common::kinds::records_and_lists());
+    let (o, _) = agree_owned(M, &src, None);
+    assert_eq!(o.output, common::kinds::RECORDS_AND_LISTS_OUTPUT);
+    assert_eq!(
+        message(&o),
+        "integer overflow: the result of `+` does not fit in U8"
+    );
+    assert_eq!(frame_names(&o), ["t.sum", "t.main"]);
+}
+
+#[test]
+fn a_record_and_lists_of_every_integer_kind_agree_in_tir_and_typed_mode_and_run_as_machine_code() {
+    let ws = workspace(&[("t.rift", &program(&common::kinds::records_and_lists()))]);
+    let (full, stats) = agree_typed(T, &ws, None, "kinds");
+    ran_as_machine_code(&stats, "kinds");
+    assert_eq!(full.output, common::kinds::RECORDS_AND_LISTS_OUTPUT);
+    for limit in 1..=300 {
+        let what = format!("kinds at {limit}");
+        let (_, stats) = agree_typed(T, &ws, Some(limit), &what);
+        ran_as_machine_code(&stats, &what);
+    }
+    let main = vm::find_entry(&ws, None).unwrap();
+    no_leak("kinds", || {
+        run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    });
+}
+
+#[test]
+fn shop_runs_its_entry_as_machine_code() {
+    let ws = workspace(&[(
+        "shop.rift",
+        &std::fs::read_to_string(manifest("examples/shop.rift")).unwrap(),
+    )]);
+    let (o, stats) = agree_typed(T, &ws, None, "shop");
+    ran_as_machine_code(&stats, "shop");
+    assert_eq!(o.output, "Desk left: 1\nmissing\n");
 }

@@ -34,8 +34,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use super::mem::{Stack, TypedEnter};
 use super::rt::Out;
 use super::typed::TypedCode;
-use crate::check::{SymbolId, Ty};
-use crate::compile::{Arith, Rel};
+use crate::check::{IntKind, SymbolId, Ty};
+use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
@@ -248,10 +248,11 @@ pub enum SiteKind {
     Steps,
     /// A call when no more calls may start.
     Nesting,
-    /// `I64` arithmetic that fails on its operands in `Context::operands`.
-    Arith(Arith),
-    /// `I64` negation that fails on its operand in `Context::operands`.
-    Neg,
+    /// Integer arithmetic of a kind that fails on its operands in `Context::operands`.
+    Arith(IntKind, Arith),
+    /// Integer negation of a signed kind that fails on its operand in
+    /// `Context::operands`.
+    Neg(IntKind),
     /// A `requires` or `ensures` check with this message.
     Check(Box<str>),
     /// `int_of_f64`, which stops when its runtime function fails.
@@ -375,13 +376,23 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                     let m = vm::check_nesting(MAX_FRAMES);
                     (m.expect_err("no more calls may start"), false)
                 }
-                SiteKind::Arith(op) => {
+                // The functions and the dispatch of the typed interpreter, so the
+                // messages are its own.
+                SiteKind::Arith(IntKind::I64, op) => {
                     let m = vm::i64_arith(*op, a, b);
                     (m.expect_err("the arithmetic fails").to_string(), false)
                 }
-                SiteKind::Neg => {
+                SiteKind::Arith(kind, op) => {
+                    let m = vm::int_arith(*op, num(*kind), a, b);
+                    (m.expect_err("the arithmetic fails"), false)
+                }
+                SiteKind::Neg(IntKind::I64) => {
                     let m = vm::i64_neg(a);
                     (m.expect_err("the negation fails").to_string(), false)
+                }
+                SiteKind::Neg(kind) => {
+                    let m = vm::int_neg(num(*kind), a);
+                    (m.expect_err("the negation fails"), false)
                 }
                 SiteKind::Check(message) | SiteKind::Stop(message) => (message.to_string(), false),
                 SiteKind::Frame
@@ -398,6 +409,17 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
             stop.push((s.func, s.span));
             cx.rust.stop = Some(stop);
         });
+    }
+}
+
+/// The `Num` of integer kind `k`, as the typed interpreter maps it.
+fn num(k: IntKind) -> Num {
+    match k {
+        IntKind::I32 => Num::I32,
+        IntKind::I64 => Num::I64,
+        IntKind::U8 => Num::U8,
+        IntKind::U32 => Num::U32,
+        IntKind::U64 => Num::U64,
     }
 }
 
