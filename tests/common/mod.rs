@@ -700,9 +700,16 @@ effects { io }
         program(&src)
     }
 
-    pub fn every_integer_kind_agrees_on_every_operator_at_its_limits(m: Modes) {
+    /// Runs every operator of every integer kind on each pair of `int_kinds` values.
+    /// Returns what the runs in the new mode counted, added up.
+    pub fn every_integer_kind_agrees_on_every_operator_at_its_limits(m: Modes) -> Stats {
         let ws = workspace(&[("t.rift", &int_program())]);
         let mut errors = std::collections::BTreeSet::new();
+        let mut total = Stats::default();
+        let mut add = |stats: Stats| {
+            total.typed_entries += stats.typed_entries;
+            total.machine_entries += stats.machine_entries;
+        };
         for (k, values) in int_kinds() {
             for &a in &values {
                 for name in [
@@ -710,13 +717,14 @@ effects { io }
                 ] {
                     for &b in &values {
                         let args = [Value::Int(a), Value::Int(b)];
-                        let o = agree_entry(
+                        let (o, stats) = agree_entry_counted(
                             m,
                             &ws,
                             &format!("probe_{name}_{}", k.to_lowercase()),
                             &args,
                             None,
                         );
+                        add(stats);
                         if let Err(f) = &o.result {
                             assert_eq!(f.frames.len(), 2, "{name} {k} ({a}, {b})");
                             errors.insert(f.message.clone());
@@ -724,13 +732,14 @@ effects { io }
                     }
                 }
                 if k.starts_with('I') {
-                    let o = agree_entry(
+                    let (o, stats) = agree_entry_counted(
                         m,
                         &ws,
                         &format!("probe_neg_{}", k.to_lowercase()),
                         &[Value::Int(a)],
                         None,
                     );
+                    add(stats);
                     if let Err(f) = &o.result {
                         errors.insert(f.message.clone());
                     }
@@ -751,6 +760,7 @@ effects { io }
                 assert!(errors.contains(&msg), "{msg}: {errors:#?}");
             }
         }
+        total
     }
 
     pub const F64_PROGRAM: &str = "function add(a: F64, b: F64) -> F64 {
@@ -4074,4 +4084,329 @@ function inc(x: I64) -> I64 {
         ));
         (src, count, g.rng)
     }
+}
+
+/// Programs over every integer kind (plan 050), and a generator of such programs.
+/// Rift has no conversion between integer kinds, and `text_of_int` takes an `I64`, so
+/// each program prints a number with a function of its own kind (`show_functions`).
+/// `tests/review_typed_code.rs` and `tests/review_shapes.rs` run them in `tir` and
+/// `typed` mode.
+pub mod kinds {
+    use super::numbers::Rng;
+
+    pub const KINDS: [&str; 5] = ["I32", "I64", "U8", "U32", "U64"];
+
+    fn signed(kind: &str) -> bool {
+        kind.starts_with('I')
+    }
+
+    /// `show_i32`, `show_i64`, `show_u8`, `show_u32`, and `show_u64`: the decimal text of
+    /// a number, one digit at a time with `%` and `/` of its own kind.
+    pub fn show_functions() -> String {
+        let mut src = String::new();
+        for k in KINDS {
+            let n = k.to_lowercase();
+            let (abs, sign) = if signed(k) {
+                (
+                    "    if d < 0 {\n      d = 0 - d\n    }\n",
+                    "  if x < 0 {\n    return \"-\" + s\n  }\n",
+                )
+            } else {
+                ("", "")
+            };
+            src.push_str(&format!(
+                "function digit_{n}(d: {k}) -> Text {{
+  var i = 0
+  var t = d
+  while t > 0 {{
+    t = t - 1
+    i = i + 1
+  }}
+  return text_slice(\"0123456789\", i, i + 1)
+}}
+
+function show_{n}(x: {k}) -> Text {{
+  if x == 0 {{
+    return \"0\"
+  }}
+  var s = \"\"
+  var m = x
+  while m != 0 {{
+    var d = m % 10
+{abs}    s = digit_{n}(d) + s
+    m = m / 10
+  }}
+{sign}  return s
+}}
+
+"
+            ));
+        }
+        src
+    }
+
+    /// A constant of `kind`: small values, and the values at and next to the ends of its
+    /// range.
+    fn constant(rng: &mut Rng, kind: &str) -> String {
+        let extreme: &[&str] = match kind {
+            "I32" => &[
+                "2147483647",
+                "2147483646",
+                "(-2147483648)",
+                "(0 - 2147483647)",
+                "46341",
+            ],
+            "I64" => &[
+                "9223372036854775807",
+                "9223372036854775806",
+                "(-9223372036854775808)",
+                "(0 - 9223372036854775807)",
+                "3037000500",
+            ],
+            "U8" => &["255", "254", "16", "128"],
+            "U32" => &["4294967295", "4294967294", "65536"],
+            _ => &[
+                "18446744073709551615",
+                "18446744073709551614",
+                "9223372036854775808",
+                "4294967296",
+            ],
+        };
+        if rng.chance(15) {
+            return rng.pick(extreme).to_string();
+        }
+        if signed(kind) && rng.chance(20) {
+            return rng.pick(&["(0 - 1)", "(-1)", "(0 - 2)"]).to_string();
+        }
+        rng.pick(&["0", "1", "2", "3", "7"]).to_string()
+    }
+
+    struct Gen {
+        rng: Rng,
+        vars: Vec<(String, &'static str)>,
+        counters: usize,
+    }
+
+    impl Gen {
+        /// A random expression of `kind`, fully parenthesized.
+        fn tree(&mut self, kind: &str, depth: u32) -> String {
+            let names: Vec<String> = self
+                .vars
+                .iter()
+                .filter(|(_, k)| *k == kind)
+                .map(|(n, _)| n.clone())
+                .collect();
+            if depth == 0 || self.rng.chance(30) {
+                if !names.is_empty() && self.rng.chance(60) {
+                    return names[self.rng.below(names.len() as u64) as usize].clone();
+                }
+                return constant(&mut self.rng, kind);
+            }
+            if self.rng.chance(5) {
+                // A generic function boxes its argument and its caller unboxes the result.
+                let inner = self.tree(kind, depth - 1);
+                return format!("identity<{kind}>({inner})");
+            }
+            if self.rng.chance(8) {
+                let inner = self.tree(kind, depth - 1);
+                return if signed(kind) && self.rng.chance(50) {
+                    format!("(-({inner}))")
+                } else {
+                    format!("(0 - {inner})")
+                };
+            }
+            let op = self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]);
+            let l = self.tree(kind, depth - 1);
+            let r = self.tree(kind, depth - 1);
+            format!("({l} {op} {r})")
+        }
+
+        fn pick_var(&mut self) -> (String, &'static str) {
+            self.vars[self.rng.below(self.vars.len() as u64) as usize].clone()
+        }
+
+        /// A comparison of a variable with an expression of its kind. The variable comes
+        /// first, so the literals on the right take its kind.
+        fn condition(&mut self) -> String {
+            let (name, kind) = self.pick_var();
+            let rel = self.rng.pick(&["<", "<=", ">", ">=", "==", "!="]);
+            let r = self.tree(kind, 1);
+            format!("{name} {rel} {r}")
+        }
+
+        fn assign(&mut self, indent: &str) -> String {
+            let (name, kind) = self.pick_var();
+            let depth = 1 + self.rng.below(2) as u32;
+            format!("{indent}{name} = {}\n", self.tree(kind, depth))
+        }
+
+        fn while_loop(&mut self, indent: &str, level: u32) -> String {
+            let n = format!("n{}", self.counters);
+            self.counters += 1;
+            let bound = self.rng.pick(&["2", "3", "4", "6", "9", "1000000"]);
+            let inner = format!("{indent}  ");
+            let mut out = format!("{indent}var {n} = 0\n{indent}while {n} < {bound} {{\n");
+            for _ in 0..3 + self.rng.below(10) {
+                out.push_str(&self.statement(&inner, level));
+            }
+            out.push_str(&format!("{inner}{n} = {n} + 1\n{indent}}}\n"));
+            out
+        }
+
+        fn statement(&mut self, indent: &str, level: u32) -> String {
+            let inner = format!("{indent}  ");
+            match self.rng.below(100) {
+                0..=54 => self.assign(indent),
+                55..=69 => {
+                    let c = self.condition();
+                    let mut s = format!("{indent}if {c} {{\n{}", self.assign(&inner));
+                    if self.rng.chance(50) {
+                        s.push_str(&format!("{indent}}} else {{\n{}", self.assign(&inner)));
+                    }
+                    s.push_str(&format!("{indent}}}\n"));
+                    s
+                }
+                70..=79 => {
+                    let c = self.condition();
+                    format!("{indent}if {c} {{\n{inner}break\n{indent}}}\n")
+                }
+                80..=81 => {
+                    let c = self.condition();
+                    format!("{indent}if {c} {{\n{inner}continue\n{indent}}}\n")
+                }
+                _ if level < 3 => self.while_loop(indent, level + 1),
+                _ => self.assign(indent),
+            }
+        }
+    }
+
+    /// A program with two to six locals of the integer kinds, a third of them all of one
+    /// kind, and one to three nested `while` loops over them. Each local has a function
+    /// `t.final_vK` that runs the loops and returns it, and `t.main` prints each result.
+    /// Also returns the number of those functions.
+    pub fn generated_program(rng: Rng) -> (String, usize, Rng) {
+        let mut g = Gen {
+            rng,
+            vars: Vec::new(),
+            counters: 0,
+        };
+        let one = g.rng.chance(33).then(|| KINDS[g.rng.below(5) as usize]);
+        let nvars = 2 + g.rng.below(5);
+        let mut body = String::new();
+        for v in 0..nvars {
+            let kind = one.unwrap_or_else(|| KINDS[g.rng.below(5) as usize]);
+            let value = constant(&mut g.rng, kind);
+            body.push_str(&format!("  var v{v}: {kind} = {value}\n"));
+            g.vars.push((format!("v{v}"), kind));
+        }
+        body.push_str(&g.while_loop("  ", 1));
+        let mut src = format!(
+            "module t\n\n{}function identity<T>(value: T) -> T {{\n  return value\n}}\n\n",
+            show_functions()
+        );
+        let mut prints = String::new();
+        for (name, kind) in &g.vars {
+            let n = kind.to_lowercase();
+            src.push_str(&format!(
+                "function final_{name}() -> {kind} {{\n{body}  return {name}\n}}\n\n"
+            ));
+            prints.push_str(&format!("  print(show_{n}(final_{name}()))\n"));
+        }
+        src.push_str(&format!(
+            "function main() -> Unit\neffects {{ io }}\n{{\n{prints}}}\n"
+        ));
+        (src, g.vars.len(), g.rng)
+    }
+
+    /// A record with a field of each integer kind, built, read, and updated, its fields compared;
+    /// lists of `U8`, `U32`, and `U64`, indexed, sorted, compared, and summed; and a map
+    /// from `U32` to `I32`. The last line overflows a `U8`.
+    pub fn records_and_lists() -> String {
+        format!(
+            "{}{}",
+            show_functions(),
+            r#"type Mixed = record {
+  a: I32
+  b: I64
+  c: U8
+  d: U32
+  e: U64
+}
+
+function make(a: I32, b: I64, c: U8, d: U32, e: U64) -> Mixed {
+  return Mixed { a: a, b: b, c: c, d: d, e: e }
+}
+
+function grow(m: Mixed) -> Mixed {
+  return Mixed { ..m, a: m.a + 1, c: m.c + 1, d: m.d + 1, e: m.e + 1 }
+}
+
+function show(m: Mixed) -> Text {
+  return show_i32(m.a) + " " + show_i64(m.b) + " " + show_u8(m.c) + " " + show_u32(m.d) + " " + show_u64(m.e)
+}
+
+function largest(xs: List<U64>) -> U64 {
+  var best: U64 = 0
+  for x in xs {
+    if x > best {
+      best = x
+    }
+  }
+  return best
+}
+
+function sum(xs: List<U8>) -> U8 {
+  var s: U8 = 0
+  for x in xs {
+    s = s + x
+  }
+  return s
+}
+
+function main() -> Unit
+effects { io }
+{
+  const low = make(-2147483648, -9223372036854775808, 0, 0, 0)
+  const high = make(2147483646, 9223372036854775807, 254, 4294967294, 18446744073709551614)
+  print(show(low))
+  print(show(high))
+  print(show(grow(high)))
+  const next = grow(low)
+  if next.a == -2147483647 && next.c == 1 && next.d == 1 && next.e == 1 && next.b == low.b {
+    print("updates read")
+  }
+  if high.e > low.e && high.d > low.d && high.c > low.c && high.a > low.a {
+    print("fields compare")
+  }
+  const big: List<U64> = [1, 18446744073709551615, 9223372036854775808, 7]
+  print(show_u64(largest(big)))
+  print(show_u64(big[1]) + " " + show_u64(list_sort<U64>(big)[2]))
+  const small: List<U8> = [100, 100, 55]
+  print(show_u8(sum(small)))
+  const words: List<U32> = [4294967295, 0, 65536]
+  if words == [4294967295, 0, 65536] && list_contains<U32>(words, 65536) {
+    print("lists compare")
+  }
+  const counts = map_set<U32, I32>(map_empty<U32, I32>(), 4294967295, -2147483648)
+  match map_get<U32, I32>(counts, 4294967295) {
+    Some(v) => print(show_i32(v))
+    None => print("none")
+  }
+  print(show_u8(sum([200, 55, 1])))
+}
+"#
+        )
+    }
+
+    pub const RECORDS_AND_LISTS_OUTPUT: &str = "-2147483648 -9223372036854775808 0 0 0
+2147483646 9223372036854775807 254 4294967294 18446744073709551614
+2147483647 9223372036854775807 255 4294967295 18446744073709551615
+updates read
+fields compare
+18446744073709551615
+18446744073709551615 9223372036854775808
+255
+lists compare
+-2147483648
+";
 }

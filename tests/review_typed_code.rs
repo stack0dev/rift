@@ -718,3 +718,56 @@ requires low <= high
     };
     assert_eq!(ws.typed_code_builds(), builds);
 }
+
+// Machine code for `I32`, `U8`, `U32`, and `U64` (plan 050).
+
+#[test]
+#[ignore = "until the other integer kinds have machine code"]
+fn every_operator_of_every_integer_kind_runs_as_machine_code_at_its_limits() {
+    // Each row of the table calls a number function from bytecode, and each must run as
+    // machine code, also where it stops.
+    let total = modes::every_integer_kind_agrees_on_every_operator_at_its_limits(M);
+    assert!(total.typed_entries > 0);
+    assert_eq!(total.machine_entries, total.typed_entries);
+}
+
+/// Asserts that the run's entry, and every other call from outside the typed form into a
+/// graph that holds owned values, ran as machine code.
+fn ran_as_machine_code(stats: &vm::Stats, what: &str) {
+    assert!(stats.entry_typed, "{what}");
+    assert!(stats.owned_entries > 0, "{what}");
+    assert_eq!(
+        stats.owned_machine_entries, stats.owned_entries,
+        "{what} ran in the typed interpreter"
+    );
+}
+
+#[test]
+#[ignore = "until the other integer kinds have machine code"]
+fn generated_programs_over_every_integer_kind_agree_and_run_as_machine_code() {
+    let mut rng = common::numbers::Rng(common::numbers::SEED ^ 0x50);
+    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
+    for n in 0..2000 {
+        let (src, _, next) = common::kinds::generated_program(rng);
+        rng = next;
+        let ws = workspace(&[("t.rift", &src)]);
+        let what = format!("program {n}:\n{src}");
+        let (o, stats) = common::owned::agree_typed(M, &ws, Some(5000), &what);
+        ran_as_machine_code(&stats, &what);
+        match &o.result {
+            Ok(_) => normal += 1,
+            Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
+            Err(_) => by_error += 1,
+        }
+        // A sample of 50 runs at every step limit from 1 to 300.
+        if n % 40 == 0 {
+            for limit in 1..=300 {
+                let what = format!("program {n} at {limit}:\n{src}");
+                let (_, stats) = common::owned::agree_typed(M, &ws, Some(limit), &what);
+                ran_as_machine_code(&stats, &what);
+            }
+        }
+    }
+    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
+    assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+}

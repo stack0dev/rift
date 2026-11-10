@@ -910,3 +910,47 @@ fn a_list_field_written_back_100_000_times_changes_in_place_in_machine_code() {
     let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
     assert!(took.as_secs_f64() < limit, "100,000 passes took {took:?}");
 }
+
+// Records and lists that hold `I32`, `U8`, `U32`, and `U64` (plan 050).
+
+#[test]
+fn a_record_and_lists_of_every_integer_kind_agree_in_off_and_tir_mode() {
+    let src = program(&common::kinds::records_and_lists());
+    let (o, _) = agree_owned(M, &src, None);
+    assert_eq!(o.output, common::kinds::RECORDS_AND_LISTS_OUTPUT);
+    assert_eq!(
+        message(&o),
+        "integer overflow: the result of `+` does not fit in U8"
+    );
+    assert_eq!(frame_names(&o), ["t.sum", "t.main"]);
+}
+
+#[test]
+#[ignore = "until the other integer kinds have machine code"]
+fn a_record_and_lists_of_every_integer_kind_agree_in_tir_and_typed_mode_and_run_as_machine_code() {
+    let ws = workspace(&[("t.rift", &program(&common::kinds::records_and_lists()))]);
+    let (full, stats) = agree_typed(T, &ws, None, "kinds");
+    ran_as_machine_code(&stats, "kinds");
+    assert_eq!(full.output, common::kinds::RECORDS_AND_LISTS_OUTPUT);
+    for limit in 1..=300 {
+        let what = format!("kinds at {limit}");
+        let (_, stats) = agree_typed(T, &ws, Some(limit), &what);
+        ran_as_machine_code(&stats, &what);
+    }
+    let main = vm::find_entry(&ws, None).unwrap();
+    no_leak("kinds", || {
+        run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    });
+}
+
+#[test]
+#[ignore = "until the other integer kinds have machine code"]
+fn shop_runs_its_entry_as_machine_code() {
+    let ws = workspace(&[(
+        "shop.rift",
+        &std::fs::read_to_string(manifest("examples/shop.rift")).unwrap(),
+    )]);
+    let (o, stats) = agree_typed(T, &ws, None, "shop");
+    ran_as_machine_code(&stats, "shop");
+    assert_eq!(o.output, "Desk left: 1\nmissing\n");
+}
