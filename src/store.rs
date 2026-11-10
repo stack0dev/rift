@@ -22,6 +22,7 @@ use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
 use crate::span::{Span, count_newlines, line_col};
 use crate::synth::Rng;
+use crate::tir;
 use crate::value::Value;
 use crate::vm::{self, Limits};
 
@@ -270,6 +271,9 @@ pub struct Workspace {
     /// Bytecode per definition, compiled on first use and dropped when the body is
     /// checked again.
     code: Vec<OnceLock<Arc<Chunk>>>,
+    /// The typed form per definition (`tir::lower`), built on first use and dropped with
+    /// the bytecode. `Err` says why the definition is not a number function by itself.
+    typed: Vec<OnceLock<Result<tir::Func, String>>>,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
     /// every definition.
     with_diags: std::collections::BTreeSet<SymbolId>,
@@ -407,6 +411,7 @@ impl Workspace {
             name_sets_iface: HashMap::new(),
             name_sets_body: HashMap::new(),
             code: Vec::new(),
+            typed: Vec::new(),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
@@ -442,6 +447,7 @@ impl Workspace {
         ws.iface_dependents = vec![BTreeSet::new(); n];
         ws.body_dependents = vec![BTreeSet::new(); n];
         ws.code = (0..n).map(|_| OnceLock::new()).collect();
+        ws.typed = (0..n).map(|_| OnceLock::new()).collect();
         // Ids follow program order here, so the first claim of a name wins.
         for id in 0..n {
             let Some(h) = &ws.headers[id] else { continue };
@@ -800,7 +806,7 @@ impl Workspace {
                     _ => false,
                 });
         self.set_deps(id, Phase::Body, body.deps);
-        self.code[id as usize] = OnceLock::new();
+        self.drop_code(id);
         if let Some(rec) = &mut self.recording {
             let before = self.defs[id as usize]
                 .as_ref()
@@ -919,6 +925,7 @@ impl Workspace {
         self.iface_dependents.push(BTreeSet::new());
         self.body_dependents.push(BTreeSet::new());
         self.code.push(OnceLock::new());
+        self.typed.push(OnceLock::new());
         (id, self.place(id, file, at, text))
     }
 
@@ -946,7 +953,7 @@ impl Workspace {
         });
         self.headers[id as usize] = header.clone();
         self.ifaces[id as usize] = None;
-        self.code[id as usize] = OnceLock::new();
+        self.drop_code(id);
         let chunks = &mut self.files[file as usize].chunks;
         chunks.insert(at.min(chunks.len()), id);
         let mut resolve = vec![id];
@@ -977,13 +984,33 @@ impl Workspace {
             self.files[e.file as usize].chunks.retain(|&c| c != id);
         }
         self.ifaces[id as usize] = None;
-        self.code[id as usize] = OnceLock::new();
+        self.drop_code(id);
         if let Some(h) = &header {
             self.reconcile(&name_key(h), &mut resolve, &mut check);
         }
         resolve.retain(|&r| r != id);
         check.retain(|&c| c != id);
         self.propagate(resolve, check)
+    }
+
+    /// Drops the bytecode and the typed form of a definition, to be built again on next
+    /// use.
+    fn drop_code(&mut self, id: SymbolId) {
+        self.code[id as usize] = OnceLock::new();
+        self.typed[id as usize] = OnceLock::new();
+    }
+
+    /// The typed form of a function with a body (`tir::lower`), built on first use. `Err`
+    /// says why the function is not a number function by itself; whether the functions
+    /// it calls are is decided per run (`tir::NumberFunctions`). The workspace must have
+    /// no errors.
+    pub fn typed(&self, id: SymbolId) -> Result<&tir::Func, &str> {
+        let Some(cell) = self.typed.get(id as usize) else {
+            return Err("it is not a definition");
+        };
+        cell.get_or_init(|| tir::lower(self, id))
+            .as_ref()
+            .map_err(String::as_str)
     }
 
     /// Bytecode for a function with a body, compiled on first use. The workspace must

@@ -9,9 +9,13 @@
 //! A value that differs by the path that reached a block is a parameter of that block,
 //! and each jump passes it. There are no variables and no memory.
 
+mod lower;
 mod print;
+mod qualify;
 mod verify;
 
+pub use lower::lower;
+pub use qualify::{NumberFunctions, qualifies};
 pub use verify::verify;
 
 use crate::check::{IntKind, SymbolId};
