@@ -386,6 +386,40 @@ fn examples_run_once_and_again_only_when_something_they_reach_changes() {
     assert_eq!(p.ws.example_counts(), (2, 1));
 }
 
+const SWAPPED: &str = "module m
+
+function top(n: I64) -> I64
+example top(1) == -1
+{
+  return a(n) - b(n)
+}
+
+function a(n: I64) -> I64
+{
+  return n + 1
+}
+
+function b(n: I64) -> I64
+{
+  return n + 2
+}
+";
+
+#[test]
+fn swapping_the_bodies_of_two_reached_functions_runs_the_examples_again() {
+    let dir = TestDir::with_files("rift-examples", &[("m.rift", SWAPPED)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    assert_eq!(p.ws.examples_executed(), 1);
+    assert_eq!(p.ws.example_counts(), (1, 0));
+    let to_a = replace(&p, "m.a", "return n + 1", "return n + 2");
+    let to_b = replace(&p, "m.b", "return n + 2", "return n + 1");
+    let r = p.transact(vec![to_a, to_b], &opts()).unwrap();
+    assert!(r.committed, "{:?}", r.reason);
+    assert_eq!(p.ws.examples_executed(), 2);
+    assert_eq!(r.failed_examples.len(), 1, "{:#?}", r.failed_examples);
+    assert_eq!(r.failed_examples[0].notes, vec!["left: 1", "right: -1"]);
+}
+
 #[test]
 fn change_signature_keeps_the_examples_of_both_versions() {
     let dir = TestDir::with_files("rift-examples", &[("util.rift", UTIL), ("shop.rift", SHOP)]);

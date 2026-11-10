@@ -1714,3 +1714,36 @@ fn locate(
         repairs,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_example_host_refuses_every_effect_and_performs_none() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/target/no-effects-test.txt");
+        let _ = std::fs::remove_file(path);
+        let src = format!(
+            "module m\n\nfunction say() -> Unit\neffects {{ io }}\n{{\n  print(\"hello\")\n}}\n\nfunction write() -> Unit\neffects {{ io, fs }}\n{{\n  match file_write(\"{path}\", \"x\") {{\n    Ok(_) => print(\"written\")\n    Err(_) => print(\"failed\")\n  }}\n}}\n\nfunction clock() -> I64\neffects {{ clock }}\n{{\n  return now_ms()\n}}\n"
+        );
+        let (ws, _) = Workspace::build(vec![("m.rift".into(), src)], 1);
+        assert_eq!(ws.error_count(), 0, "{:#?}", ws.errors());
+        let limits = Limits {
+            max_steps: Some(EXAMPLE_STEPS),
+            native: true,
+        };
+        for (name, effect) in [
+            ("say", "print"),
+            ("write", "file_write"),
+            ("clock", "now_ms"),
+        ] {
+            let id = ws.lookup("m", name).unwrap();
+            let trap = vm::run(&ws, id, Vec::new(), &mut NoEffects, limits).unwrap_err();
+            assert_eq!(
+                trap.message,
+                format!("an example cannot use effects; it called `{effect}`")
+            );
+        }
+        assert!(!std::path::Path::new(path).exists());
+    }
+}
