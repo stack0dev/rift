@@ -129,9 +129,7 @@ pub fn assign(func: &Func) -> Assignment {
         }
         for inst in &b.insts {
             p += 1;
-            for v in inst.op.uses() {
-                touch(v, p);
-            }
+            inst.op.each_operand(|v, _| touch(v, p));
             if let Some(d) = inst.dst {
                 touch(d, p);
                 by_inst[d.0 as usize] = true;
@@ -141,9 +139,7 @@ pub fn assign(func: &Func) -> Assignment {
             }
         }
         p += 1;
-        for v in b.end.uses() {
-            touch(v, p);
-        }
+        b.end.each_operand(|v, _| touch(v, p));
         for v in live.live_out[bi].iter() {
             touch(v, p);
         }

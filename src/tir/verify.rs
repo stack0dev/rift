@@ -41,11 +41,14 @@ pub fn verify(func: &Func) -> Result<(), String> {
         return Err("a jump goes to the entry block".into());
     }
     let idom = dominators(func, &preds)?;
+    // Each instruction's operands, in a list kept for the whole function.
+    let mut operands = Vec::new();
     for (bi, b) in func.blocks.iter().enumerate() {
         let here = |what: String| format!("b{bi}: {what}");
         for (ii, inst) in b.insts.iter().enumerate() {
             let at = |what: String| format!("b{bi}, instruction {ii}: {what}");
-            let operands = inst.op.operands();
+            operands.clear();
+            inst.op.each_operand(|v, how| operands.push((v, how)));
             if let Some((v, _)) = operands.iter().find(|(v, _)| v.0 as usize >= defs.len()) {
                 return Err(at(format!("{v} has no kind")));
             }
@@ -54,7 +57,9 @@ pub fn verify(func: &Func) -> Result<(), String> {
                 check_reached(&defs, &idom, v, bi, ii + 1).map_err(at)?;
             }
         }
-        for (v, _) in b.end.operands() {
+        operands.clear();
+        b.end.each_operand(|v, how| operands.push((v, how)));
+        for &(v, _) in &operands {
             check_reached(&defs, &idom, v, bi, b.insts.len() + 1).map_err(here)?;
         }
         match &b.end {
@@ -73,7 +78,7 @@ pub fn verify(func: &Func) -> Result<(), String> {
             }
             _ => {}
         }
-        for t in b.end.targets() {
+        for t in b.end.each_target() {
             check_target(func, t).map_err(here)?;
         }
     }
@@ -91,6 +96,7 @@ fn ownership(func: &Func) -> Result<(), String> {
     let owned = |v: Val| func.kind(v) == Kind::Value;
     let n = func.blocks.len();
     let values = func.kinds.len();
+    let mut operands = Vec::new();
     // The owned values at the start of each block, before its parameters, and the
     // block that first jumped there with them, for the path in errors.
     let mut at_start: Vec<Option<Held>> = vec![None; n];
@@ -130,7 +136,9 @@ fn ownership(func: &Func) -> Result<(), String> {
         }
         for (ii, inst) in block.insts.iter().enumerate() {
             let at = At::Inst(b, ii);
-            for (v, how) in inst.op.operands() {
+            operands.clear();
+            inst.op.each_operand(|v, how| operands.push((v, how)));
+            for &(v, how) in &operands {
                 if let Err(e) = give(&mut held, v, how, at) {
                     return fail(e, &came_from, b);
                 }
@@ -153,7 +161,7 @@ fn ownership(func: &Func) -> Result<(), String> {
                 return fail(format!("{v} is never given up"), &came_from, b);
             }
         }
-        for t in block.end.targets() {
+        for t in block.end.each_target() {
             let mut out = held.clone();
             for &a in &t.args {
                 if let Err(e) = give(&mut out, a, Use::Take, at) {
@@ -272,8 +280,8 @@ fn reverse_postorder(func: &Func) -> Vec<usize> {
     let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
     seen[0] = true;
     while let Some((b, next)) = stack.pop() {
-        let targets = func.blocks[b].end.targets();
-        if let Some(t) = targets.get(next) {
+        let target = func.blocks[b].end.each_target().nth(next);
+        if let Some(t) = target {
             stack.push((b, next + 1));
             let to = t.block.0 as usize;
             if !seen[to] {
@@ -334,7 +342,7 @@ fn predecessors(func: &Func) -> Result<Vec<Vec<usize>>, String> {
     let n = func.blocks.len();
     let mut preds = vec![Vec::new(); n];
     for (bi, b) in func.blocks.iter().enumerate() {
-        for t in b.end.targets() {
+        for t in b.end.each_target() {
             let to = t.block.0 as usize;
             if to >= n {
                 return Err(format!("b{bi} jumps to b{to}, which does not exist"));

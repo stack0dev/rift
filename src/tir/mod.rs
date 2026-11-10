@@ -464,21 +464,34 @@ pub enum Use {
 impl Op {
     /// The values the instruction reads, in order.
     pub fn uses(&self) -> Vec<Val> {
-        self.operands().into_iter().map(|(v, _)| v).collect()
+        let mut out = Vec::new();
+        self.each_operand(|v, _| out.push(v));
+        out
     }
 
     /// The ownership table: each operand the instruction reads, in order, and whether it
     /// takes or borrows it. Lowering, `verify`, and the interpreter all read it.
     pub fn operands(&self) -> Vec<(Val, Use)> {
+        let mut out = Vec::new();
+        self.each_operand(|v, how| out.push((v, how)));
+        out
+    }
+
+    /// Calls `f` with each entry of the ownership table (`operands`), in order, without
+    /// allocating.
+    pub fn each_operand(&self, mut f: impl FnMut(Val, Use)) {
         use Use::{Borrow, Take};
         match self {
-            Op::Const(_) | Op::ConstValue(_) | Op::FuncRef(_) | Op::Step => Vec::new(),
+            Op::Const(_) | Op::ConstValue(_) | Op::FuncRef(_) | Op::Step => {}
             Op::IntArith { a, b, .. }
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
             | Op::Concat { a, b }
             | Op::CompareText { a, b, .. }
-            | Op::CompareValue { a, b, .. } => vec![(*a, Borrow), (*b, Borrow)],
+            | Op::CompareValue { a, b, .. } => {
+                f(*a, Borrow);
+                f(*b, Borrow);
+            }
             Op::IntNeg { a, .. }
             | Op::F64Neg { a }
             | Op::Not { a }
@@ -489,33 +502,56 @@ impl Op {
             | Op::ErrMade { a }
             | Op::ErrPassed { a }
             | Op::Field { record: a, .. }
-            | Op::TakeField { record: a, .. } => vec![(*a, Borrow)],
-            Op::Check { cond, .. } => vec![(*cond, Borrow)],
-            Op::Index { list, index } => vec![(*list, Borrow), (*index, Borrow)],
-            Op::ListLen { list } => vec![(*list, Borrow)],
-            Op::Drop { a } | Op::Unbox { a, .. } => vec![(*a, Take)],
+            | Op::TakeField { record: a, .. } => f(*a, Borrow),
+            Op::Check { cond, .. } => f(*cond, Borrow),
+            Op::Index { list, index } => {
+                f(*list, Borrow);
+                f(*index, Borrow);
+            }
+            Op::ListLen { list } => f(*list, Borrow),
+            Op::Drop { a } | Op::Unbox { a, .. } => f(*a, Take),
             Op::Call { args, .. }
             | Op::CallBuiltin { args, .. }
             | Op::CallExtern { args, .. }
             | Op::MakeList { items: args }
             | Op::MakeRecord { fields: args }
-            | Op::MakeVariant { values: args, .. } => args.iter().map(|&a| (a, Take)).collect(),
-            Op::UpdateRecord { base, values, .. } => std::iter::once(base)
-                .chain(values)
-                .map(|&a| (a, Take))
-                .collect(),
-            Op::MakeClosure { captures, .. } => captures.iter().map(|&a| (a, Take)).collect(),
-            Op::CallValue { f, args } => {
-                std::iter::once(f).chain(args).map(|&a| (a, Take)).collect()
+            | Op::MakeVariant { values: args, .. }
+            | Op::MakeClosure { captures: args, .. } => {
+                for &a in args {
+                    f(a, Take);
+                }
             }
-            Op::ListTakeAt { list, index } => vec![(*list, Borrow), (*index, Borrow)],
+            Op::UpdateRecord { base, values, .. } => {
+                f(*base, Take);
+                for &a in values {
+                    f(a, Take);
+                }
+            }
+            Op::CallValue { f: func, args } => {
+                f(*func, Take);
+                for &a in args {
+                    f(a, Take);
+                }
+            }
+            Op::ListTakeAt { list, index } => {
+                f(*list, Borrow);
+                f(*index, Borrow);
+            }
             Op::ListPutAt { list, index, value } => {
-                vec![(*list, Take), (*index, Borrow), (*value, Take)]
+                f(*list, Take);
+                f(*index, Borrow);
+                f(*value, Take);
             }
             Op::MapTakeAt { map, key, default } => {
-                vec![(*map, Borrow), (*key, Borrow), (*default, Take)]
+                f(*map, Borrow);
+                f(*key, Borrow);
+                f(*default, Take);
             }
-            Op::MapPutAt { map, key, value } => vec![(*map, Take), (*key, Take), (*value, Take)],
+            Op::MapPutAt { map, key, value } => {
+                f(*map, Take);
+                f(*key, Take);
+                f(*value, Take);
+            }
         }
     }
 }
@@ -523,17 +559,25 @@ impl Op {
 impl End {
     /// The blocks the end can go to, with their arguments.
     pub fn targets(&self) -> Vec<&Target> {
-        match self {
-            End::Jump(t) => vec![t],
-            End::Branch { then, els, .. } => vec![then, els],
-            End::Return(_) | End::Stop { .. } => Vec::new(),
-        }
+        self.each_target().collect()
+    }
+
+    /// The blocks the end can go to, with their arguments, without allocating.
+    pub fn each_target(&self) -> impl Iterator<Item = &Target> {
+        let (a, b) = match self {
+            End::Jump(t) => (Some(t), None),
+            End::Branch { then, els, .. } => (Some(then), Some(els)),
+            End::Return(_) | End::Stop { .. } => (None, None),
+        };
+        a.into_iter().chain(b)
     }
 
     /// The values the end reads, in order: the condition or the returned value, then the
     /// arguments of each target.
     pub fn uses(&self) -> Vec<Val> {
-        self.operands().into_iter().map(|(v, _)| v).collect()
+        let mut out = Vec::new();
+        self.each_operand(|v, _| out.push(v));
+        out
     }
 
     /// The ownership table of block ends, in the order of `uses`: a branch borrows its
@@ -541,15 +585,24 @@ impl End {
     /// of a branch runs, so its arguments are taken on that path only. `Stop` reads
     /// nothing.
     pub fn operands(&self) -> Vec<(Val, Use)> {
-        let mut out = match self {
-            End::Branch { cond, .. } => vec![(*cond, Use::Borrow)],
-            End::Return(v) => vec![(*v, Use::Take)],
-            End::Jump(_) | End::Stop { .. } => Vec::new(),
-        };
-        for t in self.targets() {
-            out.extend(t.args.iter().map(|&a| (a, Use::Take)));
-        }
+        let mut out = Vec::new();
+        self.each_operand(|v, how| out.push((v, how)));
         out
+    }
+
+    /// Calls `f` with each entry of the ownership table of the end (`operands`), in
+    /// order, without allocating.
+    pub fn each_operand(&self, mut f: impl FnMut(Val, Use)) {
+        match self {
+            End::Branch { cond, .. } => f(*cond, Use::Borrow),
+            End::Return(v) => f(*v, Use::Take),
+            End::Jump(_) | End::Stop { .. } => {}
+        }
+        for t in self.each_target() {
+            for &a in &t.args {
+                f(a, Use::Take);
+            }
+        }
     }
 }
 

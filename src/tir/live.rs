@@ -75,17 +75,13 @@ pub fn liveness(func: &Func) -> Liveness {
     for b in &func.blocks {
         let mut r = Values::with_room(n);
         let mut d = Values::with_room(n);
-        for (v, _) in b.end.operands() {
-            r.insert(v);
-        }
+        b.end.each_operand(|v, _| r.insert(v));
         for inst in b.insts.iter().rev() {
             if let Some(v) = inst.dst {
                 r.remove(v);
                 d.insert(v);
             }
-            for (v, _) in inst.op.operands() {
-                r.insert(v);
-            }
+            inst.op.each_operand(|v, _| r.insert(v));
         }
         for &p in &b.params {
             r.remove(p);
@@ -101,7 +97,7 @@ pub fn liveness(func: &Func) -> Liveness {
         let mut changed = false;
         for (bi, b) in func.blocks.iter().enumerate().rev() {
             out.0.fill(0);
-            for t in b.end.targets() {
+            for t in b.end.each_target() {
                 out.add_all(&live_in[t.block.0 as usize]);
             }
             changed |= live_out[bi].add_all(&out);

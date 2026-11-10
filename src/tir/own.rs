@@ -53,9 +53,7 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
     // The values read after the current point, starting with the end's. Only owned
     // values are asked for.
     let mut after = live_out.clone();
-    for (v, _) in block.end.operands() {
-        after.insert(v);
-    }
+    block.end.each_operand(|v, _| after.insert(v));
     let mut out: Vec<Inst> = Vec::with_capacity(block.insts.len());
     let mut distinct: Vec<Val> = Vec::new();
     for mut inst in block.insts.into_iter().rev() {
