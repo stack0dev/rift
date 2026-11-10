@@ -1778,7 +1778,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             .typed
             .take()
             .expect("only `tir` and `typed` mode call the typed form");
-        let args: Vec<Value> = self.stack[from..self.cur.top]
+        let mut args: Vec<Value> = self.stack[from..self.cur.top]
             .iter_mut()
             .map(take_unit)
             .collect();
@@ -1805,9 +1805,17 @@ impl<'w, 'h> Machine<'w, 'h> {
             match machine_code(self.ws, *machine, numbers, code, stack, f) {
                 Some((code, stack)) => {
                     *machine_entries += 1;
-                    let words: Vec<u64> = args.iter().map(tir::run::word).collect();
-                    let r = native::run_typed(&code, f.symbol, &words, stack, &mut counters);
-                    Some(r.map(|w| tir::run::value(f.ret, w)).map_err(machine_stop))
+                    // A graph of number functions makes no entries of its own.
+                    let mut inner = 0;
+                    let r = native::run_typed(
+                        &code,
+                        f.symbol,
+                        &mut args,
+                        stack,
+                        &mut counters,
+                        &mut inner,
+                    );
+                    Some(r.map_err(machine_stop))
                 }
                 None => None,
             }
@@ -1819,12 +1827,24 @@ impl<'w, 'h> Machine<'w, 'h> {
             Some(outcome) => outcome,
             None => {
                 let ws = self.ws;
+                let mut values = Vec::new();
                 let mut call =
                     |g: &'w tir::Func, words: &[u64], counters: &mut tir::run::Counters| {
                         let (code, stack) = machine_code(ws, *machine, numbers, code, stack, g)?;
                         *machine_entries += 1;
-                        let r = native::run_typed(&code, g.symbol, words, stack, counters);
-                        Some(r.map_err(machine_stop))
+                        values.clear();
+                        let kinds = g.params.iter().map(|&p| g.kind(p));
+                        values.extend(kinds.zip(words).map(|(k, &w)| tir::run::value(k, w)));
+                        let mut inner = 0;
+                        let r = native::run_typed(
+                            &code,
+                            g.symbol,
+                            &mut values,
+                            stack,
+                            counters,
+                            &mut inner,
+                        );
+                        Some(r.map(|v| tir::run::word(&v)).map_err(machine_stop))
                     };
                 let mut env = tir::run::Env {
                     ws,

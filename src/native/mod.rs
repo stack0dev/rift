@@ -155,10 +155,11 @@ mod none {
     pub fn run_typed(
         code: &TypedCode,
         _entry: crate::check::SymbolId,
-        _args: &[u64],
+        _args: &mut [Value],
         _stack: &mut Stack,
         _counters: &mut crate::tir::run::Counters,
-    ) -> Result<u64, Stopped> {
+        _entries: &mut u64,
+    ) -> Result<Value, Stopped> {
         match code.never {}
     }
 

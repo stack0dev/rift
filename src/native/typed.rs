@@ -29,14 +29,15 @@
 //! `Int`, or `F64` holds no pointer, so the code copies and drops it inline, at the
 //! offsets in `value::layout`; any other value goes through the runtime.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::arm64::{Asm, Cond, D, INDEX_LIMIT, Label, SP, X, XZR};
 use super::mem::{ExecMem, TypedEnter};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Loc};
 use super::typed_rt::{
-    self, ARGS, CALLS_LEFT, OPERANDS, RESULT_D, RESULT_X, SAVED_SP, STEPS_LEFT, Site, SiteKind,
+    self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
+    STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
@@ -80,6 +81,8 @@ pub const STOP: X = X(22);
 /// Holds the address of a function the code calls through a register.
 const TARGET: X = X(16);
 const SCRATCH: X = X(9);
+/// Holds the address where a call's owned result goes.
+const RESULT: X = X(8);
 const FP: X = X(29);
 const LR: X = X(30);
 
@@ -166,6 +169,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     let mut a = Asm::new();
     stub(&mut a);
     let labels: HashMap<SymbolId, Label> = graph.iter().map(|f| (f.symbol, a.label())).collect();
+    let numbers = number_graphs(graph);
     let mut sites = Vec::new();
     let mut funcs = HashMap::new();
     for ((f, asg), frame) in graph.iter().zip(assignments).zip(frames) {
@@ -176,7 +180,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
         };
         funcs.insert(f.symbol, sig);
         a.bind(labels[&f.symbol]);
-        FnGen::new(&mut a, f, &labels, &mut sites, asg, frame)?.emit();
+        FnGen::new(&mut a, f, &labels, &numbers, &mut sites, asg, frame)?.emit();
     }
     Some(Generated {
         words: a.finish()?,
@@ -184,6 +188,36 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
         sites,
         stack_size,
     })
+}
+
+/// The functions of `graph` whose own call graph holds only numbers, `Bool`, and `Unit`.
+/// A call from any other function to one of them counts as an entry into a graph of
+/// number functions, as the typed interpreter counts it (`Stats::typed_entries`).
+fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
+    let by_symbol: HashMap<SymbolId, &Func> = graph.iter().map(|f| (f.symbol, *f)).collect();
+    graph
+        .iter()
+        .filter(|f| {
+            let mut seen = HashSet::from([f.symbol]);
+            let mut todo = vec![**f];
+            while let Some(g) = todo.pop() {
+                if g.holds_owned() {
+                    return false;
+                }
+                for c in &g.callees {
+                    if seen.insert(c.symbol) {
+                        // A callee outside the graph leaves the graph without code.
+                        let Some(callee) = by_symbol.get(&c.symbol) else {
+                            return false;
+                        };
+                        todo.push(callee);
+                    }
+                }
+            }
+            true
+        })
+        .map(|f| f.symbol)
+        .collect()
 }
 
 /// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, `Unit`, or an
@@ -217,15 +251,13 @@ fn fits(f: &Func) -> bool {
                 | Op::Unbox { .. }
         )
     });
-    // Owned parameters and results come with calls that pass them.
-    let signature = f.ret != Kind::Value && f.params.iter().all(|&p| f.kind(p) != Kind::Value);
     let floats = f.params.iter().filter(|&&p| f.kind(p) == Kind::F64).count();
     let ints = f
         .params
         .iter()
-        .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool))
+        .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
-    kinds && ops && signature && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+    kinds && ops && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -249,6 +281,9 @@ struct Frame {
     owned: u32,
     /// Every 16-byte slot: the area, the owned slots, and the cycle slot.
     slots: u32,
+    /// The offset of the word that keeps the address for an owned result, when the
+    /// function returns one.
+    result: Option<u32>,
     /// The bytes from `sp` to the saved registers, a multiple of 16.
     room: u32,
 }
@@ -274,7 +309,9 @@ impl Frame {
         let area = u32::try_from(area).ok()?;
         let owned = asg.owned;
         let slots = if owned > 0 { area + owned + 1 } else { area };
-        let room = region.checked_add(slots.checked_mul(layout::SIZE as u32)?)?;
+        let end = region.checked_add(slots.checked_mul(layout::SIZE as u32)?)?;
+        let result = (f.ret == Kind::Value).then_some(end);
+        let room = if result.is_some() { end + 16 } else { end };
         // The last word of the frame is within reach of `ldr` and `str`.
         if room / 8 >= INDEX_LIMIT {
             return None;
@@ -285,6 +322,7 @@ impl Frame {
             area,
             owned,
             slots,
+            result,
             room,
         })
     }
@@ -308,8 +346,9 @@ impl Frame {
 }
 
 /// The entry stub, `TypedEnter(cx, at, top)`: saves the registers it changes, switches
-/// `sp` to `top`, loads the counters and the arguments from the context, calls `at`,
-/// stores the results and the counters, switches back, and returns the stop flag.
+/// `sp` to `top`, loads the counters, the arguments, and the address for an owned result
+/// from the context, calls `at`, stores the results and the counters, switches back, and
+/// returns the stop flag.
 pub fn stub(a: &mut Asm) {
     a.push_x(FP, LR);
     a.mov_from_sp(FP);
@@ -329,6 +368,7 @@ pub fn stub(a: &mut Asm) {
     for i in 0..8 {
         a.ldr_d(D(i), CONTEXT, ARGS + 8 + i as u32);
     }
+    a.ldr_x(RESULT, CONTEXT, RESULT_ADDRESS);
     a.blr(TARGET);
     a.str_x(X(0), CONTEXT, RESULT_X);
     a.str_d(D(0), CONTEXT, RESULT_D);
@@ -366,6 +406,8 @@ struct FnGen<'g> {
     a: &'g mut Asm,
     f: &'g Func,
     labels: &'g HashMap<SymbolId, Label>,
+    /// The functions of the graph whose own graph holds no owned value.
+    numbers: &'g HashSet<SymbolId>,
     sites: &'g mut Vec<Site>,
     asg: Assignment,
     frame: Frame,
@@ -452,6 +494,7 @@ impl<'g> FnGen<'g> {
         a: &'g mut Asm,
         f: &'g Func,
         labels: &'g HashMap<SymbolId, Label>,
+        numbers: &'g HashSet<SymbolId>,
         sites: &'g mut Vec<Site>,
         asg: Assignment,
         frame: Frame,
@@ -464,6 +507,7 @@ impl<'g> FnGen<'g> {
             a,
             f,
             labels,
+            numbers,
             sites,
             asg,
             frame,
@@ -472,6 +516,12 @@ impl<'g> FnGen<'g> {
             stopped: None,
             cold: Vec::new(),
         })
+    }
+
+    /// Whether a call of `func` enters a graph of number functions from a function whose
+    /// graph holds owned values.
+    fn counts_entry(&self, func: SymbolId) -> bool {
+        !self.numbers.contains(&self.f.symbol) && self.numbers.contains(&func)
     }
 
     /// The offset from `sp` of owned value `v`'s slot.
@@ -677,8 +727,9 @@ impl<'g> FnGen<'g> {
     }
 
     /// Saves `x29`, `x30`, and the callee-saved registers the function uses, makes room
-    /// for the slots, writes `Unit` to every 16-byte slot, and moves the arguments to
-    /// where the parameters live.
+    /// for the slots, keeps the address for an owned result, writes `Unit` to every
+    /// 16-byte slot, takes each owned argument into its slot, and moves the other
+    /// arguments to where the parameters live.
     fn prologue(&mut self) {
         self.a.push_x(FP, LR);
         self.a.mov_from_sp(FP);
@@ -695,12 +746,29 @@ impl<'g> FnGen<'g> {
         if room & 0xfff != 0 {
             self.a.sub_imm(SP, SP, room & 0xfff);
         }
+        // `x8` can hold a parameter after the moves below.
+        if let Some(at) = self.frame.result {
+            self.a.str_x(RESULT, SP, at / 8);
+        }
         // The stack holds old bytes, and a stop drops every slot.
         for i in 0..self.frame.slots {
             let at = self.frame.slot(i);
             self.unit(SP, at);
         }
-        let moves = arg_regs(self.f.params.iter().map(|&p| (self.f.kind(p), self.loc(p))));
+        let kinds: Vec<Kind> = self.f.params.iter().map(|&p| self.f.kind(p)).collect();
+        let mut moves = Vec::new();
+        for (&p, reg) in self.f.params.iter().zip(arg_regs(&kinds)) {
+            match (reg, self.loc(p)) {
+                // The caller's slot gives up the value: ownership moves to this frame.
+                (Some(Loc::X(r)), Some(Loc::Owned(_))) => {
+                    let to = self.owned(p);
+                    self.take_value((X(r), 0), (SP, to));
+                }
+                (Some(reg), Some(place)) => moves.push((reg, place)),
+                (None, _) => {}
+                (Some(_), None) => unreachable!("a value that is not Unit has a place"),
+            }
+        }
         regs::emit_all(self.a, &moves);
     }
 
@@ -943,26 +1011,48 @@ impl<'g> FnGen<'g> {
         self.write_x(v, r);
     }
 
-    /// A call of another function of the graph.
+    /// A call of another function of the graph. Each owned argument goes as the address
+    /// of its slot, which the callee empties, and an owned result comes back in the slot
+    /// whose address is in `x8`.
     fn call(&mut self, span: crate::span::Span, dst: Option<Val>, func: SymbolId, args: &[Val]) {
         let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
         self.a.cbz(CALLS, nesting);
         self.a.sub_imm(CALLS, CALLS, 1);
-        let moves: Vec<(Loc, Loc)> = arg_regs(args.iter().map(|&v| (self.f.kind(v), self.loc(v))))
-            .into_iter()
-            .map(|(reg, place)| (place, reg))
-            .collect();
+        if self.counts_entry(func) {
+            self.a.ldr_x(TARGET, CONTEXT, ENTRIES);
+            self.a.add_imm(TARGET, TARGET, 1);
+            self.a.str_x(TARGET, CONTEXT, ENTRIES);
+        }
+        let kinds: Vec<Kind> = args.iter().map(|&v| self.f.kind(v)).collect();
+        let mut moves = Vec::new();
+        let mut addresses = Vec::new();
+        for (&v, reg) in args.iter().zip(arg_regs(&kinds)) {
+            match (reg, self.loc(v)) {
+                (Some(Loc::X(r)), Some(Loc::Owned(_))) => addresses.push((X(r), self.owned(v))),
+                (Some(reg), Some(place)) => moves.push((place, reg)),
+                (None, _) => {}
+                (Some(_), None) => unreachable!("a value that is not Unit has a place"),
+            }
+        }
         regs::emit_all(self.a, &moves);
+        // After the moves, which may read the registers these write.
+        for (r, at) in addresses {
+            self.address(r, at);
+        }
+        let v = dst.expect("a call defines a value");
+        if self.f.kind(v) == Kind::Value {
+            let to = self.owned(v);
+            self.address(RESULT, to);
+        }
         self.a.bl(self.labels[&func]);
         self.a.add_imm(CALLS, CALLS, 1);
         let site = self.site(span, SiteKind::Frame);
         let unwind = self.a.label();
         self.cold.push((unwind, Cold::Frame { site }));
         self.a.cbnz(STOP, unwind);
-        let v = dst.expect("a call defines a value");
         match self.f.kind(v) {
             Kind::F64 => self.write_d(v, D(0)),
-            Kind::Unit => {}
+            Kind::Unit | Kind::Value => {}
             _ => self.write_x(v, X(0)),
         }
     }
@@ -1005,6 +1095,16 @@ impl<'g> FnGen<'g> {
         match end {
             End::Return(v) => {
                 match self.f.kind(*v) {
+                    Kind::Value => {
+                        // The caller's slot at the kept address holds `Unit`.
+                        let from = self.owned(*v);
+                        let at = self
+                            .frame
+                            .result
+                            .expect("the function returns an owned value");
+                        self.a.ldr_x(T1, SP, at / 8);
+                        self.take_value((SP, from), (T1, 0));
+                    }
                     Kind::F64 => {
                         let r = self.read_d(*v, D(0));
                         if r != D(0) {
@@ -1086,27 +1186,24 @@ impl<'g> FnGen<'g> {
     }
 }
 
-/// The moves between the argument registers and the places of values of `kinds`, in
-/// order: integers and `Bool`s take `x0` up, `F64`s `d0` up, and `Unit` none. Each is
-/// `(register, place)`; a call reverses them.
-fn arg_regs(values: impl Iterator<Item = (Kind, Option<Loc>)>) -> Vec<(Loc, Loc)> {
+/// The argument register of each value of `kinds`, in order: integers, `Bool`s, and the
+/// addresses of owned values take `x0` up, `F64`s `d0` up, and `Unit` none.
+fn arg_regs(kinds: &[Kind]) -> Vec<Option<Loc>> {
     let (mut x, mut d) = (0u8, 0u8);
-    let mut out = Vec::new();
-    for (kind, loc) in values {
-        let reg = match kind {
-            Kind::Unit => continue,
+    kinds
+        .iter()
+        .map(|kind| match kind {
+            Kind::Unit => None,
             Kind::F64 => {
                 d += 1;
-                Loc::D(d - 1)
+                Some(Loc::D(d - 1))
             }
             _ => {
                 x += 1;
-                Loc::X(x - 1)
+                Some(Loc::X(x - 1))
             }
-        };
-        out.push((reg, loc.expect("a value that is not Unit has a place")));
-    }
-    out
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1226,14 +1323,33 @@ effects { clock }
         ret: Kind,
         blocks: Vec<crate::tir::Block>,
     ) -> Func {
+        hand_calling(0, &[], kinds, params, ret, blocks)
+    }
+
+    /// `hand`, for function `symbol` of a graph, which calls the functions `callees`.
+    pub(in crate::native) fn hand_calling(
+        symbol: SymbolId,
+        callees: &[SymbolId],
+        kinds: &[Kind],
+        params: u32,
+        ret: Kind,
+        blocks: Vec<crate::tir::Block>,
+    ) -> Func {
+        let name = |s: SymbolId| -> Box<str> { format!("t.f{s}").into() };
         let f = Func {
-            symbol: 0,
-            name: "t.f".into(),
+            symbol,
+            name: name(symbol),
             params: (0..params).map(Val).collect(),
             ret,
             kinds: kinds.to_vec(),
             blocks,
-            callees: Vec::new(),
+            callees: callees
+                .iter()
+                .map(|&c| crate::tir::Callee {
+                    symbol: c,
+                    name: name(c),
+                })
+                .collect(),
             externs: Vec::new(),
             values: Vec::new(),
             text: "".into(),
@@ -1242,18 +1358,48 @@ effects { clock }
         f
     }
 
-    /// Runs `f`, the only function of its graph, with `args`, and returns the result's
-    /// word.
+    /// Runs `f`, the only function of its graph, with `args`, one word per parameter,
+    /// and returns the result's word.
     fn run_hand(f: &Func, args: &[u64]) -> u64 {
-        let code = TypedCode::build(&[f]).expect("the function has machine code");
+        let kinds = f.params.iter().map(|&p| f.kind(p));
+        let args = kinds
+            .zip(args)
+            .map(|(k, &w)| crate::tir::run::value(k, w))
+            .collect();
+        let r = run_graph(&[f], args, 1).expect("the function returns");
+        crate::tir::run::word(&r)
+    }
+
+    /// Runs the first function of `graph` with `args`, with `depth` frames running
+    /// including its own.
+    fn run_graph(
+        graph: &[&Func],
+        mut args: Vec<Value>,
+        depth: usize,
+    ) -> Result<Value, typed_rt::Stopped> {
+        let code = TypedCode::build(graph).expect("the graph has machine code");
         let mut stack = super::super::mem::Stack::new(code.stack_size()).unwrap();
         let mut counters = crate::tir::run::Counters {
             steps: 0,
             max_steps: 1000,
-            depth: 1,
+            depth,
         };
-        typed_rt::run(&code, f.symbol, args, &mut stack, &mut counters)
-            .expect("the function returns")
+        let mut entries = 0;
+        let entry = graph[0].symbol;
+        let r = typed_rt::run(
+            &code,
+            entry,
+            &mut args,
+            &mut stack,
+            &mut counters,
+            &mut entries,
+        );
+        // The function took every owned argument.
+        assert!(
+            args.iter()
+                .all(|v| !matches!(v, Value::Text(_) | Value::List(_)))
+        );
+        r
     }
 
     const I: Kind = Kind::Int(IntKind::I64);
@@ -1373,5 +1519,170 @@ effects { clock }
             let r = run_hand(&f, &[10, 20, 30, n]);
             assert_eq!(r, [10, 20, 30][n as usize % 3], "{n} rotations");
         }
+    }
+
+    fn add(dst: u32, a: u32, b: u32) -> Inst {
+        inst(
+            Some(dst),
+            Op::IntArith {
+                kind: IntKind::I64,
+                op: Arith::Add,
+                a: Val(a),
+                b: Val(b),
+            },
+        )
+    }
+
+    /// `f0(s, n)`: returns `s` from `n` calls deep, after `Dup`ing and `Drop`ping it in
+    /// every frame.
+    fn pass_down() -> Func {
+        // v0 s, v1 n, v2 zero, v3 n == 0, v4 minus one, v5 n - 1, v6 the result, v7 a
+        // copy.
+        let kinds = [V, I, I, Kind::Bool, I, I, V, V];
+        hand_calling(
+            0,
+            &[0],
+            &kinds,
+            2,
+            V,
+            vec![
+                block(
+                    &[],
+                    vec![
+                        inst(Some(7), Op::Dup { a: Val(0) }),
+                        inst(None, Op::Drop { a: Val(7) }),
+                        inst(Some(2), Op::Const(Const::Int(0))),
+                        inst(
+                            Some(3),
+                            Op::Compare {
+                                kind: I,
+                                rel: Rel::Eq,
+                                a: Val(1),
+                                b: Val(2),
+                            },
+                        ),
+                    ],
+                    End::Branch {
+                        cond: Val(3),
+                        then: target(1, &[]),
+                        els: target(2, &[]),
+                    },
+                ),
+                block(&[], Vec::new(), End::Return(Val(0))),
+                block(
+                    &[],
+                    vec![
+                        inst(Some(4), Op::Const(Const::Int(-1))),
+                        add(5, 1, 4),
+                        inst(
+                            Some(6),
+                            Op::Call {
+                                func: 0,
+                                args: vec![Val(0), Val(5)],
+                            },
+                        ),
+                    ],
+                    End::Return(Val(6)),
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn an_owned_argument_and_result_pass_through_a_hundred_calls() {
+        let f = pass_down();
+        for v in [
+            Value::text("hello"),
+            Value::List(vec![Value::text("a"), Value::Int(2)].into()),
+            Value::Int(5),
+        ] {
+            for n in [0, 1, 100] {
+                let r = run_graph(&[&f], vec![v.clone(), Value::Int(n)], 1);
+                assert_eq!(r.unwrap(), v, "{n} calls");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_deep_in_calls_that_pass_text_on_returns_the_stop() {
+        let f = pass_down();
+        // `depth` frames run already, so the call that would be one too many stops.
+        let depth = MAX_FRAMES - 10;
+        let r = run_graph(&[&f], vec![Value::text("deep"), Value::Int(100)], depth);
+        let stop = r.unwrap_err();
+        assert!(stop.message.contains("nest"), "{}", stop.message);
+        assert_eq!(stop.count, 11);
+    }
+
+    /// `f1(s, a)`: holds twelve integers at once, so `x8` holds one of them, then
+    /// returns `a`'s sum with them, boxed, and drops `s`. `f0(s, a)` calls it and unboxes
+    /// the result.
+    fn twelve_live() -> [Func; 2] {
+        let mut kinds = vec![V, I];
+        let mut insts = Vec::new();
+        // v2..v13 = a + k for k in 1..=12, through constants v14..v25.
+        kinds.extend([I; 12]);
+        for k in 0..12u32 {
+            kinds.push(I);
+            insts.push(inst(Some(14 + k), Op::Const(Const::Int(k as i64 + 1))));
+        }
+        for k in 0..12u32 {
+            insts.push(add(2 + k, 1, 14 + k));
+        }
+        // v26..v36: the running sum.
+        let mut sum = 2;
+        for k in 1..12u32 {
+            kinds.push(I);
+            insts.push(add(25 + k, sum, 2 + k));
+            sum = 25 + k;
+        }
+        kinds.push(V);
+        let boxed = kinds.len() as u32 - 1;
+        insts.push(inst(Some(boxed), Op::Box { a: Val(sum) }));
+        insts.push(inst(None, Op::Drop { a: Val(0) }));
+        let callee = hand_calling(
+            1,
+            &[],
+            &kinds,
+            2,
+            V,
+            vec![block(&[], insts, End::Return(Val(boxed)))],
+        );
+        let caller = hand_calling(
+            0,
+            &[1],
+            &[V, I, V, I],
+            2,
+            I,
+            vec![block(
+                &[],
+                vec![
+                    inst(
+                        Some(2),
+                        Op::Call {
+                            func: 1,
+                            args: vec![Val(0), Val(1)],
+                        },
+                    ),
+                    inst(Some(3), Op::Unbox { a: Val(2), kind: I }),
+                ],
+                End::Return(Val(3)),
+            )],
+        );
+        [caller, callee]
+    }
+
+    #[test]
+    fn the_address_for_an_owned_result_survives_a_callee_that_uses_x8() {
+        let [caller, callee] = twelve_live();
+        let asg = regs::assign(&callee);
+        assert!(asg.locs.contains(&Some(Loc::X(8))), "{:?}", asg.locs);
+        let r = run_graph(
+            &[&caller, &callee],
+            vec![Value::text("s"), Value::Int(100)],
+            1,
+        );
+        // Twelve times 100, plus 1 + 2 + ... + 12.
+        assert_eq!(r.unwrap(), Value::Int(1200 + 78));
     }
 }

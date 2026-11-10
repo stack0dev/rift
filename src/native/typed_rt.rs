@@ -23,7 +23,7 @@ use super::typed::TypedCode;
 use crate::check::SymbolId;
 use crate::compile::Arith;
 use crate::span::Span;
-use crate::tir::run::{Counters, word};
+use crate::tir::run::{Counters, value, word};
 use crate::tir::{Builtin, Kind};
 use crate::value::{Value, layout};
 use crate::vm::{self, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES};
@@ -43,9 +43,11 @@ pub enum RawContext {}
 /// What the code and the runtime functions share during one call.
 #[repr(C)]
 pub struct Context<'c> {
-    /// The arguments: the integers and `Bool`s for `x0` to `x7`, then the `F64`s for
-    /// `d0` to `d7`, each in order.
+    /// The arguments: the integers, `Bool`s, and addresses of owned values for `x0` to
+    /// `x7`, then the `F64`s for `d0` to `d7`, each in order.
     pub args: [u64; 16],
+    /// The address for `x8`: where an owned result goes.
+    pub result_address: u64,
     /// The steps the run may still count. The code keeps it in `x20`.
     pub steps_left: u64,
     /// The calls that may still start. The code keeps it in `x21`.
@@ -57,6 +59,9 @@ pub struct Context<'c> {
     pub saved_sp: u64,
     /// The operands of the integer instruction that stopped the program.
     pub operands: [u64; 2],
+    /// How many calls entered a graph of number functions from a function whose graph
+    /// holds owned values, as `Stats::typed_entries` counts them.
+    pub entries: u64,
     /// The rest is read and written only by Rust code.
     pub rust: Rust<'c>,
 }
@@ -79,12 +84,14 @@ const fn word_of(offset: usize) -> u32 {
 }
 
 pub const ARGS: u32 = word_of(std::mem::offset_of!(Context, args));
+pub const RESULT_ADDRESS: u32 = word_of(std::mem::offset_of!(Context, result_address));
 pub const STEPS_LEFT: u32 = word_of(std::mem::offset_of!(Context, steps_left));
 pub const CALLS_LEFT: u32 = word_of(std::mem::offset_of!(Context, calls_left));
 pub const RESULT_X: u32 = word_of(std::mem::offset_of!(Context, result_x));
 pub const RESULT_D: u32 = word_of(std::mem::offset_of!(Context, result_d));
 pub const SAVED_SP: u32 = word_of(std::mem::offset_of!(Context, saved_sp));
 pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
+pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
 
 impl<'c> Context<'c> {
     pub fn new(
@@ -96,12 +103,14 @@ impl<'c> Context<'c> {
     ) -> Context<'c> {
         Context {
             args,
+            result_address: 0,
             steps_left,
             calls_left,
             result_x: 0,
             result_d: 0,
             saved_sp: 0,
             operands: [0; 2],
+            entries: 0,
             rust: Rust {
                 sites,
                 max_steps,
@@ -475,37 +484,48 @@ unsafe fn call(enter: TypedEnter, at: *const u8, cx: &mut Context, stack: &mut S
     unsafe { enter(raw, at, stack.top()) }
 }
 
-/// Calls `entry` of `code` with `args`, one word per parameter, on `stack`, and returns
-/// the result's word. The caller has counted the step of this call and checked its
-/// nesting, as for the typed interpreter (`tir::run::Interpreter::call`); the counters
-/// carry in and back out the same way.
+/// Calls `entry` of `code` with `args`, one value per parameter, on `stack`, and returns
+/// the result. The function takes each owned argument and leaves `Unit` in its place.
+/// The caller has counted the step of this call and checked its nesting, as for the
+/// typed interpreter (`tir::run::Interpreter::call`); the counters carry in and back out
+/// the same way. `entries` grows by the calls that entered a graph of number functions
+/// from a function whose graph holds owned values.
 pub fn run(
     code: &TypedCode,
     entry: SymbolId,
-    args: &[u64],
+    args: &mut [Value],
     stack: &mut Stack,
     counters: &mut Counters,
-) -> Result<u64, Stopped> {
+    entries: &mut u64,
+) -> Result<Value, Stopped> {
     assert!(
         stack.size() >= code.stack_size(),
         "the stack is smaller than the code needs"
     );
     let (f, address) = code.func(entry);
+    assert_eq!(f.params.len(), args.len(), "one argument per parameter");
     let mut regs = [0u64; 16];
     let (mut x, mut d) = (0, 8);
-    for (&kind, &w) in f.params.iter().zip(args) {
+    // The code takes an owned argument through its address (see `SlotPtr`).
+    let first = args.as_mut_ptr();
+    for (i, (&kind, v)) in f.params.iter().zip(args.iter()).enumerate() {
         match kind {
             Kind::Unit => {}
             Kind::F64 => {
-                regs[d] = w;
+                regs[d] = word(v);
                 d += 1;
             }
+            Kind::Value => {
+                regs[x] = first.wrapping_add(i) as u64;
+                x += 1;
+            }
             _ => {
-                regs[x] = w;
+                regs[x] = word(v);
                 x += 1;
             }
         }
     }
+    let mut result = Value::Unit;
     let mut cx = Context::new(
         regs,
         counters.max_steps - counters.steps,
@@ -513,10 +533,14 @@ pub fn run(
         code.sites(),
         counters.max_steps,
     );
+    cx.result_address = &mut result as *mut Value as u64;
     // SAFETY: `TypedCode::build` generated the stub and the function, `code` keeps their
     // mapping alive for the call, and the stack holds at least `code.stack_size()`
-    // bytes, checked above.
+    // bytes, checked above. The addresses of owned arguments and of the result are of
+    // `Value`s this function holds and does not use until the call returns, as
+    // `SlotPtr` requires: `result` is `Unit`, and each argument is the caller's.
     let stopped = unsafe { call(code.enter(), address, &mut cx, stack) };
+    *entries += cx.entries;
     if let Some(payload) = cx.rust.panic.take() {
         resume_unwind(payload);
     }
@@ -531,9 +555,9 @@ pub fn run(
         return Err(stop);
     }
     Ok(match f.ret {
-        Kind::F64 => cx.result_d,
-        Kind::Unit => 0,
-        _ => cx.result_x,
+        Kind::Value => result,
+        Kind::F64 => value(Kind::F64, cx.result_d),
+        kind => value(kind, cx.result_x),
     })
 }
 
@@ -685,7 +709,9 @@ mod tests {
             let mut cx = Context::new([0; 16], 0, 0, &[], 0);
             assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
             counters.steps = 0;
-            let stop = super::run(&code, 0, &[7], &mut stack, &mut counters).unwrap_err();
+            let mut args = [Value::Int(7)];
+            let r = super::run(&code, 0, &mut args, &mut stack, &mut counters, &mut 0);
+            let stop = r.unwrap_err();
             assert!(
                 stop.message.starts_with("the program ran more than"),
                 "{}",
@@ -696,8 +722,16 @@ mod tests {
         counters.max_steps = 1;
         counters.steps = 0;
         assert_eq!(
-            super::run(&code, 0, &[7], &mut stack, &mut counters).unwrap(),
-            7
+            super::run(
+                &code,
+                0,
+                &mut [Value::Int(7)],
+                &mut stack,
+                &mut counters,
+                &mut 0
+            )
+            .unwrap(),
+            Value::Int(7)
         );
     }
 
