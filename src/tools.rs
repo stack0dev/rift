@@ -599,6 +599,19 @@ fn tx_json(r: &TxResult) -> Json {
 }
 
 fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
+    if !wants_behavior(args)? {
+        let (changes, opts) = edit_input(args, client)?;
+        return Ok(tx_json(&p.transact(changes, &opts)?));
+    }
+    let preview = behavior_preview(p, args, client)?;
+    let report = preview
+        .request
+        .as_ref()
+        .map(|req| behavior(&req.files, &req.replays, default_threads(), req.max_steps));
+    Ok(behavior_answer(preview, report))
+}
+
+fn edit_input(args: &Json, client: &str) -> Result<(Vec<Op>, TxOptions), String> {
     let changes = match args.get("changes") {
         Some(Json::Array(items)) => items.iter().map(parse_op).collect::<Result<Vec<_>, _>>()?,
         _ => return Err("`changes` must be a list".into()),
@@ -609,31 +622,85 @@ fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
         author: arg_str(args, "author")?.unwrap_or(client).to_string(),
         allow_old_versions: arg_bool(args, "allow_old_versions")?,
     };
-    if !arg_bool(args, "behavior")? {
-        return Ok(tx_json(&p.transact(changes, &opts)?));
-    }
+    Ok((changes, opts))
+}
+
+/// Whether the arguments of `rift_edit` ask for a behavior report.
+pub fn wants_behavior(args: &Json) -> Result<bool, String> {
+    arg_bool(args, "behavior")
+}
+
+/// A dry run of `rift_edit` with `behavior`, before the replays. It holds the dry-run
+/// result and, when the changes reached a preview, the request that replays the
+/// recorded runs against it. Nothing in it refers to the project.
+pub struct BehaviorPreview {
+    dry_run: Vec<(String, Json)>,
+    /// `None` when the dry run did not reach a preview (conflicts, for example).
+    pub request: Option<RunRequest>,
+    stale_replayed: Vec<String>,
+    stale_skipped: usize,
+    skipped: usize,
+}
+
+/// Dry-runs the changes of a `rift_edit` call with `behavior` and picks the traces to
+/// replay. The caller has called `p.sync()`. The project is left as it was.
+pub fn behavior_preview(
+    p: &mut Project,
+    args: &Json,
+    client: &str,
+) -> Result<BehaviorPreview, String> {
+    let (changes, opts) = edit_input(args, client)?;
     if !opts.dry_run {
         return Err("`behavior` needs `dry_run: true`".into());
     }
     let include_stale = arg_bool(args, "include_stale")?;
     let result = p.transact_preview(changes, &opts)?;
-    let Json::Object(mut fields) = tx_json(&result) else {
+    let Json::Object(dry_run) = tx_json(&result) else {
         unreachable!("tx_json returns an object");
     };
-    match &result.preview {
-        Some(files) => {
-            let set = collect_traces(p, include_stale)?;
-            let report = behavior(files, &set.traces, default_threads(), BEHAVIOR_STEPS);
+    let mut preview = BehaviorPreview {
+        dry_run,
+        request: None,
+        stale_replayed: Vec::new(),
+        stale_skipped: 0,
+        skipped: 0,
+    };
+    if let Some(files) = result.preview {
+        let set = collect_traces(p, include_stale)?;
+        preview.request = Some(RunRequest {
+            files,
+            entry: None,
+            max_steps: BEHAVIOR_STEPS,
+            record: false,
+            replay: None,
+            stdin: None,
+            timeout_ms: BEHAVIOR_TIMEOUT_MS,
+            replays: set.traces,
+            behavior: true,
+        });
+        preview.stale_replayed = set.stale_replayed;
+        preview.stale_skipped = set.stale_skipped;
+        preview.skipped = set.skipped;
+    }
+    Ok(preview)
+}
+
+/// The result of `rift_edit` with `behavior`: the dry-run result with the report
+/// beside it. `report` is `None` when the dry run did not reach a preview.
+pub fn behavior_answer(preview: BehaviorPreview, report: Option<Json>) -> Json {
+    let mut fields = preview.dry_run;
+    match report {
+        Some(report) => {
             fields.push((
                 "behavior".into(),
-                mark_stale_runs(report, &set.stale_replayed),
+                mark_stale_runs(report, &preview.stale_replayed),
             ));
-            fields.push(("stale_traces".into(), n(set.stale_skipped)));
-            fields.push(("skipped_traces".into(), n(set.skipped)));
+            fields.push(("stale_traces".into(), n(preview.stale_skipped)));
+            fields.push(("skipped_traces".into(), n(preview.skipped)));
         }
         None => fields.push(("behavior".into(), Json::Null)),
     }
-    Ok(Json::Object(fields))
+    Json::Object(fields)
 }
 
 /// The most traces `rift_edit` replays for one dry run.
@@ -644,6 +711,8 @@ const BEHAVIOR_TRACE_FILES: usize = 100;
 const BEHAVIOR_TRACE_BYTES: usize = 50 << 20;
 /// The steps a replay of one trace may take.
 const BEHAVIOR_STEPS: u64 = 10_000_000;
+/// The time, in milliseconds, one `rift_edit` behavior request may take.
+const BEHAVIOR_TIMEOUT_MS: u64 = 60_000;
 /// The longest a `recorded` or `called` text is, in characters.
 const BEHAVIOR_TEXT: usize = 200;
 

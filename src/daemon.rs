@@ -204,6 +204,37 @@ fn run_tool(shared: &Mutex<Project>, path: &Path, args: &Json) -> Result<Json, S
     locked(shared, path, "rift_run", |p| tools::finish_run(p, result))
 }
 
+/// Runs `rift_edit` with `behavior`. The lock is held to dry-run the changes and pick
+/// the traces. It is not held while the child replays them.
+fn behavior_edit_tool(
+    shared: &Mutex<Project>,
+    path: &Path,
+    args: &Json,
+    client: &str,
+) -> Result<Json, String> {
+    if !matches!(args, Json::Object(_) | Json::Null) {
+        return Err("the arguments must be a JSON object".into());
+    }
+    let (preview, root) = locked(shared, path, "rift_edit", |p| {
+        p.sync()?;
+        Ok((tools::behavior_preview(p, args, client)?, p.root.clone()))
+    })?;
+    let report = match &preview.request {
+        Some(req) => {
+            let answer = run_child(&root, req)?;
+            if answer.get("ok") == Some(&Json::Bool(false)) {
+                return Err(match answer.get("error") {
+                    Some(Json::Str(e)) => e.clone(),
+                    _ => "the replay process failed".into(),
+                });
+            }
+            Some(answer)
+        }
+        None => None,
+    };
+    Ok(tools::behavior_answer(preview, report))
+}
+
 /// The most bytes read from a program's process on standard output.
 const MAX_CHILD_OUTPUT: u64 = 64 * 1024 * 1024;
 /// The most bytes kept from a program's process on standard error.
@@ -313,6 +344,8 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
                     (id, Ok(Json::Str("stopped".into())), true)
                 } else if tool == "rift_run" {
                     (id, run_tool(shared, path, &args), false)
+                } else if tool == "rift_edit" && tools::wants_behavior(&args) == Ok(true) {
+                    (id, behavior_edit_tool(shared, path, &args, &client), false)
                 } else {
                     let result = locked(shared, path, &tool, |p| {
                         tools::call(p, &tool, &args, &client)
