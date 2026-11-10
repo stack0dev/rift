@@ -74,6 +74,8 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         | Op::JumpUnlessI64L { .. }
         | Op::JumpUnlessF64L { .. }
         | Op::Trap(_) => (0, 0),
+        // They read the `Err` on top and leave it there.
+        Op::ErrMade | Op::ErrPassed => (1, 1),
         Op::JumpIfFalse(_) | Op::JumpIfTrue(_) => (1, 0),
         Op::JumpUnlessI64 { .. } => (2, 0),
         // A call pops its arguments and pushes the result.

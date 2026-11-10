@@ -30,6 +30,45 @@ pub struct Trap {
     pub omitted: usize,
 }
 
+/// How many of the first `?` positions an error path keeps.
+pub const PATH_FIRST: usize = 8;
+/// How many of the last `?` positions an error path keeps.
+pub const PATH_LAST: usize = 56;
+
+/// The last `Err` a run made and the `?` it returned through, in order. A run that
+/// fails or ends with a nonzero exit status reports it.
+#[derive(Clone, Debug)]
+pub struct ErrorPath {
+    /// The `Err` the path describes. Holding it lets a `?` tell that the `Err` it
+    /// returns is the same one.
+    value: Value,
+    /// Where `Err(...)` was written. `None` when a prelude function written in Rust
+    /// made the `Err`.
+    pub made: Option<(SymbolId, Span)>,
+    /// The first `PATH_FIRST` and the last `PATH_LAST` positions of `?` it returned
+    /// through.
+    pub passed: Vec<(SymbolId, Span)>,
+    /// Positions left out between the first and the last.
+    pub omitted: usize,
+}
+
+impl ErrorPath {
+    fn is_for(&self, v: &Value) -> bool {
+        matches!(
+            (&self.value, v),
+            (Value::Variant(_, Some(a)), Value::Variant(_, Some(b))) if a.same_allocation(b)
+        )
+    }
+
+    fn pass(&mut self, at: (SymbolId, Span)) {
+        if self.passed.len() == PATH_FIRST + PATH_LAST {
+            self.passed.remove(PATH_FIRST);
+            self.omitted += 1;
+        }
+        self.passed.push(at);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Stop after this many instructions. `None` runs without a limit.
@@ -784,16 +823,18 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
     }
 }
 
+/// The function of a frame and the span of the instruction it ran last.
+fn at(f: &Frame) -> (SymbolId, Span) {
+    let i =
+        f.pc.saturating_sub(1)
+            .min(f.chunk.spans.len().saturating_sub(1));
+    (
+        f.chunk.symbol,
+        f.chunk.spans.get(i).copied().unwrap_or_default(),
+    )
+}
+
 fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
-    let at = |f: &Frame| {
-        let i =
-            f.pc.saturating_sub(1)
-                .min(f.chunk.spans.len().saturating_sub(1));
-        (
-            f.chunk.symbol,
-            f.chunk.spans.get(i).copied().unwrap_or_default(),
-        )
-    };
     let total = frames.len() + 1;
     let kept = TRAP_INNER_FRAMES + TRAP_OUTER_FRAMES;
     let mut out = vec![at(cur)];
@@ -899,6 +940,22 @@ pub fn run_with_stats(
     (result, stats)
 }
 
+/// Like `run`, and also returns the last `Err` the run made, when it made one.
+pub fn run_with_error_path(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: Vec<Value>,
+    host: &mut dyn Host,
+    limits: Limits,
+) -> (Result<Value, Trap>, Option<ErrorPath>) {
+    let mut m = match Machine::new(ws, entry, args, host, limits) {
+        Ok(m) => m,
+        Err(trap) => return (Err(trap), None),
+    };
+    let result = m.run();
+    (result, m.error_path.take())
+}
+
 /// The whole state of one run: the value stack, the frames, and what the run has
 /// found and counted so far. Nothing in it is tied to a thread.
 pub struct Machine<'w, 'h> {
@@ -919,6 +976,8 @@ pub struct Machine<'w, 'h> {
     /// The arguments of a prelude call, reused so a call does not allocate.
     scratch: Vec<Value>,
     native_run: NativeRun,
+    /// The last `Err` the run made, if any.
+    error_path: Option<ErrorPath>,
 }
 
 impl<'w, 'h> Machine<'w, 'h> {
@@ -966,6 +1025,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             chunks: vec![None; ws.headers.len()],
             scratch: Vec::with_capacity(8),
             native_run: NativeRun::default(),
+            error_path: None,
         })
     }
 
@@ -1105,6 +1165,16 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Op::Index => check!(self.index()),
                 Op::CallExtern { func, argc, types } => {
                     check!(self.call_builtin(func, argc, types))
+                }
+                // They record the position of the instruction, which is `pc - 1`, so
+                // `self.cur.pc` is brought up to date first.
+                Op::ErrMade => {
+                    self.cur.pc = pc;
+                    self.err_made();
+                }
+                Op::ErrPassed => {
+                    self.cur.pc = pc;
+                    self.err_passed();
                 }
                 Op::Call { func, argc } => {
                     self.cur.pc = pc;
@@ -1436,6 +1506,36 @@ impl<'w, 'h> Machine<'w, 'h> {
         Ok(())
     }
 
+    /// `Op::ErrMade`: the `Err` on top was made at the instruction before `pc`. The
+    /// caller has set `self.cur.pc` past the instruction.
+    fn err_made(&mut self) {
+        self.error_path = Some(ErrorPath {
+            value: self.stack[self.cur.top - 1].clone(),
+            made: Some(at(&self.cur)),
+            passed: Vec::new(),
+            omitted: 0,
+        });
+    }
+
+    /// `Op::ErrPassed`: a `?` at the instruction before `pc` returns the `Err` on top.
+    /// An `Err` that is not the run's last one, such as one a prelude function written
+    /// in Rust made, starts a path with no `made` position.
+    fn err_passed(&mut self) {
+        let here = at(&self.cur);
+        let err = &self.stack[self.cur.top - 1];
+        match &mut self.error_path {
+            Some(path) if path.is_for(err) => path.pass(here),
+            slot => {
+                *slot = Some(ErrorPath {
+                    value: err.clone(),
+                    made: None,
+                    passed: vec![here],
+                    omitted: 0,
+                });
+            }
+        }
+    }
+
     #[inline(always)]
     fn index(&mut self) -> Result<(), String> {
         let index = self.pop().as_int();
@@ -1740,6 +1840,8 @@ impl<'w, 'h> Machine<'w, 'h> {
                 self.push(Value::List(items.into()));
             }
             Op::Index => self.index()?,
+            Op::ErrMade => self.err_made(),
+            Op::ErrPassed => self.err_passed(),
             Op::ListLen => {
                 let n = self.pop().as_list().len();
                 self.push(Value::Int(n as i64));

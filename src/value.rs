@@ -38,6 +38,11 @@ impl Fields {
         Fields(Thin::new(false, values))
     }
 
+    /// Whether both are the same allocation, so one was cloned from the other.
+    pub fn same_allocation(&self, other: &Fields) -> bool {
+        Thin::ptr_eq(&self.0, &other.0)
+    }
+
     /// The values to change in place, when nothing else refers to them.
     pub fn get_mut(&mut self) -> Option<&mut [Value]> {
         self.0.get_mut()

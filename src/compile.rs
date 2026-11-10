@@ -212,6 +212,12 @@ pub enum Op {
     Index,
     /// Pops a list and pushes its length.
     ListLen,
+    /// Leaves the operands as they are. The `Err` on top of the stack was just made at
+    /// this position: it becomes the run's last `Err`, with no `?` passed yet.
+    ErrMade,
+    /// Leaves the operands as they are. The `Err` on top of the stack is returned by
+    /// the `?` at this position: it is added to the run's last `Err`.
+    ErrPassed,
     /// Pops `captures` values and pushes function value `index` of this definition
     /// holding them.
     MakeClosure {
@@ -1254,6 +1260,10 @@ impl<'a> Gen<'a> {
             }
             Res::Variant(tag) => {
                 self.emit(Op::MakeVariant { tag: *tag, n: argc }, span);
+                // Tag 1 is `Err` only in a `Result`: a union can have a tag 1 too.
+                if *tag == 1 && matches!(self.ty(id), Ty::Result(..)) {
+                    self.emit(Op::ErrMade, span);
+                }
             }
             Res::Nominal => {}
             other => panic!("call resolved to {other:?}"),
@@ -1533,6 +1543,12 @@ impl<'a> Gen<'a> {
                 self.emit(Op::Dup, span);
                 self.emit(Op::TagIs(0), span);
                 let ok = self.emit(Op::JumpIfTrue(0), span);
+                if matches!(self.ty(*inner), Ty::Result(..)) {
+                    // The span of the `?`, the last character of the expression.
+                    let question =
+                        Span::new(span.end.saturating_sub(1) as usize, span.end as usize);
+                    self.emit(Op::ErrPassed, question);
+                }
                 // The operands of the unfinished expression are still on the stack.
                 self.ret_from(span, true);
                 let here = self.here();
