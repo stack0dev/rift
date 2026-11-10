@@ -27,6 +27,10 @@ pub const PRELUDE_PATH: &str = "<prelude>";
 /// The hash of a program: each file's path relative to the project root and its
 /// text, in path order. It does not depend on where the project is on disk, how
 /// the command line spelled its path, or the order the files were read in.
+///
+/// Callers pass the project's files only. The built-in prelude is not part of the
+/// hash: a change to the compiler must not make a project's recorded traces stale.
+/// The trace header records the compiler version separately.
 pub fn hash_program<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
     use std::hash::Hasher;
     let mut files: Vec<(&str, &str)> = files.into_iter().collect();
@@ -894,18 +898,15 @@ impl Workspace {
         None
     }
 
-    /// A hash of every file's current source, to tell whether a trace was recorded
-    /// against this program. The paths are the ones this workspace names its files by.
+    /// A hash of the project's files as they are now, to tell whether a trace was
+    /// recorded against this program. The paths are the ones this workspace names its
+    /// files by. The built-in prelude is left out (see `hash_program`).
     pub fn program_hash(&self) -> String {
-        let texts: Vec<String> = (0..self.files.len())
-            .map(|i| self.file_text(i as FileId))
+        let user: Vec<(&str, String)> = (0..self.files.len())
+            .filter(|&i| self.files[i].path != PRELUDE_PATH)
+            .map(|i| (self.files[i].path.as_str(), self.file_text(i as FileId)))
             .collect();
-        hash_program(
-            self.files
-                .iter()
-                .zip(&texts)
-                .map(|(f, text)| (f.path.as_str(), text.as_str())),
-        )
+        hash_program(user.iter().map(|(path, text)| (*path, text.as_str())))
     }
 
     /// Starts noting, for every definition re-checked from now on, what its body named

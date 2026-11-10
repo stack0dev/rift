@@ -112,6 +112,16 @@ fn the_recorded_hash_does_not_depend_on_how_the_path_was_spelled() {
 }
 
 #[test]
+fn the_program_hash_covers_only_the_project_files() {
+    let s = Scratch::new(&[("app.rift", SHOUT)]);
+    let p = Project::load(&s.project(), 1).unwrap();
+    assert_eq!(
+        p.ws.program_hash(),
+        rift::store::hash_program([("app.rift", SHOUT)])
+    );
+}
+
+#[test]
 fn a_trace_from_the_command_line_is_current_for_the_project() {
     let s = Scratch::new(&[("app.rift", APP), ("lib/util.rift", UTIL)]);
     let dir = s.project();

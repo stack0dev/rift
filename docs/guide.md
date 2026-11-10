@@ -774,7 +774,8 @@ the recorded results instead of performing the effects, so the run is identical.
 Replay stops with an error when the program makes a different effect call than the
 trace has.
 A trace replays only for the function it was recorded for. A trace records a hash
-of the program: the text of every file and its path inside the project. The same
+of the program: the text of every project file and its path inside the project, not
+the built-in prelude. The same
 project gives the same hash wherever it is on disk and however its path is written
 on the command line. When the hash differs from the program's, `rift run` prints a
 note and `rift_run` returns `program_changed: true`; the replay still runs.

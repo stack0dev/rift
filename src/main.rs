@@ -308,18 +308,13 @@ fn named_texts(inputs: &[Input]) -> Vec<(String, String)> {
 }
 
 /// The program hash a project computes for the same files: the relative names and
-/// texts of the user files, and the prelude.
-fn program_hash(ws: &Workspace, inputs: &[Input]) -> String {
-    let prelude = ws
-        .files
-        .iter()
-        .position(|f| f.path == PRELUDE_PATH)
-        .map(|i| ws.file_text(i as rift::store::FileId));
-    let files = inputs
-        .iter()
-        .map(|i| (i.relative.as_str(), i.text.as_str()))
-        .chain(prelude.as_deref().map(|text| (PRELUDE_PATH, text)));
-    rift::store::hash_program(files)
+/// texts of the user files. The built-in prelude is not part of it.
+fn program_hash(inputs: &[Input]) -> String {
+    rift::store::hash_program(
+        inputs
+            .iter()
+            .map(|i| (i.relative.as_str(), i.text.as_str())),
+    )
 }
 
 fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
@@ -390,7 +385,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     let threads = args.num("threads", default_threads())?;
     let sources = read_sources(&args.positional)?;
     let (ws, _) = Workspace::build(named_texts(&sources), threads);
-    let hash = program_hash(&ws, &sources);
+    let hash = program_hash(&sources);
     let errors: Vec<Located> = user_diagnostics(&ws)
         .into_iter()
         .filter(|d| !rift::diag::is_lint(d.code))
