@@ -13,7 +13,7 @@ use crate::check::{
     self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, ModuleId, Modules, Refs, Scope,
     SymbolId,
 };
-use crate::compile::{Chunk, compile};
+use crate::compile::{Chunk, Options, compile};
 use crate::diag::{Diag, Edit, Repair, is_lint};
 use crate::lexer::Fnv;
 use crate::par::par_map;
@@ -153,6 +153,8 @@ pub struct Workspace {
     /// While a transaction runs, what each definition was before its first change.
     recording: Option<Recording>,
     pub threads: usize,
+    /// How bytecode is compiled. Change it before the first run: compiled code is kept.
+    pub compile_options: Options,
 }
 
 type NameKey = (ModuleId, Box<str>);
@@ -274,6 +276,7 @@ impl Workspace {
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             threads,
+            compile_options: Options::default(),
         };
         for f in &mut ws.files {
             if let Some(m) = &f.preamble.module {
@@ -846,8 +849,9 @@ impl Workspace {
         }
         let ann = e.ann.as_ref()?;
         let is_extern = |s: SymbolId| self.is_extern(s);
+        let options = self.compile_options;
         let chunk = self.code[id as usize]
-            .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &is_extern)));
+            .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &is_extern, options)));
         Some(chunk.clone())
     }
 

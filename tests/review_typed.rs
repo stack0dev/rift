@@ -29,8 +29,9 @@ fn program(body: &str) -> String {
 }
 
 /// Builds `src` (module `t`) and runs `t.main`. `typed` picks the compilation mode.
-fn run_in_mode(src: &str, _typed: bool) -> Outcome {
-    let ws = build(&[("t.rift", src)]);
+fn run_in_mode(src: &str, typed: bool) -> Outcome {
+    let mut ws = build(&[("t.rift", src)]);
+    ws.compile_options.typed_arith = typed;
     run_workspace(&ws)
 }
 
@@ -811,13 +812,23 @@ effects {{ io }}
 
 /// Compiles and runs each generated program with the typed instructions on and off, and
 /// compares what was printed and how the run ended, including the error message and the
-/// position of every frame. Until the compiler has a switch, both runs use the one mode
-/// there is, so the comparison passes trivially.
+/// position of every frame.
 fn compare_generated(kind: Kind, count: usize, seed: u64) -> (usize, usize) {
     let mut rng = Rng(seed);
     let mut errors = 0;
     for n in 0..count {
         let src = program(&generated_program(&mut rng, kind));
+        // The two modes must really produce different code.
+        let uses_typed = |typed| {
+            code_of(&src, "calc", typed).iter().any(|op| {
+                matches!(
+                    op,
+                    rift::compile::Op::I64Bin { .. } | rift::compile::Op::F64Bin { .. }
+                )
+            })
+        };
+        assert!(uses_typed(true), "program {n} has no typed instruction");
+        assert!(!uses_typed(false));
         let typed = run_in_mode(&src, true);
         let stack = run_in_mode(&src, false);
         assert_eq!(typed, stack, "program {n} differs:\n{src}");
@@ -845,4 +856,55 @@ fn typed_and_stack_code_agree_on_generated_expressions() {
     assert!(int_errors >= ints / 10 && int_errors <= ints * 9 / 10);
     // `F64` follows IEEE rules, so no generated `F64` program stops.
     assert_eq!(float_errors, 0);
+}
+
+// ---- Bytecode ----
+
+fn code_of(src: &str, function: &str, typed: bool) -> Vec<rift::compile::Op> {
+    let mut ws = build(&[("t.rift", src)]);
+    ws.compile_options.typed_arith = typed;
+    let id = ws.lookup("t", function).expect("the function exists");
+    ws.chunk(id).expect("the function has a body").code.clone()
+}
+
+const LOOP: &str = "module t
+
+function main() -> Unit
+effects { io }
+{
+  var total = 0
+  var i = 0
+  while i < 100000000 {
+    total = (total + i * 7) % 1000000007
+    i = i + 1
+  }
+  print(text_of_int(total))
+}
+";
+
+#[test]
+fn the_loop_benchmark_compiles_to_a_jump_and_four_arithmetic_instructions() {
+    use rift::compile::Op;
+    let typed = code_of(LOOP, "main", true);
+    println!("{typed:#?}");
+    let is_typed = |op: &&Op| {
+        matches!(
+            op,
+            Op::I64Bin { .. } | Op::JumpUnlessI64L { .. } | Op::MoveNum { .. }
+        )
+    };
+    // Two declarations, the loop test, and the two statements of the body (three
+    // instructions and one).
+    let found: Vec<&Op> = typed.iter().filter(is_typed).collect();
+    assert_eq!(found.len(), 7, "{typed:#?}");
+    assert!(matches!(found[2], Op::JumpUnlessI64L { .. }));
+    assert!(found[3..].iter().all(|op| matches!(op, Op::I64Bin { .. })));
+    // The body and the jump back: nothing else sits between the test and the end.
+    let test = typed
+        .iter()
+        .position(|op| matches!(op, Op::JumpUnlessI64L { .. }))
+        .unwrap();
+    assert!(matches!(typed[test + 5], Op::Jump(_)), "{typed:#?}");
+    let stack = code_of(LOOP, "main", false);
+    assert_eq!(stack.iter().filter(is_typed).count(), 0);
 }

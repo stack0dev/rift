@@ -355,6 +355,54 @@ struct Gen<'a> {
     /// The furthest position a jump targets so far. Instructions are not merged across
     /// it.
     labels: usize,
+    options: Options,
+    /// Temporary slots for the typed instructions that are free to use. They hold only
+    /// numbers.
+    free_temps: Vec<u32>,
+}
+
+/// The number type that typed instructions compute.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumTy {
+    I64,
+    F64,
+}
+
+/// A number computed by typed instructions: a constant, a local, or a temporary slot
+/// that the user of the value frees.
+#[derive(Clone, Copy)]
+struct Operand {
+    src: Src,
+    temp: bool,
+}
+
+/// The most nodes in one expression that typed instructions lower. Together with the
+/// limit on slots and constants at the start of an expression, this keeps every slot and
+/// constant index inside a `Src`.
+const MAX_LOWERED_NODES: usize = 0x1000;
+const LOWER_ROOM: usize = 0x2000;
+
+fn arith_of(op: BinOp) -> Option<Arith> {
+    match op {
+        BinOp::Add => Some(Arith::Add),
+        BinOp::Sub => Some(Arith::Sub),
+        BinOp::Mul => Some(Arith::Mul),
+        BinOp::Div => Some(Arith::Div),
+        BinOp::Rem => Some(Arith::Rem),
+        _ => None,
+    }
+}
+
+fn rel_of(op: BinOp) -> Option<Rel> {
+    match op {
+        BinOp::Lt => Some(Rel::Lt),
+        BinOp::Le => Some(Rel::Le),
+        BinOp::Gt => Some(Rel::Gt),
+        BinOp::Ge => Some(Rel::Ge),
+        BinOp::Eq => Some(Rel::Eq),
+        BinOp::Ne => Some(Rel::Ne),
+        _ => None,
+    }
 }
 
 /// A slot with a name in scope. Hidden slots, such as a `for` loop's list, have names
@@ -392,10 +440,12 @@ pub fn compile(
     ann: &Annotations,
     text: &str,
     is_extern: &dyn Fn(SymbolId) -> bool,
+    options: Options,
 ) -> Chunk {
     let last_reads = liveness::last_reads(f, ann);
     let field_takes = liveness::field_takes(f, ann, &last_reads);
     let mut g = Gen::new(symbol, f, ann, text, is_extern, last_reads, field_takes);
+    g.options = options;
     g.last_captures = liveness::last_captures(f, ann);
     for (p, _) in &f.params {
         g.declare(&p.text, false);
@@ -466,6 +516,8 @@ impl<'a> Gen<'a> {
             last_captures: std::collections::HashSet::new(),
             lambdas: Vec::new(),
             labels: 0,
+            options: Options::default(),
+            free_temps: Vec::new(),
         }
     }
 
@@ -512,6 +564,7 @@ impl<'a> Gen<'a> {
             last_reads,
             field_takes,
         );
+        child.options = self.options;
         child.last_captures = liveness::last_captures_in(self.f, self.ann, &l.body);
         child.lambdas = std::mem::take(&mut self.lambdas);
         for (p, _) in &l.params {
@@ -741,6 +794,20 @@ impl<'a> Gen<'a> {
             Stmt::Let {
                 name, value, span, ..
             } => {
+                if &*name.text != "_"
+                    && let Some(kind) = self.typed_tree(*value)
+                {
+                    // The name is in scope only after its value is computed.
+                    let slot = self.nlocals;
+                    self.nlocals += 1;
+                    self.lower(*value, kind, Some(slot as u16));
+                    self.scope.push(Local {
+                        name: &name.text,
+                        slot,
+                        clear: false,
+                    });
+                    return;
+                }
                 self.expr(*value);
                 if &*name.text == "_" {
                     self.emit(Op::Pop, *span);
@@ -756,6 +823,10 @@ impl<'a> Gen<'a> {
                 span,
             } => {
                 let slot = self.slot(&target.text);
+                if let Some(kind) = self.typed_tree(*value) {
+                    self.lower(*value, kind, Some(slot as u16));
+                    return;
+                }
                 self.expr(*value);
                 self.emit(Op::Store(slot), *span);
             }
@@ -763,8 +834,7 @@ impl<'a> Gen<'a> {
                 cond, then, els, ..
             } => {
                 let span = self.ex(*cond).span;
-                self.expr(*cond);
-                let to_else = self.emit(Op::JumpIfFalse(0), span);
+                let to_else = self.branch_unless(*cond, span);
                 self.block(then);
                 match els.as_deref() {
                     None => {
@@ -787,8 +857,7 @@ impl<'a> Gen<'a> {
             Stmt::While { cond, body, .. } => {
                 let span = self.ex(*cond).span;
                 let start = self.here();
-                self.expr(*cond);
-                let to_end = self.emit(Op::JumpIfFalse(0), span);
+                let to_end = self.branch_unless(*cond, span);
                 let mark = self.scope.len();
                 self.open_loop(mark);
                 self.block(body);
@@ -1112,6 +1181,13 @@ impl<'a> Gen<'a> {
     fn expr(&mut self, id: ExprId) {
         let e = self.ex(id);
         let span = e.span;
+        if matches!(e.kind, ExprKind::Binary(..) | ExprKind::Unary(UnOp::Neg, _))
+            && let Some(kind) = self.typed_tree(id)
+        {
+            let value = self.lower(id, kind, None);
+            self.push_operand(value, span);
+            return;
+        }
         match &e.kind {
             ExprKind::Int(v) => self.constant(Value::Int(*v as i64), span),
             ExprKind::Float(v) => self.constant(Value::F64(*v), span),
@@ -1287,8 +1363,7 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, span),
             ExprKind::If(c, a, b) => {
-                self.expr(*c);
-                let to_else = self.emit(Op::JumpIfFalse(0), span);
+                let to_else = self.branch_unless(*c, span);
                 self.expr(*a);
                 let to_end = self.emit(Op::Jump(0), span);
                 let else_start = self.here();
@@ -1312,6 +1387,198 @@ impl<'a> Gen<'a> {
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, *l, *r, span),
         }
+    }
+
+    /// The number type of `id` when it is an `I64` or `F64`.
+    fn num_ty(&self, id: ExprId) -> Option<NumTy> {
+        match self.ty(id) {
+            Ty::Int(IntKind::I64) => Some(NumTy::I64),
+            Ty::F64 => Some(NumTy::F64),
+            _ => None,
+        }
+    }
+
+    /// Whether the tree under `id` has the number type `kind` and holds only literals,
+    /// reads of locals, `-`, and arithmetic. `budget` is the number of nodes still allowed.
+    fn lowerable(&self, id: ExprId, kind: NumTy, budget: &mut usize) -> bool {
+        if *budget == 0 || self.num_ty(id) != Some(kind) {
+            return false;
+        }
+        *budget -= 1;
+        match &self.ex(id).kind {
+            ExprKind::Int(_) => kind == NumTy::I64,
+            ExprKind::Float(_) => kind == NumTy::F64,
+            ExprKind::Name(_) => !matches!(self.res(id), Res::Variant(_) | Res::FuncRef(_)),
+            ExprKind::Unary(UnOp::Neg, x) => self.lowerable(*x, kind, budget),
+            ExprKind::Binary(op, l, r) => {
+                arith_of(*op).is_some()
+                    && self.lowerable(*l, kind, budget)
+                    && self.lowerable(*r, kind, budget)
+            }
+            _ => false,
+        }
+    }
+
+    /// The number type of `id` when the typed instructions compute it.
+    fn typed_tree(&self, id: ExprId) -> Option<NumTy> {
+        if !self.options.typed_arith
+            || self.consts.len() >= LOWER_ROOM
+            || self.nlocals as usize >= LOWER_ROOM
+        {
+            return None;
+        }
+        let kind = self.num_ty(id)?;
+        let mut budget = MAX_LOWERED_NODES;
+        self.lowerable(id, kind, &mut budget).then_some(kind)
+    }
+
+    fn alloc_temp(&mut self) -> u16 {
+        let slot = self.free_temps.pop().unwrap_or_else(|| {
+            self.nlocals += 1;
+            self.nlocals - 1
+        });
+        slot as u16
+    }
+
+    fn release(&mut self, o: Operand) {
+        if o.temp {
+            self.free_temps.push(o.src.index() as u32);
+        }
+    }
+
+    fn number_const(&mut self, v: Value) -> Operand {
+        self.consts.push(v);
+        Operand {
+            src: Src::constant(self.consts.len() - 1),
+            temp: false,
+        }
+    }
+
+    /// Emits the typed instructions that compute the tree under `id`, which `typed_tree`
+    /// accepted, and returns where the value is. Operands are computed left to right,
+    /// each instruction has the span of the operator it came from, and an inner result
+    /// goes to a temporary slot. With `dst`, the value ends in that local; only the last
+    /// instruction writes it, so the tree may read the old value.
+    fn lower(&mut self, id: ExprId, kind: NumTy, dst: Option<u16>) -> Operand {
+        let e = self.ex(id);
+        let span = e.span;
+        let value = match &e.kind {
+            ExprKind::Int(v) => self.number_const(Value::Int(*v as i64)),
+            ExprKind::Float(v) => self.number_const(Value::F64(*v)),
+            ExprKind::Name(n) => Operand {
+                src: Src::local(self.slot(&n.text) as usize),
+                temp: false,
+            },
+            ExprKind::Unary(UnOp::Neg, x) => match self.ex(*x).kind {
+                ExprKind::Int(v) => {
+                    self.number_const(Value::Int((v as i128).wrapping_neg() as i64))
+                }
+                ExprKind::Float(v) => self.number_const(Value::F64(-v)),
+                _ => {
+                    let a = self.lower(*x, kind, None);
+                    self.release(a);
+                    let (dst, temp) = self.destination(dst);
+                    let a = a.src;
+                    let op = match kind {
+                        NumTy::I64 => Op::I64Neg { dst, a },
+                        NumTy::F64 => Op::F64Neg { dst, a },
+                    };
+                    self.emit(op, span);
+                    return Operand {
+                        src: Src::local(dst as usize),
+                        temp,
+                    };
+                }
+            },
+            ExprKind::Binary(op, l, r) => {
+                let op = arith_of(*op).expect("`lowerable` accepts only arithmetic");
+                let a = self.lower(*l, kind, None);
+                let b = self.lower(*r, kind, None);
+                self.release(a);
+                self.release(b);
+                let (dst, temp) = self.destination(dst);
+                let (a, b) = (a.src, b.src);
+                let instr = match kind {
+                    NumTy::I64 => Op::I64Bin { op, dst, a, b },
+                    NumTy::F64 => Op::F64Bin { op, dst, a, b },
+                };
+                self.emit(instr, span);
+                return Operand {
+                    src: Src::local(dst as usize),
+                    temp,
+                };
+            }
+            other => panic!("lowering {other:?}, which `lowerable` rejects"),
+        };
+        match dst {
+            Some(dst) => {
+                self.emit(
+                    Op::MoveNum {
+                        dst,
+                        src: value.src,
+                    },
+                    span,
+                );
+                Operand {
+                    src: Src::local(dst as usize),
+                    temp: false,
+                }
+            }
+            None => value,
+        }
+    }
+
+    /// The slot an instruction writes: `dst`, or a temporary, which the second value
+    /// marks.
+    fn destination(&mut self, dst: Option<u16>) -> (u16, bool) {
+        match dst {
+            Some(d) => (d, false),
+            None => (self.alloc_temp(), true),
+        }
+    }
+
+    /// Pushes a number that `lower` computed, and frees its temporary.
+    fn push_operand(&mut self, o: Operand, span: Span) {
+        if o.src.is_const() {
+            self.emit(Op::Const(o.src.index() as u32), span);
+        } else {
+            self.emit(Op::Load(o.src.index() as u32), span);
+        }
+        self.release(o);
+    }
+
+    /// Emits a jump that is taken when `cond` is false, and returns its position to patch.
+    /// A comparison of two `I64` or two `F64` trees compares them in the jump itself.
+    fn branch_unless(&mut self, cond: ExprId, span: Span) -> usize {
+        if let ExprKind::Binary(op, l, r) = &self.ex(cond).kind
+            && let Some(rel) = rel_of(*op)
+            && let Some(kind) = self.num_ty(*l)
+            && self.typed_tree(*l).is_some()
+            && self.typed_tree(*r) == Some(kind)
+        {
+            let a = self.lower(*l, kind, None);
+            let b = self.lower(*r, kind, None);
+            self.release(a);
+            self.release(b);
+            let (a, b) = (a.src, b.src);
+            let jump = match kind {
+                NumTy::I64 => Op::JumpUnlessI64L {
+                    rel,
+                    a,
+                    b,
+                    target: 0,
+                },
+                NumTy::F64 => Op::JumpUnlessF64L {
+                    rel,
+                    a,
+                    b,
+                    target: 0,
+                },
+            };
+            return self.emit(jump, span);
+        }
+        self.expr(cond);
+        self.emit(Op::JumpIfFalse(0), span)
     }
 
     fn binary(&mut self, op: BinOp, l: ExprId, r: ExprId, span: Span) {
