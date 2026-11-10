@@ -800,15 +800,32 @@ fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
     }
 }
 
-/// Copies the slots of a native loop into `words`, runs the loop, and copies the slots
-/// it can write back. A slot holding anything but a number of its kind enters as 0.
+/// What a run keeps for native code: the slot array, reused for each entry, and how many
+/// times the run entered native code.
+#[derive(Default)]
+struct NativeRun {
+    words: Vec<u64>,
+    entries: u64,
+}
+
+/// Runs the native loop of `chunk` that starts at `pc`, when there is one. `locals` are
+/// the frame's slots, and `budget` is how many more steps the run may count. Returns
+/// where the native code stopped and the steps it counted. Kept out of the interpreter
+/// loop so that loop stays as fast as before.
 #[inline(never)]
-fn run_native(
-    l: &native::Loop,
+fn enter_native(
+    chunk: &Chunk,
+    pc: usize,
     locals: &mut [Value],
-    words: &mut Vec<u64>,
+    run: &mut NativeRun,
     budget: u64,
-) -> native::Exit {
+) -> Option<native::Exit> {
+    let l = chunk
+        .native
+        .get_or_init(|| native::Loops::build(&chunk.code, &chunk.consts))
+        .at(pc)?;
+    run.entries += 1;
+    let words = &mut run.words;
     words.clear();
     words.extend(
         l.slots
@@ -829,7 +846,7 @@ fn run_native(
             }
         }
     }
-    exit
+    Some(exit)
 }
 
 /// Runs `entry` with `args`. The workspace must have no errors.
@@ -851,9 +868,7 @@ pub fn run_with_stats(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats) {
-    let mut stats = Stats::default();
-    let result = interpret(ws, entry, args, host, limits, &mut stats);
-    (result, stats)
+    interpret(ws, entry, args, host, limits)
 }
 
 fn interpret(
@@ -862,22 +877,24 @@ fn interpret(
     args: Vec<Value>,
     host: &mut dyn Host,
     limits: Limits,
-    stats: &mut Stats,
-) -> Result<Value, Trap> {
-    let no_frames = |message: String| Trap {
-        message,
-        frames: Vec::new(),
-        omitted: 0,
+) -> (Result<Value, Trap>, Stats) {
+    let no_frames = |message: String| {
+        let trap = Trap {
+            message,
+            frames: Vec::new(),
+            omitted: 0,
+        };
+        (Err(trap), Stats::default())
     };
-    let chunk = ws
-        .chunk_ref(entry)
-        .ok_or_else(|| no_frames("the entry is not a function with a body".into()))?;
+    let Some(chunk) = ws.chunk_ref(entry) else {
+        return no_frames("the entry is not a function with a body".into());
+    };
     if args.len() != chunk.nparams as usize {
-        return Err(no_frames(format!(
+        return no_frames(format!(
             "the entry takes {} argument(s), but {} were given",
             chunk.nparams,
             args.len()
-        )));
+        ));
     }
     let mut stack: Vec<Value> = Vec::with_capacity(1024);
     stack.extend(args);
@@ -895,35 +912,31 @@ fn interpret(
     let mut chunks: Vec<Option<&Chunk>> = vec![None; ws.headers.len()];
     // The arguments of a prelude call, reused so a call does not allocate.
     let mut scratch: Vec<Value> = Vec::with_capacity(8);
-    // The slots of a native loop, as 64-bit words, reused for each entry.
-    let mut native_words: Vec<u64> = Vec::new();
-    let mut native_entries: u64 = 0;
+    let mut native = NativeRun::default();
     let max_steps = limits.max_steps.unwrap_or(u64::MAX);
-    macro_rules! fail {
-        ($msg:expr) => {{
-            *stats = Stats {
-                steps,
-                native_entries,
-            };
-            return Err(trap($msg, &cur, &frames));
-        }};
-    }
     macro_rules! pop {
         () => {
             stack.pop().expect("the compiler keeps the stack balanced")
         };
     }
-    // Counts one step. A program runs without end only through a backward jump or a
-    // call, so those are the only places that count.
-    macro_rules! count_step {
-        () => {
-            steps += 1;
-            if steps > max_steps {
-                fail!(format!("the program ran more than {max_steps} steps"));
-            }
-        };
-    }
-    loop {
+    // The run ends at one place, after this loop, which returns what it counted.
+    let result = 'run: loop {
+        // Defined inside the loop so that it can name the loop's label.
+        macro_rules! fail {
+            ($msg:expr) => {
+                break 'run Err(trap($msg, &cur, &frames))
+            };
+        }
+        // Counts one step. A program runs without end only through a backward jump or a
+        // call, so those are the only places that count.
+        macro_rules! count_step {
+            () => {
+                steps += 1;
+                if steps > max_steps {
+                    fail!(format!("the program ran more than {max_steps} steps"));
+                }
+            };
+        }
         let op = cur.chunk.code[cur.pc];
         cur.pc += 1;
         match op {
@@ -1100,19 +1113,16 @@ fn interpret(
                     // the loop has it. Native code stops before any instruction that
                     // would stop the program, and this loop then runs that instruction.
                     if limits.native
-                        && let Some(l) = cur
-                            .chunk
-                            .native
-                            .get_or_init(|| {
-                                native::Loops::build(&cur.chunk.code, &cur.chunk.consts)
-                            })
-                            .at(cur.pc)
+                        && let Some(exit) = enter_native(
+                            cur.chunk,
+                            cur.pc,
+                            &mut stack[cur.base..],
+                            &mut native,
+                            max_steps - steps,
+                        )
                     {
-                        let locals = &mut stack[cur.base..];
-                        let exit = run_native(l, locals, &mut native_words, max_steps - steps);
                         steps += exit.steps;
                         cur.pc = exit.pc as usize;
-                        native_entries += 1;
                     }
                 } else {
                     cur.pc = t as usize;
@@ -1377,11 +1387,7 @@ fn interpret(
                         if let Err(m) = host.finish() {
                             fail!(m);
                         }
-                        *stats = Stats {
-                            steps,
-                            native_entries,
-                        };
-                        return Ok(v);
+                        break 'run Ok(v);
                     }
                 }
             }
@@ -1466,7 +1472,12 @@ fn interpret(
                 stack.push(Value::Int(n as i64));
             }
         }
-    }
+    };
+    let stats = Stats {
+        steps,
+        native_entries: native.entries,
+    };
+    (result, stats)
 }
 
 /// The function to run: `spec` as `module.function`, or the only `main` outside the
