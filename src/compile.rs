@@ -258,6 +258,22 @@ pub enum Op {
     },
     /// Pops `argc` arguments and a function value, and calls it.
     CallValue(u16),
+    /// The stack holds a list, an index, and a function value. Stops the program when
+    /// the index is outside the list. Otherwise it moves the element out of the list,
+    /// which keeps a `Unit` in its place, and pushes it. The first half of
+    /// `list_update`; `ListPutAt` fills the place again.
+    ListTakeAt,
+    /// The stack holds a list, an index, and a value. Pops the value and the index and
+    /// stores the value in the list at the index.
+    ListPutAt,
+    /// The stack holds a map, a key, a default, and a function value. Replaces the
+    /// default with the key's value, moved out of the map and leaving a `Unit` in its
+    /// place, or keeps the default when the key is new. The first half of `map_update`;
+    /// the stack is then the map, the key, the function value, and the value.
+    MapTakeAt,
+    /// The stack holds a map, a key, and a value. Pops the value and the key and stores
+    /// the value for the key; a new key goes last.
+    MapPutAt,
     /// `dst = a op b` on `I64`, stopping on overflow and on division by zero.
     I64Bin {
         op: Arith,
@@ -1085,12 +1101,34 @@ impl<'a> Gen<'a> {
         );
     }
 
+    /// Between `ListTakeAt` and `ListPutAt` the list on the stack has a `Unit` where the
+    /// element was. Nothing reads it: no variable holds the list (it was moved, or
+    /// `ListTakeAt` made a private copy), and the function value runs above it on the
+    /// stack.
     fn list_update(&mut self, args: &[ExprId], set: SymbolId, span: Span) {
-        self.list_update_plain(args, set, span);
+        if !self.options.update_ops {
+            return self.list_update_plain(args, set, span);
+        }
+        for &a in args {
+            self.expr(a);
+        }
+        self.emit(Op::ListTakeAt, span);
+        self.emit(Op::CallValue(1), span);
+        self.emit(Op::ListPutAt, span);
     }
 
+    /// The same for the map: `MapTakeAt` leaves a `Unit` in the value's place until
+    /// `MapPutAt`.
     fn map_update(&mut self, args: &[ExprId], get_or: SymbolId, set: SymbolId, span: Span) {
-        self.map_update_plain(args, get_or, set, span);
+        if !self.options.update_ops {
+            return self.map_update_plain(args, get_or, set, span);
+        }
+        for &a in args {
+            self.expr(a);
+        }
+        self.emit(Op::MapTakeAt, span);
+        self.emit(Op::CallValue(1), span);
+        self.emit(Op::MapPutAt, span);
     }
 
     fn emit_call(&mut self, id: ExprId, argc: u16, span: Span) {

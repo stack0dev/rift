@@ -1186,6 +1186,67 @@ pub fn run(
                 let callee = Frame { chunk, pc: 0, base };
                 frames.push(std::mem::replace(&mut cur, callee));
             }
+            Op::ListTakeAt => {
+                let at = stack.len() - 3;
+                let index = stack[at + 1].as_int();
+                let Value::List(list) = &mut stack[at] else {
+                    panic!(
+                        "list_update of a value that is not a list; the checker should prevent this"
+                    );
+                };
+                let i = match in_list(index, list.len()) {
+                    Ok(i) => i,
+                    Err(m) => fail!(m),
+                };
+                let element = std::mem::replace(&mut list.make_mut()[i], Value::Unit);
+                stack.push(element);
+            }
+            Op::ListPutAt => {
+                let value = pop!();
+                let index = pop!().as_int();
+                let Value::List(list) = stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced")
+                else {
+                    panic!(
+                        "list_update of a value that is not a list; the checker should prevent this"
+                    );
+                };
+                list.make_mut()[index as usize] = value;
+            }
+            Op::MapTakeAt => {
+                let f = pop!();
+                let default = pop!();
+                let key = Key(pop!());
+                let value = match stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced")
+                {
+                    Value::Map(map) => match map.make_mut().value_mut(&key) {
+                        Some(slot) => std::mem::replace(slot, Value::Unit),
+                        None => default,
+                    },
+                    _ => panic!(
+                        "map_update of a value that is not a map; the checker should prevent this"
+                    ),
+                };
+                stack.push(key.0);
+                stack.push(f);
+                stack.push(value);
+            }
+            Op::MapPutAt => {
+                let value = pop!();
+                let key = Key(pop!());
+                let Value::Map(map) = stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced")
+                else {
+                    panic!(
+                        "map_update of a value that is not a map; the checker should prevent this"
+                    );
+                };
+                map.make_mut().insert(key, value);
+            }
             Op::CallExtern { func, argc, types } => {
                 count_step!();
                 let kind = *externs[func as usize].get_or_insert_with(|| resolve_extern(ws, func));

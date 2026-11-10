@@ -176,6 +176,12 @@ impl MapData {
         self.entries[i].as_ref().map(|(_, v)| v)
     }
 
+    /// The value for `key`, to change in place.
+    pub fn value_mut(&mut self, key: &Key) -> Option<&mut Value> {
+        let &i = self.index.get(key)?;
+        self.entries[i].as_mut().map(|(_, v)| v)
+    }
+
     /// Sets the value for `key`. A new key goes at the end; an existing key keeps its place.
     pub fn insert(&mut self, key: Key, value: Value) {
         match self.index.get(&key) {
