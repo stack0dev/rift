@@ -27,9 +27,10 @@ fn rift_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Checks the depths of `chunk` and of every function value in it, and keeps the
-/// largest `max` seen in `largest`.
-fn check_depths(chunk: &Chunk, name: &str, largest: &mut (u16, String)) {
+/// Checks the depths of `chunk`, of every function value in it, and of the chunks of
+/// its examples, and keeps the largest `max` seen in `largest`. Counts the example
+/// chunks in `examples`.
+fn check_depths(chunk: &Chunk, name: &str, largest: &mut (u16, String), examples: &mut usize) {
     let d = &chunk.depths;
     assert_eq!(
         d.before.len(),
@@ -44,7 +45,22 @@ fn check_depths(chunk: &Chunk, name: &str, largest: &mut (u16, String)) {
         *largest = (d.max, name.to_string());
     }
     for (i, lambda) in chunk.lambdas.iter().enumerate() {
-        check_depths(lambda, &format!("{name}, function value {i}"), largest);
+        check_depths(
+            lambda,
+            &format!("{name}, function value {i}"),
+            largest,
+            examples,
+        );
+    }
+    for (i, e) in chunk.examples.iter().enumerate() {
+        let name = format!("{name}, example {i}");
+        check_depths(&e.test, &name, largest, examples);
+        *examples += 1;
+        if let Some((left, right, _)) = &e.sides {
+            check_depths(left, &format!("{name}, left side"), largest, examples);
+            check_depths(right, &format!("{name}, right side"), largest, examples);
+            *examples += 2;
+        }
     }
 }
 
@@ -57,6 +73,7 @@ fn every_chunk_in_the_repository_programs_has_operand_depths() {
     assert!(files.len() >= 10, "found only {} programs", files.len());
     let mut largest = (0, String::new());
     let mut chunks = 0;
+    let mut examples = 0;
     // Each program is its own workspace, and every workspace has the prelude.
     for path in &files {
         let text = std::fs::read_to_string(path).unwrap();
@@ -69,14 +86,16 @@ fn every_chunk_in_the_repository_programs_has_operand_depths() {
         assert!(errors.is_empty(), "{name} has errors: {errors:#?}");
         for id in 0..ws.headers.len() as u32 {
             if let Some(chunk) = ws.chunk_ref(id) {
-                check_depths(chunk, &ws.qualified_name(id), &mut largest);
+                check_depths(chunk, &ws.qualified_name(id), &mut largest, &mut examples);
                 chunks += 1;
             }
         }
     }
     assert!(chunks > 100, "checked only {chunks} chunks");
+    // `examples/calc` has five examples.
+    assert!(examples >= 5, "checked only {examples} example chunks");
     println!(
-        "checked {chunks} chunks in {} programs; the largest operand depth is {} in {}",
+        "checked {chunks} chunks and {examples} example chunks in {} programs; the largest operand depth is {} in {}",
         files.len(),
         largest.0,
         largest.1
