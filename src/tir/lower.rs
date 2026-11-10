@@ -9,7 +9,7 @@
 //! `list[index]`, field reads, constructors, named functions as values, function values,
 //! calls of function values, and calls of other functions and of the prelude functions
 //! the runtime implements. It may have effects. Whether the functions it calls have a
-//! typed form is decided per run (`NumberFunctions`).
+//! typed form is decided separately and kept by the workspace (`Answers`).
 //!
 //! Text, lists, maps, records, cases, function values, and values of type parameters are
 //! owned values (`Kind::Value`). A number, `Bool`, or `Unit` read from a record or a case

@@ -651,7 +651,7 @@ fn translate<'f>(
     }
     let mut code = Code {
         symbol: func.symbol,
-        name: func.name.clone().into(),
+        name: func.name.clone(),
         ret: func.ret,
         values: func.values.clone(),
         ins: Vec::new(),
