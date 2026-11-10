@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
 cargo test --release
+# The whole suite again with every function as machine code. The results must be the
+# same as the interpreter's.
+RIFT_NATIVE=functions cargo test --release
 
 # The fault-injection tests replace libc calls with DYLD_INSERT_LIBRARIES.
 if [ "$(uname)" = Darwin ]; then

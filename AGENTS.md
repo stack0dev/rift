@@ -11,6 +11,7 @@ Rift is a programming language for AI agents. It has a checker, a bytecode inter
 - `cargo fmt --check`
 - `cargo clippy --release --all-targets -- -D warnings`
 - `cargo test --release`
+- `RIFT_NATIVE=functions cargo test --release` (the whole suite with every function as machine code)
 - `sh tests/fault/run.sh` (fault-injection tests, macOS only)
 - `cargo +nightly miri test --lib -- thin:: value::` (Miri on the unsafe code)
 
@@ -22,7 +23,9 @@ The script skips the fault-injection tests and Miri with a message when the plat
 - `docs/guide.md` is shipped to agents as the truth about the language. A change to `src/prelude.rift`, a diagnostic code, a tool in `src/tools.rs`, or a CLI flag in `src/main.rs` changes the guide in the same commit.
 - The daemon recovers from a panic inside a request with `catch_unwind` (`src/daemon.rs`). Do not set `panic = "abort"`.
 - Every `unsafe` block has a `// SAFETY:` comment that states the invariant. New unsafe code in `src/thin.rs` gets a unit test that Miri can run.
-- Native code (`src/native/`) has `unsafe` only in `src/native/mem.rs` (executable memory) and at the one call of a native loop in `src/native/loops.rs`. Miri cannot run generated machine code, so the guard is `tests/review_native.rs`, which runs every program in the interpreter and as native code and compares the results. Memory is never writable and executable at the same time.
+- Native code (`src/native/`) has `unsafe` only in `src/native/mem.rs` (executable memory), at the one call of a native loop in `src/native/loops.rs`, and in `src/native/rt.rs`: the one call into function code (`run_functions`) and the runtime functions that turn the machine pointer back into `&mut Machine`. Memory is never writable and executable at the same time.
+- The invariant for `rt.rs`: function code runs only inside `run_functions`, which holds `&mut Machine` for the whole call and does not use it until the code returns. The pointer the code gets is made from that `&mut Machine`. Only the runtime functions use it while the code runs, one at a time, and none keeps a reference past its own return. A runtime function catches every panic, so no panic unwinds through machine code; `run_functions` raises it again after the code returns.
+- Miri cannot run generated machine code. The guards are `tests/review_native.rs` and `tests/review_functions.rs`, which run programs in the interpreter and as native code and compare the results, and the whole suite run with `RIFT_NATIVE=functions`.
 - File access for a project goes through `src/fsafe.rs` (directory handles, no symbolic links). Do not use `std::fs` with a path built from tool input.
 
 ## Tests
