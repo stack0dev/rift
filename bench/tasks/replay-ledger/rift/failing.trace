@@ -1,4 +1,4 @@
-{"rift_trace":1,"version":"0.0.1","entry":"ledger.main","program":"738db9b2e750de1e"}
+{"rift_trace":1,"version":"0.0.1","entry":"ledger.main","program":"077478da807dac87"}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct1"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct2"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct3"]}}
