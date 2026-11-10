@@ -2425,10 +2425,10 @@ effects { io }
         );
     }
 
-    /// The benchmark programs whose `main` has machine code: since plan 043, and `json`
-    /// and `trees`, which hold records and cases, since plan 045.
-    pub const MACHINE_BENCHMARKS: [&str; 7] =
-        ["fib", "json", "loop", "sieve", "sort", "strings", "trees"];
+    /// The benchmark programs whose `main` has machine code: since plan 043, `json` and
+    /// `trees`, which hold records and cases, since plan 045, and `nbody`, `records`, and
+    /// `wordfreq`, which call function values, since plan 048.
+    pub const MACHINE_BENCHMARKS: [&str; 10] = BENCHMARKS;
 
     /// Checks that each benchmark program agrees, and that `main` runs in the typed form
     /// for every one of them: since plan 047 for `nbody`, `records`, and `wordfreq` too,

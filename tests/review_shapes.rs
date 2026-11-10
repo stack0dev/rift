@@ -510,20 +510,30 @@ fn sources(path: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Each benchmark program and each example, by name, as a workspace.
+fn entry_programs() -> Vec<(String, Workspace)> {
+    let bench = BENCHMARKS.map(|b| (b.to_string(), format!("bench/lang/rift/{b}.rift")));
+    let examples = ["calc", "dice", "orders", "shop.rift", "todo", "wordcount"]
+        .map(|e| (format!("examples/{e}"), format!("examples/{e}")));
+    bench
+        .into_iter()
+        .chain(examples)
+        .map(|(name, path)| {
+            let files = sources(&manifest(&path));
+            let refs: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(n, t)| (n.as_str(), t.as_str()))
+                .collect();
+            (name, workspace(&refs))
+        })
+        .collect()
+}
+
 /// Whether the entry of each benchmark program and each example qualifies, and if not,
 /// why: `None` when it qualifies.
 fn entries() -> Vec<(String, Option<String>)> {
     let mut out = Vec::new();
-    let bench = BENCHMARKS.map(|b| (b.to_string(), format!("bench/lang/rift/{b}.rift")));
-    let examples = ["calc", "dice", "orders", "shop.rift", "todo", "wordcount"]
-        .map(|e| (format!("examples/{e}"), format!("examples/{e}")));
-    for (name, path) in bench.into_iter().chain(examples) {
-        let files = sources(&manifest(&path));
-        let refs: Vec<(&str, &str)> = files
-            .iter()
-            .map(|(n, t)| (n.as_str(), t.as_str()))
-            .collect();
-        let ws = workspace(&refs);
+    for (name, ws) in entry_programs() {
         let reason = match vm::find_entry(&ws, None) {
             Ok(entry) => rift::tir::qualifies(&ws, entry).err(),
             Err(e) => Some(format!("no entry: {e}")),
@@ -547,6 +557,26 @@ fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
         .map(|n| (n, None))
         .collect();
     assert_eq!(entries(), want);
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
+    // Since plan 048 every one has it.
+    for (name, ws) in entry_programs() {
+        let entry = vm::find_entry(&ws, None).unwrap();
+        let mut numbers = rift::tir::NumberFunctions::new(&ws);
+        numbers.entry(entry).expect("the entry qualifies");
+        let graph = numbers.graph(entry);
+        let lambdas: usize = graph.iter().map(|f| f.lambdas.len()).sum();
+        let code = rift::native::TypedCode::build(&graph);
+        println!(
+            "{name}: {} functions, {lambdas} function values, machine code: {}",
+            graph.len(),
+            code.is_some()
+        );
+        assert!(code.is_some(), "{name}");
+    }
 }
 
 // Machine code for records, cases, `match`, and the `Err` path (plan 045): the same

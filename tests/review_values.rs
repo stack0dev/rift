@@ -38,11 +38,23 @@ thread_local! {
     /// Allocations made on this thread and not freed yet. Memory freed on another thread
     /// counts there.
     static LIVE: Cell<i64> = const { Cell::new(0) };
+    /// Allocations and reallocations of at least `BIG` bytes made on this thread.
+    static BIGS: Cell<u64> = const { Cell::new(0) };
 }
+
+/// The size from which an allocation counts in `BIGS`: larger than anything a run
+/// allocates for itself, smaller than the lists of `CAPTURED_UPDATE`.
+const BIG: usize = 1 << 20;
 
 fn count(change: i64) {
     // During the thread's teardown the counter is gone; nothing is measured then.
     let _ = LIVE.try_with(|live| live.set(live.get() + change));
+}
+
+fn count_size(size: usize) {
+    if size >= BIG {
+        let _ = BIGS.try_with(|big| big.set(big.get() + 1));
+    }
 }
 
 /// The system allocator, with a count of live allocations per thread.
@@ -57,6 +69,7 @@ unsafe impl GlobalAlloc for Counting {
         let p = unsafe { System.alloc(layout) };
         if !p.is_null() {
             count(1);
+            count_size(layout.size());
         }
         p
     }
@@ -66,6 +79,7 @@ unsafe impl GlobalAlloc for Counting {
         let p = unsafe { System.alloc_zeroed(layout) };
         if !p.is_null() {
             count(1);
+            count_size(layout.size());
         }
         p
     }
@@ -77,8 +91,12 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: as in `dealloc`; a reallocation keeps the count.
-        unsafe { System.realloc(ptr, layout, new_size) }
+        // SAFETY: as in `dealloc`; a reallocation keeps the count of live allocations.
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            count_size(new_size);
+        }
+        p
     }
 }
 
@@ -87,6 +105,10 @@ static ALLOCATOR: Counting = Counting;
 
 fn live() -> i64 {
     LIVE.with(Cell::get)
+}
+
+fn bigs() -> u64 {
+    BIGS.with(Cell::get)
 }
 
 /// Each program with a `main` that ends the same way on every run, by name, with its
@@ -571,4 +593,329 @@ b0:
   return v2
 "
     );
+}
+
+// Machine code for function values, `list_update`, and `map_update` (plan 048): the same
+// programs in `tir` and `typed` mode, where the entry of each runs as machine code.
+
+/// Asserts that the run's entry, and every other call from outside the typed form into a
+/// graph that holds owned values, ran as machine code.
+fn ran_as_machine_code(stats: &vm::Stats, what: &str) {
+    assert!(stats.entry_typed, "{what}");
+    assert!(stats.owned_entries > 0, "{what}");
+    assert_eq!(
+        stats.owned_machine_entries, stats.owned_entries,
+        "{what} ran in the typed interpreter"
+    );
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_and_runs_as_machine_code() {
+    let mut mains: Vec<(&str, String)> = programs()
+        .into_iter()
+        .map(|(name, src, _, _)| (name, src))
+        .collect();
+    mains.push(("in place", values::IN_PLACE.to_string()));
+    for (name, src) in mains {
+        let ws = workspace(&[("t.rift", &program(&src))]);
+        let (full, stats) = agree_typed(T, &ws, None, name);
+        ran_as_machine_code(&stats, name);
+        let mut stopped = 0;
+        for limit in 1..=300 {
+            let what = format!("{name} at {limit}");
+            let (o, stats) = agree_typed(T, &ws, Some(limit), &what);
+            ran_as_machine_code(&stats, &what);
+            if o.result
+                .as_ref()
+                .is_err_and(|f| f.message.starts_with("the program ran more than"))
+            {
+                stopped += 1;
+            }
+        }
+        assert_eq!(stopped, full.steps.min(301) - 1, "{name}");
+    }
+    let ws = workspace(&[("t.rift", &program(values::HOLDS))]);
+    for how in 0..=4 {
+        for n in [0, 3] {
+            let what = format!("hold {how} at {n}");
+            let (tir, _) = run_hold(&ws, Native::Tir, n, how, None);
+            let (typed, stats) = run_hold(&ws, Native::Typed, n, how, None);
+            ran_as_machine_code(&stats, &what);
+            assert_eq!(tir, typed, "{what}");
+        }
+    }
+    for limit in 1..=300 {
+        let tir = run_hold(&ws, Native::Tir, 150, 4, Some(limit)).0;
+        let (typed, stats) = run_hold(&ws, Native::Typed, 150, 4, Some(limit));
+        ran_as_machine_code(&stats, &format!("hold at {limit}"));
+        assert_eq!(tir, typed, "hold at {limit}");
+    }
+    let ws = workspace(&[("t.rift", &program(values::IDENTITY_LOOP))]);
+    let (tir, _) = run_go(&ws, Native::Tir, 1000, None);
+    let (typed, stats) = run_go(&ws, Native::Typed, 1000, None);
+    ran_as_machine_code(&stats, "identity loop");
+    assert_eq!(tir, typed);
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn generated_programs_with_function_values_agree_in_tir_and_typed_mode_and_run_as_machine_code() {
+    let mut rng = numbers::Rng(numbers::SEED ^ 0x47);
+    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
+    for n in 0..2000 {
+        let (src, _, next) = values::generated_program(rng);
+        rng = next;
+        let ws = workspace(&[("t.rift", &src)]);
+        let what = format!("program {n}:\n{src}");
+        let (o, stats) = agree_typed(T, &ws, Some(5000), &what);
+        ran_as_machine_code(&stats, &what);
+        match &o.result {
+            Ok(_) => normal += 1,
+            Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
+            Err(_) => by_error += 1,
+        }
+    }
+    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
+    assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn machine_code_leaks_nothing_with_function_values_that_hold_lists() {
+    let ws = workspace(&[("t.rift", &program(values::HOLDS))]);
+    let (o, stats) = run_hold(&ws, Native::Typed, 2, 0, None);
+    ran_as_machine_code(&stats, "hold");
+    assert_eq!(o.result, Ok("Int(23306)".into()));
+    // `how` 4 stops `n + 1` value calls deep, each function value holding a list, and 2
+    // and 3 stop inside the functions passed to `list_update` and `map_update`, which
+    // hold a list or a map with a hole.
+    for how in 0..=4 {
+        for n in 0..=5 {
+            let what = format!("{how} at {n} in typed mode");
+            let off = run_hold(&ws, Native::Off, n, how, None).0;
+            let (typed, stats) = run_hold(&ws, Native::Typed, n, how, None);
+            ran_as_machine_code(&stats, &what);
+            assert_eq!(off, typed, "{what}");
+            if how > 0 {
+                assert!(typed.result.is_err(), "{what}");
+            }
+            no_leak(&what, || {
+                run_hold(&ws, Native::Typed, n, how, None);
+            });
+        }
+    }
+    let round = || {
+        for limit in 1..=300 {
+            run_hold(&ws, Native::Typed, 150, 4, Some(limit));
+        }
+    };
+    round();
+    round();
+    let before = live();
+    round();
+    round();
+    let after = live();
+    println!(
+        "every step limit in typed mode: {before} live allocations after 600 runs, {after} after 1,200"
+    );
+    assert_eq!(before, after, "a step limit in typed mode leaks");
+    for (name, src, _, _) in programs() {
+        let ws = workspace(&[("t.rift", &program(&src))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        no_leak(&format!("{name} in typed mode"), || {
+            run_entry(&ws, main, Vec::new(), Native::Typed, None);
+        });
+    }
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn a_division_by_zero_three_value_calls_deep_reports_the_same_frames_in_machine_code() {
+    let (o, stats) = agree_owned(T, &program(&values::deep()), None);
+    ran_as_machine_code(&stats, "deep");
+    assert_eq!(
+        frame_names(&o),
+        ["t.middle", "t.apply_at", "t.middle", "t.main"]
+    );
+    let frames = &o.result.as_ref().unwrap_err().frames;
+    assert_eq!(frames[0].1, Some((12, 12)));
+    assert_eq!(frames[2].1, Some((10, 10)));
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn the_last_err_through_a_function_value_is_the_same_in_machine_code() {
+    let ws = workspace(&[("t.rift", &program(&values::err()))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    ran_as_machine_code(&stats, "err");
+    assert_eq!(error_path(&ws, Native::Off), error_path(&ws, Native::Typed));
+    let report = |native| {
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let limits = Limits {
+            max_steps: None,
+            native,
+        };
+        let (_, path) = vm::run_with_error_path(&ws, main, Vec::new(), &mut host, limits);
+        path.map(|p| rift::report::last_error(&ws, &p).to_string())
+    };
+    assert_eq!(report(Native::Off), report(Native::Typed));
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways() {
+    for src in [values::VALUES, values::HIGHER] {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+        ran_as_machine_code(&stats, src);
+        let (off, off_out) = record(&ws, Native::Off);
+        let (typed, typed_out) = record(&ws, Native::Typed);
+        assert_eq!(off, typed);
+        assert_eq!(off_out, typed_out);
+        assert_eq!(replay(&ws, Native::Typed, &off), off_out);
+        assert_eq!(replay(&ws, Native::Off, &typed), off_out);
+    }
+    let ws = workspace(&[("t.rift", &program(ROLLS))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    ran_as_machine_code(&stats, "rolls");
+    for (from, to) in [(Native::Off, Native::Typed), (Native::Typed, Native::Off)] {
+        let (trace, out) = record(&ws, from);
+        assert!(trace.contains("random_below"), "{trace}");
+        assert_eq!(replay(&ws, to, &trace), out);
+    }
+}
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn a_list_update_and_a_map_update_100_000_times_change_in_place_in_machine_code() {
+    let ws = workspace(&[("t.rift", &program(values::IN_PLACE))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let start = std::time::Instant::now();
+    let (o, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    let took = start.elapsed();
+    ran_as_machine_code(&stats, "in place");
+    assert_eq!(o.output, values::IN_PLACE_OUTPUT);
+    // The bound of the `tir` test: a copy on each pass copies five billion elements.
+    let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
+    assert!(took.as_secs_f64() < limit, "100,000 updates took {took:?}");
+}
+
+/// A function value that captures a list of 200,000 numbers, about 3 MB, is called
+/// once, and updates the list in its body. The value holds the last reference to the
+/// list, so the update changes it in place.
+const CAPTURED_UPDATE: &str = r#"function main() -> Unit
+effects { io }
+{
+  const items = list_range(0, 200000)
+  const f = fn(i: I64) -> I64 {
+    const ys = list_update<I64>(items, i, fn(x: I64) -> I64 { return x + 1 })
+    return ys[i] + list_length<I64>(ys)
+  }
+  print(text_of_int(f(7)))
+}
+"#;
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn a_captured_list_updated_in_a_function_value_called_once_allocates_the_same_in_tir_and_typed_mode()
+ {
+    let ws = workspace(&[("t.rift", &program(CAPTURED_UPDATE))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let big = |native| {
+        let before = bigs();
+        let (o, stats) = run_entry(&ws, main, Vec::new(), native, None);
+        assert_eq!(o.output, "200008\n");
+        (bigs() - before, stats)
+    };
+    let (tir, _) = big(Native::Tir);
+    let (typed, stats) = big(Native::Typed);
+    ran_as_machine_code(&stats, "captured update");
+    println!("allocations of 1 MB or more: {tir} in tir mode, {typed} in typed mode");
+    assert_eq!(tir, typed);
+}
+
+/// Function values that call themselves until the nested-call limit stops them: a named
+/// function passed as a parameter, a named function called through a constant, and a
+/// function value that captures a list and calls the function it is written in.
+const SPIN: &str = r#"function apply(f: fn(I64) -> I64, x: I64) -> I64 {
+  return f(x)
+}
+
+function spin(n: I64) -> I64 {
+  return apply(spin, n + 1) + 1
+}
+
+function self_call(n: I64) -> I64 {
+  const f: fn(I64) -> I64 = self_call
+  return f(n + 1) + 1
+}
+
+function deepen(held: List<I64>, n: I64) -> I64 {
+  const g = fn(x: I64) -> I64 {
+    return deepen(held, x + 1) + list_length<I64>(held)
+  }
+  return g(n)
+}
+
+function go(n: I64) -> I64 {
+  if n == 0 {
+    return spin(0)
+  }
+  if n == 1 {
+    return self_call(0)
+  }
+  return deepen(list_range(0, 10), 0)
+}
+"#;
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn function_values_that_call_themselves_stop_at_the_nesting_limit_the_same_way() {
+    let ws = workspace(&[("t.rift", &program(SPIN))]);
+    for how in 0..3 {
+        let (tir, _) = run_go(&ws, Native::Tir, how, None);
+        let (typed, stats) = run_go(&ws, Native::Typed, how, None);
+        ran_as_machine_code(&stats, &format!("spin {how}"));
+        assert_eq!(tir, typed, "spin {how}");
+        let failure = typed.result.as_ref().expect_err("the run stops");
+        assert!(
+            failure.message.starts_with("stack overflow"),
+            "{}",
+            failure.message
+        );
+        assert!(failure.omitted > 0, "{failure:?}");
+    }
+    no_leak("a nesting stop in typed mode", || {
+        run_go(&ws, Native::Typed, 2, None);
+    });
+}
+
+/// Prelude functions the runtime implements, used as function values: passed to
+/// `list_map`, called through a constant, and one that stops the program.
+const EXTERN_VALUES: &str = r#"function main() -> Unit
+effects { io }
+{
+  const show: fn(I64) -> Text = text_of_int
+  print(text_join(list_map<I64, Text>([1, 2, 3], text_of_int), ","))
+  print(show(42))
+  const cut: fn(Text, I64, I64) -> Text = text_slice
+  print(cut("abcdef", 1, 3))
+  print(cut("ab", 0, 10))
+}
+"#;
+
+#[test]
+#[ignore = "function values get machine code in step 3 of plan 048"]
+fn a_prelude_function_the_runtime_implements_runs_as_a_function_value_from_machine_code() {
+    let ws = workspace(&[("t.rift", &program(EXTERN_VALUES))]);
+    let (o, stats) = agree_typed(T, &ws, None, "extern values");
+    ran_as_machine_code(&stats, "extern values");
+    assert_eq!(o.output, "1,2,3\n42\nbc\n");
+    assert_eq!(frame_names(&o), ["t.main"]);
+    agree_typed(M, &ws, None, "extern values");
 }
