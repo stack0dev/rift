@@ -1356,7 +1356,7 @@ pub mod numbers {
     pub struct Rng(pub u64);
 
     impl Rng {
-        fn next(&mut self) -> u64 {
+        pub fn next(&mut self) -> u64 {
             let mut x = self.0;
             x ^= x << 13;
             x ^= x >> 7;
@@ -1365,15 +1365,15 @@ pub mod numbers {
             x
         }
 
-        fn below(&mut self, n: u64) -> u64 {
+        pub fn below(&mut self, n: u64) -> u64 {
             self.next() % n
         }
 
-        fn chance(&mut self, percent: u64) -> bool {
+        pub fn chance(&mut self, percent: u64) -> bool {
             self.below(100) < percent
         }
 
-        fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        pub fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
             items[self.below(items.len() as u64) as usize]
         }
     }
@@ -2476,5 +2476,919 @@ effects { io }
         );
         assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
         total
+    }
+}
+
+/// Programs with records, unions, `match`, `Option`, `Result`, and `?` (plan 044), and a
+/// generator of such programs. `tests/review_shapes.rs` runs them in `off` and `tir`.
+pub mod shapes {
+    use super::numbers::Rng;
+
+    /// Records with number, text, list, and record fields; reads, nested reads, updates
+    /// with and without a base, a literal whose fields are written out of order with
+    /// effects, an update while a second name holds the record, and an overflow inside
+    /// an update.
+    pub const RECORDS: &str = r#"type Point = record {
+  x: I64
+  y: F64
+  name: Text
+  tags: List<Text>
+  on: Bool
+}
+
+type Line = record {
+  from: Point
+  to: Point
+  width: I64
+}
+
+type Holder = record {
+  items: List<I64>
+  count: I64
+}
+
+function make(x: I64, name: Text) -> Point {
+  return Point { name: name, x: x, y: f64_of_int(x) / 2.0, tags: [name, "p"], on: x > 2 }
+}
+
+function moved(p: Point, dx: I64) -> Point {
+  return Point { ..p, x: p.x + dx, tags: list_push<Text>(p.tags, "moved") }
+}
+
+function span(l: Line) -> I64 {
+  return l.to.x - l.from.x + l.width
+}
+
+function fill(n: I64) -> Holder {
+  var h = Holder { items: [], count: 0 }
+  var i = 0
+  while i < n {
+    h = Holder { ..h, items: list_push<I64>(h.items, i), count: h.count + 1 }
+    i = i + 1
+  }
+  return h
+}
+
+/// `saved` holds the same record as `h`, so the update must not change it.
+function kept(n: I64) -> I64 {
+  var h = Holder { items: [1, 2], count: 2 }
+  const saved = h
+  h = Holder { ..h, items: list_push<I64>(h.items, n) }
+  return list_length<I64>(saved.items) * 10 + list_length<I64>(h.items)
+}
+
+function noisy(label: Text, n: I64) -> I64
+effects { io }
+{
+  print(label)
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  const a = make(3, "a")
+  const b = moved(a, 4)
+  print(text_of_int(a.x) + " " + text_of_f64(a.y) + " " + a.name + " " + text_join(a.tags, ","))
+  print(text_of_int(b.x) + " " + text_join(b.tags, ",") + " " + text_of_int(list_length<Text>(a.tags)))
+  if a.on && !make(1, "z").on {
+    print("on")
+  }
+  const l = Line { width: 2, to: b, from: a }
+  print(text_of_int(span(l)) + " " + l.to.name + " " + text_join(l.from.tags, "+"))
+  const wider = Line { ..l, width: l.width * 10 }
+  print(text_of_int(span(wider)) + " " + text_of_int(span(l)))
+  const ordered = Line { to: make(noisy("to", 9), "t"), from: make(noisy("from", 1), "f"), width: noisy("width", 0) }
+  print(text_of_int(span(ordered)))
+  const h = fill(1000)
+  print(text_of_int(h.count) + " " + text_of_int(list_length<I64>(h.items)) + " " + text_of_int(h.items[999]))
+  print(text_of_int(kept(7)))
+  const big = Holder { ..h, count: h.count + 9223372036854775807 }
+  print(text_of_int(big.count))
+}
+"#;
+
+    pub const RECORDS_OUTPUT: &str =
+        "3 1.5 a a,p\n7 a,p,moved 2\non\n6 a a+p\n24 6\nto\nfrom\nwidth\n8\n1000 1000 999\n23\n";
+
+    /// Cases with zero, one, and three values, and a recursive union built 1,000 deep
+    /// and folded.
+    pub const UNIONS: &str = r#"type Shape = union {
+  Empty
+  Circle(F64)
+  Box(I64, I64, Text)
+}
+
+type Tree = union {
+  Leaf
+  Node(Tree, I64, Tree)
+}
+
+function area(s: Shape) -> F64 {
+  match s {
+    Shape.Empty => return 0.0
+    Shape.Circle(r) => return 3.0 * r * r
+    Shape.Box(w, h, _) => return f64_of_int(w * h)
+  }
+}
+
+function label(s: Shape) -> Text {
+  return match s {
+    Shape.Empty => "empty"
+    Shape.Circle(_) => "circle"
+    Shape.Box(_, _, name) => name
+  }
+}
+
+function chain(n: I64) -> Tree {
+  var t: Tree = Tree.Leaf
+  var i = 0
+  while i < n {
+    t = Tree.Node(t, i, Tree.Leaf)
+    i = i + 1
+  }
+  return t
+}
+
+function total(t: Tree) -> I64 {
+  match t {
+    Tree.Leaf => return 0
+    Tree.Node(l, v, r) => return total(l) + v + total(r)
+  }
+}
+
+function deepest(t: Tree) -> I64 {
+  var at = t
+  var depth = 0
+  while true {
+    match at {
+      Tree.Leaf => {
+        return depth
+      }
+      Tree.Node(l, _, _) => {
+        at = l
+        depth = depth + 1
+      }
+    }
+  }
+  return 0 - 1
+}
+
+function main() -> Unit
+effects { io }
+{
+  const shapes = [Shape.Empty, Shape.Circle(2.0), Shape.Box(3, 4, "box")]
+  var sum = 0.0
+  var names = ""
+  for s in shapes {
+    sum = sum + area(s)
+    names = names + label(s) + ","
+  }
+  print(text_of_f64(sum) + " " + names)
+  const t = chain(1000)
+  print(text_of_int(total(t)) + " " + text_of_int(deepest(t)))
+  print(text_of_f64(area(Shape.Box(9223372036854775807, 2, "big"))))
+}
+"#;
+
+    pub const UNIONS_OUTPUT: &str = "24.0 empty,circle,box,\n499500 1000\n";
+
+    /// Every pattern kind: wildcards, bindings, cases nested three deep, integers, text,
+    /// `Bool`, and alternatives that fail at different depths; `match` as a value inside
+    /// arithmetic, and as a statement in a loop with `break` and `continue`.
+    pub const MATCHES: &str = r#"type Op = union {
+  Num(I64)
+  Neg(Op)
+  Add(Op, Op)
+  Name(Text)
+  Flag(Bool)
+}
+
+function worth(e: Op) -> I64 {
+  match e {
+    Op.Num(n) => return n
+    Op.Neg(Op.Neg(Op.Num(k))) => return k * 100
+    Op.Neg(Op.Neg(inner)) => return worth(inner)
+    Op.Neg(x) => return 0 - worth(x)
+    Op.Add(Op.Num(0), r) => return worth(r)
+    Op.Add(l, Op.Num(0) | Op.Name("zero") | Op.Neg(Op.Num(0))) => return worth(l)
+    Op.Add(Op.Num(1) | Op.Neg(Op.Flag(true)), r) => return 1000 + worth(r)
+    Op.Add(l, r) => return worth(l) + worth(r)
+    Op.Name("one") => return 1
+    Op.Name(_) => return 0
+    Op.Flag(true) => return 1
+    Op.Flag(false) => return 0
+  }
+}
+
+function size(n: I64) -> Text {
+  return match n {
+    0 => "none"
+    1 | 2 => "few"
+    -1 => "minus"
+    _ => "many"
+  }
+}
+
+function code(s: Text) -> I64 {
+  match s {
+    "a" => return 1
+    "b" | "c" => return 2
+    other => return text_length(other) * 10
+  }
+}
+
+function flip(b: Bool) -> I64 {
+  return match b {
+    true => 1
+    false => 0
+  } * 7
+}
+
+function nested(o: Option<Option<I64>>) -> I64 {
+  return match o {
+    Some(Some(0)) => 0
+    Some(Some(n)) => n
+    Some(None) => 0 - 1
+    None => 0 - 2
+  }
+}
+
+function count(xs: List<I64>) -> I64 {
+  var small = 0
+  var big = 0
+  for x in xs {
+    match x {
+      0 => {
+        continue
+      }
+      1 | 2 | 3 => small = small + 1
+      99 => {
+        break
+      }
+      _ => {
+        big = big + x
+      }
+    }
+    small = small + 100
+  }
+  return small * 1000 + big
+}
+
+function main() -> Unit
+effects { io }
+{
+  const ops = [
+    Op.Num(5),
+    Op.Neg(Op.Neg(Op.Num(3))),
+    Op.Neg(Op.Neg(Op.Add(Op.Num(1), Op.Num(2)))),
+    Op.Neg(Op.Num(4)),
+    Op.Add(Op.Num(0), Op.Num(6)),
+    Op.Add(Op.Num(7), Op.Name("zero")),
+    Op.Add(Op.Num(7), Op.Neg(Op.Num(0))),
+    Op.Add(Op.Num(7), Op.Neg(Op.Num(1))),
+    Op.Add(Op.Neg(Op.Flag(true)), Op.Num(2)),
+    Op.Add(Op.Neg(Op.Flag(false)), Op.Num(2)),
+    Op.Name("one"),
+    Op.Name("two"),
+    Op.Flag(true),
+    Op.Flag(false)
+  ]
+  var out = ""
+  for o in ops {
+    out = out + text_of_int(worth(o)) + " "
+  }
+  print(out)
+  print(size(0) + " " + size(2) + " " + size(-1) + " " + size(50))
+  print(text_of_int(code("a") + code("c") + code("hello")))
+  print(text_of_int(1 + flip(true) * 2 + flip(false)))
+  print(text_of_int(nested(Some(Some(0))) + nested(Some(Some(9))) + nested(Some(None)) + nested(None)))
+  print(text_of_int(count([1, 0, 5, 2, 7, 99, 3])))
+  print(text_of_int(worth(Op.Add(Op.Num(9223372036854775807), Op.Num(1)))))
+}
+"#;
+
+    pub const MATCHES_OUTPUT: &str =
+        "5 300 1002 -4 6 7 7 6 1002 2 1 0 1 0 \nnone few minus many\n53\n15\n6\n402012\n";
+
+    /// Prelude functions that return an `Option`, `?` on `Option` and `Result`, `?` while
+    /// text and a list being built are held, and `?` in a function with an `ensures`
+    /// check that fails on the path of the `?`.
+    pub const TRIES: &str = r#"function parse_sum(parts: List<Text>) -> Option<I64> {
+  var total = 0
+  for p in parts {
+    total = total + int_of_text(p)?
+  }
+  return Some(total)
+}
+
+function lookup(m: Map<Text, I64>, k: Text) -> Result<I64, Text> {
+  match map_get<Text, I64>(m, k) {
+    Some(v) => return Ok(v)
+    None => return Err("missing " + k)
+  }
+}
+
+function both(m: Map<Text, I64>, a: Text, b: Text) -> Result<I64, Text> {
+  return Ok(lookup(m, a)? * 10 + lookup(m, b)?)
+}
+
+/// The `?` runs while the text and the list being built are held.
+function held(m: Map<Text, I64>, k: Text) -> Result<Text, Text> {
+  const parts = [k, "=" + text_of_int(lookup(m, k)?), text_upper(k)]
+  return Ok(text_join(parts, ""))
+}
+
+function checked(m: Map<Text, I64>, k: Text) -> Result<I64, Text>
+ensures text_length(k) < 6
+{
+  const v = lookup(m, k)?
+  return Ok(v + 1)
+}
+
+function where_is(s: Text, part: Text) -> Option<Text> {
+  const at = text_find(s, part)?
+  return Some(text_slice(s, at, text_length(s)))
+}
+
+function show(r: Result<I64, Text>) -> Text {
+  return match r {
+    Ok(v) => "ok " + text_of_int(v)
+    Err(e) => "err " + e
+  }
+}
+
+function show_text(r: Result<Text, Text>) -> Text {
+  return match r {
+    Ok(v) => "ok " + v
+    Err(e) => "err " + e
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(match parse_sum(["1", "2", "39"]) {
+    Some(n) => n
+    None => 0 - 1
+  }))
+  print(text_of_int(match parse_sum(["1", "x", "39"]) {
+    Some(n) => n
+    None => 0 - 1
+  }))
+  var m = map_empty<Text, I64>()
+  m = map_set<Text, I64>(m, "a", 4)
+  m = map_set<Text, I64>(m, "b", 2)
+  print(show(both(m, "a", "b")) + " " + show(both(m, "a", "z")) + " " + show(both(m, "y", "b")))
+  print(show_text(held(m, "a")) + " " + show_text(held(m, "q")))
+  print(show(checked(m, "a")) + " " + show(checked(m, "zz")))
+  match where_is("hello world", "wor") {
+    Some(rest) => print(rest)
+    None => print("none")
+  }
+  match where_is("hello", "z") {
+    Some(rest) => print(rest)
+    None => print("none")
+  }
+  print(show(checked(m, "toolong")))
+}
+"#;
+
+    pub const TRIES_OUTPUT: &str = "42\n-1\nok 42 err missing z err missing y\nok a=4A err missing q\nok 5 err missing zz\nworld\nnone\n";
+
+    /// A nominal type over `I64` and one over a record; `==` and `!=` on nominal values,
+    /// lists, nested lists, lists of text, and maps.
+    pub const NOMINAL: &str = r#"type Meters = nominal I64
+
+type Spot = record {
+  at: Meters
+  name: Text
+}
+
+type Place = nominal Spot
+
+function add(a: Meters, b: Meters) -> Meters {
+  return Meters(a.value + b.value)
+}
+
+function far(p: Place) -> Bool {
+  return p.value.at.value > 10
+}
+
+function same(xs: List<I64>, ys: List<I64>) -> Text {
+  var out = ""
+  if xs == ys {
+    out = out + "="
+  }
+  if xs != ys {
+    out = out + "!"
+  }
+  return out
+}
+
+function main() -> Unit
+effects { io }
+{
+  const d = add(Meters(4), Meters(9))
+  print(text_of_int(d.value))
+  if d == Meters(13) && d != Meters(12) {
+    print("equal")
+  }
+  const p = Place(Spot { at: d, name: "home" })
+  if far(p) {
+    print(p.value.name)
+  }
+  print(same([1, 2], [1, 2]) + same([1, 2], [2, 1]) + same([], [3]))
+  const grid = [[1, 2], [3]]
+  if grid == [[1, 2], [3]] && grid != [[1], [2, 3]] {
+    print("grid")
+  }
+  var m = map_empty<Text, List<I64>>()
+  m = map_set<Text, List<I64>>(m, "a", [1])
+  var n = map_empty<Text, List<I64>>()
+  n = map_set<Text, List<I64>>(n, "a", [1])
+  if m == n {
+    print("maps")
+  }
+  n = map_set<Text, List<I64>>(n, "b", [])
+  if m != n {
+    print("maps differ")
+  }
+  const names = ["a", "b"]
+  if names == ["a", "b"] && names != ["a"] {
+    print("names")
+  }
+  print(text_of_int(add(d, Meters(9223372036854775807)).value))
+}
+"#;
+
+    pub const NOMINAL_OUTPUT: &str = "13\nequal\nhome\n=!!\ngrid\nmaps\nmaps differ\nnames\n";
+
+    /// The programs above with their output before the run-time error each ends with.
+    pub const PROGRAMS: [(&str, &str, &str); 5] = [
+        ("records", RECORDS, RECORDS_OUTPUT),
+        ("unions", UNIONS, UNIONS_OUTPUT),
+        ("matches", MATCHES, MATCHES_OUTPUT),
+        ("tries", TRIES, TRIES_OUTPUT),
+        ("nominal", NOMINAL, NOMINAL_OUTPUT),
+    ];
+
+    /// The field-take pattern of plan 014: a list field read, pushed to, and written
+    /// back, 100,000 times.
+    pub const FIELD_TAKE: &str = r#"type Holder = record {
+  items: List<I64>
+  count: I64
+}
+
+function main() -> Unit
+effects { io }
+{
+  var h = Holder { items: [], count: 0 }
+  var i = 0
+  while i < 100000 {
+    h = Holder { ..h, items: list_push<I64>(h.items, i), count: h.count + 1 }
+    i = i + 1
+  }
+  print(text_of_int(h.count) + " " + text_of_int(h.items[99999]))
+}
+"#;
+
+    /// `main` returns `Result<Unit, Text>`: `Ok` after five rolls.
+    pub const MAIN_OK: &str = r#"type Roll = record {
+  face: I64
+  label: Text
+}
+
+function roll(n: I64) -> Result<Roll, Text> {
+  const face = (n * 7 + 3) % 6 + 1
+  if n > 100 {
+    return Err("too many: " + text_of_int(n))
+  }
+  return Ok(Roll { face: face, label: "roll " + text_of_int(n) })
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var total = 0
+  var i = 0
+  while i < 5 {
+    const r = roll(i)?
+    total = total + r.face
+    print(r.label)
+    i = i + 1
+  }
+  print(text_of_int(total))
+  return Ok(())
+}
+"#;
+
+    /// `MAIN_OK` with an `Err` on the fourth roll, which `main` returns with `?`.
+    pub const MAIN_ERR: &str = r#"type Roll = record {
+  face: I64
+  label: Text
+}
+
+function roll(n: I64) -> Result<Roll, Text> {
+  const face = (n * 7 + 3) % 6 + 1
+  if n > 100 {
+    return Err("too many: " + text_of_int(n))
+  }
+  return Ok(Roll { face: face, label: "roll " + text_of_int(n) })
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var total = 0
+  var i = 0
+  while i < 5 {
+    const r = roll(i * 50)?
+    total = total + r.face
+    print(r.label)
+    i = i + 1
+  }
+  print(text_of_int(total))
+  return Ok(())
+}
+"#;
+
+    /// Random rolls kept in records and a union; `main` returns the `Err` of the first
+    /// roll of 6 with `?`, or `Ok` after 30 rolls.
+    pub const RANDOM_ROLLS: &str = r#"type Roll = record {
+  face: I64
+  at: I64
+}
+
+type Seen = union {
+  Nothing
+  Last(Roll, Seen)
+}
+
+function roll(at: I64) -> Result<Roll, Text>
+effects { random }
+{
+  const face = random_below(6) + 1
+  if face == 6 {
+    return Err("a six at " + text_of_int(at))
+  }
+  return Ok(Roll { face: face, at: at })
+}
+
+function count(s: Seen) -> I64 {
+  match s {
+    Seen.Nothing => return 0
+    Seen.Last(r, rest) => return r.face + count(rest)
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { io, random }
+{
+  var seen: Seen = Seen.Nothing
+  var i = 0
+  while i < 30 {
+    const r = roll(i)?
+    seen = Seen.Last(r, seen)
+    print(text_of_int(r.face) + " " + text_of_int(count(seen)))
+    i = i + 1
+  }
+  return Ok(())
+}
+"#;
+
+    /// An `Err` made in `parse`, two calls below `run`, passed by a `?` in `load` and one
+    /// in `run`; `main` handles it, then divides by zero.
+    pub const DEEP_ERR: &str = r#"function parse(n: I64) -> Result<I64, Text> {
+  if n > 2 {
+    return Err("too big")
+  }
+  return Ok(n)
+}
+
+function load(n: I64) -> Result<I64, Text> {
+  const v = parse(n)?
+  return Ok(v)
+}
+
+function run(n: I64) -> Result<I64, Text> {
+  const v = load(n)?
+  return Ok(v + 1)
+}
+
+function main() -> Unit {
+  match run(5) {
+    Ok(v) => {
+    }
+    Err(m) => {
+      const z = 1 / (text_length(m) - 7)
+    }
+  }
+}
+"#;
+
+    /// `json_parse` is written in Rust, so the `Err` it returns has no `made` position.
+    pub const BUILT_IN_ERR: &str = r#"function load() -> Result<I64, Text> {
+  const j = json_parse("{")?
+  return Ok(1)
+}
+
+function main() -> Unit {
+  match load() {
+    Ok(v) => {
+    }
+    Err(m) => {
+      const z = 1 / (text_length(m) - text_length(m))
+    }
+  }
+}
+"#;
+
+    /// An `Err` passed by 100 `?`, more than an error path keeps.
+    pub const MANY_PASSES: &str = r#"function down(n: I64) -> Result<I64, Text> {
+  if n == 0 {
+    return Err("bottom")
+  }
+  const v = down(n - 1)?
+  return Ok(v + 1)
+}
+
+function main() -> Result<Unit, Text> {
+  const v = down(100)?
+  return Ok(())
+}
+"#;
+
+    /// Builds records with lists, text, and an `Option` in every frame of a recursion
+    /// that links them in a union, and stops `depth` calls deep in the way `how` picks:
+    /// 0 returns normally, 1 returns an `Err` through each `?`, 2 divides by zero, 3
+    /// indexes outside a list, and 4 slices text outside its bounds inside a `match`.
+    pub const LEAKS: &str = r#"type Crate = record {
+  names: List<Text>
+  depth: I64
+  tag: Option<Text>
+}
+
+type Trail = union {
+  End
+  Step(Crate, Trail)
+}
+
+function describe(p: Trail) -> Text {
+  match p {
+    Trail.End => return ""
+    Trail.Step(b, rest) => return text_join(b.names, ",") + match b.tag {
+      Some(t) => t
+      None => ""
+    } + describe(rest)
+  }
+}
+
+function build(level: I64, depth: I64, how: I64, trail: Trail) -> Result<Text, Text> {
+  const b = Crate { names: ["level " + text_of_int(level)], depth: level, tag: Some("t" + text_of_int(level)) }
+  const here = Trail.Step(b, trail)
+  if level == depth {
+    if how == 1 {
+      return Err("stopped at " + text_of_int(level))
+    }
+    if how == 2 {
+      return Ok(describe(here) + text_of_int(level / (level - depth)))
+    }
+    if how == 3 {
+      return Ok(b.names[5])
+    }
+    if how == 4 {
+      match here {
+        Trail.Step(x, _) => return Ok(text_slice(x.names[0], 0, 100))
+        Trail.End => return Ok("")
+      }
+    }
+    return Ok(describe(here))
+  }
+  const inner = build(level + 1, depth, how, here)?
+  return Ok(inner + "/" + text_of_int(b.depth))
+}
+
+function go(depth: I64, how: I64) -> Text {
+  match build(0, depth, how, Trail.End) {
+    Ok(t) => return t
+    Err(e) => return "err " + e
+  }
+}
+"#;
+
+    /// The declarations and helpers every generated program starts with.
+    const PRELUDE: &str = r#"module t
+
+type Cell = record {
+  n: I64
+  f: F64
+  items: List<I64>
+  label: Text
+}
+
+type Expr = union {
+  Lit(I64)
+  Pair(Expr, Expr)
+  Wrap(Cell)
+  Nothing
+}
+
+function check(v: I64) -> Result<I64, Text> {
+  if v > 40 {
+    return Err("big " + text_of_int(v))
+  }
+  return Ok(v)
+}
+
+function half(v: I64) -> Option<I64> {
+  if v % 2 == 0 {
+    return Some(v / 2)
+  }
+  return None
+}
+
+function weight(e: Expr) -> I64 {
+  match e {
+    Expr.Lit(n) => return n
+    Expr.Pair(a, b) => return weight(a) + weight(b)
+    Expr.Wrap(c) => return c.n + list_length<I64>(c.items)
+    Expr.Nothing => return 0
+  }
+}
+
+"#;
+
+    /// The generator's state.
+    struct Gen {
+        rng: Rng,
+        counters: usize,
+        /// Whether the function being written returns a `Result`; else an `Option`.
+        result: bool,
+    }
+
+    impl Gen {
+        /// An `I64` expression over `x`, `y`, and the fields of `c`, fully parenthesized.
+        fn int(&mut self, depth: u32) -> String {
+            if depth == 0 || self.rng.chance(35) {
+                return self
+                    .rng
+                    .pick(&[
+                        "x",
+                        "y",
+                        "c.n",
+                        "list_length<I64>(c.items)",
+                        "text_length(c.label)",
+                        "weight(e)",
+                        "0",
+                        "1",
+                        "2",
+                        "3",
+                        "7",
+                    ])
+                    .to_string();
+            }
+            if self.rng.chance(10) {
+                let a = self.int(depth - 1);
+                let b = self.int(depth - 1);
+                return format!(
+                    "(match {a} % 3 {{\n    0 => {b}\n    1 | -1 => c.n\n    _ => 1\n  }})"
+                );
+            }
+            let op = self.rng.pick(&["+", "+", "-", "-", "*", "/", "%"]);
+            let l = self.int(depth - 1);
+            let r = self.int(depth - 1);
+            format!("({l} {op} {r})")
+        }
+
+        fn statement(&mut self, indent: &str, level: u32) -> String {
+            let inner = format!("{indent}  ");
+            let deeper = format!("{inner}  ");
+            match self.rng.below(17) {
+                0 => format!("{indent}x = {}\n", self.int(2)),
+                1 => format!("{indent}y = {}\n", self.int(2)),
+                2 => format!("{indent}c = Cell {{ ..c, n: {} }}\n", self.int(2)),
+                3 => format!(
+                    "{indent}c = Cell {{ ..c, items: list_push<I64>(c.items, {}) }}\n",
+                    self.int(1)
+                ),
+                4 => format!(
+                    "{indent}c = Cell {{ label: c.label, items: c.items, n: {}, f: c.f + 1.0 }}\n",
+                    self.int(1)
+                ),
+                5 => format!(
+                    "{indent}e = match e {{\n{inner}Expr.Pair(a, Expr.Lit(k)) => Expr.Pair(a, Expr.Lit(k + {}))\n{inner}Expr.Pair(a, _) => Expr.Pair(a, Expr.Lit(x))\n{inner}Expr.Lit(k) => Expr.Pair(Expr.Lit(k), Expr.Wrap(c))\n{inner}other => Expr.Pair(other, Expr.Nothing)\n{indent}}}\n",
+                    self.int(1)
+                ),
+                6 if self.result => format!("{indent}x = x + check({})?\n", self.int(1)),
+                6 => format!("{indent}x = x + half({})?\n", self.int(1)),
+                7 => {
+                    let nested = self.simple(&deeper);
+                    format!(
+                        "{indent}match x % 4 {{\n{inner}0 => y = y + 1\n{inner}1 | -1 => y = y * 2\n{inner}2 => {{\n{nested}{inner}}}\n{inner}_ => x = x - 1\n{indent}}}\n"
+                    )
+                }
+                8 => format!("{indent}y = y / (x % 5)\n"),
+                9 => format!(
+                    "{indent}match c.label {{\n{inner}\"3\" => c = Cell {{ ..c, label: c.label + \"x\" }}\n{inner}\"3x\" | \"3xx\" => x = x + 3\n{inner}other => x = x + text_length(other)\n{indent}}}\n"
+                ),
+                10 => format!(
+                    "{indent}match half(x) {{\n{inner}Some(h) => x = h\n{inner}None => y = y + 1\n{indent}}}\n"
+                ),
+                11 => format!(
+                    "{indent}match e {{\n{inner}Expr.Pair(Expr.Lit(0) | Expr.Wrap(_), Expr.Lit(k)) => x = x + k\n{inner}Expr.Pair(Expr.Pair(_, _) | Expr.Nothing, _) => y = y + 1\n{inner}Expr.Pair(Expr.Lit(k), Expr.Wrap(w)) => x = x + k + w.n\n{inner}Expr.Wrap(w) => y = y + list_length<I64>(w.items)\n{inner}_ => {{\n{inner}}}\n{indent}}}\n"
+                ),
+                12 => format!(
+                    "{indent}if c.items == [1, 2] || c.label != \"3\" {{\n{inner}y = y + 1\n{indent}}}\n"
+                ),
+                13 if level > 0 => {
+                    let rel = self.rng.pick(&["<", ">", "==", "!="]);
+                    let word = self.rng.pick(&["break", "continue", "break"]);
+                    format!(
+                        "{indent}if {} {rel} {} {{\n{inner}{word}\n{indent}}}\n",
+                        self.int(1),
+                        self.int(1)
+                    )
+                }
+                14 | 15 if level < 2 => self.while_loop(indent, level + 1),
+                _ => self.simple(indent),
+            }
+        }
+
+        /// A statement without nested statements.
+        fn simple(&mut self, indent: &str) -> String {
+            match self.rng.below(3) {
+                0 => format!("{indent}x = {}\n", self.int(1)),
+                1 => format!("{indent}y = {}\n", self.int(1)),
+                _ => format!("{indent}c = Cell {{ ..c, n: {} }}\n", self.int(1)),
+            }
+        }
+
+        fn while_loop(&mut self, indent: &str, level: u32) -> String {
+            let n = format!("n{}", self.counters);
+            self.counters += 1;
+            let bound = self.rng.pick(&["2", "3", "5", "1000000"]);
+            let inner = format!("{indent}  ");
+            let mut out = format!("{indent}var {n} = 0\n{indent}while {n} < {bound} {{\n");
+            for _ in 0..2 + self.rng.below(5) {
+                out.push_str(&self.statement(&inner, level));
+            }
+            out.push_str(&format!("{inner}{n} = {n} + 1\n{indent}}}\n"));
+            out
+        }
+
+        fn function(&mut self, k: usize) -> String {
+            self.result = self.rng.chance(60);
+            let ret = if self.result {
+                "Result<I64, Text>"
+            } else {
+                "Option<I64>"
+            };
+            let wrap = if self.result { "Ok" } else { "Some" };
+            let mut body = String::new();
+            for _ in 0..3 + self.rng.below(6) {
+                body.push_str(&self.statement("  ", 0));
+            }
+            format!(
+                "function f{k}(c0: Cell, e0: Expr, x0: I64) -> {ret} {{\n  var c = c0\n  var e = e0\n  var x = x0\n  var y = 1\n{body}  return {wrap}(x + y + weight(e) + c.n)\n}}\n\n"
+            )
+        }
+    }
+
+    /// A program with records, unions, `match` with nested patterns, `Option` and
+    /// `Result` values, and `?`: two to four functions `t.f0`, `t.f1`, and so on, each of
+    /// which returns a `Result` or an `Option`, and a `main` that calls each and prints
+    /// what it returned. Also returns the number of functions.
+    pub fn generated_program(rng: Rng) -> (String, usize, Rng) {
+        let mut g = Gen {
+            rng,
+            counters: 0,
+            result: true,
+        };
+        let count = 2 + g.rng.below(3) as usize;
+        let mut src = PRELUDE.to_string();
+        let mut calls = String::new();
+        for k in 0..count {
+            src.push_str(&g.function(k));
+            let x = g.rng.below(9);
+            let e = g.rng.pick(&[
+                "Expr.Nothing",
+                "Expr.Lit(4)",
+                "Expr.Pair(Expr.Lit(2), Expr.Wrap(c))",
+                "Expr.Wrap(c)",
+            ]);
+            let (ok, err) = if g.result {
+                ("Ok(v)", "Err(m) => print(m)")
+            } else {
+                ("Some(v)", "None => print(\"none\")")
+            };
+            calls.push_str(&format!(
+                "  match f{k}(c, {e}, {x}) {{\n    {ok} => print(text_of_int(v))\n    {err}\n  }}\n"
+            ));
+        }
+        src.push_str(&format!(
+            "function main() -> Unit\neffects {{ io }}\n{{\n  const c = Cell {{ n: 1, f: 0.5, items: [1, 2], label: \"3\" }}\n{calls}}}\n"
+        ));
+        (src, count, g.rng)
     }
 }

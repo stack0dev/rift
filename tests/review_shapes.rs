@@ -1,0 +1,553 @@
+//! Records, unions, `match`, `Option`, `Result`, and `?` in the typed form (plan 044).
+//! Each program runs in the bytecode interpreter only (`off`) and in the typed
+//! interpreter (`tir`). The two runs must print the same output, end the same way with
+//! the same error message and frames, count the same steps, record the same trace, and
+//! report the same last `Err`. The programs are in `common::shapes`.
+//!
+//! This test binary counts the live allocations of each thread, as
+//! `tests/review_owned_code.rs` does, so a run in `tir` mode that leaks a value fails
+//! here.
+
+mod common;
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+use common::modes::*;
+use common::owned::{agree_owned, agree_typed, qualifies};
+use common::{numbers, shapes};
+use rift::check::SymbolId;
+use rift::host::{LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
+use rift::store::Workspace;
+use rift::value::Value;
+use rift::vm::{self, ErrorPath, Limits, Native, PATH_FIRST, PATH_LAST};
+
+const M: Modes = Modes {
+    base: Native::Off,
+    new: Native::Tir,
+};
+
+thread_local! {
+    /// Allocations made on this thread and not freed yet. Memory freed on another thread
+    /// counts there.
+    static LIVE: Cell<i64> = const { Cell::new(0) };
+}
+
+fn count(change: i64) {
+    // During the thread's teardown the counter is gone; nothing is measured then.
+    let _ = LIVE.try_with(|live| live.set(live.get() + change));
+}
+
+/// The system allocator, with a count of live allocations per thread.
+struct Counting;
+
+// SAFETY: every method passes its arguments to `System` unchanged and returns its result,
+// so `System`'s guarantees hold; the count is a thread-local `Cell` that needs no
+// allocation.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
+        let p = unsafe { System.alloc(layout) };
+        if !p.is_null() {
+            count(1);
+        }
+        p
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: as in `alloc`.
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if !p.is_null() {
+            count(1);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller passes memory this allocator gave, which `System` gave.
+        unsafe { System.dealloc(ptr, layout) };
+        count(-1);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: as in `dealloc`; a reallocation keeps the count.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+fn live() -> i64 {
+    LIVE.with(Cell::get)
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn each_program_agrees_and_runs_in_the_typed_form() {
+    for (name, src, output) in shapes::PROGRAMS {
+        let (o, stats) = agree_owned(M, &program(src), None);
+        assert!(stats.entry_typed, "{name}");
+        assert_eq!(o.output, output, "{name}");
+        let want = if name == "tries" {
+            "`ensures text_length(k) < 6` failed"
+        } else {
+            "integer overflow"
+        };
+        assert!(message(&o).starts_with(want), "{name}: {}", message(&o));
+    }
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn every_step_limit_from_1_to_300_agrees_on_each_program() {
+    for (name, src, _) in shapes::PROGRAMS {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        assert_eq!(qualifies(&ws, "main"), Ok(()), "{name}");
+        let (full, _) = agree_typed(M, &ws, None, name);
+        let mut stopped = 0;
+        for limit in 1..=300 {
+            let (o, _) = agree_typed(M, &ws, Some(limit), &format!("{name} at {limit}"));
+            if o.result
+                .as_ref()
+                .is_err_and(|f| f.message.starts_with("the program ran more than"))
+            {
+                stopped += 1;
+            }
+        }
+        // A limit stops the run when the run counts more steps than the limit.
+        assert_eq!(stopped, full.steps.min(301) - 1, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn each_program_agrees_in_tir_and_typed_mode() {
+    let m = Modes {
+        base: Native::Tir,
+        new: Native::Typed,
+    };
+    for (name, src, output) in shapes::PROGRAMS {
+        let (o, stats) = agree_owned(m, &program(src), None);
+        assert!(stats.entry_typed, "{name}");
+        assert_eq!(o.output, output, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn a_list_field_written_back_100_000_times_changes_in_place() {
+    let ws = workspace(&[("t.rift", &program(shapes::FIELD_TAKE))]);
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
+    let start = std::time::Instant::now();
+    let (o, stats) = run_entry(
+        &ws,
+        vm::find_entry(&ws, None).unwrap(),
+        Vec::new(),
+        Native::Tir,
+        None,
+    );
+    let took = start.elapsed();
+    assert!(stats.entry_typed);
+    assert_eq!(o.output, "100000 99999\n");
+    // A copy on each pass copies five billion elements. A debug build runs the
+    // interpreter about twenty times slower.
+    let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
+    assert!(took.as_secs_f64() < limit, "100,000 passes took {took:?}");
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn a_field_read_moves_the_list_out_where_the_bytecode_does() {
+    let ws = workspace(&[("t.rift", &program(shapes::RECORDS))]);
+    let form = |name: &str| ws.typed(ws.lookup("t", name).unwrap()).unwrap().to_string();
+    // `h.items` is taken, and `h` is given up to the update without a copy.
+    let fill = form("fill");
+    assert!(fill.contains("take_field"), "{fill}");
+    assert!(!fill.contains("dup"), "{fill}");
+    // `saved` holds the record too, so the field is copied.
+    let kept = form("kept");
+    assert!(!kept.contains("take_field"), "{kept}");
+    assert!(kept.contains("field"), "{kept}");
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn a_main_that_returns_a_result_agrees_with_ok_and_with_err() {
+    let (o, stats) = agree_owned(M, &program(shapes::MAIN_OK), None);
+    assert!(stats.entry_typed);
+    assert_eq!(o.output, "roll 0\nroll 1\nroll 2\nroll 3\nroll 4\n18\n");
+    assert_eq!(o.result, Ok("Variant(0, Some(Fields([Unit])))".into()));
+    let (o, stats) = agree_owned(M, &program(shapes::MAIN_ERR), None);
+    assert!(stats.entry_typed);
+    assert_eq!(o.output, "roll 0\nroll 50\nroll 100\n");
+    assert_eq!(
+        o.result,
+        Ok("Variant(1, Some(Fields([Text(\"too many: 150\")])))".into())
+    );
+}
+
+/// A run of `main` in `native` mode with its effects recorded: the trace's text and
+/// the output.
+fn record(ws: &Workspace, native: Native) -> (String, Vec<u8>) {
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, true);
+    let entry = vm::find_entry(ws, None).unwrap();
+    let limits = Limits {
+        max_steps: None,
+        native,
+    };
+    let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
+    let trace = Trace {
+        entry: "t.main".into(),
+        program: "p".into(),
+        entries: host.recorded.take().unwrap(),
+        returned: result.as_ref().ok().map(Returned::of_value),
+    };
+    drop(host);
+    (write_trace(&trace), out)
+}
+
+/// Replays `trace` in `native` mode, checks that every entry matched, and returns the
+/// output.
+fn replay(ws: &Workspace, native: Native, trace: &str) -> Vec<u8> {
+    let trace = read_trace(trace).unwrap();
+    let n = trace.entries.len();
+    let returned = trace.returned.clone();
+    let mut out = Vec::new();
+    let mut host = ReplayHost::new(&mut out, trace);
+    let entry = vm::find_entry(ws, None).unwrap();
+    let limits = Limits {
+        max_steps: None,
+        native,
+    };
+    let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
+    assert_eq!(host.divergence, None);
+    assert_eq!(host.matched(), n);
+    drop(host);
+    assert_eq!(result.as_ref().ok().map(Returned::of_value), returned);
+    out
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn a_recording_in_one_mode_is_the_same_bytes_and_replays_in_the_other() {
+    for src in [shapes::MAIN_OK, shapes::MAIN_ERR] {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        assert_eq!(qualifies(&ws, "main"), Ok(()));
+        let (off, off_out) = record(&ws, Native::Off);
+        let (tir, tir_out) = record(&ws, Native::Tir);
+        assert_eq!(off, tir);
+        assert_eq!(off_out, tir_out);
+        assert!(off.contains("\"returned\""), "{off}");
+        assert_eq!(replay(&ws, Native::Tir, &off), off_out);
+        assert_eq!(replay(&ws, Native::Off, &tir), off_out);
+    }
+    let ws = workspace(&[("t.rift", &program(shapes::RANDOM_ROLLS))]);
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
+    for (from, to) in [(Native::Off, Native::Tir), (Native::Tir, Native::Off)] {
+        let (trace, out) = record(&ws, from);
+        assert!(trace.contains("random_below"), "{trace}");
+        assert_eq!(replay(&ws, to, &trace), out);
+        // The trace's text reads back as the same text.
+        assert_eq!(write_trace(&read_trace(&trace).unwrap()), trace);
+    }
+}
+
+/// A position as its function, line, and column.
+type At = (String, Option<(u32, u32)>);
+
+/// The last `Err` of a run: where it was made, the positions it was passed at, and how
+/// many positions were left out.
+type Path = (Option<At>, Vec<At>, usize);
+
+fn at(ws: &Workspace, (id, span): (SymbolId, rift::span::Span)) -> At {
+    let loc = ws.locate_span(id, span).map(|l| (l.line, l.col));
+    (ws.qualified_name(id), loc)
+}
+
+/// Runs `main` in `native` mode and returns how it ended and its last `Err`.
+fn error_path(ws: &Workspace, native: Native) -> (Result<String, String>, Option<Path>) {
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let limits = Limits {
+        max_steps: None,
+        native,
+    };
+    let entry = vm::find_entry(ws, None).unwrap();
+    let (result, path) = vm::run_with_error_path(ws, entry, Vec::new(), &mut host, limits);
+    drop(host);
+    let path = path.map(|p: ErrorPath| {
+        (
+            p.made.map(|m| at(ws, m)),
+            p.passed.iter().map(|&x| at(ws, x)).collect(),
+            p.omitted,
+        )
+    });
+    let result = result.map(|v| format!("{v:?}")).map_err(|t| t.message);
+    (result, path)
+}
+
+/// The last `Err` of `src` in `off` and `tir` mode, which must be the same, and the
+/// `last_error` report of each.
+fn same_error_path(src: &str) -> Path {
+    let ws = workspace(&[("t.rift", &program(src))]);
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
+    let off = error_path(&ws, Native::Off);
+    let tir = error_path(&ws, Native::Tir);
+    assert_eq!(off, tir);
+    let report = |native| {
+        let entry = vm::find_entry(&ws, None).unwrap();
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let limits = Limits {
+            max_steps: None,
+            native,
+        };
+        let (_, path) = vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+        path.map(|p| rift::report::last_error(&ws, &p).to_string())
+    };
+    assert_eq!(report(Native::Off), report(Native::Tir));
+    off.1.expect("the run made an `Err`")
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn the_last_err_made_two_calls_down_and_passed_by_two_questions_is_the_same() {
+    let (made, passed, omitted) = same_error_path(shapes::DEEP_ERR);
+    assert_eq!(made, Some(("t.parse".into(), Some((5, 12)))));
+    assert_eq!(
+        passed,
+        [
+            ("t.load".to_string(), Some((11, 21))),
+            ("t.run".to_string(), Some((16, 20)))
+        ]
+    );
+    assert_eq!(omitted, 0);
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn the_last_err_of_a_prelude_function_has_no_made_position_in_either_mode() {
+    let (made, passed, omitted) = same_error_path(shapes::BUILT_IN_ERR);
+    assert_eq!(made, None);
+    assert_eq!(passed.len(), 1);
+    assert_eq!(passed[0].0, "t.load");
+    assert_eq!(omitted, 0);
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn the_last_err_passed_100_times_keeps_the_same_first_and_last_positions() {
+    let (made, passed, omitted) = same_error_path(shapes::MANY_PASSES);
+    assert_eq!(made.map(|m| m.0), Some("t.down".into()));
+    assert_eq!(passed.len(), PATH_FIRST + PATH_LAST);
+    // 100 passes in `down` and one in `main`.
+    assert_eq!(omitted, 101 - PATH_FIRST - PATH_LAST);
+    assert_eq!(passed.last().unwrap().0, "t.main");
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn the_returned_error_and_last_error_of_a_main_that_returns_err_are_the_same() {
+    for src in [shapes::MAIN_ERR, shapes::MANY_PASSES] {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        let off = error_path(&ws, Native::Off);
+        let tir = error_path(&ws, Native::Tir);
+        assert_eq!(off, tir);
+        let returned = |native| {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let entry = vm::find_entry(&ws, None).unwrap();
+            let limits = Limits {
+                max_steps: None,
+                native,
+            };
+            let v = vm::run(&ws, entry, Vec::new(), &mut host, limits).unwrap();
+            Returned::of_value(&v)
+        };
+        let r = returned(Native::Off);
+        assert!(r.error().is_some());
+        assert_eq!(r, returned(Native::Tir));
+    }
+}
+
+/// Runs `batch` 200 times, and checks that the live allocations after run 200 are those
+/// after run 100.
+fn no_leak(what: &str, mut batch: impl FnMut()) {
+    for _ in 0..100 {
+        batch();
+    }
+    let after_100 = live();
+    for _ in 0..100 {
+        batch();
+    }
+    let after_200 = live();
+    println!("{what}: {after_100} live allocations after run 100, {after_200} after run 200");
+    assert_eq!(after_100, after_200, "{what} leaks");
+}
+
+/// Runs `t.go(depth, how)` of `shapes::LEAKS` in `native` mode.
+fn run_go(
+    ws: &Workspace,
+    native: Native,
+    depth: i64,
+    how: i64,
+    max_steps: Option<u64>,
+) -> (Outcome, vm::Stats) {
+    let go = ws.lookup("t", "go").expect("the program defines `go`");
+    let args = vec![Value::Int(depth), Value::Int(how)];
+    run_entry(ws, go, args, native, max_steps)
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn the_typed_interpreter_leaks_nothing_on_records_unions_and_matches() {
+    let ws = workspace(&[("t.rift", &program(shapes::LEAKS))]);
+    let (o, stats) = run_go(&ws, Native::Tir, 2, 0, None);
+    assert!(stats.entry_typed);
+    assert_eq!(
+        o.result,
+        Ok("Text(\"level 2t2level 1t1level 0t0/1/0\")".into())
+    );
+    no_leak("a normal end", || {
+        run_go(&ws, Native::Tir, 3, 0, None);
+    });
+    for how in 1..=4 {
+        for depth in 0..=5 {
+            let off = run_go(&ws, Native::Off, depth, how, None).0;
+            let (tir, _) = run_go(&ws, Native::Tir, depth, how, None);
+            assert_eq!(off, tir, "{how} at {depth}");
+            if how > 1 {
+                let frames = tir.result.as_ref().expect_err("the run stops").frames.len();
+                assert_eq!(frames as i64, depth + 2, "{how} at {depth}");
+            }
+            no_leak(&format!("end {how} at depth {depth}"), || {
+                run_go(&ws, Native::Tir, depth, how, None);
+            });
+        }
+    }
+    // Every step limit is a stop at a different instruction. Each round runs all of
+    // them; a leak in any one grows the count by each round.
+    let (full, _) = run_go(&ws, Native::Tir, 40, 0, None);
+    assert!(full.steps > 300, "{} steps", full.steps);
+    let round = || {
+        for limit in 1..=300 {
+            let off = run_go(&ws, Native::Off, 40, 0, Some(limit)).0;
+            assert_eq!(off, run_go(&ws, Native::Tir, 40, 0, Some(limit)).0);
+        }
+    };
+    round();
+    round();
+    let before = live();
+    round();
+    round();
+    let after = live();
+    println!("every step limit: {before} live allocations after 600 runs, {after} after 1,200");
+    assert_eq!(before, after, "a step limit leaks");
+    let mains = shapes::PROGRAMS.iter().map(|p| (p.0, p.1)).chain([
+        ("main ok", shapes::MAIN_OK),
+        ("main err", shapes::MAIN_ERR),
+        ("deep err", shapes::DEEP_ERR),
+        ("many passes", shapes::MANY_PASSES),
+    ]);
+    for (name, src) in mains {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        no_leak(name, || {
+            run_entry(&ws, main, Vec::new(), Native::Tir, None);
+        });
+    }
+}
+
+#[test]
+#[ignore = "plan 044 lowers these constructs in step 4"]
+fn generated_programs_with_records_unions_and_matches_agree() {
+    let mut rng = numbers::Rng(numbers::SEED ^ 0x44);
+    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
+    let (mut functions, mut qualify) = (0, 0);
+    for n in 0..2000 {
+        let (src, _, next) = shapes::generated_program(rng);
+        rng = next;
+        let ws = workspace(&[("t.rift", &src)]);
+        for id in 0..ws.headers.len() as SymbolId {
+            if ws.qualified_name(id).starts_with("t.") {
+                functions += 1;
+                match rift::tir::qualifies(&ws, id) {
+                    Ok(()) => qualify += 1,
+                    Err(reason) => panic!(
+                        "program {n}: `{}` has no typed form: {reason}\n{src}",
+                        ws.qualified_name(id)
+                    ),
+                }
+            }
+        }
+        let (o, stats) = agree_typed(M, &ws, Some(5000), &format!("program {n}:\n{src}"));
+        assert!(stats.entry_typed, "program {n}");
+        match &o.result {
+            Ok(_) => normal += 1,
+            Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
+            Err(_) => by_error += 1,
+        }
+    }
+    println!("functions: {functions}, in the typed form: {qualify}");
+    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
+    assert_eq!(qualify, functions);
+    assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+}
+
+/// The source files of a program: one `.rift` file, or every `.rift` file of a
+/// directory.
+fn sources(path: &str) -> Vec<(String, String)> {
+    let p = std::path::Path::new(path);
+    let files = if p.is_dir() {
+        let mut fs: Vec<_> = std::fs::read_dir(p)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|f| f.extension().is_some_and(|x| x == "rift"))
+            .collect();
+        fs.sort();
+        fs
+    } else {
+        vec![p.to_path_buf()]
+    };
+    files
+        .into_iter()
+        .map(|f| {
+            let name = f.file_name().unwrap().to_str().unwrap().to_string();
+            (name, std::fs::read_to_string(&f).unwrap())
+        })
+        .collect()
+}
+
+/// Whether the entry of each benchmark program and each example qualifies, and if not,
+/// why: `None` when it qualifies.
+fn entries() -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    let bench = BENCHMARKS.map(|b| (b.to_string(), format!("bench/lang/rift/{b}.rift")));
+    let examples = ["calc", "dice", "orders", "shop.rift", "todo", "wordcount"]
+        .map(|e| (format!("examples/{e}"), format!("examples/{e}")));
+    for (name, path) in bench.into_iter().chain(examples) {
+        let files = sources(&manifest(&path));
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        let ws = workspace(&refs);
+        let reason = match vm::find_entry(&ws, None) {
+            Ok(entry) => rift::tir::qualifies(&ws, entry).err(),
+            Err(e) => Some(format!("no entry: {e}")),
+        };
+        println!("{name}: {}", reason.as_deref().unwrap_or("qualifies"));
+        out.push((name, reason));
+    }
+    out
+}
+
+#[test]
+#[ignore = "plan 044 pins this table in step 4"]
+fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
+    let got = entries();
+    let want: Vec<(String, Option<String>)> = Vec::new();
+    assert_eq!(got, want);
+}
