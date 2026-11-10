@@ -8,7 +8,8 @@ use rift::value::Value;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
 struct Scratch(TestDir);
 
@@ -31,16 +32,52 @@ impl Scratch {
     }
 }
 
+/// Serializes starting child processes in this file.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+fn spawn_guard() -> MutexGuard<'static, ()> {
+    SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_rift"))
 }
 
+/// Starts the child while holding `SPAWN`. macOS cannot create a socket pair with
+/// close-on-exec set, so a child started between the two steps of making the pair
+/// inherits the reader, and a write to the closed output then succeeds.
+fn start(command: &mut Command) -> Child {
+    let _guard = spawn_guard();
+    command.spawn().unwrap()
+}
+
+/// Runs the command to the end with stdin closed and stdout and stderr captured.
+fn run(command: &mut Command) -> Output {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    start(command).wait_with_output().unwrap()
+}
+
+/// Runs the command to the end with stdout connected to a socket whose reader is
+/// already closed, so every write to stdout fails with a broken pipe.
 #[cfg(unix)]
-fn closed_output() -> Stdio {
-    let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-    drop(reader);
-    let fd: std::os::fd::OwnedFd = writer.into();
-    Stdio::from(fd)
+fn output_with_closed_stdout(command: &mut Command) -> Output {
+    let child = {
+        let _guard = spawn_guard();
+        let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(reader);
+        let fd: std::os::fd::OwnedFd = writer.into();
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(fd))
+            .stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    child.wait_with_output().unwrap()
 }
 
 #[cfg(unix)]
@@ -61,7 +98,7 @@ fn cli_stdout_failures_do_not_panic() {
     ];
     let mut failures = Vec::new();
     for args in cases {
-        let output = cli().args(&args).stdout(closed_output()).output().unwrap();
+        let output = output_with_closed_stdout(cli().args(&args));
         if !matches!(output.status.code(), Some(1 | 2)) {
             failures.push(format!(
                 "{args:?}: {:?}: {}",
@@ -79,13 +116,7 @@ fn final_print_failure_is_reported_in_live_and_replay() {
     let dir = Scratch::new("final-print");
     let path = dir.program("print(\"hello\")");
     let trace = dir.0.join("run.trace");
-    let recorded = cli()
-        .arg("run")
-        .arg(&path)
-        .arg("--record")
-        .arg(&trace)
-        .output()
-        .unwrap();
+    let recorded = run(cli().arg("run").arg(&path).arg("--record").arg(&trace));
     assert!(recorded.status.success(), "{recorded:?}");
     let mut statuses = Vec::new();
     for replay in [false, true] {
@@ -94,7 +125,7 @@ fn final_print_failure_is_reported_in_live_and_replay() {
         if replay {
             command.arg("--replay").arg(&trace);
         }
-        let output = command.stdout(closed_output()).output().unwrap();
+        let output = output_with_closed_stdout(&mut command);
         statuses.push(output.status.code());
     }
     assert_eq!(
@@ -164,30 +195,23 @@ fn read_line_boundary_cases_and_long_lines_replay_exactly() {
         ),
     ];
     for (input, expected) in cases {
-        let mut child = cli()
-            .arg("run")
-            .arg(&path)
-            .arg("--record")
-            .arg(&trace)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = start(
+            cli()
+                .arg("run")
+                .arg(&path)
+                .arg("--record")
+                .arg(&trace)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
         child.stdin.take().unwrap().write_all(&input).unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, expected.as_bytes());
         let parsed = read_trace(&fs::read_to_string(&trace).unwrap()).unwrap();
         assert_eq!(parsed.entries.len(), 4);
-        let replay = cli()
-            .arg("run")
-            .arg(&path)
-            .arg("--replay")
-            .arg(&trace)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let replay = run(cli().arg("run").arg(&path).arg("--replay").arg(&trace));
         assert!(replay.status.success(), "{replay:?}");
         assert_eq!(replay.stdout, output.stdout);
     }
@@ -197,12 +221,10 @@ fn read_line_boundary_cases_and_long_lines_replay_exactly() {
 fn separators_preserve_paths_and_program_arguments() {
     let dir = Scratch::new("separators");
     let path = dir.program("print(text_join(program_args(), \"|\"))");
-    let output = cli()
+    let output = run(cli()
         .arg("run")
         .arg(&path)
-        .args(["--", "--json", "--", "a"])
-        .output()
-        .unwrap();
+        .args(["--", "--json", "--", "a"]));
     assert!(output.status.success(), "{output:?}");
     assert_eq!(output.stdout, b"--json|--|a\n");
     fs::write(
@@ -210,26 +232,17 @@ fn separators_preserve_paths_and_program_arguments() {
         "module bad\nfunction f() -> I64 { return true }\n",
     )
     .unwrap();
-    let output = cli()
+    let output = run(cli()
         .current_dir(&dir.0)
-        .args(["check", "--", "--bad.rift"])
-        .output()
-        .unwrap();
+        .args(["check", "--", "--bad.rift"]));
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let output = cli()
+    let output = run(cli()
         .current_dir(&dir.0)
-        .args(["fmt", "--check", "--", "--bad.rift"])
-        .output()
-        .unwrap();
+        .args(["fmt", "--check", "--", "--bad.rift"]));
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("--bad.rift"));
     for command in ["mcp", "daemon"] {
-        let output = cli()
-            .current_dir(&dir.0)
-            .args([command, "--", "--missing"])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
+        let output = run(cli().current_dir(&dir.0).args([command, "--", "--missing"]));
         assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("--missing"));
     }

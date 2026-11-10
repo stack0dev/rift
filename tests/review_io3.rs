@@ -5,7 +5,8 @@ mod common;
 use common::*;
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
 struct Scratch(TestDir);
 
@@ -27,16 +28,52 @@ impl Scratch {
     }
 }
 
+/// Serializes starting child processes in this file.
+static SPAWN: Mutex<()> = Mutex::new(());
+
+fn spawn_guard() -> MutexGuard<'static, ()> {
+    SPAWN
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn cli() -> Command {
     Command::new(env!("CARGO_BIN_EXE_rift"))
 }
 
+/// Starts the child while holding `SPAWN`. macOS cannot create a socket pair with
+/// close-on-exec set, so a child started between the two steps of making the pair
+/// inherits the reader, and a write to the closed output then succeeds.
+fn start(command: &mut Command) -> Child {
+    let _guard = spawn_guard();
+    command.spawn().unwrap()
+}
+
+/// Runs the command to the end with stdin closed and stdout and stderr captured.
+fn run(command: &mut Command) -> Output {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    start(command).wait_with_output().unwrap()
+}
+
+/// Runs the command to the end with stdout connected to a socket whose reader is
+/// already closed, so every write to stdout fails with a broken pipe.
 #[cfg(unix)]
-fn closed_output() -> Stdio {
-    let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
-    drop(reader);
-    let fd: std::os::fd::OwnedFd = writer.into();
-    Stdio::from(fd)
+fn output_with_closed_stdout(command: &mut Command) -> Output {
+    let child = {
+        let _guard = spawn_guard();
+        let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(reader);
+        let fd: std::os::fd::OwnedFd = writer.into();
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(fd))
+            .stderr(Stdio::piped());
+        command.spawn().unwrap()
+    };
+    child.wait_with_output().unwrap()
 }
 
 #[cfg(unix)]
@@ -46,13 +83,7 @@ fn trap_does_not_hide_output_failure_in_live_and_replay() {
     // The first print stays in the CLI's BufWriter until the host is dropped.
     let path = dir.program("print(\"hello\")\nprint(text_of_int(1 / 0))");
     let trace = dir.0.join("run.trace");
-    let recorded = cli()
-        .arg("run")
-        .arg(&path)
-        .arg("--record")
-        .arg(&trace)
-        .output()
-        .unwrap();
+    let recorded = run(cli().arg("run").arg(&path).arg("--record").arg(&trace));
     assert_eq!(recorded.status.code(), Some(1));
     assert_eq!(recorded.stdout, b"hello\n");
     assert!(String::from_utf8_lossy(&recorded.stderr).contains("division by zero"));
@@ -68,7 +99,7 @@ fn trap_does_not_hide_output_failure_in_live_and_replay() {
             if json {
                 command.arg("--json");
             }
-            let output = command.stdout(closed_output()).output().unwrap();
+            let output = output_with_closed_stdout(&mut command);
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(output.status.code(), Some(1), "{stderr}");
             assert!(!stderr.contains("panicked"), "{stderr}");
