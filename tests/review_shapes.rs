@@ -570,7 +570,7 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
         numbers.entry(entry).expect("the entry qualifies");
         let graph = numbers.graph(entry);
         let lambdas: usize = graph.iter().map(|f| f.lambdas.len()).sum();
-        let code = rift::native::TypedCode::build(&graph);
+        let code = rift::native::TypedCode::build(&graph, &[], false);
         println!(
             "{name}: {} functions, {lambdas} function values, machine code: {}",
             graph.len(),
@@ -587,12 +587,14 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
     )]);
     let remove_one = ws.lookup("shop", "remove_one").unwrap();
     let mut numbers = rift::tir::NumberFunctions::new(&ws);
-    let f = numbers.entry(remove_one).expect("`remove_one` qualifies");
+    let f = (numbers.entry(remove_one))
+        .expect("`remove_one` qualifies")
+        .func;
     assert!(
         f.kinds
             .contains(&rift::tir::Kind::Int(rift::check::IntKind::U32))
     );
-    assert!(rift::native::TypedCode::build(&[f]).is_some());
+    assert!(rift::native::TypedCode::build(&[f], &[], false).is_some());
 }
 
 // Machine code for records, cases, `match`, and the `Err` path (plan 045): the same

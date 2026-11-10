@@ -166,7 +166,11 @@ mod none {
     }
 
     impl TypedCode {
-        pub fn build(_graph: &[&crate::tir::Func]) -> Option<TypedCode> {
+        pub fn build(
+            _graph: &[&crate::tir::Func],
+            _lines: &[&crate::tir::Func],
+            _lines_numbers: bool,
+        ) -> Option<TypedCode> {
             None
         }
 
@@ -210,7 +214,7 @@ mod none {
 
     pub fn run_typed(
         code: &TypedCode,
-        _entry: crate::check::SymbolId,
+        _entry: (crate::check::SymbolId, Option<u32>),
         _args: &mut [Value],
         _stack: &mut Stack,
         _counters: &mut crate::tir::run::Counters,

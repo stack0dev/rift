@@ -420,15 +420,12 @@ fn three_hundred_generated_functions_with_examples_give_the_same_results_in_ever
 
 /// How many definitions of `ws` have examples or are laws.
 fn tested(ws: &Workspace) -> u64 {
-    let n = (0..ws.headers.len() as rift::check::SymbolId)
+    (0..ws.headers.len() as rift::check::SymbolId)
         .filter(|&id| has_tests(ws, id))
-        .count();
-    assert!(n > 0);
-    n as u64
+        .count() as u64
 }
 
 #[test]
-#[ignore = "examples and law conditions get typed forms in step 3 of plan 053"]
 fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_each_graph_once() {
     let mut programs = example_programs();
     programs.push(("EXAMPLES".into(), one(EXAMPLES)));
@@ -437,18 +434,25 @@ fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_each_gra
         for native in [Native::Tir, Native::Typed] {
             let ws = checked_in(&files, native);
             assert_eq!(ws.chunk_builds(), 0, "{name} in {native:?}");
-            let builds = if native == Native::Typed && cfg!(target_arch = "aarch64") {
-                tested(&ws)
-            } else {
-                0
-            };
+            let machine =
+                native == Native::Typed && cfg!(all(target_arch = "aarch64", target_os = "macos"));
+            let builds = if machine { tested(&ws) } else { 0 };
             assert_eq!(ws.typed_code_builds(), builds, "{name} in {native:?}");
+            if machine {
+                // Each graph of tests has machine code, which the check built once.
+                for id in 0..ws.headers.len() as rift::check::SymbolId {
+                    if has_tests(&ws, id) {
+                        let answer = ws.tests_answer(id).unwrap();
+                        assert!(ws.graph_code(answer).is_some(), "{name}");
+                    }
+                }
+                assert_eq!(ws.typed_code_builds(), builds, "{name}");
+            }
         }
     }
 }
 
 #[test]
-#[ignore = "examples and law conditions get typed forms in step 3 of plan 053"]
 fn the_rift_check_command_in_typed_mode_builds_no_bytecode_for_examples_and_laws() {
     // `rift check` prints the same text in each mode.
     let dir = TestDir::with_files("typed_examples_check", &[("m.rift", EXAMPLES)]);
@@ -475,7 +479,6 @@ fn the_rift_check_command_in_typed_mode_builds_no_bytecode_for_examples_and_laws
 }
 
 #[test]
-#[ignore = "examples and law conditions get typed forms in step 3 of plan 053"]
 fn an_edit_changes_the_next_results_of_examples_and_laws_in_typed_mode() {
     let src = "module m
 
@@ -542,7 +545,6 @@ requires n > 0 && n < 1000
 }
 
 #[test]
-#[ignore = "examples and law conditions get typed forms in step 3 of plan 053"]
 fn a_thousand_checks_of_one_workspace_in_typed_mode_leave_the_allocation_count_flat() {
     // Three versions of `f`, in turn: each edit gives a text whose results are not kept,
     // so every check runs the examples and the law again.

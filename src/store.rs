@@ -97,6 +97,9 @@ pub struct DefEntry {
 /// during `run_examples`; see `Workspace::example_entries`. Definition ids stay below it.
 const EXAMPLE_IDS: SymbolId = 1 << 31;
 
+/// The part of an entry in `Workspace::example_entries` that runs a law's body.
+const LAW_BODY: u8 = 3;
+
 /// How many steps one example may take.
 pub const EXAMPLE_STEPS: u64 = 1_000_000;
 
@@ -301,7 +304,8 @@ pub struct Workspace {
     examples_dirty: BTreeSet<SymbolId>,
     /// During `run_examples`, what each entry id from `EXAMPLE_IDS` runs: the function,
     /// the example, and 0 for the condition, 1 and 2 for the sides of a comparison. For
-    /// a law: the law, the `requires` line, and 0.
+    /// a law: the law, the `requires` line, and 0, then the law, 0, and `LAW_BODY` for
+    /// its body.
     example_entries: Vec<(SymbolId, u32, u8)>,
     /// How many examples this workspace has run.
     examples_executed: u64,
@@ -1070,20 +1074,32 @@ impl Workspace {
         self.answers.decisions()
     }
 
+    /// Whether the tests of definition `id` (`tests`) run in the typed form, decided the
+    /// first time a run of them asks and kept as `typed_answer` keeps its answers. `None`
+    /// for an id that is not a definition.
+    pub fn tests_answer(&self, id: SymbolId) -> Option<&tir::Answer> {
+        self.answers.get_tests(self, id)
+    }
+
     /// The machine code of the call graph of number function `entry`, built the first
     /// time a run asks and kept with its answer (`typed_answer`). `None` when `entry`
     /// does not qualify or its graph has no machine code (`native::TypedCode::build`).
     pub fn typed_code(&self, entry: SymbolId) -> Option<&native::TypedCode> {
-        let answer = self.typed_answer(entry).filter(|a| a.qualifies())?;
+        self.graph_code(self.typed_answer(entry)?)
+    }
+
+    /// The machine code of the graph of `answer`, a function's or a definition's tests',
+    /// built the first time a run asks and kept with the answer. `None` when the graph
+    /// does not qualify or has no machine code.
+    pub fn graph_code<'w>(&'w self, answer: &'w tir::Answer) -> Option<&'w native::TypedCode> {
+        if !answer.qualifies() {
+            return None;
+        }
         answer.code(|| {
             self.typed_code_builds.fetch_add(1, Ordering::Relaxed);
-            let graph: Vec<&tir::Func> = (answer.graph(self).iter())
-                .map(|&s| {
-                    self.typed(s)
-                        .expect("a graph that qualifies has typed forms")
-                })
-                .collect();
-            native::TypedCode::build(&graph)
+            let lines = answer.lines(self);
+            let lines_numbers = answer.lines_hold_only_numbers();
+            native::TypedCode::build(&answer.funcs(self), &lines, lines_numbers)
         })
     }
 
@@ -1119,12 +1135,16 @@ impl Workspace {
 
     /// The bytecode of `id` borrowed from the workspace, compiled on first use. It
     /// lives as long as the borrow, so a run can hold it without a reference count.
-    /// During `run_examples`, an id from `EXAMPLE_IDS` names a part of an example or a
-    /// `requires` line of a law.
+    /// During `run_examples`, an id from `EXAMPLE_IDS` names a part of an example, a
+    /// `requires` line of a law, or a law's body.
     pub fn chunk_ref(&self, id: SymbolId) -> Option<&Chunk> {
         if id >= EXAMPLE_IDS {
             let &(func, n, part) = self.example_entries.get((id - EXAMPLE_IDS) as usize)?;
-            let code = self.shared_chunk(func)?.examples.get(n as usize)?;
+            let chunk = self.shared_chunk(func)?;
+            if part == LAW_BODY {
+                return Some(chunk);
+            }
+            let code = chunk.examples.get(n as usize)?;
             return match part {
                 0 => Some(&code.test),
                 1 => code.sides.as_ref().map(|s| &s.0),
@@ -1132,6 +1152,19 @@ impl Workspace {
             };
         }
         self.shared_chunk(id).map(|chunk| &**chunk)
+    }
+
+    /// What entry `id` of a run of tests runs in the typed form, during `run_examples`:
+    /// the definition, and the place of the line's part in `tir::Tests::parts`, or `None`
+    /// for a law's body. `None` when `id` is not such an entry.
+    pub fn test_entry(&self, id: SymbolId) -> Option<(SymbolId, Option<u32>)> {
+        let at = id.checked_sub(EXAMPLE_IDS)?;
+        let &(func, n, part) = self.example_entries.get(at as usize)?;
+        if part == LAW_BODY {
+            return Some((func, None));
+        }
+        let t = self.tests(func).ok()?;
+        Some((func, Some(t.part(n as usize, part as usize)?)))
     }
 
     fn shared_chunk(&self, id: SymbolId) -> Option<&Arc<Chunk>> {
@@ -1459,14 +1492,22 @@ impl Workspace {
         self.example_entries.clear();
         let mut runs = Vec::with_capacity(to_run.len());
         for (id, key) in to_run {
-            let law = self.defs[id as usize].as_ref().is_some_and(is_law);
-            let n = self.chunk_ref(id).map_or(0, |c| c.examples.len());
+            let e = self.defs[id as usize].as_ref();
+            let law = e.is_some_and(is_law);
+            let n = e.map_or(0, |e| match e.parsed.as_ref().map(|d| &d.kind) {
+                Some(DefKind::Function(f)) => f.examples.len(),
+                Some(DefKind::Law(f)) => f.requires.len(),
+                _ => 0,
+            });
             let first = self.example_entries.len();
             for i in 0..n as u32 {
                 let parts = if law { 1 } else { 3 };
                 for part in 0..parts {
                     self.example_entries.push((id, i, part));
                 }
+            }
+            if law {
+                self.example_entries.push((id, 0, LAW_BODY));
             }
             runs.push((id, key, first, n, law));
         }
@@ -1552,17 +1593,15 @@ impl Workspace {
             let outcome = match run(i, 0) {
                 Ok(Value::Bool(true)) => continue,
                 Ok(_) => {
-                    let t = self
-                        .chunk_ref(id)
-                        .and_then(|c| c.examples.get(i))
-                        .and_then(|code| code.sides.as_ref())
-                        .map(|s| &s.2);
-                    let sides = match (t, run(i, 1), run(i, 2)) {
-                        (Some(t), Ok(l), Ok(r)) => {
-                            Some((self.shown(&l, t, module), self.shown(&r, t, module)))
-                        }
-                        _ => None,
-                    };
+                    // An example that does not show its sides has no code for them.
+                    let sides = self
+                        .side_type(id, i)
+                        .and_then(|t| match (run(i, 1), run(i, 2)) {
+                            (Ok(l), Ok(r)) => {
+                                Some((self.shown(&l, t, module), self.shown(&r, t, module)))
+                            }
+                            _ => None,
+                        });
                     ExampleOutcome::False(sides)
                 }
                 Err(trap) => {
@@ -1578,10 +1617,22 @@ impl Workspace {
         Found::Examples { run: n, failures }
     }
 
+    /// The type of the two sides of example `i` of function `id`, when it shows them: from
+    /// the typed forms of its lines in the `tir` and `typed` modes, which run them, and
+    /// from its bytecode in the others.
+    fn side_type(&self, id: SymbolId, i: usize) -> Option<&Ty> {
+        if matches!(self.examples_native, vm::Native::Tir | vm::Native::Typed) {
+            let line = self.tests(id).ok()?.lines.get(i)?;
+            return line.sides.as_ref().map(|s| &s.2);
+        }
+        let code = self.chunk_ref(id)?.examples.get(i)?;
+        code.sides.as_ref().map(|s| &s.2)
+    }
+
     /// Runs the law `id` on generated inputs until a case fails, every case has run, or
     /// the cases have taken `LAW_STEPS`. Its `n` `requires` lines have the entry ids from
-    /// `EXAMPLE_IDS + first`. The inputs depend only on the law's qualified name, so they
-    /// are the same on every run and every machine.
+    /// `EXAMPLE_IDS + first`, and its body the one after those. The inputs depend only on
+    /// the law's qualified name, so they are the same on every run and every machine.
     fn run_law(&self, id: SymbolId, first: usize, n: usize) -> Found {
         let Some(Iface::Law(sig)) = &self.ifaces[id as usize] else {
             return Found::Law(None);
@@ -1616,9 +1667,9 @@ impl Workspace {
                     .collect(),
             };
             // Each `requires` line, then the body.
-            let entries = (0..n).map(|c| EXAMPLE_IDS + (first + c) as SymbolId);
+            let entries = (0..=n).map(|c| EXAMPLE_IDS + (first + c) as SymbolId);
             let mut rejected = false;
-            for (k, entry) in entries.chain([id]).enumerate() {
+            for (k, entry) in entries.enumerate() {
                 let limit = steps_left.min(LAW_CASE_STEPS);
                 let limits = Limits {
                     max_steps: Some(limit),

@@ -1332,15 +1332,16 @@ unsafe fn call(enter: TypedEnter, at: *const u8, cx: &mut Context, stack: &mut S
     unsafe { enter(raw, at, stack.top()) }
 }
 
-/// Calls `entry` of `code` with `args`, one value per parameter, on `stack`, and returns
-/// the result. The function takes each owned argument and leaves `Unit` in its place.
-/// The caller has counted the step of this call and checked its nesting, as for the
-/// typed interpreter (`tir::run::Interpreter::call`); the counters carry in and back out
-/// the same way. `entries` grows by the calls that entered a graph of number functions
-/// from a function whose graph holds owned values.
+/// Calls function `entry.0` of `code`, or for `entry.1` `Some(k)` line `k` of the graph
+/// of tests whose first function `entry.0` is, with `args`, one value per parameter, on
+/// `stack`, and returns the result. The function takes each owned argument and leaves
+/// `Unit` in its place. The caller has counted the step of this call and checked its
+/// nesting, as for the typed interpreter (`tir::run::Interpreter::call`); the counters
+/// carry in and back out the same way. `entries` grows by the calls that entered a graph
+/// of number functions from a function whose graph holds owned values.
 pub fn run<'c>(
     code: &'c TypedCode,
-    entry: SymbolId,
+    (entry, line): (SymbolId, Option<u32>),
     args: &mut [Value],
     stack: &mut Stack,
     counters: &mut Counters,
@@ -1351,7 +1352,7 @@ pub fn run<'c>(
         stack.size() >= code.stack_size(),
         "the stack is smaller than the code needs"
     );
-    let (f, address) = code.func(entry);
+    let (f, address) = code.func(entry, line);
     assert_eq!(f.params.len(), args.len(), "one argument per parameter");
     let mut regs = [0u64; 16];
     let (mut x, mut d) = (0, 8);
@@ -1590,7 +1591,7 @@ mod tests {
     #[test]
     fn a_stop_drops_the_owned_slots_of_a_frame_on_a_stack_full_of_old_bytes() {
         let f = holds_four_over_a_step();
-        let code = TypedCode::build(&[&f]).unwrap();
+        let code = TypedCode::build(&[&f], &[], false).unwrap();
         let mut stack = Stack::new(code.stack_size()).unwrap();
         // Writes all ones over the 64 KB below `sp`, as old frames leave bytes behind.
         let (mem, start) = with_stub(|a| {
@@ -1624,7 +1625,7 @@ mod tests {
             };
             let r = super::run(
                 &code,
-                0,
+                (0, None),
                 &mut args,
                 &mut stack,
                 &mut counters,
@@ -1650,7 +1651,7 @@ mod tests {
         };
         let r = super::run(
             &code,
-            0,
+            (0, None),
             &mut args,
             &mut stack,
             &mut counters,
