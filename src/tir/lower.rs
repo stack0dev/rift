@@ -1,17 +1,20 @@
 //! Builds the typed form of one function from its checked source.
 //!
 //! A function has a typed form when it has no type parameters; its parameters, result,
-//! locals, and every expression are integers, `F64`, `Bool`, `Unit`, `Text`, or lists
-//! and maps of those; and it uses only literals, names, unary and binary operators,
-//! `if`, `while`, `for`, `let`, `var`, assignment, `return`, `break`, `continue`,
-//! `requires`, `ensures`, list literals, `list[index]`, and calls of other functions and
-//! of the prelude functions the runtime implements whose parameters and result have
-//! those types. It may have effects. Whether the functions it calls have a typed form
-//! is decided per run (`NumberFunctions`).
+//! locals, and every expression are integers, `F64`, `Bool`, `Unit`, `Text`, lists and
+//! maps of those, records, unions, `Option`, `Result`, or nominal types (`kind_of`); and
+//! it uses only literals, names, unary and binary operators, `if`, `match`, `while`,
+//! `for`, `let`, `var`, assignment, `return`, `break`, `continue`, `requires`,
+//! `ensures`, `?`, list and record literals, record updates, `list[index]`, field reads,
+//! constructors, and calls of other functions and of the prelude functions the runtime
+//! implements whose parameters and result have those types. It does not make or call
+//! function values. It may have effects. Whether the functions it calls have a typed
+//! form is decided per run (`NumberFunctions`).
 //!
-//! Text, lists, and maps are owned values (`Kind::Value`). Lowering treats them like
-//! numbers, then `own::insert` adds the `Dup` and `Drop` instructions of the ownership
-//! rule.
+//! Text, lists, maps, records, and cases are owned values (`Kind::Value`). A number,
+//! `Bool`, or `Unit` read from a record or a case is unboxed, and boxed before it is
+//! written into one. Lowering treats owned values like numbers, then `own::insert` adds
+//! the `Dup` and `Drop` instructions of the ownership rule.
 //!
 //! The order of operations, of possible errors, and of step counts follows the bytecode
 //! compiler (`src/compile.rs`) exactly.
@@ -21,10 +24,10 @@
 //! whose value differs between the incoming paths becomes a parameter of the joining
 //! block. A variable assigned inside a loop is a parameter of the loop's first block.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::{Block, BlockId, Builtin, Callee, Const, End, Func, Inst, Kind, Op, Target, Val};
-use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, Stmt, UnOp};
+use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, Iface, IntKind, Res, SymbolId, Ty};
 use crate::compile::{Arith, Rel};
 use crate::span::Span;
@@ -70,12 +73,13 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
             chunk.nlocals
         ));
     }
-    let ret = kind_of(&sig.ret).ok_or_else(|| format!("it returns {}", type_name(&sig.ret)))?;
+    let ret =
+        kind_of(ws, &sig.ret).ok_or_else(|| format!("it returns {}", type_name(ws, &sig.ret)))?;
     let mut l = Lowerer::new(ws, f, ann, &entry.text);
     let mut params = Vec::with_capacity(sig.params.len());
     for (name, ty) in &sig.params {
-        let kind =
-            kind_of(ty).ok_or_else(|| format!("its parameter `{name}` is {}", type_name(ty)))?;
+        let kind = kind_of(ws, ty)
+            .ok_or_else(|| format!("its parameter `{name}` is {}", type_name(ws, ty)))?;
         let v = l.new_val(kind);
         params.push(v);
         l.vars.push(Var {
@@ -115,32 +119,71 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     Ok(func)
 }
 
+/// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
+/// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, or a
+/// nominal type over one of those. This is the one list of the owned types.
+pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
+    match t {
+        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Option(_) | Ty::Result(..) => true,
+        Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
+            Some(Iface::Record { .. } | Iface::Union { .. }) => true,
+            Some(Iface::Nominal { inner }) => owned_type(ws, inner),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// The kind of a value of type `t`, when the typed form holds it: a number, `Bool`, or
-/// `Unit` as itself, and `Text`, or a list or map of types it holds, as an owned value.
-pub(super) fn kind_of(t: &Ty) -> Option<Kind> {
+/// `Unit` as itself; a nominal type as the type it wraps; a list or map of types it
+/// holds, and every other owned type (`owned_type`), as an owned value. The values
+/// inside a record, a case, an `Option`, or a `Result` are checked where they are read.
+pub(super) fn kind_of(ws: &Workspace, t: &Ty) -> Option<Kind> {
     match t {
         Ty::Int(k) => Some(Kind::Int(*k)),
         Ty::F64 => Some(Kind::F64),
         Ty::Bool => Some(Kind::Bool),
         Ty::Unit => Some(Kind::Unit),
-        Ty::Text => Some(Kind::Value),
-        Ty::List(item) => kind_of(item).map(|_| Kind::Value),
-        Ty::Map(key, value) => kind_of(key).and(kind_of(value)).map(|_| Kind::Value),
+        Ty::List(item) => kind_of(ws, item).map(|_| Kind::Value),
+        Ty::Map(key, value) => kind_of(ws, key)
+            .and(kind_of(ws, value))
+            .map(|_| Kind::Value),
+        Ty::Named(id, _) if let Some(Iface::Nominal { inner }) = &ws.ifaces[*id as usize] => {
+            kind_of(ws, inner)
+        }
+        t if owned_type(ws, t) => Some(Kind::Value),
         _ => None,
     }
 }
 
+/// Whether the bytecode compiler treats a value of type `t` as one that can hold a list
+/// or map (`may_hold_list` in `src/compile.rs`): it moves such a field out of a record
+/// with `TakeField`.
+fn may_hold_list(t: &Ty) -> bool {
+    !matches!(
+        t,
+        Ty::Unit | Ty::Bool | Ty::Int(_) | Ty::F64 | Ty::Text | Ty::Error
+    )
+}
+
+/// The bytecode's message when no arm of a `match` matches (`match_stmt` in
+/// `src/compile.rs`). The checker proves every `match` covers every case, so no run
+/// reaches it.
+const NO_ARM: &str = "no `match` arm matched";
+
 /// A short description of the part of type `t` that the typed form does not hold, for
 /// the reason a function does not qualify.
-fn type_name(t: &Ty) -> String {
+fn type_name(ws: &Workspace, t: &Ty) -> String {
     match t {
-        Ty::List(item) => format!("a list of {}", type_name(item)),
-        Ty::Map(key, value) if kind_of(key).is_some() => format!("a map to {}", type_name(value)),
-        Ty::Map(key, _) => format!("a map from {}", type_name(key)),
-        Ty::Option(_) => "an `Option`".into(),
-        Ty::Result(..) => "a `Result`".into(),
+        Ty::List(item) => format!("a list of {}", type_name(ws, item)),
+        Ty::Map(key, value) if kind_of(ws, key).is_some() => {
+            format!("a map to {}", type_name(ws, value))
+        }
+        Ty::Map(key, _) => format!("a map from {}", type_name(ws, key)),
+        Ty::Named(id, _) if let Some(Iface::Nominal { inner }) = &ws.ifaces[*id as usize] => {
+            format!("a nominal type over {}", type_name(ws, inner))
+        }
         Ty::Fn(_) => "a function value".into(),
-        Ty::Named(..) => "a record, union, or nominal type".into(),
         Ty::Param(_) => "a type parameter".into(),
         _ => "a type the typed form does not hold".into(),
     }
@@ -210,10 +253,22 @@ struct Lowerer<'a> {
     externs: Vec<Callee>,
     /// The constants of `Op::ConstValue`.
     values: Vec<Value>,
+    /// The field reads that the bytecode compiles to `TakeField`, before its type test
+    /// (`liveness::field_takes`).
+    field_takes: HashSet<ExprId>,
+}
+
+/// The body of an arm of a `match`: a block for a statement, a value for an
+/// expression.
+enum ArmBody<'a> {
+    Block(&'a ast::Block),
+    Value(ExprId),
 }
 
 impl<'a> Lowerer<'a> {
     fn new(ws: &'a Workspace, f: &'a FnDef, ann: &'a Annotations, text: &'a str) -> Self {
+        let last_reads = crate::liveness::last_reads(f, ann);
+        let field_takes = crate::liveness::field_takes(f, ann, &last_reads);
         Lowerer {
             ws,
             f,
@@ -232,6 +287,7 @@ impl<'a> Lowerer<'a> {
             callees: Vec::new(),
             externs: Vec::new(),
             values: Vec::new(),
+            field_takes,
         }
     }
 
@@ -265,8 +321,12 @@ impl<'a> Lowerer<'a> {
 
     /// The kind of expression `id`, or why the function does not qualify.
     fn kind(&self, id: ExprId) -> Result<Kind, String> {
-        let t = self.ty(id);
-        kind_of(t).ok_or_else(|| format!("it uses {}", type_name(t)))
+        self.kind_of_type(self.ty(id))
+    }
+
+    /// The kind of a value of type `t`, or why the function does not qualify.
+    fn kind_of_type(&self, t: &Ty) -> Result<Kind, String> {
+        kind_of(self.ws, t).ok_or_else(|| format!("it uses {}", type_name(self.ws, t)))
     }
 
     /// An owned copy of the number, `Bool`, or `Unit` `v`, or `v` itself when it is
@@ -586,7 +646,15 @@ impl<'a> Lowerer<'a> {
             Stmt::For {
                 name, iter, body, ..
             } => self.for_loop(name, *iter, body)?,
-            Stmt::Match { .. } => return Err("it uses `match`".into()),
+            Stmt::Match {
+                scrut, arms, span, ..
+            } => {
+                let arms: Vec<_> = arms
+                    .iter()
+                    .map(|a| (&a.pat, ArmBody::Block(&a.body)))
+                    .collect();
+                self.match_on(*scrut, &arms, None, *span)?;
+            }
         }
         Ok(())
     }
@@ -713,8 +781,8 @@ impl<'a> Lowerer<'a> {
     ) -> Result<(), String> {
         let span = self.ex(iter).span;
         let item = match self.ty(iter) {
-            Ty::List(t) => kind_of(t).ok_or_else(|| format!("it uses {}", type_name(t)))?,
-            other => return Err(format!("it goes through {}", type_name(other))),
+            Ty::List(t) => self.kind_of_type(t)?,
+            other => return Err(format!("it goes through {}", type_name(self.ws, other))),
         };
         let list = self.expr(iter)?;
         let outer = self.vars.len();
@@ -890,7 +958,8 @@ impl<'a> Lowerer<'a> {
             ExprKind::Bool(b) => self.value(Op::Const(Const::Bool(*b)), kind, span),
             ExprKind::Unit => self.value(Op::Const(Const::Unit), kind, span),
             ExprKind::Name(n) => match &self.ann.res[id.0 as usize] {
-                Res::Variant(_) | Res::FuncRef(_) => {
+                Res::Variant(tag) => self.make_variant(id, *tag, Vec::new(), span),
+                Res::FuncRef(_) => {
                     return Err(format!("it uses `{}` as a value", n.text));
                 }
                 _ => {
@@ -941,17 +1010,7 @@ impl<'a> Lowerer<'a> {
                 self.value(Op::Not { a }, kind, span)
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, *l, *r, kind, span)?,
-            ExprKind::Text(t) => {
-                let text = Value::text(t);
-                let i = match self.values.iter().position(|v| *v == text) {
-                    Some(i) => i,
-                    None => {
-                        self.values.push(text);
-                        self.values.len() - 1
-                    }
-                };
-                self.value(Op::ConstValue(i as u32), kind, span)
-            }
+            ExprKind::Text(t) => self.const_value(Value::text(t), span),
             ExprKind::List(items) => {
                 let mut vals = Vec::with_capacity(items.len());
                 for &i in items {
@@ -966,12 +1025,365 @@ impl<'a> Lowerer<'a> {
                 let element = self.value(Op::Index { list, index }, Kind::Value, span);
                 self.unboxed(element, kind, span)
             }
-            ExprKind::Field(..) => return Err("it reads a field".into()),
-            ExprKind::Record { .. } => return Err("it makes a record".into()),
-            ExprKind::Match(..) => return Err("it uses `match`".into()),
+            ExprKind::Field(base, name) => match &self.ann.res[id.0 as usize] {
+                Res::Variant(tag) => self.make_variant(id, *tag, Vec::new(), span),
+                Res::NominalValue => self.expr(*base)?,
+                Res::Field(index) => self.field(id, *base, *index, kind, span)?,
+                _ => return Err(format!("it uses `{}` as a value", name.text)),
+            },
+            ExprKind::Record { fields, base, .. } => {
+                let Res::Record(order, total) = &self.ann.res[id.0 as usize] else {
+                    return Err("it makes a record the checker did not resolve".into());
+                };
+                match base {
+                    Some(b) => self.update_record(*b, fields, order, span)?,
+                    None => self.make_record(fields, order, *total, span)?,
+                }
+            }
+            ExprKind::Match(scrut, arms) => {
+                let arms: Vec<_> = arms.iter().map(|(p, e)| (p, ArmBody::Value(*e))).collect();
+                self.match_on(*scrut, &arms, Some(kind), span)?
+                    .expect("a `match` value gives a value")
+            }
             ExprKind::Lambda(_) => return Err("it makes a function value".into()),
-            ExprKind::Try(_) => return Err("it uses `?`".into()),
+            ExprKind::Try(inner) => self.try_value(*inner, kind, span)?,
         })
+    }
+
+    /// The case `tag` with `values`, already owned. An `Err` made here starts the run's
+    /// last `Err` path, as `emit_call` in `src/compile.rs` does: tag 1 is `Err` only in a
+    /// `Result`.
+    fn make_variant(&mut self, id: ExprId, tag: u16, values: Vec<Val>, span: Span) -> Val {
+        let v = self.value(Op::MakeVariant { tag, values }, Kind::Value, span);
+        if tag == 1 && matches!(self.ty(id), Ty::Result(..)) {
+            self.emit(Op::ErrMade { a: v }, None, span);
+        }
+        v
+    }
+
+    /// `base.f`, field `index` of a record. The field is moved out where the bytecode
+    /// moves it (`TakeField`) when no other variable holds the same record: in the
+    /// typed form two names can hold one value without a second reference, and the
+    /// bytecode's analysis looks only at the name it reads.
+    fn field(
+        &mut self,
+        id: ExprId,
+        base: ExprId,
+        index: u16,
+        kind: Kind,
+        span: Span,
+    ) -> Result<Val, String> {
+        let taken = match &self.ex(base).kind {
+            ExprKind::Name(n) if self.field_takes.contains(&id) && may_hold_list(self.ty(id)) => {
+                self.lookup(&n.text).map(|i| self.vars[i].value)
+            }
+            _ => None,
+        };
+        let alone = |v: Val| self.vars.iter().filter(|var| var.value == v).count() == 1;
+        let v = match taken {
+            Some(record) if alone(record) => {
+                self.value(Op::TakeField { record, index }, Kind::Value, span)
+            }
+            _ => {
+                let record = self.expr(base)?;
+                self.value(Op::Field { record, index }, Kind::Value, span)
+            }
+        };
+        Ok(self.unboxed(v, kind, span))
+    }
+
+    /// A record literal without a base: the fields in written order, then the record in
+    /// declaration order.
+    fn make_record(
+        &mut self,
+        fields: &[(ast::Ident, ExprId)],
+        order: &[u16],
+        total: u16,
+        span: Span,
+    ) -> Result<Val, String> {
+        let mut slots: Vec<Option<Val>> = vec![None; total as usize];
+        for ((_, e), &decl) in fields.iter().zip(order) {
+            let v = self.expr(*e)?;
+            slots[decl as usize] = Some(self.boxed(v, span));
+        }
+        let fields = slots
+            .into_iter()
+            .collect::<Option<Vec<Val>>>()
+            .ok_or("it makes a record without every field")?;
+        Ok(self.value(Op::MakeRecord { fields }, Kind::Value, span))
+    }
+
+    /// `T { ..base, f: v }`: the record to copy first, or last when it is a plain local
+    /// (`liveness::record_base_last`, which the bytecode compiler follows), then the
+    /// written fields in written order.
+    fn update_record(
+        &mut self,
+        base: ExprId,
+        fields: &[(ast::Ident, ExprId)],
+        order: &[u16],
+        span: Span,
+    ) -> Result<Val, String> {
+        let last = crate::liveness::record_base_last(self.f, self.ann, base);
+        let first = if last { None } else { Some(self.expr(base)?) };
+        let mut values = Vec::with_capacity(fields.len());
+        for (_, e) in fields {
+            let v = self.expr(*e)?;
+            values.push(self.boxed(v, span));
+        }
+        let base = match first {
+            Some(b) => b,
+            None => self.expr(base)?,
+        };
+        Ok(self.value(
+            Op::UpdateRecord {
+                base,
+                values,
+                positions: order.into(),
+            },
+            Kind::Value,
+            span,
+        ))
+    }
+
+    /// `inner?`, as the bytecode compiles it: on tag 0 (`Ok` or `Some`) its value; on the
+    /// other tag, the `?` passes an `Err` at its own position, the last character, and
+    /// the function returns the value through its `ensures` checks.
+    fn try_value(&mut self, inner: ExprId, kind: Kind, span: Span) -> Result<Val, String> {
+        let v = self.expr(inner)?;
+        let ok = self.value(Op::TagIs { a: v, tag: 0 }, Kind::Bool, span);
+        let (then, els) = self.branch(ok);
+        self.enter(els);
+        if matches!(self.ty(inner), Ty::Result(..)) {
+            let question = Span::new(span.end.saturating_sub(1) as usize, span.end as usize);
+            self.emit(Op::ErrPassed { a: v }, None, question);
+        }
+        self.ret(v);
+        self.enter(then);
+        let p = self.value(Op::Payload { a: v, index: 0 }, Kind::Value, span);
+        Ok(self.unboxed(p, kind, span))
+    }
+
+    /// A `match` statement or value, as `match_stmt` and `match_expr` in
+    /// `src/compile.rs` compile it: the scrutinee once, then each arm's tests, outer case
+    /// first, its bindings, and its body. A failed test goes to the next arm. After the
+    /// last arm the program stops. Returns the value of a `match` value.
+    fn match_on(
+        &mut self,
+        scrut: ExprId,
+        arms: &[(&'a Pattern, ArmBody<'a>)],
+        value: Option<Kind>,
+        span: Span,
+    ) -> Result<Option<Val>, String> {
+        let s = self.expr(scrut)?;
+        let mut end = Join {
+            vars: self.vars.len(),
+            extra: value.into_iter().collect(),
+            edges: Vec::new(),
+        };
+        let before = self.snapshot(self.vars.len());
+        for (pat, body) in arms {
+            if self.cur.is_none() {
+                // An earlier arm matches every value.
+                break;
+            }
+            let mut fails = Join {
+                vars: self.vars.len(),
+                extra: Vec::new(),
+                edges: Vec::new(),
+            };
+            self.pattern_tests(pat, s, &mut Vec::new(), &mut fails)?;
+            self.pattern_binds(pat, s, &mut Vec::new())?;
+            match body {
+                ArmBody::Block(b) => {
+                    self.block(b)?;
+                    if self.cur.is_some() {
+                        self.jump_to(&mut end, Vec::new());
+                    }
+                }
+                ArmBody::Value(e) => {
+                    let v = self.expr(*e)?;
+                    self.jump_to(&mut end, vec![v]);
+                }
+            }
+            self.restore(&before);
+            self.finish(fails);
+        }
+        if self.cur.is_some() {
+            self.end(End::Stop {
+                message: NO_ARM.into(),
+                span,
+            });
+        }
+        self.restore(&before);
+        Ok(self.finish(end).first().copied())
+    }
+
+    /// The value at `path` inside the scrutinee `s`: each step reads one value of a case,
+    /// from `s` again each time, as `load_path` in `src/compile.rs` does.
+    fn path_value(&mut self, s: Val, path: &[u16], span: Span) -> Val {
+        let mut v = s;
+        for &index in path {
+            v = self.value(Op::Payload { a: v, index }, Kind::Value, span);
+        }
+        v
+    }
+
+    /// The tests of `pat` on the value at `path`, outer cases first, in the order of
+    /// `pattern_tests` in `src/compile.rs`. Each failed test goes to `fails`.
+    fn pattern_tests(
+        &mut self,
+        pat: &'a Pattern,
+        s: Val,
+        path: &mut Vec<u16>,
+        fails: &mut Join,
+    ) -> Result<(), String> {
+        let span = pat.span;
+        let cond = match &pat.kind {
+            PatKind::Wild | PatKind::Bind(_) => return Ok(()),
+            PatKind::Or(alts) => {
+                // Each alternative but the last goes to the next one when it fails; the
+                // last one fails the whole pattern.
+                let (last, first) = alts.split_last().ok_or("it has an empty or-pattern")?;
+                let mut matched = Join {
+                    vars: self.vars.len(),
+                    extra: Vec::new(),
+                    edges: Vec::new(),
+                };
+                for alt in first {
+                    let mut next = Join {
+                        vars: self.vars.len(),
+                        extra: Vec::new(),
+                        edges: Vec::new(),
+                    };
+                    self.pattern_tests(alt, s, path, &mut next)?;
+                    self.jump_to(&mut matched, Vec::new());
+                    self.finish(next);
+                    if self.cur.is_none() {
+                        // The alternative matches every value.
+                        break;
+                    }
+                }
+                if self.cur.is_some() {
+                    self.pattern_tests(last, s, path, fails)?;
+                    self.jump_to(&mut matched, Vec::new());
+                }
+                self.finish(matched);
+                return Ok(());
+            }
+            PatKind::Ctor { args, .. } => {
+                let tag = *self
+                    .ann
+                    .patterns
+                    .get(&span.start)
+                    .ok_or("it has a pattern the checker did not resolve")?;
+                let v = self.path_value(s, path, span);
+                let is = self.value(Op::TagIs { a: v, tag }, Kind::Bool, span);
+                self.branch_to(is, fails, 1, Vec::new());
+                for (i, a) in args.iter().enumerate() {
+                    path.push(i as u16);
+                    self.pattern_tests(a, s, path, fails)?;
+                    path.pop();
+                }
+                return Ok(());
+            }
+            PatKind::Int { value, negative } => {
+                // A `U64` above `i64::MAX` is held as its bit pattern.
+                let bits = if *negative {
+                    (*value as i128).wrapping_neg() as i64
+                } else {
+                    *value as i64
+                };
+                self.literal_test(s, path, Const::Int(bits), Value::Int(bits), span)
+            }
+            PatKind::Bool(b) => self.literal_test(s, path, Const::Bool(*b), Value::Bool(*b), span),
+            PatKind::Text(t) => {
+                let v = self.path_value(s, path, span);
+                let text = self.const_value(Value::text(t), span);
+                self.value(
+                    Op::CompareValue {
+                        rel: Rel::Eq,
+                        a: v,
+                        b: text,
+                    },
+                    Kind::Bool,
+                    span,
+                )
+            }
+        };
+        self.branch_to(cond, fails, 1, Vec::new());
+        Ok(())
+    }
+
+    /// Whether the value at `path` equals the integer or `Bool` literal: compared as a
+    /// number when it is the scrutinee itself, else as an owned value, as the bytecode's
+    /// `Eq` compares it.
+    fn literal_test(&mut self, s: Val, path: &[u16], c: Const, v: Value, span: Span) -> Val {
+        let kind = self.kinds[s.0 as usize];
+        if path.is_empty() && kind != Kind::Value {
+            let b = self.value(Op::Const(c), kind, span);
+            return self.value(
+                Op::Compare {
+                    kind,
+                    rel: Rel::Eq,
+                    a: s,
+                    b,
+                },
+                Kind::Bool,
+                span,
+            );
+        }
+        let a = self.path_value(s, path, span);
+        let b = self.const_value(v, span);
+        self.value(Op::CompareValue { rel: Rel::Eq, a, b }, Kind::Bool, span)
+    }
+
+    /// The bindings of `pat`, as `pattern_binds` in `src/compile.rs` makes them: each
+    /// name gets the value at its path. A name for the whole scrutinee is the scrutinee
+    /// itself.
+    fn pattern_binds(
+        &mut self,
+        pat: &'a Pattern,
+        s: Val,
+        path: &mut Vec<u16>,
+    ) -> Result<(), String> {
+        match &pat.kind {
+            PatKind::Bind(n) => {
+                let ty = self
+                    .ann
+                    .bindings
+                    .get(&n.span.start)
+                    .ok_or("it binds a name the checker did not resolve")?;
+                let kind = self.kind_of_type(ty)?;
+                let v = self.path_value(s, path, n.span);
+                let v = self.unboxed(v, kind, n.span);
+                self.vars.push(Var {
+                    name: n.text.to_string(),
+                    kind,
+                    value: v,
+                });
+            }
+            PatKind::Ctor { args, .. } => {
+                for (i, a) in args.iter().enumerate() {
+                    path.push(i as u16);
+                    self.pattern_binds(a, s, path)?;
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Defines a copy of the constant `v`, kept once in `Func::values`.
+    fn const_value(&mut self, v: Value, span: Span) -> Val {
+        let i = match self.values.iter().position(|x| *x == v) {
+            Some(i) => i,
+            None => {
+                self.values.push(v);
+                self.values.len() - 1
+            }
+        };
+        self.value(Op::ConstValue(i as u32), Kind::Value, span)
     }
 
     /// A call: the arguments left to right, a step, then the call, as in the bytecode.
@@ -979,7 +1391,21 @@ impl<'a> Lowerer<'a> {
         let func = match &self.ann.res[id.0 as usize] {
             Res::Call(func) => *func,
             Res::CallValue => return Err("it calls a function value".into()),
-            _ => return Err("it builds a value with a call".into()),
+            Res::Variant(tag) => {
+                let tag = *tag;
+                let mut vals = Vec::with_capacity(args.len());
+                for &a in args {
+                    let v = self.expr(a)?;
+                    vals.push(self.boxed(v, span));
+                }
+                return Ok(self.make_variant(id, tag, vals, span));
+            }
+            // A nominal value is the value it wraps.
+            Res::Nominal => match args {
+                [a] => return self.expr(*a),
+                _ => return Err("it builds a nominal value from more than one value".into()),
+            },
+            _ => return Err("it builds a value with a call the checker did not resolve".into()),
         };
         let Some(Iface::Function(sig)) = &self.ws.ifaces[func as usize] else {
             return Err(format!(
@@ -1088,7 +1514,12 @@ impl<'a> Lowerer<'a> {
         let b = self.expr(r)?;
         if operand == Kind::Value {
             if *self.ty(l) != Ty::Text {
-                return Err("it compares lists or maps".into());
+                let rel = match op {
+                    BinOp::Eq => Rel::Eq,
+                    BinOp::Ne => Rel::Ne,
+                    _ => return Err("it orders or adds owned values that are not text".into()),
+                };
+                return Ok(self.value(Op::CompareValue { rel, a, b }, kind, span));
             }
             let op = match op {
                 BinOp::Add => Op::Concat { a, b },

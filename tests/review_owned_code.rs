@@ -82,8 +82,8 @@ fn text_literals_concatenation_compares_and_built_ins_agree() {
 }
 
 #[test]
-fn a_text_built_in_that_returns_an_option_keeps_its_caller_in_bytecode() {
-    owned::a_text_built_in_that_returns_an_option_keeps_its_caller_in_bytecode(M);
+fn a_text_built_in_that_returns_an_option_runs_with_its_caller_in_the_typed_form() {
+    owned::a_text_built_in_that_returns_an_option_runs_with_its_caller_in_the_typed_form(M);
 }
 
 #[test]
@@ -137,8 +137,8 @@ fn every_step_limit_from_1_to_300_agrees_on_a_for_loop_with_text_and_calls() {
 }
 
 #[test]
-fn a_main_that_returns_a_result_does_not_qualify_and_runs_as_before() {
-    owned::a_main_that_returns_a_result_does_not_qualify_and_runs_as_before(M);
+fn a_main_that_returns_a_result_runs_in_the_typed_form() {
+    owned::a_main_that_returns_a_result_runs_in_the_typed_form(M);
 }
 
 #[test]

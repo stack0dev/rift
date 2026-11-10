@@ -1877,13 +1877,14 @@ effects { io }
 }
 ";
 
-    /// `text_find` returns an `Option`, so the function that calls it stays in bytecode.
-    pub fn a_text_built_in_that_returns_an_option_keeps_its_caller_in_bytecode(m: Modes) {
+    /// `text_find` returns an `Option`, which the typed form holds since plan 044, so the
+    /// function that calls it and matches on the result runs there too.
+    pub fn a_text_built_in_that_returns_an_option_runs_with_its_caller_in_the_typed_form(m: Modes) {
         let src = program(OPTION);
-        let o = agree_bytecode(m, &src);
+        let (o, _) = agree_owned(m, &src, None);
         assert_eq!(o.output, "2\n-1\n");
         let ws = workspace(&[("t.rift", &src)]);
-        assert!(qualifies(&ws, "position").is_err());
+        assert_eq!(qualifies(&ws, "position"), Ok(()));
     }
 
     pub const THREE_DEEP: &str = "function cut(s: Text, n: I64) -> Text {
@@ -2351,8 +2352,9 @@ effects {{ io, fs }}
 ",
             path.display()
         ));
-        // `file_read` and `file_write` return a `Result`, so their callers stay in bytecode.
-        let o = agree_bytecode(m, &src);
+        // `file_read` and `file_write` return a `Result`, which the typed form holds since
+        // plan 044.
+        let (o, _) = agree_owned(m, &src, None);
         assert_eq!(o.output, "first\nfirst second\n");
     }
 
@@ -2411,8 +2413,9 @@ effects { io }
 }
 ";
 
-    pub fn a_main_that_returns_a_result_does_not_qualify_and_runs_as_before(m: Modes) {
-        let o = agree_bytecode(m, &program(RESULT));
+    /// Since plan 044 an entry that returns a `Result` runs in the typed form.
+    pub fn a_main_that_returns_a_result_runs_in_the_typed_form(m: Modes) {
+        let (o, _) = agree_owned(m, &program(RESULT), None);
         assert_eq!(o.output, "before\n");
         assert_eq!(
             o.result,
@@ -2420,9 +2423,14 @@ effects { io }
         );
     }
 
+    /// The benchmark programs whose `main` has machine code since plan 043. `json` and
+    /// `trees` run in the typed form since plan 044, in the typed interpreter, because
+    /// records and cases have no machine code yet.
+    pub const MACHINE_BENCHMARKS: [&str; 5] = ["fib", "loop", "sieve", "sort", "strings"];
+
     /// Checks that each benchmark program agrees, and that `main` runs in the typed form
-    /// for `fib`, `loop`, `sieve`, `sort`, and `strings`. Returns those five with what
-    /// their runs in the new mode counted.
+    /// for `fib`, `json`, `loop`, `sieve`, `sort`, `strings`, and `trees`. Returns the
+    /// programs of `MACHINE_BENCHMARKS` with what their runs in the new mode counted.
     pub fn the_benchmark_programs_agree(m: Modes) -> Vec<(&'static str, Stats)> {
         let mut typed = Vec::new();
         for name in BENCHMARKS {
@@ -2437,7 +2445,11 @@ effects { io }
             }
         }
         let names: Vec<&str> = typed.iter().map(|t| t.0).collect();
-        assert_eq!(names, ["fib", "loop", "sieve", "sort", "strings"]);
+        assert_eq!(
+            names,
+            ["fib", "json", "loop", "sieve", "sort", "strings", "trees"]
+        );
+        typed.retain(|t| MACHINE_BENCHMARKS.contains(&t.0));
         typed
     }
 

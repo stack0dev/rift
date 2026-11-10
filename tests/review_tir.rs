@@ -307,10 +307,14 @@ fn every_function_of_the_benchmarks_examples_and_prelude_lowers() {
         [
             "fib.fib",
             "fib.main",
+            "json.main",
             "loop.main",
             "sieve.main",
             "sort.main",
-            "strings.main"
+            "strings.main",
+            "trees.make",
+            "trees.check",
+            "trees.main"
         ]
     );
     assert!(examples.contains(&"dice.fib".to_string()), "{examples:?}");

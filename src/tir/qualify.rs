@@ -7,7 +7,7 @@
 //! answer for a whole call graph is not kept on the definition: each run decides it
 //! again, once per function.
 
-use super::lower::kind_of;
+use super::lower::{kind_of, owned_type};
 use super::{Func, Kind, Op, Val};
 use crate::check::{Iface, SymbolId, Ty};
 use crate::store::Workspace;
@@ -164,8 +164,8 @@ fn check_calls(ws: &Workspace, f: &Func) {
 }
 
 /// Panics when a call of a prelude function in `f` does not pass and define the kinds
-/// its signature gives: an owned value for text, a list, a map, or a type parameter,
-/// and a number, `Bool`, or `Unit` as itself.
+/// its signature gives: an owned value for a type parameter and for the owned types
+/// (`owned_type`), and a number, `Bool`, or `Unit` as itself.
 fn check_extern(ws: &Workspace, f: &Func, func: SymbolId, args: &[Val], dst: Option<Val>) {
     let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
         panic!(
@@ -174,8 +174,9 @@ fn check_extern(ws: &Workspace, f: &Func, func: SymbolId, args: &[Val], dst: Opt
         );
     };
     let kind = |t: &Ty| match t {
-        Ty::Param(_) | Ty::Text | Ty::List(_) | Ty::Map(..) => Some(Kind::Value),
-        t => kind_of(t),
+        Ty::Param(_) => Some(Kind::Value),
+        t if owned_type(ws, t) => Some(Kind::Value),
+        t => kind_of(ws, t),
     };
     let given: Vec<_> = args.iter().map(|&a| Some(f.kind(a))).collect();
     let taken: Vec<_> = sig.params.iter().map(|(_, t)| kind(t)).collect();

@@ -16,7 +16,7 @@ use std::cell::Cell;
 use common::modes::*;
 use common::owned::{agree_owned, agree_typed, qualifies};
 use common::{numbers, shapes};
-use rift::check::SymbolId;
+use rift::check::{Iface, SymbolId};
 use rift::host::{LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use rift::store::Workspace;
 use rift::value::Value;
@@ -83,7 +83,6 @@ fn live() -> i64 {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn each_program_agrees_and_runs_in_the_typed_form() {
     for (name, src, output) in shapes::PROGRAMS {
         let (o, stats) = agree_owned(M, &program(src), None);
@@ -99,7 +98,6 @@ fn each_program_agrees_and_runs_in_the_typed_form() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn every_step_limit_from_1_to_300_agrees_on_each_program() {
     for (name, src, _) in shapes::PROGRAMS {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -121,7 +119,6 @@ fn every_step_limit_from_1_to_300_agrees_on_each_program() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn each_program_agrees_in_tir_and_typed_mode() {
     let m = Modes {
         base: Native::Tir,
@@ -135,7 +132,6 @@ fn each_program_agrees_in_tir_and_typed_mode() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn a_list_field_written_back_100_000_times_changes_in_place() {
     let ws = workspace(&[("t.rift", &program(shapes::FIELD_TAKE))]);
     assert_eq!(qualifies(&ws, "main"), Ok(()));
@@ -157,7 +153,6 @@ fn a_list_field_written_back_100_000_times_changes_in_place() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn a_field_read_moves_the_list_out_where_the_bytecode_does() {
     let ws = workspace(&[("t.rift", &program(shapes::RECORDS))]);
     let form = |name: &str| ws.typed(ws.lookup("t", name).unwrap()).unwrap().to_string();
@@ -172,7 +167,6 @@ fn a_field_read_moves_the_list_out_where_the_bytecode_does() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn a_main_that_returns_a_result_agrees_with_ok_and_with_err() {
     let (o, stats) = agree_owned(M, &program(shapes::MAIN_OK), None);
     assert!(stats.entry_typed);
@@ -230,7 +224,6 @@ fn replay(ws: &Workspace, native: Native, trace: &str) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn a_recording_in_one_mode_is_the_same_bytes_and_replays_in_the_other() {
     for src in [shapes::MAIN_OK, shapes::MAIN_ERR] {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -312,7 +305,6 @@ fn same_error_path(src: &str) -> Path {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn the_last_err_made_two_calls_down_and_passed_by_two_questions_is_the_same() {
     let (made, passed, omitted) = same_error_path(shapes::DEEP_ERR);
     assert_eq!(made, Some(("t.parse".into(), Some((5, 12)))));
@@ -327,7 +319,6 @@ fn the_last_err_made_two_calls_down_and_passed_by_two_questions_is_the_same() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn the_last_err_of_a_prelude_function_has_no_made_position_in_either_mode() {
     let (made, passed, omitted) = same_error_path(shapes::BUILT_IN_ERR);
     assert_eq!(made, None);
@@ -337,7 +328,6 @@ fn the_last_err_of_a_prelude_function_has_no_made_position_in_either_mode() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn the_last_err_passed_100_times_keeps_the_same_first_and_last_positions() {
     let (made, passed, omitted) = same_error_path(shapes::MANY_PASSES);
     assert_eq!(made.map(|m| m.0), Some("t.down".into()));
@@ -348,7 +338,6 @@ fn the_last_err_passed_100_times_keeps_the_same_first_and_last_positions() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn the_returned_error_and_last_error_of_a_main_that_returns_err_are_the_same() {
     for src in [shapes::MAIN_ERR, shapes::MANY_PASSES] {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -401,7 +390,6 @@ fn run_go(
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn the_typed_interpreter_leaks_nothing_on_records_unions_and_matches() {
     let ws = workspace(&[("t.rift", &program(shapes::LEAKS))]);
     let (o, stats) = run_go(&ws, Native::Tir, 2, 0, None);
@@ -429,12 +417,12 @@ fn the_typed_interpreter_leaks_nothing_on_records_unions_and_matches() {
     }
     // Every step limit is a stop at a different instruction. Each round runs all of
     // them; a leak in any one grows the count by each round.
-    let (full, _) = run_go(&ws, Native::Tir, 40, 0, None);
+    let (full, _) = run_go(&ws, Native::Tir, 80, 0, None);
     assert!(full.steps > 300, "{} steps", full.steps);
     let round = || {
         for limit in 1..=300 {
-            let off = run_go(&ws, Native::Off, 40, 0, Some(limit)).0;
-            assert_eq!(off, run_go(&ws, Native::Tir, 40, 0, Some(limit)).0);
+            let off = run_go(&ws, Native::Off, 80, 0, Some(limit)).0;
+            assert_eq!(off, run_go(&ws, Native::Tir, 80, 0, Some(limit)).0);
         }
     };
     round();
@@ -461,7 +449,6 @@ fn the_typed_interpreter_leaks_nothing_on_records_unions_and_matches() {
 }
 
 #[test]
-#[ignore = "plan 044 lowers these constructs in step 4"]
 fn generated_programs_with_records_unions_and_matches_agree() {
     let mut rng = numbers::Rng(numbers::SEED ^ 0x44);
     let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
@@ -471,7 +458,8 @@ fn generated_programs_with_records_unions_and_matches_agree() {
         rng = next;
         let ws = workspace(&[("t.rift", &src)]);
         for id in 0..ws.headers.len() as SymbolId {
-            if ws.qualified_name(id).starts_with("t.") {
+            let function = matches!(ws.ifaces[id as usize], Some(Iface::Function(_)));
+            if function && ws.qualified_name(id).starts_with("t.") {
                 functions += 1;
                 match rift::tir::qualifies(&ws, id) {
                     Ok(()) => qualify += 1,
@@ -545,9 +533,42 @@ fn entries() -> Vec<(String, Option<String>)> {
 }
 
 #[test]
-#[ignore = "plan 044 pins this table in step 4"]
 fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
-    let got = entries();
-    let want: Vec<(String, Option<String>)> = Vec::new();
-    assert_eq!(got, want);
+    let function_value = Some("it uses a function value");
+    let want = [
+        ("fib", None),
+        ("json", None),
+        ("loop", None),
+        ("nbody", function_value),
+        ("records", function_value),
+        ("sieve", None),
+        ("sort", None),
+        ("strings", None),
+        ("trees", None),
+        (
+            "wordfreq",
+            Some(
+                "it can call `prelude.map_get_or`, which has no typed form: it has type parameters",
+            ),
+        ),
+        ("examples/calc", None),
+        ("examples/dice", None),
+        (
+            "examples/orders",
+            Some(
+                "it can call `orders.summarize`, which has no typed form: it uses a function value",
+            ),
+        ),
+        ("examples/shop.rift", None),
+        (
+            "examples/todo",
+            Some("it can call `todo.save`, which has no typed form: it uses a function value"),
+        ),
+        ("examples/wordcount", function_value),
+    ];
+    let want: Vec<(String, Option<String>)> = want
+        .into_iter()
+        .map(|(n, r)| (n.to_string(), r.map(str::to_string)))
+        .collect();
+    assert_eq!(entries(), want);
 }
