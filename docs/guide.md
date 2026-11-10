@@ -22,6 +22,13 @@ Print it with `rift guide`. It always matches the installed compiler.
 `rift mcp DIR` serves these MCP tools for the project in DIR. All sessions on one
 project share one daemon, so they see the same state.
 
+The daemon socket is in `$XDG_RUNTIME_DIR/rift-<uid>` when that variable names a
+directory, and otherwise in `rift-<uid>` in the temporary directory. That directory must
+belong to the user and be closed to others (mode 0700). Rift creates it when it is
+missing and refuses to use one that is not safe. Rift does not connect to a daemon that
+another user runs. A session finds the daemon through `.rift/daemon.json` in the
+project, so sessions with different `TMPDIR` values share one daemon.
+
 | Tool | Use |
 |---|---|
 | `rift_guide` | Read this guide. |

@@ -8,8 +8,9 @@
 
 use std::fs;
 use std::hash::Hasher;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -28,12 +29,164 @@ use crate::tools;
 /// The request that stops the daemon.
 pub const SHUTDOWN: &str = "$shutdown";
 
-/// The socket for a project. It lives in the user's temporary directory because Unix
-/// socket paths are limited to about 100 bytes.
-pub fn socket_path(root: &Path) -> PathBuf {
+/// The longest socket path Rift uses. Unix socket paths are limited to 104 bytes on
+/// macOS and 108 on Linux, including the final zero byte.
+const MAX_SOCKET_PATH: usize = 100;
+
+fn current_uid() -> u32 {
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
+/// The directory that holds the sockets of the current user: `rift-<uid>` in
+/// `$XDG_RUNTIME_DIR` or in the temporary directory. It is created with mode 0700 when
+/// missing. An existing directory must be a real directory that belongs to the user and
+/// is closed to group and others. Its owner and mode are never changed, and no other
+/// place is tried.
+pub fn socket_dir() -> Result<PathBuf, String> {
+    let uid = current_uid();
+    let base = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
+        Some(p) if p.is_absolute() && p.is_dir() => p,
+        _ => std::env::temp_dir(),
+    };
+    let dir = base.join(format!("rift-{uid}"));
+    match fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            return Err(format!(
+                "cannot create the socket directory {}: {e}; set XDG_RUNTIME_DIR or TMPDIR to a directory you own",
+                dir.display()
+            ));
+        }
+    }
+    let meta = fs::symlink_metadata(&dir)
+        .map_err(|e| format!("cannot inspect the socket directory {}: {e}", dir.display()))?;
+    let refuse = |why: &str| Err(format!("the socket directory {} {why}", dir.display()));
+    if !meta.file_type().is_dir() {
+        return refuse("is not a directory (a symbolic link is not accepted)");
+    }
+    if meta.uid() != uid {
+        return refuse("belongs to another user");
+    }
+    if meta.mode() & 0o077 != 0 {
+        return refuse("is open to other users; its mode must be 0700");
+    }
+    Ok(dir)
+}
+
+/// The socket for a project, in the user's socket directory.
+pub fn socket_path(root: &Path) -> Result<PathBuf, String> {
     let mut h = Fnv::new();
     h.write(root.to_string_lossy().as_bytes());
-    std::env::temp_dir().join(format!("rift-{:016x}.sock", h.finish()))
+    let path = socket_dir()?.join(format!("{:016x}.sock", h.finish()));
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        return Err(format!(
+            "the socket path {} is longer than {MAX_SOCKET_PATH} bytes; set XDG_RUNTIME_DIR or TMPDIR to a shorter directory",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+/// The user id of the process on the other end of a connected Unix socket.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "openbsd",
+    target_os = "netbsd"
+))]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut uid: libc::uid_t = 0;
+    let mut gid: libc::gid_t = 0;
+    // SAFETY: the descriptor is open for the whole call, and `uid` and `gid` are valid
+    // places for the two results.
+    let ret = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+    if ret < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(uid)
+}
+
+/// The user id of the process on the other end of a connected Unix socket.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the descriptor is open for the whole call. `cred` is a `ucred` and `len`
+    // holds its size, so the kernel writes at most that many bytes into it.
+    let ret = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast::<libc::c_void>(),
+            &mut len,
+        )
+    };
+    if ret < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len as usize != std::mem::size_of::<libc::ucred>() {
+        return Err(io::Error::other(
+            "the peer credentials have an unexpected size",
+        ));
+    }
+    Ok(cred.uid)
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "dragonfly",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "linux"
+)))]
+compile_error!(
+    "the daemon must check the user of each connection; add `peer_uid` for this platform"
+);
+
+/// Whether the process on the other end of `stream` runs as the current user.
+fn peer_is_current_user(stream: &UnixStream) -> io::Result<bool> {
+    Ok(peer_uid(stream)? == current_uid())
+}
+
+/// Whether `path` is a socket that belongs to the current user. `Ok(false)` means
+/// nothing is there. Anything else at the path is an error. Links are not followed.
+fn own_socket(path: &Path) -> Result<bool, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("cannot inspect {}: {e}", path.display())),
+    };
+    if !meta.file_type().is_socket() {
+        return Err(format!("{} is not a socket", path.display()));
+    }
+    if meta.uid() != current_uid() {
+        return Err(format!("{} belongs to another user", path.display()));
+    }
+    Ok(true)
+}
+
+/// The socket named in `.rift/daemon.json`, read through directory handles that do not
+/// follow links. A missing or unreadable file gives `None`.
+fn recorded_socket(root: &Path) -> Option<PathBuf> {
+    let text = Dir::open(root)
+        .and_then(|d| d.child(".rift", false))
+        .and_then(|d| d.read_text("daemon.json"))
+        .ok()?;
+    match json::parse(&text).ok()?.get("socket") {
+        Some(Json::Str(s)) if Path::new(s).is_absolute() => Some(PathBuf::from(s)),
+        _ => None,
+    }
 }
 
 fn canonical(root: &Path) -> Result<PathBuf, String> {
@@ -50,7 +203,7 @@ fn lock(p: &Mutex<Project>) -> std::sync::MutexGuard<'_, Project> {
 /// Runs the daemon until it is stopped or has had no client for `idle`.
 pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> {
     let root = canonical(root)?;
-    let path = socket_path(&root);
+    let path = socket_path(&root)?;
     if path.exists() && UnixStream::connect(&path).is_ok() {
         return Err(format!(
             "a daemon is already running for {}",
@@ -95,6 +248,10 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
     }
     for conn in listener.incoming() {
         let Ok(stream) = conn else { continue };
+        // A connection from another user is closed without a read.
+        if !peer_is_current_user(&stream).unwrap_or(false) {
+            continue;
+        }
         let shared = shared.clone();
         let clients = clients.clone();
         let last_seen = last_seen.clone();
@@ -390,9 +547,8 @@ impl Client {
     /// Connects to the daemon for `root`, starting one when `start` is true.
     pub fn connect(root: &Path, start: bool) -> Result<Client, String> {
         let root = canonical(root)?;
-        let path = socket_path(&root);
-        if let Ok(s) = UnixStream::connect(&path) {
-            return Client::from_stream(s);
+        if let Some(client) = Client::connect_existing(&root)? {
+            return Ok(client);
         }
         if !start {
             return Err(format!("no daemon is running for {}", root.display()));
@@ -414,8 +570,8 @@ impl Client {
             .map_err(|e| format!("cannot start the daemon: {e}"))?;
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(30) {
-            if let Ok(s) = UnixStream::connect(&path) {
-                return Client::from_stream(s);
+            if let Some(client) = Client::connect_existing(&root)? {
+                return Ok(client);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -423,6 +579,43 @@ impl Client {
             "the daemon did not start; see {}",
             root.join(".rift/daemon.log").display()
         ))
+    }
+
+    /// Connects to a running daemon, or returns `None` when none answers. The socket
+    /// named in `.rift/daemon.json` is tried first, then the computed one. A recorded
+    /// socket that is not the user's own is skipped. Anything but the user's own socket
+    /// at the computed path is an error.
+    fn connect_existing(root: &Path) -> Result<Option<Client>, String> {
+        if let Some(recorded) = recorded_socket(root)
+            && matches!(own_socket(&recorded), Ok(true))
+            && let Ok(stream) = UnixStream::connect(&recorded)
+        {
+            return Client::from_peer(stream, &recorded).map(Some);
+        }
+        let path = socket_path(root)?;
+        if !own_socket(&path)? {
+            return Ok(None);
+        }
+        match UnixStream::connect(&path) {
+            Ok(stream) => Client::from_peer(stream, &path).map(Some),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Takes a connected stream after checking that the daemon runs as the current user.
+    /// Nothing is written before this check.
+    fn from_peer(stream: UnixStream, path: &Path) -> Result<Client, String> {
+        match peer_is_current_user(&stream) {
+            Ok(true) => Client::from_stream(stream),
+            Ok(false) => Err(format!(
+                "the daemon at {} runs as another user; Rift does not connect to it",
+                path.display()
+            )),
+            Err(e) => Err(format!(
+                "cannot check who runs the daemon at {}: {e}",
+                path.display()
+            )),
+        }
     }
 
     fn from_stream(s: UnixStream) -> Result<Client, String> {
