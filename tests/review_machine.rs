@@ -227,7 +227,7 @@ fn drive(ws: &Workspace) -> (Result<Value, Trap>, Vec<Op>) {
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);
     let mut ran = Vec::new();
-    let mut m = match Machine::new(ws, entry, Vec::new(), &mut host, Limits::default()) {
+    let mut m = match Machine::new_bytecode(ws, entry, Vec::new(), &mut host, Limits::default()) {
         Ok(m) => m,
         Err(trap) => return (Err(trap), ran),
     };

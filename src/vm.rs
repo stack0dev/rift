@@ -2,6 +2,8 @@
 //! base. Integer arithmetic is checked: overflow and division by zero stop the program
 //! with a stack trace instead of wrapping.
 
+use std::sync::OnceLock;
+
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
@@ -1385,6 +1387,9 @@ pub struct Machine<'w, 'h> {
 /// What a run in `tir` or `typed` mode keeps for the typed form.
 struct Typed<'w> {
     numbers: tir::NumberFunctions<'w>,
+    /// The entry's typed form when the whole run is in the typed form, until `run`
+    /// starts it.
+    entry: Option<&'w tir::Func>,
     interpreter: tir::run::Interpreter,
     /// Whether number functions run as machine code where they have it (`typed` mode).
     machine: bool,
@@ -1411,8 +1416,47 @@ struct Typed<'w> {
 pub(crate) const FRAME_ADDRESS_OFFSET: usize =
     std::mem::offset_of!(Machine<'static, 'static>, frame_address);
 
+/// The bytecode of a frame that has none: the first frame of a run whose entry runs in the
+/// typed form. The interpreter never runs it.
+fn no_code() -> &'static Chunk {
+    static NO_CODE: OnceLock<Chunk> = OnceLock::new();
+    NO_CODE.get_or_init(|| Chunk {
+        symbol: 0,
+        code: Vec::new(),
+        spans: Vec::new(),
+        consts: Vec::new(),
+        messages: Vec::new(),
+        types: Vec::new(),
+        updates: Vec::new(),
+        nparams: 0,
+        nlocals: 0,
+        lambdas: Vec::new(),
+        examples: Vec::new(),
+        native: OnceLock::new(),
+        func_code: OnceLock::new(),
+        depths: native::depth::Depths::default(),
+    })
+}
+
+fn no_frames(message: String) -> Trap {
+    Trap {
+        message,
+        frames: Vec::new(),
+        omitted: 0,
+    }
+}
+
+fn wrong_count(takes: usize, given: usize) -> Trap {
+    no_frames(format!(
+        "the entry takes {takes} argument(s), but {given} were given"
+    ))
+}
+
 impl<'w, 'h> Machine<'w, 'h> {
-    /// A machine about to run the first instruction of `entry` with `args`.
+    /// A machine about to run `entry` with `args`. In `tir` and `typed` mode, when the
+    /// entry qualifies (`NumberFunctions::entry`), the whole run is in the typed form and
+    /// no function's bytecode is built. Otherwise the machine is about to run the first
+    /// instruction of the entry's bytecode, as `new_bytecode` makes it.
     pub fn new(
         ws: &'w Workspace,
         entry: SymbolId,
@@ -1420,26 +1464,62 @@ impl<'w, 'h> Machine<'w, 'h> {
         host: &'h mut dyn Host,
         limits: Limits,
     ) -> Result<Machine<'w, 'h>, Trap> {
-        let no_frames = |message: String| Trap {
-            message,
-            frames: Vec::new(),
-            omitted: 0,
-        };
+        if matches!(limits.native, Native::Tir | Native::Typed) {
+            let mut numbers = tir::NumberFunctions::new(ws);
+            if let Some(f) = numbers.entry(entry) {
+                if args.len() != f.params.len() {
+                    return Err(wrong_count(f.params.len(), args.len()));
+                }
+                let mut stack: Vec<Value> = Vec::with_capacity(1024);
+                stack.extend(args);
+                let top = stack.len();
+                let mut m = Machine::with_frame(ws, host, limits, stack, no_code(), top);
+                let typed = m
+                    .typed
+                    .as_mut()
+                    .expect("`tir` and `typed` mode keep the typed state");
+                typed.numbers = numbers;
+                typed.entry = Some(f);
+                return Ok(m);
+            }
+        }
+        Machine::new_bytecode(ws, entry, args, host, limits)
+    }
+
+    /// A machine about to run the first instruction of the bytecode of `entry` with
+    /// `args`. In `tir` and `typed` mode the functions it calls that qualify run in the
+    /// typed form, as in a run whose entry does not qualify.
+    pub fn new_bytecode(
+        ws: &'w Workspace,
+        entry: SymbolId,
+        args: Vec<Value>,
+        host: &'h mut dyn Host,
+        limits: Limits,
+    ) -> Result<Machine<'w, 'h>, Trap> {
         let chunk = ws
             .chunk_ref(entry)
             .ok_or_else(|| no_frames("the entry is not a function with a body".into()))?;
         if args.len() != chunk.nparams as usize {
-            return Err(no_frames(format!(
-                "the entry takes {} argument(s), but {} were given",
-                chunk.nparams,
-                args.len()
-            )));
+            return Err(wrong_count(chunk.nparams as usize, args.len()));
         }
         let mut stack: Vec<Value> = Vec::with_capacity(1024);
         stack.extend(args);
         stack.resize(frame_size(chunk), Value::Unit);
+        let top = chunk.nlocals as usize;
+        Ok(Machine::with_frame(ws, host, limits, stack, chunk, top))
+    }
+
+    /// A machine whose first frame runs `chunk` on `stack`, with its operands from `top`.
+    fn with_frame(
+        ws: &'w Workspace,
+        host: &'h mut dyn Host,
+        limits: Limits,
+        stack: Vec<Value>,
+        chunk: &'w Chunk,
+        top: usize,
+    ) -> Machine<'w, 'h> {
         let frame_address = stack.as_ptr() as usize;
-        Ok(Machine {
+        Machine {
             ws,
             host,
             stack,
@@ -1448,7 +1528,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 chunk,
                 pc: 0,
                 base: 0,
-                top: chunk.nlocals as usize,
+                top,
             },
             steps: 0,
             max_steps: limits.max_steps.unwrap_or(u64::MAX),
@@ -1464,6 +1544,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             typed: matches!(limits.native, Native::Tir | Native::Typed).then(|| {
                 Box::new(Typed {
                     numbers: tir::NumberFunctions::new(ws),
+                    entry: None,
                     interpreter: tir::run::Interpreter::default(),
                     machine: limits.native == Native::Typed,
                     stack: native::RunStack::default(),
@@ -1475,7 +1556,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                     entry_typed: false,
                 })
             }),
-        })
+        }
     }
 
     /// The run-time error `message` at the current instruction, with the call stack.
@@ -1534,28 +1615,16 @@ impl<'w, 'h> Machine<'w, 'h> {
         self.frames.push(std::mem::replace(&mut self.cur, callee));
     }
 
-    /// Runs until the entry returns or the program stops. In `tir` and `typed` mode, an
-    /// entry with a typed form runs there from the start, and the bytecode interpreter
-    /// runs none of the program.
+    /// Runs until the entry returns or the program stops. When `new` found that the
+    /// entry runs in the typed form, the bytecode interpreter runs none of the program.
     pub fn run(&mut self) -> Result<Value, Trap> {
+        if let Some(f) = self.typed.as_mut().and_then(|t| t.entry.take()) {
+            return self.run_typed_entry(f);
+        }
         if self.functions
             && let Some(result) = native::run_functions(self)
         {
             return result;
-        }
-        // An example's chunk carries its function's symbol, so the chunk must be the
-        // function's own.
-        let symbol = self.cur.chunk.symbol;
-        let own_chunk = self
-            .ws
-            .chunk_ref(symbol)
-            .is_some_and(|c| std::ptr::eq(c, self.cur.chunk));
-        if own_chunk
-            && self.frames.is_empty()
-            && self.cur.pc == 0
-            && let Some(f) = self.typed.as_mut().and_then(|t| t.numbers.entry(symbol))
-        {
-            return self.run_typed_entry(f);
         }
         self.interpret()
     }
