@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use rift::compile::Op;
 use rift::host::LiveHost;
 use rift::value::Value;
 use rift::vm::{self, Limits};
@@ -126,8 +127,9 @@ function main() -> I64
 
 #[test]
 fn integer_match_loop_stays_within_instruction_budget() {
-    // The compiler before CHANGE.diff completes this loop in fewer than 26,000 steps.
-    // Use an instruction limit so host load does not affect this test.
+    // The compiler before CHANGE.diff compiled this loop body to more instructions.
+    // Count the instructions of one pass in the compiled function, so the test does not
+    // depend on the step limit or on host load.
     let ws = checked(
         r#"module t
 function main() -> I64
@@ -145,15 +147,23 @@ function main() -> I64
 }
 "#,
     );
+    let main = ws.lookup("t", "main").unwrap();
+    let chunk = ws.chunk(main).unwrap();
+    // The loop starts at the target of its one backward jump and ends at the jump.
+    let backward: Vec<(usize, usize)> = chunk
+        .code
+        .iter()
+        .enumerate()
+        .filter_map(|(at, op)| match *op {
+            Op::Jump(target) if target as usize <= at => Some((target as usize, at)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(backward.len(), 1, "{:#?}", chunk.code);
+    let (start, end) = backward[0];
+    let pass = end - start + 1;
+    assert!(pass <= 16, "one pass runs {pass} instructions");
     let mut host = LiveHost::new(vec![], false);
-    let result = vm::run(
-        &ws,
-        ws.lookup("t", "main").unwrap(),
-        vec![],
-        &mut host,
-        Limits {
-            max_steps: Some(26_000),
-        },
-    );
+    let result = vm::run(&ws, main, vec![], &mut host, Limits { max_steps: None });
     assert_eq!(result, Ok(Value::Int(499_500)));
 }
