@@ -32,7 +32,6 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::mem::{Stack, TypedEnter};
-use super::rt::Out;
 use super::typed::TypedCode;
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
@@ -436,6 +435,14 @@ unsafe extern "C" fn rt_frame(raw: *mut RawContext, site: u64) {
             }
         });
     }
+}
+
+/// What a runtime function returns in `x0` and `x1`: a status, and a value.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Out {
+    status: u64,
+    value: u64,
 }
 
 /// `int_of_f64` at `site`. Returns status 0 and the integer, or status 1 when the

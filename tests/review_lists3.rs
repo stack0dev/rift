@@ -155,10 +155,7 @@ function main() -> I64
         .iter()
         .enumerate()
         .filter_map(|(at, op)| match *op {
-            // Where native code exists, a number loop closes with `JumpNative`.
-            Op::Jump(target) | Op::JumpNative(target) if target as usize <= at => {
-                Some((target as usize, at))
-            }
+            Op::Jump(target) if target as usize <= at => Some((target as usize, at)),
             _ => None,
         })
         .collect();

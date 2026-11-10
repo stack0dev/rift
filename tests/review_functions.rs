@@ -1,6 +1,7 @@
-//! Every function runs as machine code: each program runs in the interpreter only and
-//! with every function as machine code, and the two runs must print the same output,
-//! end the same way with the same error message and frames, and count the same steps.
+//! Every function runs as machine code: each program runs in the bytecode interpreter
+//! (`off`) and in the default mode, where every function runs as machine code built from
+//! the typed form, and the two runs must print the same output, end the same way with
+//! the same error message and frames, and count the same steps.
 
 mod common;
 
@@ -96,7 +97,7 @@ fn run_mode(ws: &Workspace, native: Native, max_steps: Option<u64>) -> Outcome {
 /// Runs `ws` in both modes, checks that the runs agree, and returns the outcome.
 fn agree_ws(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Outcome {
     let interpreted = run_mode(ws, Native::Off, max_steps);
-    let compiled = run_mode(ws, Native::Functions, max_steps);
+    let compiled = run_mode(ws, Native::Typed, max_steps);
     assert_eq!(interpreted, compiled, "the runs differ: {what}");
     interpreted
 }
@@ -188,7 +189,7 @@ fn agree_on_replay(ws: &Workspace, args: &[&str], input: &str, what: &str) -> Ou
         }
     };
     let interpreted = replay(Native::Off);
-    let compiled = replay(Native::Functions);
+    let compiled = replay(Native::Typed);
     assert_eq!(interpreted, compiled, "the replays differ: {what}");
     interpreted
 }
@@ -417,12 +418,12 @@ fn record_and_replay(record: Native, replay: Native) {
 
 #[test]
 fn a_run_recorded_in_the_interpreter_replays_as_machine_code() {
-    record_and_replay(Native::Off, Native::Functions);
+    record_and_replay(Native::Off, Native::Typed);
 }
 
 #[test]
 fn a_run_recorded_as_machine_code_replays_in_the_interpreter() {
-    record_and_replay(Native::Functions, Native::Off);
+    record_and_replay(Native::Typed, Native::Off);
 }
 
 #[test]
@@ -592,7 +593,7 @@ function main() -> Unit {
 ";
     for src in [deep, chain.as_str(), built_in] {
         let interpreted = last_error_report(src, Native::Off);
-        let compiled = last_error_report(src, Native::Functions);
+        let compiled = last_error_report(src, Native::Typed);
         assert_eq!(interpreted, compiled, "{src}");
         assert!(interpreted.0.is_err());
         assert_ne!(interpreted.1, "none", "{src}");
@@ -654,7 +655,7 @@ effects { io }
 ",
     );
     for src in [direct, through_a_value] {
-        for native in [Native::Off, Native::Functions] {
+        for native in [Native::Off, Native::Typed] {
             assert_eq!(
                 panic_message(&src, native),
                 "the host cannot perform print",
@@ -679,7 +680,7 @@ fn rift_run_takes_the_native_mode_and_refuses_the_old_flag() {
             .output()
             .unwrap()
     };
-    let outputs: Vec<_> = ["off", "loops", "functions", "tir", "typed"]
+    let outputs: Vec<_> = ["off", "tir", "typed"]
         .into_iter()
         .map(|mode| run(&["--native", mode]))
         .collect();
@@ -687,58 +688,18 @@ fn rift_run_takes_the_native_mode_and_refuses_the_old_flag() {
         assert!(out.status.success());
         assert_eq!(out.stdout, outputs[0].stdout);
     }
-    let bad = run(&["--native", "fast"]);
-    assert_eq!(bad.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&bad.stderr)
-            .contains("--native takes off, loops, functions, tir, or typed"),
-    );
+    // `loops` and `functions` named modes that are gone.
+    for name in ["fast", "loops", "functions"] {
+        let bad = run(&["--native", name]);
+        assert_eq!(bad.status.code(), Some(2), "{name}");
+        assert!(
+            String::from_utf8_lossy(&bad.stderr).contains("--native takes off, tir, or typed"),
+            "{name}"
+        );
+    }
     let old = run(&["--no-native"]);
     assert_eq!(old.status.code(), Some(2));
 }
-
-#[test]
-fn a_run_builds_function_code_only_for_the_functions_it_calls() {
-    let ws = workspace(&[(
-        "t.rift",
-        &program(
-            "function used(n: I64) -> I64
-{
-  return n + 1
-}
-
-function unused(n: I64) -> I64
-{
-  return n - 1
-}
-
-function main() -> Unit
-effects { io }
-{
-  print(text_of_int(used(1)))
-}
-",
-        ),
-    )]);
-    let built = |name: &str| {
-        let id = ws.lookup("t", name).unwrap();
-        let chunk = ws.chunk_ref(id).unwrap();
-        chunk.func_code.get().map(|code| code.is_some())
-    };
-    assert_eq!(run_mode(&ws, Native::Loops, None).output, "2\n");
-    assert_eq!(built("main"), None);
-    assert_eq!(run_mode(&ws, Native::Functions, None).output, "2\n");
-    let expected = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
-        Some(true)
-    } else {
-        None
-    };
-    assert_eq!(built("main"), expected);
-    assert_eq!(built("used"), expected);
-    assert_eq!(built("unused"), None);
-}
-
-// Plan 037: the typed number instructions run as inline machine code in function code.
 
 /// Asserts that function `name` of module `t` has an instruction for which `test` holds.
 fn has_op(ws: &Workspace, name: &str, what: &str, test: impl Fn(&rift::compile::Op) -> bool) {
@@ -1282,9 +1243,7 @@ effects {{ io }}
 "
     ));
     let ws = workspace(&[("t.rift", &src)]);
-    has_op(&ws, "looped", "JumpNative", |op| {
-        matches!(op, Op::JumpNative(_))
-    });
+    has_op(&ws, "looped", "Jump", |op| matches!(op, Op::Jump(_)));
     let o = agree_ws(&ws, None, &src);
     assert_eq!(o.output.lines().count(), 2);
     assert_eq!(

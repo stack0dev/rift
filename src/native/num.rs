@@ -1,14 +1,12 @@
-//! The arm64 code of the typed number instructions, shared by number loops (`loops.rs`)
-//! and function code (`func.rs`). The two differ in where a local slot's number is,
-//! which `Operands` gives, and in where a failed check goes, which the caller passes as
-//! a label. A failed check branches before anything is written.
+//! The arm64 code of `I64` and `F64` arithmetic for typed code (`typed.rs`). `Operands`
+//! gives where a slot's number is, and the caller passes where a failed check goes as a
+//! label. A failed check branches before anything is written.
 
-use super::Kind;
 use super::arm64::{Asm, Cond, D, Label, X, XZR};
-use crate::compile::{Arith, Rel, Src};
+use crate::compile::{Arith, Src};
 use crate::value::Value;
 
-// Registers a call may change. Both kinds of code use them only inside one instruction.
+// Registers a call may change. The code uses them only inside one instruction.
 pub const T0: X = X(12);
 pub const T1: X = X(13);
 pub const T2: X = X(14);
@@ -41,15 +39,6 @@ pub trait Operands {
     /// Where to compute an `F64` result for `dst`. `F64` arithmetic never fails, so this
     /// may be the register of `dst` itself.
     fn result_d(&self, dst: u16) -> D;
-}
-
-/// The kind of a number constant.
-pub fn const_kind(v: &Value) -> Option<Kind> {
-    match v {
-        Value::Int(_) => Some(Kind::I64),
-        Value::F64(_) => Some(Kind::F64),
-        _ => None,
-    }
 }
 
 /// The 64 bits of a number constant.
@@ -92,32 +81,6 @@ pub fn d_of(g: &mut impl Operands, s: Src, scratch: D) -> D {
         return scratch;
     }
     g.d_local(s.index() as u16, scratch)
-}
-
-/// The branch condition for "jump unless `a rel b`" after `cmp a, b`.
-fn unless_i64(rel: Rel) -> Cond {
-    match rel {
-        Rel::Lt => Cond::Ge,
-        Rel::Le => Cond::Gt,
-        Rel::Gt => Cond::Le,
-        Rel::Ge => Cond::Lt,
-        Rel::Eq => Cond::Ne,
-        Rel::Ne => Cond::Eq,
-    }
-}
-
-/// The branch condition for "jump unless `a rel b`" after `fcmp a, b`. Each one is
-/// taken when the operands are unordered, except for `Ne`, so a comparison with NaN is
-/// false except `Ne`.
-fn unless_f64(rel: Rel) -> Cond {
-    match rel {
-        Rel::Lt => Cond::Pl,
-        Rel::Le => Cond::Hi,
-        Rel::Gt => Cond::Le,
-        Rel::Ge => Cond::Lt,
-        Rel::Eq => Cond::Ne,
-        Rel::Ne => Cond::Eq,
-    }
 }
 
 /// `I64Bin`: `dst = a op b`. Branches to `fail`, with nothing written, where the
@@ -206,34 +169,4 @@ pub fn f64_neg(g: &mut impl Operands, dst: u16, a: Src) {
     let r = g.result_d(dst);
     g.asm().fneg(r, x);
     g.put_d(dst, r);
-}
-
-/// `MoveNum` of a number of kind `kind`.
-pub fn move_num(g: &mut impl Operands, kind: Kind, dst: u16, src: Src) {
-    match kind {
-        Kind::I64 => {
-            let r = x_of(g, src, T0);
-            g.put_x(dst, r);
-        }
-        Kind::F64 => {
-            let r = d_of(g, src, F0);
-            g.put_d(dst, r);
-        }
-    }
-}
-
-/// `JumpUnlessI64L`: branches to `to` unless `a rel b`.
-pub fn jump_unless_i64(g: &mut impl Operands, rel: Rel, a: Src, b: Src, to: Label) {
-    let x = x_of(g, a, T0);
-    let y = x_of(g, b, T1);
-    g.asm().cmp(x, y);
-    g.asm().b_cond(unless_i64(rel), to);
-}
-
-/// `JumpUnlessF64L`: branches to `to` unless `a rel b`.
-pub fn jump_unless_f64(g: &mut impl Operands, rel: Rel, a: Src, b: Src, to: Label) {
-    let x = d_of(g, a, F0);
-    let y = d_of(g, b, F1);
-    g.asm().fcmp(x, y);
-    g.asm().b_cond(unless_f64(rel), to);
 }

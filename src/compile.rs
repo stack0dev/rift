@@ -169,9 +169,6 @@ pub enum Op {
     /// Pops two texts and pushes how they order, by Unicode code point.
     CompareText(Rel),
     Jump(u32),
-    /// The backward `Jump` that closes a number loop: the interpreter runs the rest of
-    /// the loop as native code when it can. Emitted only where native code exists.
-    JumpNative(u32),
     JumpIfFalse(u32),
     JumpIfTrue(u32),
     Call {
@@ -355,15 +352,9 @@ pub struct Chunk {
     /// The definition's `example` lines, or a law's `requires` lines, in written order.
     /// Empty in other chunks.
     pub examples: Vec<ExampleCode>,
-    /// The chunk's number loops as native code, built the first time a backward jump
-    /// runs with native code on.
-    pub native: std::sync::OnceLock<crate::native::Loops>,
-    /// The whole chunk as machine code, built the first time it runs with every
-    /// function as machine code. `None` when it could not be built.
-    pub func_code: std::sync::OnceLock<Option<crate::native::FuncCode>>,
     /// How many operands are on the stack before each instruction, and the most at
     /// any point. Computed when the chunk is built.
-    pub depths: crate::native::depth::Depths,
+    pub depths: crate::depth::Depths,
 }
 
 impl Chunk {
@@ -380,9 +371,7 @@ impl Chunk {
             nlocals: 0,
             lambdas: Vec::new(),
             examples: Vec::new(),
-            native: std::sync::OnceLock::new(),
-            func_code: std::sync::OnceLock::new(),
-            depths: crate::native::depth::Depths::default(),
+            depths: crate::depth::Depths::default(),
         }
     }
 }
@@ -636,18 +625,8 @@ impl<'a> Gen<'a> {
     }
 
     fn into_chunk(self, nparams: usize) -> Chunk {
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        let mut code = self.code;
-        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-        let code = self.code;
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        for end in crate::native::loop_ends(&code, &self.consts) {
-            if let Op::Jump(t) = code[end] {
-                code[end] = Op::JumpNative(t);
-            }
-        }
         let mut chunk = Chunk {
-            code,
+            code: self.code,
             spans: self.spans,
             consts: self.consts,
             messages: self.messages,
@@ -659,7 +638,7 @@ impl<'a> Gen<'a> {
         };
         // Depths that cannot be computed are a compiler bug, not a program error.
         let text = self.text;
-        chunk.depths = crate::native::depth::depths(&chunk).unwrap_or_else(|m| {
+        chunk.depths = crate::depth::depths(&chunk).unwrap_or_else(|m| {
             panic!(
                 "the operand depths of symbol {} (`{}`) cannot be computed: {m}\n{:#?}",
                 self.symbol,

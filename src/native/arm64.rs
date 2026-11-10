@@ -1,4 +1,4 @@
-//! An arm64 encoder for the instructions that native loops use. Each method appends one
+//! An arm64 encoder for the instructions that typed code uses. Each method appends one
 //! 32-bit instruction word. Branches name a `Label`, and `finish` writes their offsets.
 
 /// A 64-bit general register. Register 31 is `xzr` or `sp`, by instruction.
@@ -29,7 +29,6 @@ pub enum Cond {
     Lo = 3,
     Mi = 4,
     Vs = 6,
-    Pl = 5,
     Hi = 8,
     Ls = 9,
     Ge = 10,
@@ -80,6 +79,7 @@ fn d(r: D) -> u32 {
 }
 
 impl Asm {
+    #[cfg(test)]
     pub fn new() -> Asm {
         Asm::default()
     }
@@ -473,11 +473,6 @@ impl Asm {
         self.branch(0xB500_0000 | x(rt), to, Field::Imm19);
     }
 
-    /// `br rn`: jumps to the address in `rn`.
-    pub fn br(&mut self, rn: X) {
-        self.put(0xD61F_0000 | x(rn) << 5);
-    }
-
     /// `blr rn`: calls the function at the address in `rn`.
     pub fn blr(&mut self, rn: X) {
         self.put(0xD63F_0000 | x(rn) << 5);
@@ -673,7 +668,6 @@ mod tests {
     ///   b.lt fwd
     ///   b.gt fwd
     ///   b.le fwd
-    ///   b.pl fwd
     ///   b.hi fwd
     ///   cbz x10, fwd
     ///   cbz x3, back
@@ -690,15 +684,7 @@ mod tests {
         a.b(back);
         a.b_cond(Cond::Eq, fwd);
         a.b_cond(Cond::Ne, back);
-        for cond in [
-            Cond::Vs,
-            Cond::Ge,
-            Cond::Lt,
-            Cond::Gt,
-            Cond::Le,
-            Cond::Pl,
-            Cond::Hi,
-        ] {
+        for cond in [Cond::Vs, Cond::Ge, Cond::Lt, Cond::Gt, Cond::Le, Cond::Hi] {
             a.b_cond(cond, fwd);
         }
         a.cbz(X(10), fwd);
@@ -708,21 +694,19 @@ mod tests {
         assert_eq!(
             a.finish().unwrap(),
             [
-                0x1400000d, 0x17ffffff, 0x54000160, 0x54ffffa1, 0x54000126, 0x5400010a, 0x540000eb,
-                0x540000cc, 0x540000ad, 0x54000085, 0x54000068, 0xb400004a, 0xb4fffe83, 0xd65f03c0,
+                0x1400000c, 0x17ffffff, 0x54000140, 0x54ffffa1, 0x54000106, 0x540000ea, 0x540000cb,
+                0x540000ac, 0x5400008d, 0x54000068, 0xb400004a, 0xb4fffea3, 0xd65f03c0,
             ]
         );
     }
 
-    /// The forms that code for whole functions uses, as this assembly, whose words the
-    /// assembler gave:
+    /// Indirect calls, `cbnz`, and moves, as this assembly, whose words the assembler
+    /// gave:
     ///
     /// ```text
     /// back:
     ///   blr x16
     ///   blr x9
-    ///   br x1
-    ///   br x17
     ///   cbnz x0, fwd
     ///   cbnz x0, back
     ///   cbnz x13, fwd
@@ -734,15 +718,13 @@ mod tests {
     ///   ret
     /// ```
     #[test]
-    fn calls_indirect_jumps_and_cbnz_encode() {
+    fn indirect_calls_and_cbnz_encode() {
         let mut a = Asm::new();
         let back = a.label();
         let fwd = a.label();
         a.bind(back);
         a.blr(X(16));
         a.blr(X(9));
-        a.br(X(1));
-        a.br(X(17));
         a.cbnz(X(0), fwd);
         a.cbnz(X(0), back);
         a.cbnz(X(13), fwd);
@@ -755,8 +737,8 @@ mod tests {
         assert_eq!(
             a.finish().unwrap(),
             [
-                0xd63f0200, 0xd63f0120, 0xd61f0020, 0xd61f0220, 0xb50000e0, 0xb5ffff60, 0xb50000ad,
-                0x910003fd, 0xaa1303e0, 0xf9400690, 0xf9406691, 0xd65f03c0,
+                0xd63f0200, 0xd63f0120, 0xb50000e0, 0xb5ffffa0, 0xb50000ad, 0x910003fd, 0xaa1303e0,
+                0xf9400690, 0xf9406691, 0xd65f03c0,
             ]
         );
     }

@@ -1,7 +1,7 @@
-//! Number loops run as machine code: each program runs in the interpreter and with
-//! native code, and the two runs must print the same output and end the same way, with
-//! the same error message and frames. Step counts agree when every step limit gives the
-//! same result.
+//! Number loops: each program runs in the bytecode interpreter (`off`) and in the default
+//! mode, where it runs as machine code built from the typed form, and the two runs must
+//! print the same output and end the same way, with the same error message and frames.
+//! Step counts agree when every step limit gives the same result.
 
 mod common;
 
@@ -42,22 +42,13 @@ fn workspace(src: &str) -> Workspace {
     ws
 }
 
-/// Runs `t.main` once. `native` picks native code or the interpreter only.
-fn run_mode(ws: &Workspace, max_steps: Option<u64>, native: bool) -> Outcome {
-    run_counted(ws, max_steps, native).0
-}
-
-/// Runs `t.main` once, and also returns how many times the run entered native code.
-fn run_counted(ws: &Workspace, max_steps: Option<u64>, native: bool) -> (Outcome, u64) {
+/// Runs `t.main` once in `native` mode.
+fn run_mode(ws: &Workspace, max_steps: Option<u64>, native: Native) -> Outcome {
     let entry = ws.lookup("t", "main").expect("test programs define t.main");
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);
-    let native = if native { Native::Loops } else { Native::Off };
     let limits = Limits { max_steps, native };
-    let (result, stats) = vm::run_with_stats(ws, entry, Vec::new(), &mut host, limits);
-    if native == Native::Off {
-        assert_eq!(stats.native_entries, 0);
-    }
+    let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     let result = match result {
         Ok(v) => Ok(format!("{v:?}")),
         Err(trap) => Err(Failure {
@@ -73,37 +64,25 @@ fn run_counted(ws: &Workspace, max_steps: Option<u64>, native: bool) -> (Outcome
             omitted: trap.omitted,
         }),
     };
-    let outcome = Outcome {
+    Outcome {
         output: String::from_utf8(out).unwrap(),
         result,
-    };
-    (outcome, stats.native_entries)
+    }
 }
 
-/// Runs `src` in the interpreter and with native code.
+/// Runs `src` in the bytecode interpreter and in the default mode.
 fn both(src: &str, max_steps: Option<u64>) -> (Outcome, Outcome) {
-    let (interpreted, native, _) = both_counted(src, max_steps);
-    (interpreted, native)
-}
-
-/// Like `both`, and also returns how many times the native run entered native code.
-fn both_counted(src: &str, max_steps: Option<u64>) -> (Outcome, Outcome, u64) {
     let ws = workspace(src);
-    let interpreted = run_mode(&ws, max_steps, false);
-    let (native, entries) = run_counted(&ws, max_steps, true);
-    (interpreted, native, entries)
+    let interpreted = run_mode(&ws, max_steps, Native::Off);
+    let typed = run_mode(&ws, max_steps, Native::Typed);
+    (interpreted, typed)
 }
 
 /// Runs `src` both ways, checks that the runs agree, and returns the outcome.
 fn agree(src: &str, max_steps: Option<u64>) -> Outcome {
-    let (interpreted, native) = both(src, max_steps);
-    assert_eq!(interpreted, native, "the runs differ:\n{src}");
+    let (interpreted, typed) = both(src, max_steps);
+    assert_eq!(interpreted, typed, "the runs differ:\n{src}");
     interpreted
-}
-
-/// How many times a run of `src` with native code on entered native code.
-fn native_entries(src: &str, max_steps: Option<u64>) -> u64 {
-    run_counted(&workspace(src), max_steps, true).1
 }
 
 fn message(o: &Outcome) -> &str {
@@ -391,14 +370,13 @@ fn an_overflow_three_calls_deep_reports_every_frame() {
 fn every_step_limit_from_1_to_300_agrees_on_nested_loops() {
     let ws = workspace(&program(NESTED));
     for limit in 1..=300 {
-        let interpreted = run_mode(&ws, Some(limit), false);
-        let native = run_mode(&ws, Some(limit), true);
-        assert_eq!(interpreted, native, "step limit {limit}");
+        let interpreted = run_mode(&ws, Some(limit), Native::Off);
+        let typed = run_mode(&ws, Some(limit), Native::Typed);
+        assert_eq!(interpreted, typed, "step limit {limit}");
     }
 }
 
-/// A loop over 12 `I64` and 12 `F64` locals, more than native code keeps in
-/// registers, so some slots stay in memory.
+/// A loop over 12 `I64` and 12 `F64` locals.
 fn many_slots_program() -> String {
     let mut body = String::new();
     for i in 0..12 {
@@ -427,8 +405,8 @@ fn a_loop_with_more_slots_than_registers_agrees() {
     assert_eq!(o.result, Ok("Unit".into()));
 }
 
-/// The compiler gives `I64` and `F64` temporaries the same slot, so this loop uses one
-/// slot as both kinds and stays in the interpreter.
+/// The bytecode compiler gives `I64` and `F64` temporaries the same slot, so this loop
+/// uses one slot as both kinds.
 const MIXED_TEMPS: &str = "function main() -> Unit
 effects { io }
 {
@@ -452,8 +430,7 @@ fn a_loop_that_mixes_i64_and_f64_temporaries_agrees() {
     assert!(o.output.starts_with("135\n"), "{}", o.output);
 }
 
-/// A negated literal compiles to stack instructions, so this loop stays in the
-/// interpreter.
+/// A negated literal compiles to stack instructions in bytecode.
 const NEGATED_LITERAL: &str = "function main() -> Unit
 effects { io }
 {
@@ -475,50 +452,20 @@ fn a_loop_with_a_negated_literal_agrees() {
 }
 
 #[test]
-fn the_fixed_programs_run_as_native_code() {
-    let mut fixed = vec![
-        program(LOOP),
-        program(F64_LOOP),
-        program(NESTED),
-        program(BREAK),
-        DEEP.to_string(),
-        many_slots_program(),
-    ];
-    fixed.extend(["<", "<=", ">", ">=", "==", "!="].map(nan_program));
-    fixed.extend(overflow_programs().into_iter().map(|(src, _)| src));
-    fixed.extend(division_by_zero_programs());
-    fixed.extend(smallest_by_minus_one_programs());
-    for src in fixed {
-        assert!(native_entries(&src, None) > 0, "no native entry:\n{src}");
-    }
-    assert!(native_entries(&program(ENDLESS), Some(1000)) > 0);
-}
-
-#[test]
 fn generated_number_loops_agree() {
     let mut rng = numbers::Rng(numbers::SEED);
-    let (mut normal, mut by_limit, mut by_error, mut entered) = (0, 0, 0, 0);
+    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
     for n in 0..2000 {
         let (src, next) = numbers::generated_program(rng);
         rng = next;
-        let (interpreted, native, entries) = both_counted(&src, Some(5000));
-        assert_eq!(interpreted, native, "program {n} differs:\n{src}");
+        let (interpreted, typed) = both(&src, Some(5000));
+        assert_eq!(interpreted, typed, "program {n} differs:\n{src}");
         match &interpreted.result {
             Ok(_) => normal += 1,
             Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
             Err(_) => by_error += 1,
         }
-        if entries > 0 {
-            entered += 1;
-        }
     }
-    println!(
-        "ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}; \
-         {entered} entered native code"
-    );
+    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
     assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
-    // Many programs must really run native code for the comparison to mean something.
-    // The others stop on the first pass, have a loop that stays in the interpreter, or
-    // jump back only through `continue`, which is a plain `Jump`.
-    assert!(entered >= 800, "{entered} programs entered native code");
 }

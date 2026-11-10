@@ -6,17 +6,7 @@
 //! Also the stack that machine code built from the typed form runs on (`Stack`), which
 //! is read-write and never executable.
 
-use super::Exit;
-use super::rt::RawMachine;
 use super::typed_rt::RawContext;
-
-/// A native loop. `slots` points to the loop's slot array, and `budget` is how many
-/// more steps the run may count.
-pub type LoopFn = unsafe extern "C" fn(slots: *mut u64, budget: u64) -> Exit;
-
-/// Enters function code at `at` with the machine `m`. Returns a status from `rt.rs`
-/// when the run ends, stops, or leaves machine code.
-pub type Enter = unsafe extern "C" fn(m: *mut RawMachine, at: *const u8) -> u64;
 
 /// The entry stub of machine code built from the typed form: switches to the stack
 /// whose highest address is `top`, calls the function at `at` with the arguments in the
@@ -133,28 +123,10 @@ impl ExecMem {
         Some(mem)
     }
 
-    /// The function whose first instruction is word `word` of the code.
-    pub fn entry(&self, word: usize) -> LoopFn {
-        assert!(word < self.words, "the entry is inside the code");
-        // SAFETY: `ptr + 4*word` is inside the mapping and 4-byte aligned, which is
-        // all a function pointer to arm64 code needs. Calling it is `unsafe`: the
-        // caller must know that the code there follows the `LoopFn` contract.
-        unsafe { std::mem::transmute::<*mut u8, LoopFn>(self.ptr.add(4 * word)) }
-    }
-
     /// The address of word `word` of the code.
     pub fn address(&self, word: usize) -> *const u8 {
         assert!(word < self.words, "the address is inside the code");
         self.ptr.wrapping_add(4 * word)
-    }
-
-    /// The function code entry whose first instruction is word `word` of the code.
-    pub fn enter(&self, word: usize) -> Enter {
-        let at = self.address(word);
-        // SAFETY: `at` is inside the mapping and 4-byte aligned, which is all a function
-        // pointer to arm64 code needs. Calling it is `unsafe`: the caller must know that
-        // the code there follows the `Enter` contract.
-        unsafe { std::mem::transmute::<*const u8, Enter>(at) }
     }
 
     /// The entry stub of typed code whose first instruction is word `word` of the code.
@@ -169,7 +141,7 @@ impl ExecMem {
 
 impl Drop for ExecMem {
     fn drop(&mut self) {
-        // SAFETY: `ptr` and `len` are the mapping `new` made, and no `LoopFn` from it
+        // SAFETY: `ptr` and `len` are the mapping `new` made, and no code in it
         // runs after its owner is dropped: callers hold the owner while they call.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
     }
@@ -293,8 +265,22 @@ pub(crate) mod tests {
         })
     }
 
+    /// What a test function returns in `x0` and `x1`.
+    #[repr(C)]
+    #[derive(Debug, PartialEq, Eq)]
+    struct Exit {
+        pc: u64,
+        steps: u64,
+    }
+
+    /// A test function: it takes a pointer to slots and a count, and returns two words.
+    type TestFn = unsafe extern "C" fn(slots: *mut u64, budget: u64) -> Exit;
+
     fn call(mem: &ExecMem, word: usize, slots: &mut [u64], budget: u64) -> Exit {
-        let f = mem.entry(word);
+        let at = mem.address(word);
+        // SAFETY: `at` is inside the mapping and 4-byte aligned, which is all a function
+        // pointer to arm64 code needs.
+        let f = unsafe { std::mem::transmute::<*const u8, TestFn>(at) };
         // SAFETY: each test function reads and writes at most `slots[0..2]`, saves no
         // register it does not restore, and returns.
         unsafe { f(slots.as_mut_ptr(), budget) }

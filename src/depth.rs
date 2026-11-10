@@ -1,6 +1,6 @@
 //! Operand depths: how many operands are on a frame's stack before each instruction.
 //! The compiler computes them for every chunk, so the interpreter can give each frame a
-//! fixed size and machine code can know where every operand is before the program runs.
+//! fixed size.
 
 use crate::compile::{Chunk, Op};
 
@@ -63,7 +63,6 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         Op::Neg(_) | Op::Not | Op::Field(_) | Op::TagIs(_) | Op::Payload(_) | Op::ListLen => (1, 1),
         // Jumps and the typed number instructions work on locals only.
         Op::Jump(_)
-        | Op::JumpNative(_)
         | Op::JumpUnlessTag { .. }
         | Op::AddLocal { .. }
         | Op::I64Bin { .. }
@@ -107,7 +106,7 @@ fn successors(op: Op, pc: usize) -> [Option<usize>; 2] {
     let next = Some(pc + 1);
     match op {
         Op::Return | Op::Trap(_) => [None, None],
-        Op::Jump(t) | Op::JumpNative(t) => [Some(t as usize), None],
+        Op::Jump(t) => [Some(t as usize), None],
         Op::JumpIfFalse(t)
         | Op::JumpIfTrue(t)
         | Op::JumpUnlessI64 { target: t, .. }
@@ -188,8 +187,6 @@ mod tests {
             nlocals: 2,
             lambdas: Vec::new(),
             examples: Vec::new(),
-            native: std::sync::OnceLock::new(),
-            func_code: std::sync::OnceLock::new(),
             depths: Depths::default(),
         }
     }
