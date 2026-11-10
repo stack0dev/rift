@@ -7,9 +7,10 @@
 //! leaves the slot empty; reading an empty slot panics, so a missing `Dup` or a value
 //! taken twice fails loudly in tests.
 //!
-//! Arithmetic, comparisons, built-ins, effects, step counting, and the nested-call
-//! limit call the bytecode interpreter's own functions (`src/vm.rs`), so the results,
-//! the effects, and the error messages are the same.
+//! Arithmetic, comparisons, records, cases, built-ins, effects, the last `Err` path,
+//! step counting, and the nested-call limit call the bytecode interpreter's own
+//! functions (`src/vm.rs`), so the results, the effects, the error messages, and the
+//! reported `Err` path are the same.
 //!
 //! Before a function first runs, it is translated into a flat list of instructions
 //! (`Code`): constants are written once when a frame starts, a compare whose only use is
