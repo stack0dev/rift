@@ -468,6 +468,9 @@ match command {
   A list in a record field also changes in place in
   `h = Holder { ..h, items: list_push<I64>(h.items, x) }`, where the statement
   replaces `h` and reads `h.items` once.
+- A record read with `items[i]` is shared with the list. Changing it and storing it back
+  with `list_set` copies the record and the lists inside it. `list_update` and
+  `map_update` change the element without that copy.
 - `x?` is the value inside `Ok(v)` or `Some(v)`. When `x` is an `Err(e)` or `None`,
   `?` returns it from the function at once. The function must return a `Result` with
   the same error type, or an `Option`. Inside a function value, `?` returns from that
@@ -594,6 +597,9 @@ extern function list_push<T>(items: List<T>, item: T) -> List<T>
 
 extern function list_set<T>(items: List<T>, index: I64, item: T) -> List<T>
 
+extern function list_update<T>(items: List<T>, index: I64, f: fn(T) -> T) -> List<T>
+effects { ..f }
+
 extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
 
 extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
@@ -621,6 +627,16 @@ function list_max_by<T>(items: List<T>, less: fn(T, T) -> Bool) -> Option<T>
 `list_slice` returns the elements from `start` up to, but not including, `end`.
 Write the type argument in each call: `list_length<Text>(names)`.
 
+- `list_update(items, index, f)` is `list_set(items, index, f(items[index]))`, except that
+  `f` gets the element without a copy when nothing else refers to the list. If `index` is
+  outside the list, the program stops before it calls `f`:
+
+  ```rift
+  accounts = list_update<Account>(accounts, at, fn(a: Account) -> Account {
+    return Account { ..a, history: list_push<I64>(a.history, x) }
+  })
+  ```
+
 - `list_sort` sorts in ascending order. `T` must be `Bool`, `Text`, a number type, or
   a nominal type over one of those. For other types, use `list_sort_by`. Text sorts by Unicode code point. `F64` sorts
   `-0.0` before `0.0` and NaN after infinity.
@@ -636,8 +652,8 @@ Write the type argument in each call: `list_length<Text>(names)`.
   `list_sort_by_keys` need a concrete type where they are called, not a type
   parameter (TYP014).
 - `list_map`, `list_filter`, `list_fold`, `list_any`, `list_all`, `list_find`,
-  `list_sort_by`, `list_index_by`, `list_min_by`, and `list_max_by` have the effects of
-  the function they are given.
+  `list_sort_by`, `list_index_by`, `list_min_by`, `list_max_by`, and `list_update` have
+  the effects of the function they are given.
 - `list_fold` combines from the first element: `list_fold<I64, I64>(xs, 0, add)` sums.
 - `list_any`, `list_all`, and `list_find` stop at the first element that decides the
   answer.
@@ -656,6 +672,8 @@ extern function map_size<K, V>(map: Map<K, V>) -> I64
 extern function map_get<K, V>(map: Map<K, V>, key: K) -> Option<V>
 extern function map_has<K, V>(map: Map<K, V>, key: K) -> Bool
 extern function map_set<K, V>(map: Map<K, V>, key: K, value: V) -> Map<K, V>
+extern function map_update<K, V>(map: Map<K, V>, key: K, default: V, f: fn(V) -> V) -> Map<K, V>
+effects { ..f }
 extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>
 extern function map_keys<K, V>(map: Map<K, V>) -> List<K>
 function map_get_or<K, V>(map: Map<K, V>, key: K, default: V) -> V
@@ -666,6 +684,16 @@ extern function map_values<K, V>(map: Map<K, V>) -> List<V>
   its place. A removed key that is set again goes at the end.
 - A map cannot change. Like `list_push`, `ages = map_set<Text, I64>(ages, "ada", 36)`
   changes the map in place when the variable holds the only reference.
+- `map_update(map, key, default, f)` is
+  `map_set(map, key, f(map_get_or(map, key, default)))`, except that `f` gets the value
+  without a copy when nothing else refers to the map. It has the effects of `f`:
+
+  ```rift
+  totals = map_update<Text, List<I64>>(totals, "ada", [], fn(l: List<I64>) -> List<I64> {
+    return list_push<I64>(l, 5)
+  })
+  ```
+
 - `==` on maps compares the keys and values, not the order.
 - Go through a map with `for key in map_keys<K, V>(map)`.
 
@@ -757,7 +785,7 @@ These stop the program and print the call stack, innermost call first:
 - A false `requires` or `ensures` condition.
 - More than 100,000 nested calls.
 - `random_below` with a limit of 0 or less, and `set_exit_status` outside 0 to 255.
-- A list index outside the list, in `items[i]` or `list_set`, and a `list_slice` range
+- A list index outside the list, in `items[i]`, `list_set`, or `list_update`, and a `list_slice` range
   outside the list, and a `list_insert` or `list_remove` position outside the list.
 - `list_sort_by_keys` with a different number of keys and items.
 - A `text_slice` range outside the text, an empty separator in `text_split` or
