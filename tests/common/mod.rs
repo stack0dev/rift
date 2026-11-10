@@ -2431,8 +2431,8 @@ effects { io }
         ["fib", "json", "loop", "sieve", "sort", "strings", "trees"];
 
     /// Checks that each benchmark program agrees, and that `main` runs in the typed form
-    /// for `fib`, `json`, `loop`, `sieve`, `sort`, `strings`, `trees`, and, since plan 047
-    /// lowers generic functions, `wordfreq`. Returns the
+    /// for every one of them: since plan 047 for `nbody`, `records`, and `wordfreq` too,
+    /// which use function values and generic functions. Returns the
     /// programs of `MACHINE_BENCHMARKS` with what their runs in the new mode counted.
     pub fn the_benchmark_programs_agree(m: Modes) -> Vec<(&'static str, Stats)> {
         let mut typed = Vec::new();
@@ -2448,12 +2448,7 @@ effects { io }
             }
         }
         let names: Vec<&str> = typed.iter().map(|t| t.0).collect();
-        assert_eq!(
-            names,
-            [
-                "fib", "json", "loop", "sieve", "sort", "strings", "trees", "wordfreq"
-            ]
-        );
+        assert_eq!(names, BENCHMARKS);
         typed.retain(|t| MACHINE_BENCHMARKS.contains(&t.0));
         typed
     }

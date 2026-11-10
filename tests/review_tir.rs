@@ -309,6 +309,8 @@ fn every_function_of_the_benchmarks_examples_and_prelude_lowers() {
             "fib.main",
             "json.main",
             "loop.main",
+            "nbody.main",
+            "records.main",
             "sieve.main",
             "sort.main",
             "strings.main",
@@ -318,10 +320,9 @@ fn every_function_of_the_benchmarks_examples_and_prelude_lowers() {
             "wordfreq.main"
         ]
     );
-    assert!(examples.contains(&"dice.fib".to_string()), "{examples:?}");
-    for f in ["prelude.int_min", "prelude.int_max", "prelude.int_abs"] {
-        assert!(prelude.contains(&f.to_string()), "{prelude:?}");
-    }
+    // Since plan 047 every function of the examples and the prelude lowers too.
+    assert_eq!(examples.len(), examples_total, "{examples:?}");
+    assert_eq!(prelude.len(), prelude_total, "{prelude:?}");
 }
 
 /// A function with `n` number locals that ends with `x = x + 1` on an `I64` local.

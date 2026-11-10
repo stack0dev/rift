@@ -128,7 +128,6 @@ fn programs() -> Vec<(&'static str, String, &'static str, Option<&'static str>)>
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn each_program_agrees_and_runs_in_the_typed_form() {
     for (name, src, output, stops) in programs() {
         let (o, stats) = agree_owned(M, &program(&src), None);
@@ -142,7 +141,6 @@ fn each_program_agrees_and_runs_in_the_typed_form() {
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn each_program_agrees_in_tir_and_typed_mode() {
     for (name, src, output, _) in programs() {
         let (o, stats) = agree_owned(T, &program(&src), None);
@@ -152,7 +150,6 @@ fn each_program_agrees_in_tir_and_typed_mode() {
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn a_division_by_zero_in_a_function_value_three_calls_deep_reports_the_bytecode_frames() {
     let (o, _) = agree_owned(M, &program(&values::deep()), None);
     // The function value's frame carries the name of the function it is written in.
@@ -166,7 +163,6 @@ fn a_division_by_zero_in_a_function_value_three_calls_deep_reports_the_bytecode_
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn every_step_limit_from_1_to_300_agrees_on_each_program() {
     for (name, src, _, _) in programs() {
         let ws = workspace(&[("t.rift", &program(&src))]);
@@ -194,7 +190,6 @@ fn run_go(ws: &Workspace, native: Native, n: i64, max_steps: Option<u64>) -> (Ou
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn a_generic_function_that_returns_its_argument_a_million_times_agrees_and_leaks_nothing() {
     let ws = workspace(&[("t.rift", &program(values::IDENTITY_LOOP))]);
     assert_eq!(qualifies(&ws, "go"), Ok(()));
@@ -211,7 +206,6 @@ fn a_generic_function_that_returns_its_argument_a_million_times_agrees_and_leaks
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn a_list_update_and_a_map_update_100_000_times_change_in_place() {
     let ws = workspace(&[("t.rift", &program(values::IN_PLACE))]);
     assert_eq!(qualifies(&ws, "main"), Ok(()));
@@ -239,7 +233,6 @@ fn a_list_update_and_a_map_update_100_000_times_change_in_place() {
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn the_plain_forms_of_list_update_and_map_update_agree() {
     for (name, src) in [("higher", values::HIGHER), ("in place", values::IN_PLACE)] {
         let mut ws = workspace(&[("t.rift", &program(src))]);
@@ -316,7 +309,6 @@ effects { io, random }
 "#;
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn a_recording_in_one_mode_is_the_same_bytes_and_replays_in_the_other() {
     for src in [values::VALUES, values::HIGHER] {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -373,7 +365,6 @@ fn error_path(ws: &Workspace, native: Native) -> (Result<String, String>, Option
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn an_err_made_in_a_function_value_and_passed_outside_it_has_the_same_last_err() {
     let ws = workspace(&[("t.rift", &program(&values::err()))]);
     assert_eq!(qualifies(&ws, "main"), Ok(()));
@@ -441,7 +432,6 @@ fn run_hold(
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn the_typed_interpreter_leaks_nothing_with_function_values_that_hold_lists() {
     let ws = workspace(&[("t.rift", &program(values::HOLDS))]);
     let (o, stats) = run_hold(&ws, Native::Tir, 2, 0, None);
@@ -490,7 +480,6 @@ fn the_typed_interpreter_leaks_nothing_with_function_values_that_hold_lists() {
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn a_bytecode_entry_runs_a_graph_that_calls_a_function_value_as_bytecode() {
     let ws = workspace(&[("t.rift", &program(&values::mixed()))]);
     let main = vm::find_entry(&ws, None).unwrap();
@@ -498,6 +487,11 @@ fn a_bytecode_entry_runs_a_graph_that_calls_a_function_value_as_bytecode() {
     assert!(reason.contains("locals"), "{reason}");
     assert_eq!(qualifies(&ws, "make_adder"), Ok(()));
     assert_eq!(qualifies(&ws, "sum_with"), Ok(()));
+    let calls = |name: &str| rift::tir::calls_values(&ws, ws.lookup("t", name).unwrap());
+    assert_eq!(calls("make_adder"), Ok(false));
+    assert_eq!(calls("sum_with"), Ok(true));
+    let fold = ws.lookup("prelude", "list_fold").unwrap();
+    assert_eq!(rift::tir::calls_values(&ws, fold), Ok(true));
     for m in [M, T] {
         let (o, stats) = agree_typed(m, &ws, None, "mixed");
         assert_eq!(o.output, values::MIXED_OUTPUT);
@@ -509,7 +503,6 @@ fn a_bytecode_entry_runs_a_graph_that_calls_a_function_value_as_bytecode() {
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in step 4"]
 fn generated_programs_with_generic_functions_and_function_values_agree() {
     let mut rng = numbers::Rng(numbers::SEED ^ 0x47);
     let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
@@ -543,4 +536,39 @@ fn generated_programs_with_generic_functions_and_function_values_agree() {
     println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
     assert_eq!(qualify, functions);
     assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+}
+
+#[test]
+fn the_printed_form_of_a_list_update_takes_from_a_list_no_other_place_holds() {
+    let src = program(
+        "function bump(items: List<I64>, i: I64, k: I64) -> List<I64> {
+  return list_update<I64>(items, i, fn(x: I64) -> I64 { return x + k })
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    // The take changes `v5`, a second reference to the argument; the argument is
+    // dropped first, so the list has one reference and changes in place. The function
+    // value's own form follows its owner's, with its parameter, then its capture.
+    assert_eq!(
+        ws.typed(ws.lookup("t", "bump").unwrap())
+            .unwrap()
+            .to_string(),
+        "func t.bump(v0: Value, v1: I64, v2: I64) -> Value
+b0:
+  v3 = box v2                   ; 2:37
+  v4 = closure 0 [v3]           ; 2:37
+  v5 = dup v0                   ; 2:10
+  drop v0                       ; 2:10
+  v6 = list_take_at v5, v1      ; 2:10
+  step                          ; 2:10
+  v7 = call_value v4(v6)        ; 2:10
+  v8 = list_put_at v5, v1, v7   ; 2:10
+  return v8
+func t.bump/fn0(v0: I64, v1: I64) -> I64
+b0:
+  v2 = add.I64 v0, v1           ; 2:64
+  return v2
+"
+    );
 }

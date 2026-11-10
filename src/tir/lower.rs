@@ -2,20 +2,25 @@
 //!
 //! A function has a typed form when its parameters, result, locals, and every
 //! expression are integers, `F64`, `Bool`, `Unit`, `Text`, lists and maps of those,
-//! records, unions, `Option`, `Result`, nominal types, or type parameters (`kind_of`);
-//! and
-//! it uses only literals, names, unary and binary operators, `if`, `match`, `while`,
-//! `for`, `let`, `var`, assignment, `return`, `break`, `continue`, `requires`,
-//! `ensures`, `?`, list and record literals, record updates, `list[index]`, field reads,
-//! constructors, and calls of other functions and of the prelude functions the runtime
-//! implements whose parameters and result have those types. It does not make or call
-//! function values. It may have effects. Whether the functions it calls have a typed
-//! form is decided per run (`NumberFunctions`).
+//! records, unions, `Option`, `Result`, nominal types, function values, or type
+//! parameters (`kind_of`); and it uses only literals, names, unary and binary operators,
+//! `if`, `match`, `while`, `for`, `let`, `var`, assignment, `return`, `break`,
+//! `continue`, `requires`, `ensures`, `?`, list and record literals, record updates,
+//! `list[index]`, field reads, constructors, named functions as values, function values,
+//! calls of function values, and calls of other functions and of the prelude functions
+//! the runtime implements. It may have effects. Whether the functions it calls have a
+//! typed form is decided per run (`NumberFunctions`).
 //!
-//! Text, lists, maps, records, and cases are owned values (`Kind::Value`). A number,
-//! `Bool`, or `Unit` read from a record or a case is unboxed, and boxed before it is
-//! written into one. Lowering treats owned values like numbers, then `own::insert` adds
-//! the `Dup` and `Drop` instructions of the ownership rule.
+//! Text, lists, maps, records, cases, function values, and values of type parameters are
+//! owned values (`Kind::Value`). A number, `Bool`, or `Unit` read from a record or a case
+//! is unboxed, and boxed before it is written into one, before it is passed for a type
+//! parameter, and before it is passed to or captured by a function value. Lowering
+//! treats owned values like numbers, then `own::insert` adds the `Dup` and `Drop`
+//! instructions of the ownership rule.
+//!
+//! A function value written in the definition gets a typed form of its own, kept in
+//! `Func::lambdas` by the index its bytecode has in `Chunk::lambdas`. If one has no typed
+//! form, the definition has none.
 //!
 //! The order of operations, of possible errors, and of step counts follows the bytecode
 //! compiler (`src/compile.rs`) exactly.
@@ -1663,8 +1668,9 @@ impl<'a> Lowerer<'a> {
             ));
         };
         match self.ws.call_kind(func) {
-            CallKind::ListUpdate { .. } | CallKind::MapUpdate { .. } => {
-                return Err(format!("it calls `{}`", self.ws.qualified_name(func)));
+            CallKind::ListUpdate { set } => return self.list_update(args, set, span),
+            CallKind::MapUpdate { get_or, set } => {
+                return self.map_update(args, get_or, set, span);
             }
             CallKind::Body | CallKind::Extern => {}
         }
@@ -1748,6 +1754,125 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.value(op, kind, span),
         })
+    }
+
+    /// `list_update(items, index, f)`, as the bytecode compiles it (`list_update` in
+    /// `src/compile.rs`): the arguments in order, then the element moved out of the list,
+    /// `f` of it, and the result put back. The list the take changes is a `Dup` of the
+    /// argument, so no other place holds it: two names can hold one value in the typed
+    /// form without a second reference, and the hole must not be seen through the other.
+    /// When the argument is not used again, it is dropped after the `Dup`, so the list
+    /// has one reference and changes in place.
+    fn list_update(&mut self, args: &[ExprId], set: SymbolId, span: Span) -> Result<Val, String> {
+        let [items, index, f] = args else {
+            return Err("it calls `list_update` with other than three arguments".into());
+        };
+        let list = self.expr(*items)?;
+        let index = self.expr(*index)?;
+        let f = self.expr(*f)?;
+        if !self.ws.compile_options.update_ops {
+            // `list_set(items, index, f(items[index]))`.
+            let element = self.value(Op::Index { list, index }, Kind::Value, span);
+            self.emit(Op::Step, None, span);
+            let new = self.value(
+                Op::CallValue {
+                    f,
+                    args: vec![element],
+                },
+                Kind::Value,
+                span,
+            );
+            return Ok(self.call_extern_plain(set, vec![list, index, new], span));
+        }
+        let list = self.value(Op::Dup { a: list }, Kind::Value, span);
+        let element = self.value(Op::ListTakeAt { list, index }, Kind::Value, span);
+        self.emit(Op::Step, None, span);
+        let new = self.value(
+            Op::CallValue {
+                f,
+                args: vec![element],
+            },
+            Kind::Value,
+            span,
+        );
+        Ok(self.value(
+            Op::ListPutAt {
+                list,
+                index,
+                value: new,
+            },
+            Kind::Value,
+            span,
+        ))
+    }
+
+    /// `map_update(map, key, default, f)`, as the bytecode compiles it: the arguments in
+    /// order, then the key's value moved out of the map, or `default`, `f` of it, and the
+    /// result put back for the key. The map follows the rule of `list_update`.
+    fn map_update(
+        &mut self,
+        args: &[ExprId],
+        get_or: SymbolId,
+        set: SymbolId,
+        span: Span,
+    ) -> Result<Val, String> {
+        let [map, key, default, f] = args else {
+            return Err("it calls `map_update` with other than four arguments".into());
+        };
+        let map = self.expr(*map)?;
+        let key = self.expr(*key)?;
+        let key = self.boxed(key, span);
+        let default = self.expr(*default)?;
+        let default = self.boxed(default, span);
+        let f = self.expr(*f)?;
+        if !self.ws.compile_options.update_ops {
+            // `map_set(map, key, f(map_get_or(map, key, default)))`.
+            self.emit(Op::Step, None, span);
+            self.add_callee(get_or);
+            let old = self.value(
+                Op::Call {
+                    func: get_or,
+                    args: vec![map, key, default],
+                },
+                Kind::Value,
+                span,
+            );
+            self.emit(Op::Step, None, span);
+            let new = self.value(Op::CallValue { f, args: vec![old] }, Kind::Value, span);
+            return Ok(self.call_extern_plain(set, vec![map, key, new], span));
+        }
+        let map = self.value(Op::Dup { a: map }, Kind::Value, span);
+        let old = self.value(Op::MapTakeAt { map, key, default }, Kind::Value, span);
+        self.emit(Op::Step, None, span);
+        let new = self.value(Op::CallValue { f, args: vec![old] }, Kind::Value, span);
+        Ok(self.value(
+            Op::MapPutAt {
+                map,
+                key,
+                value: new,
+            },
+            Kind::Value,
+            span,
+        ))
+    }
+
+    /// A step and a call of the prelude function `func` without type arguments, which
+    /// returns an owned value: `list_set` or `map_set` in the plain forms of
+    /// `list_update` and `map_update`.
+    fn call_extern_plain(&mut self, func: SymbolId, args: Vec<Val>, span: Span) -> Val {
+        self.emit(Op::Step, None, span);
+        if !self.externs.iter().any(|c| c.symbol == func) {
+            self.externs.push(Callee {
+                symbol: func,
+                name: self.ws.qualified_name(func).into(),
+            });
+        }
+        let op = Op::CallExtern {
+            func,
+            types: Box::default(),
+            args,
+        };
+        self.value(op, Kind::Value, span)
     }
 
     /// Adds `func`, a function with a body, to the functions this definition calls or

@@ -535,7 +535,6 @@ fn entries() -> Vec<(String, Option<String>)> {
 }
 
 #[test]
-#[ignore = "lowering of generic functions and function values comes in plan 047's step 4"]
 fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
     // Since plan 047 every entry qualifies.
     let want: Vec<(String, Option<String>)> = BENCHMARKS
