@@ -102,6 +102,19 @@ impl Src {
     }
 }
 
+/// How a call of a named function compiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallKind {
+    /// A function with a body: `Op::Call`.
+    Body,
+    /// A prelude function the interpreter runs: `Op::CallExtern`.
+    Extern,
+    /// `list_update`. `set` is `list_set`, for the plain form.
+    ListUpdate { set: SymbolId },
+    /// `map_update`. `get_or` is `map_get_or` and `set` is `map_set`, for the plain form.
+    MapUpdate { get_or: SymbolId, set: SymbolId },
+}
+
 /// Switches for the compiler. The default is what programs run with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -334,7 +347,7 @@ struct Gen<'a> {
     f: &'a FnDef,
     ann: &'a Annotations,
     text: &'a str,
-    is_extern: &'a dyn Fn(SymbolId) -> bool,
+    call_kind: &'a dyn Fn(SymbolId) -> CallKind,
     code: Vec<Op>,
     spans: Vec<Span>,
     consts: Vec<Value>,
@@ -445,12 +458,12 @@ pub fn compile(
     f: &FnDef,
     ann: &Annotations,
     text: &str,
-    is_extern: &dyn Fn(SymbolId) -> bool,
+    call_kind: &dyn Fn(SymbolId) -> CallKind,
     options: Options,
 ) -> Chunk {
     let last_reads = liveness::last_reads(f, ann);
     let field_takes = liveness::field_takes(f, ann, &last_reads);
-    let mut g = Gen::new(symbol, f, ann, text, is_extern, last_reads, field_takes);
+    let mut g = Gen::new(symbol, f, ann, text, call_kind, last_reads, field_takes);
     g.options = options;
     g.last_captures = liveness::last_captures(f, ann);
     for (p, _) in &f.params {
@@ -496,7 +509,7 @@ impl<'a> Gen<'a> {
         f: &'a FnDef,
         ann: &'a Annotations,
         text: &'a str,
-        is_extern: &'a dyn Fn(SymbolId) -> bool,
+        call_kind: &'a dyn Fn(SymbolId) -> CallKind,
         last_reads: std::collections::HashSet<ExprId>,
         field_takes: std::collections::HashSet<ExprId>,
     ) -> Gen<'a> {
@@ -505,7 +518,7 @@ impl<'a> Gen<'a> {
             f,
             ann,
             text,
-            is_extern,
+            call_kind,
             code: Vec::new(),
             spans: Vec::new(),
             consts: Vec::new(),
@@ -566,7 +579,7 @@ impl<'a> Gen<'a> {
             self.f,
             self.ann,
             self.text,
-            self.is_extern,
+            self.call_kind,
             last_reads,
             field_takes,
         );
@@ -993,10 +1006,97 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// A slot that only this call's code uses.
+    fn temp(&mut self) -> u32 {
+        let slot = self.nlocals;
+        self.nlocals += 1;
+        slot
+    }
+
+    /// `list_update(items, index, f)` as `list_set(items, index, f(items[index]))`. Each
+    /// argument is evaluated once, in order, and `index` is checked before `f` runs.
+    fn list_update_plain(&mut self, args: &[ExprId], set: SymbolId, span: Span) {
+        for &a in args {
+            self.expr(a);
+        }
+        let (list, index, f, result) = (self.temp(), self.temp(), self.temp(), self.temp());
+        for slot in [f, index, list] {
+            self.emit(Op::Store(slot), span);
+        }
+        self.emit(Op::Take(f), span);
+        self.emit(Op::Load(list), span);
+        self.emit(Op::Load(index), span);
+        self.emit(Op::Index, span);
+        self.emit(Op::CallValue(1), span);
+        self.emit(Op::Store(result), span);
+        for slot in [list, index, result] {
+            self.emit(Op::Take(slot), span);
+        }
+        self.emit(
+            Op::CallExtern {
+                func: set,
+                argc: 3,
+                types: NO_TYPES,
+            },
+            span,
+        );
+    }
+
+    /// `map_update(map, key, default, f)` as
+    /// `map_set(map, key, f(map_get_or(map, key, default)))`. Each argument is evaluated
+    /// once, in order.
+    fn map_update_plain(&mut self, args: &[ExprId], get_or: SymbolId, set: SymbolId, span: Span) {
+        for &a in args {
+            self.expr(a);
+        }
+        let (map, key, default, f, result) = (
+            self.temp(),
+            self.temp(),
+            self.temp(),
+            self.temp(),
+            self.temp(),
+        );
+        for slot in [f, default, key, map] {
+            self.emit(Op::Store(slot), span);
+        }
+        self.emit(Op::Take(f), span);
+        self.emit(Op::Load(map), span);
+        self.emit(Op::Load(key), span);
+        self.emit(Op::Take(default), span);
+        self.emit(
+            Op::Call {
+                func: get_or,
+                argc: 3,
+            },
+            span,
+        );
+        self.emit(Op::CallValue(1), span);
+        self.emit(Op::Store(result), span);
+        for slot in [map, key, result] {
+            self.emit(Op::Take(slot), span);
+        }
+        self.emit(
+            Op::CallExtern {
+                func: set,
+                argc: 3,
+                types: NO_TYPES,
+            },
+            span,
+        );
+    }
+
+    fn list_update(&mut self, args: &[ExprId], set: SymbolId, span: Span) {
+        self.list_update_plain(args, set, span);
+    }
+
+    fn map_update(&mut self, args: &[ExprId], get_or: SymbolId, set: SymbolId, span: Span) {
+        self.map_update_plain(args, get_or, set, span);
+    }
+
     fn emit_call(&mut self, id: ExprId, argc: u16, span: Span) {
         match self.res(id) {
             Res::Call(func) => {
-                let op = if (self.is_extern)(*func) {
+                let op = if matches!((self.call_kind)(*func), CallKind::Extern) {
                     let types = match self.ann.call_types.get(&id.0) {
                         Some(t) => {
                             self.types.push(t.clone());
@@ -1254,6 +1354,17 @@ impl<'a> Gen<'a> {
                 other => panic!("field access resolved to {other:?}"),
             },
             ExprKind::Call { callee, args, .. } => {
+                let kind = match self.res(id) {
+                    Res::Call(func) => (self.call_kind)(*func),
+                    _ => CallKind::Body,
+                };
+                match kind {
+                    CallKind::ListUpdate { set } => return self.list_update(args, set, span),
+                    CallKind::MapUpdate { get_or, set } => {
+                        return self.map_update(args, get_or, set, span);
+                    }
+                    CallKind::Body | CallKind::Extern => {}
+                }
                 let value = matches!(self.res(id), Res::CallValue);
                 if value {
                     // The checker does not record a type for the callee name, so the

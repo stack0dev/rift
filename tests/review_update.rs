@@ -247,9 +247,7 @@ fn kinds_of_function_program() -> String {
   print(show(list_update<I64>(items, 0, double)))
   const triple = fn(a: I64) -> I64 { return a * 3 }
   print(show(list_update<I64>(items, 1, triple)))
-  const loud = fn(b: I64) -> I64
-  effects { io }
-  {
+  const loud = fn(b: I64) -> I64 effects { io } {
     print("loud")
     return b + 1
   }

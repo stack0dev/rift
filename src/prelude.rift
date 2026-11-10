@@ -212,6 +212,12 @@ extern function list_push<T>(items: List<T>, item: T) -> List<T>
 /// The list with the element at `index` replaced by `item`. `index` must be in the list.
 extern function list_set<T>(items: List<T>, index: I64, item: T) -> List<T>
 
+/// The list with the element at `index` replaced by `f` of that element. `f` gets the
+/// element without a copy when nothing else refers to the list. `index` must be in
+/// the list.
+extern function list_update<T>(items: List<T>, index: I64, f: fn(T) -> T) -> List<T>
+effects { ..f }
+
 /// The elements from `start` up to, but not including, `end`.
 /// Requires 0 <= start <= end <= the list's length.
 extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
@@ -262,6 +268,12 @@ extern function map_has<K, V>(map: Map<K, V>, key: K) -> Bool
 
 /// The map with `key` set to `value`. A new key goes after the existing keys.
 extern function map_set<K, V>(map: Map<K, V>, key: K, value: V) -> Map<K, V>
+
+/// The map with the value for `key` replaced by `f` of that value, or by `f` of
+/// `default` when the key is new. `f` gets the value without a copy when nothing else
+/// refers to the map. A new key goes after the existing keys.
+extern function map_update<K, V>(map: Map<K, V>, key: K, default: V, f: fn(V) -> V) -> Map<K, V>
+effects { ..f }
 
 /// The map without an entry for `key`.
 extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>

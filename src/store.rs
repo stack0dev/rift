@@ -13,7 +13,7 @@ use crate::check::{
     self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, ModuleId, Modules, Refs, Scope,
     SymbolId,
 };
-use crate::compile::{Chunk, Options, compile};
+use crate::compile::{CallKind, Chunk, Options, compile};
 use crate::diag::{Diag, Edit, Repair, is_lint};
 use crate::lexer::Fnv;
 use crate::par::par_map;
@@ -858,19 +858,39 @@ impl Workspace {
             return None;
         }
         let ann = e.ann.as_ref()?;
-        let is_extern = |s: SymbolId| self.is_extern(s);
+        let call_kind = |s: SymbolId| self.call_kind(s);
         let options = self.compile_options;
         Some(
             self.code[id as usize]
-                .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &is_extern, options))),
+                .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &call_kind, options))),
         )
     }
 
-    fn is_extern(&self, id: SymbolId) -> bool {
+    /// How a call of `id` compiles. `list_update` and `map_update` are prelude functions
+    /// that the compiler expands; their plain forms use other prelude functions.
+    fn call_kind(&self, id: SymbolId) -> CallKind {
         let parsed = self.defs[id as usize]
             .as_ref()
             .and_then(|e| e.parsed.as_ref());
-        matches!(parsed, Some(Def { kind: DefKind::Function(f), .. }) if f.is_extern)
+        if !matches!(parsed, Some(Def { kind: DefKind::Function(f), .. }) if f.is_extern) {
+            return CallKind::Body;
+        }
+        let Some(prelude) = self.prelude else {
+            return CallKind::Extern;
+        };
+        let in_prelude = |name: &str| self.modules.lookup(prelude, name);
+        match self.headers[id as usize].as_ref() {
+            Some(h) if h.module == prelude => match &*h.name {
+                "list_update" => in_prelude("list_set")
+                    .map_or(CallKind::Extern, |set| CallKind::ListUpdate { set }),
+                "map_update" => match (in_prelude("map_get_or"), in_prelude("map_set")) {
+                    (Some(get_or), Some(set)) => CallKind::MapUpdate { get_or, set },
+                    _ => CallKind::Extern,
+                },
+                _ => CallKind::Extern,
+            },
+            _ => CallKind::Extern,
+        }
     }
 
     /// `module.name`.
