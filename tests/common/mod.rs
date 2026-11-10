@@ -1438,6 +1438,8 @@ pub mod numbers {
         rng: Rng,
         vars: Vec<(String, Kind)>,
         counters: usize,
+        /// Whether statements may use the list `xs`, its alias `ys`, and the text `s`.
+        owned: bool,
     }
 
     impl Gen {
@@ -1518,6 +1520,9 @@ pub mod numbers {
 
         fn statement(&mut self, indent: &str, level: u32) -> String {
             let inner = format!("{indent}  ");
+            if self.owned && self.rng.chance(40) {
+                return self.owned_statement(indent);
+            }
             match self.rng.below(100) {
                 0..=54 => self.assign(indent),
                 55..=69 => {
@@ -1539,6 +1544,87 @@ pub mod numbers {
                 }
                 _ if level < 3 => self.while_loop(indent, level + 1),
                 _ => self.assign(indent),
+            }
+        }
+    }
+
+    impl Gen {
+        /// A statement on the list `xs`, its alias `ys`, or the text `s`: a push, a set,
+        /// an index, a concatenation, a compare, a copy of the list, or a `for` loop.
+        fn owned_statement(&mut self, indent: &str) -> String {
+            let inner = format!("{indent}  ");
+            let ints = self.names(Kind::Int);
+            let int_var = (!ints.is_empty())
+                .then(|| ints[self.rng.below(ints.len() as u64) as usize].clone());
+            match self.rng.below(9) {
+                0 => format!(
+                    "{indent}xs = list_push<I64>(xs, {})\n",
+                    self.tree(Kind::Int, 1)
+                ),
+                1 => {
+                    let k = self.rng.below(5);
+                    format!(
+                        "{indent}if list_length<I64>(xs) > {k} {{\n{inner}xs = list_set<I64>(xs, {k}, {})\n{indent}}}\n",
+                        self.tree(Kind::Int, 1)
+                    )
+                }
+                2 => {
+                    // Index 3 is outside the list until something is pushed.
+                    let k = self.rng.below(4);
+                    match int_var {
+                        Some(v) => format!("{indent}{v} = xs[{k}]\n"),
+                        None => format!("{indent}s = s + text_of_int(xs[{k}])\n"),
+                    }
+                }
+                3 => {
+                    let piece = match self.rng.below(3) {
+                        0 => format!("text_of_int({})", self.tree(Kind::Int, 1)),
+                        1 => format!("text_of_f64({})", self.tree(Kind::Float, 1)),
+                        _ => "\"x\"".to_string(),
+                    };
+                    format!("{indent}s = s + {piece}\n")
+                }
+                4 => {
+                    let rel = self.rng.pick(&["<", "<=", ">", ">=", "==", "!="]);
+                    let other = self
+                        .rng
+                        .pick(&["\"s\"", "\"s1\"", "\"sx\"", "s + \"\"", "\"\""]);
+                    format!(
+                        "{indent}if s {rel} {other} {{\n{}{indent}}}\n",
+                        self.owned_or_assign(&inner)
+                    )
+                }
+                5 => format!("{indent}ys = xs\n"),
+                6 => format!(
+                    "{indent}ys = list_push<I64>(ys, {})\n",
+                    self.tree(Kind::Int, 1)
+                ),
+                7 => {
+                    let e = format!("e{}", self.counters);
+                    self.counters += 1;
+                    let body = match int_var {
+                        Some(v) => format!("{inner}{v} = {v} + {e}\n"),
+                        None => format!("{inner}s = s + text_of_int({e})\n"),
+                    };
+                    let stop = if self.rng.chance(30) {
+                        format!("{inner}if {e} > 2 {{\n{inner}  break\n{inner}}}\n")
+                    } else {
+                        String::new()
+                    };
+                    format!("{indent}for {e} in xs {{\n{stop}{body}{indent}}}\n")
+                }
+                _ => match int_var {
+                    Some(v) => format!("{indent}{v} = list_length<I64>(xs) + text_length(s)\n"),
+                    None => format!("{indent}s = text_slice(s, 0, text_length(s) / 2)\n"),
+                },
+            }
+        }
+
+        fn owned_or_assign(&mut self, indent: &str) -> String {
+            if self.rng.chance(50) {
+                self.owned_statement(indent)
+            } else {
+                self.assign(indent)
             }
         }
     }
@@ -1581,13 +1667,56 @@ pub mod numbers {
         (src, vars.len(), rng)
     }
 
+    /// Like `generated_function_program`, with a list of numbers `xs`, a second name
+    /// `ys` for it, and a text `s` among the locals: pushes, sets, indexes,
+    /// concatenations, compares, and `for` loops on them. Each function takes the list
+    /// and the text, and `t.main` uses its list after each call.
+    pub fn generated_owned_program(rng: Rng) -> (String, Rng) {
+        let (body, vars, rng) = generated_body_with(rng, true);
+        let start = "  var xs = start\n  var ys = start\n  var s = label\n";
+        let params = "start: List<I64>, label: Text";
+        let mut functions = String::new();
+        let mut prints = String::new();
+        for (name, kind) in &vars {
+            let (ty, show) = match kind {
+                Kind::Int => ("I64", "text_of_int"),
+                Kind::Float => ("F64", "text_of_f64"),
+            };
+            functions.push_str(&format!(
+                "function final_{name}({params}) -> {ty} {{\n{start}{body}  return {name}\n}}\n\n"
+            ));
+            prints.push_str(&format!("  print({show}(final_{name}(seed, \"s\")))\n"));
+        }
+        functions.push_str(&format!(
+            "function final_list({params}) -> List<I64> {{\n{start}{body}  return list_concat<I64>(xs, ys)\n}}\n\n"
+        ));
+        functions.push_str(&format!(
+            "function final_text({params}) -> Text {{\n{start}{body}  return s\n}}\n\n"
+        ));
+        prints.push_str("  const out = final_list(seed, \"s\")\n");
+        prints.push_str(
+            "  print(text_of_int(list_length<I64>(out)) + \" \" + text_of_int(list_length<I64>(seed)))\n",
+        );
+        prints.push_str("  print(final_text(seed, \"s\"))\n");
+        let src = format!(
+            "module t\n\n{functions}function main() -> Unit\neffects {{ io }}\n{{\n  const seed = [1, 2, 3]\n{prints}}}\n"
+        );
+        (src, rng)
+    }
+
     /// The locals and the loops of a generated program, the locals with their kinds, and
     /// the generator's next state.
     fn generated_body(rng: Rng) -> (String, Vec<(String, Kind)>, Rng) {
+        generated_body_with(rng, false)
+    }
+
+    /// `generated_body`, with statements on `xs`, `ys`, and `s` when `owned`.
+    fn generated_body_with(rng: Rng, owned: bool) -> (String, Vec<(String, Kind)>, Rng) {
         let mut g = Gen {
             rng,
             vars: Vec::new(),
             counters: 0,
+            owned,
         };
         // A third of the programs use only `I64` locals and a third only `F64` locals, so
         // their loops have no temporary slot that holds both kinds.
