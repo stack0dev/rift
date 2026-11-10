@@ -1,8 +1,6 @@
 //! Checks that a function in the typed form is well formed. Lowering runs it on every
 //! function it builds; a failure is a bug in the compiler, not in the program.
 
-use std::collections::BTreeSet;
-
 use super::{Builtin, Const, End, Func, Kind, Op, Target, Use, Val};
 use crate::check::IntKind;
 use crate::compile::Rel;
@@ -47,16 +45,16 @@ pub fn verify(func: &Func) -> Result<(), String> {
         let here = |what: String| format!("b{bi}: {what}");
         for (ii, inst) in b.insts.iter().enumerate() {
             let at = |what: String| format!("b{bi}, instruction {ii}: {what}");
-            let uses = inst.op.uses();
-            if let Some(v) = uses.iter().find(|v| v.0 as usize >= defs.len()) {
+            let operands = inst.op.operands();
+            if let Some((v, _)) = operands.iter().find(|(v, _)| v.0 as usize >= defs.len()) {
                 return Err(at(format!("{v} has no kind")));
             }
             check_inst(func, inst.dst, &inst.op).map_err(at)?;
-            for v in uses {
+            for &(v, _) in &operands {
                 check_reached(&defs, &idom, v, bi, ii + 1).map_err(at)?;
             }
         }
-        for v in b.end.uses() {
+        for (v, _) in b.end.operands() {
             check_reached(&defs, &idom, v, bi, b.insts.len() + 1).map_err(here)?;
         }
         match &b.end {
@@ -92,11 +90,16 @@ pub fn verify(func: &Func) -> Result<(), String> {
 fn ownership(func: &Func) -> Result<(), String> {
     let owned = |v: Val| func.kind(v) == Kind::Value;
     let n = func.blocks.len();
+    let values = func.kinds.len();
     // The owned values at the start of each block, before its parameters, and the
     // block that first jumped there with them, for the path in errors.
-    let mut at_start: Vec<Option<BTreeSet<Val>>> = vec![None; n];
+    let mut at_start: Vec<Option<Held>> = vec![None; n];
     let mut came_from: Vec<Option<usize>> = vec![None; n];
-    at_start[0] = Some(func.params.iter().copied().filter(|&p| owned(p)).collect());
+    let mut entry = Held::new(values);
+    for &p in func.params.iter().filter(|&&p| owned(p)) {
+        entry.insert(p);
+    }
+    at_start[0] = Some(entry);
     let fail = |what: String, came_from: &[Option<usize>], b: usize| {
         Err(format!(
             "in `{}`, {what}, on the path {}",
@@ -105,15 +108,15 @@ fn ownership(func: &Func) -> Result<(), String> {
         ))
     };
     // Gives up `v` when `how` takes it, after checking that it is still held.
-    let give = |held: &mut BTreeSet<Val>, v: Val, how: Use, at: &str| {
+    let give = |held: &mut Held, v: Val, how: Use, at: At| {
         if !owned(v) {
             return Ok(());
         }
-        if !held.contains(&v) {
+        if !held.contains(v) {
             return Err(format!("{v} is used after it is given up, at {at}"));
         }
         if how == Use::Take {
-            held.remove(&v);
+            held.remove(v);
         }
         Ok(())
     };
@@ -122,11 +125,13 @@ fn ownership(func: &Func) -> Result<(), String> {
         let Some(mut held) = at_start[b].clone() else {
             unreachable!("reverse postorder reaches a block after a block that jumps to it");
         };
-        held.extend(block.params.iter().copied().filter(|&p| owned(p)));
+        for &p in block.params.iter().filter(|&&p| owned(p)) {
+            held.insert(p);
+        }
         for (ii, inst) in block.insts.iter().enumerate() {
-            let at = format!("b{b}, instruction {ii}");
+            let at = At::Inst(b, ii);
             for (v, how) in inst.op.operands() {
-                if let Err(e) = give(&mut held, v, how, &at) {
+                if let Err(e) = give(&mut held, v, how, at) {
                     return fail(e, &came_from, b);
                 }
             }
@@ -134,14 +139,14 @@ fn ownership(func: &Func) -> Result<(), String> {
                 held.insert(d);
             }
         }
-        let at = format!("the end of b{b}");
-        let mut taken = held.clone();
+        let at = At::End(b);
         if let End::Return(v) | End::Branch { cond: v, .. } = &block.end {
             let how = match block.end {
                 End::Return(_) => Use::Take,
                 _ => Use::Borrow,
             };
-            if let Err(e) = give(&mut taken, *v, how, &at) {
+            let mut taken = held.clone();
+            if let Err(e) = give(&mut taken, *v, how, at) {
                 return fail(e, &came_from, b);
             }
             if let Some(v) = taken.first().filter(|_| how == Use::Take) {
@@ -151,7 +156,7 @@ fn ownership(func: &Func) -> Result<(), String> {
         for t in block.end.targets() {
             let mut out = held.clone();
             for &a in &t.args {
-                if let Err(e) = give(&mut out, a, Use::Take, &at) {
+                if let Err(e) = give(&mut out, a, Use::Take, at) {
                     return fail(e, &came_from, b);
                 }
             }
@@ -166,12 +171,9 @@ fn ownership(func: &Func) -> Result<(), String> {
                 }
                 Some(before) if *before == out || stops => {}
                 Some(before) => {
-                    let v = *before
-                        .symmetric_difference(&out)
-                        .next()
-                        .expect("the sets differ");
+                    let v = before.first_difference(&out).expect("the sets differ");
                     let first = came_from[to].unwrap_or(to);
-                    let (has, lacks) = if out.contains(&v) {
+                    let (has, lacks) = if out.contains(v) {
                         (b, first)
                     } else {
                         (first, b)
@@ -188,6 +190,62 @@ fn ownership(func: &Func) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Where `ownership` found an error, written only when there is one.
+#[derive(Clone, Copy)]
+enum At {
+    /// A block and the index of an instruction in it.
+    Inst(usize, usize),
+    /// The end of a block.
+    End(usize),
+}
+
+impl std::fmt::Display for At {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            At::Inst(b, i) => write!(f, "b{b}, instruction {i}"),
+            At::End(b) => write!(f, "the end of b{b}"),
+        }
+    }
+}
+
+/// The owned values a path holds, as bits by `Val`.
+#[derive(Clone, PartialEq, Eq)]
+struct Held(Vec<u64>);
+
+impl Held {
+    fn new(values: usize) -> Held {
+        Held(vec![0; values.div_ceil(64)])
+    }
+
+    fn contains(&self, v: Val) -> bool {
+        let i = v.0 as usize;
+        self.0[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    fn insert(&mut self, v: Val) {
+        let i = v.0 as usize;
+        self.0[i / 64] |= 1 << (i % 64);
+    }
+
+    fn remove(&mut self, v: Val) {
+        let i = v.0 as usize;
+        self.0[i / 64] &= !(1 << (i % 64));
+    }
+
+    /// The lowest value in the set.
+    fn first(&self) -> Option<Val> {
+        let (w, bits) = self.0.iter().enumerate().find(|(_, b)| **b != 0)?;
+        Some(Val((w * 64) as u32 + bits.trailing_zeros()))
+    }
+
+    /// The lowest value in one set and not the other.
+    fn first_difference(&self, other: &Held) -> Option<Val> {
+        let mut words = self.0.iter().zip(&other.0).enumerate();
+        let (w, bits) = words.find_map(|(w, (a, b))| (a ^ b != 0).then_some((w, a ^ b)))?;
+        Some(Val((w * 64) as u32 + bits.trailing_zeros()))
+    }
 }
 
 /// The blocks from the entry to `b` along the jumps that first reached each block, as
