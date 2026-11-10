@@ -65,6 +65,7 @@ Commands:
       --record FILE   Write every effect to a trace file
       --replay FILE   Replay a trace: effects return recorded results
       --max-steps N   Stop after N loop passes and calls
+      --no-native     Run the program in the interpreter only
       --json          Print a run-time error as JSON on stderr
   mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
                       (starts the project's daemon if needed)
@@ -376,7 +377,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(
         raw,
         &["threads", "entry", "record", "replay", "max-steps"],
-        &["json"],
+        &["json", "no-native"],
         true,
     )?
     else {
@@ -405,6 +406,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             Some(_) => Some(args.num("max-steps", 0)? as u64),
             None => None,
         },
+        native: !args.has("no-native"),
     };
     let stdout = std::io::BufWriter::new(std::io::stdout());
     // `flushed` is the result of writing the program's buffered output after a trap.

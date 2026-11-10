@@ -164,6 +164,15 @@ function main() -> I64
     let pass = end - start + 1;
     assert!(pass <= 16, "one pass runs {pass} instructions");
     let mut host = LiveHost::new(vec![], false);
-    let result = vm::run(&ws, main, vec![], &mut host, Limits { max_steps: None });
+    let result = vm::run(
+        &ws,
+        main,
+        vec![],
+        &mut host,
+        Limits {
+            max_steps: None,
+            native: true,
+        },
+    );
     assert_eq!(result, Ok(Value::Int(499_500)));
 }

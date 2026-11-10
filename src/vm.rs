@@ -6,6 +6,7 @@ use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
 use crate::json_value;
+use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
@@ -29,10 +30,31 @@ pub struct Trap {
     pub omitted: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Limits {
     /// Stop after this many instructions. `None` runs without a limit.
     pub max_steps: Option<u64>,
+    /// Run number loops as native code where the platform has it. The results are the
+    /// same either way.
+    pub native: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            max_steps: None,
+            native: true,
+        }
+    }
+}
+
+/// What a run counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Loop passes and calls, as the step limit counts them.
+    pub steps: u64,
+    /// How many times the run entered native code.
+    pub native_entries: u64,
 }
 
 struct Frame<'w> {
@@ -778,6 +800,38 @@ fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
     }
 }
 
+/// Copies the slots of a native loop into `words`, runs the loop, and copies the slots
+/// it can write back. A slot holding anything but a number of its kind enters as 0.
+#[inline(never)]
+fn run_native(
+    l: &native::Loop,
+    locals: &mut [Value],
+    words: &mut Vec<u64>,
+    budget: u64,
+) -> native::Exit {
+    words.clear();
+    words.extend(
+        l.slots
+            .iter()
+            .map(|s| match (s.kind, &locals[s.slot as usize]) {
+                (native::Kind::I64, Value::Int(i)) => *i as u64,
+                (native::Kind::F64, Value::F64(f)) => f.to_bits(),
+                _ => 0,
+            }),
+    );
+    let exit = l.run(words, budget);
+    for (s, &w) in l.slots.iter().zip(words.iter()) {
+        if s.written {
+            let slot = &mut locals[s.slot as usize];
+            match s.kind {
+                native::Kind::I64 => set_int(slot, w as i64),
+                native::Kind::F64 => set_f64(slot, f64::from_bits(w)),
+            }
+        }
+    }
+    exit
+}
+
 /// Runs `entry` with `args`. The workspace must have no errors.
 pub fn run(
     ws: &Workspace,
@@ -785,6 +839,30 @@ pub fn run(
     args: Vec<Value>,
     host: &mut dyn Host,
     limits: Limits,
+) -> Result<Value, Trap> {
+    run_with_stats(ws, entry, args, host, limits).0
+}
+
+/// Like `run`, and also returns what the run counted.
+pub fn run_with_stats(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: Vec<Value>,
+    host: &mut dyn Host,
+    limits: Limits,
+) -> (Result<Value, Trap>, Stats) {
+    let mut stats = Stats::default();
+    let result = interpret(ws, entry, args, host, limits, &mut stats);
+    (result, stats)
+}
+
+fn interpret(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: Vec<Value>,
+    host: &mut dyn Host,
+    limits: Limits,
+    stats: &mut Stats,
 ) -> Result<Value, Trap> {
     let no_frames = |message: String| Trap {
         message,
@@ -817,11 +895,18 @@ pub fn run(
     let mut chunks: Vec<Option<&Chunk>> = vec![None; ws.headers.len()];
     // The arguments of a prelude call, reused so a call does not allocate.
     let mut scratch: Vec<Value> = Vec::with_capacity(8);
+    // The slots of a native loop, as 64-bit words, reused for each entry.
+    let mut native_words: Vec<u64> = Vec::new();
+    let mut native_entries: u64 = 0;
     let max_steps = limits.max_steps.unwrap_or(u64::MAX);
     macro_rules! fail {
-        ($msg:expr) => {
-            return Err(trap($msg, &cur, &frames))
-        };
+        ($msg:expr) => {{
+            *stats = Stats {
+                steps,
+                native_entries,
+            };
+            return Err(trap($msg, &cur, &frames));
+        }};
     }
     macro_rules! pop {
         () => {
@@ -1010,8 +1095,28 @@ pub fn run(
                 // jump to a later instruction.
                 if (t as usize) < cur.pc {
                     count_step!();
+                    cur.pc = t as usize;
+                    // The loop's first pass ran here; the rest run as native code when
+                    // the loop has it. Native code stops before any instruction that
+                    // would stop the program, and this loop then runs that instruction.
+                    if limits.native
+                        && let Some(l) = cur
+                            .chunk
+                            .native
+                            .get_or_init(|| {
+                                native::Loops::build(&cur.chunk.code, &cur.chunk.consts)
+                            })
+                            .at(cur.pc)
+                    {
+                        let locals = &mut stack[cur.base..];
+                        let exit = run_native(l, locals, &mut native_words, max_steps - steps);
+                        steps += exit.steps;
+                        cur.pc = exit.pc as usize;
+                        native_entries += 1;
+                    }
+                } else {
+                    cur.pc = t as usize;
                 }
-                cur.pc = t as usize;
             }
             Op::JumpIfFalse(t) => {
                 if !pop!().as_bool() {
@@ -1272,6 +1377,10 @@ pub fn run(
                         if let Err(m) = host.finish() {
                             fail!(m);
                         }
+                        *stats = Stats {
+                            steps,
+                            native_entries,
+                        };
                         return Ok(v);
                     }
                 }

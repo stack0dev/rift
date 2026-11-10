@@ -17,11 +17,12 @@ struct Failure {
     omitted: usize,
 }
 
-/// What a program printed and how it ended.
+/// What a program printed, how it ended, and how many steps it counted.
 #[derive(Debug, PartialEq)]
 struct Outcome {
     output: String,
     result: Result<String, Failure>,
+    steps: u64,
 }
 
 fn program(body: &str) -> String {
@@ -43,12 +44,19 @@ fn workspace(src: &str) -> Workspace {
 
 /// Runs `t.main` once. `native` picks native code or the interpreter only.
 fn run_mode(ws: &Workspace, max_steps: Option<u64>, native: bool) -> Outcome {
-    // The interpreter is the only mode until native code exists.
-    let _ = native;
+    run_counted(ws, max_steps, native).0
+}
+
+/// Runs `t.main` once, and also returns how many times the run entered native code.
+fn run_counted(ws: &Workspace, max_steps: Option<u64>, native: bool) -> (Outcome, u64) {
     let entry = ws.lookup("t", "main").expect("test programs define t.main");
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);
-    let result = vm::run(ws, entry, Vec::new(), &mut host, Limits { max_steps });
+    let limits = Limits { max_steps, native };
+    let (result, stats) = vm::run_with_stats(ws, entry, Vec::new(), &mut host, limits);
+    if !native {
+        assert_eq!(stats.native_entries, 0);
+    }
     let result = match result {
         Ok(v) => Ok(format!("{v:?}")),
         Err(trap) => Err(Failure {
@@ -64,19 +72,26 @@ fn run_mode(ws: &Workspace, max_steps: Option<u64>, native: bool) -> Outcome {
             omitted: trap.omitted,
         }),
     };
-    Outcome {
+    let outcome = Outcome {
         output: String::from_utf8(out).unwrap(),
         result,
-    }
+        steps: stats.steps,
+    };
+    (outcome, stats.native_entries)
 }
 
 /// Runs `src` in the interpreter and with native code.
 fn both(src: &str, max_steps: Option<u64>) -> (Outcome, Outcome) {
+    let (interpreted, native, _) = both_counted(src, max_steps);
+    (interpreted, native)
+}
+
+/// Like `both`, and also returns how many times the native run entered native code.
+fn both_counted(src: &str, max_steps: Option<u64>) -> (Outcome, Outcome, u64) {
     let ws = workspace(src);
-    (
-        run_mode(&ws, max_steps, false),
-        run_mode(&ws, max_steps, true),
-    )
+    let interpreted = run_mode(&ws, max_steps, false);
+    let (native, entries) = run_counted(&ws, max_steps, true);
+    (interpreted, native, entries)
 }
 
 /// Runs `src` both ways, checks that the runs agree, and returns the outcome.
@@ -86,9 +101,9 @@ fn agree(src: &str, max_steps: Option<u64>) -> Outcome {
     interpreted
 }
 
-/// How many times a run entered native code. Native code does not exist yet.
-fn native_entries(_src: &str) -> u64 {
-    panic!("native code is not built yet")
+/// How many times a run of `src` with native code on entered native code.
+fn native_entries(src: &str, max_steps: Option<u64>) -> u64 {
+    run_counted(&workspace(src), max_steps, true).1
 }
 
 fn message(o: &Outcome) -> &str {
@@ -207,6 +222,17 @@ fn a_loop_with_break_agrees() {
 
 #[test]
 fn overflow_on_add_subtract_multiply_and_negate_agrees() {
+    for (src, sym) in overflow_programs() {
+        let o = agree(&src, None);
+        assert_eq!(
+            message(&o),
+            format!("integer overflow: the result of `{sym}` does not fit in I64")
+        );
+    }
+}
+
+/// Loops that overflow after a few passes, with the operator that overflows.
+fn overflow_programs() -> Vec<(String, &'static str)> {
     let cases = [
         ("  var x = 9223372036854775000", "x = x + 100", "+"),
         ("  var x = (-9223372036854775000)", "x = x - 100", "-"),
@@ -217,22 +243,39 @@ fn overflow_on_add_subtract_multiply_and_negate_agrees() {
             "-",
         ),
     ];
-    for (setup, stmt, sym) in cases {
-        let o = agree(&loop_with(setup, stmt), None);
-        assert_eq!(
-            message(&o),
-            format!("integer overflow: the result of `{sym}` does not fit in I64")
-        );
-    }
+    cases
+        .into_iter()
+        .map(|(setup, stmt, sym)| (loop_with(setup, stmt), sym))
+        .collect()
+}
+
+/// Loops that divide by zero on their fourth pass, with `/` and with `%`.
+fn division_by_zero_programs() -> Vec<String> {
+    ["/", "%"]
+        .map(|op| {
+            loop_with(
+                "  var x = 0\n  var d = 3",
+                &format!("x = 100 {op} d\n    d = d - 1"),
+            )
+        })
+        .to_vec()
+}
+
+/// Loops that divide the smallest `I64` by -1 on their fourth pass.
+fn smallest_by_minus_one_programs() -> Vec<String> {
+    ["/", "%"]
+        .map(|op| {
+            loop_with(
+                "  var x = 0\n  var m = (-9223372036854775808)\n  var d = 5",
+                &format!("x = m {op} d\n    d = d - 2"),
+            )
+        })
+        .to_vec()
 }
 
 #[test]
 fn division_and_remainder_by_zero_agree() {
-    for op in ["/", "%"] {
-        let src = loop_with(
-            "  var x = 0\n  var d = 3",
-            &format!("x = 100 {op} d\n    d = d - 1"),
-        );
+    for src in division_by_zero_programs() {
         let o = agree(&src, None);
         assert_eq!(message(&o), "division by zero");
     }
@@ -240,11 +283,7 @@ fn division_and_remainder_by_zero_agree() {
 
 #[test]
 fn the_smallest_i64_divided_by_minus_one_agrees() {
-    for op in ["/", "%"] {
-        let src = loop_with(
-            "  var x = 0\n  var m = (-9223372036854775808)\n  var d = 5",
-            &format!("x = m {op} d\n    d = d - 2"),
-        );
+    for (src, op) in smallest_by_minus_one_programs().into_iter().zip(["/", "%"]) {
         let o = agree(&src, None);
         assert_eq!(
             message(&o),
@@ -295,7 +334,7 @@ const ENDLESS: &str = "function main() -> Unit
   var x = 1.5
   while i >= 0 {
     x = x * 1.0001 + 1.0
-    i = i + 1 - 1
+    i = i * 1
   }
 }
 ";
@@ -359,20 +398,22 @@ fn every_step_limit_from_1_to_300_agrees_on_nested_loops() {
 }
 
 #[test]
-#[ignore = "native code is not built yet"]
 fn the_fixed_programs_run_as_native_code() {
     let mut fixed = vec![
         program(LOOP),
         program(F64_LOOP),
         program(NESTED),
         program(BREAK),
-        program(ENDLESS),
         DEEP.to_string(),
     ];
     fixed.extend(["<", "<=", ">", ">=", "==", "!="].map(nan_program));
+    fixed.extend(overflow_programs().into_iter().map(|(src, _)| src));
+    fixed.extend(division_by_zero_programs());
+    fixed.extend(smallest_by_minus_one_programs());
     for src in fixed {
-        assert!(native_entries(&src) > 0, "no native entry:\n{src}");
+        assert!(native_entries(&src, None) > 0, "no native entry:\n{src}");
     }
+    assert!(native_entries(&program(ENDLESS), Some(1000)) > 0);
 }
 
 // ---- Generated programs ----
@@ -409,26 +450,44 @@ enum Kind {
     Float,
 }
 
-/// A literal of this kind: small values, and values at the edges of the range.
+/// A constant of this kind: small values, and values at the edges of the range.
+/// Negative values are mostly written as a subtraction, because the compiler does not
+/// give a negated literal the typed instructions, and a loop with other instructions
+/// stays in the interpreter.
 fn constant(rng: &mut Rng, kind: Kind) -> String {
+    if rng.chance(3) {
+        let negated = match kind {
+            Kind::Int => &["(-1)", "(-9223372036854775808)"],
+            Kind::Float => &["(-1.0)", "(-0.0)"],
+        };
+        return rng.pick(negated).to_string();
+    }
     let (small, extreme): (&[&str], &[&str]) = match kind {
         Kind::Int => (
-            &["0", "1", "2", "3", "7", "(-1)", "(-2)"],
+            &["0", "1", "2", "3", "7", "(0 - 1)", "(0 - 2)"],
             &[
                 "9223372036854775807",
-                "(-9223372036854775808)",
+                "(0 - 9223372036854775807 - 1)",
                 "0",
                 "1",
-                "(-1)",
+                "(0 - 1)",
                 "3037000500",
             ],
         ),
         Kind::Float => (
-            &["0.0", "1.0", "2.0", "0.5", "(-1.0)", "(-0.0)", "3.0"],
+            &[
+                "0.0",
+                "1.0",
+                "2.0",
+                "0.5",
+                "(0.0 - 1.0)",
+                "(0.0 / (0.0 - 1.0))",
+                "3.0",
+            ],
             &[
                 "(0.0 / 0.0)",
                 "(1.0 / 0.0)",
-                "((-1.0) / 0.0)",
+                "((0.0 - 1.0) / 0.0)",
                 "0.0",
                 "100000000000000000000.0",
             ],
@@ -467,13 +526,22 @@ impl Gen {
             return constant(&mut self.rng, kind);
         }
         if self.rng.chance(10) {
-            return format!("(-({}))", self.tree(kind, depth - 1));
+            let inner = self.tree(kind, depth - 1);
+            // A negated literal stays in the interpreter, as with `constant`.
+            if inner.starts_with(|c: char| c.is_ascii_digit()) && !self.rng.chance(10) {
+                let zero = match kind {
+                    Kind::Int => "0",
+                    Kind::Float => "0.0",
+                };
+                return format!("({zero} - {inner})");
+            }
+            return format!("(-({inner}))");
         }
         let op = match kind {
             Kind::Int => self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]),
             // `%` on `F64` keeps a loop in the interpreter; keep it rare.
             Kind::Float => {
-                if self.rng.chance(3) {
+                if self.rng.below(200) == 0 {
                     "%"
                 } else {
                     self.rng.pick(&["+", "-", "*", "/"])
@@ -582,18 +650,27 @@ fn generated_program(rng: Rng) -> (String, Rng) {
 #[test]
 fn generated_number_loops_agree() {
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
-    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
+    let (mut normal, mut by_limit, mut by_error, mut entered) = (0, 0, 0, 0);
     for n in 0..2000 {
         let (src, next) = generated_program(rng);
         rng = next;
-        let (interpreted, native) = both(&src, Some(5000));
+        let (interpreted, native, entries) = both_counted(&src, Some(5000));
         assert_eq!(interpreted, native, "program {n} differs:\n{src}");
         match &interpreted.result {
             Ok(_) => normal += 1,
             Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
             Err(_) => by_error += 1,
         }
+        if entries > 0 {
+            entered += 1;
+        }
     }
-    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
+    println!(
+        "ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}; \
+         {entered} entered native code"
+    );
     assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+    // Many programs must really run native code for the comparison to mean something.
+    // The others stop on the first pass, or have a loop that stays in the interpreter.
+    assert!(entered >= 900, "{entered} programs entered native code");
 }

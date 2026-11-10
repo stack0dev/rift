@@ -65,7 +65,10 @@ fn stack_of(src: &str) -> (String, Vec<(String, u32, u32)>) {
 }
 
 fn steps(n: u64) -> Limits {
-    Limits { max_steps: Some(n) }
+    Limits {
+        max_steps: Some(n),
+        native: true,
+    }
 }
 
 fn frames(items: &[(&str, u32, u32)]) -> Vec<(String, u32, u32)> {

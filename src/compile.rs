@@ -339,6 +339,9 @@ pub struct Chunk {
     /// The function values written in this definition, at any depth, by the index
     /// `Op::MakeClosure` names. Empty in a function value's own chunk.
     pub lambdas: Vec<std::sync::Arc<Chunk>>,
+    /// The chunk's number loops as native code, built the first time a backward jump
+    /// runs with native code on.
+    pub native: std::sync::OnceLock<crate::native::Loops>,
 }
 
 impl Chunk {
@@ -354,6 +357,7 @@ impl Chunk {
             nparams: 0,
             nlocals: 0,
             lambdas: Vec::new(),
+            native: std::sync::OnceLock::new(),
         }
     }
 }

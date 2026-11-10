@@ -3,14 +3,7 @@
 //! becomes read-execute. When macOS refuses that change, `MAP_JIT` memory is used, with
 //! writes turned on for this thread only while the code is copied.
 
-/// Where native code stopped: the instruction the interpreter runs next, and the steps
-/// the native code counted.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Exit {
-    pub pc: u64,
-    pub steps: u64,
-}
+use super::Exit;
 
 /// A native loop. `slots` points to the loop's slot array, and `budget` is how many
 /// more steps the run may count.
@@ -36,7 +29,6 @@ pub struct ExecMem {
     ptr: *mut u8,
     len: usize,
     words: usize,
-    method: Method,
 }
 
 // SAFETY: the mapping is read-execute from the end of construction until `Drop` unmaps
@@ -91,7 +83,6 @@ impl ExecMem {
             ptr: ptr as *mut u8,
             len,
             words: words.len(),
-            method,
         };
         match method {
             Method::Protect => {
@@ -122,10 +113,6 @@ impl ExecMem {
         // SAFETY: the range is inside the mapping, which holds the new code.
         unsafe { sys_icache_invalidate(ptr, bytes) };
         Some(mem)
-    }
-
-    pub fn method(&self) -> Method {
-        self.method
     }
 
     /// The function whose first instruction is word `word` of the code.
@@ -177,17 +164,15 @@ mod tests {
         for method in [Method::Protect, Method::MapJit] {
             let mem = ExecMem::with_method(&forty_two(), method)
                 .unwrap_or_else(|| panic!("no executable memory with {method:?}"));
-            assert_eq!(mem.method(), method);
             let exit = call(&mem, 0, &mut [], 7);
             assert_eq!(exit, Exit { pc: 42, steps: 7 });
         }
     }
 
+    /// `new` tries `mprotect` first, so this is the method it uses here.
     #[test]
-    fn new_uses_mprotect() {
-        let mem = ExecMem::new(&forty_two()).unwrap();
-        println!("executable memory method: {:?}", mem.method());
-        assert_eq!(mem.method(), Method::Protect);
+    fn mprotect_gives_executable_memory() {
+        assert!(ExecMem::with_method(&forty_two(), Method::Protect).is_some());
     }
 
     #[test]

@@ -1063,6 +1063,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
     };
     let limits = Limits {
         max_steps: Some(req.max_steps),
+        native: true,
     };
     let mut recorded = None;
     let mut program_changed = false;
@@ -1237,6 +1238,7 @@ fn behavior_of_trace(ws: &Workspace, path: &str, text: &str, max_steps: u64) -> 
     let mut host = ReplayHost::new(std::io::sink(), trace);
     let limits = Limits {
         max_steps: Some(max_steps),
+        native: true,
     };
     let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     let mut f = vec![("trace", s(path)), ("entry", s(entry_name))];
