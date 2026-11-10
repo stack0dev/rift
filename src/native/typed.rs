@@ -118,7 +118,8 @@ const STACK_LIMIT: usize = 1 << 30;
 /// The machine code of one call graph of functions in the typed form.
 pub struct TypedCode {
     mem: ExecMem,
-    funcs: HashMap<SymbolId, Sig>,
+    /// Each function of the graph and each function value written in one.
+    funcs: HashMap<Key, Sig>,
     sites: Vec<Site>,
     /// The constants of every function's `Op::ConstValue`, one after another.
     values: Vec<Value>,
@@ -151,7 +152,7 @@ pub struct Sig {
 /// The code of a graph before it is mapped.
 struct Generated {
     words: Vec<u32>,
-    funcs: HashMap<SymbolId, Sig>,
+    funcs: HashMap<Key, Sig>,
     /// Where the value entry of each target of a function value starts.
     entries: HashMap<Key, usize>,
     tables: Tables,
@@ -218,7 +219,7 @@ impl TypedCode {
 
     /// The signature of function `symbol` of the graph, and the address of its code.
     pub(super) fn func(&self, symbol: SymbolId) -> (&Sig, *const u8) {
-        let sig = &self.funcs[&symbol];
+        let sig = &self.funcs[&(symbol, None)];
         (sig, self.mem.address(sig.word))
     }
 }
@@ -265,14 +266,12 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     let mut values = Vec::new();
     let mut funcs = HashMap::new();
     for (((key, f), asg), frame) in all.iter().zip(assignments).zip(frames) {
-        if key.1.is_none() {
-            let sig = Sig {
-                word: a.position(),
-                params: f.params.iter().map(|&p| f.kind(p)).collect(),
-                ret: f.ret,
-            };
-            funcs.insert(f.symbol, sig);
-        }
+        let sig = Sig {
+            word: a.position(),
+            params: f.params.iter().map(|&p| f.kind(p)).collect(),
+            ret: f.ret,
+        };
+        funcs.insert(*key, sig);
         a.bind(labels[key]);
         let value_base = values.len() as u64;
         values.extend(f.values.iter().cloned());
@@ -1891,7 +1890,7 @@ function fib(n: I64) -> I64 {
             println!("{main}");
             let g = generate(&[main]).expect("`main` has machine code");
             println!("// {name}.main");
-            for w in &g.words[g.funcs[&main.symbol].word..] {
+            for w in &g.words[g.funcs[&(main.symbol, None)].word..] {
                 println!("  .inst 0x{w:08x}");
             }
             // Only the text, the list, and the boxed numbers are in slots.
@@ -1914,7 +1913,7 @@ function fib(n: I64) -> I64 {
             println!("{f}");
             let g = generate(&[f]).expect("the function has machine code");
             println!("// {file}.{name}");
-            let words = &g.words[g.funcs[&f.symbol].word..];
+            let words = &g.words[g.funcs[&(f.symbol, None)].word..];
             for w in words {
                 println!("  .inst 0x{w:08x}");
             }
@@ -1929,6 +1928,162 @@ function fib(n: I64) -> I64 {
         println!("bl and blr in each function: {calls:?}");
     }
 
+    /// The runtime functions that `words` calls, by name, in order: the address each
+    /// `movz` and `movk` sequence puts in `TARGET` before a `blr` of it. A `blr` after a
+    /// `mov` to `TARGET` is the call of a value entry.
+    fn runtime_calls(words: &[u32]) -> Vec<&'static str> {
+        use typed_rt::*;
+        let names: [(u64, &str); 32] = [
+            (value_target_address(), "value_target"),
+            (captures_address(), "captures"),
+            (value_extern_address(), "value_extern"),
+            (func_ref_address(), "func_ref"),
+            (make_closure_address(), "make_closure"),
+            (list_take_at_address(), "list_take_at"),
+            (list_put_at_address(), "list_put_at"),
+            (map_take_at_address(), "map_take_at"),
+            (map_put_at_address(), "map_put_at"),
+            (dup_address(), "dup"),
+            (drop_address(), "drop"),
+            (drop_slots_address(), "drop_slots"),
+            (stop_address(), "stop"),
+            (frame_address(), "frame"),
+            (int_of_f64_address(), "int_of_f64"),
+            (f64_rem_address(), "f64_rem"),
+            (const_address(), "const"),
+            (extern_address(), "extern"),
+            (make_list_address(), "make_list"),
+            (index_address(), "index"),
+            (list_len_address(), "list_len"),
+            (concat_address(), "concat"),
+            (compare_text_address(), "compare_text"),
+            (compare_value_address(), "compare_value"),
+            (make_record_address(), "make_record"),
+            (field_address(), "field"),
+            (take_field_address(), "take_field"),
+            (update_record_address(), "update_record"),
+            (make_variant_address(), "make_variant"),
+            (payload_address(), "payload"),
+            (err_made_address(), "err_made"),
+            (err_passed_address(), "err_passed"),
+        ];
+        let mut target = 0u64;
+        let mut out = Vec::new();
+        for &w in words {
+            let rd = w & 31;
+            let imm = ((w >> 5) & 0xFFFF) as u64;
+            let shift = 16 * ((w >> 21) & 3);
+            if rd == TARGET.0 as u32 && w & 0xFF80_0000 == 0xD280_0000 {
+                target = imm << shift;
+            } else if rd == TARGET.0 as u32 && w & 0xFF80_0000 == 0xF280_0000 {
+                target = target & !(0xFFFF << shift) | imm << shift;
+            } else if rd == TARGET.0 as u32 && w & 0xFFE0_FFE0 == 0xAA00_03E0 {
+                target = u64::MAX;
+            } else if w == 0xD63F_0000 | (TARGET.0 as u32) << 5 {
+                let name = names.iter().find(|(a, _)| *a == target);
+                let other = if target == u64::MAX {
+                    "value entry"
+                } else {
+                    "other"
+                };
+                out.push(name.map_or(other, |(_, n)| *n));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_call_of_a_function_value_makes_two_runtime_calls() {
+        let symbol = body_symbol();
+        let (caller, target) = (call_four_kinds(symbol, I), four_kinds(symbol, I));
+        let g = generate(&[&caller, &target]).unwrap();
+        let caller_words = &g.words[g.funcs[&(0, None)].word..g.funcs[&(symbol, None)].word];
+        let entry = &g.words[g.entries[&(symbol, None)]..];
+        let (caller_calls, entry_calls) = (runtime_calls(caller_words), runtime_calls(entry));
+        println!("caller: {caller_calls:?}\nvalue entry: {entry_calls:?}");
+        // On the path that returns: `value_target` in the caller and `captures` in the
+        // value entry. Out of line: the call of a prelude function, the caller's frame
+        // after a stop, the nesting stop, and the drops of the frame's slots.
+        let count = |calls: &[&str], name: &str| calls.iter().filter(|&&c| c == name).count();
+        assert_eq!(count(&caller_calls, "value_target"), 1);
+        assert_eq!(count(&caller_calls, "value_extern"), 1);
+        assert_eq!(count(&entry_calls, "captures"), 1);
+        // A value entry without captures drops nothing when the target stops.
+        assert_eq!(entry_calls, ["captures"]);
+    }
+
+    /// The typed form and the code of each function and function value of `main` of
+    /// `bench/lang/rift/nbody.rift`, `records.rift`, and `wordfreq.rift`, as assembler
+    /// lines, for `clang -c` and `otool -tv`, with the runtime functions each calls:
+    /// `cargo test --release --lib the_code_of_nbody -- --nocapture`.
+    #[test]
+    fn the_code_of_nbody_records_and_wordfreq_calls_each_function_value_through_its_value_entry() {
+        for name in ["nbody", "records", "wordfreq"] {
+            let path = format!("{}/bench/lang/rift/{name}.rift", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
+            let main = ws.lookup(name, "main").unwrap();
+            let mut numbers = crate::tir::NumberFunctions::new(&ws);
+            numbers.entry(main).expect("`main` qualifies");
+            let graph = numbers.graph(main);
+            let g = generate(&graph).expect("the graph has machine code");
+            // Each function's code runs to the next one's, in the order `generate` lays
+            // them out; the value entries follow the last.
+            let mut starts: Vec<(usize, String)> = g
+                .funcs
+                .iter()
+                .map(|(&(s, lambda), sig)| {
+                    let name = ws.qualified_name(s);
+                    let label = lambda.map_or(name.clone(), |i| format!("{name}/fn{i}"));
+                    (sig.word, label)
+                })
+                .collect();
+            starts.extend(
+                g.entries
+                    .iter()
+                    .map(|(k, &w)| (w, format!("value entry {k:?}"))),
+            );
+            starts.sort();
+            for (i, (start, label)) in starts.iter().enumerate() {
+                let end = starts.get(i + 1).map_or(g.words.len(), |s| s.0);
+                let words = &g.words[*start..end];
+                println!(
+                    "// {label}: {} words, calls {:?}",
+                    words.len(),
+                    runtime_calls(words)
+                );
+                for w in words {
+                    println!("  .inst 0x{w:08x}");
+                }
+            }
+            println!("{}", numbers.func(main));
+            let values = graph[0].blocks.iter().flat_map(|b| &b.insts);
+            let value_calls = values
+                .filter(|i| matches!(i.op, Op::CallValue { .. }))
+                .count();
+            println!("{name}.main: {value_calls} calls of function values");
+            assert_eq!(
+                g.entries.len(),
+                graph.iter().map(|f| f.lambdas.len()).sum::<usize>() + {
+                    let named: HashSet<SymbolId> = graph.iter().map(|f| f.symbol).collect();
+                    let mut refs = HashSet::new();
+                    for f in &graph {
+                        for l in std::iter::once(*f).chain(&f.lambdas) {
+                            for i in l.blocks.iter().flat_map(|b| &b.insts) {
+                                if let Op::FuncRef(s) = i.op
+                                    && named.contains(&s)
+                                {
+                                    refs.insert(s);
+                                }
+                            }
+                        }
+                    }
+                    refs.len()
+                }
+            );
+        }
+    }
+
     /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_code_of_fib -- --nocapture`.
     #[test]
@@ -1936,7 +2091,7 @@ function fib(n: I64) -> I64 {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), FIB.into())], 1);
         let id = ws.lookup("t", "fib").unwrap();
         let g = generate(&[ws.typed(id).unwrap()]).unwrap();
-        let words = &g.words[g.funcs[&id].word..];
+        let words = &g.words[g.funcs[&(id, None)].word..];
         for w in words {
             println!("  .inst 0x{w:08x}");
         }
