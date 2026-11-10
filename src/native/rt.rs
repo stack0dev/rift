@@ -9,6 +9,9 @@
 //! A run-time error becomes a `Trap`, built at once while the frames are intact. A
 //! panic is caught here, because it must not unwind through machine code; `run`
 //! raises it again after machine code has returned.
+//!
+//! Each runtime function sets the machine's frame address before it returns, because
+//! the code reads and writes the current frame's slots through it between calls.
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
@@ -24,9 +27,11 @@ use crate::vm::{Machine, NativeExit, Trap};
 /// the code and does not use it until the call returns. The pointer is made from that
 /// `&mut Machine`. Only the runtime functions in this file use the pointer while the
 /// code runs, one at a time, since the code is one thread that calls them one after
-/// another, and none of them keeps a reference past its own return. The pointer's type
-/// has no lifetimes; nothing outlives the `Machine`'s, because the code returns before
-/// `run_functions` does.
+/// another, and none of them keeps a reference past its own return. Between those
+/// calls the code itself loads the machine's frame address through the pointer, and in
+/// a debug build stores its frame register there; no reference to the machine is live
+/// then. The pointer's type has no lifetimes; nothing outlives the `Machine`'s, because
+/// the code returns before `run_functions` does.
 pub enum RawMachine {}
 
 /// Continue with the next instruction, or at the address returned with it.
@@ -86,9 +91,10 @@ unsafe fn step(
         // SAFETY: the caller keeps the contract of `with_machine`.
         unsafe {
             with_machine(raw, |m| {
+                m.check_frame_address();
                 m.check_depth(k);
                 m.set_pc(k + 1);
-                match f(m, k) {
+                let out = match f(m, k) {
                     Ok(out) => out,
                     Err(message) => {
                         let trap = m.trap(message);
@@ -98,7 +104,9 @@ unsafe fn step(
                             value: 0,
                         }
                     }
-                }
+                };
+                m.sync_frame_address();
+                out
             })
         }
     }));
@@ -411,6 +419,7 @@ pub fn run_functions(m: &mut Machine<'_, '_>) -> Option<Result<Value, Trap>> {
     let code = FuncCode::of(m.chunk())?;
     let enter = code.enter();
     let at = code.address(m.pc());
+    m.sync_frame_address();
     let raw = m as *mut Machine<'_, '_> as *mut RawMachine;
     // SAFETY: `raw` comes from `m`, which this function holds and does not use until
     // the code returns, as `RawMachine` requires. The code follows the `Enter`

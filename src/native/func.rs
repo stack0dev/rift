@@ -8,20 +8,36 @@
 //! of any depth.
 //!
 //! Registers: `x19` holds the machine pointer and `x20` the address of the runtime
-//! function table, for the whole run. The entry saves them, with `x29` and `x30`, and
-//! the exit restores them. Every chunk's exit undoes the same entry, so the code of
-//! one chunk can exit a run that entered through another.
+//! function table, for the whole run. `x21` holds the address of the current frame's
+//! slot 0, loaded from the machine's frame address at the entry, at instruction 0 of
+//! every chunk, and at the instruction after every `Call` and `CallValue`: those are
+//! the only places where the current frame or the stack's address can have changed. A
+//! return goes to the instruction after a call. The entry saves these registers, with
+//! `x22`, `x29`, and `x30`, and the exit restores them. Every chunk's exit undoes the
+//! same entry, so the code of one chunk can exit a run that entered through another.
 
 use super::arm64::{Asm, Label, X};
 use super::mem::{Enter, ExecMem};
 use super::rt::{Rt, table_address};
 use crate::compile::{Chunk, Num, Op};
 use crate::native::depth::UNREACHABLE;
+use crate::vm::FRAME_ADDRESS_OFFSET;
 
 /// The machine pointer, for the whole run.
 const MACHINE: X = X(19);
 /// The address of the runtime function table, for the whole run.
 const TABLE: X = X(20);
+/// The address of the current frame's slot 0.
+const FRAME: X = X(21);
+/// The entry saves it with `FRAME`, so the stack stays 16-byte aligned.
+const PAIRED: X = X(22);
+/// `Machine::frame_address` as an index for `ldr_x` and `str_x`, which count 8-byte
+/// words.
+const FRAME_ADDRESS: u32 = {
+    let word = std::mem::size_of::<u64>();
+    assert!(FRAME_ADDRESS_OFFSET.is_multiple_of(word) && FRAME_ADDRESS_OFFSET / word < 4096);
+    (FRAME_ADDRESS_OFFSET / word) as u32
+};
 /// The address of the runtime function being called.
 const CALLEE: X = X(16);
 
@@ -79,6 +95,10 @@ fn generate(chunk: &Chunk) -> Option<(Vec<u32>, Box<[u32]>)> {
     for (k, &op) in chunk.code.iter().enumerate() {
         starts.push(u32::try_from(g.a.position()).ok()?);
         g.a.bind(g.labels[k]);
+        let after_call = k > 0 && matches!(chunk.code[k - 1], Op::Call { .. } | Op::CallValue(_));
+        if k == 0 || after_call {
+            g.load_frame();
+        }
         if chunk.depths.before[k] == UNREACHABLE {
             g.call(Rt::Unreachable, k, &[]);
             g.a.b(g.exit);
@@ -100,27 +120,40 @@ struct Gen {
 }
 
 impl Gen {
-    /// `Enter(m, at)`: saves the registers the code uses, loads the machine pointer and
-    /// the table address, and jumps to `at`.
+    /// `Enter(m, at)`: saves the registers the code uses, loads the machine pointer, the
+    /// table address, and the frame address, and jumps to `at`.
     fn entry(&mut self) {
         self.a.push_x(X(29), X(30));
         self.a.mov_from_sp(X(29));
         self.a.push_x(MACHINE, TABLE);
+        self.a.push_x(FRAME, PAIRED);
         self.a.mov(MACHINE, X(0));
         self.a.mov_imm(TABLE, table_address());
+        self.load_frame();
         self.a.br(X(1));
     }
 
     /// Restores the registers the entry saved and returns the status in `x0`.
     fn exit(&mut self) {
         self.a.bind(self.exit);
+        self.a.pop_x(FRAME, PAIRED);
         self.a.pop_x(MACHINE, TABLE);
         self.a.pop_x(X(29), X(30));
         self.a.ret();
     }
 
-    /// Calls runtime function `rt` with the machine, `k`, and `args`.
+    /// Loads the machine's frame address into `FRAME`.
+    fn load_frame(&mut self) {
+        self.a.ldr_x(FRAME, MACHINE, FRAME_ADDRESS);
+    }
+
+    /// Calls runtime function `rt` with the machine, `k`, and `args`. In a debug build
+    /// the code first stores `FRAME` as the machine's frame address, and the runtime
+    /// function checks it.
     fn call(&mut self, rt: Rt, k: usize, args: &[u64]) {
+        if cfg!(debug_assertions) {
+            self.a.str_x(FRAME, MACHINE, FRAME_ADDRESS);
+        }
         self.a.mov(X(0), MACHINE);
         self.a.mov_imm(X(1), k as u64);
         for (i, &v) in args.iter().enumerate() {
@@ -210,6 +243,12 @@ mod tests {
         c
     }
 
+    /// The word where the shared exit starts: three pairs restored, then `ret`.
+    fn exit_of(words: &[u32]) -> usize {
+        assert_eq!(words[words.len() - 1], 0xd65f03c0);
+        words.len() - 4
+    }
+
     /// The target of the branch in `word` at word `at`, when it is `b`, `b.cond`,
     /// `cbz`, or `cbnz`.
     fn branch_target(word: u32, at: usize) -> Option<usize> {
@@ -261,9 +300,9 @@ mod tests {
         let c = sample();
         let (words, starts) = generate(&c).unwrap();
         assert_eq!(starts.len(), c.code.len());
-        // The entry: two pairs saved, two moves, the table address in one to four
-        // words, and `br`.
-        assert!((6..=9).contains(&starts[0]), "{}", starts[0]);
+        // The entry: three pairs saved, two moves, the table address in one to four
+        // words, the frame address, and `br`. Instruction 0 loads the frame address.
+        assert!((8..=11).contains(&starts[0]), "{}", starts[0]);
         assert!(starts.windows(2).all(|w| w[0] < w[1]));
         assert!((*starts.last().unwrap() as usize) < words.len());
     }
@@ -272,9 +311,7 @@ mod tests {
     fn every_jump_goes_to_the_start_of_its_target_or_the_exit() {
         let c = sample();
         let (words, starts) = generate(&c).unwrap();
-        // The exit is the last four words: two pairs restored, then `ret`.
-        let exit = words.len() - 3;
-        assert_eq!(words[words.len() - 1], 0xd65f03c0);
+        let exit = exit_of(&words);
         for (k, op) in c.code.iter().enumerate() {
             let from = starts[k] as usize;
             let to = starts.get(k + 1).map_or(exit, |&s| s as usize);
@@ -296,9 +333,20 @@ mod tests {
             if let Some(j) = jump {
                 assert!(targets.contains(&j), "instruction {k} ({op:?}) never jumps");
             }
-            // A forward `Jump` is a single `b`; everything else calls the runtime.
+            // A forward `Jump` is a single `b`; everything else calls the runtime. The
+            // first instruction and the one after a call also load the frame address.
             let forward = matches!(*op, Op::Jump(t) if t as usize > k);
-            assert_eq!(to - from == 1, forward, "instruction {k} ({op:?})");
+            let reload = k == 0 || matches!(c.code[k - 1], Op::Call { .. });
+            if reload {
+                let mut a = Asm::new();
+                a.ldr_x(FRAME, MACHINE, FRAME_ADDRESS);
+                assert_eq!(words[from..from + 1], a.finish().unwrap()[..], "{k}");
+            }
+            assert_eq!(
+                to - from == 1 + reload as usize,
+                forward,
+                "instruction {k} ({op:?})"
+            );
         }
     }
 
@@ -308,7 +356,7 @@ mod tests {
         assert_eq!(c.depths.before[10], UNREACHABLE);
         let (words, starts) = generate(&c).unwrap();
         let at = starts[11] as usize - 1;
-        assert_eq!(branch_target(words[at], at), Some(words.len() - 3));
+        assert_eq!(branch_target(words[at], at), Some(exit_of(&words)));
     }
 
     #[test]

@@ -1037,7 +1037,14 @@ pub struct Machine<'w, 'h> {
     native_run: NativeRun,
     /// The last `Err` the run made, if any.
     error_path: Option<ErrorPath>,
+    /// The address of the current frame's slot 0, as a number. Function code loads it
+    /// into a register (`FRAME_ADDRESS_OFFSET`); `sync_frame_address` keeps it right.
+    frame_address: usize,
 }
+
+/// Where `Machine::frame_address` is inside a `Machine`, for function code.
+pub(crate) const FRAME_ADDRESS_OFFSET: usize =
+    std::mem::offset_of!(Machine<'static, 'static>, frame_address);
 
 impl<'w, 'h> Machine<'w, 'h> {
     /// A machine about to run the first instruction of `entry` with `args`.
@@ -1066,6 +1073,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         let mut stack: Vec<Value> = Vec::with_capacity(1024);
         stack.extend(args);
         stack.resize(frame_size(chunk), Value::Unit);
+        let frame_address = stack.as_ptr() as usize;
         Ok(Machine {
             ws,
             host,
@@ -1087,6 +1095,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             scratch: Vec::with_capacity(8),
             native_run: NativeRun::default(),
             error_path: None,
+            frame_address,
         })
     }
 
@@ -1276,6 +1285,34 @@ impl<'w, 'h> Machine<'w, 'h> {
             "the operand count differs from the computed depth before instruction {} ({:?}) of symbol {}",
             pc,
             self.cur.chunk.code[pc],
+            self.cur.chunk.symbol
+        );
+    }
+
+    /// The address of the current frame's slot 0.
+    #[inline(always)]
+    fn current_frame_address(&self) -> usize {
+        self.stack.as_ptr().wrapping_add(self.cur.base) as usize
+    }
+
+    /// Sets `frame_address` to the current frame's slot 0. Every runtime function of
+    /// function code calls it before it returns, since a call, a return, or a larger
+    /// stack changes the address.
+    #[inline(always)]
+    pub(crate) fn sync_frame_address(&mut self) {
+        self.frame_address = self.current_frame_address();
+    }
+
+    /// In a debug build, panics when `frame_address` is not the current frame's slot 0.
+    /// Function code stores its frame register there before each runtime call in a
+    /// debug build, so this finds a place where the code did not load it again.
+    #[inline(always)]
+    pub(crate) fn check_frame_address(&self) {
+        debug_assert_eq!(
+            self.frame_address,
+            self.current_frame_address(),
+            "the frame register is out of date at instruction {} of symbol {}",
+            self.cur.pc,
             self.cur.chunk.symbol
         );
     }
