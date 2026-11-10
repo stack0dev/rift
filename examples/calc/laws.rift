@@ -1,0 +1,17 @@
+module laws
+import calc
+
+/// A line that adds two numbers gives their sum.
+law a_sum_gives_the_sum(a: I64, b: I64)
+requires a > -1000000 && a < 1000000
+requires b > -1000000 && b < 1000000
+{
+  const line = text_of_int(a) + " + " + text_of_int(b)
+  return calc.evaluate_line(line) == text_of_int(a + b)
+}
+
+/// Every line gives a number or an error message, and no line stops the program.
+law every_line_gives_a_result(line: Text)
+{
+  return calc.evaluate_line(line) != ""
+}

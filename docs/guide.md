@@ -5,7 +5,8 @@ Print it with `rift guide`. It always matches the installed compiler.
 
 ## Commands
 
-- `rift check [PATH...]` checks every `.rift` file under the paths and runs the examples.
+- `rift check [PATH...]` checks every `.rift` file under the paths and runs the examples
+  and laws.
 - `rift check --json` prints diagnostics as JSON. Use this form.
 - `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns `Unit`.
 - `rift run --entry module.function` runs another function with no parameters.
@@ -375,6 +376,61 @@ without `..` is expected (`TYP001`), and a function value written inside the fun
 cannot call it (`EFF001`). A function with a spread parameter is not a function value
 (`TYP004`). `rift_search` with an `effect` matches the listed effects only, so it does
 not find a function whose clause is just `..f`. A spread is not allowed in a function type or on a function value.
+
+## Laws
+
+```rift
+law clamp_stays_in_range(value: I64, low: I64, high: I64)
+requires low <= high
+{
+  const r = clamp(value, low, high)
+  return r >= low && r <= high
+}
+```
+
+A law states something that must hold for every input. `rift check` and `rift_edit` run
+each law on generated inputs and report the first input for which it is false. A law is
+a test, not a proof: a law that passes held for the inputs that Rift tried.
+
+- A law has parameters, `requires` lines, and a body that returns `Bool`. It has no
+  return type, type parameters, `effects`, `ensures`, `example`, or `replaced_by`.
+- A law's name is in its module, like a function's name. Nothing can call a law or use it
+  as a value (`LAW005`).
+- A law cannot use effects (`LAW003`).
+- A parameter type is `Bool`, `Unit`, an integer type, `F64`, `Text`, `List`, `Map`,
+  `Option`, `Result`, or a record, union, or nominal type made of those. A function type
+  inside it is `LAW004`, and so is a type with no finite value, such as a record that
+  holds itself.
+- An input for which a `requires` is false is skipped. In a law, `requires` does not stop
+  the program.
+- A law with no parameters runs once.
+- Put laws in a module named `laws`.
+
+Rift tries 200 inputs on each law. The inputs depend only on the law's module and name,
+so they are the same on every run and every machine. Small inputs come first: input N
+has size N / 10, from 0 to 19, so the first input that fails is usually small. At size 0
+each value is the smallest of its type: `0`, `false`, `""`, `[]`, `None`, and for a union
+its first case that ends.
+
+Integers include 0, 1, -1, and the smallest and largest values of the type. An `F64` is
+never NaN or infinity. Text uses letters, digits, a space, `"`, `\`, a line break, `é`,
+and `日`. The values in a list, map, option, result, or union case have half the size.
+
+Rift runs a law when the law and every definition it uses have no errors. Each
+`requires` and the body can take 100,000 steps for one input, and the law 4,000,000
+steps in total; a law that reaches the total ends with the inputs that ran. The result
+of a law is one of:
+
+- True for every input: no diagnostic.
+- False: `LAW001` on the law's name. The notes give each parameter's value as Rift source,
+  such as `n: -5`, and then the input, such as `case 3 of 200`. A map is written with
+  `map_set` and `map_empty`. Each value is cut to 200 characters.
+- Stopped by a run-time error or the step limit: `LAW002`, with the parameter values, the
+  call stack, innermost call first, at most eight calls, and the input.
+- The `requires` let fewer than 20 of the 200 inputs through: `LAW006`.
+
+Rift keeps the results, as for examples. It runs a law again only when the text of the
+law, or of a definition the law uses, changes.
 
 ## Statements
 
