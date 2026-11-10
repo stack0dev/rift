@@ -1008,24 +1008,6 @@ impl<'w, 'h> Machine<'w, 'h> {
 
     /// Runs until the entry returns or the program stops.
     pub fn run(&mut self) -> Result<Value, Trap> {
-        macro_rules! fail {
-            ($msg:expr) => {
-                return Err(self.trap($msg))
-            };
-        }
-        // Counts one step. A program runs without end only through a backward jump or a
-        // call, so those are the only places that count.
-        macro_rules! count_step {
-            () => {
-                self.steps += 1;
-                if self.steps > self.max_steps {
-                    fail!(format!(
-                        "the program ran more than {} steps",
-                        self.max_steps
-                    ));
-                }
-            };
-        }
         loop {
             debug_assert_eq!(
                 self.cur.top - self.cur.base - self.cur.chunk.nlocals as usize,
@@ -1037,568 +1019,616 @@ impl<'w, 'h> Machine<'w, 'h> {
             );
             let op = self.cur.chunk.code[self.cur.pc];
             self.cur.pc += 1;
-            match op {
-                Op::Const(i) => self.push(self.cur.chunk.consts[i as usize].clone()),
-                Op::Unit => self.push(Value::Unit),
-                Op::True => self.push(Value::Bool(true)),
-                Op::False => self.push(Value::Bool(false)),
-                Op::Load(s) => self.push(self.stack[self.cur.base + s as usize].clone()),
-                Op::Take(s) => {
-                    let v =
-                        std::mem::replace(&mut self.stack[self.cur.base + s as usize], Value::Unit);
-                    self.push(v);
-                }
-                Op::Store(s) => {
-                    let v = self.pop();
-                    self.stack[self.cur.base + s as usize] = v;
-                }
-                Op::Pop => {
-                    self.pop();
-                }
-                Op::DropOperands => {
-                    let operands = self.cur.base + self.cur.chunk.nlocals as usize;
-                    self.stack[operands..self.cur.top].fill(Value::Unit);
-                    self.cur.top = operands;
-                }
-                Op::Dup => self.push(self.stack[self.cur.top - 1].clone()),
-                // `I64`, the common case: checked 64-bit arithmetic on the top of the stack,
-                // without widening to 128 bits.
-                Op::Add(Num::I64)
-                | Op::Sub(Num::I64)
-                | Op::Mul(Num::I64)
-                | Op::Div(Num::I64)
-                | Op::Rem(Num::I64) => {
-                    let b = self.pop().as_int();
-                    let top = self.last_mut();
-                    let a = top.as_int();
-                    let which = match op {
-                        Op::Add(_) => Arith::Add,
-                        Op::Sub(_) => Arith::Sub,
-                        Op::Mul(_) => Arith::Mul,
-                        Op::Div(_) => Arith::Div,
-                        _ => Arith::Rem,
-                    };
-                    match i64_arith(which, a, b) {
-                        Ok(v) => *top = Value::Int(v),
-                        Err(m) => fail!(m.to_string()),
-                    }
-                }
-                Op::Lt(Num::I64) | Op::Le(Num::I64) | Op::Gt(Num::I64) | Op::Ge(Num::I64) => {
-                    let b = self.pop().as_int();
-                    let top = self.last_mut();
-                    let a = top.as_int();
-                    *top = Value::Bool(match op {
-                        Op::Lt(_) => a < b,
-                        Op::Le(_) => a <= b,
-                        Op::Gt(_) => a > b,
-                        _ => a >= b,
-                    });
-                }
-                // `F64` follows IEEE rules: no errors, so the top of the stack is updated in
-                // place.
-                Op::Add(Num::F64)
-                | Op::Sub(Num::F64)
-                | Op::Mul(Num::F64)
-                | Op::Div(Num::F64)
-                | Op::Rem(Num::F64) => {
-                    let b = self.pop().as_f64();
-                    let top = self.last_mut();
-                    let a = top.as_f64();
-                    let which = match op {
-                        Op::Add(_) => Arith::Add,
-                        Op::Sub(_) => Arith::Sub,
-                        Op::Mul(_) => Arith::Mul,
-                        Op::Div(_) => Arith::Div,
-                        _ => Arith::Rem,
-                    };
-                    *top = Value::F64(f64_arith(which, a, b));
-                }
-                Op::Add(n) | Op::Sub(n) | Op::Mul(n) | Op::Div(n) | Op::Rem(n) => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    match arith(op, n, &a, &b) {
-                        Ok(v) => self.push(v),
-                        Err(m) => fail!(m),
-                    }
-                }
-                Op::Neg(Num::I64) => {
-                    let top = self.last_mut();
-                    match i64_neg(top.as_int()) {
-                        Ok(v) => *top = Value::Int(v),
-                        Err(m) => fail!(m.to_string()),
-                    }
-                }
-                Op::Neg(n) => {
-                    let a = self.pop();
-                    if n == Num::F64 {
-                        self.push(Value::F64(-a.as_f64()));
-                    } else {
-                        let v = -wide(n, a.as_int());
-                        if !fits(n, v) {
-                            fail!(format!(
-                                "integer overflow: the result of `-` does not fit in {}",
-                                n.name()
-                            ));
-                        }
-                        self.push(Value::Int(narrow(n, v)));
-                    }
-                }
-                Op::Lt(n) | Op::Le(n) | Op::Gt(n) | Op::Ge(n) => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    self.push(Value::Bool(compare(op, n, &a, &b)));
-                }
-                Op::Eq => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    self.push(Value::Bool(a == b));
-                }
-                Op::Ne => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    self.push(Value::Bool(a != b));
-                }
-                Op::Not => {
-                    let a = self.pop();
-                    self.push(Value::Bool(!a.as_bool()));
-                }
-                Op::Concat => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    let ((x, xa), (y, ya)) = (a.as_text_ascii(), b.as_text_ascii());
-                    let mut s = String::with_capacity(x.len() + y.len());
-                    s.push_str(x);
-                    s.push_str(y);
-                    self.push(Value::text_of(s, xa && ya));
-                }
-                Op::CompareText(rel) => {
-                    let b = self.pop();
-                    let a = self.pop();
-                    // UTF-8 byte order is code point order.
-                    let (x, y) = (a.as_text(), b.as_text());
-                    self.push(Value::Bool(match rel {
-                        Rel::Lt => x < y,
-                        Rel::Le => x <= y,
-                        Rel::Gt => x > y,
-                        Rel::Ge => x >= y,
-                        Rel::Eq => x == y,
-                        Rel::Ne => x != y,
-                    }));
-                }
-                Op::EqInt | Op::NeInt => {
-                    let b = self.pop().as_int();
-                    let top = self.last_mut();
-                    let same = top.as_int() == b;
-                    *top = Value::Bool(if op == Op::EqInt { same } else { !same });
-                }
-                Op::Jump(t) => {
-                    // Only a loop's `Jump` goes backward: the compiler patches every other
-                    // jump to a later instruction.
-                    if (t as usize) < self.cur.pc {
-                        count_step!();
-                    }
-                    self.cur.pc = t as usize;
-                }
-                // The backward jump that closes a number loop. The loop's first pass ran
-                // here; the rest run as native code when the loop has it. Native code stops
-                // before any instruction that would stop the program, and this loop then
-                // runs that instruction.
-                Op::JumpNative(t) => {
-                    count_step!();
-                    self.cur.pc = t as usize;
-                    if self.native
-                        && let Some(exit) = enter_native(
-                            self.cur.chunk,
-                            self.cur.pc,
-                            &mut self.stack[self.cur.base..],
-                            &mut self.native_run,
-                            self.max_steps - self.steps,
-                        )
-                    {
-                        self.steps += exit.steps;
-                        self.cur.pc = exit.pc as usize;
-                    }
-                }
-                Op::JumpIfFalse(t) => {
-                    if !self.pop().as_bool() {
+            let done = match op {
+                Op::Jump(t) => self.jump(t),
+                Op::JumpNative(t) => self.jump_native(t),
+                Op::JumpIfFalse(t)
+                | Op::JumpIfTrue(t)
+                | Op::JumpUnlessI64 { target: t, .. }
+                | Op::JumpUnlessTag { target: t, .. }
+                | Op::JumpUnlessI64L { target: t, .. }
+                | Op::JumpUnlessF64L { target: t, .. } => {
+                    if self.branch(op) {
                         self.cur.pc = t as usize;
                     }
+                    Ok(())
                 }
-                Op::JumpIfTrue(t) => {
-                    if self.pop().as_bool() {
-                        self.cur.pc = t as usize;
-                    }
-                }
-                Op::Call { func, argc } => {
-                    count_step!();
-                    if self.frames.len() + 1 >= MAX_FRAMES {
-                        fail!(format!(
-                            "stack overflow: more than {MAX_FRAMES} nested calls"
-                        ));
-                    }
-                    let Some(chunk) = chunk_of(&mut self.chunks, self.ws, func) else {
-                        fail!(format!("`{}` has no body", self.ws.qualified_name(func)));
-                    };
-                    // The arguments become the callee's first locals where they are.
-                    let base = self.cur.top - argc as usize;
-                    self.push_frame(chunk, base, base);
-                }
-                Op::TagIsLocal { slot, tag } => {
-                    let is = matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag);
-                    self.push(Value::Bool(is));
-                }
-                Op::JumpUnlessTag { slot, tag, target } => {
-                    if !matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag)
-                    {
-                        self.cur.pc = target as usize;
-                    }
-                }
-                Op::PayloadLocal { slot, index } => {
-                    let v = match &self.stack[self.cur.base + slot as usize] {
-                        Value::Variant(_, Some(values)) => values[index as usize].clone(),
-                        other => panic!("payload of {other:?}; the checker should prevent this"),
-                    };
-                    self.push(v);
-                }
-                Op::FieldLocal { slot, index } => {
-                    let v = match &self.stack[self.cur.base + slot as usize] {
-                        Value::Record(fields) => fields[index as usize].clone(),
-                        other => panic!("field of {other:?}; the checker should prevent this"),
-                    };
-                    self.push(v);
-                }
-                Op::JumpUnlessI64 { rel, target } => {
-                    let b = self.pop().as_int();
-                    let a = self.pop().as_int();
-                    let holds = match rel {
-                        Rel::Lt => a < b,
-                        Rel::Le => a <= b,
-                        Rel::Gt => a > b,
-                        Rel::Ge => a >= b,
-                        Rel::Eq => a == b,
-                        Rel::Ne => a != b,
-                    };
-                    if !holds {
-                        self.cur.pc = target as usize;
-                    }
-                }
-                Op::AddLocal { slot, konst } => {
-                    let k = self.cur.chunk.consts[konst as usize].as_int();
-                    let local = &mut self.stack[self.cur.base + slot as usize];
-                    match local.as_int().checked_add(k) {
-                        Some(v) => *local = Value::Int(v),
-                        None => {
-                            fail!(
-                                "integer overflow: the result of `+` does not fit in I64"
-                                    .to_string()
-                            )
-                        }
-                    }
-                }
-                Op::I64Bin { op, dst, a, b } => {
-                    let consts = &self.cur.chunk.consts;
-                    let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
-                    let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
-                    match i64_arith(op, x, y) {
-                        Ok(v) => set_int(&mut self.stack[self.cur.base + dst as usize], v),
-                        Err(m) => fail!(m.to_string()),
-                    }
-                }
-                Op::F64Bin { op, dst, a, b } => {
-                    let consts = &self.cur.chunk.consts;
-                    let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
-                    let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
-                    set_f64(
-                        &mut self.stack[self.cur.base + dst as usize],
-                        f64_arith(op, x, y),
-                    );
-                }
-                Op::I64Neg { dst, a } => {
-                    let x = num_at(&self.stack, self.cur.base, &self.cur.chunk.consts, a).as_int();
-                    match i64_neg(x) {
-                        Ok(v) => set_int(&mut self.stack[self.cur.base + dst as usize], v),
-                        Err(m) => fail!(m.to_string()),
-                    }
-                }
-                Op::F64Neg { dst, a } => {
-                    let x = num_at(&self.stack, self.cur.base, &self.cur.chunk.consts, a).as_f64();
-                    set_f64(&mut self.stack[self.cur.base + dst as usize], -x);
-                }
-                Op::MoveNum { dst, src } => {
-                    match *num_at(&self.stack, self.cur.base, &self.cur.chunk.consts, src) {
-                        Value::Int(v) => set_int(&mut self.stack[self.cur.base + dst as usize], v),
-                        Value::F64(v) => set_f64(&mut self.stack[self.cur.base + dst as usize], v),
-                        ref other => panic!("moved {other:?}; the compiler moves only numbers"),
-                    }
-                }
-                Op::JumpUnlessI64L { rel, a, b, target } => {
-                    let consts = &self.cur.chunk.consts;
-                    let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
-                    let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
-                    if !holds(rel, x, y) {
-                        self.cur.pc = target as usize;
-                    }
-                }
-                Op::JumpUnlessF64L { rel, a, b, target } => {
-                    let consts = &self.cur.chunk.consts;
-                    let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
-                    let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
-                    if !holds(rel, x, y) {
-                        self.cur.pc = target as usize;
-                    }
-                }
-                Op::FuncRef(func) => {
-                    self.push(Value::Func(Func::new(Callee::Named(func), Vec::new())));
-                }
-                Op::MakeClosure { index, captures } => {
-                    let held: Vec<Value> = self.take_top(captures as usize).collect();
-                    let callee = Callee::Lambda {
-                        owner: self.cur.chunk.symbol,
-                        index,
-                    };
-                    self.push(Value::Func(Func::new(callee, held)));
-                }
-                Op::CallValue(argc) => {
-                    count_step!();
-                    if self.frames.len() + 1 >= MAX_FRAMES {
-                        fail!(format!(
-                            "stack overflow: more than {MAX_FRAMES} nested calls"
-                        ));
-                    }
-                    // The function value is below the arguments. Its slot becomes the
-                    // caller's next operand slot, where the result goes.
-                    let at = self.cur.top - argc as usize - 1;
-                    let Value::Func(f) = std::mem::replace(&mut self.stack[at], Value::Unit) else {
-                        panic!(
-                            "called a value that is not a function; the checker should prevent this"
-                        );
-                    };
-                    let base = at + 1;
-                    let chunk = match f.0.callee {
-                        Callee::Named(func) if is_extern(self.ws, func) => {
-                            let kind = *self.externs[func as usize]
-                                .get_or_insert_with(|| resolve_extern(self.ws, func));
-                            self.scratch
-                                .extend(self.stack[base..self.cur.top].iter_mut().map(take_unit));
-                            self.cur.top = at;
-                            let r = call_extern(
-                                self.ws,
-                                func,
-                                kind,
-                                &mut self.scratch,
-                                &[],
-                                &mut *self.host,
-                            );
-                            self.scratch.clear();
-                            match r {
-                                Ok(v) => self.push(v),
-                                Err(m) => fail!(m),
-                            }
-                            continue;
-                        }
-                        Callee::Named(func) => match chunk_of(&mut self.chunks, self.ws, func) {
-                            Some(chunk) => chunk,
-                            None => {
-                                fail!(format!("`{}` has no body", self.ws.qualified_name(func)))
-                            }
-                        },
-                        Callee::Lambda { owner, index } => {
-                            match chunk_of(&mut self.chunks, self.ws, owner) {
-                                Some(chunk) => &*chunk.lambdas[index as usize],
-                                None => fail!(format!(
-                                    "`{}` has no body",
-                                    self.ws.qualified_name(owner)
-                                )),
-                            }
-                        }
-                    };
-                    self.push_frame(chunk, base, at);
-                    // The captured values follow the arguments.
-                    let held = base + argc as usize;
-                    for (slot, v) in self.stack[held..].iter_mut().zip(f.0.captures.iter()) {
-                        *slot = v.clone();
-                    }
-                }
-                Op::ListTakeAt => {
-                    let at = self.cur.top - 3;
-                    let index = self.stack[at + 1].as_int();
-                    let Value::List(list) = &mut self.stack[at] else {
-                        panic!(
-                            "list_update of a value that is not a list; the checker should prevent this"
-                        );
-                    };
-                    let i = match in_list(index, list.len()) {
-                        Ok(i) => i,
-                        Err(m) => fail!(m),
-                    };
-                    let element = std::mem::replace(&mut list.make_mut()[i], Value::Unit);
-                    self.push(element);
-                }
-                Op::ListPutAt => {
-                    let value = self.pop();
-                    let index = self.pop().as_int();
-                    let Value::List(list) = self.last_mut() else {
-                        panic!(
-                            "list_update of a value that is not a list; the checker should prevent this"
-                        );
-                    };
-                    list.make_mut()[index as usize] = value;
-                }
-                Op::MapTakeAt => {
-                    let f = self.pop();
-                    let default = self.pop();
-                    let key = Key(self.pop());
-                    let value = match self.last_mut() {
-                        Value::Map(map) => match map.make_mut().value_mut(&key) {
-                            Some(slot) => std::mem::replace(slot, Value::Unit),
-                            None => default,
-                        },
-                        _ => panic!(
-                            "map_update of a value that is not a map; the checker should prevent this"
-                        ),
-                    };
-                    self.push(key.0);
-                    self.push(f);
-                    self.push(value);
-                }
-                Op::MapPutAt => {
-                    let value = self.pop();
-                    let key = Key(self.pop());
-                    let Value::Map(map) = self.last_mut() else {
-                        panic!(
-                            "map_update of a value that is not a map; the checker should prevent this"
-                        );
-                    };
-                    map.make_mut().insert(key, value);
-                }
-                Op::CallExtern { func, argc, types } => {
-                    count_step!();
-                    let kind = *self.externs[func as usize]
-                        .get_or_insert_with(|| resolve_extern(self.ws, func));
-                    let from = self.cur.top - argc as usize;
-                    self.scratch
-                        .extend(self.stack[from..self.cur.top].iter_mut().map(take_unit));
-                    self.cur.top = from;
-                    let types = self
-                        .cur
-                        .chunk
-                        .types
-                        .get(types as usize)
-                        .map_or(&[][..], |t| t);
-                    let r = call_extern(
-                        self.ws,
-                        func,
-                        kind,
-                        &mut self.scratch,
-                        types,
-                        &mut *self.host,
-                    );
-                    self.scratch.clear();
-                    match r {
-                        Ok(v) => self.push(v),
-                        Err(m) => fail!(m),
-                    }
-                }
-                Op::Return => {
-                    // The top operand is the result. The frame's locals and any other
-                    // operands, left by a `?` inside an argument list, are released.
-                    let v = self.pop();
-                    self.stack[self.cur.base..self.cur.top].fill(Value::Unit);
-                    match self.frames.pop() {
-                        Some(caller) => {
-                            self.cur = caller;
-                            self.push(v);
-                        }
-                        None => {
-                            if let Err(m) = self.host.finish() {
-                                fail!(m);
-                            }
-                            return Ok(v);
-                        }
-                    }
-                }
-                Op::UpdateRecord { table, base_last } => {
-                    let chunk = self.cur.chunk;
-                    let positions = &chunk.updates[table as usize];
-                    let n = positions.len();
-                    let base = if base_last {
-                        self.pop()
-                    } else {
-                        let at = self.cur.top - n - 1;
-                        std::mem::replace(&mut self.stack[at], Value::Unit)
-                    };
-                    let Value::Record(mut fields) = base else {
-                        panic!("record update of {base:?}; the checker should prevent this");
-                    };
-                    if fields.get_mut().is_none() {
-                        // Shared: change a copy.
-                        fields = Fields::from_exact(fields.iter().cloned());
-                    }
-                    let slots = fields.get_mut().expect("a new copy has one reference");
-                    for (value, &pos) in self.take_top(n).zip(positions.iter()) {
-                        slots[pos as usize] = value;
-                    }
-                    if !base_last {
-                        self.pop();
-                    }
-                    self.push(Value::Record(fields));
-                }
-                Op::MakeRecord(n) => {
-                    let fields = Fields::from_exact(self.take_top(n as usize));
-                    self.push(Value::Record(fields));
-                }
-                Op::Field(i) => match self.pop() {
-                    Value::Record(fields) => self.push(fields[i as usize].clone()),
-                    other => panic!("field of {other:?}; the checker should prevent this"),
+                Op::Call { func, argc } => self.call(func, argc),
+                Op::CallValue(argc) => self.call_value(argc),
+                Op::Return => match self.ret() {
+                    Ok(Some(v)) => return Ok(v),
+                    Ok(None) => Ok(()),
+                    Err(m) => Err(m),
                 },
-                Op::TakeField { slot, field } => {
-                    let v = match &mut self.stack[self.cur.base + slot as usize] {
-                        Value::Record(fields) => match fields.get_mut() {
-                            Some(values) => {
-                                std::mem::replace(&mut values[field as usize], Value::Unit)
-                            }
-                            None => fields[field as usize].clone(),
-                        },
-                        other => panic!("field of {other:?}; the checker should prevent this"),
-                    };
-                    self.push(v);
-                }
-                Op::MakeVariant { tag, n } => {
-                    let v = if n == 0 {
-                        Value::Variant(tag, None)
-                    } else {
-                        Value::Variant(tag, Some(Fields::from_exact(self.take_top(n as usize))))
-                    };
-                    self.push(v);
-                }
-                Op::TagIs(t) => {
-                    let v = self.pop();
-                    self.push(Value::Bool(matches!(v, Value::Variant(tag, _) if tag == t)));
-                }
-                Op::Payload(i) => match self.pop() {
-                    Value::Variant(_, Some(values)) => self.push(values[i as usize].clone()),
-                    other => panic!("payload of {other:?}; the checker should prevent this"),
-                },
-                Op::Trap(i) => fail!(self.cur.chunk.messages[i as usize].clone()),
-                Op::MakeList(n) => {
-                    let items: Vec<Value> = self.take_top(n as usize).collect();
-                    self.push(Value::List(items.into()));
-                }
-                Op::Index => {
-                    let index = self.pop().as_int();
-                    let list = self.pop();
-                    let items = list.as_list();
-                    match in_list(index, items.len()) {
-                        Ok(i) => self.push(items[i].clone()),
-                        Err(m) => fail!(m),
-                    }
-                }
-                Op::ListLen => {
-                    let n = self.pop().as_list().len();
-                    self.push(Value::Int(n as i64));
-                }
+                _ => self.do_op(op),
+            };
+            if let Err(m) = done {
+                return Err(self.trap(m));
             }
         }
+    }
+
+    /// The chunk of the current frame. Plan 033's machine code and tests that run a
+    /// program one instruction at a time use it to fetch the next instruction.
+    pub fn chunk(&self) -> &'w Chunk {
+        self.cur.chunk
+    }
+
+    /// The index of the next instruction in the current frame.
+    pub fn pc(&self) -> usize {
+        self.cur.pc
+    }
+
+    /// Sets the index of the next instruction in the current frame. A caller that runs
+    /// instructions itself sets it past each instruction before it runs it, as the
+    /// interpreter does, so a run-time error reports that instruction.
+    pub fn set_pc(&mut self, pc: usize) {
+        self.cur.pc = pc;
+    }
+
+    /// Counts one step. A program runs without end only through a backward jump or a
+    /// call, so those are the only places that count. Plan 033 uses it.
+    pub fn count_step(&mut self) -> Result<(), String> {
+        self.steps += 1;
+        if self.steps > self.max_steps {
+            return Err(format!(
+                "the program ran more than {} steps",
+                self.max_steps
+            ));
+        }
+        Ok(())
+    }
+
+    /// `Op::Jump`: goes to `target`, and counts a step when the jump goes backward.
+    /// Plan 033 uses it.
+    #[inline(always)]
+    pub fn jump(&mut self, target: u32) -> Result<(), String> {
+        // Only a loop's `Jump` goes backward: the compiler patches every other jump to a
+        // later instruction.
+        if (target as usize) < self.cur.pc {
+            self.count_step()?;
+        }
+        self.cur.pc = target as usize;
+        Ok(())
+    }
+
+    /// `Op::JumpNative`, the backward jump that closes a number loop. The loop's first
+    /// pass ran in the interpreter; the rest run as native code when the loop has it.
+    /// Native code stops before any instruction that would stop the program, and the
+    /// interpreter then runs that instruction. Plan 033 uses it.
+    pub fn jump_native(&mut self, target: u32) -> Result<(), String> {
+        self.count_step()?;
+        self.cur.pc = target as usize;
+        if self.native
+            && let Some(exit) = enter_native(
+                self.cur.chunk,
+                self.cur.pc,
+                &mut self.stack[self.cur.base..],
+                &mut self.native_run,
+                self.max_steps - self.steps,
+            )
+        {
+            self.steps += exit.steps;
+            self.cur.pc = exit.pc as usize;
+        }
+        Ok(())
+    }
+
+    /// Tests the condition of a conditional jump: `JumpIfFalse`, `JumpIfTrue`,
+    /// `JumpUnlessI64`, `JumpUnlessTag`, `JumpUnlessI64L`, or `JumpUnlessF64L`. Pops the
+    /// operands the instruction pops and returns whether to jump to its target. Plan 033
+    /// uses it.
+    #[inline(always)]
+    pub fn branch(&mut self, op: Op) -> bool {
+        match op {
+            Op::JumpIfFalse(_) => !self.pop().as_bool(),
+            Op::JumpIfTrue(_) => self.pop().as_bool(),
+            Op::JumpUnlessI64 { rel, .. } => {
+                let b = self.pop().as_int();
+                let a = self.pop().as_int();
+                !holds(rel, a, b)
+            }
+            Op::JumpUnlessTag { slot, tag, .. } => {
+                !matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag)
+            }
+            Op::JumpUnlessI64L { rel, a, b, .. } => {
+                let consts = &self.cur.chunk.consts;
+                let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
+                let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
+                !holds(rel, x, y)
+            }
+            Op::JumpUnlessF64L { rel, a, b, .. } => {
+                let consts = &self.cur.chunk.consts;
+                let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
+                let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
+                !holds(rel, x, y)
+            }
+            other => unreachable!("{other:?} is not a conditional jump"),
+        }
+    }
+
+    /// `Op::Call`: counts a step and starts a frame for `func`, whose arguments are the
+    /// top `argc` operands. The next instruction is the callee's first. Plan 033 uses it.
+    pub fn call(&mut self, func: SymbolId, argc: u16) -> Result<(), String> {
+        self.count_step()?;
+        if self.frames.len() + 1 >= MAX_FRAMES {
+            return Err(format!(
+                "stack overflow: more than {MAX_FRAMES} nested calls"
+            ));
+        }
+        let Some(chunk) = chunk_of(&mut self.chunks, self.ws, func) else {
+            return Err(format!("`{}` has no body", self.ws.qualified_name(func)));
+        };
+        // The arguments become the callee's first locals where they are.
+        let base = self.cur.top - argc as usize;
+        self.push_frame(chunk, base, base);
+        Ok(())
+    }
+
+    /// `Op::CallValue`: counts a step and calls the function value below the top `argc`
+    /// operands. A prelude function runs at once and its result is pushed; any other
+    /// function gets a frame, and the next instruction is its first. Plan 033 uses it.
+    pub fn call_value(&mut self, argc: u16) -> Result<(), String> {
+        self.count_step()?;
+        if self.frames.len() + 1 >= MAX_FRAMES {
+            return Err(format!(
+                "stack overflow: more than {MAX_FRAMES} nested calls"
+            ));
+        }
+        // The function value is below the arguments. Its slot becomes the caller's next
+        // operand slot, where the result goes.
+        let at = self.cur.top - argc as usize - 1;
+        let Value::Func(f) = std::mem::replace(&mut self.stack[at], Value::Unit) else {
+            panic!("called a value that is not a function; the checker should prevent this");
+        };
+        let base = at + 1;
+        let chunk = match f.0.callee {
+            Callee::Named(func) if is_extern(self.ws, func) => {
+                let kind = *self.externs[func as usize]
+                    .get_or_insert_with(|| resolve_extern(self.ws, func));
+                self.scratch
+                    .extend(self.stack[base..self.cur.top].iter_mut().map(take_unit));
+                self.cur.top = at;
+                let r = call_extern(self.ws, func, kind, &mut self.scratch, &[], &mut *self.host);
+                self.scratch.clear();
+                self.push(r?);
+                return Ok(());
+            }
+            Callee::Named(func) => match chunk_of(&mut self.chunks, self.ws, func) {
+                Some(chunk) => chunk,
+                None => return Err(format!("`{}` has no body", self.ws.qualified_name(func))),
+            },
+            Callee::Lambda { owner, index } => match chunk_of(&mut self.chunks, self.ws, owner) {
+                Some(chunk) => &*chunk.lambdas[index as usize],
+                None => return Err(format!("`{}` has no body", self.ws.qualified_name(owner))),
+            },
+        };
+        self.push_frame(chunk, base, at);
+        // The captured values follow the arguments.
+        let held = base + argc as usize;
+        for (slot, v) in self.stack[held..].iter_mut().zip(f.0.captures.iter()) {
+            *slot = v.clone();
+        }
+        Ok(())
+    }
+
+    /// `Op::Return`. The top operand is the result. The frame's locals and any other
+    /// operands, which a `?` inside an argument list leaves, are released: every slot
+    /// from the frame's base up is `Unit` afterward. The result goes to the caller's
+    /// next operand slot, and `None` comes back. When the entry returns, the host
+    /// finishes and the result comes back. Plan 033 uses it.
+    pub fn ret(&mut self) -> Result<Option<Value>, String> {
+        let v = self.pop();
+        self.stack[self.cur.base..self.cur.top].fill(Value::Unit);
+        match self.frames.pop() {
+            Some(caller) => {
+                self.cur = caller;
+                self.push(v);
+                Ok(None)
+            }
+            None => {
+                self.host.finish()?;
+                Ok(Some(v))
+            }
+        }
+    }
+
+    /// Runs one instruction that does not jump, call, or return. `Err` is the message
+    /// of a run-time error; `trap` adds the call stack. The interpreter loop calls it,
+    /// and plan 033's machine code calls it for the instructions it does not translate.
+    #[inline(always)]
+    pub fn do_op(&mut self, op: Op) -> Result<(), String> {
+        match op {
+            Op::Const(i) => self.push(self.cur.chunk.consts[i as usize].clone()),
+            Op::Unit => self.push(Value::Unit),
+            Op::True => self.push(Value::Bool(true)),
+            Op::False => self.push(Value::Bool(false)),
+            Op::Load(s) => self.push(self.stack[self.cur.base + s as usize].clone()),
+            Op::Take(s) => {
+                let v = std::mem::replace(&mut self.stack[self.cur.base + s as usize], Value::Unit);
+                self.push(v);
+            }
+            Op::Store(s) => {
+                let v = self.pop();
+                self.stack[self.cur.base + s as usize] = v;
+            }
+            Op::Pop => {
+                self.pop();
+            }
+            Op::DropOperands => {
+                let operands = self.cur.base + self.cur.chunk.nlocals as usize;
+                self.stack[operands..self.cur.top].fill(Value::Unit);
+                self.cur.top = operands;
+            }
+            Op::Dup => self.push(self.stack[self.cur.top - 1].clone()),
+            // `I64`, the common case: checked 64-bit arithmetic on the top of the stack,
+            // without widening to 128 bits.
+            Op::Add(Num::I64)
+            | Op::Sub(Num::I64)
+            | Op::Mul(Num::I64)
+            | Op::Div(Num::I64)
+            | Op::Rem(Num::I64) => {
+                let b = self.pop().as_int();
+                let top = self.last_mut();
+                let a = top.as_int();
+                let which = match op {
+                    Op::Add(_) => Arith::Add,
+                    Op::Sub(_) => Arith::Sub,
+                    Op::Mul(_) => Arith::Mul,
+                    Op::Div(_) => Arith::Div,
+                    _ => Arith::Rem,
+                };
+                match i64_arith(which, a, b) {
+                    Ok(v) => *top = Value::Int(v),
+                    Err(m) => return Err(m.to_string()),
+                }
+            }
+            Op::Lt(Num::I64) | Op::Le(Num::I64) | Op::Gt(Num::I64) | Op::Ge(Num::I64) => {
+                let b = self.pop().as_int();
+                let top = self.last_mut();
+                let a = top.as_int();
+                *top = Value::Bool(match op {
+                    Op::Lt(_) => a < b,
+                    Op::Le(_) => a <= b,
+                    Op::Gt(_) => a > b,
+                    _ => a >= b,
+                });
+            }
+            // `F64` follows IEEE rules: no errors, so the top of the stack is updated in
+            // place.
+            Op::Add(Num::F64)
+            | Op::Sub(Num::F64)
+            | Op::Mul(Num::F64)
+            | Op::Div(Num::F64)
+            | Op::Rem(Num::F64) => {
+                let b = self.pop().as_f64();
+                let top = self.last_mut();
+                let a = top.as_f64();
+                let which = match op {
+                    Op::Add(_) => Arith::Add,
+                    Op::Sub(_) => Arith::Sub,
+                    Op::Mul(_) => Arith::Mul,
+                    Op::Div(_) => Arith::Div,
+                    _ => Arith::Rem,
+                };
+                *top = Value::F64(f64_arith(which, a, b));
+            }
+            Op::Add(n) | Op::Sub(n) | Op::Mul(n) | Op::Div(n) | Op::Rem(n) => {
+                let b = self.pop();
+                let a = self.pop();
+                let v = arith(op, n, &a, &b)?;
+                self.push(v);
+            }
+            Op::Neg(Num::I64) => {
+                let top = self.last_mut();
+                match i64_neg(top.as_int()) {
+                    Ok(v) => *top = Value::Int(v),
+                    Err(m) => return Err(m.to_string()),
+                }
+            }
+            Op::Neg(n) => {
+                let a = self.pop();
+                if n == Num::F64 {
+                    self.push(Value::F64(-a.as_f64()));
+                } else {
+                    let v = -wide(n, a.as_int());
+                    if !fits(n, v) {
+                        return Err(format!(
+                            "integer overflow: the result of `-` does not fit in {}",
+                            n.name()
+                        ));
+                    }
+                    self.push(Value::Int(narrow(n, v)));
+                }
+            }
+            Op::Lt(n) | Op::Le(n) | Op::Gt(n) | Op::Ge(n) => {
+                let b = self.pop();
+                let a = self.pop();
+                self.push(Value::Bool(compare(op, n, &a, &b)));
+            }
+            Op::Eq => {
+                let b = self.pop();
+                let a = self.pop();
+                self.push(Value::Bool(a == b));
+            }
+            Op::Ne => {
+                let b = self.pop();
+                let a = self.pop();
+                self.push(Value::Bool(a != b));
+            }
+            Op::Not => {
+                let a = self.pop();
+                self.push(Value::Bool(!a.as_bool()));
+            }
+            Op::Concat => {
+                let b = self.pop();
+                let a = self.pop();
+                let ((x, xa), (y, ya)) = (a.as_text_ascii(), b.as_text_ascii());
+                let mut s = String::with_capacity(x.len() + y.len());
+                s.push_str(x);
+                s.push_str(y);
+                self.push(Value::text_of(s, xa && ya));
+            }
+            Op::CompareText(rel) => {
+                let b = self.pop();
+                let a = self.pop();
+                // UTF-8 byte order is code point order.
+                let (x, y) = (a.as_text(), b.as_text());
+                self.push(Value::Bool(match rel {
+                    Rel::Lt => x < y,
+                    Rel::Le => x <= y,
+                    Rel::Gt => x > y,
+                    Rel::Ge => x >= y,
+                    Rel::Eq => x == y,
+                    Rel::Ne => x != y,
+                }));
+            }
+            Op::EqInt | Op::NeInt => {
+                let b = self.pop().as_int();
+                let top = self.last_mut();
+                let same = top.as_int() == b;
+                *top = Value::Bool(if op == Op::EqInt { same } else { !same });
+            }
+            Op::TagIsLocal { slot, tag } => {
+                let is = matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag);
+                self.push(Value::Bool(is));
+            }
+            Op::PayloadLocal { slot, index } => {
+                let v = match &self.stack[self.cur.base + slot as usize] {
+                    Value::Variant(_, Some(values)) => values[index as usize].clone(),
+                    other => panic!("payload of {other:?}; the checker should prevent this"),
+                };
+                self.push(v);
+            }
+            Op::FieldLocal { slot, index } => {
+                let v = match &self.stack[self.cur.base + slot as usize] {
+                    Value::Record(fields) => fields[index as usize].clone(),
+                    other => panic!("field of {other:?}; the checker should prevent this"),
+                };
+                self.push(v);
+            }
+            Op::AddLocal { slot, konst } => {
+                let k = self.cur.chunk.consts[konst as usize].as_int();
+                let local = &mut self.stack[self.cur.base + slot as usize];
+                match local.as_int().checked_add(k) {
+                    Some(v) => *local = Value::Int(v),
+                    None => {
+                        return Err(
+                            "integer overflow: the result of `+` does not fit in I64".to_string()
+                        );
+                    }
+                }
+            }
+            Op::I64Bin { op, dst, a, b } => {
+                let consts = &self.cur.chunk.consts;
+                let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
+                let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
+                match i64_arith(op, x, y) {
+                    Ok(v) => set_int(&mut self.stack[self.cur.base + dst as usize], v),
+                    Err(m) => return Err(m.to_string()),
+                }
+            }
+            Op::F64Bin { op, dst, a, b } => {
+                let consts = &self.cur.chunk.consts;
+                let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
+                let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
+                set_f64(
+                    &mut self.stack[self.cur.base + dst as usize],
+                    f64_arith(op, x, y),
+                );
+            }
+            Op::I64Neg { dst, a } => {
+                let x = num_at(&self.stack, self.cur.base, &self.cur.chunk.consts, a).as_int();
+                match i64_neg(x) {
+                    Ok(v) => set_int(&mut self.stack[self.cur.base + dst as usize], v),
+                    Err(m) => return Err(m.to_string()),
+                }
+            }
+            Op::F64Neg { dst, a } => {
+                let x = num_at(&self.stack, self.cur.base, &self.cur.chunk.consts, a).as_f64();
+                set_f64(&mut self.stack[self.cur.base + dst as usize], -x);
+            }
+            Op::MoveNum { dst, src } => {
+                match *num_at(&self.stack, self.cur.base, &self.cur.chunk.consts, src) {
+                    Value::Int(v) => set_int(&mut self.stack[self.cur.base + dst as usize], v),
+                    Value::F64(v) => set_f64(&mut self.stack[self.cur.base + dst as usize], v),
+                    ref other => panic!("moved {other:?}; the compiler moves only numbers"),
+                }
+            }
+            Op::FuncRef(func) => {
+                self.push(Value::Func(Func::new(Callee::Named(func), Vec::new())));
+            }
+            Op::MakeClosure { index, captures } => {
+                let held: Vec<Value> = self.take_top(captures as usize).collect();
+                let callee = Callee::Lambda {
+                    owner: self.cur.chunk.symbol,
+                    index,
+                };
+                self.push(Value::Func(Func::new(callee, held)));
+            }
+            Op::ListTakeAt => {
+                let at = self.cur.top - 3;
+                let index = self.stack[at + 1].as_int();
+                let Value::List(list) = &mut self.stack[at] else {
+                    panic!(
+                        "list_update of a value that is not a list; the checker should prevent this"
+                    );
+                };
+                let i = in_list(index, list.len())?;
+                let element = std::mem::replace(&mut list.make_mut()[i], Value::Unit);
+                self.push(element);
+            }
+            Op::ListPutAt => {
+                let value = self.pop();
+                let index = self.pop().as_int();
+                let Value::List(list) = self.last_mut() else {
+                    panic!(
+                        "list_update of a value that is not a list; the checker should prevent this"
+                    );
+                };
+                list.make_mut()[index as usize] = value;
+            }
+            Op::MapTakeAt => {
+                let f = self.pop();
+                let default = self.pop();
+                let key = Key(self.pop());
+                let value = match self.last_mut() {
+                    Value::Map(map) => match map.make_mut().value_mut(&key) {
+                        Some(slot) => std::mem::replace(slot, Value::Unit),
+                        None => default,
+                    },
+                    _ => panic!(
+                        "map_update of a value that is not a map; the checker should prevent this"
+                    ),
+                };
+                self.push(key.0);
+                self.push(f);
+                self.push(value);
+            }
+            Op::MapPutAt => {
+                let value = self.pop();
+                let key = Key(self.pop());
+                let Value::Map(map) = self.last_mut() else {
+                    panic!(
+                        "map_update of a value that is not a map; the checker should prevent this"
+                    );
+                };
+                map.make_mut().insert(key, value);
+            }
+            Op::CallExtern { func, argc, types } => {
+                self.count_step()?;
+                let kind = *self.externs[func as usize]
+                    .get_or_insert_with(|| resolve_extern(self.ws, func));
+                let from = self.cur.top - argc as usize;
+                self.scratch
+                    .extend(self.stack[from..self.cur.top].iter_mut().map(take_unit));
+                self.cur.top = from;
+                let types = self
+                    .cur
+                    .chunk
+                    .types
+                    .get(types as usize)
+                    .map_or(&[][..], |t| t);
+                let r = call_extern(
+                    self.ws,
+                    func,
+                    kind,
+                    &mut self.scratch,
+                    types,
+                    &mut *self.host,
+                );
+                self.scratch.clear();
+                self.push(r?);
+            }
+            Op::UpdateRecord { table, base_last } => {
+                let chunk = self.cur.chunk;
+                let positions = &chunk.updates[table as usize];
+                let n = positions.len();
+                let base = if base_last {
+                    self.pop()
+                } else {
+                    let at = self.cur.top - n - 1;
+                    std::mem::replace(&mut self.stack[at], Value::Unit)
+                };
+                let Value::Record(mut fields) = base else {
+                    panic!("record update of {base:?}; the checker should prevent this");
+                };
+                if fields.get_mut().is_none() {
+                    // Shared: change a copy.
+                    fields = Fields::from_exact(fields.iter().cloned());
+                }
+                let slots = fields.get_mut().expect("a new copy has one reference");
+                for (value, &pos) in self.take_top(n).zip(positions.iter()) {
+                    slots[pos as usize] = value;
+                }
+                if !base_last {
+                    self.pop();
+                }
+                self.push(Value::Record(fields));
+            }
+            Op::MakeRecord(n) => {
+                let fields = Fields::from_exact(self.take_top(n as usize));
+                self.push(Value::Record(fields));
+            }
+            Op::Field(i) => match self.pop() {
+                Value::Record(fields) => self.push(fields[i as usize].clone()),
+                other => panic!("field of {other:?}; the checker should prevent this"),
+            },
+            Op::TakeField { slot, field } => {
+                let v = match &mut self.stack[self.cur.base + slot as usize] {
+                    Value::Record(fields) => match fields.get_mut() {
+                        Some(values) => std::mem::replace(&mut values[field as usize], Value::Unit),
+                        None => fields[field as usize].clone(),
+                    },
+                    other => panic!("field of {other:?}; the checker should prevent this"),
+                };
+                self.push(v);
+            }
+            Op::MakeVariant { tag, n } => {
+                let v = if n == 0 {
+                    Value::Variant(tag, None)
+                } else {
+                    Value::Variant(tag, Some(Fields::from_exact(self.take_top(n as usize))))
+                };
+                self.push(v);
+            }
+            Op::TagIs(t) => {
+                let v = self.pop();
+                self.push(Value::Bool(matches!(v, Value::Variant(tag, _) if tag == t)));
+            }
+            Op::Payload(i) => match self.pop() {
+                Value::Variant(_, Some(values)) => self.push(values[i as usize].clone()),
+                other => panic!("payload of {other:?}; the checker should prevent this"),
+            },
+            Op::Trap(i) => return Err(self.cur.chunk.messages[i as usize].clone()),
+            Op::MakeList(n) => {
+                let items: Vec<Value> = self.take_top(n as usize).collect();
+                self.push(Value::List(items.into()));
+            }
+            Op::Index => {
+                let index = self.pop().as_int();
+                let list = self.pop();
+                let items = list.as_list();
+                let i = in_list(index, items.len())?;
+                self.push(items[i].clone());
+            }
+            Op::ListLen => {
+                let n = self.pop().as_list().len();
+                self.push(Value::Int(n as i64));
+            }
+            Op::Jump(_)
+            | Op::JumpNative(_)
+            | Op::JumpIfFalse(_)
+            | Op::JumpIfTrue(_)
+            | Op::JumpUnlessI64 { .. }
+            | Op::JumpUnlessTag { .. }
+            | Op::JumpUnlessI64L { .. }
+            | Op::JumpUnlessF64L { .. }
+            | Op::Call { .. }
+            | Op::CallValue(_)
+            | Op::Return => unreachable!("{op:?} changes control flow; do_op does not run it"),
+        }
+        Ok(())
     }
 }
 
@@ -1661,5 +1691,97 @@ pub fn find_entry(ws: &Workspace, spec: Option<&str>) -> Result<SymbolId, String
             ws.qualified_name(id)
         )),
         _ => Err(format!("`{}` is not a function", ws.qualified_name(id))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::LiveHost;
+
+    /// Runs `t.main` one instruction at a time, as `Machine::run` does, and checks after
+    /// every return to a caller that no slot above the caller's operands holds a value.
+    /// Returns the result and how many such returns ran.
+    fn run_checking_returns(src: &str) -> (Result<Value, Trap>, usize) {
+        let ws = Workspace::build(vec![("t.rift".to_string(), src.to_string())], 1).0;
+        let entry = ws.lookup("t", "main").expect("the program defines t.main");
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let mut m = Machine::new(&ws, entry, Vec::new(), &mut host, Limits::default()).unwrap();
+        let mut returns = 0;
+        loop {
+            let op = m.chunk().code[m.pc()];
+            m.set_pc(m.pc() + 1);
+            let done = match op {
+                Op::Jump(t) => m.jump(t),
+                Op::JumpNative(t) => m.jump_native(t),
+                Op::JumpIfFalse(t)
+                | Op::JumpIfTrue(t)
+                | Op::JumpUnlessI64 { target: t, .. }
+                | Op::JumpUnlessTag { target: t, .. }
+                | Op::JumpUnlessI64L { target: t, .. }
+                | Op::JumpUnlessF64L { target: t, .. } => {
+                    if m.branch(op) {
+                        m.set_pc(t as usize);
+                    }
+                    Ok(())
+                }
+                Op::Call { func, argc } => m.call(func, argc),
+                Op::CallValue(argc) => m.call_value(argc),
+                Op::Return => {
+                    let callee_base = m.cur.base;
+                    match m.ret() {
+                        Ok(Some(v)) => return (Ok(v), returns),
+                        Ok(None) => {
+                            returns += 1;
+                            assert!(m.cur.top <= callee_base + 1);
+                            assert!(
+                                m.stack[m.cur.top..]
+                                    .iter()
+                                    .all(|v| matches!(v, Value::Unit)),
+                                "a slot above the caller's operands holds a value after a return"
+                            );
+                            Ok(())
+                        }
+                        Err(message) => Err(message),
+                    }
+                }
+                _ => m.do_op(op),
+            };
+            if let Err(message) = done {
+                return (Err(m.trap(message)), returns);
+            }
+        }
+    }
+
+    #[test]
+    fn a_return_releases_the_operands_a_try_leaves_below_the_result() {
+        // The failed `?` in `h` returns with a list and a text still on the stack.
+        let src = "module t
+
+function g(x: I64) -> Result<I64, Text> {
+  if x > 2 {
+    return Err(\"too big\")
+  }
+  return Ok(x)
+}
+
+function f(xs: List<I64>, s: Text, n: I64) -> I64 {
+  return list_length<I64>(xs) + text_length(s) + n
+}
+
+function h(x: I64) -> Result<I64, Text> {
+  const xs = [x, x, x]
+  return Ok(f(xs, \"ab\" + text_of_int(x), g(x)?))
+}
+
+function main() -> Result<I64, Text> {
+  const a = h(1)?
+  return h(a + 1)
+}
+";
+        let (result, returns) = run_checking_returns(src);
+        assert_eq!(result, Ok(Value::variant(1, vec![Value::text("too big")])));
+        assert!(returns >= 5, "only {returns} returns ran");
     }
 }

@@ -1,5 +1,6 @@
 //! The interpreter's run state and its instructions as methods (plan 032): every chunk
-//! has its operand depths.
+//! has its operand depths, and a program driven one instruction at a time through the
+//! `Machine` methods ends the same way as `vm::run`.
 
 mod common;
 
@@ -8,7 +9,7 @@ use rift::compile::{Chunk, Op};
 use rift::host::LiveHost;
 use rift::store::Workspace;
 use rift::value::Value;
-use rift::vm::{self, Limits, Trap};
+use rift::vm::{self, Limits, Machine, Trap};
 
 /// Every `.rift` file under `dir`, at any depth.
 fn rift_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
@@ -145,4 +146,190 @@ fn a_failed_try_with_a_pending_list_runs_the_ensures_checks_with_no_operands() {
         run_main(&ws).unwrap_err().message,
         "`ensures list_length<I64>(xs) == 0` failed"
     );
+}
+
+/// Runs `t.main` the way plan 033's machine code will: the test fetches each instruction,
+/// follows jumps itself, and calls `do_op` or a control-flow method of `Machine`.
+/// Returns the result and every instruction that ran.
+fn drive(ws: &Workspace) -> (Result<Value, Trap>, Vec<Op>) {
+    let entry = ws.lookup("t", "main").expect("test programs define t.main");
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let mut ran = Vec::new();
+    let mut m = match Machine::new(ws, entry, Vec::new(), &mut host, Limits::default()) {
+        Ok(m) => m,
+        Err(trap) => return (Err(trap), ran),
+    };
+    loop {
+        let op = m.chunk().code[m.pc()];
+        ran.push(op);
+        m.set_pc(m.pc() + 1);
+        let done = match op {
+            Op::Jump(t) => m.jump(t),
+            Op::JumpNative(t) => m.jump_native(t),
+            Op::JumpIfFalse(t)
+            | Op::JumpIfTrue(t)
+            | Op::JumpUnlessI64 { target: t, .. }
+            | Op::JumpUnlessTag { target: t, .. }
+            | Op::JumpUnlessI64L { target: t, .. }
+            | Op::JumpUnlessF64L { target: t, .. } => {
+                if m.branch(op) {
+                    m.set_pc(t as usize);
+                }
+                Ok(())
+            }
+            Op::Call { func, argc } => m.call(func, argc),
+            Op::CallValue(argc) => m.call_value(argc),
+            Op::Return => match m.ret() {
+                Ok(Some(v)) => return (Ok(v), ran),
+                Ok(None) => Ok(()),
+                Err(message) => Err(message),
+            },
+            _ => m.do_op(op),
+        };
+        if let Err(message) = done {
+            return (Err(m.trap(message)), ran);
+        }
+    }
+}
+
+const MIXED: &str = "module t
+
+type Point = record {
+  x: I64
+  y: I64
+}
+
+function add(a: I64, b: I64) -> I64 {
+  return a + b
+}
+
+function main() -> I64 {
+  var p = Point { x: 0, y: 5 }
+  var items: List<I64> = []
+  const scale = 3
+  const times = fn(v: I64) -> I64 {
+    return v * scale
+  }
+  for i in list_range(0, 10) {
+    p = Point { ..p, x: add(p.x, times(i)) }
+    items = list_push<I64>(items, p.x)
+  }
+  var total = 0
+  var k = 0
+  while k < list_length<I64>(items) {
+    total = total + items[k]
+    k = k + 1
+  }
+  return total + p.y
+}
+";
+
+#[test]
+fn a_program_driven_one_instruction_at_a_time_matches_run() {
+    let ws = workspace(MIXED);
+    let (driven, ran) = drive(&ws);
+    // x after pass i is 3 * (0 + ... + i); the ten items sum to 3 * 165, plus y.
+    assert_eq!(driven, Ok(Value::Int(500)));
+    assert_eq!(driven, run_main(&ws));
+    for (what, seen) in [
+        ("a call", ran.iter().any(|o| matches!(o, Op::Call { .. }))),
+        (
+            "a call of a function value",
+            ran.iter().any(|o| matches!(o, Op::CallValue(_))),
+        ),
+        (
+            "a function value",
+            ran.iter().any(|o| matches!(o, Op::MakeClosure { .. })),
+        ),
+        (
+            "a record update",
+            ran.iter().any(|o| matches!(o, Op::UpdateRecord { .. })),
+        ),
+        (
+            "a list",
+            ran.iter().any(|o| matches!(o, Op::MakeList(_) | Op::Index)),
+        ),
+        (
+            "a backward jump",
+            ran.iter()
+                .any(|o| matches!(o, Op::Jump(_) | Op::JumpNative(_))),
+        ),
+    ] {
+        assert!(seen, "the program ran no instruction for {what}");
+    }
+}
+
+#[test]
+fn a_run_time_error_three_calls_deep_gives_the_same_trap_as_run() {
+    let ws = workspace(
+        "module t
+
+function c(xs: List<I64>, i: I64) -> I64 {
+  return xs[i]
+}
+
+function b(xs: List<I64>, i: I64) -> I64 {
+  return c(xs, i + 1) + 1
+}
+
+function a(xs: List<I64>) -> I64 {
+  return b(xs, 5) * 2
+}
+
+function main() -> I64 {
+  return a([1, 2, 3])
+}
+",
+    );
+    let (driven, _) = drive(&ws);
+    let trap = driven.unwrap_err();
+    assert_eq!(trap.message, "index 6 is outside the list (length 3)");
+    assert_eq!(trap.frames.len(), 4);
+    assert_eq!(Err(trap), run_main(&ws));
+}
+
+#[test]
+fn a_try_inside_an_argument_list_returns_and_drops_the_pending_list() {
+    let ws = workspace(
+        "module t
+
+function g(x: I64) -> Result<I64, Text> {
+  if x > 2 {
+    return Err(\"too big: \" + text_of_int(x))
+  }
+  return Ok(x)
+}
+
+function f(xs: List<I64>, n: I64) -> I64 {
+  return list_length<I64>(xs) + n
+}
+
+function h(x: I64) -> Result<I64, Text> {
+  const xs = [x, x, x]
+  return Ok(f(xs, g(x)?))
+}
+
+function main() -> Result<I64, Text> {
+  const a = h(1)?
+  return h(a + 3)
+}
+",
+    );
+    let h = ws.chunk_ref(ws.lookup("t", "h").unwrap()).unwrap();
+    let returns: Vec<u16> = h
+        .code
+        .iter()
+        .zip(h.depths.before.iter())
+        .filter(|(op, _)| **op == Op::Return)
+        .map(|(_, &d)| d)
+        .collect();
+    assert!(
+        returns.iter().any(|&d| d >= 2),
+        "a Return in h sees the pending list below the error: {returns:?}"
+    );
+    let (driven, _) = drive(&ws);
+    let expected = Value::variant(1, vec![Value::text("too big: 7")]);
+    assert_eq!(driven, Ok(expected));
+    assert_eq!(driven, run_main(&ws));
 }
