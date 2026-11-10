@@ -828,13 +828,19 @@ pub fn run(
             stack.pop().expect("the compiler keeps the stack balanced")
         };
     }
+    // Counts one step. A program runs without end only through a backward jump or a
+    // call, so those are the only places that count.
+    macro_rules! count_step {
+        () => {
+            steps += 1;
+            if steps > max_steps {
+                fail!(format!("the program ran more than {max_steps} steps"));
+            }
+        };
+    }
     loop {
         let op = cur.chunk.code[cur.pc];
         cur.pc += 1;
-        steps += 1;
-        if steps > max_steps {
-            fail!(format!("the program ran more than {max_steps} steps"));
-        }
         match op {
             Op::Const(i) => stack.push(cur.chunk.consts[i as usize].clone()),
             Op::Unit => stack.push(Value::Unit),
@@ -999,7 +1005,14 @@ pub fn run(
                 let same = top.as_int() == b;
                 *top = Value::Bool(if op == Op::EqInt { same } else { !same });
             }
-            Op::Jump(t) => cur.pc = t as usize,
+            Op::Jump(t) => {
+                // Only a loop's `Jump` goes backward: the compiler patches every other
+                // jump to a later instruction.
+                if (t as usize) < cur.pc {
+                    count_step!();
+                }
+                cur.pc = t as usize;
+            }
             Op::JumpIfFalse(t) => {
                 if !pop!().as_bool() {
                     cur.pc = t as usize;
@@ -1011,6 +1024,7 @@ pub fn run(
                 }
             }
             Op::Call { func, argc } => {
+                count_step!();
                 if frames.len() + 1 >= MAX_FRAMES {
                     fail!(format!(
                         "stack overflow: more than {MAX_FRAMES} nested calls"
@@ -1132,6 +1146,7 @@ pub fn run(
                 stack.push(Value::Func(Func::new(callee, held)));
             }
             Op::CallValue(argc) => {
+                count_step!();
                 if frames.len() + 1 >= MAX_FRAMES {
                     fail!(format!(
                         "stack overflow: more than {MAX_FRAMES} nested calls"
@@ -1172,6 +1187,7 @@ pub fn run(
                 frames.push(std::mem::replace(&mut cur, callee));
             }
             Op::CallExtern { func, argc, types } => {
+                count_step!();
                 let kind = *externs[func as usize].get_or_insert_with(|| resolve_extern(ws, func));
                 let from = stack.len() - argc as usize;
                 scratch.extend(stack.drain(from..));

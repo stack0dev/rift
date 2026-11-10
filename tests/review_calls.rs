@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use rift::compile::Op;
 use rift::host::LiveHost;
 use rift::store::Workspace;
 use rift::value::Value;
@@ -401,7 +402,6 @@ fn a_long_for_loop_stops_at_a_small_step_limit() {
 }
 
 #[test]
-#[ignore = "the step limit counts every instruction until step 3 of plan 027"]
 fn straight_line_code_is_not_stopped_by_a_small_step_limit() {
     let mut body = String::from("function main() -> Unit\neffects { io }\n{\n  var n = 0\n");
     for _ in 0..5000 {
@@ -411,4 +411,67 @@ fn straight_line_code_is_not_stopped_by_a_small_step_limit() {
     let (_, out, result) = run_with(&program(&body), steps(10));
     result.unwrap();
     assert_eq!(out, "5000\n");
+}
+
+#[test]
+fn only_a_loop_jumps_backward() {
+    // The interpreter counts a step at a backward `Jump` and at a call, so a program
+    // that runs without end must pass one of them. That holds only while every other
+    // jump goes forward.
+    let src = program(
+        "function pick(n: I64) -> Option<I64>
+{
+  if n > 2 {
+    return Some(n)
+  }
+  return None
+}
+
+function main() -> Unit
+{
+  var i = 0
+  while i < 10 {
+    i = i + 1
+    if i == 3 {
+      continue
+    }
+    match pick(i) {
+      Some(v) => {
+        if v > 7 {
+          break
+        }
+      }
+      None => {}
+    }
+    for x in [1, 2, 3] {
+      if x == 2 && i > 1 || x == 3 {
+        continue
+      }
+    }
+  }
+}
+",
+    );
+    let ws = build(&[("t.rift", &src)]);
+    let mut checked = 0;
+    for id in 0..ws.headers.len() as u32 {
+        let Some(chunk) = ws.chunk(id) else { continue };
+        for (at, op) in chunk.code.iter().enumerate() {
+            let target = match *op {
+                Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => t,
+                Op::JumpUnlessI64 { target, .. }
+                | Op::JumpUnlessTag { target, .. }
+                | Op::JumpUnlessI64L { target, .. }
+                | Op::JumpUnlessF64L { target, .. } => target,
+                _ => continue,
+            };
+            checked += 1;
+            assert!(
+                target as usize > at,
+                "{} jumps backward at {at}",
+                ws.qualified_name(id)
+            );
+        }
+    }
+    assert!(checked > 20, "{checked}");
 }
