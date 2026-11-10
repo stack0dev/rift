@@ -107,7 +107,7 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     Ok(func)
 }
 
-/// The index of each function value of `f`, the one its bytecode has in `Chunk::lambdas`.
+/// The index of each function value of `f`, the same index its bytecode has.
 /// The bytecode compiler numbers them in the order it compiles them: the `requires`
 /// lines, the body, then the `ensures` lines, each in written order, a function value
 /// before the ones written inside it. The function values of `example` lines come after
