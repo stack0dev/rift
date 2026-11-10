@@ -397,6 +397,36 @@ fn every_step_limit_from_1_to_300_agrees_on_nested_loops() {
     }
 }
 
+/// A loop over 12 `I64` and 12 `F64` locals, more than native code keeps in
+/// registers, so some slots stay in memory.
+fn many_slots_program() -> String {
+    let mut body = String::new();
+    for i in 0..12 {
+        body.push_str(&format!("  var a{i} = {i}\n  var f{i} = {i}.5\n"));
+    }
+    body.push_str("  var n = 0\n  while n < 50 {\n");
+    for i in 0..12 {
+        let j = (i + 1) % 12;
+        body.push_str(&format!("    a{i} = a{j} + {i}\n"));
+        body.push_str(&format!("    f{i} = f{j} * 0.5\n    f{i} = f{i} + 1.0\n"));
+    }
+    body.push_str("    n = n + 1\n  }\n");
+    for i in 0..12 {
+        body.push_str(&format!(
+            "  print(text_of_int(a{i}))\n  print(text_of_f64(f{i}))\n"
+        ));
+    }
+    program(&format!(
+        "function main() -> Unit\neffects {{ io }}\n{{\n{body}}}\n"
+    ))
+}
+
+#[test]
+fn a_loop_with_more_slots_than_registers_agrees() {
+    let o = agree(&many_slots_program(), None);
+    assert_eq!(o.result, Ok("Unit".into()));
+}
+
 #[test]
 fn the_fixed_programs_run_as_native_code() {
     let mut fixed = vec![
@@ -405,6 +435,7 @@ fn the_fixed_programs_run_as_native_code() {
         program(NESTED),
         program(BREAK),
         DEEP.to_string(),
+        many_slots_program(),
     ];
     fixed.extend(["<", "<=", ">", ">=", "==", "!="].map(nan_program));
     fixed.extend(overflow_programs().into_iter().map(|(src, _)| src));

@@ -252,10 +252,14 @@ fn compile(
         .enumerate()
         .map(|(i, s)| (s.slot, i as u32))
         .collect();
+    let (xregs, dregs) = assign_registers(ops, start, &slots);
     let mut g = Gen {
         a: Asm::new(),
         consts,
+        slots: &slots,
         index,
+        xregs,
+        dregs,
         start,
         end,
         labels: Vec::new(),
@@ -263,10 +267,73 @@ fn compile(
     };
     g.labels = (start..=end).map(|_| g.a.label()).collect();
     g.body(ops);
-    Some((slots, g.finish()?))
+    let code = g.finish()?;
+    Some((slots, code))
 }
 
-// Registers. The code calls nothing, so it uses only registers a call may change.
+/// The local slots instruction `op` reads or writes.
+fn slots_of(op: &Op) -> Vec<u32> {
+    let local = |s: Src| (!s.is_const()).then_some(s.index() as u32);
+    match *op {
+        Op::I64Bin { dst, a, b, .. } | Op::F64Bin { dst, a, b, .. } => {
+            [Some(dst as u32), local(a), local(b)]
+                .into_iter()
+                .flatten()
+                .collect()
+        }
+        Op::I64Neg { dst, a } | Op::F64Neg { dst, a } | Op::MoveNum { dst, src: a } => {
+            [Some(dst as u32), local(a)].into_iter().flatten().collect()
+        }
+        Op::JumpUnlessI64L { a, b, .. } | Op::JumpUnlessF64L { a, b, .. } => {
+            [local(a), local(b)].into_iter().flatten().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Picks the slots that live in registers for the whole loop: the most used `I64`
+/// slots in `SLOT_X` and the most used `F64` slots in `SLOT_D`. A use inside a nested
+/// loop counts more than a use outside it.
+fn assign_registers(
+    ops: &[Op],
+    start: usize,
+    slots: &[Slot],
+) -> (HashMap<u32, X>, HashMap<u32, D>) {
+    // How many loops inside the range hold each instruction.
+    let mut depth = vec![0u32; ops.len()];
+    for (j, op) in ops.iter().enumerate() {
+        if let Op::Jump(t) = *op
+            && (t as usize) >= start
+            && (t as usize) - start < j
+        {
+            for d in &mut depth[(t as usize) - start..=j] {
+                *d += 1;
+            }
+        }
+    }
+    let mut uses: HashMap<u32, u64> = HashMap::new();
+    for (op, &d) in ops.iter().zip(&depth) {
+        let weight = 1u64 << (3 * d.min(10));
+        for slot in slots_of(op) {
+            *uses.entry(slot).or_default() += weight;
+        }
+    }
+    let ranked = |kind: Kind| {
+        let mut of_kind: Vec<u32> = slots
+            .iter()
+            .filter(|s| s.kind == kind)
+            .map(|s| s.slot)
+            .collect();
+        of_kind.sort_by_key(|s| (std::cmp::Reverse(uses.get(s).copied().unwrap_or(0)), *s));
+        of_kind
+    };
+    let xregs = ranked(Kind::I64).into_iter().zip(SLOT_X).collect();
+    let dregs = ranked(Kind::F64).into_iter().zip(SLOT_D).collect();
+    (xregs, dregs)
+}
+
+// Registers. The slots in registers use callee-saved registers, which the code saves
+// at entry and restores at exit; everything else uses registers a call may change.
 /// The slot array.
 const BASE: X = X(9);
 /// The steps the code may still count.
@@ -281,12 +348,21 @@ const T3: X = X(15);
 const F0: D = D(0);
 const F1: D = D(1);
 const F2: D = D(2);
+/// The registers that hold `I64` slots.
+const SLOT_X: [X; 8] = [X(19), X(20), X(21), X(22), X(23), X(24), X(25), X(26)];
+/// The registers that hold `F64` slots.
+const SLOT_D: [D; 8] = [D(8), D(9), D(10), D(11), D(12), D(13), D(14), D(15)];
 
 struct Gen<'a> {
     a: Asm,
     consts: &'a [Value],
+    slots: &'a [Slot],
     /// Each slot's position in the slot array.
     index: HashMap<u32, u32>,
+    /// The `I64` slots that live in registers.
+    xregs: HashMap<u32, X>,
+    /// The `F64` slots that live in registers.
+    dregs: HashMap<u32, D>,
     start: usize,
     end: usize,
     /// The label of each instruction in the range.
@@ -356,39 +432,103 @@ impl Gen<'_> {
         }
     }
 
-    fn load_x(&mut self, s: Src, r: X) {
-        if s.is_const() {
-            self.a.mov_imm(r, const_bits(&self.consts[s.index()]));
-        } else {
-            let i = self.at(s.index() as u16);
-            self.a.ldr_x(r, BASE, i);
-        }
+    fn kind(&self, slot: u16) -> Kind {
+        self.slots[self.at(slot) as usize].kind
     }
 
-    fn load_d(&mut self, s: Src, r: D) {
+    /// The register that holds `I64` operand `s`: the slot's own register, or
+    /// `scratch` after loading the value into it.
+    fn x_of(&mut self, s: Src, scratch: X) -> X {
+        if s.is_const() {
+            self.a.mov_imm(scratch, const_bits(&self.consts[s.index()]));
+            return scratch;
+        }
+        let slot = s.index() as u32;
+        if let Some(&r) = self.xregs.get(&slot) {
+            return r;
+        }
+        let i = self.index[&slot];
+        self.a.ldr_x(scratch, BASE, i);
+        scratch
+    }
+
+    /// The register that holds `F64` operand `s`, as `x_of` does for `I64`.
+    fn d_of(&mut self, s: Src, scratch: D) -> D {
         if s.is_const() {
             self.a.mov_imm(T3, const_bits(&self.consts[s.index()]));
-            self.a.fmov_from_x(r, T3);
-        } else {
-            let i = self.at(s.index() as u16);
-            self.a.ldr_d(r, BASE, i);
+            self.a.fmov_from_x(scratch, T3);
+            return scratch;
+        }
+        let slot = s.index() as u32;
+        if let Some(&r) = self.dregs.get(&slot) {
+            return r;
+        }
+        let i = self.index[&slot];
+        self.a.ldr_d(scratch, BASE, i);
+        scratch
+    }
+
+    /// Writes the `I64` in `r` to slot `dst`.
+    fn put_x(&mut self, dst: u16, r: X) {
+        match self.xregs.get(&(dst as u32)) {
+            Some(&own) if own == r => {}
+            Some(&own) => self.a.mov(own, r),
+            None => {
+                let i = self.at(dst);
+                self.a.str_x(r, BASE, i);
+            }
         }
     }
 
-    fn store_x(&mut self, dst: u16, r: X) {
-        let i = self.at(dst);
-        self.a.str_x(r, BASE, i);
+    /// Writes the `F64` in `r` to slot `dst`.
+    fn put_d(&mut self, dst: u16, r: D) {
+        match self.dregs.get(&(dst as u32)) {
+            Some(&own) if own == r => {}
+            Some(&own) => self.a.fmov(own, r),
+            None => {
+                let i = self.at(dst);
+                self.a.str_d(r, BASE, i);
+            }
+        }
     }
 
-    fn store_d(&mut self, dst: u16, r: D) {
-        let i = self.at(dst);
-        self.a.str_d(r, BASE, i);
+    /// Where to compute an `F64` result for `dst`: its own register, or `F2`. `F64`
+    /// arithmetic never stops the program, so it can write the slot's register at once.
+    fn result_d(&self, dst: u16) -> D {
+        self.dregs.get(&(dst as u32)).copied().unwrap_or(F2)
+    }
+
+    /// How many register pairs the entry saves, for `I64` and for `F64` slots.
+    fn saved_pairs(&self) -> (u8, u8) {
+        (
+            self.xregs.len().div_ceil(2) as u8,
+            self.dregs.len().div_ceil(2) as u8,
+        )
     }
 
     fn body(&mut self, ops: &[Op]) {
+        let (xpairs, dpairs) = self.saved_pairs();
+        for p in 0..xpairs {
+            self.a.push_x(X(19 + 2 * p), X(20 + 2 * p));
+        }
+        for p in 0..dpairs {
+            self.a.push_d(D(8 + 2 * p), D(9 + 2 * p));
+        }
         self.a.mov(BASE, X(0));
         self.a.mov(BUDGET, X(1));
         self.a.mov(START_BUDGET, X(1));
+        let mut held: Vec<(u32, X)> = self.xregs.iter().map(|(&s, &r)| (s, r)).collect();
+        held.sort_by_key(|&(s, _)| s);
+        for (slot, r) in held {
+            let i = self.index[&slot];
+            self.a.ldr_x(r, BASE, i);
+        }
+        let mut held: Vec<(u32, D)> = self.dregs.iter().map(|(&s, &r)| (s, r)).collect();
+        held.sort_by_key(|&(s, _)| s);
+        for (slot, r) in held {
+            let i = self.index[&slot];
+            self.a.ldr_d(r, BASE, i);
+        }
         for (i, &op) in ops.iter().enumerate() {
             let k = self.start + i;
             let here = self.labels[i];
@@ -402,44 +542,52 @@ impl Gen<'_> {
         match op {
             Op::I64Bin { op, dst, a, b } => self.i64_bin(k, op, dst, a, b),
             Op::F64Bin { op, dst, a, b } => {
-                self.load_d(a, F0);
-                self.load_d(b, F1);
+                let x = self.d_of(a, F0);
+                let y = self.d_of(b, F1);
+                let r = self.result_d(dst);
                 match op {
-                    Arith::Add => self.a.fadd(F2, F0, F1),
-                    Arith::Sub => self.a.fsub(F2, F0, F1),
-                    Arith::Mul => self.a.fmul(F2, F0, F1),
-                    Arith::Div => self.a.fdiv(F2, F0, F1),
+                    Arith::Add => self.a.fadd(r, x, y),
+                    Arith::Sub => self.a.fsub(r, x, y),
+                    Arith::Mul => self.a.fmul(r, x, y),
+                    Arith::Div => self.a.fdiv(r, x, y),
                     Arith::Rem => unreachable!("`slot_kinds` rejects an F64 remainder"),
                 }
-                self.store_d(dst, F2);
+                self.put_d(dst, r);
             }
             Op::I64Neg { dst, a } => {
                 let fail = self.exit(k);
-                self.load_x(a, T0);
-                self.a.negs(T2, T0);
+                let x = self.x_of(a, T0);
+                self.a.negs(T2, x);
                 self.a.b_cond(Cond::Vs, fail);
-                self.store_x(dst, T2);
+                self.put_x(dst, T2);
             }
             Op::F64Neg { dst, a } => {
-                self.load_d(a, F0);
-                self.a.fneg(F2, F0);
-                self.store_d(dst, F2);
+                let x = self.d_of(a, F0);
+                let r = self.result_d(dst);
+                self.a.fneg(r, x);
+                self.put_d(dst, r);
             }
-            Op::MoveNum { dst, src } => {
-                self.load_x(src, T0);
-                self.store_x(dst, T0);
-            }
+            Op::MoveNum { dst, src } => match self.kind(dst) {
+                Kind::I64 => {
+                    let r = self.x_of(src, T0);
+                    self.put_x(dst, r);
+                }
+                Kind::F64 => {
+                    let r = self.d_of(src, F0);
+                    self.put_d(dst, r);
+                }
+            },
             Op::JumpUnlessI64L { rel, a, b, target } => {
-                self.load_x(a, T0);
-                self.load_x(b, T1);
-                self.a.cmp(T0, T1);
+                let x = self.x_of(a, T0);
+                let y = self.x_of(b, T1);
+                self.a.cmp(x, y);
                 let to = self.target(target as usize);
                 self.a.b_cond(unless_i64(rel), to);
             }
             Op::JumpUnlessF64L { rel, a, b, target } => {
-                self.load_d(a, F0);
-                self.load_d(b, F1);
-                self.a.fcmp(F0, F1);
+                let x = self.d_of(a, F0);
+                let y = self.d_of(b, F1);
+                self.a.fcmp(x, y);
                 let to = self.target(target as usize);
                 self.a.b_cond(unless_f64(rel), to);
             }
@@ -449,24 +597,25 @@ impl Gen<'_> {
     }
 
     /// `dst = a op b` on `I64`. Exits at `k`, with nothing written, where the
-    /// interpreter would stop the program.
+    /// interpreter would stop the program. The result goes to `T2` first, so a slot's
+    /// register keeps its value when the code exits.
     fn i64_bin(&mut self, k: usize, op: Arith, dst: u16, a: Src, b: Src) {
         let fail = self.exit(k);
-        self.load_x(a, T0);
-        self.load_x(b, T1);
+        let x = self.x_of(a, T0);
+        let y = self.x_of(b, T1);
         match op {
             Arith::Add => {
-                self.a.adds(T2, T0, T1);
+                self.a.adds(T2, x, y);
                 self.a.b_cond(Cond::Vs, fail);
             }
             Arith::Sub => {
-                self.a.subs(T2, T0, T1);
+                self.a.subs(T2, x, y);
                 self.a.b_cond(Cond::Vs, fail);
             }
             Arith::Mul => {
                 // The product fits when its high half is the sign of its low half.
-                self.a.mul(T2, T0, T1);
-                self.a.smulh(T3, T0, T1);
+                self.a.mul(T2, x, y);
+                self.a.smulh(T3, x, y);
                 self.a.asr(T1, T2, 63);
                 self.a.cmp(T3, T1);
                 self.a.b_cond(Cond::Ne, fail);
@@ -479,27 +628,27 @@ impl Gen<'_> {
                     }
                     Some(-1) => {
                         // Only the smallest `I64` has no quotient by -1.
-                        self.a.negs(XZR, T0);
+                        self.a.negs(XZR, x);
                         self.a.b_cond(Cond::Vs, fail);
                     }
                     Some(_) => {}
                     None => {
                         let fits = self.a.label();
-                        self.a.cbz(T1, fail);
-                        self.a.cmn_imm(T1, 1);
+                        self.a.cbz(y, fail);
+                        self.a.cmn_imm(y, 1);
                         self.a.b_cond(Cond::Ne, fits);
-                        self.a.negs(XZR, T0);
+                        self.a.negs(XZR, x);
                         self.a.b_cond(Cond::Vs, fail);
                         self.a.bind(fits);
                     }
                 }
-                self.a.sdiv(T2, T0, T1);
+                self.a.sdiv(T2, x, y);
                 if op == Arith::Rem {
-                    self.a.msub(T2, T2, T1, T0);
+                    self.a.msub(T2, T2, y, x);
                 }
             }
         }
-        self.store_x(dst, T2);
+        self.put_x(dst, T2);
     }
 
     /// An unconditional jump at `k` to `t`. A backward jump counts a step, as in the
@@ -538,7 +687,29 @@ impl Gen<'_> {
             self.a.b(common);
         }
         self.a.bind(common);
+        // The slot array gets the value of each written slot that lives in a register.
+        let mut back: Vec<(u32, u32)> = self
+            .slots
+            .iter()
+            .filter(|s| s.written)
+            .map(|s| (s.slot, self.index[&s.slot]))
+            .collect();
+        back.sort();
+        for (slot, i) in back {
+            if let Some(&r) = self.xregs.get(&slot) {
+                self.a.str_x(r, BASE, i);
+            } else if let Some(&r) = self.dregs.get(&slot) {
+                self.a.str_d(r, BASE, i);
+            }
+        }
         self.a.subs(X(1), START_BUDGET, BUDGET);
+        let (xpairs, dpairs) = self.saved_pairs();
+        for p in (0..dpairs).rev() {
+            self.a.pop_d(D(8 + 2 * p), D(9 + 2 * p));
+        }
+        for p in (0..xpairs).rev() {
+            self.a.pop_x(X(19 + 2 * p), X(20 + 2 * p));
+        }
         self.a.ret();
         self.a.finish()
     }

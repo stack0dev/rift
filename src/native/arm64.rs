@@ -1,7 +1,7 @@
 //! An arm64 encoder for the instructions that native loops use. Each method appends one
 //! 32-bit instruction word. Branches name a `Label`, and `finish` writes their offsets.
 
-/// A 64-bit general register. Register 31 is `xzr`.
+/// A 64-bit general register. Register 31 is `xzr` or `sp`, by instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct X(pub u8);
 
@@ -10,6 +10,7 @@ pub struct X(pub u8);
 pub struct D(pub u8);
 
 pub const XZR: X = X(31);
+const SP: X = X(31);
 
 /// A branch condition, by its 4-bit code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +127,26 @@ impl Asm {
         self.put(0xFD00_0000 | index << 10 | x(rn) << 5 | d(dt));
     }
 
+    /// `stp r1, r2, [sp, #-16]!`.
+    pub fn push_x(&mut self, r1: X, r2: X) {
+        self.put(0xA9BF_0000 | x(r2) << 10 | x(SP) << 5 | x(r1));
+    }
+
+    /// `ldp r1, r2, [sp], #16`.
+    pub fn pop_x(&mut self, r1: X, r2: X) {
+        self.put(0xA8C1_0000 | x(r2) << 10 | x(SP) << 5 | x(r1));
+    }
+
+    /// `stp d1, d2, [sp, #-16]!`.
+    pub fn push_d(&mut self, d1: D, d2: D) {
+        self.put(0x6DBF_0000 | d(d2) << 10 | x(SP) << 5 | d(d1));
+    }
+
+    /// `ldp d1, d2, [sp], #16`.
+    pub fn pop_d(&mut self, d1: D, d2: D) {
+        self.put(0x6CC1_0000 | d(d2) << 10 | x(SP) << 5 | d(d1));
+    }
+
     // ---- Moves ----
 
     /// `movz rd, #imm, lsl #(16*hw)`.
@@ -156,6 +177,11 @@ impl Asm {
     /// `mov rd, rm`, which is `orr rd, xzr, rm`.
     pub fn mov(&mut self, rd: X, rm: X) {
         self.put(0xAA00_03E0 | x(rm) << 16 | x(rd));
+    }
+
+    /// `fmov dd, dn`.
+    pub fn fmov(&mut self, dd: D, dn: D) {
+        self.put(0x1E60_4000 | d(dn) << 5 | d(dd));
     }
 
     /// `fmov dd, xn`: the bits of `xn` into `dd`.
@@ -306,6 +332,20 @@ mod tests {
         assert_eq!(one(|a| a.fmov_from_x(D(31), X(28))), [0x9e67039f]); // fmov d31, x28
         assert_eq!(one(|a| a.mov(X(9), X(0))), [0xaa0003e9]); // mov x9, x0
         assert_eq!(one(|a| a.mov(X(28), X(1))), [0xaa0103fc]); // mov x28, x1
+        assert_eq!(one(|a| a.fmov(D(8), D(2))), [0x1e604048]); // fmov d8, d2
+        assert_eq!(one(|a| a.fmov(D(15), D(31))), [0x1e6043ef]); // fmov d15, d31
+    }
+
+    #[test]
+    fn pairs_encode() {
+        assert_eq!(one(|a| a.push_x(X(19), X(20))), [0xa9bf53f3]); // stp x19, x20, [sp, #-16]!
+        assert_eq!(one(|a| a.pop_x(X(19), X(20))), [0xa8c153f3]); // ldp x19, x20, [sp], #16
+        assert_eq!(one(|a| a.push_x(X(29), X(30))), [0xa9bf7bfd]); // stp x29, x30, [sp, #-16]!
+        assert_eq!(one(|a| a.pop_x(X(29), X(30))), [0xa8c17bfd]); // ldp x29, x30, [sp], #16
+        assert_eq!(one(|a| a.push_d(D(8), D(9))), [0x6dbf27e8]); // stp d8, d9, [sp, #-16]!
+        assert_eq!(one(|a| a.pop_d(D(8), D(9))), [0x6cc127e8]); // ldp d8, d9, [sp], #16
+        assert_eq!(one(|a| a.push_d(D(14), D(15))), [0x6dbf3fee]); // stp d14, d15, [sp, #-16]!
+        assert_eq!(one(|a| a.pop_d(D(14), D(15))), [0x6cc13fee]); // ldp d14, d15, [sp], #16
     }
 
     #[test]
