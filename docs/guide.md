@@ -8,8 +8,11 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift check [PATH...]` checks every `.rift` file under the paths and runs the examples
   and laws.
 - `rift check --json` prints diagnostics as JSON. Use this form.
-- `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns `Unit`.
-- `rift run --entry module.function` runs another function with no parameters.
+- `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns
+  `Unit` or `Result<Unit, Text>`. When it returns `Err(text)`, the run writes the text
+  and a newline to stderr and the exit status is 1.
+- `rift run --entry module.function` runs another function with no parameters. It
+  returns `Unit` or `Result<Unit, Text>`, like `main`.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
@@ -18,8 +21,9 @@ Print it with `rift guide`. It always matches the installed compiler.
   function as native code. The results are the same. The environment variable
   `RIFT_NATIVE` sets the default.
 - `rift run PATH -- ARG...` passes the ARGs to the program; `program_args()` returns
-  them. The exit status is the one set with `set_exit_status`, 0 by default, or 1
-  after a run-time error.
+  them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
+  after a run-time error, and when the entry returns `Err` and the program set no
+  status other than 0.
 - `rift guide` prints this guide.
 
 ## Agent tools
@@ -63,7 +67,9 @@ separate process. The result has `behavior.runs`. Each run is one of:
 
 - `same`.
 - `different`. It has `at`, `recorded`, and `called`: the first effect call that differs.
-  Each of the two texts is cut to 200 characters.
+  Each of the two texts is cut to 200 characters. A run whose effect calls all match is
+  also `different` when the entry returns another result than the recording. It then
+  has `recorded_returned` and `returned`, each `{"ok":true}` or `{"error":"text"}`.
 - `error`. The changed program stops with a run-time error.
 - `not_runnable`. It has `reason`.
 
@@ -933,6 +939,20 @@ number left out between them. The field is absent when the program made no `Err`
 other than 0 reports `exit_status` and `last_error` instead of `trace`. `rift run --json`
 then prints them to stderr as one object with `"ok":true`.
 
+When the entry returns `Err(text)`, the run ends normally. The result has
+`exit_status` (1 unless the program set another status), `returned_error` (the text),
+and `last_error` when the program made an `Err`. `rift run --json` prints them to
+stderr as one object with `"ok":true`, in place of the text:
+
+```json
+{"ok":true,"exit_status":1,"returned_error":"no such file",
+ "last_error":{"made":{"function":"shop.parse","file":"shop.rift","line":5,"column":12},
+               "passed":[],"passed_omitted":0}}
+```
+
+Without `--json`, `rift run` prints only the text of the `Err`. The text is not an
+effect and is not in a trace.
+
 Without `--json`, `rift run` prints these lines to stderr after the call stack of a
 run-time error. It prints nothing extra when the program ends normally, also with a
 nonzero exit status:
@@ -960,6 +980,12 @@ on the command line. When the hash differs from the program's, `rift run` prints
 note and `rift_run` returns `program_changed: true`; the replay still runs.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
+
+A trace of a run that ended normally also records what the entry returned, as
+`returned` in the header line: `{"ok":true}` or `{"error":"text"}`. Replay returns the
+same result, so it writes the same stderr line and ends with the same exit status.
+A trace without `returned` (a run that stopped with a run-time error, or a trace
+from an older version) is never compared for the result.
 
 A trace holds the arguments and the result of every effect, including values read
 with `env_get` and the text of files read with `file_read`. Do not commit or share

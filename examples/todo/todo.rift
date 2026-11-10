@@ -7,20 +7,14 @@ type Task = record {
 
 /// A to-do list kept in a JSON file:
 /// `rift run examples/todo -- FILE add TEXT | done N | list`.
-function main() -> Unit
+function main() -> Result<Unit, Text>
 effects { io, fs, env }
 {
-  match run(program_args()) {
-    Ok(lines) => {
-      for line in lines {
-        print(line)
-      }
-    }
-    Err(message) => {
-      eprint(message)
-      set_exit_status(1)
-    }
+  const lines = run(program_args())?
+  for line in lines {
+    print(line)
   }
+  return Ok(())
 }
 
 /// Carries out one command and returns the lines to print.
