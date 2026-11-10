@@ -48,6 +48,8 @@ mod loops;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod mem;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod num;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod rt;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]

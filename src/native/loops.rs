@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::arm64::{Asm, Cond, D, Label, X, XZR};
+use super::arm64::{Asm, D, Label, X};
 use super::mem::{ExecMem, LoopFn};
+use super::num::{self, F2, Operands, const_kind};
 use super::{Exit, Kind, Slot};
-use crate::compile::{Arith, Op, Rel, Src};
+use crate::compile::{Arith, Op, Src};
 use crate::value::Value;
 
 /// The most slots one loop uses: a slot's offset must fit in a load instruction.
@@ -124,23 +125,6 @@ pub fn loop_ends(code: &[Op], consts: &[Value]) -> Vec<usize> {
             })
         })
         .collect()
-}
-
-fn const_kind(v: &Value) -> Option<Kind> {
-    match v {
-        Value::Int(_) => Some(Kind::I64),
-        Value::F64(_) => Some(Kind::F64),
-        _ => None,
-    }
-}
-
-/// The 64 bits of a number constant.
-fn const_bits(v: &Value) -> u64 {
-    match v {
-        Value::Int(i) => *i as u64,
-        Value::F64(f) => f.to_bits(),
-        other => unreachable!("{other:?} is not a number; `slot_kinds` checks constants"),
-    }
 }
 
 /// Gives local `slot` the kind `kind`. False when it already has the other kind.
@@ -348,21 +332,14 @@ fn assign_registers(
 }
 
 // Registers. The slots in registers use callee-saved registers, which the code saves
-// at entry and restores at exit; everything else uses registers a call may change.
+// at entry and restores at exit; everything else uses registers a call may change. The
+// instructions also use the registers of `num.rs`.
 /// The slot array.
 const BASE: X = X(9);
 /// The steps the code may still count.
 const BUDGET: X = X(10);
 /// The budget at entry; the steps used are this minus `BUDGET`.
 const START_BUDGET: X = X(11);
-const T0: X = X(12);
-const T1: X = X(13);
-const T2: X = X(14);
-/// Builds `F64` constants.
-const T3: X = X(15);
-const F0: D = D(0);
-const F1: D = D(1);
-const F2: D = D(2);
 /// The registers that hold `I64` slots.
 const SLOT_X: [X; 8] = [X(19), X(20), X(21), X(22), X(23), X(24), X(25), X(26)];
 /// The registers that hold `F64` slots.
@@ -386,29 +363,58 @@ struct Gen<'a> {
     exits: BTreeMap<usize, Label>,
 }
 
-/// The branch condition for "jump unless `a rel b`" after `cmp a, b`.
-fn unless_i64(rel: Rel) -> Cond {
-    match rel {
-        Rel::Lt => Cond::Ge,
-        Rel::Le => Cond::Gt,
-        Rel::Gt => Cond::Le,
-        Rel::Ge => Cond::Lt,
-        Rel::Eq => Cond::Ne,
-        Rel::Ne => Cond::Eq,
+/// The slots of a number loop are in registers or in its slot array.
+impl Operands for Gen<'_> {
+    fn asm(&mut self) -> &mut Asm {
+        &mut self.a
     }
-}
 
-/// The branch condition for "jump unless `a rel b`" after `fcmp a, b`. Each one is
-/// taken when the operands are unordered, except for `Ne`, so a comparison with NaN is
-/// false except `Ne`.
-fn unless_f64(rel: Rel) -> Cond {
-    match rel {
-        Rel::Lt => Cond::Pl,
-        Rel::Le => Cond::Hi,
-        Rel::Gt => Cond::Le,
-        Rel::Ge => Cond::Lt,
-        Rel::Eq => Cond::Ne,
-        Rel::Ne => Cond::Eq,
+    fn consts(&self) -> &[Value] {
+        self.consts
+    }
+
+    fn x_local(&mut self, slot: u16, scratch: X) -> X {
+        if let Some(&r) = self.xregs.get(&(slot as u32)) {
+            return r;
+        }
+        let i = self.at(slot);
+        self.a.ldr_x(scratch, BASE, i);
+        scratch
+    }
+
+    fn d_local(&mut self, slot: u16, scratch: D) -> D {
+        if let Some(&r) = self.dregs.get(&(slot as u32)) {
+            return r;
+        }
+        let i = self.at(slot);
+        self.a.ldr_d(scratch, BASE, i);
+        scratch
+    }
+
+    fn put_x(&mut self, dst: u16, r: X) {
+        match self.xregs.get(&(dst as u32)) {
+            Some(&own) if own == r => {}
+            Some(&own) => self.a.mov(own, r),
+            None => {
+                let i = self.at(dst);
+                self.a.str_x(r, BASE, i);
+            }
+        }
+    }
+
+    fn put_d(&mut self, dst: u16, r: D) {
+        match self.dregs.get(&(dst as u32)) {
+            Some(&own) if own == r => {}
+            Some(&own) => self.a.fmov(own, r),
+            None => {
+                let i = self.at(dst);
+                self.a.str_d(r, BASE, i);
+            }
+        }
+    }
+
+    fn result_d(&self, dst: u16) -> D {
+        self.dregs.get(&(dst as u32)).copied().unwrap_or(F2)
     }
 }
 
@@ -432,85 +438,13 @@ impl Gen<'_> {
         }
     }
 
+    /// The position of local `slot` in the slot array.
     fn at(&self, slot: u16) -> u32 {
         self.index[&(slot as u32)]
     }
 
-    /// The value of `s` when it is an `I64` constant.
-    fn const_int(&self, s: Src) -> Option<i64> {
-        if !s.is_const() {
-            return None;
-        }
-        match self.consts[s.index()] {
-            Value::Int(i) => Some(i),
-            _ => None,
-        }
-    }
-
     fn kind(&self, slot: u16) -> Kind {
         self.slots[self.at(slot) as usize].kind
-    }
-
-    /// The register that holds `I64` operand `s`: the slot's own register, or
-    /// `scratch` after loading the value into it.
-    fn x_of(&mut self, s: Src, scratch: X) -> X {
-        if s.is_const() {
-            self.a.mov_imm(scratch, const_bits(&self.consts[s.index()]));
-            return scratch;
-        }
-        let slot = s.index() as u32;
-        if let Some(&r) = self.xregs.get(&slot) {
-            return r;
-        }
-        let i = self.index[&slot];
-        self.a.ldr_x(scratch, BASE, i);
-        scratch
-    }
-
-    /// The register that holds `F64` operand `s`, as `x_of` does for `I64`.
-    fn d_of(&mut self, s: Src, scratch: D) -> D {
-        if s.is_const() {
-            self.a.mov_imm(T3, const_bits(&self.consts[s.index()]));
-            self.a.fmov_from_x(scratch, T3);
-            return scratch;
-        }
-        let slot = s.index() as u32;
-        if let Some(&r) = self.dregs.get(&slot) {
-            return r;
-        }
-        let i = self.index[&slot];
-        self.a.ldr_d(scratch, BASE, i);
-        scratch
-    }
-
-    /// Writes the `I64` in `r` to slot `dst`.
-    fn put_x(&mut self, dst: u16, r: X) {
-        match self.xregs.get(&(dst as u32)) {
-            Some(&own) if own == r => {}
-            Some(&own) => self.a.mov(own, r),
-            None => {
-                let i = self.at(dst);
-                self.a.str_x(r, BASE, i);
-            }
-        }
-    }
-
-    /// Writes the `F64` in `r` to slot `dst`.
-    fn put_d(&mut self, dst: u16, r: D) {
-        match self.dregs.get(&(dst as u32)) {
-            Some(&own) if own == r => {}
-            Some(&own) => self.a.fmov(own, r),
-            None => {
-                let i = self.at(dst);
-                self.a.str_d(r, BASE, i);
-            }
-        }
-    }
-
-    /// Where to compute an `F64` result for `dst`: its own register, or `F2`. `F64`
-    /// arithmetic never stops the program, so it can write the slot's register at once.
-    fn result_d(&self, dst: u16) -> D {
-        self.dregs.get(&(dst as u32)).copied().unwrap_or(F2)
     }
 
     /// How many register pairs the entry saves, for `I64` and for `F64` slots.
@@ -552,119 +486,33 @@ impl Gen<'_> {
         }
     }
 
-    /// The code for instruction `k`.
+    /// The code for instruction `k`. An instruction that would stop the program exits
+    /// at `k`, with nothing written, so the interpreter runs it.
     fn op(&mut self, k: usize, op: Op) {
         match op {
-            Op::I64Bin { op, dst, a, b } => self.i64_bin(k, op, dst, a, b),
-            Op::F64Bin { op, dst, a, b } => {
-                let x = self.d_of(a, F0);
-                let y = self.d_of(b, F1);
-                let r = self.result_d(dst);
-                match op {
-                    Arith::Add => self.a.fadd(r, x, y),
-                    Arith::Sub => self.a.fsub(r, x, y),
-                    Arith::Mul => self.a.fmul(r, x, y),
-                    Arith::Div => self.a.fdiv(r, x, y),
-                    Arith::Rem => unreachable!("`slot_kinds` rejects an F64 remainder"),
-                }
-                self.put_d(dst, r);
+            Op::I64Bin { op, dst, a, b } => {
+                let fail = self.exit(k);
+                num::i64_bin(self, op, dst, a, b, fail);
             }
+            Op::F64Bin { op, dst, a, b } => num::f64_bin(self, op, dst, a, b),
             Op::I64Neg { dst, a } => {
                 let fail = self.exit(k);
-                let x = self.x_of(a, T0);
-                self.a.negs(T2, x);
-                self.a.b_cond(Cond::Vs, fail);
-                self.put_x(dst, T2);
+                num::i64_neg(self, dst, a, fail);
             }
-            Op::F64Neg { dst, a } => {
-                let x = self.d_of(a, F0);
-                let r = self.result_d(dst);
-                self.a.fneg(r, x);
-                self.put_d(dst, r);
-            }
-            Op::MoveNum { dst, src } => match self.kind(dst) {
-                Kind::I64 => {
-                    let r = self.x_of(src, T0);
-                    self.put_x(dst, r);
-                }
-                Kind::F64 => {
-                    let r = self.d_of(src, F0);
-                    self.put_d(dst, r);
-                }
-            },
+            Op::F64Neg { dst, a } => num::f64_neg(self, dst, a),
+            Op::MoveNum { dst, src } => num::move_num(self, self.kind(dst), dst, src),
             Op::JumpUnlessI64L { rel, a, b, target } => {
-                let x = self.x_of(a, T0);
-                let y = self.x_of(b, T1);
-                self.a.cmp(x, y);
                 let to = self.target(target as usize);
-                self.a.b_cond(unless_i64(rel), to);
+                num::jump_unless_i64(self, rel, a, b, to);
             }
             Op::JumpUnlessF64L { rel, a, b, target } => {
-                let x = self.d_of(a, F0);
-                let y = self.d_of(b, F1);
-                self.a.fcmp(x, y);
                 let to = self.target(target as usize);
-                self.a.b_cond(unless_f64(rel), to);
+                num::jump_unless_f64(self, rel, a, b, to);
             }
             // A nested loop's closing jump is a backward jump like any other here.
             Op::Jump(t) | Op::JumpNative(t) => self.jump(k, t as usize),
             other => unreachable!("{other:?} is not in a number loop; `slot_kinds` checks"),
         }
-    }
-
-    /// `dst = a op b` on `I64`. Exits at `k`, with nothing written, where the
-    /// interpreter would stop the program. The result goes to `T2` first, so a slot's
-    /// register keeps its value when the code exits.
-    fn i64_bin(&mut self, k: usize, op: Arith, dst: u16, a: Src, b: Src) {
-        let fail = self.exit(k);
-        let x = self.x_of(a, T0);
-        let y = self.x_of(b, T1);
-        match op {
-            Arith::Add => {
-                self.a.adds(T2, x, y);
-                self.a.b_cond(Cond::Vs, fail);
-            }
-            Arith::Sub => {
-                self.a.subs(T2, x, y);
-                self.a.b_cond(Cond::Vs, fail);
-            }
-            Arith::Mul => {
-                // The product fits when its high half is the sign of its low half.
-                self.a.mul(T2, x, y);
-                self.a.smulh(T3, x, y);
-                self.a.asr(T1, T2, 63);
-                self.a.cmp(T3, T1);
-                self.a.b_cond(Cond::Ne, fail);
-            }
-            Arith::Div | Arith::Rem => {
-                match self.const_int(b) {
-                    Some(0) => {
-                        self.a.b(fail);
-                        return;
-                    }
-                    Some(-1) => {
-                        // Only the smallest `I64` has no quotient by -1.
-                        self.a.negs(XZR, x);
-                        self.a.b_cond(Cond::Vs, fail);
-                    }
-                    Some(_) => {}
-                    None => {
-                        let fits = self.a.label();
-                        self.a.cbz(y, fail);
-                        self.a.cmn_imm(y, 1);
-                        self.a.b_cond(Cond::Ne, fits);
-                        self.a.negs(XZR, x);
-                        self.a.b_cond(Cond::Vs, fail);
-                        self.a.bind(fits);
-                    }
-                }
-                self.a.sdiv(T2, x, y);
-                if op == Arith::Rem {
-                    self.a.msub(T2, T2, y, x);
-                }
-            }
-        }
-        self.put_x(dst, T2);
     }
 
     /// An unconditional jump at `k` to `t`. A backward jump counts a step, as in the
@@ -734,6 +582,7 @@ impl Gen<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compile::Rel;
 
     fn int(i: i64) -> Value {
         Value::Int(i)
