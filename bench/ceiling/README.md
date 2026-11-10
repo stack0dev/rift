@@ -40,6 +40,7 @@ preprocessor flag:
 | `NO_OVERFLOW` | 3 | fib, sieve, nbody |
 | `NO_INDEX` | 4 | sieve |
 | `NO_DEPTH` | 6 | fib |
+| all four | 3 to 6 | fib, sieve, nbody (`NAME-no-checks`) |
 
 ## Build and run
 
