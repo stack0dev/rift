@@ -426,6 +426,53 @@ fn a_loop_with_more_slots_than_registers_agrees() {
     assert_eq!(o.result, Ok("Unit".into()));
 }
 
+/// The compiler gives `I64` and `F64` temporaries the same slot, so this loop uses one
+/// slot as both kinds and stays in the interpreter.
+const MIXED_TEMPS: &str = "function main() -> Unit
+effects { io }
+{
+  var i = 0
+  var x = 0.5
+  var s = 0
+  while i < 10 {
+    x = x * 1.5 + 0.25
+    s = s + i * 3
+    i = i + 1
+  }
+  print(text_of_int(s))
+  print(text_of_f64(x))
+}
+";
+
+#[test]
+fn a_loop_that_mixes_i64_and_f64_temporaries_agrees() {
+    let src = program(MIXED_TEMPS);
+    let o = agree(&src, None);
+    assert!(o.output.starts_with("135\n"), "{}", o.output);
+}
+
+/// A negated literal compiles to stack instructions, so this loop stays in the
+/// interpreter.
+const NEGATED_LITERAL: &str = "function main() -> Unit
+effects { io }
+{
+  var i = 0
+  var s = 0
+  while i < 10 {
+    s = s + (-2)
+    i = i + 1
+  }
+  print(text_of_int(s))
+}
+";
+
+#[test]
+fn a_loop_with_a_negated_literal_agrees() {
+    let src = program(NEGATED_LITERAL);
+    let o = agree(&src, None);
+    assert_eq!(o.output, "-20\n");
+}
+
 #[test]
 fn the_fixed_programs_run_as_native_code() {
     let mut fixed = vec![
