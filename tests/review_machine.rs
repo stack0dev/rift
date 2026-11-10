@@ -67,18 +67,55 @@ fn check_depths(chunk: &Chunk, name: &str, largest: &mut (u16, String), examples
 #[test]
 fn every_chunk_in_the_repository_programs_has_operand_depths() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Each program: its name and its files. A benchmark is one file. An example is one
+    // file or a directory, whose files check together as `rift check DIR` does.
+    let mut programs: Vec<(String, Vec<std::path::PathBuf>)> = Vec::new();
     let mut files = Vec::new();
     rift_files(&root.join("bench/lang/rift"), &mut files);
-    rift_files(&root.join("examples"), &mut files);
-    assert!(files.len() >= 10, "found only {} programs", files.len());
+    for f in files {
+        let name = f.file_name().unwrap().to_str().unwrap().to_string();
+        programs.push((name, vec![f]));
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(root.join("examples"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if path.is_dir() {
+            let mut files = Vec::new();
+            rift_files(&path, &mut files);
+            programs.push((name, files));
+        } else if path.extension().is_some_and(|e| e == "rift") {
+            programs.push((name, vec![path]));
+        }
+    }
+    assert!(
+        programs.len() >= 10,
+        "found only {} programs",
+        programs.len()
+    );
     let mut largest = (0, String::new());
     let mut chunks = 0;
     let mut examples = 0;
+    // A law's chunk holds its `requires` lines where a function holds its examples.
+    let mut laws = 0;
+    let mut law_requires = 0;
     // Each program is its own workspace, and every workspace has the prelude.
-    for path in &files {
-        let text = std::fs::read_to_string(path).unwrap();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        let ws = build(&[(name, &text)]);
+    for (name, paths) in &programs {
+        let texts: Vec<(String, String)> = paths
+            .iter()
+            .map(|p| {
+                let file = p.file_name().unwrap().to_str().unwrap().to_string();
+                (file, std::fs::read_to_string(p).unwrap())
+            })
+            .collect();
+        let refs: Vec<(&str, &str)> = texts
+            .iter()
+            .map(|(f, t)| (f.as_str(), t.as_str()))
+            .collect();
+        let ws = build(&refs);
         let errors: Vec<_> = diags_of(&ws)
             .into_iter()
             .filter(|d| !rift::diag::is_lint(d.code))
@@ -86,7 +123,16 @@ fn every_chunk_in_the_repository_programs_has_operand_depths() {
         assert!(errors.is_empty(), "{name} has errors: {errors:#?}");
         for id in 0..ws.headers.len() as u32 {
             if let Some(chunk) = ws.chunk_ref(id) {
-                check_depths(chunk, &ws.qualified_name(id), &mut largest, &mut examples);
+                let is_law = ws.headers[id as usize]
+                    .as_ref()
+                    .is_some_and(|h| h.shape == rift::ast::Shape::Law);
+                let counter = if is_law {
+                    laws += 1;
+                    &mut law_requires
+                } else {
+                    &mut examples
+                };
+                check_depths(chunk, &ws.qualified_name(id), &mut largest, counter);
                 chunks += 1;
             }
         }
@@ -94,9 +140,15 @@ fn every_chunk_in_the_repository_programs_has_operand_depths() {
     assert!(chunks > 100, "checked only {chunks} chunks");
     // `examples/calc` has five examples.
     assert!(examples >= 5, "checked only {examples} example chunks");
+    // `examples/calc/laws.rift` has two laws with two `requires` lines in all.
+    assert!(laws >= 2, "checked only {laws} laws");
+    assert!(
+        law_requires >= 2,
+        "checked only {law_requires} requires chunks"
+    );
     println!(
-        "checked {chunks} chunks and {examples} example chunks in {} programs; the largest operand depth is {} in {}",
-        files.len(),
+        "checked {chunks} chunks, {examples} example chunks, {laws} laws, and {law_requires} law requires chunks in {} programs; the largest operand depth is {} in {}",
+        programs.len(),
         largest.0,
         largest.1
     );
