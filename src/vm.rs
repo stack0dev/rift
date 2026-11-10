@@ -149,14 +149,14 @@ pub struct Stats {
     /// How many calls entered a graph of number functions (one whose functions hold only
     /// numbers, `Bool`, and `Unit`) from outside it: from the bytecode interpreter, at
     /// the start of the run, or from a function of the typed form whose graph holds
-    /// owned values. Machine code can run these calls.
+    /// owned values, in the typed interpreter or in machine code.
     pub typed_entries: u64,
     /// How many of those ran as machine code.
     pub machine_entries: u64,
     /// How many calls went from the bytecode interpreter, or the start of the run, to a
     /// function of the typed form whose graph holds owned values.
     pub owned_entries: u64,
-    /// How many of those ran as machine code.
+    /// How many of those ran as machine code, in `typed` mode.
     pub owned_machine_entries: u64,
     /// Whether the run's entry ran in the typed form, so the bytecode interpreter ran
     /// none of the program.
@@ -1037,9 +1037,9 @@ fn machine_stop(s: native::Stopped) -> tir::run::Stop {
     }
 }
 
-/// The machine code for a call of number function `f`, with a stack large enough for
-/// it, or `None` when the call runs in the typed interpreter: the mode is not `typed`,
-/// or `f`'s graph has no machine code.
+/// The machine code for a call of function `f` of the typed form, with a stack large
+/// enough for it, or `None` when the call runs in the typed interpreter: the mode is not
+/// `typed`, or `f`'s graph has no machine code.
 fn machine_code<'s>(
     ws: &Workspace,
     machine: bool,
@@ -1764,10 +1764,10 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     /// Runs function `f` of the typed form on the operands from `from` to the top, which
-    /// it takes, with `depth` frames running including its own. A graph of number
-    /// functions runs as machine code in `typed` mode when it has it; anything else runs
-    /// in the typed interpreter, which runs the calls it makes into such graphs as
-    /// machine code the same way.
+    /// it takes, with `depth` frames running including its own. Its graph runs as machine
+    /// code in `typed` mode when it has it; else it runs in the typed interpreter, which
+    /// runs the calls it makes into graphs of number functions as machine code the same
+    /// way.
     fn typed_call(
         &mut self,
         f: &'w tir::Func,
@@ -1797,55 +1797,72 @@ impl<'w, 'h> Machine<'w, 'h> {
             entries,
             machine_entries,
             owned_entries,
+            owned_machine_entries,
             ..
         } = &mut *typed;
         let numbers = &*numbers;
-        let outcome = if interpreter.is_number_graph(numbers, f.symbol) {
+        let ws = self.ws;
+        let number_graph = interpreter.is_number_graph(numbers, f.symbol);
+        if number_graph {
             *entries += 1;
-            match machine_code(self.ws, *machine, numbers, code, stack, f) {
-                Some((code, stack)) => {
-                    *machine_entries += 1;
-                    // A graph of number functions makes no entries of its own.
-                    let mut inner = 0;
-                    let r = native::run_typed(
-                        &code,
-                        f.symbol,
-                        &mut args,
-                        stack,
-                        &mut counters,
-                        &mut inner,
-                    );
-                    Some(r.map_err(machine_stop))
-                }
-                None => None,
-            }
         } else {
             *owned_entries += 1;
-            None
+        }
+        let outcome = match machine_code(ws, *machine, numbers, code, stack, f) {
+            Some((code, stack)) => {
+                if number_graph {
+                    *machine_entries += 1;
+                } else {
+                    *owned_machine_entries += 1;
+                }
+                // The calls inside the code that enter a graph of number functions.
+                let mut inner = 0;
+                let outside = native::Outside {
+                    ws,
+                    host: &mut *self.host,
+                };
+                let r = native::run_typed(
+                    &code,
+                    f.symbol,
+                    &mut args,
+                    stack,
+                    &mut counters,
+                    &mut inner,
+                    outside,
+                );
+                *entries += inner;
+                *machine_entries += inner;
+                Some(r.map_err(machine_stop))
+            }
+            None => None,
         };
         let outcome = match outcome {
             Some(outcome) => outcome,
             None => {
-                let ws = self.ws;
                 let mut values = Vec::new();
-                let mut call =
-                    |g: &'w tir::Func, words: &[u64], counters: &mut tir::run::Counters| {
-                        let (code, stack) = machine_code(ws, *machine, numbers, code, stack, g)?;
-                        *machine_entries += 1;
-                        values.clear();
-                        let kinds = g.params.iter().map(|&p| g.kind(p));
-                        values.extend(kinds.zip(words).map(|(k, &w)| tir::run::value(k, w)));
-                        let mut inner = 0;
-                        let r = native::run_typed(
-                            &code,
-                            g.symbol,
-                            &mut values,
-                            stack,
-                            counters,
-                            &mut inner,
-                        );
-                        Some(r.map(|v| tir::run::word(&v)).map_err(machine_stop))
-                    };
+                let mut call = |g: &'w tir::Func,
+                                words: &[u64],
+                                counters: &mut tir::run::Counters,
+                                host: &mut dyn Host| {
+                    let (code, stack) = machine_code(ws, *machine, numbers, code, stack, g)?;
+                    *machine_entries += 1;
+                    values.clear();
+                    let kinds = g.params.iter().map(|&p| g.kind(p));
+                    values.extend(kinds.zip(words).map(|(k, &w)| tir::run::value(k, w)));
+                    // A graph of number functions makes no entries of its own.
+                    let mut inner = 0;
+                    let outside = native::Outside { ws, host };
+                    let r = native::run_typed(
+                        &code,
+                        g.symbol,
+                        &mut values,
+                        stack,
+                        counters,
+                        &mut inner,
+                        outside,
+                    );
+                    Some(r.map(|v| tir::run::word(&v)).map_err(machine_stop))
+                };
                 let mut env = tir::run::Env {
                     ws,
                     host: &mut *self.host,

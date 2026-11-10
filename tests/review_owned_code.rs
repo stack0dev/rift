@@ -165,7 +165,6 @@ fn ran_as_machine_code(stats: &Stats, what: &str) {
 type Check = fn(Modes) -> Stats;
 
 #[test]
-#[ignore = "machine code for owned values comes in step 4 of plan 043"]
 fn the_owned_programs_run_as_machine_code() {
     let checks: [(&str, Check); 7] = [
         (
@@ -196,7 +195,6 @@ fn the_owned_programs_run_as_machine_code() {
 }
 
 #[test]
-#[ignore = "machine code for owned values comes in step 4 of plan 043"]
 fn the_main_of_fib_loop_sieve_sort_and_strings_runs_as_machine_code() {
     for (name, stats) in owned::the_benchmark_programs_agree(M) {
         ran_as_machine_code(&stats, name);
@@ -204,7 +202,6 @@ fn the_main_of_fib_loop_sieve_sort_and_strings_runs_as_machine_code() {
 }
 
 #[test]
-#[ignore = "machine code for owned values comes in step 4 of plan 043"]
 fn most_generated_programs_with_lists_and_text_run_as_machine_code() {
     let total = owned::generated_programs_with_lists_and_text_agree(M);
     // Every `main` that has a typed form runs as machine code.
@@ -294,6 +291,7 @@ fn no_leak(what: &str, mut batch: impl FnMut()) {
         batch();
     }
     let after_200 = live();
+    println!("{what}: {after_100} live allocations after run 100, {after_200} after run 200");
     assert_eq!(after_100, after_200, "{what} leaks");
 }
 
@@ -341,7 +339,11 @@ fn no_leaks_in(native: Native) {
     let before = live();
     round();
     round();
-    assert_eq!(before, live(), "a step limit in {native:?} leaks");
+    let after = live();
+    println!(
+        "every step limit in {native:?}: {before} live allocations after 600 runs, {after} after 1,200"
+    );
+    assert_eq!(before, after, "a step limit in {native:?} leaks");
     for (name, src) in [
         ("TEXT", owned::TEXT),
         ("LISTS", owned::LISTS),
@@ -386,7 +388,6 @@ fn the_leak_program_agrees_at_every_depth_and_step_limit() {
 }
 
 #[test]
-#[ignore = "machine code for owned values comes in step 4 of plan 043"]
 fn the_leak_program_runs_as_machine_code() {
     let ws = workspace(&[("t.rift", &program(LEAKS))]);
     let (_, stats) = run_go(&ws, Native::Typed, 2, 0, None);

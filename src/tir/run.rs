@@ -69,9 +69,10 @@ impl Stop {
 }
 
 /// Runs a call that enters a graph of number functions as machine code: the function,
-/// one word per argument, and the counters. `None` when the graph has no machine code.
+/// one word per argument, the counters, and the run's host. `None` when the graph has no
+/// machine code.
 pub type MachineCall<'a, 'w> =
-    dyn FnMut(&'w Func, &[u64], &mut Counters) -> Option<Result<u64, Stop>> + 'a;
+    dyn FnMut(&'w Func, &[u64], &mut Counters, &mut dyn Host) -> Option<Result<u64, Stop>> + 'a;
 
 /// What a run of the interpreter uses from outside it.
 pub struct Env<'a, 'w> {
@@ -927,7 +928,8 @@ fn run<'w>(
                                 }
                             }
                         }
-                        if let Some(r) = machine(callee.func, &st.machine_args, &mut env.counters) {
+                        let (args, counters) = (&st.machine_args, &mut env.counters);
+                        if let Some(r) = machine(callee.func, args, counters, &mut *env.host) {
                             match r {
                                 Ok(result) => {
                                     env.counters.depth -= 1;
@@ -1047,7 +1049,7 @@ fn run<'w>(
                     .iter()
                     .map(|&i| take(&mut st.owned, ob + i as usize))
                     .collect();
-                st.owned[ob + d as usize] = Some(Value::List(items.into()));
+                st.owned[ob + d as usize] = Some(make_list(items));
             }
             Ins::Index { d, list, index } => {
                 let i = w[index as usize] as i64;
@@ -1071,6 +1073,11 @@ fn run<'w>(
             }
         }
     }
+}
+
+/// `Op::MakeList`: the list of `items`. Machine code builds lists with it too.
+pub fn make_list(items: Vec<Value>) -> Value {
+    Value::List(items.into())
 }
 
 /// Moves one value between the slots of the frame at `wb` and `ob`.

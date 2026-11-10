@@ -7,6 +7,12 @@
 //! panic unwinds through machine code: each runtime function catches it, and `run`
 //! raises it again after the code has returned.
 //!
+//! Built-ins, constants, lists, and text run through runtime functions that call the
+//! same functions the typed interpreter calls (`vm::call_extern`, `vm::list_item`,
+//! `vm::concat`, `vm::compare_text`, `tir::run::make_list`), with the run's workspace
+//! and host, which the context holds for the length of the call. Owned values pass to
+//! them as the addresses of their slots (`SlotPtr`).
+//!
 //! A stop: the code calls `rt_stop`, which records the error and the innermost frame;
 //! the code then sets the stop flag and returns. After every call, a caller that sees
 //! the flag calls `rt_frame`, which adds its own frame, and returns too. So the frames
@@ -20,13 +26,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use super::mem::{Stack, TypedEnter};
 use super::rt::Out;
 use super::typed::TypedCode;
-use crate::check::SymbolId;
-use crate::compile::Arith;
+use crate::check::{SymbolId, Ty};
+use crate::compile::{Arith, Rel};
+use crate::host::Host;
 use crate::span::Span;
-use crate::tir::run::{Counters, value, word};
+use crate::store::Workspace;
+use crate::tir::run::{Counters, make_list, value, word};
 use crate::tir::{Builtin, Kind};
 use crate::value::{Value, layout};
-use crate::vm::{self, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES};
+use crate::vm::{self, Extern, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES};
 
 /// A `Context` as machine code holds it: an opaque pointer.
 ///
@@ -37,7 +45,7 @@ use crate::vm::{self, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES};
 /// at a time on one thread: the code reads and writes the words before `Context::rust`
 /// between runtime calls, when no reference to the context is live, and each runtime
 /// function makes a reference that ends when it returns. The context holds no reference
-/// to the `Machine`.
+/// to the `Machine`; it holds the run's workspace and host, borrowed for the call.
 pub enum RawContext {}
 
 /// What the code and the runtime functions share during one call.
@@ -70,6 +78,15 @@ pub struct Context<'c> {
 pub struct Rust<'c> {
     /// The places where the code can stop or add a frame (`TypedCode::sites`).
     sites: &'c [Site],
+    /// The constants of `Op::ConstValue` (`TypedCode::values`).
+    values: &'c [Value],
+    /// The run's workspace and host, for built-in calls.
+    ws: &'c Workspace,
+    host: &'c mut dyn Host,
+    /// How each built-in site runs, found the first time it is called, by site.
+    externs: Vec<Option<Extern>>,
+    /// The arguments of a built-in call, reused so a call does not allocate.
+    args: Vec<Value>,
     max_steps: u64,
     /// The error that stopped the program, and its frames so far.
     stop: Option<Stopped>,
@@ -93,14 +110,23 @@ pub const SAVED_SP: u32 = word_of(std::mem::offset_of!(Context, saved_sp));
 pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
 
+/// What a call into machine code uses from outside it: the run's workspace and host,
+/// which built-in calls use.
+pub struct Outside<'c> {
+    pub ws: &'c Workspace,
+    pub host: &'c mut dyn Host,
+}
+
 impl<'c> Context<'c> {
     pub fn new(
         args: [u64; 16],
         steps_left: u64,
         calls_left: u64,
-        sites: &'c [Site],
+        code: (&'c [Site], &'c [Value]),
         max_steps: u64,
+        outside: Outside<'c>,
     ) -> Context<'c> {
+        let (sites, values) = code;
         Context {
             args,
             result_address: 0,
@@ -113,6 +139,11 @@ impl<'c> Context<'c> {
             entries: 0,
             rust: Rust {
                 sites,
+                values,
+                ws: outside.ws,
+                host: outside.host,
+                externs: Vec::new(),
+                args: Vec::new(),
                 max_steps,
                 stop: None,
                 panic: None,
@@ -147,6 +178,11 @@ pub enum SiteKind {
     Check(Box<str>),
     /// `int_of_f64`, which stops when its runtime function fails.
     IntOfF64,
+    /// A call of a prelude function through `vm::call_extern`, with the call's type
+    /// arguments. Its runtime function records the stop.
+    Extern { func: SymbolId, types: Box<[Ty]> },
+    /// `Index`, which stops when the index is outside the list.
+    Index,
 }
 
 /// The error that stopped the program in machine code, and its frames, innermost first.
@@ -222,6 +258,16 @@ unsafe fn with_context<R>(raw: *mut RawContext, f: impl FnOnce(&mut Context) -> 
     }
 }
 
+impl Context<'_> {
+    /// Records `message` as the error of the instruction at `site`, with its frame.
+    fn stop_at(&mut self, site: u64, message: String) {
+        let s = &self.rust.sites[site as usize];
+        let mut stop = Stopped::new(message, false);
+        stop.push((s.func, s.span));
+        self.rust.stop = Some(stop);
+    }
+}
+
 /// Records the error of the instruction at `site` and its frame. The code then sets the
 /// stop flag and returns.
 unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
@@ -249,7 +295,10 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                     (m.expect_err("the negation fails").to_string(), false)
                 }
                 SiteKind::Check(message) => (message.to_string(), false),
-                SiteKind::Frame | SiteKind::IntOfF64 => {
+                SiteKind::Frame
+                | SiteKind::IntOfF64
+                | SiteKind::Extern { .. }
+                | SiteKind::Index => {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
             };
@@ -287,10 +336,7 @@ unsafe extern "C" fn rt_int_of_f64(raw: *mut RawContext, site: u64, x: f64) -> O
                     value: word(&v),
                 },
                 Err(message) => {
-                    let s = &cx.rust.sites[site as usize];
-                    let mut stop = Stopped::new(message, false);
-                    stop.push((s.func, s.span));
-                    cx.rust.stop = Some(stop);
+                    cx.stop_at(site, message);
                     Out {
                         status: 1,
                         value: 0,
@@ -423,6 +469,151 @@ unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
     done.is_none() as u64
 }
 
+/// Writes a copy of constant `index` (`TypedCode::values`) to `out`. Returns 0, or 1
+/// after a panic.
+unsafe extern "C" fn rt_const(raw: *mut RawContext, index: u64, out: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe { with_context(raw, |cx| out.put(cx.rust.values[index as usize].clone())) };
+    done.is_none() as u64
+}
+
+/// The built-in call at `site`: takes its `count` arguments out of the slots from `args`,
+/// runs `vm::call_extern` with the run's workspace and host, and writes the result to
+/// `out`. Returns 0, or 1 when the program stops, after recording the error, or after a
+/// panic.
+unsafe extern "C" fn rt_extern(
+    raw: *mut RawContext,
+    site: u64,
+    args: SlotPtr,
+    count: u64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_dup`; the code passes `count` consecutive slots of its frame, and
+    // a slot apart from them or the first of them, which is `Unit` once they are taken.
+    let r = unsafe {
+        with_context(raw, |cx| {
+            let sites = cx.rust.sites;
+            let SiteKind::Extern { func, types } = &sites[site as usize].kind else {
+                unreachable!("site {site} is a built-in call");
+            };
+            if cx.rust.externs.is_empty() {
+                cx.rust.externs.resize(sites.len(), None);
+            }
+            let ws = cx.rust.ws;
+            let kind = *cx.rust.externs[site as usize]
+                .get_or_insert_with(|| vm::resolve_extern(ws, *func));
+            let values = &mut cx.rust.args;
+            values.extend((0..count as usize).map(|i| args.at(i).take()));
+            let r = vm::call_extern(ws, *func, kind, values, types, &mut *cx.rust.host);
+            values.clear();
+            match r {
+                Ok(v) => {
+                    out.put(v);
+                    0
+                }
+                Err(message) => {
+                    cx.stop_at(site, message);
+                    1
+                }
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+/// Takes the `count` values out of the slots from `items` and writes the list of them to
+/// `out`. Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_make_list(
+    raw: *mut RawContext,
+    items: SlotPtr,
+    count: u64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_extern`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let items: Vec<Value> = (0..count as usize).map(|i| items.at(i).take()).collect();
+            out.put(make_list(items));
+        })
+    };
+    done.is_none() as u64
+}
+
+/// `Index` at `site`: writes the element at `index` of the list at `list` to `out`.
+/// Returns 0, or 1 when the program stops, after recording the error, or after a panic.
+unsafe extern "C" fn rt_index(
+    raw: *mut RawContext,
+    site: u64,
+    list: SlotPtr,
+    index: i64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let r = unsafe {
+        with_context(raw, |cx| match vm::list_item(list.borrow(), index) {
+            Ok(item) => {
+                out.put(item);
+                0
+            }
+            Err(message) => {
+                cx.stop_at(site, message);
+                1
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+/// The length of the list at `list`, with status 0, or status 1 after a panic.
+unsafe extern "C" fn rt_list_len(raw: *mut RawContext, list: SlotPtr) -> Out {
+    // SAFETY: as in `rt_dup`.
+    let n = unsafe { with_context(raw, |_| list.borrow().as_list().len()) };
+    match n {
+        Some(n) => Out {
+            status: 0,
+            value: n as u64,
+        },
+        None => Out {
+            status: 1,
+            value: 0,
+        },
+    }
+}
+
+/// Writes the text at `a` followed by the text at `b` to `out`. Returns 0, or 1 after a
+/// panic.
+unsafe extern "C" fn rt_concat(raw: *mut RawContext, a: SlotPtr, b: SlotPtr, out: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `a` and `b` may be the same slot, which both borrow.
+    let done = unsafe { with_context(raw, |_| out.put(vm::concat(a.borrow(), b.borrow()))) };
+    done.is_none() as u64
+}
+
+/// Whether `a rel b` holds on the texts at `a` and `b`, with `rel` by its index in
+/// `RELS`: 1 or 0 with status 0, or status 1 after a panic.
+unsafe extern "C" fn rt_compare_text(
+    raw: *mut RawContext,
+    rel: u64,
+    a: SlotPtr,
+    b: SlotPtr,
+) -> Out {
+    // SAFETY: as in `rt_concat`.
+    let yes = unsafe {
+        with_context(raw, |_| {
+            vm::compare_text(RELS[rel as usize], a.borrow(), b.borrow())
+        })
+    };
+    match yes {
+        Some(yes) => Out {
+            status: 0,
+            value: yes as u64,
+        },
+        None => Out {
+            status: 1,
+            value: 0,
+        },
+    }
+}
+
 /// Drops the values of the `count` slots from `first` and leaves `Unit` in each: what a
 /// frame still owns when the program stops.
 unsafe extern "C" fn rt_drop_slots(raw: *mut RawContext, first: SlotPtr, count: u64) {
@@ -452,6 +643,37 @@ pub fn int_of_f64_address() -> u64 {
 pub fn f64_rem_address() -> u64 {
     rt_f64_rem as *const () as u64
 }
+
+pub fn const_address() -> u64 {
+    rt_const as *const () as u64
+}
+
+pub fn extern_address() -> u64 {
+    rt_extern as *const () as u64
+}
+
+pub fn make_list_address() -> u64 {
+    rt_make_list as *const () as u64
+}
+
+pub fn index_address() -> u64 {
+    rt_index as *const () as u64
+}
+
+pub fn list_len_address() -> u64 {
+    rt_list_len as *const () as u64
+}
+
+pub fn concat_address() -> u64 {
+    rt_concat as *const () as u64
+}
+
+pub fn compare_text_address() -> u64 {
+    rt_compare_text as *const () as u64
+}
+
+/// The code of each `Rel` for `rt_compare_text`: its index here.
+pub const RELS: [Rel; 6] = [Rel::Lt, Rel::Le, Rel::Gt, Rel::Ge, Rel::Eq, Rel::Ne];
 
 pub fn dup_address() -> u64 {
     rt_dup as *const () as u64
@@ -490,13 +712,14 @@ unsafe fn call(enter: TypedEnter, at: *const u8, cx: &mut Context, stack: &mut S
 /// typed interpreter (`tir::run::Interpreter::call`); the counters carry in and back out
 /// the same way. `entries` grows by the calls that entered a graph of number functions
 /// from a function whose graph holds owned values.
-pub fn run(
-    code: &TypedCode,
+pub fn run<'c>(
+    code: &'c TypedCode,
     entry: SymbolId,
     args: &mut [Value],
     stack: &mut Stack,
     counters: &mut Counters,
     entries: &mut u64,
+    outside: Outside<'c>,
 ) -> Result<Value, Stopped> {
     assert!(
         stack.size() >= code.stack_size(),
@@ -530,8 +753,9 @@ pub fn run(
         regs,
         counters.max_steps - counters.steps,
         MAX_FRAMES.saturating_sub(counters.depth) as u64,
-        code.sites(),
+        (code.sites(), code.values()),
         counters.max_steps,
+        outside,
     );
     cx.result_address = &mut result as *mut Value as u64;
     // SAFETY: `TypedCode::build` generated the stub and the function, `code` keeps their
@@ -567,6 +791,32 @@ mod tests {
     use crate::native::arm64::{Asm, Cond, D, SP, X, XZR};
     use crate::native::mem::ExecMem;
     use crate::native::typed::stub;
+    use crate::store::Workspace;
+
+    /// An empty workspace and a host that writes nowhere, for code that calls no
+    /// built-in.
+    fn nowhere() -> (Workspace, crate::host::LiveHost<std::io::Sink>) {
+        let (ws, _) = Workspace::build(Vec::new(), 1);
+        (ws, crate::host::LiveHost::new(std::io::sink(), false))
+    }
+
+    /// A context with no sites and no constants.
+    fn context<'c>(
+        args: [u64; 16],
+        steps_left: u64,
+        calls_left: u64,
+        ws: &'c Workspace,
+        host: &'c mut dyn Host,
+    ) -> Context<'c> {
+        Context::new(
+            args,
+            steps_left,
+            calls_left,
+            (&[], &[]),
+            0,
+            Outside { ws, host },
+        )
+    }
 
     /// The stub at word 0, then the code `f` writes, which starts at the returned word.
     fn with_stub(f: impl FnOnce(&mut Asm)) -> (ExecMem, usize) {
@@ -601,7 +851,8 @@ mod tests {
                 a.fmov(D(0), D(k));
                 a.ret();
             });
-            let mut cx = Context::new(args, 7, 9, &[], 0);
+            let (ws, mut host) = nowhere();
+            let mut cx = context(args, 7, 9, &ws, &mut host);
             assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
             assert_eq!(cx.result_x, 100 + k as u64, "{k}");
             assert_eq!(f64::from_bits(cx.result_d), 8.5 + k as f64, "{k}");
@@ -620,7 +871,8 @@ mod tests {
             a.ret();
         });
         let mut stack = Stack::new(1 << 16).unwrap();
-        let mut cx = Context::new([0; 16], 10, 20, &[], 0);
+        let (ws, mut host) = nowhere();
+        let mut cx = context([0; 16], 10, 20, &ws, &mut host);
         let address = &cx as *const Context as u64;
         assert_eq!(run(&mem, start, &mut cx, &mut stack), 1);
         assert_eq!((cx.steps_left, cx.calls_left), (7, 21));
@@ -646,7 +898,8 @@ mod tests {
             a.add_imm_lsl12(SP, SP, 256);
             a.ret();
         });
-        let mut cx = Context::new([0; 16], 0, 0, &[], 0);
+        let (ws, mut host) = nowhere();
+        let mut cx = context([0; 16], 0, 0, &ws, &mut host);
         assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
         let sp = cx.result_x;
         assert!(
@@ -658,33 +911,39 @@ mod tests {
         assert!(!(low..high).contains(&here));
     }
 
-    /// Boxes `n` and holds two owned values over a `Step`, then returns `n`.
-    fn holds_two_over_a_step() -> crate::tir::Func {
+    /// `f(n, s)`: boxes `n`, copies it and the text `s`, and holds four owned values over
+    /// a `Step`, then returns `n`.
+    fn holds_four_over_a_step() -> crate::tir::Func {
         use crate::check::IntKind;
         use crate::native::typed::tests::{block, hand, inst};
         use crate::tir::{End, Op, Val};
         let i = Kind::Int(IntKind::I64);
+        let v = Kind::Value;
+        // v0 n, v1 s, v2 box n, v3 its copy, v4 the copy of s, v5 the result.
         hand(
-            &[i, Kind::Value, Kind::Value, i],
-            1,
+            &[i, v, v, v, v, i],
+            2,
             i,
             vec![block(
                 &[],
                 vec![
-                    inst(Some(1), Op::Box { a: Val(0) }),
-                    inst(Some(2), Op::Dup { a: Val(1) }),
+                    inst(Some(2), Op::Box { a: Val(0) }),
+                    inst(Some(3), Op::Dup { a: Val(2) }),
+                    inst(Some(4), Op::Dup { a: Val(1) }),
                     inst(None, Op::Step),
+                    inst(None, Op::Drop { a: Val(2) }),
+                    inst(None, Op::Drop { a: Val(4) }),
                     inst(None, Op::Drop { a: Val(1) }),
-                    inst(Some(3), Op::Unbox { a: Val(2), kind: i }),
+                    inst(Some(5), Op::Unbox { a: Val(3), kind: i }),
                 ],
-                End::Return(Val(3)),
+                End::Return(Val(5)),
             )],
         )
     }
 
     #[test]
     fn a_stop_drops_the_owned_slots_of_a_frame_on_a_stack_full_of_old_bytes() {
-        let f = holds_two_over_a_step();
+        let f = holds_four_over_a_step();
         let code = TypedCode::build(&[&f]).unwrap();
         let mut stack = Stack::new(code.stack_size()).unwrap();
         // Writes all ones over the 64 KB below `sp`, as old frames leave bytes behind.
@@ -700,17 +959,31 @@ mod tests {
             a.b_cond(Cond::Ne, top);
             a.ret();
         });
+        let (ws, mut host) = nowhere();
         let mut counters = Counters {
             steps: 0,
             max_steps: 0,
             depth: 1,
         };
+        let text = Value::text("held");
         for _ in 0..3 {
-            let mut cx = Context::new([0; 16], 0, 0, &[], 0);
+            let mut cx = context([0; 16], 0, 0, &ws, &mut host);
             assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
             counters.steps = 0;
-            let mut args = [Value::Int(7)];
-            let r = super::run(&code, 0, &mut args, &mut stack, &mut counters, &mut 0);
+            let mut args = [Value::Int(7), text.clone()];
+            let outside = Outside {
+                ws: &ws,
+                host: &mut host,
+            };
+            let r = super::run(
+                &code,
+                0,
+                &mut args,
+                &mut stack,
+                &mut counters,
+                &mut 0,
+                outside,
+            );
             let stop = r.unwrap_err();
             assert!(
                 stop.message.starts_with("the program ran more than"),
@@ -718,21 +991,26 @@ mod tests {
                 stop.message
             );
             assert_eq!(counters.steps, 1);
+            assert!(matches!(args[1], Value::Unit), "the code took the text");
         }
         counters.max_steps = 1;
         counters.steps = 0;
-        assert_eq!(
-            super::run(
-                &code,
-                0,
-                &mut [Value::Int(7)],
-                &mut stack,
-                &mut counters,
-                &mut 0
-            )
-            .unwrap(),
-            Value::Int(7)
+        let mut args = [Value::Int(7), text.clone()];
+        let outside = Outside {
+            ws: &ws,
+            host: &mut host,
+        };
+        let r = super::run(
+            &code,
+            0,
+            &mut args,
+            &mut stack,
+            &mut counters,
+            &mut 0,
+            outside,
         );
+        assert_eq!(r.unwrap(), Value::Int(7));
+        assert_eq!(text, Value::text("held"));
     }
 
     #[test]

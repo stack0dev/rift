@@ -77,10 +77,12 @@ pub use rt::run_functions;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use typed::TypedCode;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-pub use typed_rt::{Stopped, run as run_typed};
+pub use typed_rt::{Outside, Stopped, run as run_typed};
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-pub use none::{FuncCode, Loop, Loops, Stack, Stopped, TypedCode, run_functions, run_typed};
+pub use none::{
+    FuncCode, Loop, Loops, Outside, Stack, Stopped, TypedCode, run_functions, run_typed,
+};
 
 /// No native code on this platform: no chunk has a native loop or function code.
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
@@ -140,6 +142,12 @@ mod none {
         }
     }
 
+    /// The run's workspace and host, as machine code would use them.
+    pub struct Outside<'c> {
+        pub ws: &'c crate::store::Workspace,
+        pub host: &'c mut dyn crate::host::Host,
+    }
+
     pub struct Stopped {
         pub message: String,
         pub count: usize,
@@ -159,6 +167,7 @@ mod none {
         _stack: &mut Stack,
         _counters: &mut crate::tir::run::Counters,
         _entries: &mut u64,
+        _outside: Outside,
     ) -> Result<Value, Stopped> {
         match code.never {}
     }

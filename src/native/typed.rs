@@ -86,16 +86,20 @@ const RESULT: X = X(8);
 const FP: X = X(29);
 const LR: X = X(30);
 
-/// Room on the stack for the runtime functions that the code calls.
-const RUNTIME_ROOM: usize = 1 << 20;
+/// Room on the stack for the runtime functions that the code calls, which run built-ins
+/// and effects: as much as a main thread has. The stack's memory is only touched as it is
+/// used.
+const RUNTIME_ROOM: usize = 8 << 20;
 /// A graph whose code could need a larger stack runs in the typed interpreter.
 const STACK_LIMIT: usize = 1 << 30;
 
-/// The machine code of one call graph of number functions.
+/// The machine code of one call graph of functions in the typed form.
 pub struct TypedCode {
     mem: ExecMem,
     funcs: HashMap<SymbolId, Sig>,
     sites: Vec<Site>,
+    /// The constants of every function's `Op::ConstValue`, one after another.
+    values: Vec<Value>,
     stack_size: usize,
 }
 
@@ -111,6 +115,7 @@ struct Generated {
     words: Vec<u32>,
     funcs: HashMap<SymbolId, Sig>,
     sites: Vec<Site>,
+    values: Vec<Value>,
     stack_size: usize,
 }
 
@@ -126,6 +131,7 @@ impl TypedCode {
             mem,
             funcs: g.funcs,
             sites: g.sites,
+            values: g.values,
             stack_size: g.stack_size,
         })
     }
@@ -141,6 +147,10 @@ impl TypedCode {
 
     pub(super) fn sites(&self) -> &[Site] {
         &self.sites
+    }
+
+    pub(super) fn values(&self) -> &[Value] {
+        &self.values
     }
 
     /// The signature of function `symbol` of the graph, and the address of its code.
@@ -171,6 +181,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     let labels: HashMap<SymbolId, Label> = graph.iter().map(|f| (f.symbol, a.label())).collect();
     let numbers = number_graphs(graph);
     let mut sites = Vec::new();
+    let mut values = Vec::new();
     let mut funcs = HashMap::new();
     for ((f, asg), frame) in graph.iter().zip(assignments).zip(frames) {
         let sig = Sig {
@@ -180,12 +191,17 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
         };
         funcs.insert(f.symbol, sig);
         a.bind(labels[&f.symbol]);
-        FnGen::new(&mut a, f, &labels, &numbers, &mut sites, asg, frame)?.emit();
+        let value_base = values.len() as u64;
+        values.extend(f.values.iter().cloned());
+        let mut g = FnGen::new(&mut a, f, &labels, &numbers, &mut sites, asg, frame)?;
+        g.value_base = value_base;
+        g.emit();
     }
     Some(Generated {
         words: a.finish()?,
         funcs,
         sites,
+        values,
         stack_size,
     })
 }
@@ -221,34 +237,14 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
 }
 
 /// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, `Unit`, or an
-/// owned value, every instruction is one the code generator has, and at most eight
-/// arguments go in each kind of register. A function with another integer kind runs in
-/// the typed interpreter.
+/// owned value, and at most eight arguments go in each kind of register, where an owned
+/// argument takes an integer register. A function with another integer kind runs in the
+/// typed interpreter.
 fn fits(f: &Func) -> bool {
     let kinds = f.kinds.iter().all(|k| {
         matches!(
             k,
             Kind::Int(IntKind::I64) | Kind::F64 | Kind::Bool | Kind::Unit | Kind::Value
-        )
-    });
-    let ops = f.blocks.iter().flat_map(|b| &b.insts).all(|i| {
-        matches!(
-            i.op,
-            Op::Const(_)
-                | Op::IntArith { .. }
-                | Op::IntNeg { .. }
-                | Op::F64Arith { .. }
-                | Op::F64Neg { .. }
-                | Op::Compare { .. }
-                | Op::Not { .. }
-                | Op::Call { .. }
-                | Op::CallBuiltin { .. }
-                | Op::Step
-                | Op::Check { .. }
-                | Op::Dup { .. }
-                | Op::Drop { .. }
-                | Op::Box { .. }
-                | Op::Unbox { .. }
         )
     });
     let floats = f.params.iter().filter(|&&p| f.kind(p) == Kind::F64).count();
@@ -257,7 +253,7 @@ fn fits(f: &Func) -> bool {
         .iter()
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
-    kinds && ops && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+    kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -417,6 +413,8 @@ struct FnGen<'g> {
     /// made the first time a runtime function can stop.
     stopped: Option<Label>,
     cold: Vec<(Label, Cold)>,
+    /// The index of the function's first constant in `TypedCode::values`.
+    value_base: u64,
 }
 
 impl Operands for FnGen<'_> {
@@ -515,6 +513,7 @@ impl<'g> FnGen<'g> {
             epilogue,
             stopped: None,
             cold: Vec::new(),
+            value_base: 0,
         })
     }
 
@@ -902,13 +901,116 @@ impl<'g> FnGen<'g> {
                 self.unit(SP, at);
                 self.slow_call(slow, typed_rt::drop_address(), vec![at]);
             }
-            Op::CallExtern { .. }
-            | Op::ConstValue(_)
-            | Op::MakeList { .. }
-            | Op::Index { .. }
-            | Op::ListLen { .. }
-            | Op::Concat { .. }
-            | Op::CompareText { .. } => unreachable!("`fits` refuses {:?}", inst.op),
+            Op::ConstValue(i) => {
+                let to = self.owned(out());
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), self.value_base + *i as u64);
+                self.address(X(2), to);
+                self.call_status(typed_rt::const_address());
+            }
+            Op::CallExtern { func, types, args } => {
+                let kind = SiteKind::Extern {
+                    func: *func,
+                    types: types.clone(),
+                };
+                let site = self.site(span, kind);
+                self.call_extern(site, args, out());
+            }
+            Op::MakeList { items } => {
+                self.fill_area(items);
+                let to = self.owned(out());
+                self.a.mov(X(0), CONTEXT);
+                self.address(X(1), self.frame.region);
+                self.a.mov_imm(X(2), items.len() as u64);
+                self.address(X(3), to);
+                self.call_status(typed_rt::make_list_address());
+            }
+            Op::Index { list, index } => {
+                let i = self.read_x(*index, T0);
+                if i != T0 {
+                    self.a.mov(T0, i);
+                }
+                let site = self.site(span, SiteKind::Index);
+                let (from, to) = (self.owned(*list), self.owned(out()));
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), from);
+                self.a.mov(X(3), T0);
+                self.address(X(4), to);
+                self.call_status(typed_rt::index_address());
+            }
+            Op::ListLen { list } => {
+                let from = self.owned(*list);
+                self.a.mov(X(0), CONTEXT);
+                self.address(X(1), from);
+                self.call_status(typed_rt::list_len_address());
+                self.write_x(out(), X(1));
+            }
+            Op::Concat { a, b } => {
+                let (x, y, to) = (self.owned(*a), self.owned(*b), self.owned(out()));
+                self.a.mov(X(0), CONTEXT);
+                self.address(X(1), x);
+                self.address(X(2), y);
+                self.address(X(3), to);
+                self.call_status(typed_rt::concat_address());
+            }
+            Op::CompareText { rel, a, b } => {
+                let code = typed_rt::RELS
+                    .iter()
+                    .position(|r| r == rel)
+                    .expect("every relation has a code");
+                let (x, y) = (self.owned(*a), self.owned(*b));
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), code as u64);
+                self.address(X(2), x);
+                self.address(X(3), y);
+                self.call_status(typed_rt::compare_text_address());
+                self.write_x(out(), X(1));
+            }
+        }
+    }
+
+    /// Calls the runtime function at `address`, whose arguments are in place, and stops
+    /// when it returns a status in `x0` other than 0.
+    fn call_status(&mut self, address: u64) {
+        self.a.mov_imm(TARGET, address);
+        self.a.blr(TARGET);
+        let stopped = self.stopped();
+        self.a.cbnz(X(0), stopped);
+    }
+
+    /// Puts `values` in the argument area, in order: each owned value moves there, and
+    /// each number, `Bool`, and `Unit` is boxed there.
+    fn fill_area(&mut self, values: &[Val]) {
+        for (i, &v) in values.iter().enumerate() {
+            let at = self.frame.slot(i as u32);
+            if self.f.kind(v) == Kind::Value {
+                let from = self.owned(v);
+                self.take_value((SP, from), (SP, at));
+            } else {
+                self.box_value(v, at);
+            }
+        }
+    }
+
+    /// A built-in call at `site` with `args` that defines `v`. A result the form holds as
+    /// a number comes back as a `Value` in the area's first slot, which the call has
+    /// emptied, and is unboxed from there.
+    fn call_extern(&mut self, site: u64, args: &[Val], v: Val) {
+        self.fill_area(args);
+        let kind = self.f.kind(v);
+        let to = match kind {
+            Kind::Value => self.owned(v),
+            _ => self.frame.slot(0),
+        };
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        self.address(X(2), self.frame.region);
+        self.a.mov_imm(X(3), args.len() as u64);
+        self.address(X(4), to);
+        self.call_status(typed_rt::extern_address());
+        if kind != Kind::Value {
+            self.unbox_value(to, v, kind);
         }
     }
 
@@ -1231,6 +1333,28 @@ function fib(n: I64) -> I64 {
         w & 0xFFFF_FC1F == 0xD63F_0000
     }
 
+    /// The code of `main` of `bench/lang/rift/loop.rift` and `sieve.rift` as assembler
+    /// lines, for `clang -c` and `otool -tv`:
+    /// `cargo test --release --lib the_code_of_loop_and_sieve -- --nocapture`.
+    #[test]
+    fn the_code_of_loop_and_sieve_keeps_the_loop_counters_in_registers() {
+        for name in ["loop", "sieve"] {
+            let path = format!("{}/bench/lang/rift/{name}.rift", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
+            let main = ws.typed(ws.lookup(name, "main").unwrap()).unwrap();
+            println!("{main}");
+            let g = generate(&[main]).expect("`main` has machine code");
+            println!("// {name}.main");
+            for w in &g.words[g.funcs[&main.symbol].word..] {
+                println!("  .inst 0x{w:08x}");
+            }
+            // Only the text, the list, and the boxed numbers are in slots.
+            let asg = regs::assign(main);
+            assert_eq!(asg.slots, 0, "{name}");
+        }
+    }
+
     /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_code_of_fib -- --nocapture`.
     #[test]
@@ -1257,7 +1381,7 @@ function fib(n: I64) -> I64 {
     }
 
     #[test]
-    fn a_graph_with_an_owned_value_or_another_built_in_has_no_machine_code() {
+    fn a_graph_with_owned_values_or_built_ins_has_machine_code_and_one_with_i32_has_none() {
         let src = "module t
 
 function size(s: Text) -> I64 {
@@ -1269,16 +1393,27 @@ effects { clock }
 {
   return now_ms() % 7
 }
+
+function small(a: I32) -> I32 {
+  return a + a
+}
+
+function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i: I64) -> I64 {
+  return b
+}
 ";
         let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+        let f = |name| ws.typed(ws.lookup("t", name).unwrap()).unwrap();
         for name in ["size", "clock"] {
-            let f = ws.typed(ws.lookup("t", name).unwrap()).unwrap();
-            assert!(!fits(f), "{name}");
-            assert!(generate(&[f]).is_none(), "{name}");
+            assert!(fits(f(name)), "{name}");
+            assert!(generate(&[f(name)]).is_some(), "{name}");
         }
-        // `clock` holds only numbers, but calls a built-in the code does not run.
-        let clock = ws.typed(ws.lookup("t", "clock").unwrap()).unwrap();
-        assert!(!clock.holds_owned());
+        // Another integer kind, and nine arguments for the integer registers, one of
+        // them the address of an owned value.
+        for name in ["small", "nine"] {
+            assert!(!fits(f(name)), "{name}");
+            assert!(generate(&[f(name)]).is_none(), "{name}");
+        }
         let fib = Workspace::build(vec![("t.rift".into(), FIB.into())], 1).0;
         assert!(fits(fib.typed(fib.lookup("t", "fib").unwrap()).unwrap()));
     }
@@ -1386,6 +1521,13 @@ effects { clock }
         };
         let mut entries = 0;
         let entry = graph[0].symbol;
+        let (ws, _) = Workspace::build(Vec::new(), 1);
+        let mut out = Vec::new();
+        let mut host = crate::host::LiveHost::new(&mut out, false);
+        let outside = typed_rt::Outside {
+            ws: &ws,
+            host: &mut host,
+        };
         let r = typed_rt::run(
             &code,
             entry,
@@ -1393,6 +1535,7 @@ effects { clock }
             &mut stack,
             &mut counters,
             &mut entries,
+            outside,
         );
         // The function took every owned argument.
         assert!(
