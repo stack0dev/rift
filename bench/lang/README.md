@@ -25,3 +25,20 @@ rift run bench/lang/run.rift -- "$PWD/target/release/rift" "$PWD/target/langbenc
 The runner prints the best of N runs per program and language: CPU seconds (user plus
 system) and peak memory, from `/usr/bin/time -l` (macOS). It marks a language whose
 output differs from Rift's. Run it on an idle machine; other programs inflate the times.
+
+## Rust
+
+`bench/lang/rs/` has the same ten programs in Rust, one file per program, built with
+`rustc` alone (no Cargo, no crates). Each uses the same algorithm and sizes and prints
+the same checksum line as the Rift program. `json.rs` has its own small JSON writer and
+parser, because the Rust standard library has none.
+
+```
+sh bench/lang/rs/build.sh
+```
+
+This builds twenty binaries into `target/langbench-rs/`: `NAME` with
+`-C opt-level=3 -C target-cpu=native`, and `NAME-checked` with
+`-C overflow-checks=on` as well. Rust always checks list indexes, so `NAME-checked`
+keeps two of Rift's run-time checks: integer overflow and index range. `run.rift` does
+not run the Rust programs yet.
