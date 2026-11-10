@@ -1266,8 +1266,15 @@ struct BodyCk<'a> {
     /// The exhaustiveness work all the matches of this body have done, function values
     /// included.
     match_budget: DefBudget,
-    /// Checking a `requires` or `ensures` condition, outside any function value.
+    /// Checking a `requires`, `ensures`, or `example` condition, outside any function
+    /// value.
     in_contract: bool,
+    /// Checking an `example`, inside function values too.
+    in_example: bool,
+    /// The function being checked, so an example can tell whether it calls it.
+    id: SymbolId,
+    /// The current example calls the function being checked.
+    example_calls_self: bool,
     /// The starts of the statements being checked, innermost last.
     stmt_starts: Vec<u32>,
     /// How many `while` conditions enclose the current expression, inside the
@@ -1295,6 +1302,7 @@ struct LambdaFrame {
 /// Checks one function body against the signatures it uses. `text` is the definition's
 /// source, used only to indent repair text.
 pub fn check_body<'a>(
+    id: SymbolId,
     def: &'a Def,
     sig: &'a FnSig,
     env: &'a Env<'a>,
@@ -1332,6 +1340,9 @@ pub fn check_body<'a>(
         lambdas: Vec::new(),
         match_budget: DefBudget::default(),
         in_contract: false,
+        in_example: false,
+        id,
+        example_calls_self: false,
         stmt_starts: Vec::new(),
         loop_conds: 0,
         repair_names: Vec::new(),
@@ -1387,6 +1398,23 @@ pub fn check_body<'a>(
             ck.expect_expr(e, &Ty::Bool);
         }
         ck.in_contract = false;
+    }
+    if !f.examples.is_empty() {
+        // An example sees what the module sees, but no parameters and no locals.
+        ck.locals.truncate(0);
+        ck.in_example = true;
+        for &e in &f.examples {
+            ck.in_contract = true;
+            ck.example_calls_self = false;
+            let errors = ck.r.diags.len();
+            ck.expect_expr(e, &Ty::Bool);
+            if !ck.example_calls_self && ck.r.diags.len() == errors {
+                let msg = format!("an example of `{0}` must call `{0}`", def.name.text);
+                ck.err(Diag::error("EXA004", msg, ck.ex(e).span));
+            }
+        }
+        ck.in_contract = false;
+        ck.in_example = false;
     }
     ck.r.deps.finish();
     if f.body.is_some() && ck.r.diags.is_empty() {
@@ -1631,6 +1659,17 @@ impl<'a> BodyCk<'a> {
     }
 
     fn require_effects(&mut self, need: Effects, callee: &str, span: Span) {
+        if self.in_example {
+            let names = need.without_spread().names();
+            if !names.is_empty() {
+                let msg = format!(
+                    "an example cannot use effects; `{callee}` uses `{}`",
+                    names.join(", ")
+                );
+                self.err(Diag::error("EXA003", msg, span));
+            }
+            return;
+        }
         if let Some(frame) = self.lambdas.last_mut() {
             let missing = need.0 & !frame.effects.0 & !frame.reported_effects;
             if missing == 0 {
@@ -1889,6 +1928,9 @@ impl<'a> BodyCk<'a> {
     }
 
     fn resolved(&mut self, at: ExprId, res: Res) {
+        if self.in_example && matches!(res, Res::Call(id) | Res::FuncRef(id) if id == self.id) {
+            self.example_calls_self = true;
+        }
         self.ann.res[at.0 as usize] = res;
     }
 
@@ -2147,7 +2189,7 @@ impl<'a> BodyCk<'a> {
     /// Checks a function value: its parameters, its body against its own return type
     /// and effects, and the enclosing constants it reads.
     fn lambda(&mut self, at: ExprId, l: &'a Lambda) -> Ty {
-        let tparams = &self.sig.tparams;
+        let tparams = self.tparams();
         let params: Vec<Ty> = l
             .params
             .iter()
@@ -2298,6 +2340,16 @@ impl<'a> BodyCk<'a> {
         before.trim().is_empty().then_some((line_start, before))
     }
 
+    /// The type parameters in scope. An example has none: it calls the function with
+    /// concrete type arguments.
+    fn tparams(&self) -> &'a [Box<str>] {
+        if self.in_example {
+            &[]
+        } else {
+            &self.sig.tparams
+        }
+    }
+
     /// The return type of the function or function value whose body is being checked.
     fn current_ret(&self) -> Ty {
         self.lambdas
@@ -2310,8 +2362,11 @@ impl<'a> BodyCk<'a> {
     fn try_expr(&mut self, inner: ExprId, span: Span) -> Ty {
         let t = self.expr(inner, None);
         if self.in_contract {
-            let msg =
-                "`?` cannot be used in `requires` or `ensures`; it would return from the function";
+            let msg = if self.in_example {
+                "`?` cannot be used in an example"
+            } else {
+                "`?` cannot be used in `requires` or `ensures`; it would return from the function"
+            };
             self.err(Diag::error("TYP015", msg, span));
             return Ty::Error;
         }
@@ -2571,7 +2626,7 @@ impl<'a> BodyCk<'a> {
                 }
                 let tys: Vec<Ty> = targs
                     .iter()
-                    .map(|t| self.r.resolve_type(t, &self.sig.tparams))
+                    .map(|t| self.r.resolve_type(t, self.tparams()))
                     .collect();
                 if args.len() != sig.params.len() {
                     let params: Vec<String> = sig
@@ -2840,7 +2895,7 @@ impl<'a> BodyCk<'a> {
         base: Option<ExprId>,
         fields: &'a [(Ident, ExprId)],
     ) -> Ty {
-        let t = self.r.resolve_type(ty, &self.sig.tparams);
+        let t = self.r.resolve_type(ty, self.tparams());
         // The record to copy is evaluated first, before the written fields.
         if let Some(b) = base {
             self.expect_expr(b, &t);
@@ -3057,7 +3112,7 @@ impl<'a> BodyCk<'a> {
             } => {
                 let declared = ty
                     .as_ref()
-                    .map(|t| self.r.resolve_type(t, &self.sig.tparams));
+                    .map(|t| self.r.resolve_type(t, self.tparams()));
                 let vt = self.expr(*value, declared.as_ref());
                 let ty = match declared {
                     Some(d) => {

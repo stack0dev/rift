@@ -203,7 +203,7 @@ fn check_entry(
         return None;
     };
     let scope = scope_of(&files[d.file as usize])?;
-    Some(check::check_body(def, sig, env, &scope, &d.text))
+    Some(check::check_body(id, def, sig, env, &scope, &d.text))
 }
 
 fn duplicate_diag(name: &str, module: &str, span: Span) -> Diag {
