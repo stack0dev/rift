@@ -56,6 +56,21 @@ fn every_example_checks_clean_and_is_formatted() {
 }
 
 #[test]
+fn the_benchmark_programs_check_clean_and_are_formatted() {
+    for path in ["bench/lang/rift", "bench/lang/run.rift", "bench/harness"] {
+        let path = format!("{}/{path}", env!("CARGO_MANIFEST_DIR"));
+        let out = rift().arg("check").arg(&path).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("0 error(s), 0 lint(s)"),
+            "{path}: {text}"
+        );
+        let out = rift().args(["fmt", "--check"]).arg(&path).output().unwrap();
+        assert!(out.status.success(), "{path} is not formatted");
+    }
+}
+
+#[test]
 fn wordcount_counts_words_in_files() {
     let path = std::env::temp_dir().join(format!("rift-wordcount-{}.txt", std::process::id()));
     std::fs::write(&path, "The cat. the DOG, the cat's toy!\nDog dog").unwrap();

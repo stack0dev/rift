@@ -1,0 +1,54 @@
+module records
+
+type Account = record {
+  id: I64
+  balance: I64
+  history: List<I64>
+}
+
+/// Updates a record that holds a list, a list of records, and calls function values
+/// that capture a list. Each loop pass must not copy a list. Prints the final balance,
+/// the history length, the sum over the accounts, the fold result, and the sum of the
+/// list that grew beside the function value.
+function main() -> Unit
+effects { io }
+{
+  const modulus = 1000000007
+  const steps = 1000000
+  const count = 1000
+  const updates = 200000
+  const calls = 1000000
+
+  var acct = Account { id: 1, balance: 0, history: [] }
+  for i in list_range(0, steps) {
+    const d = (i * 7 + 3) % 1000
+    acct = Account { ..acct, balance: (acct.balance + d) % modulus, history: list_push<I64>(acct.history, d) }
+  }
+
+  var accounts: List<Account> = []
+  for i in list_range(0, count) {
+    accounts = list_push<Account>(accounts, Account { id: i, balance: i, history: [] })
+  }
+  for i in list_range(0, updates) {
+    const at = i % count
+    const a = accounts[at]
+    accounts = list_set<Account>(accounts, at, Account { ..a, balance: (a.balance + i) % modulus, history: list_push<I64>(a.history, i % 1000) })
+  }
+  var accounts_sum = 0
+  for a in accounts {
+    accounts_sum = (accounts_sum + a.balance + list_length<I64>(a.history)) % modulus
+  }
+
+  const table = list_map<I64, I64>(list_range(0, 1000), fn(x: I64) -> I64 { return x * x % 1000 })
+  const lookup = fn(i: I64) -> I64 { return table[i % 1000] + i % 7 }
+  var grown: List<I64> = []
+  for i in list_range(0, calls) {
+    grown = list_push<I64>(grown, lookup(i))
+  }
+  const grown_sum = list_fold<I64, I64>(grown, 0, fn(total: I64, x: I64) -> I64 { return (total + x) % modulus })
+
+  const scaled = list_map<I64, I64>(acct.history, fn(x: I64) -> I64 { return (x * 3 + 1) % modulus })
+  const folded = list_fold<I64, I64>(scaled, 7, fn(total: I64, x: I64) -> I64 { return (total * 31 + x) % modulus })
+
+  print(text_of_int(acct.balance) + " " + text_of_int(list_length<I64>(acct.history)) + " " + text_of_int(accounts_sum) + " " + text_of_int(folded) + " " + text_of_int(grown_sum))
+}

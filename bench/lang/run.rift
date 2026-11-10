@@ -34,7 +34,7 @@ effects { io, env, process }
     Lang { name: "node", program: "node", args: fn(p: Text) -> List<Text> { return ["bench/lang/js/" + py_name(p) + ".js"] } },
     Lang { name: "go", program: go, args: fn(p: Text) -> List<Text> { return [p] } }
   ]
-  const programs = ["fib", "loop", "sieve", "wordfreq", "sort", "json", "strings", "trees", "nbody"]
+  const programs = ["fib", "loop", "sieve", "wordfreq", "sort", "json", "strings", "trees", "nbody", "records"]
   print("| program | " + text_join(list_map<Lang, Text>(langs, fn(l: Lang) -> Text { return l.name }), " | ") + " |")
   print("|---|" + text_join(list_map<Lang, Text>(langs, fn(l: Lang) -> Text { return "---" }), "|") + "|")
   for p in programs {

@@ -33,6 +33,11 @@ func chk(t *tree) int {
 	return 1 + chk(t.l) + chk(t.r)
 }
 
+type account struct {
+	id, balance int
+	history     []int
+}
+
 func main() {
 	switch os.Args[1] {
 	case "fib":
@@ -169,5 +174,44 @@ func main() {
 			}
 		}
 		fmt.Printf("%.9f\n", e)
+	case "records":
+		const mod = 1000000007
+		acct := &account{id: 1}
+		for i := 0; i < 1000000; i++ {
+			d := (i*7 + 3) % 1000
+			acct.balance = (acct.balance + d) % mod
+			acct.history = append(acct.history, d)
+		}
+		accounts := make([]*account, 1000)
+		for i := range accounts {
+			accounts[i] = &account{id: i, balance: i}
+		}
+		for i := 0; i < 200000; i++ {
+			a := accounts[i%1000]
+			a.balance = (a.balance + i) % mod
+			a.history = append(a.history, i%1000)
+		}
+		accountsSum := 0
+		for _, a := range accounts {
+			accountsSum = (accountsSum + a.balance + len(a.history)) % mod
+		}
+		table := make([]int, 1000)
+		for x := range table {
+			table[x] = x * x % 1000
+		}
+		lookup := func(i int) int { return table[i%1000] + i%7 }
+		var grown []int
+		for i := 0; i < 1000000; i++ {
+			grown = append(grown, lookup(i))
+		}
+		grownSum := 0
+		for _, x := range grown {
+			grownSum = (grownSum + x) % mod
+		}
+		folded := 7
+		for _, x := range acct.history {
+			folded = (folded*31 + (x*3+1)%mod) % mod
+		}
+		fmt.Println(acct.balance, len(acct.history), accountsSum, folded, grownSum)
 	}
 }

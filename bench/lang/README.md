@@ -1,6 +1,6 @@
 # Language benchmark
 
-The same nine programs in Rift, Python, JavaScript (Node), and Go, each printing a
+The same ten programs in Rift, Python, JavaScript (Node), and Go, each printing a
 checksum so every language's output can be compared:
 
 - `fib`: recursive calls, fib(32).
@@ -12,6 +12,7 @@ checksum so every language's output can be compared:
 - `strings`: build a 12 MB text, search it 1,000 times.
 - `trees`: build and walk binary trees (allocation).
 - `nbody`: 200,000 steps of a five-body simulation (floats).
+- `records`: update a record that holds a list, a list of records, and call function values that capture a list.
 
 Build the Go program, then run the comparison:
 
