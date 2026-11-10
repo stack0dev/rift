@@ -100,7 +100,7 @@ fn a_failed_checkpoint_does_not_hide_a_later_commit() {
     let r = write_z(&mut p);
     assert!(r.committed, "{:?}", r.reason);
     let bytes = fs::read(d.join(".rift/wal.log")).unwrap();
-    assert_eq!(rift::wal::read_records(&bytes).0.len(), 1);
+    assert_eq!(rift::wal::read_records(&bytes).records.len(), 1);
     p.abandon();
     fs::remove_dir(d.join("z.rift")).unwrap();
     Project::load(&d, 1).unwrap().abandon();

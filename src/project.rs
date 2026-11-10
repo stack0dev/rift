@@ -602,7 +602,16 @@ impl Project {
                 .map_err(|e| format!("cannot read `.rift/wal.log`: {e}"))?,
             Some(_) => return Err("`.rift/wal.log` is not a regular file".into()),
         };
-        let (records, valid) = wal::read_records(&bytes);
+        let wal::LogRead {
+            records,
+            valid,
+            next_complete,
+        } = wal::read_records(&bytes);
+        if let Some(next) = next_complete {
+            return Err(format!(
+                "`.rift/wal.log` is damaged at byte {valid}, and a complete commit follows at byte {next}. Rift changed nothing. Keep a copy of `.rift/wal.log`, then remove it to open the project without the commits in it, or restore the files from your own backup."
+            ));
+        }
         for r in &records {
             valid_tag(&r.tag)?;
             for f in &r.files {
@@ -803,7 +812,7 @@ impl Project {
             .rift
             .read("wal.log")
             .map_err(|e| format!("cannot read the log: {e}"))?;
-        Ok(wal::read_records(&bytes).0)
+        Ok(wal::read_records(&bytes).records)
     }
 
     /// Appends one record to the log and waits until the disk has stored it. Returns

@@ -133,9 +133,21 @@ impl Write for Counter<'_> {
     }
 }
 
-/// Reads every complete record. Returns them and the length of the log they fill;
-/// anything after that is a record a crash cut short.
-pub fn read_records(bytes: &[u8]) -> (Vec<Record>, u64) {
+/// What a log holds.
+pub struct LogRead {
+    /// Every complete record from the start of the log, in order.
+    pub records: Vec<Record>,
+    /// The length of the log those records fill.
+    pub valid: u64,
+    /// Where the next complete record starts, when the bytes after `valid` do not parse
+    /// but a complete record follows them: the log is damaged in the middle. `None` when
+    /// nothing complete follows, so what is left is a record a crash cut short.
+    pub next_complete: Option<u64>,
+}
+
+/// Reads every complete record from the start of the log, up to the first bytes that
+/// are not one. Then looks for a complete record after those bytes.
+pub fn read_records(bytes: &[u8]) -> LogRead {
     let mut records = Vec::new();
     let mut at = 0usize;
     while at < bytes.len() {
@@ -147,7 +159,34 @@ pub fn read_records(bytes: &[u8]) -> (Vec<Record>, u64) {
             None => break,
         }
     }
-    (records, at as u64)
+    let next_complete = if at < bytes.len() {
+        find_complete(bytes, at + 1)
+    } else {
+        None
+    };
+    LogRead {
+        records,
+        valid: at as u64,
+        next_complete,
+    }
+}
+
+/// The start of the first complete record at or after `from`. A record starts at the
+/// beginning of a line with `MAGIC`. File text can hold such a line by chance, so a
+/// candidate counts only when the whole record parses and its hashes match.
+fn find_complete(bytes: &[u8], from: usize) -> Option<u64> {
+    let mut start = from;
+    while start < bytes.len() {
+        if bytes[start..].starts_with(MAGIC.as_bytes())
+            && bytes[start - 1] == b'\n'
+            && read_one(&bytes[start..]).is_some()
+        {
+            return Some(start as u64);
+        }
+        // The next line start.
+        start += bytes[start..].iter().position(|&b| b == b'\n')? + 1;
+    }
+    None
 }
 
 fn line(bytes: &[u8]) -> Option<(&str, usize)> {
