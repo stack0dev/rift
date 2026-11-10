@@ -28,8 +28,8 @@ use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::value::Value;
-use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES};
+use crate::value::{Callee, Func as FuncValue, Key, Value};
+use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, ValueTarget};
 
 /// What a run counts, carried in from the caller and back out.
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +164,14 @@ struct CallSite {
     /// The call enters a graph of number functions from a function whose graph holds
     /// owned values: machine code can run it.
     enters_numbers: bool,
+}
+
+/// A call of a function value (`Op::CallValue`): the value's slot, the arguments' slots,
+/// and the slot of the result. Each is an owned slot.
+struct ValueSite {
+    f: u32,
+    args: Vec<u32>,
+    dst: u32,
 }
 
 /// A call of a prelude function through `vm::call_extern`.
@@ -327,6 +335,40 @@ enum Ins {
     ErrPassed {
         a: u32,
     },
+    FuncRef {
+        d: u32,
+        func: SymbolId,
+    },
+    MakeClosure {
+        d: u32,
+        index: u32,
+        /// The index of the captures in `Code::lists`.
+        captures: u32,
+    },
+    CallValue(u32),
+    ListTakeAt {
+        d: u32,
+        list: u32,
+        index: u32,
+    },
+    ListPutAt {
+        d: u32,
+        list: u32,
+        index: u32,
+        value: u32,
+    },
+    MapTakeAt {
+        d: u32,
+        map: u32,
+        key: u32,
+        default: u32,
+    },
+    MapPutAt {
+        d: u32,
+        map: u32,
+        key: u32,
+        value: u32,
+    },
     /// Stops the program with `Code::messages[message]`.
     Stop {
         message: u32,
@@ -375,6 +417,7 @@ struct Code<'w> {
     params: Vec<Place>,
     moves: Vec<Move>,
     calls: Vec<CallSite>,
+    value_calls: Vec<ValueSite>,
     externs: Vec<ExternSite<'w>>,
     /// The owned slots of the items of a list, the fields of a record, or the values of
     /// a case.
@@ -394,6 +437,39 @@ struct Frame {
     owned: usize,
 }
 
+/// Where the code of each target of a function value is, by symbol, for `CallValue`.
+#[derive(Default)]
+struct Targets {
+    /// The index in `Interpreter::codes` of each translated function, or `NONE`.
+    named: Vec<u32>,
+    /// The index of the code of function value 0 of each translated definition, or
+    /// `NONE`. The definition's other function values follow it.
+    lambdas: Vec<u32>,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl Targets {
+    /// The code a call of `callee` runs. A target without a typed form is a bug in the
+    /// rules of `qualify`: every target is in the graph of the run's entry.
+    fn code(&self, ws: &Workspace, callee: Callee) -> u32 {
+        let (symbol, at) = match callee {
+            Callee::Named(func) => (func, self.named.get(func as usize).copied()),
+            Callee::Lambda { owner, index } => {
+                let first = self.lambdas.get(owner as usize).copied();
+                (owner, first.filter(|&i| i != NONE).map(|i| i + index))
+            }
+        };
+        match at {
+            Some(i) if i != NONE => i,
+            _ => panic!(
+                "a function value calls `{}`, which has no typed form in this run",
+                ws.qualified_name(symbol)
+            ),
+        }
+    }
+}
+
 /// The interpreter's code and stacks, kept between calls so a run translates each
 /// function and allocates the stacks once.
 #[derive(Default)]
@@ -401,6 +477,7 @@ pub struct Interpreter<'w> {
     codes: Vec<Code<'w>>,
     /// Each translated function's index in `codes`.
     index: HashMap<SymbolId, u32>,
+    targets: Targets,
     /// Whether each function's graph holds only numbers, `Bool`, and `Unit`.
     number_graph: HashMap<SymbolId, bool>,
     stacks: Stacks,
@@ -421,6 +498,9 @@ struct Stacks {
     move_owned: Vec<Option<Value>>,
     extern_args: Vec<Value>,
     machine_args: Vec<u64>,
+    /// How each prelude function called as a function value runs, by symbol, found on
+    /// its first call.
+    value_externs: Vec<Option<Extern>>,
 }
 
 impl<'w> Interpreter<'w> {
@@ -456,7 +536,8 @@ impl<'w> Interpreter<'w> {
             }
         }
         let ret = entry.ret;
-        let (w, owned) = run(&self.codes, stacks, &mut self.entries, ci, env)?;
+        let codes = (&self.codes[..], &self.targets);
+        let (w, owned) = run(codes, stacks, &mut self.entries, ci, env)?;
         Ok(match owned {
             Some(v) => v,
             None => value(ret, w),
@@ -464,7 +545,8 @@ impl<'w> Interpreter<'w> {
     }
 
     /// The index of `entry`'s code, after translating it and every function it can call
-    /// that is not translated yet.
+    /// that is not translated yet. A function's function values are translated with it
+    /// and follow its code.
     fn prepare(&mut self, entry: &'w Func, env: &Env<'_, 'w>) -> u32 {
         if let Some(&i) = self.index.get(&entry.symbol) {
             return i;
@@ -474,8 +556,18 @@ impl<'w> Interpreter<'w> {
             .into_iter()
             .filter(|f| !self.index.contains_key(&f.symbol))
             .collect();
-        for (k, f) in new.iter().enumerate() {
-            self.index.insert(f.symbol, (self.codes.len() + k) as u32);
+        let symbols = env.ws.headers.len();
+        let targets = &mut self.targets;
+        targets.named.resize(symbols, NONE);
+        targets.lambdas.resize(symbols, NONE);
+        let mut next = self.codes.len() as u32;
+        for f in &new {
+            self.index.insert(f.symbol, next);
+            targets.named[f.symbol as usize] = next;
+            if !f.lambdas.is_empty() {
+                targets.lambdas[f.symbol as usize] = next + 1;
+            }
+            next += 1 + f.lambdas.len() as u32;
         }
         for f in new {
             let number_graph = self.is_number_graph(env.numbers, f.symbol);
@@ -484,8 +576,10 @@ impl<'w> Interpreter<'w> {
                 let callee = self.is_number_graph(env.numbers, c.symbol);
                 enters.insert(c.symbol, !number_graph && callee);
             }
-            let code = translate(f, env.ws, &self.index, &enters);
-            self.codes.push(code);
+            for g in std::iter::once(f).chain(&f.lambdas) {
+                let code = translate(g, env.ws, &self.index, &enters);
+                self.codes.push(code);
+            }
         }
         self.index[&entry.symbol]
     }
@@ -552,6 +646,7 @@ fn translate<'w>(
         params: func.params.iter().map(|p| places[p.0 as usize]).collect(),
         moves: Vec::new(),
         calls: Vec::new(),
+        value_calls: Vec::new(),
         externs: Vec::new(),
         lists: Vec::new(),
         updates: Vec::new(),
@@ -804,13 +899,50 @@ fn translate<'w>(
                 },
                 Op::ErrMade { a } => Ins::ErrMade { a: owned_of(*a) },
                 Op::ErrPassed { a } => Ins::ErrPassed { a: owned_of(*a) },
-                Op::FuncRef(_)
-                | Op::MakeClosure { .. }
-                | Op::CallValue { .. }
-                | Op::ListTakeAt { .. }
-                | Op::ListPutAt { .. }
-                | Op::MapTakeAt { .. }
-                | Op::MapPutAt { .. } => unreachable!("lowering does not make {:?} yet", inst.op),
+                Op::FuncRef(func) => Ins::FuncRef {
+                    d: owned_of(d()),
+                    func: *func,
+                },
+                Op::MakeClosure { index, captures } => {
+                    code.lists
+                        .push(captures.iter().map(|&v| owned_of(v)).collect());
+                    Ins::MakeClosure {
+                        d: owned_of(d()),
+                        index: *index,
+                        captures: code.lists.len() as u32 - 1,
+                    }
+                }
+                Op::CallValue { f, args } => {
+                    code.value_calls.push(ValueSite {
+                        f: owned_of(*f),
+                        args: args.iter().map(|&a| owned_of(a)).collect(),
+                        dst: owned_of(d()),
+                    });
+                    Ins::CallValue(code.value_calls.len() as u32 - 1)
+                }
+                Op::ListTakeAt { list, index } => Ins::ListTakeAt {
+                    d: owned_of(d()),
+                    list: owned_of(*list),
+                    index: word_of(*index),
+                },
+                Op::ListPutAt { list, index, value } => Ins::ListPutAt {
+                    d: owned_of(d()),
+                    list: owned_of(*list),
+                    index: word_of(*index),
+                    value: owned_of(*value),
+                },
+                Op::MapTakeAt { map, key, default } => Ins::MapTakeAt {
+                    d: owned_of(d()),
+                    map: owned_of(*map),
+                    key: owned_of(*key),
+                    default: owned_of(*default),
+                },
+                Op::MapPutAt { map, key, value } => Ins::MapPutAt {
+                    d: owned_of(d()),
+                    map: owned_of(*map),
+                    key: owned_of(*key),
+                    value: owned_of(*value),
+                },
             };
             code.ins.push(ins);
             code.spans.push(span);
@@ -931,9 +1063,10 @@ fn borrow(owned: &[Option<Value>], i: usize) -> &Value {
 }
 
 /// Runs code `entry` on the frame the caller set up, and returns its result: a word, or
-/// an owned value.
+/// an owned value. `codes` is every translated function, with where the targets of
+/// function values are.
 fn run<'w>(
-    codes: &[Code<'w>],
+    (codes, targets): (&[Code<'w>], &Targets),
     st: &mut Stacks,
     entries: &mut u64,
     entry: u32,
@@ -1129,15 +1262,21 @@ fn run<'w>(
                     return Ok((result, owned));
                 };
                 env.counters.depth -= 1;
+                let ret = code.func.ret;
                 (ci, wb, ob, pc) = (caller.code, caller.words, caller.owned, caller.pc as usize);
                 code = &codes[ci as usize];
-                let Ins::Call(site) = code.ins[pc - 1] else {
-                    unreachable!("a frame waits at a call");
-                };
-                match (code.calls[site as usize].dst, owned) {
-                    (Place::Word(d), None) => st.words[wb + d as usize] = result,
-                    (Place::Owned(d), Some(v)) => st.owned[ob + d as usize] = Some(v),
-                    _ => unreachable!("a call's result has the callee's kind"),
+                match code.ins[pc - 1] {
+                    Ins::Call(site) => match (code.calls[site as usize].dst, owned) {
+                        (Place::Word(d), None) => st.words[wb + d as usize] = result,
+                        (Place::Owned(d), Some(v)) => st.owned[ob + d as usize] = Some(v),
+                        _ => unreachable!("a call's result has the callee's kind"),
+                    },
+                    // The result of a call of a function value is boxed.
+                    Ins::CallValue(site) => {
+                        let v = owned.unwrap_or_else(|| value(ret, result));
+                        st.owned[ob + code.value_calls[site as usize].dst as usize] = Some(v);
+                    }
+                    _ => unreachable!("a frame waits at a call"),
                 }
             }
             Ins::CallExtern(site) => {
@@ -1264,6 +1403,125 @@ fn run<'w>(
             Ins::ErrPassed { a } => {
                 let at = (code.func.symbol, code.spans[pc - 1]);
                 vm::err_passed(env.error_path, borrow(&st.owned, ob + a as usize), at);
+            }
+            Ins::FuncRef { d, func } => {
+                let f = FuncValue::new(Callee::Named(func), Vec::new());
+                st.owned[ob + d as usize] = Some(Value::Func(f));
+            }
+            Ins::MakeClosure { d, index, captures } => {
+                let owned = &mut st.owned;
+                let held: Vec<Value> = code.lists[captures as usize]
+                    .iter()
+                    .map(|&i| take(owned, ob + i as usize))
+                    .collect();
+                let callee = Callee::Lambda {
+                    owner: code.func.symbol,
+                    index,
+                };
+                st.owned[ob + d as usize] = Some(Value::Func(FuncValue::new(callee, held)));
+            }
+            Ins::CallValue(site) => {
+                let site = &code.value_calls[site as usize];
+                if let Err(m) = vm::check_nesting(env.counters.depth) {
+                    stop!(m);
+                }
+                let Value::Func(f) = take(&mut st.owned, ob + site.f as usize) else {
+                    panic!(
+                        "called a value that is not a function; the checker should prevent this"
+                    );
+                };
+                let callee = match vm::value_target(env.ws, &f) {
+                    ValueTarget::Extern(func) => {
+                        let ws = env.ws;
+                        let externs = &mut st.value_externs;
+                        if externs.len() <= func as usize {
+                            externs.resize(func as usize + 1, None);
+                        }
+                        let kind = *externs[func as usize]
+                            .get_or_insert_with(|| vm::resolve_extern(ws, func));
+                        let args = &mut st.extern_args;
+                        for &a in &site.args {
+                            args.push(take(&mut st.owned, ob + a as usize));
+                        }
+                        let r = vm::call_extern(ws, func, kind, args, &[], &mut *env.host);
+                        args.clear();
+                        let r = check!(r);
+                        st.owned[ob + site.dst as usize] = Some(r);
+                        continue;
+                    }
+                    ValueTarget::Body(callee) => callee,
+                };
+                let ti = targets.code(env.ws, callee);
+                let target = &codes[ti as usize];
+                env.counters.depth += 1;
+                let (nwb, nob) = (st.words.len(), st.owned.len());
+                st.words.extend_from_slice(&target.template);
+                st.owned.resize(nob + target.owned as usize, None);
+                // The arguments, unboxed to the target's kinds, then a copy of each
+                // capture.
+                let n = site.args.len();
+                for (i, &p) in target.params.iter().enumerate() {
+                    let v = match site.args.get(i) {
+                        Some(&a) => take(&mut st.owned, ob + a as usize),
+                        None => f.0.captures[i - n].clone(),
+                    };
+                    match p {
+                        Place::Word(w) => st.words[nwb + w as usize] = word(&v),
+                        Place::Owned(o) => st.owned[nob + o as usize] = Some(v),
+                    }
+                }
+                drop(f);
+                st.frames.push(Frame {
+                    code: ci,
+                    pc: pc as u32,
+                    words: wb,
+                    owned: ob,
+                });
+                (ci, wb, ob, pc) = (ti, nwb, nob, 0);
+                code = target;
+            }
+            Ins::ListTakeAt { d, list, index } => {
+                let i = w[index as usize] as i64;
+                let list = st.owned[ob + list as usize]
+                    .as_mut()
+                    .expect("an owned value is read after it is given up");
+                let element = check!(vm::list_take_at(list, i));
+                st.owned[ob + d as usize] = Some(element);
+            }
+            Ins::ListPutAt {
+                d,
+                list,
+                index,
+                value,
+            } => {
+                let i = w[index as usize] as i64;
+                let value = take(&mut st.owned, ob + value as usize);
+                let mut list = take(&mut st.owned, ob + list as usize);
+                vm::list_put_at(&mut list, i, value);
+                st.owned[ob + d as usize] = Some(list);
+            }
+            Ins::MapTakeAt {
+                d,
+                map,
+                key,
+                default,
+            } => {
+                let default = take(&mut st.owned, ob + default as usize);
+                // The key is read where it is, and goes back to its slot after.
+                let k = Key(take(&mut st.owned, ob + key as usize));
+                let map = st.owned[ob + map as usize]
+                    .as_mut()
+                    .expect("an owned value is read after it is given up");
+                let v = vm::map_take_at(map, &k, default);
+                st.owned[ob + key as usize] = Some(k.0);
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::MapPutAt { d, map, key, value } => {
+                let value = take(&mut st.owned, ob + value as usize);
+                let key = Key(take(&mut st.owned, ob + key as usize));
+                let mut map = take(&mut st.owned, ob + map as usize);
+                vm::map_put_at(&mut map, key, value);
+                st.owned[ob + d as usize] = Some(map);
             }
         }
     }

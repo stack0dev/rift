@@ -920,6 +920,63 @@ fn in_list(index: i64, len: usize) -> Result<usize, String> {
     Ok(index as usize)
 }
 
+/// What a call of the function value `f` runs: a prelude function that the runtime
+/// implements, or the body of a named function or of a function value. `call_value`
+/// and the typed interpreter decide it here.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum ValueTarget {
+    /// Called through `call_extern`, with no type arguments.
+    Extern(SymbolId),
+    Body(Callee),
+}
+
+pub(crate) fn value_target(ws: &Workspace, f: &Func) -> ValueTarget {
+    match f.0.callee {
+        Callee::Named(func) if is_extern(ws, func) => ValueTarget::Extern(func),
+        callee => ValueTarget::Body(callee),
+    }
+}
+
+/// `Op::ListTakeAt`: the element of `list` at `index`, moved out, which leaves `Unit` in
+/// its place. The list is copied first when something else refers to it. The typed
+/// interpreter uses it too.
+pub(crate) fn list_take_at(list: &mut Value, index: i64) -> Result<Value, String> {
+    let Value::List(list) = list else {
+        panic!("list_update of a value that is not a list; the checker should prevent this");
+    };
+    let i = in_list(index, list.len())?;
+    Ok(std::mem::replace(&mut list.make_mut()[i], Value::Unit))
+}
+
+/// `Op::ListPutAt`: stores `value` in `list` at `index`, which `list_take_at` checked.
+pub(crate) fn list_put_at(list: &mut Value, index: i64, value: Value) {
+    let Value::List(list) = list else {
+        panic!("list_update of a value that is not a list; the checker should prevent this");
+    };
+    list.make_mut()[index as usize] = value;
+}
+
+/// `Op::MapTakeAt`: the value of `map` for `key`, moved out, which leaves `Unit` in its
+/// place, or `default` when the key is new. The map is copied first when something else
+/// refers to it. The typed interpreter uses it too.
+pub(crate) fn map_take_at(map: &mut Value, key: &Key, default: Value) -> Value {
+    let Value::Map(map) = map else {
+        panic!("map_update of a value that is not a map; the checker should prevent this");
+    };
+    match map.make_mut().value_mut(key) {
+        Some(slot) => std::mem::replace(slot, Value::Unit),
+        None => default,
+    }
+}
+
+/// `Op::MapPutAt`: stores `value` for `key`; a new key goes last.
+pub(crate) fn map_put_at(map: &mut Value, key: Key, value: Value) {
+    let Value::Map(map) = map else {
+        panic!("map_update of a value that is not a map; the checker should prevent this");
+    };
+    map.make_mut().insert(key, value);
+}
+
 /// `Op::Index`: the element of `list` at `index`, or the error that stops the program.
 /// The typed interpreter uses it too.
 #[inline(always)]
@@ -1505,11 +1562,10 @@ impl<'w, 'h> Machine<'w, 'h> {
             .ws
             .chunk_ref(symbol)
             .is_some_and(|c| std::ptr::eq(c, self.cur.chunk));
-        if self.typed.is_some()
-            && own_chunk
+        if own_chunk
             && self.frames.is_empty()
             && self.cur.pc == 0
-            && let Some(f) = self.number_function(symbol)
+            && let Some(f) = self.typed.as_mut().and_then(|t| t.numbers.entry(symbol))
         {
             return self.run_typed_entry(f);
         }
@@ -2020,15 +2076,8 @@ impl<'w, 'h> Machine<'w, 'h> {
             panic!("called a value that is not a function; the checker should prevent this");
         };
         let base = at + 1;
-        if self.typed.is_some()
-            && let Callee::Named(func) = f.0.callee
-            && !is_extern(self.ws, func)
-            && let Some(tf) = self.number_function(func)
-        {
-            return self.call_typed(tf, base, at);
-        }
-        let chunk = match f.0.callee {
-            Callee::Named(func) if is_extern(self.ws, func) => {
+        let callee = match value_target(self.ws, &f) {
+            ValueTarget::Extern(func) => {
                 let kind = *self.externs[func as usize]
                     .get_or_insert_with(|| resolve_extern(self.ws, func));
                 self.scratch
@@ -2039,6 +2088,15 @@ impl<'w, 'h> Machine<'w, 'h> {
                 self.push(r?);
                 return Ok(());
             }
+            ValueTarget::Body(callee) => callee,
+        };
+        if self.typed.is_some()
+            && let Callee::Named(func) = callee
+            && let Some(tf) = self.number_function(func)
+        {
+            return self.call_typed(tf, base, at);
+        }
+        let chunk = match callee {
             Callee::Named(func) => match chunk_of(&mut self.chunks, self.ws, func) {
                 Some(chunk) => chunk,
                 None => return Err(format!("`{}` has no body", self.ws.qualified_name(func))),
@@ -2370,38 +2428,19 @@ impl<'w, 'h> Machine<'w, 'h> {
             Op::ListTakeAt => {
                 let at = self.cur.top - 3;
                 let index = self.stack[at + 1].as_int();
-                let Value::List(list) = &mut self.stack[at] else {
-                    panic!(
-                        "list_update of a value that is not a list; the checker should prevent this"
-                    );
-                };
-                let i = in_list(index, list.len())?;
-                let element = std::mem::replace(&mut list.make_mut()[i], Value::Unit);
+                let element = list_take_at(&mut self.stack[at], index)?;
                 self.push(element);
             }
             Op::ListPutAt => {
                 let value = self.pop();
                 let index = self.pop().as_int();
-                let Value::List(list) = self.last_mut() else {
-                    panic!(
-                        "list_update of a value that is not a list; the checker should prevent this"
-                    );
-                };
-                list.make_mut()[index as usize] = value;
+                list_put_at(self.last_mut(), index, value);
             }
             Op::MapTakeAt => {
                 let f = self.pop();
                 let default = self.pop();
                 let key = Key(self.pop());
-                let value = match self.last_mut() {
-                    Value::Map(map) => match map.make_mut().value_mut(&key) {
-                        Some(slot) => std::mem::replace(slot, Value::Unit),
-                        None => default,
-                    },
-                    _ => panic!(
-                        "map_update of a value that is not a map; the checker should prevent this"
-                    ),
-                };
+                let value = map_take_at(self.last_mut(), &key, default);
                 self.push(key.0);
                 self.push(f);
                 self.push(value);
@@ -2409,12 +2448,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             Op::MapPutAt => {
                 let value = self.pop();
                 let key = Key(self.pop());
-                let Value::Map(map) = self.last_mut() else {
-                    panic!(
-                        "map_update of a value that is not a map; the checker should prevent this"
-                    );
-                };
-                map.make_mut().insert(key, value);
+                map_put_at(self.last_mut(), key, value);
             }
             Op::CallExtern { func, argc, types } => self.call_builtin(func, argc, types)?,
             Op::UpdateRecord { table, base_last } => {
