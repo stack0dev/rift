@@ -1,7 +1,80 @@
 //! Helpers shared by the integration tests.
 #![allow(dead_code)]
 
+use std::ops::Deref;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use rift::store::{Located, LocatedRepair, PRELUDE_PATH, Workspace};
+
+/// A directory for one test, under Cargo's test directory. It is removed when the value
+/// is dropped, also when the test fails. If the project has a daemon record, the daemon
+/// is stopped first.
+pub struct TestDir {
+    path: PathBuf,
+}
+
+impl TestDir {
+    /// A new empty directory named `<label>-<process id>-<counter>`. Anything already at
+    /// that path is removed first.
+    pub fn new(label: &str) -> TestDir {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "{label}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        TestDir { path }
+    }
+
+    /// Like `new`, with these files written. Parent directories are created.
+    pub fn with_files(label: &str, files: &[(&str, &str)]) -> TestDir {
+        let dir = TestDir::new(label);
+        for (rel, text) in files {
+            let file = dir.path.join(rel);
+            if let Some(parent) = file.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(file, text).unwrap();
+        }
+        dir
+    }
+
+    /// Returns the path and leaves the directory in place.
+    pub fn keep(self) -> PathBuf {
+        let path = self.path.clone();
+        std::mem::forget(self);
+        path
+    }
+}
+
+impl Deref for TestDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        if self.path.join(".rift/daemon.json").exists() {
+            let _ = std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
+                .args(["daemon", "--stop"])
+                .arg(&self.path)
+                .output();
+        }
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
 
 pub fn build(files: &[(&str, &str)]) -> Workspace {
     let inputs = files
