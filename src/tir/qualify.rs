@@ -47,8 +47,9 @@ pub struct Answer {
     /// Whether every function of the graph holds only numbers, `Bool`, and `Unit`.
     numbers: bool,
     graph: OnceLock<Box<[SymbolId]>>,
-    code: OnceLock<Option<TypedCode>>,
-    program: OnceLock<Program>,
+    /// Boxed, as `Answers::cells` are: most answers never get code or a program.
+    code: OnceLock<Option<Box<TypedCode>>>,
+    program: OnceLock<Box<Program>>,
 }
 
 impl Answer {
@@ -102,14 +103,14 @@ impl Answer {
     /// The machine code of the graph, built by `build` the first time it is asked for.
     /// `None` when the graph has none.
     pub fn code(&self, build: impl FnOnce() -> Option<TypedCode>) -> Option<&TypedCode> {
-        self.code.get_or_init(build).as_ref()
+        self.code.get_or_init(|| build().map(Box::new)).as_deref()
     }
 
     /// The graph's code for the typed interpreter, translated the first time it is asked
     /// for.
     pub fn program(&self, ws: &Workspace) -> &Program {
         self.program
-            .get_or_init(|| Program::new(ws, self.graph(ws), self.calls_values()))
+            .get_or_init(|| Box::new(Program::new(ws, self.graph(ws), self.calls_values())))
     }
 }
 
@@ -124,7 +125,8 @@ fn typed(ws: &Workspace, id: SymbolId) -> &Func {
 /// The answers of a workspace, by symbol, decided the first time a run asks.
 #[derive(Default)]
 pub struct Answers {
-    cells: Vec<OnceLock<Answer>>,
+    /// Boxed, so that a cell with no answer takes one word.
+    cells: Vec<OnceLock<Box<Answer>>>,
     /// What `forget` needs. Only `decide` locks it, once per decision.
     deps: Mutex<Deps>,
     /// How many times a run decided a graph (`decide`).
@@ -184,7 +186,7 @@ impl Answers {
             return Some(a);
         }
         self.decide(ws, id);
-        cell.get()
+        cell.get().map(|a| &**a)
     }
 
     /// Decides the answer for `id` and for every function of its graph whose answer is
@@ -208,7 +210,7 @@ impl Answers {
         for a in answers {
             let s = a.symbol;
             // Every function of the graph has a cell: ids come from the workspace.
-            if self.cells[s as usize].set(a).is_ok() {
+            if self.cells[s as usize].set(Box::new(a)).is_ok() {
                 set.push(s);
             }
         }
