@@ -607,8 +607,25 @@ fn cmd_run_snapshot() -> Result<ExitCode, String> {
             return Ok(ExitCode::from(2));
         }
     };
-    let output = rift::tools::SharedOutput::default();
     let limit = req.timeout_ms;
+    if req.behavior {
+        let finished = rift::tools::SharedRuns::default();
+        let so_far = finished.clone();
+        rift::daemon::stop_group_after(std::time::Duration::from_millis(limit), move || {
+            rift::tools::behavior_report(so_far.snapshot(), true).to_string()
+        });
+        let result = rift::tools::behavior_with_progress(
+            &req.files,
+            &req.replays,
+            default_threads(),
+            req.max_steps,
+            &finished,
+        );
+        say!("{result}");
+        std::io::Write::flush(&mut std::io::stdout()).map_err(output_error)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let output = rift::tools::SharedOutput::default();
     let so_far = output.clone();
     rift::daemon::stop_group_after(std::time::Duration::from_millis(limit), move || {
         let (text, truncated) = so_far.snapshot();

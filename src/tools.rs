@@ -800,6 +800,11 @@ pub struct RunRequest {
     /// What the program reads with `read_line`. A replay ignores it.
     pub stdin: Option<String>,
     pub timeout_ms: u64,
+    /// For a behavior request: the path and text of each trace to replay.
+    pub replays: Vec<(String, String)>,
+    /// A behavior request replays `replays` against `files` and ignores `entry`,
+    /// `record`, `replay`, and `stdin`. See `behavior_with_progress`.
+    pub behavior: bool,
 }
 
 fn pair_json(path: &str, text: &str) -> Json {
@@ -831,6 +836,11 @@ impl RunRequest {
             ("replay", replay),
             ("stdin", self.stdin.clone().map_or(Json::Null, s)),
             ("timeout_ms", n(self.timeout_ms)),
+            (
+                "replays",
+                Json::Array(self.replays.iter().map(|(a, b)| pair_json(a, b)).collect()),
+            ),
+            ("behavior", Json::Bool(self.behavior)),
         ])
     }
 
@@ -846,6 +856,14 @@ impl RunRequest {
             None | Some(Json::Null) => None,
             Some(v) => Some(pair_of_json(v)?),
         };
+        let replays = match j.get("replays") {
+            None | Some(Json::Null) => Vec::new(),
+            Some(Json::Array(items)) => items
+                .iter()
+                .map(pair_of_json)
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err("`replays` must be an array".into()),
+        };
         Ok(RunRequest {
             files,
             entry: arg_str(j, "entry")?.map(str::to_string),
@@ -854,6 +872,8 @@ impl RunRequest {
             replay,
             stdin: arg_str(j, "stdin")?.map(str::to_string),
             timeout_ms: arg_u64(j, "timeout_ms")?.ok_or("`timeout_ms` is required")?,
+            replays,
+            behavior: arg_bool(j, "behavior")?,
         })
     }
 }
@@ -893,6 +913,21 @@ impl Write for SharedOutput {
     }
 }
 
+/// The runs a behavior request has finished so far. The replaying thread pushes
+/// each run; a watchdog can read them when the time limit is reached.
+#[derive(Clone, Default)]
+pub struct SharedRuns(Arc<Mutex<Vec<Json>>>);
+
+impl SharedRuns {
+    pub fn push(&self, run: Json) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(run);
+    }
+
+    pub fn snapshot(&self) -> Vec<Json> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 /// Checks the arguments of `rift_run` and takes a snapshot of the project. The caller
 /// has called `p.sync()`.
 pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
@@ -927,6 +962,8 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         replay,
         stdin: stdin.map(str::to_string),
         timeout_ms,
+        replays: Vec::new(),
+        behavior: false,
     })
 }
 
@@ -1036,6 +1073,17 @@ pub fn behavior(
     threads: usize,
     max_steps: u64,
 ) -> Json {
+    behavior_with_progress(files, traces, threads, max_steps, &SharedRuns::default())
+}
+
+/// Like `behavior`, and pushes each finished run to `finished` as it goes.
+pub fn behavior_with_progress(
+    files: &[(String, String)],
+    traces: &[(String, String)],
+    threads: usize,
+    max_steps: u64,
+    finished: &SharedRuns,
+) -> Json {
     let ws = Workspace::build(files.to_vec(), threads).0;
     let errors = ws
         .errors()
@@ -1045,23 +1093,30 @@ pub fn behavior(
     if errors > 0 {
         return obj(vec![("runnable", Json::Bool(false)), ("errors", n(errors))]);
     }
-    let mut counts = [0usize; 4];
-    let runs: Vec<Json> = traces
-        .iter()
-        .map(|(path, text)| {
-            let (outcome, run) = behavior_of_trace(&ws, path, text, max_steps);
-            counts[outcome as usize] += 1;
-            run
-        })
-        .collect();
-    obj(vec![
-        ("runnable", Json::Bool(true)),
-        ("runs", Json::Array(runs)),
-        ("same", n(counts[Outcome::Same as usize])),
-        ("different", n(counts[Outcome::Different as usize])),
-        ("error", n(counts[Outcome::Error as usize])),
-        ("not_runnable", n(counts[Outcome::NotRunnable as usize])),
-    ])
+    for (path, text) in traces {
+        finished.push(behavior_of_trace(&ws, path, text, max_steps).1);
+    }
+    behavior_report(finished.snapshot(), false)
+}
+
+/// The result of a behavior request from the runs that finished. `timed_out` says
+/// that the time limit stopped the request before the rest finished.
+pub fn behavior_report(runs: Vec<Json>, timed_out: bool) -> Json {
+    let count = |outcome: Outcome| {
+        let is =
+            |run: &Json| matches!(run.get("outcome"), Some(Json::Str(o)) if o == outcome.name());
+        runs.iter().filter(|run| is(run)).count()
+    };
+    let mut fields = vec![("runnable", Json::Bool(true))];
+    if timed_out {
+        fields.push(("timed_out", Json::Bool(true)));
+    }
+    fields.push(("same", n(count(Outcome::Same))));
+    fields.push(("different", n(count(Outcome::Different))));
+    fields.push(("error", n(count(Outcome::Error))));
+    fields.push(("not_runnable", n(count(Outcome::NotRunnable))));
+    fields.push(("runs", Json::Array(runs)));
+    obj(fields)
 }
 
 #[derive(Clone, Copy)]

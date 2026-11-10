@@ -3,8 +3,12 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use common::*;
 use rift::host::{Divergence, LiveHost, ReplayHost, Trace, write_trace};
@@ -293,6 +297,117 @@ fn behavior_without_dry_run_is_an_error() {
     let err = tools::call(&mut p, "rift_edit", &json::parse(&args).unwrap(), "test").unwrap_err();
     assert_eq!(err, "`behavior` needs `dry_run: true`");
     assert_eq!(p.snapshot, 0);
+}
+
+// the child process
+
+const UTIL: &str = "module util\n\nfunction rate() -> I64\n{\n  return 7\n}\n";
+const SHOP_MAIN: &str = "module t\nimport util\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(6 * util.rate()))\n}\n";
+
+fn two_file_trace(util: &str) -> (String, String) {
+    let ws = build(&[("t.rift", SHOP_MAIN), ("util.rift", util)]);
+    let mut sink = Vec::new();
+    let mut host = LiveHost::new(&mut sink, true);
+    vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).unwrap();
+    let trace = Trace {
+        entry: "t.main".into(),
+        program: ws.program_hash(),
+        entries: host.recorded.take().unwrap(),
+    };
+    ("t.trace".into(), write_trace(&trace))
+}
+
+/// Runs `rift run-snapshot` with the request. Returns its exit code and its last
+/// output line as JSON. Fails if the child is still running after 10 seconds.
+fn run_child(req: &tools::RunRequest) -> (Option<i32>, Json) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .arg("run-snapshot")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    writeln!(stdin, "{}", req.to_json()).unwrap();
+    drop(stdin);
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let lines: Vec<String> = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .collect();
+        let _ = tx.send(lines);
+    });
+    let lines = match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(lines) => lines,
+        Err(_) => {
+            let _ = child.kill();
+            panic!("the child did not stop within 10 seconds");
+        }
+    };
+    let status = child.wait().unwrap();
+    let last = lines.iter().rev().find(|l| !l.trim().is_empty()).unwrap();
+    (status.code(), json::parse(last).unwrap())
+}
+
+fn behavior_request(
+    files: Vec<(String, String)>,
+    replays: Vec<(String, String)>,
+) -> tools::RunRequest {
+    tools::RunRequest {
+        files,
+        entry: None,
+        max_steps: 100_000_000,
+        record: false,
+        replay: None,
+        stdin: None,
+        timeout_ms: 60_000,
+        replays,
+        behavior: true,
+    }
+}
+
+#[test]
+fn the_child_replays_a_set_of_traces() {
+    let files = vec![
+        ("t.rift".to_string(), SHOP_MAIN.to_string()),
+        ("util.rift".to_string(), UTIL.to_string()),
+    ];
+    let same = two_file_trace(UTIL);
+    let other = two_file_trace(&UTIL.replace("return 7", "return 8"));
+    let (code, result) = run_child(&behavior_request(files, vec![same, other]));
+    assert_eq!(code, Some(0));
+    assert_eq!(field(&result, "runnable"), &Json::Bool(true));
+    let Json::Array(runs) = field(&result, "runs") else {
+        panic!("{result}")
+    };
+    assert_eq!(runs.len(), 2);
+    assert_eq!(number(&result, "same"), 1);
+    assert_eq!(number(&result, "different"), 1);
+    assert!(result.get("timed_out").is_none(), "{result}");
+}
+
+#[test]
+fn the_child_reports_the_runs_it_finished_when_time_runs_out() {
+    let slow = "module t\n\nfunction main() -> Unit\neffects { io }\n{\n  var i = 0\n  while i < 2000000000 {\n    i = i + 1\n  }\n  print(\"done\")\n}\n";
+    let quick = SHOP.to_string();
+    let files = vec![("t.rift".to_string(), slow.to_string())];
+    // The first trace cannot be read, so its run ends at once. The program loops
+    // for much longer than the time limit before it reaches the second trace's
+    // first effect.
+    let unreadable = ("bad.trace".to_string(), "not a trace".to_string());
+    let loops = ("t.trace".to_string(), write_trace(&record(&quick)));
+    let mut req = behavior_request(files, vec![unreadable, loops]);
+    req.timeout_ms = 300;
+    req.max_steps = u64::MAX / 2;
+    let (code, result) = run_child(&req);
+    assert_eq!(code, Some(124));
+    assert_eq!(field(&result, "timed_out"), &Json::Bool(true), "{result}");
+    assert_eq!(number(&result, "not_runnable"), 1);
+    let Json::Array(runs) = field(&result, "runs") else {
+        panic!("{result}")
+    };
+    assert_eq!(runs.len(), 1);
 }
 
 #[test]
