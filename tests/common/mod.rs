@@ -78,7 +78,15 @@ impl Drop for TestDir {
                 .arg(&self.path)
                 .output();
         }
-        let _ = std::fs::remove_dir_all(&self.path);
+        // A daemon that was stopped can still be writing its state files. Try again until
+        // the directory is gone.
+        for _ in 0..100 {
+            let _ = std::fs::remove_dir_all(&self.path);
+            if !self.path.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 }
 
