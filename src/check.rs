@@ -1087,6 +1087,73 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
     }
 }
 
+/// The locals in scope, in declaration order, with an index from each name to its
+/// positions. This is the only place that changes either, so they stay in step.
+#[derive(Default)]
+struct Locals<'a> {
+    list: Vec<Local<'a>>,
+    /// Positions in `list` per name, the most recent last. A name has more than one
+    /// only after `NAM006`.
+    by_name: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> Locals<'a> {
+    fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    fn push(&mut self, local: Local<'a>) {
+        self.by_name
+            .entry(local.name)
+            .or_default()
+            .push(self.list.len());
+        self.list.push(local);
+    }
+
+    /// Removes every local after `mark`. Returns them, the most recent first.
+    fn truncate(&mut self, mark: usize) -> Vec<Local<'a>> {
+        let mut removed = Vec::with_capacity(self.list.len().saturating_sub(mark));
+        while self.list.len() > mark {
+            let local = self.list.pop().expect("longer than mark");
+            if let Some(positions) = self.by_name.get_mut(local.name) {
+                positions.pop();
+                if positions.is_empty() {
+                    self.by_name.remove(local.name);
+                }
+            }
+            removed.push(local);
+        }
+        removed
+    }
+
+    /// The position of the most recent local with this name.
+    fn find(&self, name: &str) -> Option<usize> {
+        self.by_name.get(name)?.last().copied()
+    }
+
+    fn last_mut(&mut self) -> Option<&mut Local<'a>> {
+        self.list.last_mut()
+    }
+
+    fn iter(&self) -> std::slice::Iter<'_, Local<'a>> {
+        self.list.iter()
+    }
+}
+
+impl<'a> std::ops::Index<usize> for Locals<'a> {
+    type Output = Local<'a>;
+
+    fn index(&self, i: usize) -> &Local<'a> {
+        &self.list[i]
+    }
+}
+
+impl std::ops::IndexMut<usize> for Locals<'_> {
+    fn index_mut(&mut self, i: usize) -> &mut Self::Output {
+        &mut self.list[i]
+    }
+}
+
 struct Local<'a> {
     name: &'a str,
     ty: Ty,
@@ -1184,7 +1251,7 @@ struct BodyCk<'a> {
     allowed: Effects,
     fn_name: &'a str,
     text: &'a str,
-    locals: Vec<Local<'a>>,
+    locals: Locals<'a>,
     reported_effects: u8,
     /// Effects that calls in the body use.
     used_effects: u8,
@@ -1249,7 +1316,7 @@ pub fn check_body<'a>(
         },
         fn_name: &def.name.text,
         text,
-        locals: Vec::new(),
+        locals: Locals::default(),
         reported_effects: 0,
         used_effects: 0,
         lints: Vec::new(),
@@ -1345,13 +1412,13 @@ impl<'a> BodyCk<'a> {
     }
 
     fn local(&self, name: &str) -> Option<&Local<'a>> {
-        self.locals.iter().rev().find(|l| l.name == name)
+        self.locals.find(name).map(|i| &self.locals[i])
     }
 
     /// Ends the scope of every local after `mark`, linting the ones never read and the
     /// `var`s never changed.
     fn drop_locals(&mut self, mark: usize) {
-        for l in self.locals.drain(mark..).rev() {
+        for l in self.locals.truncate(mark) {
             let Some(decl) = l.decl else { continue };
             if l.name.starts_with('_') {
                 continue;
@@ -1976,7 +2043,7 @@ impl<'a> BodyCk<'a> {
     /// Reads a local: marks it used and, inside a function value, records it as a
     /// capture. `None` when no local has this name.
     fn read_local(&mut self, n: &Ident) -> Option<Ty> {
-        let i = self.locals.iter().rposition(|l| l.name == &*n.text)?;
+        let i = self.locals.find(&n.text)?;
         self.locals[i].used = true;
         let ty = self.locals[i].ty.clone();
         if self.lambdas.last().is_some_and(|f| f.base > i) {
@@ -3014,11 +3081,7 @@ impl<'a> BodyCk<'a> {
                     self.expr(*value, None);
                     return Exit::Falls;
                 };
-                let index = self
-                    .locals
-                    .iter()
-                    .rposition(|l| l.name == &*target.text)
-                    .expect("found above");
+                let index = self.locals.find(&target.text).expect("found above");
                 if self.lambdas.last().is_some_and(|f| f.base > index) {
                     let msg = format!(
                         "a function value cannot change `{}`, which belongs to the enclosing function",
@@ -3029,14 +3092,7 @@ impl<'a> BodyCk<'a> {
                     return Exit::Falls;
                 }
                 let (ty, mutable, kw) = (local.ty.clone(), local.mutable, local.const_kw);
-                if let Some(l) = self
-                    .locals
-                    .iter_mut()
-                    .rev()
-                    .find(|l| l.name == &*target.text)
-                {
-                    l.assigned = true;
-                }
+                self.locals[index].assigned = true;
                 if !mutable {
                     let msg = format!(
                         "`{}` is a constant; declare it with `var` to change it",
