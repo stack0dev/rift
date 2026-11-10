@@ -1,37 +1,18 @@
 //! Regression tests for `rift_run` in a child process, outside the project lock.
 
-use std::fs;
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use common::TestDir;
 use rift::json::{self, Json};
 
-fn project_dir(files: &[(&str, &str)]) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "rift-run-test-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (path, text) in files {
-        fs::write(dir.join(path), text).unwrap();
-    }
-    dir
-}
-
-/// Stops the project's daemon and removes the directory.
-fn stop(dir: &Path) {
-    let _ = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["daemon", "--stop"])
-        .arg(dir)
-        .output();
-    let _ = fs::remove_dir_all(dir);
+fn project_dir(files: &[(&str, &str)]) -> TestDir {
+    TestDir::with_files("rift-run-test", files)
 }
 
 /// One agent session: a `rift mcp` process.
@@ -156,14 +137,16 @@ fn a_slow_run_does_not_block_another_session() {
     let (_a, result) = runner.join().unwrap();
     assert_eq!(text_field(&result, "output"), "done\n", "{result}");
     drop(b);
-    stop(&dir);
 }
 
 #[test]
 fn a_run_past_its_time_limit_is_stopped_with_its_output() {
+    // The sleep time includes the process id, so the check below finds only this test's child.
+    let seconds = format!("31.{}", std::process::id());
+    let sleep = format!("sleep {seconds}");
     let src = program(
         "io, process",
-        "  print(\"before\")\n  const _ = process_run(\"sleep\", [\"31.7\"])",
+        &format!("  print(\"before\")\n  const _ = process_run(\"sleep\", [\"{seconds}\"])"),
     );
     let dir = project_dir(&[("app.rift", &src)]);
     let mut a = Session::start(&dir, "agent");
@@ -186,7 +169,7 @@ fn a_run_past_its_time_limit_is_stopped_with_its_output() {
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
         let found = Command::new("pgrep")
-            .args(["-f", "sleep 31.7"])
+            .args(["-f", &sleep])
             .output()
             .unwrap()
             .status
@@ -194,29 +177,25 @@ fn a_run_past_its_time_limit_is_stopped_with_its_output() {
         if !found {
             break;
         }
-        assert!(Instant::now() < deadline, "a `sleep 31.7` process is left");
+        assert!(Instant::now() < deadline, "a `{sleep}` process is left");
         std::thread::sleep(Duration::from_millis(50));
     }
-    stop(&dir);
 }
 
 #[test]
 fn a_run_uses_the_project_root_as_its_working_directory() {
     let src = program("io, fs", "  const _ = file_write(\"run-out.txt\", \"x\")");
     let dir = project_dir(&[("app.rift", &src)]);
-    let elsewhere = std::env::temp_dir();
+    let elsewhere = TestDir::new("rift-run-elsewhere");
     let stray = elsewhere.join("run-out.txt");
-    let _ = fs::remove_file(&stray);
     let mut s = Session::start_in(&dir, "agent", Some(&elsewhere));
     let result = s.tool("rift_run", "{}");
     assert_eq!(result.get("ok"), Some(&Json::Bool(true)), "{result}");
     let in_project = dir.join("run-out.txt").exists();
     let in_cwd = stray.exists();
-    let _ = fs::remove_file(&stray);
     assert!(in_project, "the file is not in the project");
     assert!(!in_cwd, "the file was written to the session's directory");
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -228,7 +207,6 @@ fn eprint_output_comes_back_in_the_result() {
     assert_eq!(text_field(&result, "output"), "out\n", "{result}");
     assert!(text_field(&result, "stderr").contains("warn"), "{result}");
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -248,7 +226,6 @@ fn output_is_cut_at_the_limit() {
         "{result}"
     );
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -267,7 +244,6 @@ fn record_and_replay_work_through_the_daemon() {
         text_field(&recorded, "output")
     );
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -293,7 +269,6 @@ fn a_run_time_error_through_the_daemon_has_a_trace() {
         assert!(frame.get("column").is_some(), "{frame}");
     }
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -305,7 +280,6 @@ fn a_run_in_a_project_with_errors_is_refused() {
     assert!(is_error, "{text}");
     assert!(text.contains("fix them before running"), "{text}");
     drop(s);
-    stop(&dir);
 }
 
 #[test]
