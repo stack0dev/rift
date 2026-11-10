@@ -55,7 +55,8 @@ const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Whether `op` calls another function, which may change every caller-saved register.
 /// `Dup` and `Drop` call the runtime for a value that holds a pointer. `TagIs` and a
-/// case with no values are inline.
+/// case with no values are inline. Every instruction on function values, and the take
+/// and put instructions of `list_update` and `map_update`, call the runtime.
 fn calls(op: &Op) -> bool {
     if let Op::MakeVariant { values, .. } = op {
         return !values.is_empty();
@@ -88,6 +89,13 @@ fn calls(op: &Op) -> bool {
             | Op::Payload { .. }
             | Op::ErrMade { .. }
             | Op::ErrPassed { .. }
+            | Op::FuncRef(_)
+            | Op::MakeClosure { .. }
+            | Op::CallValue { .. }
+            | Op::ListTakeAt { .. }
+            | Op::ListPutAt { .. }
+            | Op::MapTakeAt { .. }
+            | Op::MapPutAt { .. }
     )
 }
 

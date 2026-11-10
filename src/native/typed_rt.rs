@@ -7,13 +7,19 @@
 //! panic unwinds through machine code: each runtime function catches it, and `run`
 //! raises it again after the code has returned.
 //!
-//! Built-ins, constants, lists, text, records, cases, and the `Err` path run through
+//! Built-ins, constants, lists, text, records, cases, the `Err` path, function values,
+//! and the take and put instructions of `list_update` and `map_update` run through
 //! runtime functions that call the same functions the typed interpreter calls
 //! (`vm::call_extern`, `vm::list_item`, `vm::concat`, `vm::compare_text`,
-//! `tir::run::make_list`, `vm::make_record`, `vm::take_field`, `vm::err_made`, and the
-//! rest), with the run's workspace, host, and `Err` path, which the context holds for
-//! the length of the call. Owned values pass to
-//! them as the addresses of their slots (`SlotPtr`).
+//! `tir::run::make_list`, `vm::make_record`, `vm::take_field`, `vm::err_made`,
+//! `vm::value_target`, `vm::list_take_at`, and the rest), with the run's workspace,
+//! host, and `Err` path, which the context holds for the length of the call. Owned
+//! values pass to them as the addresses of their slots (`SlotPtr`).
+//!
+//! A call of a function value goes through two of them: `rt_value_target` finds the
+//! value entry of the value's target in `Targets` (or answers zero for a prelude
+//! function the runtime implements, which `rt_value_extern` runs), and the value entry
+//! calls `rt_captures` to take the value and copy its captures into its own frame.
 //!
 //! A stop: the code calls `rt_stop`, which records the error and the innermost frame;
 //! the code then sets the stop flag and returns. After every call, a caller that sees
@@ -33,10 +39,12 @@ use crate::compile::{Arith, Rel};
 use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tir::run::{Counters, make_list, value, word};
+use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
 use crate::tir::{Builtin, Kind};
-use crate::value::{Value, layout};
-use crate::vm::{self, ErrorPath, Extern, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES};
+use crate::value::{Callee, Func as FuncValue, Key, Value, layout};
+use crate::vm::{
+    self, ErrorPath, Extern, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES, ValueTarget,
+};
 
 /// A `Context` as machine code holds it: an opaque pointer.
 ///
@@ -84,6 +92,8 @@ pub struct Rust<'c> {
     values: &'c [Value],
     /// The field positions of each `Op::UpdateRecord` (`TypedCode::positions`).
     positions: &'c [Box<[u16]>],
+    /// The value entry of each target of a function value (`TypedCode::targets`).
+    targets: &'c Targets,
     /// The run's workspace and host, for built-in calls.
     ws: &'c Workspace,
     host: &'c mut dyn Host,
@@ -91,6 +101,9 @@ pub struct Rust<'c> {
     error_path: &'c mut Option<ErrorPath>,
     /// How each built-in site runs, found the first time it is called, by site.
     externs: Vec<Option<Extern>>,
+    /// How each prelude function called as a function value runs, by symbol, found on
+    /// its first call.
+    value_externs: Vec<Option<Extern>>,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
     max_steps: u64,
@@ -124,9 +137,59 @@ pub struct Outside<'c> {
     pub error_path: &'c mut Option<ErrorPath>,
 }
 
-/// What a context takes from `TypedCode`: the sites, the constants, and the field
-/// positions of the record updates.
-pub type CodeTables<'c> = (&'c [Site], &'c [Value], &'c [Box<[u16]>]);
+/// What a context takes from `TypedCode`: the sites, the constants, the field positions
+/// of the record updates, and the value entries of the targets of function values.
+pub type CodeTables<'c> = (&'c [Site], &'c [Value], &'c [Box<[u16]>], &'c Targets);
+
+/// Where the value entry of each target of a function value starts (`typed.rs`): the
+/// code a call of a function value runs, by `Callee`.
+#[derive(Debug, Default)]
+pub struct Targets {
+    /// The address of the value entry of each named function that is a target, by
+    /// symbol, or 0.
+    named: Vec<u64>,
+    /// The index in `lambdas` of function value 0 of each definition that has function
+    /// values, by symbol, or `u32::MAX`. The definition's other function values follow.
+    first: Vec<u32>,
+    lambdas: Vec<u64>,
+}
+
+impl Targets {
+    /// Adds the value entry at `address` of named function `symbol`.
+    pub fn add_named(&mut self, symbol: SymbolId, address: u64) {
+        let i = symbol as usize;
+        if self.named.len() <= i {
+            self.named.resize(i + 1, 0);
+        }
+        self.named[i] = address;
+    }
+
+    /// Adds the value entries of the function values of definition `owner`, in the order
+    /// of `Func::lambdas`. A function value without one has address 0.
+    pub fn add_lambdas(&mut self, owner: SymbolId, addresses: impl IntoIterator<Item = u64>) {
+        let i = owner as usize;
+        if self.first.len() <= i {
+            self.first.resize(i + 1, u32::MAX);
+        }
+        self.first[i] = self.lambdas.len() as u32;
+        self.lambdas.extend(addresses);
+    }
+
+    /// The address of the value entry of `callee`, when it has one.
+    fn address(&self, callee: Callee) -> Option<u64> {
+        let at = match callee {
+            Callee::Named(func) => self.named.get(func as usize).copied(),
+            Callee::Lambda { owner, index } => {
+                let first = *self.first.get(owner as usize)?;
+                if first == u32::MAX {
+                    return None;
+                }
+                self.lambdas.get(first as usize + index as usize).copied()
+            }
+        };
+        at.filter(|&a| a != 0)
+    }
+}
 
 impl<'c> Context<'c> {
     pub fn new(
@@ -137,7 +200,7 @@ impl<'c> Context<'c> {
         max_steps: u64,
         outside: Outside<'c>,
     ) -> Context<'c> {
-        let (sites, values, positions) = code;
+        let (sites, values, positions, targets) = code;
         Context {
             args,
             result_address: 0,
@@ -152,10 +215,12 @@ impl<'c> Context<'c> {
                 sites,
                 values,
                 positions,
+                targets,
                 ws: outside.ws,
                 host: outside.host,
                 error_path: outside.error_path,
                 externs: Vec::new(),
+                value_externs: Vec::new(),
                 args: Vec::new(),
                 max_steps,
                 stop: None,
@@ -201,6 +266,12 @@ pub enum SiteKind {
     Stop(Box<str>),
     /// `ErrMade` or `ErrPassed`, whose position is the site's function and span.
     ErrPath,
+    /// A call of a function value whose target is a prelude function the runtime
+    /// implements, which stops when that function fails. Its runtime function records
+    /// the stop.
+    CallValue,
+    /// `ListTakeAt`, which stops when the index is outside the list.
+    ListTakeAt,
 }
 
 /// The error that stopped the program in machine code, and its frames, innermost first.
@@ -317,7 +388,9 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 | SiteKind::IntOfF64
                 | SiteKind::Extern { .. }
                 | SiteKind::Index
-                | SiteKind::ErrPath => {
+                | SiteKind::ErrPath
+                | SiteKind::CallValue
+                | SiteKind::ListTakeAt => {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
             };
@@ -805,6 +878,274 @@ unsafe extern "C" fn rt_err_passed(raw: *mut RawContext, site: u64, err: SlotPtr
     done.is_none() as u64
 }
 
+/// The function value in `v`, which the checker makes sure of.
+fn func_value(v: &Value) -> &FuncValue {
+    match v {
+        Value::Func(f) => f,
+        other => {
+            panic!("called {other:?}, which is not a function; the checker should prevent this")
+        }
+    }
+}
+
+/// `FuncRef`: writes the named function `func` as a function value to `out`. Returns 0,
+/// or 1 after a panic.
+unsafe extern "C" fn rt_func_ref(raw: *mut RawContext, func: u64, out: SlotPtr) -> u64 {
+    // SAFETY: the code passes the pointer it was entered with (see `RawContext`) and a
+    // slot of its frame (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let f = FuncValue::new(Callee::Named(func as SymbolId), Vec::new());
+            out.put(Value::Func(f));
+        })
+    };
+    done.is_none() as u64
+}
+
+/// `MakeClosure`: takes the `count` values out of the slots from `captures` and writes
+/// function value `index` of definition `owner`, holding them, to `out`. Returns 0, or 1
+/// after a panic.
+unsafe extern "C" fn rt_make_closure(
+    raw: *mut RawContext,
+    owner: u64,
+    index: u64,
+    captures: SlotPtr,
+    count: u64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_extern`: the pointer the code was entered with (see `RawContext`),
+    // `count` consecutive slots of the code's frame, and a slot apart from them (see
+    // `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let held = (0..count as usize).map(|i| captures.at(i).take()).collect();
+            let callee = Callee::Lambda {
+                owner: owner as SymbolId,
+                index: index as u32,
+            };
+            out.put(Value::Func(FuncValue::new(callee, held)));
+        })
+    };
+    done.is_none() as u64
+}
+
+/// The first half of `CallValue`: the address of the value entry of the target of the
+/// function value at `f`, which stays in its slot, with status 0. The address is 0 when
+/// the target is a prelude function the runtime implements, which `rt_value_extern`
+/// calls. Status 1 after a panic, which a target without machine code is: a bug in the
+/// rules of `qualify`, with the typed interpreter's message.
+unsafe extern "C" fn rt_value_target(raw: *mut RawContext, f: SlotPtr) -> Out {
+    // SAFETY: as in `rt_func_ref`.
+    let address = unsafe {
+        with_context(raw, |cx| {
+            let f = func_value(f.borrow());
+            match vm::value_target(cx.rust.ws, f) {
+                ValueTarget::Extern(_) => 0,
+                ValueTarget::Body(callee) => cx
+                    .rust
+                    .targets
+                    .address(callee)
+                    .unwrap_or_else(|| no_typed_target(cx.rust.ws, callee)),
+            }
+        })
+    };
+    match address {
+        Some(value) => Out { status: 0, value },
+        None => Out {
+            status: 1,
+            value: 0,
+        },
+    }
+}
+
+/// A value entry's first step: takes the function value out of the caller's slot at
+/// `f`, writes a copy of each of its `count` captures to the slots from `out`, and drops
+/// the function value, as the typed interpreter does. When the function value held the
+/// last reference, each capture then has one reference, so the body can change it in
+/// place. Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_captures(
+    raw: *mut RawContext,
+    f: SlotPtr,
+    out: SlotPtr,
+    count: u64,
+) -> u64 {
+    // SAFETY: the pointer the code was entered with (see `RawContext`). `f` is a slot of
+    // the caller's frame, and the `count` consecutive slots from `out` are the value
+    // entry's own, below it on the stack, so no two of them are the same slot (see
+    // `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let taken = f.take();
+            let func = func_value(&taken);
+            let captures = &func.0.captures;
+            assert_eq!(
+                captures.len(),
+                count as usize,
+                "a function value holds as many captures as its target has"
+            );
+            for (i, c) in captures.iter().enumerate() {
+                out.at(i).put(c.clone());
+            }
+            drop(taken);
+        })
+    };
+    done.is_none() as u64
+}
+
+/// The second half of `CallValue` at `site` when the target is a prelude function the
+/// runtime implements: takes the function value at `f` and the `count` arguments from
+/// `args`, runs `vm::call_extern` with no type arguments, and writes the result to
+/// `out`. Returns 0, or 1 when the program stops, after recording the error, or after a
+/// panic.
+unsafe extern "C" fn rt_value_extern(
+    raw: *mut RawContext,
+    site: u64,
+    f: SlotPtr,
+    args: SlotPtr,
+    count: u64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_extern`; `f` is a slot of the code's frame apart from the `count`
+    // consecutive slots from `args`, and `out` is apart from both (see `SlotPtr`).
+    let r = unsafe {
+        with_context(raw, |cx| {
+            let taken = f.take();
+            let ws = cx.rust.ws;
+            let ValueTarget::Extern(func) = vm::value_target(ws, func_value(&taken)) else {
+                unreachable!("`rt_value_target` found no value entry for a body");
+            };
+            let externs = &mut cx.rust.value_externs;
+            if externs.len() <= func as usize {
+                externs.resize(func as usize + 1, None);
+            }
+            let kind = *externs[func as usize].get_or_insert_with(|| vm::resolve_extern(ws, func));
+            let values = &mut cx.rust.args;
+            values.extend((0..count as usize).map(|i| args.at(i).take()));
+            let r = vm::call_extern(ws, func, kind, values, &[], &mut *cx.rust.host);
+            values.clear();
+            drop(taken);
+            match r {
+                Ok(v) => {
+                    out.put(v);
+                    0
+                }
+                Err(message) => {
+                    cx.stop_at(site, message);
+                    1
+                }
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+/// `ListTakeAt` at `site`: moves the element at `index` of the list at `list` out to
+/// `out`, which leaves `Unit` in its place (`vm::list_take_at`). The list changes in its
+/// slot, copied first when something else refers to it. Returns 0, or 1 when the
+/// program stops, after recording the error, or after a panic.
+unsafe extern "C" fn rt_list_take_at(
+    raw: *mut RawContext,
+    site: u64,
+    list: SlotPtr,
+    index: i64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_take_field`: the pointer the code was entered with (see
+    // `RawContext`), and two different slots of its frame, since `out` holds the value
+    // the instruction defines, so the reference `borrow_mut` makes is the only one to the
+    // list's slot (see `SlotPtr`).
+    let r = unsafe {
+        with_context(raw, |cx| match vm::list_take_at(list.borrow_mut(), index) {
+            Ok(element) => {
+                out.put(element);
+                0
+            }
+            Err(message) => {
+                cx.stop_at(site, message);
+                1
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+/// `ListPutAt`: takes the list at `list` and the value at `value`, writes the value at
+/// `index`, which `rt_list_take_at` checked, and writes the list to `out`
+/// (`vm::list_put_at`). Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_list_put_at(
+    raw: *mut RawContext,
+    list: SlotPtr,
+    index: i64,
+    value: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: the pointer the code was entered with (see `RawContext`), and three
+    // different slots of its frame: two operands the instruction takes and the value it
+    // defines (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let value = value.take();
+            let mut list = list.take();
+            vm::list_put_at(&mut list, index, value);
+            out.put(list);
+        })
+    };
+    done.is_none() as u64
+}
+
+/// `MapTakeAt`: moves the value of the map at `map` for the key at `key` out to `out`,
+/// which leaves `Unit` in its place, or takes the value at `default` there when the key
+/// is new (`vm::map_take_at`). The map changes in its slot, copied first when something
+/// else refers to it, and the key stays in its slot. Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_map_take_at(
+    raw: *mut RawContext,
+    map: SlotPtr,
+    key: SlotPtr,
+    default: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: the pointer the code was entered with (see `RawContext`), and four
+    // different slots of its frame: the map and the key, which have different types, the
+    // default, which the instruction takes, and the value it defines. So the reference
+    // `borrow_mut` makes is the only one to the map's slot, and the key's slot, which
+    // this function empties, is written again before it returns (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let default = default.take();
+            let k = Key(key.take());
+            let v = vm::map_take_at(map.borrow_mut(), &k, default);
+            key.put(k.0);
+            out.put(v);
+        })
+    };
+    done.is_none() as u64
+}
+
+/// `MapPutAt`: takes the map at `map`, the key at `key`, and the value at `value`,
+/// writes the value for the key, and writes the map to `out` (`vm::map_put_at`).
+/// Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_map_put_at(
+    raw: *mut RawContext,
+    map: SlotPtr,
+    key: SlotPtr,
+    value: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: the pointer the code was entered with (see `RawContext`), and four
+    // different slots of its frame: three operands the instruction takes and the value
+    // it defines (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let value = value.take();
+            let key = Key(key.take());
+            let mut map = map.take();
+            vm::map_put_at(&mut map, key, value);
+            out.put(map);
+        })
+    };
+    done.is_none() as u64
+}
+
 /// Drops the values of the `count` slots from `first` and leaves `Unit` in each: what a
 /// frame still owns when the program stops.
 unsafe extern "C" fn rt_drop_slots(raw: *mut RawContext, first: SlotPtr, count: u64) {
@@ -914,6 +1255,42 @@ pub fn err_passed_address() -> u64 {
     rt_err_passed as *const () as u64
 }
 
+pub fn func_ref_address() -> u64 {
+    rt_func_ref as *const () as u64
+}
+
+pub fn make_closure_address() -> u64 {
+    rt_make_closure as *const () as u64
+}
+
+pub fn value_target_address() -> u64 {
+    rt_value_target as *const () as u64
+}
+
+pub fn captures_address() -> u64 {
+    rt_captures as *const () as u64
+}
+
+pub fn value_extern_address() -> u64 {
+    rt_value_extern as *const () as u64
+}
+
+pub fn list_take_at_address() -> u64 {
+    rt_list_take_at as *const () as u64
+}
+
+pub fn list_put_at_address() -> u64 {
+    rt_list_put_at as *const () as u64
+}
+
+pub fn map_take_at_address() -> u64 {
+    rt_map_take_at as *const () as u64
+}
+
+pub fn map_put_at_address() -> u64 {
+    rt_map_put_at as *const () as u64
+}
+
 /// Calls the function at `at` through the entry stub `enter` on `stack`, with the
 /// arguments and counters in `cx`. Returns the stop flag: 0 when the function
 /// returned, else 1.
@@ -980,7 +1357,12 @@ pub fn run<'c>(
         regs,
         counters.max_steps - counters.steps,
         MAX_FRAMES.saturating_sub(counters.depth) as u64,
-        (code.sites(), code.values(), code.positions()),
+        (
+            code.sites(),
+            code.values(),
+            code.positions(),
+            code.targets(),
+        ),
         counters.max_steps,
         outside,
     );
@@ -1031,7 +1413,13 @@ mod tests {
         (ws, crate::host::LiveHost::new(std::io::sink(), false), None)
     }
 
-    /// A context with no sites, no constants, and no record updates.
+    static NO_TARGETS: Targets = Targets {
+        named: Vec::new(),
+        first: Vec::new(),
+        lambdas: Vec::new(),
+    };
+
+    /// A context with no sites, no constants, no record updates, and no value entries.
     fn context<'c>(
         args: [u64; 16],
         steps_left: u64,
@@ -1044,7 +1432,7 @@ mod tests {
             args,
             steps_left,
             calls_left,
-            (&[], &[], &[]),
+            (&[], &[], &[], &NO_TARGETS),
             0,
             Outside {
                 ws,

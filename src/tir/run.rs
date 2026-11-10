@@ -453,21 +453,32 @@ impl Targets {
     /// The code a call of `callee` runs. A target without a typed form is a bug in the
     /// rules of `qualify`: every target is in the graph of the run's entry.
     fn code(&self, ws: &Workspace, callee: Callee) -> u32 {
-        let (symbol, at) = match callee {
-            Callee::Named(func) => (func, self.named.get(func as usize).copied()),
+        let at = match callee {
+            Callee::Named(func) => self.named.get(func as usize).copied(),
             Callee::Lambda { owner, index } => {
                 let first = self.lambdas.get(owner as usize).copied();
-                (owner, first.filter(|&i| i != NONE).map(|i| i + index))
+                first.filter(|&i| i != NONE).map(|i| i + index)
             }
         };
         match at {
             Some(i) if i != NONE => i,
-            _ => panic!(
-                "a function value calls `{}`, which has no typed form in this run",
-                ws.qualified_name(symbol)
-            ),
+            _ => no_typed_target(ws, callee),
         }
     }
+}
+
+/// Panics for a call of a function value whose target has no typed form in the run: a
+/// bug in the rules of `qualify`, which keep every target in the graph of the run's
+/// entry. Machine code panics with the same message.
+pub fn no_typed_target(ws: &Workspace, callee: Callee) -> ! {
+    let symbol = match callee {
+        Callee::Named(func) => func,
+        Callee::Lambda { owner, .. } => owner,
+    };
+    panic!(
+        "a function value calls `{}`, which has no typed form in this run",
+        ws.qualified_name(symbol)
+    )
 }
 
 /// The interpreter's code and stacks, kept between calls so a run translates each

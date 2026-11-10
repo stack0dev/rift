@@ -29,8 +29,22 @@
 //! `Int`, or `F64` holds no pointer, so the code copies and drops it inline, at the
 //! offsets in `value::layout`; any other value goes through the runtime. `TagIs` reads
 //! the tag byte and the case tag inline, and a case with no values is written inline;
-//! every other instruction on records and cases, value comparisons, and the `Err` path
-//! call a runtime function.
+//! every other instruction on records and cases, value comparisons, the `Err` path,
+//! function values, and the take and put instructions of `list_update` and
+//! `map_update` call a runtime function.
+//!
+//! Each function value written in a definition (`Func::lambdas`) has code of its own, as
+//! a function does. A call of a function value (`Op::CallValue`) passes and returns
+//! boxed values, because its target is not known where it is written. The caller moves
+//! the arguments to its argument area, asks `rt_value_target` for the address of the
+//! target's value entry, and calls it with `x0` the address of the area, `x1` the
+//! address of the slot that holds the function value, and `x8` the address of the slot
+//! for the result. The value entry (`value_entry`) has one owned slot for each capture:
+//! it calls `rt_captures` to take the function value and copy its captures there, then
+//! passes each argument and capture to the target as its normal code expects, unboxing
+//! the numbers, calls it, and boxes a number result. Every function of the graph that
+//! an `Op::FuncRef` names, and every function value, has a value entry. A prelude
+//! function the runtime implements has none: `rt_value_extern` runs it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,7 +54,7 @@ use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Loc};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
-    STEPS_LEFT, Site, SiteKind,
+    STEPS_LEFT, Site, SiteKind, Targets,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
@@ -110,8 +124,14 @@ pub struct TypedCode {
     values: Vec<Value>,
     /// The field positions of every `Op::UpdateRecord`, by the index its code passes.
     positions: Vec<Box<[u16]>>,
+    /// The value entry of each target of a function value.
+    targets: Targets,
     stack_size: usize,
 }
+
+/// The code of a function of the graph, `(symbol, None)`, or of function value `i`
+/// written in it (`Func::lambdas`), `(symbol, Some(i))`.
+type Key = (SymbolId, Option<u32>);
 
 /// What the code of the functions of a graph refers to by index: the sites and the
 /// field positions of the record updates.
@@ -132,25 +152,41 @@ pub struct Sig {
 struct Generated {
     words: Vec<u32>,
     funcs: HashMap<SymbolId, Sig>,
+    /// Where the value entry of each target of a function value starts.
+    entries: HashMap<Key, usize>,
     tables: Tables,
     values: Vec<Value>,
     stack_size: usize,
 }
 
 impl TypedCode {
-    /// The code of the functions in `graph`, which holds every function they call.
-    /// `None` when one of them has a value of another kind or more than eight
-    /// arguments of a kind, when the code could need a stack over 1 GB, or when it
-    /// cannot be built, for example because the system gives no executable memory.
+    /// The code of the functions in `graph`, which holds every function they call, and
+    /// of their function values. `None` when one of them has a value of another kind or
+    /// more than eight arguments of a kind, when the code could need a stack over 1 GB,
+    /// or when it cannot be built, for example because the system gives no executable
+    /// memory.
     pub fn build(graph: &[&Func]) -> Option<TypedCode> {
         let g = generate(graph)?;
         let mem = ExecMem::new(&g.words)?;
+        let address = |key: &Key| g.entries.get(key).map_or(0, |&w| mem.address(w) as u64);
+        let mut targets = Targets::default();
+        for f in graph {
+            let named = (f.symbol, None);
+            if g.entries.contains_key(&named) {
+                targets.add_named(f.symbol, address(&named));
+            }
+            if !f.lambdas.is_empty() {
+                let lambdas = 0..f.lambdas.len() as u32;
+                targets.add_lambdas(f.symbol, lambdas.map(|i| address(&(f.symbol, Some(i)))));
+            }
+        }
         Some(TypedCode {
             mem,
             funcs: g.funcs,
             sites: g.tables.sites,
             values: g.values,
             positions: g.tables.positions,
+            targets,
             stack_size: g.stack_size,
         })
     }
@@ -176,6 +212,10 @@ impl TypedCode {
         &self.positions
     }
 
+    pub(super) fn targets(&self) -> &Targets {
+        &self.targets
+    }
+
     /// The signature of function `symbol` of the graph, and the address of its code.
     pub(super) fn func(&self, symbol: SymbolId) -> (&Sig, *const u8) {
         let sig = &self.funcs[&symbol];
@@ -183,50 +223,129 @@ impl TypedCode {
     }
 }
 
-/// The words of the code of `graph`: the entry stub, then each function.
+/// The words of the code of `graph`: the entry stub, then each function and each of its
+/// function values, then the value entries.
 fn generate(graph: &[&Func]) -> Option<Generated> {
-    if !graph.iter().all(|f| fits(f)) {
+    let all: Vec<(Key, &Func)> = graph
+        .iter()
+        .flat_map(|f| {
+            let lambdas =
+                (f.lambdas.iter().enumerate()).map(|(i, l)| ((f.symbol, Some(i as u32)), l));
+            std::iter::once(((f.symbol, None), *f)).chain(lambdas)
+        })
+        .collect();
+    if !all.iter().all(|(_, f)| fits(f)) {
         return None;
     }
-    let assignments: Vec<Assignment> = graph.iter().map(|f| regs::assign(f)).collect();
-    let frames: Vec<Frame> = graph
+    let assignments: Vec<Assignment> = all.iter().map(|(_, f)| regs::assign(f)).collect();
+    let frames: Vec<Frame> = all
         .iter()
         .zip(&assignments)
-        .map(|(f, asg)| Frame::new(f, asg))
+        .map(|((_, f), asg)| Frame::new(f, asg))
         .collect::<Option<_>>()?;
-    let frame = frames.iter().map(Frame::bytes).max().unwrap_or(0) as usize;
-    let stack_size = frame.checked_mul(MAX_FRAMES)?.checked_add(RUNTIME_ROOM)?;
+    let index: HashMap<Key, usize> = all.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
+    let targets = call_targets(graph, &all)?;
+    // A call of a function value runs two frames: the value entry's, then the target's.
+    let frame = frames.iter().map(Frame::bytes).max().unwrap_or(0);
+    let value_call = targets
+        .iter()
+        .map(|t| frames[index[&t.key]].bytes() + value_entry_bytes(t.captures))
+        .max()
+        .unwrap_or(0);
+    let deepest = frame.max(value_call) as usize;
+    let stack_size = deepest.checked_mul(MAX_FRAMES)?.checked_add(RUNTIME_ROOM)?;
     if stack_size > STACK_LIMIT {
         return None;
     }
     let mut a = Asm::new();
     stub(&mut a);
-    let labels: HashMap<SymbolId, Label> = graph.iter().map(|f| (f.symbol, a.label())).collect();
+    let labels: HashMap<Key, Label> = all.iter().map(|(k, _)| (*k, a.label())).collect();
     let numbers = number_graphs(graph);
     let mut tables = Tables::default();
     let mut values = Vec::new();
     let mut funcs = HashMap::new();
-    for ((f, asg), frame) in graph.iter().zip(assignments).zip(frames) {
-        let sig = Sig {
-            word: a.position(),
-            params: f.params.iter().map(|&p| f.kind(p)).collect(),
-            ret: f.ret,
-        };
-        funcs.insert(f.symbol, sig);
-        a.bind(labels[&f.symbol]);
+    for (((key, f), asg), frame) in all.iter().zip(assignments).zip(frames) {
+        if key.1.is_none() {
+            let sig = Sig {
+                word: a.position(),
+                params: f.params.iter().map(|&p| f.kind(p)).collect(),
+                ret: f.ret,
+            };
+            funcs.insert(f.symbol, sig);
+        }
+        a.bind(labels[key]);
         let value_base = values.len() as u64;
         values.extend(f.values.iter().cloned());
         let mut g = FnGen::new(&mut a, f, &labels, &numbers, &mut tables, asg, frame)?;
         g.value_base = value_base;
         g.emit();
     }
+    let mut entries = HashMap::new();
+    for t in &targets {
+        entries.insert(t.key, a.position());
+        value_entry(&mut a, all[index[&t.key]].1, labels[&t.key], t.captures);
+    }
     Some(Generated {
         words: a.finish()?,
         funcs,
+        entries,
         tables,
         values,
         stack_size,
     })
+}
+
+/// A target of a function value: a function of the graph that an `Op::FuncRef` names,
+/// or a function value written in one, whose last `captures` parameters are its
+/// captures.
+struct CallTarget {
+    key: Key,
+    captures: u32,
+}
+
+/// The targets of the function values `all` can make: each function of `graph` that a
+/// `FuncRef` names, which holds no captures, and each function value that an
+/// `Op::MakeClosure` makes, with the captures it gives. `None` when two of them give one
+/// function value different counts, or more captures than it has parameters. A function
+/// value that no instruction makes is never called and needs no value entry.
+fn call_targets(graph: &[&Func], all: &[(Key, &Func)]) -> Option<Vec<CallTarget>> {
+    let in_graph: HashSet<SymbolId> = graph.iter().map(|f| f.symbol).collect();
+    let mut named = Vec::new();
+    let mut captures: HashMap<Key, u32> = HashMap::new();
+    for (_, f) in all {
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            match &inst.op {
+                Op::FuncRef(s) if in_graph.contains(s) && !named.contains(s) => named.push(*s),
+                Op::MakeClosure { index, captures: c } => {
+                    let n = u32::try_from(c.len()).ok()?;
+                    // A function value's own form has its owner's symbol.
+                    if *captures.entry((f.symbol, Some(*index))).or_insert(n) != n {
+                        return None;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out: Vec<CallTarget> = named
+        .into_iter()
+        .map(|s| CallTarget {
+            key: (s, None),
+            captures: 0,
+        })
+        .collect();
+    for (key, f) in all {
+        if let Some(&n) = captures.get(key) {
+            if n as usize > f.params.len() {
+                return None;
+            }
+            out.push(CallTarget {
+                key: *key,
+                captures: n,
+            });
+        }
+    }
+    Some(out)
 }
 
 /// The functions of `graph` whose own call graph holds only numbers, `Bool`, and `Unit`.
@@ -259,19 +378,12 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
         .collect()
 }
 
-/// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, `Unit`, or an
-/// owned value, at most eight arguments go in each kind of register, where an owned
-/// argument takes an integer register, and it holds no instruction on function values
-/// or `list_update` and `map_update` (`needs_interpreter`), which have no machine code
-/// yet. A function with another integer kind or with one of those instructions runs in
-/// the typed interpreter.
+/// Whether machine code can run `f`, a function or a function value: every value is
+/// `I64`, `F64`, `Bool`, `Unit`, or an owned value, and at most eight arguments go in
+/// each kind of register, where an owned argument takes an integer register. A function
+/// value's parameters are its declared parameters and its captures. A graph with a
+/// function that does not fit runs in the typed interpreter.
 fn fits(f: &Func) -> bool {
-    if f.blocks
-        .iter()
-        .any(|b| b.insts.iter().any(|i| needs_interpreter(&i.op)))
-    {
-        return false;
-    }
     let kinds = f.kinds.iter().all(|k| {
         matches!(
             k,
@@ -285,22 +397,6 @@ fn fits(f: &Func) -> bool {
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
     kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
-}
-
-/// Whether `op` runs only in the typed interpreter: the instructions that make and call
-/// function values, and the take and put instructions of `list_update` and
-/// `map_update`.
-fn needs_interpreter(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::FuncRef(_)
-            | Op::MakeClosure { .. }
-            | Op::CallValue { .. }
-            | Op::ListTakeAt { .. }
-            | Op::ListPutAt { .. }
-            | Op::MapTakeAt { .. }
-            | Op::MapPutAt { .. }
-    )
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -337,8 +433,9 @@ impl Frame {
     fn new(f: &Func, asg: &Assignment) -> Option<Frame> {
         let region = (asg.slots * 8).next_multiple_of(16);
         // A built-in call's arguments, and the `Value` of a result the form holds as a
-        // number; a list's items, a record's fields, a case's values, and the values of
-        // a record update.
+        // number; a list's items, a record's fields, a case's values, the values of a
+        // record update, a function value's captures, and the arguments of a call of a
+        // function value.
         let area = f
             .blocks
             .iter()
@@ -348,7 +445,11 @@ impl Frame {
                 Op::MakeList { items: values }
                 | Op::MakeRecord { fields: values }
                 | Op::MakeVariant { values, .. }
-                | Op::UpdateRecord { values, .. } => values.len(),
+                | Op::UpdateRecord { values, .. }
+                | Op::MakeClosure {
+                    captures: values, ..
+                }
+                | Op::CallValue { args: values, .. } => values.len(),
                 _ => 0,
             })
             .max()
@@ -430,6 +531,122 @@ pub fn stub(a: &mut Asm) {
     a.ret();
 }
 
+/// The bytes below the saved `x29` and `x30` of a value entry with `captures` captures:
+/// an owned slot for each, then the words that keep the address of the caller's argument
+/// area and the address for the result.
+fn value_entry_room(captures: u32) -> u32 {
+    captures * layout::SIZE as u32 + 16
+}
+
+/// The bytes a value entry's frame takes.
+fn value_entry_bytes(captures: u32) -> u32 {
+    16 + value_entry_room(captures)
+}
+
+/// The value entry of `target`, whose normal code is at `label` and whose last
+/// `captures` parameters are its captures: what a call of a function value calls. `x0`
+/// holds the address of the caller's argument area, one boxed value for each declared
+/// parameter; `x1` the address of the caller's slot that holds the function value; `x8`
+/// the address of the caller's slot for the boxed result, which holds `Unit`.
+///
+/// It takes the function value and copies its captures into its own slots
+/// (`rt_captures`), then passes each argument and capture as the target's normal code
+/// takes it: a number unboxed into its register, which leaves `Unit` in its slot, and an
+/// owned value as the address of its slot, which the target's prologue empties. So the
+/// caller's area and the entry's slots hold `Unit` when the target starts. After the
+/// call it boxes a number result into the result slot. It counts no step and no call:
+/// the caller did. When the target stops, it drops its slots and returns, and the
+/// caller adds the frame of the call, as for `Op::Call`.
+fn value_entry(a: &mut Asm, target: &Func, label: Label, captures: u32) {
+    let slot = layout::SIZE as u32;
+    let declared = target.params.len() - captures as usize;
+    let area_word = captures * slot / 8;
+    let result_word = area_word + 1;
+    let room = value_entry_room(captures);
+    debug_assert!(room.is_multiple_of(16) && room / 8 < INDEX_LIMIT);
+    let stopped = a.label();
+    let epilogue = a.label();
+    a.push_x(FP, LR);
+    a.mov_from_sp(FP);
+    a.sub_imm(SP, SP, room);
+    a.str_x(X(0), SP, area_word);
+    a.str_x(RESULT, SP, result_word);
+    // The stack holds old bytes, and a stop drops every slot.
+    for i in 0..captures {
+        a.str_x(XZR, SP, i * slot / 8 + TAG_WORD);
+    }
+    // `x1` still names the caller's slot.
+    a.mov(X(0), CONTEXT);
+    a.add_imm(X(2), SP, 0);
+    a.mov_imm(X(3), captures as u64);
+    a.mov_imm(TARGET, typed_rt::captures_address());
+    a.blr(TARGET);
+    a.cbnz(X(0), stopped);
+    a.ldr_x(SCRATCH, SP, area_word);
+    let kinds: Vec<Kind> = target.params.iter().map(|&p| target.kind(p)).collect();
+    for (i, (&kind, reg)) in kinds.iter().zip(arg_regs(&kinds)).enumerate() {
+        let (base, at) = if i < declared {
+            (SCRATCH, i as u32 * slot)
+        } else {
+            (SP, (i - declared) as u32 * slot)
+        };
+        match (kind, reg) {
+            (Kind::Unit, _) => continue,
+            (Kind::Value, Some(Loc::X(r))) => {
+                a.add_imm(X(r), base, at);
+                continue;
+            }
+            (Kind::Int(_), Some(Loc::X(r))) => a.ldr_x(X(r), base, at / 8 + PAYLOAD_WORD),
+            (Kind::Bool, Some(Loc::X(r))) => a.ldrb(X(r), base, at + layout::BOOL as u32),
+            (Kind::F64, Some(Loc::D(r))) => a.ldr_d(D(r), base, at / 8 + PAYLOAD_WORD),
+            (kind, reg) => unreachable!("a parameter of kind {kind:?} in {reg:?}"),
+        }
+        // A number holds no pointer, so writing `Unit` gives it up.
+        a.str_x(XZR, base, at / 8 + TAG_WORD);
+    }
+    if target.ret == Kind::Value {
+        a.ldr_x(RESULT, SP, result_word);
+    }
+    a.bl(label);
+    a.cbnz(STOP, stopped);
+    match target.ret {
+        Kind::Int(_) => {
+            a.ldr_x(SCRATCH, SP, result_word);
+            a.movz(T0, layout::TAG_INT as u16, 0);
+            a.str_x(T0, SCRATCH, TAG_WORD);
+            a.str_x(X(0), SCRATCH, PAYLOAD_WORD);
+        }
+        Kind::F64 => {
+            a.ldr_x(SCRATCH, SP, result_word);
+            a.movz(T0, layout::TAG_F64 as u16, 0);
+            a.str_x(T0, SCRATCH, TAG_WORD);
+            a.str_d(D(0), SCRATCH, PAYLOAD_WORD);
+        }
+        Kind::Bool => {
+            a.ldr_x(SCRATCH, SP, result_word);
+            a.movz(T0, layout::TAG_BOOL as u16, 0);
+            a.orr_lsl(T0, T0, X(0), BOOL_SHIFT);
+            a.str_x(T0, SCRATCH, TAG_WORD);
+        }
+        // The result slot holds `Unit` already, or the target wrote its result there.
+        Kind::Unit | Kind::Value => {}
+    }
+    a.b(epilogue);
+    a.bind(stopped);
+    if captures > 0 {
+        a.mov(X(0), CONTEXT);
+        a.add_imm(X(1), SP, 0);
+        a.mov_imm(X(2), captures as u64);
+        a.mov_imm(TARGET, typed_rt::drop_slots_address());
+        a.blr(TARGET);
+    }
+    a.movz(STOP, 1, 0);
+    a.bind(epilogue);
+    a.sub_imm(SP, FP, 0);
+    a.pop_x(FP, LR);
+    a.ret();
+}
+
 /// Code after the function's blocks, reached rarely.
 enum Cold {
     /// Calls `rt_stop` for the site, after storing the operands in the context.
@@ -446,13 +663,24 @@ enum Cold {
         slots: Vec<u32>,
         back: Label,
     },
+    /// A call of a function value at `site` whose target is a prelude function the
+    /// runtime implements: calls `rt_value_extern` with the function value's slot at
+    /// `f`, the `count` arguments in the argument area, and the result's slot at `out`,
+    /// stops when it returns a status other than 0, and else goes back to `back`.
+    ValueExtern {
+        site: u64,
+        f: u32,
+        count: u64,
+        out: u32,
+        back: Label,
+    },
 }
 
 /// The code generator of one function.
 struct FnGen<'g> {
     a: &'g mut Asm,
     f: &'g Func,
-    labels: &'g HashMap<SymbolId, Label>,
+    labels: &'g HashMap<Key, Label>,
     /// The functions of the graph whose own graph holds no owned value.
     numbers: &'g HashSet<SymbolId>,
     tables: &'g mut Tables,
@@ -555,7 +783,7 @@ impl<'g> FnGen<'g> {
     fn new(
         a: &'g mut Asm,
         f: &'g Func,
-        labels: &'g HashMap<SymbolId, Label>,
+        labels: &'g HashMap<Key, Label>,
         numbers: &'g HashSet<SymbolId>,
         tables: &'g mut Tables,
         asg: Assignment,
@@ -563,8 +791,8 @@ impl<'g> FnGen<'g> {
     ) -> Option<FnGen<'g>> {
         let blocks = f.blocks.iter().map(|_| a.label()).collect();
         let epilogue = a.label();
-        // Every function a call names is in the graph.
-        let calls_known = f.callees.iter().all(|c| labels.contains_key(&c.symbol));
+        // Every function a call or a `FuncRef` names is in the graph.
+        let calls_known = (f.callees.iter()).all(|c| labels.contains_key(&(c.symbol, None)));
         calls_known.then_some(FnGen {
             a,
             f,
@@ -895,6 +1123,23 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
+            Cold::ValueExtern {
+                site,
+                f,
+                count,
+                out,
+                back,
+            } => {
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), f);
+                self.address(X(3), self.frame.region);
+                self.a.mov_imm(X(4), count);
+                self.address(X(5), out);
+                self.call_status(typed_rt::value_extern_address());
+                self.a.b(back);
+                return;
+            }
         }
         self.a.b(self.epilogue);
     }
@@ -1096,16 +1341,118 @@ impl<'g> FnGen<'g> {
             }
             Op::ErrMade { a } => self.err_path(span, *a, typed_rt::err_made_address()),
             Op::ErrPassed { a } => self.err_path(span, *a, typed_rt::err_passed_address()),
-            Op::FuncRef(_)
-            | Op::MakeClosure { .. }
-            | Op::CallValue { .. }
-            | Op::ListTakeAt { .. }
-            | Op::ListPutAt { .. }
-            | Op::MapTakeAt { .. }
-            | Op::MapPutAt { .. } => {
-                unreachable!("`fits` refuses a function that holds {:?}", inst.op)
+            Op::FuncRef(func) => {
+                let to = self.owned(out());
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), *func as u64);
+                self.address(X(2), to);
+                self.call_status(typed_rt::func_ref_address());
+            }
+            Op::MakeClosure { index, captures } => {
+                self.fill_area(captures);
+                let to = self.owned(out());
+                self.a.mov(X(0), CONTEXT);
+                // A function value's own form has its definition's symbol.
+                self.a.mov_imm(X(1), self.f.symbol as u64);
+                self.a.mov_imm(X(2), *index as u64);
+                self.address(X(3), self.frame.region);
+                self.a.mov_imm(X(4), captures.len() as u64);
+                self.address(X(5), to);
+                self.call_status(typed_rt::make_closure_address());
+            }
+            Op::CallValue { f, args } => self.call_value(span, out(), *f, args),
+            Op::ListTakeAt { list, index } => {
+                let i = self.index_in_t0(*index);
+                let site = self.site(span, SiteKind::ListTakeAt);
+                let (from, to) = (self.owned(*list), self.owned(out()));
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), from);
+                self.a.mov(X(3), i);
+                self.address(X(4), to);
+                self.call_status(typed_rt::list_take_at_address());
+            }
+            Op::ListPutAt { list, index, value } => {
+                let i = self.index_in_t0(*index);
+                let (from, value, to) = (self.owned(*list), self.owned(*value), self.owned(out()));
+                self.a.mov(X(0), CONTEXT);
+                self.address(X(1), from);
+                self.a.mov(X(2), i);
+                self.address(X(3), value);
+                self.address(X(4), to);
+                self.call_status(typed_rt::list_put_at_address());
+            }
+            Op::MapTakeAt { map, key, default } => {
+                let slots = [*map, *key, *default, out()].map(|v| self.owned(v));
+                self.call_with_slots(&slots, typed_rt::map_take_at_address());
+            }
+            Op::MapPutAt { map, key, value } => {
+                let slots = [*map, *key, *value, out()].map(|v| self.owned(v));
+                self.call_with_slots(&slots, typed_rt::map_put_at_address());
             }
         }
+    }
+
+    /// Puts integer value `index` in `T0`, which the argument registers of a runtime
+    /// call do not overwrite.
+    fn index_in_t0(&mut self, index: Val) -> X {
+        let i = self.read_x(index, T0);
+        if i != T0 {
+            self.a.mov(T0, i);
+        }
+        T0
+    }
+
+    /// Calls the runtime function at `address` with the context and the addresses of the
+    /// 16-byte slots at `slots`, and stops when it returns a status other than 0.
+    fn call_with_slots(&mut self, slots: &[u32], address: u64) {
+        self.a.mov(X(0), CONTEXT);
+        for (i, &at) in slots.iter().enumerate() {
+            self.address(X(1 + i as u8), at);
+        }
+        self.call_status(address);
+    }
+
+    /// A call at `span` of the function value `f` with `args`, which defines `v`. Every
+    /// argument and the result is an owned value. Checks the nesting first, as
+    /// `Op::Call` does, then moves the arguments to the argument area and asks
+    /// `rt_value_target` for the target's value entry. A value entry is called with the
+    /// area in `x0`, the function value's slot in `x1`, and the result's slot in `x8`,
+    /// with one call fewer left while it runs; a prelude function the runtime implements
+    /// runs in `rt_value_extern`, out of line.
+    fn call_value(&mut self, span: crate::span::Span, v: Val, f: Val, args: &[Val]) {
+        let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
+        self.a.cbz(CALLS, nesting);
+        self.fill_area(args);
+        let (from, to) = (self.owned(f), self.owned(v));
+        self.a.mov(X(0), CONTEXT);
+        self.address(X(1), from);
+        self.call_status(typed_rt::value_target_address());
+        let site = self.site(span, SiteKind::CallValue);
+        let (prelude, back) = (self.a.label(), self.a.label());
+        self.cold.push((
+            prelude,
+            Cold::ValueExtern {
+                site,
+                f: from,
+                count: args.len() as u64,
+                out: to,
+                back,
+            },
+        ));
+        self.a.cbz(X(1), prelude);
+        self.a.mov(TARGET, X(1));
+        self.address(X(0), self.frame.region);
+        self.address(X(1), from);
+        self.address(RESULT, to);
+        self.a.sub_imm(CALLS, CALLS, 1);
+        self.a.blr(TARGET);
+        self.a.add_imm(CALLS, CALLS, 1);
+        let frame = self.site(span, SiteKind::Frame);
+        let unwind = self.a.label();
+        self.cold.push((unwind, Cold::Frame { site: frame }));
+        self.a.cbnz(STOP, unwind);
+        self.a.bind(back);
     }
 
     /// A record of `values`, or the case `tag` of them, built by the runtime function at
@@ -1339,7 +1686,7 @@ impl<'g> FnGen<'g> {
             let to = self.owned(v);
             self.address(RESULT, to);
         }
-        self.a.bl(self.labels[&func]);
+        self.a.bl(self.labels[&(func, None)]);
         self.a.add_imm(CALLS, CALLS, 1);
         let site = self.site(span, SiteKind::Frame);
         let unwind = self.a.label();
@@ -2435,6 +2782,488 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             )],
         );
         [caller, callee]
+    }
+
+    const F: Kind = Kind::F64;
+    const U: Kind = Kind::Unit;
+
+    /// The callee of a function value of a hand-built graph.
+    fn callee_of(v: &Value) -> crate::value::Callee {
+        match v {
+            Value::Func(f) => f.0.callee,
+            other => panic!("{other:?} is not a function value"),
+        }
+    }
+
+    #[test]
+    fn func_ref_makes_a_function_value_of_a_named_function() {
+        let f = one_block(&[V], 0, vec![inst(Some(0), Op::FuncRef(9))], 0);
+        let r = run_graph(&[&f], Vec::new(), 1).unwrap();
+        assert_eq!(callee_of(&r), crate::value::Callee::Named(9));
+        let Value::Func(func) = &r else {
+            unreachable!()
+        };
+        assert!(func.0.captures.is_empty());
+    }
+
+    /// A symbol for the target of a function value in a hand-built graph: a prelude
+    /// function with a body, which `vm::value_target` does not take for one the runtime
+    /// implements.
+    fn body_symbol() -> SymbolId {
+        let (ws, _) = Workspace::build(Vec::new(), 1);
+        ws.lookup("prelude", "list_map").unwrap()
+    }
+
+    /// Function `target(a, x, b, l)` with `ret` its result's kind: `a + list_len(l)`,
+    /// `x + x`, `!b`, `l`, or `()`, dropping `l` where it does not return it.
+    fn four_kinds(target: SymbolId, ret: Kind) -> Func {
+        // v0 a, v1 x, v2 b, v3 l, v4 the result.
+        let (insts, kinds) = match ret {
+            Kind::Int(_) => (
+                vec![
+                    inst(Some(5), Op::ListLen { list: Val(3) }),
+                    inst(None, Op::Drop { a: Val(3) }),
+                    add(4, 0, 5),
+                ],
+                vec![I, F, B, V, I, I],
+            ),
+            Kind::F64 => (
+                vec![
+                    inst(None, Op::Drop { a: Val(3) }),
+                    inst(
+                        Some(4),
+                        Op::F64Arith {
+                            op: Arith::Add,
+                            a: Val(1),
+                            b: Val(1),
+                        },
+                    ),
+                ],
+                vec![I, F, B, V, F],
+            ),
+            Kind::Bool => (
+                vec![
+                    inst(None, Op::Drop { a: Val(3) }),
+                    inst(Some(4), Op::Not { a: Val(2) }),
+                ],
+                vec![I, F, B, V, B],
+            ),
+            Kind::Value => (
+                vec![inst(Some(4), Op::Dup { a: Val(3) })],
+                vec![I, F, B, V, V],
+            ),
+            Kind::Unit => (
+                vec![
+                    inst(None, Op::Drop { a: Val(3) }),
+                    inst(Some(4), Op::Const(Const::Unit)),
+                ],
+                vec![I, F, B, V, U],
+            ),
+        };
+        let mut insts = insts;
+        if ret == Kind::Value {
+            insts.push(inst(None, Op::Drop { a: Val(3) }));
+        }
+        hand_calling(
+            target,
+            &[],
+            &kinds,
+            4,
+            ret,
+            vec![block(&[], insts, End::Return(Val(4)))],
+        )
+    }
+
+    /// `f0(a, x, b, l)`: calls `target` of `four_kinds` as a function value with the four
+    /// values boxed, and unboxes the result to `ret`.
+    fn call_four_kinds(target: SymbolId, ret: Kind) -> Func {
+        // v4 the function value, v5..v7 the boxes, v8 the boxed result, v9 unboxed.
+        let mut kinds = vec![I, F, B, V, V, V, V, V, V];
+        let mut insts = vec![
+            inst(Some(4), Op::FuncRef(target)),
+            inst(Some(5), Op::Box { a: Val(0) }),
+            inst(Some(6), Op::Box { a: Val(1) }),
+            inst(Some(7), Op::Box { a: Val(2) }),
+            inst(
+                Some(8),
+                Op::CallValue {
+                    f: Val(4),
+                    args: vec![Val(5), Val(6), Val(7), Val(3)],
+                },
+            ),
+        ];
+        let out = if ret == Kind::Value {
+            8
+        } else {
+            kinds.push(ret);
+            insts.push(inst(
+                Some(9),
+                Op::Unbox {
+                    a: Val(8),
+                    kind: ret,
+                },
+            ));
+            9
+        };
+        hand_calling(
+            0,
+            &[target],
+            &kinds,
+            4,
+            ret,
+            vec![block(&[], insts, End::Return(Val(out)))],
+        )
+    }
+
+    #[test]
+    fn a_value_call_unboxes_each_kind_of_argument_and_boxes_each_kind_of_result() {
+        let args = || {
+            vec![
+                Value::Int(40),
+                Value::F64(1.25),
+                Value::Bool(true),
+                list(&[1, 2]),
+            ]
+        };
+        let want = [
+            (I, Value::Int(42)),
+            (F, Value::F64(2.5)),
+            (B, Value::Bool(false)),
+            (V, list(&[1, 2])),
+            (U, Value::Unit),
+        ];
+        let symbol = body_symbol();
+        for (kind, want) in want {
+            let (caller, target) = (call_four_kinds(symbol, kind), four_kinds(symbol, kind));
+            let r = run_graph(&[&caller, &target], args(), 1);
+            assert_eq!(r.unwrap(), want, "{kind:?}");
+        }
+    }
+
+    /// `f0(a, x, b, l)` makes function value 0 of its own, capturing `a`, `x`, and `b`
+    /// boxed and `l`, and calls it with 10. The function value returns a record of its
+    /// parameter and its captures: `stop` divides its parameter by zero first.
+    fn closure_of_four(stop: bool) -> Func {
+        // The function value: v0 y, v1 a, v2 x, v3 b, v4 l; v5..v8 boxes, v9 the record.
+        let mut insts = vec![
+            inst(Some(5), Op::Box { a: Val(0) }),
+            inst(Some(6), Op::Box { a: Val(1) }),
+            inst(Some(7), Op::Box { a: Val(2) }),
+            inst(Some(8), Op::Box { a: Val(3) }),
+            inst(
+                Some(9),
+                Op::MakeRecord {
+                    fields: vec![Val(5), Val(6), Val(7), Val(8), Val(4)],
+                },
+            ),
+        ];
+        let mut kinds = vec![I, I, F, B, V, V, V, V, V, V];
+        if stop {
+            kinds.extend([I, I]);
+            insts.insert(0, inst(Some(10), Op::Const(Const::Int(0))));
+            insts.insert(
+                1,
+                inst(
+                    Some(11),
+                    Op::IntArith {
+                        kind: IntKind::I64,
+                        op: Arith::Div,
+                        a: Val(0),
+                        b: Val(10),
+                    },
+                ),
+            );
+        }
+        let lambda = hand_calling(
+            0,
+            &[],
+            &kinds,
+            5,
+            V,
+            vec![block(&[], insts, End::Return(Val(9)))],
+        );
+        // The owner: v4..v6 boxes, v7 the function value, v8 ten, v9 its box, v10 the
+        // result, v11 a copy of `l` held over the call.
+        let mut owner = hand_calling(
+            0,
+            &[],
+            &[I, F, B, V, V, V, V, V, I, V, V, V],
+            4,
+            V,
+            vec![block(
+                &[],
+                vec![
+                    inst(Some(11), Op::Dup { a: Val(3) }),
+                    inst(Some(4), Op::Box { a: Val(0) }),
+                    inst(Some(5), Op::Box { a: Val(1) }),
+                    inst(Some(6), Op::Box { a: Val(2) }),
+                    inst(
+                        Some(7),
+                        Op::MakeClosure {
+                            index: 0,
+                            captures: vec![Val(4), Val(5), Val(6), Val(3)],
+                        },
+                    ),
+                    inst(Some(8), Op::Const(Const::Int(10))),
+                    inst(Some(9), Op::Box { a: Val(8) }),
+                    inst(
+                        Some(10),
+                        Op::CallValue {
+                            f: Val(7),
+                            args: vec![Val(9)],
+                        },
+                    ),
+                    inst(None, Op::Drop { a: Val(11) }),
+                ],
+                End::Return(Val(10)),
+            )],
+        );
+        owner.lambdas.push(lambda);
+        owner
+    }
+
+    #[test]
+    fn a_function_value_gets_a_capture_of_each_kind_and_its_argument() {
+        let f = closure_of_four(false);
+        let held = record(vec![list(&[7]), Value::text("held")]);
+        let r = run_graph(
+            &[&f],
+            vec![
+                Value::Int(-3),
+                Value::F64(0.5),
+                Value::Bool(true),
+                held.clone(),
+            ],
+            1,
+        );
+        let want = record(vec![
+            Value::Int(10),
+            Value::Int(-3),
+            Value::F64(0.5),
+            Value::Bool(true),
+            held,
+        ]);
+        assert_eq!(r.unwrap(), want);
+    }
+
+    #[test]
+    fn a_stop_inside_a_function_value_drops_its_captures_and_the_callers_frame() {
+        let f = closure_of_four(true);
+        let mut kept = record(vec![list(&[1, 2, 3]), Value::text("kept")]);
+        for _ in 0..3 {
+            let args = vec![
+                Value::Int(1),
+                Value::F64(0.5),
+                Value::Bool(false),
+                kept.clone(),
+            ];
+            let stop = run_graph(&[&f], args, 1).unwrap_err();
+            assert_eq!(stop.message, "division by zero");
+            // The function value's frame and the caller's, both with the owner's symbol.
+            assert_eq!(stop.count, 2);
+            assert_eq!(stop.frame(0).0, 0);
+            assert_eq!(stop.frame(1).0, 0);
+            // The captures, the copy the caller held, and the function value are gone.
+            assert!(unique(&mut kept));
+        }
+    }
+
+    #[test]
+    fn a_value_call_of_a_prelude_function_runs_it_and_its_error_stops_at_the_call() {
+        let (ws, _) = Workspace::build(Vec::new(), 1);
+        let symbol = |name| ws.lookup("prelude", name).unwrap();
+        let (text_of_int, text_slice) = (symbol("text_of_int"), symbol("text_slice"));
+        // f(n) = text_of_int as a value, called with n boxed.
+        let show = one_block(
+            &[I, V, V, V],
+            1,
+            vec![
+                inst(Some(1), Op::FuncRef(text_of_int)),
+                inst(Some(2), Op::Box { a: Val(0) }),
+                inst(
+                    Some(3),
+                    Op::CallValue {
+                        f: Val(1),
+                        args: vec![Val(2)],
+                    },
+                ),
+            ],
+            3,
+        );
+        let r = run_graph(&[&show], vec![Value::Int(-17)], 1);
+        assert_eq!(r.unwrap(), Value::text("-17"));
+        // f(s, a, b) = text_slice as a value, which stops outside the text.
+        let at = crate::span::Span { start: 2, end: 5 };
+        let mut call = inst(
+            Some(6),
+            Op::CallValue {
+                f: Val(3),
+                args: vec![Val(0), Val(4), Val(5)],
+            },
+        );
+        call.span = at;
+        let cut = one_block(
+            &[V, I, I, V, V, V, V],
+            3,
+            vec![
+                inst(Some(3), Op::FuncRef(text_slice)),
+                inst(Some(4), Op::Box { a: Val(1) }),
+                inst(Some(5), Op::Box { a: Val(2) }),
+                call,
+            ],
+            6,
+        );
+        let ok = run_graph(
+            &[&cut],
+            vec![Value::text("abcd"), Value::Int(1), Value::Int(3)],
+            1,
+        );
+        assert_eq!(ok.unwrap(), Value::text("bc"));
+        let args = vec![Value::text("ab"), Value::Int(0), Value::Int(10)];
+        let stop = run_graph(&[&cut], args, 1).unwrap_err();
+        assert!(stop.message.contains("outside"), "{}", stop.message);
+        assert_eq!(stop.count, 1);
+        assert_eq!(stop.frame(0), (0, at));
+    }
+
+    #[test]
+    fn a_value_call_of_a_target_without_machine_code_panics_with_the_typed_interpreters_message() {
+        // The graph does not hold `list_map`: a hole in the rules of `qualify` that the
+        // runtime function finds. Its panic stops the code and comes out of `run`.
+        let f = one_block(
+            &[V, V],
+            0,
+            vec![
+                inst(Some(0), Op::FuncRef(body_symbol())),
+                inst(
+                    Some(1),
+                    Op::CallValue {
+                        f: Val(0),
+                        args: Vec::new(),
+                    },
+                ),
+            ],
+            1,
+        );
+        let panic = std::panic::catch_unwind(|| run_graph(&[&f], Vec::new(), 1)).unwrap_err();
+        let message = panic.downcast_ref::<String>().expect("a formatted message");
+        assert_eq!(
+            message,
+            "a function value calls `prelude.list_map`, which has no typed form in this run"
+        );
+    }
+
+    /// `f(l, i)`: takes element `i` of `l` out, drops it, and puts 100 in its place.
+    fn put_hundred() -> Func {
+        // v2 the element, v3 a hundred, v4 its box, v5 the list.
+        one_block(
+            &[V, I, V, I, V, V],
+            2,
+            vec![
+                inst(
+                    Some(2),
+                    Op::ListTakeAt {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(2) }),
+                inst(Some(3), Op::Const(Const::Int(100))),
+                inst(Some(4), Op::Box { a: Val(3) }),
+                inst(
+                    Some(5),
+                    Op::ListPutAt {
+                        list: Val(0),
+                        index: Val(1),
+                        value: Val(4),
+                    },
+                ),
+            ],
+            5,
+        )
+    }
+
+    #[test]
+    fn list_take_at_changes_a_list_with_one_reference_in_place_and_copies_one_with_two() {
+        let f = put_hundred();
+        // One reference: the result is the same list, changed.
+        let one = Value::List(vec![Value::text("a"), Value::Int(2), list(&[3])].into());
+        let at = one.as_list().as_ptr();
+        let r = run_graph(&[&f], vec![one, Value::Int(1)], 1).unwrap();
+        assert_eq!(
+            r,
+            Value::List(vec![Value::text("a"), Value::Int(100), list(&[3])].into())
+        );
+        assert_eq!(r.as_list().as_ptr(), at);
+        // Two: a copy changes, and the other reference keeps the old elements.
+        let kept = list(&[5, 6, 7]);
+        let r = run_graph(&[&f], vec![kept.clone(), Value::Int(2)], 1).unwrap();
+        assert_eq!(r, list(&[5, 6, 100]));
+        assert_ne!(r.as_list().as_ptr(), kept.as_list().as_ptr());
+        assert_eq!(kept, list(&[5, 6, 7]));
+        // An index outside the list stops at the take, which drops the list.
+        let stop = run_graph(&[&f], vec![kept.clone(), Value::Int(3)], 1).unwrap_err();
+        assert_eq!(stop.message, "index 3 is outside the list (length 3)");
+        assert_eq!(stop.count, 1);
+    }
+
+    #[test]
+    fn map_take_at_and_map_put_at_change_a_map_in_place_and_keep_the_key() {
+        // f(m, k, d): takes the value of `k` out, or `d`, and puts it back with `k`
+        // appended to it: the key stays in its slot over the take.
+        // v3 the value, v4 a copy of k, v5 the new value, v6 the map.
+        let f = one_block(
+            &[V, V, V, V, V, V, V],
+            3,
+            vec![
+                inst(
+                    Some(3),
+                    Op::MapTakeAt {
+                        map: Val(0),
+                        key: Val(1),
+                        default: Val(2),
+                    },
+                ),
+                inst(Some(4), Op::Dup { a: Val(1) }),
+                inst(
+                    Some(5),
+                    Op::Concat {
+                        a: Val(3),
+                        b: Val(4),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(3) }),
+                inst(None, Op::Drop { a: Val(4) }),
+                inst(
+                    Some(6),
+                    Op::MapPutAt {
+                        map: Val(0),
+                        key: Val(1),
+                        value: Val(5),
+                    },
+                ),
+            ],
+            6,
+        );
+        let map_of = |entries: &[(&str, &str)]| {
+            let mut m = Value::Map(crate::value::Map::default());
+            for (k, v) in entries {
+                crate::vm::map_put_at(&mut m, crate::value::Key(Value::text(k)), Value::text(v));
+            }
+            m
+        };
+        let run = |m: Value, k: &str| {
+            let args = vec![m, Value::text(k), Value::text("new:")];
+            run_graph(&[&f], args, 1).unwrap()
+        };
+        assert_eq!(run(map_of(&[("a", "x")]), "a"), map_of(&[("a", "xa")]));
+        assert_eq!(
+            run(map_of(&[("a", "x")]), "b"),
+            map_of(&[("a", "x"), ("b", "new:b")])
+        );
+        let kept = map_of(&[("a", "x")]);
+        assert_eq!(run(kept.clone(), "a"), map_of(&[("a", "xa")]));
+        assert_eq!(kept, map_of(&[("a", "x")]));
     }
 
     #[test]
