@@ -611,7 +611,6 @@ fn ran_as_machine_code(stats: &vm::Stats, what: &str) {
 }
 
 #[test]
-#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_from_1_to_300() {
     for (name, src) in shape_mains() {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -635,7 +634,6 @@ fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_from_1_to_300()
 }
 
 #[test]
-#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn the_entry_of_each_program_runs_as_machine_code() {
     for (name, src) in shape_mains() {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -652,7 +650,6 @@ fn the_entry_of_each_program_runs_as_machine_code() {
 }
 
 #[test]
-#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn generated_programs_with_records_unions_and_matches_agree_and_run_as_machine_code() {
     let mut rng = numbers::Rng(numbers::SEED ^ 0x44);
     let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
@@ -725,7 +722,6 @@ function go(depth: I64, how: I64) -> Text {
 "#;
 
 #[test]
-#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn machine_code_leaks_nothing_on_records_unions_and_matches() {
     let ws = workspace(&[("t.rift", &program(shapes::LEAKS))]);
     let (o, stats) = run_go(&ws, Native::Typed, 2, 0, None);
@@ -830,7 +826,6 @@ fn same_error_path_in_typed_mode(src: &str) -> Path {
 }
 
 #[test]
-#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn the_last_err_is_the_same_in_off_and_typed_mode() {
     for (name, src) in [
         ("deep err", shapes::DEEP_ERR),
@@ -851,7 +846,6 @@ fn the_last_err_is_the_same_in_off_and_typed_mode() {
 }
 
 #[test]
-#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways() {
     for src in [shapes::MAIN_OK, shapes::MAIN_ERR] {
         let ws = workspace(&[("t.rift", &program(src))]);
@@ -878,7 +872,6 @@ fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways
 }
 
 #[test]
-#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn a_list_field_written_back_100_000_times_changes_in_place_in_machine_code() {
     let ws = workspace(&[("t.rift", &program(shapes::FIELD_TAKE))]);
     let start = std::time::Instant::now();

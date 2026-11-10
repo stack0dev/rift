@@ -195,7 +195,7 @@ fn the_owned_programs_run_as_machine_code() {
 }
 
 #[test]
-fn the_main_of_fib_loop_sieve_sort_and_strings_runs_as_machine_code() {
+fn the_main_of_fib_json_loop_sieve_sort_strings_and_trees_runs_as_machine_code() {
     for (name, stats) in owned::the_benchmark_programs_agree(M) {
         ran_as_machine_code(&stats, name);
     }

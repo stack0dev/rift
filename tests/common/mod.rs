@@ -2423,10 +2423,10 @@ effects { io }
         );
     }
 
-    /// The benchmark programs whose `main` has machine code since plan 043. `json` and
-    /// `trees` run in the typed form since plan 044, in the typed interpreter, because
-    /// records and cases have no machine code yet.
-    pub const MACHINE_BENCHMARKS: [&str; 5] = ["fib", "loop", "sieve", "sort", "strings"];
+    /// The benchmark programs whose `main` has machine code: since plan 043, and `json`
+    /// and `trees`, which hold records and cases, since plan 045.
+    pub const MACHINE_BENCHMARKS: [&str; 7] =
+        ["fib", "json", "loop", "sieve", "sort", "strings", "trees"];
 
     /// Checks that each benchmark program agrees, and that `main` runs in the typed form
     /// for `fib`, `json`, `loop`, `sieve`, `sort`, `strings`, and `trees`. Returns the
