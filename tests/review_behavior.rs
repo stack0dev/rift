@@ -4,10 +4,9 @@ mod common;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -227,17 +226,8 @@ fn a_recorded_effect_error_that_repeats_is_the_same() {
 
 // rift_edit with behavior
 
-fn project_dir(src: &str) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "rift-behavior-test-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("t.rift"), src).unwrap();
-    dir
+fn project_dir(src: &str) -> TestDir {
+    TestDir::with_files("rift-behavior-test", &[("t.rift", src)])
 }
 
 fn tool(p: &mut Project, name: &str, args: &str) -> Json {
@@ -301,26 +291,8 @@ fn behavior_without_dry_run_is_an_error() {
 
 // through a session
 
-fn session_dir(src: &str) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "rift-behavior-session-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("t.rift"), src).unwrap();
-    dir
-}
-
-/// Stops the project's daemon and removes the directory.
-fn stop(dir: &Path) {
-    let _ = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["daemon", "--stop"])
-        .arg(dir)
-        .output();
-    let _ = fs::remove_dir_all(dir);
+fn session_dir(src: &str) -> TestDir {
+    TestDir::with_files("rift-behavior-session", &[("t.rift", src)])
 }
 
 /// One agent session: a `rift mcp` process.
@@ -417,17 +389,23 @@ fn replace_args(symbol: &str, text: &str, revision: u64, extra: &str) -> String 
     format!(r#"{{"changes":[{change}]{extra}}}"#)
 }
 
-/// Tests that start `rift run-snapshot` take this, so the process list check in one
-/// test does not see the child of another.
-fn one_child_at_a_time() -> MutexGuard<'static, ()> {
-    static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The `rift run-snapshot` processes that are running.
-fn child_processes() -> String {
+/// The `rift run-snapshot` processes that are children of the daemon for `dir`.
+fn child_processes(dir: &Path) -> String {
+    let canonical = dir.canonicalize().unwrap();
+    let daemons = Command::new("pgrep")
+        .arg("-f")
+        .arg(format!("rift daemon {}", canonical.display()))
+        .output()
+        .unwrap();
+    let parents: Vec<&str> = std::str::from_utf8(&daemons.stdout)
+        .unwrap()
+        .lines()
+        .collect();
+    if parents.is_empty() {
+        return String::new();
+    }
     let out = Command::new("pgrep")
-        .args(["-fl", "rift run-snapshot"])
+        .args(["-fl", "-P", &parents.join(","), "rift run-snapshot"])
         .output()
         .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
@@ -435,7 +413,6 @@ fn child_processes() -> String {
 
 #[test]
 fn a_session_dry_run_with_behavior_reports_a_difference_and_changes_nothing() {
-    let _one_at_a_time = one_child_at_a_time();
     let dir = session_dir(SHOP);
     let mut s = Session::start(&dir, "agent");
     let run = s.tool("rift_run", r#"{"record":true}"#);
@@ -470,12 +447,10 @@ fn a_session_dry_run_with_behavior_reports_a_difference_and_changes_nothing() {
         number(&status, "snapshot")
     );
     drop(s);
-    stop(&dir);
 }
 
 #[test]
 fn another_session_is_not_blocked_while_a_dry_run_replays() {
-    let _one_at_a_time = one_child_at_a_time();
     let dir =
         session_dir("module t\n\nfunction main() -> Unit\neffects { io }\n{\n  print(\"ok\")\n}\n");
     let mut a = Session::start(&dir, "agent-a");
@@ -516,7 +491,6 @@ fn another_session_is_not_blocked_while_a_dry_run_replays() {
     let a = worker.join().unwrap();
     drop(a);
     drop(b);
-    stop(&dir);
 }
 
 #[test]
@@ -538,12 +512,10 @@ fn behavior_without_dry_run_is_an_error_through_a_session() {
     );
     assert_eq!(s.revision("t.rate"), revision);
     drop(s);
-    stop(&dir);
 }
 
 #[test]
 fn a_dry_run_with_conflicts_has_no_behavior_and_starts_no_child() {
-    let _one_at_a_time = one_child_at_a_time();
     let dir = session_dir(SHOP);
     let mut s = Session::start(&dir, "agent");
     s.tool("rift_run", r#"{"record":true}"#);
@@ -560,9 +532,8 @@ fn a_dry_run_with_conflicts_has_no_behavior_and_starts_no_child() {
         panic!("{result}")
     };
     assert_eq!(conflicts.len(), 1, "{result}");
-    assert_eq!(child_processes(), "");
+    assert_eq!(child_processes(&dir), "");
     drop(s);
-    stop(&dir);
 }
 
 // the child process
@@ -635,7 +606,6 @@ fn behavior_request(
 
 #[test]
 fn the_child_replays_a_set_of_traces() {
-    let _one_at_a_time = one_child_at_a_time();
     let files = vec![
         ("t.rift".to_string(), SHOP_MAIN.to_string()),
         ("util.rift".to_string(), UTIL.to_string()),
@@ -656,7 +626,6 @@ fn the_child_replays_a_set_of_traces() {
 
 #[test]
 fn the_child_reports_the_runs_it_finished_when_time_runs_out() {
-    let _one_at_a_time = one_child_at_a_time();
     let slow = "module t\n\nfunction main() -> Unit\neffects { io }\n{\n  var i = 0\n  while i < 2000000000 {\n    i = i + 1\n  }\n  print(\"done\")\n}\n";
     let quick = SHOP.to_string();
     let files = vec![("t.rift".to_string(), slow.to_string())];
@@ -713,7 +682,6 @@ fn only_the_newest_20_traces_are_replayed() {
     assert_eq!(runs.len(), 20);
     assert_eq!(number(&result, "skipped_traces"), 5);
     assert_eq!(number(&result, "stale_traces"), 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -743,5 +711,4 @@ fn a_stale_trace_is_replayed_only_with_include_stale() {
     let run = only_run(field(&result, "behavior"));
     assert_eq!(field(run, "stale"), &Json::Bool(true));
     assert_eq!(text(run, "outcome"), "different");
-    let _ = fs::remove_dir_all(&dir);
 }
