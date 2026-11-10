@@ -9,6 +9,7 @@
 use std::ops::Deref;
 use std::sync::Arc;
 
+pub use crate::items::Items;
 use crate::thin::Thin;
 
 /// The values inside a record or variant.
@@ -93,39 +94,6 @@ impl PartialEq for Text {
 impl std::fmt::Debug for Text {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         std::fmt::Debug::fmt(self.as_str(), f)
-    }
-}
-
-/// A list's elements. A list cannot change once built, but a function that holds the
-/// only reference can extend it in place, so `items = list_push<T>(items, x)` in a loop
-/// does not copy the list each time.
-#[derive(Clone, Debug, Default)]
-pub struct Items(Arc<Vec<Value>>);
-
-impl Deref for Items {
-    type Target = [Value];
-
-    fn deref(&self) -> &[Value] {
-        &self.0
-    }
-}
-
-impl From<Vec<Value>> for Items {
-    fn from(values: Vec<Value>) -> Items {
-        Items(Arc::new(values))
-    }
-}
-
-impl PartialEq for Items {
-    fn eq(&self, other: &Items) -> bool {
-        *self.0 == *other.0
-    }
-}
-
-impl Items {
-    /// The elements to change: these, if this is the only reference, or a copy.
-    pub fn make_mut(&mut self) -> &mut Vec<Value> {
-        Arc::make_mut(&mut self.0)
     }
 }
 
@@ -342,7 +310,7 @@ fn release(mut work: Vec<Value>) {
                 }
             }
             Value::List(mut l) => {
-                if let Some(items) = Arc::get_mut(&mut l.0) {
+                if let Some(items) = l.unique_values_mut() {
                     take_children(items, &mut work);
                 }
             }
@@ -372,13 +340,13 @@ impl Drop for Fields {
     }
 }
 
-impl Drop for Items {
-    fn drop(&mut self) {
-        if let Some(items) = Arc::get_mut(&mut self.0) {
-            let mut work = Vec::new();
-            take_children(items, &mut work);
-            release(work);
-        }
+/// Releases the containers among `items`, which are about to be dropped, one at a time,
+/// leaving `Unit` in their place. `Items` calls it when its last reference goes.
+pub(crate) fn release_nested(items: &mut [Value]) {
+    let mut work = Vec::new();
+    take_children(items, &mut work);
+    if !work.is_empty() {
+        release(work);
     }
 }
 
@@ -429,6 +397,24 @@ pub mod layout {
     pub const BOOL: usize = 1;
     pub const VARIANT_TAG: usize = 2;
     pub const PAYLOAD: usize = 8;
+
+    // The allocation a `List`'s pointer points at (`crate::items`): the reference count
+    // at `LIST_COUNT`, then the length, the capacity, and the kind byte, then the
+    // elements from `LIST_DATA`. Element `i` is at `LIST_DATA + i * size`, where the
+    // size is 16 for `KIND_VALUES` (a `Value`), 8 for `KIND_INTS` (an `i64`) and
+    // `KIND_F64S` (an `f64`), and 1 for `KIND_BOOLS` (a `bool`). The empty list without
+    // an allocation has kind `KIND_EMPTY`, length 0, and capacity 0; its header is
+    // never written.
+    pub const LIST_COUNT: usize = 0;
+    pub const LIST_LEN: usize = 8;
+    pub const LIST_CAP: usize = 16;
+    pub const LIST_KIND: usize = 24;
+    pub const LIST_DATA: usize = 32;
+    pub const KIND_VALUES: u8 = 0;
+    pub const KIND_INTS: u8 = 1;
+    pub const KIND_F64S: u8 = 2;
+    pub const KIND_BOOLS: u8 = 3;
+    pub const KIND_EMPTY: u8 = 4;
 }
 
 impl PartialEq for Value {
@@ -640,5 +626,84 @@ mod tests {
             assert_eq!(byte(v, layout::TAG), *tag);
             assert_ne!(word(v, layout::PAYLOAD), 0);
         }
+    }
+
+    /// The pointer of a `List` value: the address of its allocation.
+    fn list_base(v: &Value) -> *const u8 {
+        let Value::List(items) = v else {
+            panic!("not a list")
+        };
+        assert_eq!(word(v, layout::PAYLOAD), items.as_ptr() as u64);
+        items.as_ptr()
+    }
+
+    /// The `u64` at `offset` of a list's allocation.
+    fn list_word(v: &Value, offset: usize) -> u64 {
+        assert!(offset.is_multiple_of(8) && offset + 8 <= layout::LIST_DATA);
+        // SAFETY: the allocation (or the static empty header) starts with `LIST_DATA`
+        // bytes of header aligned to 8, whose words at these offsets are initialized.
+        unsafe { list_base(v).add(offset).cast::<u64>().read() }
+    }
+
+    fn list_kind(v: &Value) -> u8 {
+        // SAFETY: as in `list_word`; the kind byte is initialized.
+        unsafe { list_base(v).add(layout::LIST_KIND).read() }
+    }
+
+    /// The first `width` bytes of element `i` of a list whose elements are `size` bytes
+    /// each, read as a little-endian number.
+    fn list_element(v: &Value, i: usize, size: usize, width: usize) -> u64 {
+        let Value::List(items) = v else {
+            panic!("not a list")
+        };
+        assert!(i < items.len());
+        let mut out = [0u8; 8];
+        for (b, o) in out.iter_mut().zip(0..width) {
+            // SAFETY: element `i` is initialized at this offset, and the caller reads only
+            // initialized bytes: all of an `i64`, `f64`, or `bool`, or a value's tag.
+            *b = unsafe { list_base(v).add(layout::LIST_DATA + i * size + o).read() };
+        }
+        u64::from_le_bytes(out)
+    }
+
+    #[test]
+    fn the_layout_of_a_list_has_its_length_kind_and_elements_at_fixed_offsets() {
+        let empty = Value::List(Items::default());
+        assert_eq!(list_kind(&empty), layout::KIND_EMPTY);
+        assert_eq!(list_word(&empty, layout::LIST_LEN), 0);
+        assert_eq!(list_word(&empty, layout::LIST_CAP), 0);
+
+        let ints = Value::List(Items::from_ints(&[7, -2]));
+        assert_eq!(list_kind(&ints), layout::KIND_INTS);
+        assert_eq!(list_word(&ints, layout::LIST_LEN), 2);
+        assert!(list_word(&ints, layout::LIST_CAP) >= 2);
+        assert_eq!(list_word(&ints, layout::LIST_COUNT), 1);
+        let shared = ints.clone();
+        assert_eq!(list_word(&ints, layout::LIST_COUNT), 2);
+        drop(shared);
+        assert_eq!(list_element(&ints, 0, 8, 8), 7);
+        assert_eq!(list_element(&ints, 1, 8, 8), -2i64 as u64);
+
+        let floats = Value::List(Items::from_f64s(&[1.5]));
+        assert_eq!(list_kind(&floats), layout::KIND_F64S);
+        assert_eq!(list_element(&floats, 0, 8, 8), 1.5f64.to_bits());
+
+        let flags = Value::List(Items::from_bools(&[false, true, true]));
+        assert_eq!(list_kind(&flags), layout::KIND_BOOLS);
+        assert_eq!(list_word(&flags, layout::LIST_LEN), 3);
+        assert_eq!(list_element(&flags, 0, 1, 1), 0);
+        assert_eq!(list_element(&flags, 2, 1, 1), 1);
+
+        let values = Value::List(Items::from(vec![Value::text("a"), Value::Unit]));
+        assert_eq!(list_kind(&values), layout::KIND_VALUES);
+        assert_eq!(list_word(&values, layout::LIST_LEN), 2);
+        assert_eq!(
+            list_element(&values, 1, layout::SIZE, 1),
+            u64::from(layout::TAG_UNIT)
+        );
+        assert_eq!(
+            list_element(&values, 0, layout::SIZE, 1),
+            u64::from(layout::TAG_TEXT)
+        );
     }
 }

@@ -7,13 +7,14 @@ use std::sync::OnceLock;
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
+use crate::items::ViewMut;
 use crate::json_value;
 use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
 use crate::tir;
-use crate::value::{Callee, Fields, Func, Key, Map, Value};
+use crate::value::{Callee, Fields, Func, Items, Key, Map, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
@@ -576,7 +577,7 @@ pub(crate) fn call_extern(
             let (s, ascii) = args[0].as_text_ascii();
             text::split(s, ascii, args[1].as_text())
         }
-        Builtin::TextJoin => Ok(text::join(args[0].as_list(), args[1].as_text())),
+        Builtin::TextJoin => Ok(text::join(args[0].as_list().values(), args[1].as_text())),
         Builtin::TextTrim => {
             let (s, ascii) = args[0].as_text_ascii();
             Ok(text::part(s.trim(), ascii))
@@ -640,7 +641,7 @@ pub(crate) fn call_extern(
         Builtin::ListPush => {
             let item = args.pop().expect("list_push takes two values");
             let mut list = args.pop().expect("list_push takes two values").into_list();
-            list.make_mut().push(item);
+            list.push(item);
             Ok(Value::List(list))
         }
         Builtin::ListSet => {
@@ -648,7 +649,7 @@ pub(crate) fn call_extern(
             let index = args.pop().expect("list_set takes three values").as_int();
             let mut list = args.pop().expect("list_set takes three values").into_list();
             let i = in_list(index, list.len())?;
-            list.make_mut()[i] = item;
+            list.set(i, item);
             Ok(Value::List(list))
         }
         Builtin::ListSlice => {
@@ -661,14 +662,12 @@ pub(crate) fn call_extern(
                     "list_slice from {start} to {end} is outside the list (length {len})"
                 ));
             }
-            Ok(Value::List(
-                list[start as usize..end as usize].to_vec().into(),
-            ))
+            Ok(Value::List(list.slice(start as usize, end as usize)))
         }
         Builtin::ListSort => {
             let elem = types.first().expect("the checker records list_sort's type");
             let mut list = args.pop().expect("list_sort takes one value").into_list();
-            list.make_mut().sort_by(|a, b| order(ws, elem, a, b));
+            sort(ws, elem, &mut list);
             Ok(Value::List(list))
         }
         Builtin::ListSortByKeys => {
@@ -690,19 +689,19 @@ pub(crate) fn call_extern(
                     items.len()
                 ));
             }
+            let keys: Vec<Value> = keys.iter().collect();
             let mut order: Vec<usize> = (0..items.len()).collect();
             // Stable: items with equal keys keep their order.
             order.sort_by(|&a, &b| self::order(ws, key_ty, &keys[a], &keys[b]));
             Ok(Value::List(
                 order
                     .into_iter()
-                    .map(|i| items[i].clone())
-                    .collect::<Vec<_>>()
-                    .into(),
+                    .map(|i| items.get(i).expect("the order holds positions in the list"))
+                    .collect(),
             ))
         }
-        Builtin::ListContains => Ok(Value::Bool(args[0].as_list().contains(&args[1]))),
-        Builtin::ListIndexOf => Ok(match args[0].as_list().iter().position(|v| *v == args[1]) {
+        Builtin::ListContains => Ok(Value::Bool(args[0].as_list().iter().any(|v| v == args[1]))),
+        Builtin::ListIndexOf => Ok(match args[0].as_list().iter().position(|v| v == args[1]) {
             Some(i) => Value::variant(0, vec![Value::Int(i as i64)]),
             None => Value::variant(1, Vec::new()),
         }),
@@ -711,7 +710,7 @@ pub(crate) fn call_extern(
                 .pop()
                 .expect("list_reverse takes one value")
                 .into_list();
-            list.make_mut().reverse();
+            list.reverse();
             Ok(Value::List(list))
         }
         Builtin::ListInsert => {
@@ -728,7 +727,7 @@ pub(crate) fn call_extern(
                     list.len()
                 )
             })?;
-            list.make_mut().insert(i, item);
+            list.insert(i, item);
             Ok(Value::List(list))
         }
         Builtin::ListRemove => {
@@ -738,20 +737,17 @@ pub(crate) fn call_extern(
                 .expect("list_remove takes two values")
                 .into_list();
             let i = in_list(index, list.len())?;
-            list.make_mut().remove(i);
+            list.remove(i);
             Ok(Value::List(list))
         }
         Builtin::ListRange => {
             let (start, end) = (args[0].as_int(), args[1].as_int());
-            let len = end.saturating_sub(start).max(0) as u64;
-            let mut items = Vec::new();
-            if items.try_reserve_exact(len as usize).is_err() || len > isize::MAX as u64 {
-                return Err(format!(
+            match Items::try_int_range(start, end) {
+                Some(items) => Ok(Value::List(items)),
+                None => Err(format!(
                     "list_range from {start} to {end} needs more memory than there is"
-                ));
+                )),
             }
-            items.extend((start..end.max(start)).map(Value::Int));
-            Ok(Value::List(items.into()))
         }
         Builtin::JsonParse => Ok(json_value::parse(args[0].as_text())),
         Builtin::JsonText => Ok(json_value::to_text(&args[0])),
@@ -809,7 +805,7 @@ pub(crate) fn call_extern(
                 .pop()
                 .expect("list_concat takes two values")
                 .into_list();
-            first.make_mut().extend(second.iter().cloned());
+            first.extend(&second);
             Ok(Value::List(first))
         }
     }
@@ -875,6 +871,18 @@ pub(crate) fn shortened_trap(
             .map(frame)
             .collect(),
         omitted: total - kept,
+    }
+}
+
+/// Sorts `list`, whose elements have type `t`, by `order`. The sort is stable.
+fn sort(ws: &Workspace, t: &Ty, list: &mut Items) {
+    match list.view_mut() {
+        ViewMut::Values(items) => items.sort_by(|a, b| order(ws, t, a, b)),
+        _ => {
+            let mut items: Vec<Value> = list.iter().collect();
+            items.sort_by(|a, b| order(ws, t, a, b));
+            *list = Items::from(items);
+        }
     }
 }
 
@@ -951,7 +959,7 @@ pub(crate) fn list_take_at(list: &mut Value, index: i64) -> Result<Value, String
         panic!("list_update of a value that is not a list; the checker should prevent this");
     };
     let i = in_list(index, list.len())?;
-    Ok(std::mem::replace(&mut list.make_mut()[i], Value::Unit))
+    Ok(list.take(i))
 }
 
 /// `Op::ListPutAt`: stores `value` in `list` at `index`, which `list_take_at` checked.
@@ -959,7 +967,7 @@ pub(crate) fn list_put_at(list: &mut Value, index: i64, value: Value) {
     let Value::List(list) = list else {
         panic!("list_update of a value that is not a list; the checker should prevent this");
     };
-    list.make_mut()[index as usize] = value;
+    list.put(index as usize, value);
 }
 
 /// `Op::MapTakeAt`: the value of `map` for `key`, moved out, which leaves `Unit` in its
@@ -989,7 +997,7 @@ pub(crate) fn map_put_at(map: &mut Value, key: Key, value: Value) {
 pub(crate) fn list_item(list: &Value, index: i64) -> Result<Value, String> {
     let items = list.as_list();
     let i = in_list(index, items.len())?;
-    Ok(items[i].clone())
+    Ok(items.get(i).expect("in_list checked the index"))
 }
 
 /// `Op::Concat`: the text `a` followed by `b`. The typed interpreter uses it too.
@@ -1048,7 +1056,7 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
         // A function value from outside the program is never accepted; no effect
         // returns one.
         (Ty::Fn(_), Value::Func(_)) => false,
-        (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, v, t, depth + 1)),
+        (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, &v, t, depth + 1)),
         (Ty::Map(k, t), Value::Map(m)) => m
             .iter()
             .all(|(key, v)| has_type(ws, key, k, depth + 1) && has_type(ws, v, t, depth + 1)),

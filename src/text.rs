@@ -3,7 +3,7 @@
 //! Positions count characters (Unicode scalar values), the same unit as `text_length`.
 //! Text that is all ASCII has one byte per character, so its positions need no scan.
 
-use crate::value::Value;
+use crate::value::{Items, Value};
 
 /// The number of characters in `s`.
 pub fn length(s: &str, ascii: bool) -> usize {
@@ -107,9 +107,9 @@ pub fn codes(s: &str) -> Value {
     )
 }
 
-pub fn of_codes(codes: &[Value]) -> Result<Value, String> {
+pub fn of_codes(codes: &Items) -> Result<Value, String> {
     let mut out = String::with_capacity(codes.len());
-    for v in codes {
+    for v in codes.iter() {
         let n = v.as_int();
         let c = u32::try_from(n).ok().and_then(char::from_u32);
         let Some(c) = c else {

@@ -107,7 +107,7 @@ pub fn to_text(v: &Value) -> Value {
             ARRAY => {
                 out.push('[');
                 todo.push(Part::Raw("]"));
-                let items = field().as_list();
+                let items = field().as_list().values();
                 for (i, item) in items.iter().enumerate().rev() {
                     todo.push(Part::Value(item));
                     if i > 0 {
