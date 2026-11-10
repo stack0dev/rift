@@ -108,11 +108,17 @@ pub struct Options {
     /// Compile `I64` and `F64` arithmetic on locals to the typed instructions. Tests turn
     /// this off to compare the two kinds of code.
     pub typed_arith: bool,
+    /// Compile `list_update` and `map_update` to the take and put instructions. Tests
+    /// turn this off to compare with the plain form, `list_set` of `f` of the element.
+    pub update_ops: bool,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { typed_arith: true }
+        Options {
+            typed_arith: true,
+            update_ops: true,
+        }
     }
 }
 
