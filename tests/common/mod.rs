@@ -220,6 +220,90 @@ pub fn cold_rebuild(ws: &Workspace) -> Workspace {
     Workspace::build(files, 1).0
 }
 
+/// Checks that function `id`, which has a body, has a typed form that numbers its
+/// function values as its bytecode does. Lowering numbers them from the source alone
+/// (`lambda_indexes` in `src/tir/lower.rs`). For each index, the bytecode is of the
+/// innermost function value around every position its instructions report; it takes that
+/// value's parameters, and the typed form takes them and the value's captures. When the
+/// typed form has instructions, they are of the same function value.
+pub fn assert_lambdas_numbered_as_bytecode(ws: &Workspace, id: rift::check::SymbolId) {
+    use rift::ast::{DefKind, ExprKind};
+    use rift::span::Span;
+    let name = ws.qualified_name(id);
+    let entry = ws.defs[id as usize].as_ref().expect("a definition");
+    let Some(DefKind::Function(f)) = entry.parsed.as_ref().map(|d| &d.kind) else {
+        panic!("`{name}` is not a function");
+    };
+    let ann = entry.ann.as_ref().expect("a checked body");
+    let typed = ws
+        .typed(id)
+        .unwrap_or_else(|e| panic!("`{name}` has no typed form: {e}"));
+    let chunk = ws.chunk(id).expect("a function with a body has bytecode");
+    // Each function value: its span, its parameters, and its captures.
+    let values: Vec<(Span, usize, usize)> = (f.exprs.iter().enumerate())
+        .filter_map(|(i, e)| match &e.kind {
+            ExprKind::Lambda(l) => {
+                let captures = ann.captures.get(&(i as u32)).map_or(0, Vec::len);
+                Some((e.span, l.params.len(), captures))
+            }
+            _ => None,
+        })
+        .collect();
+    let innermost = |spans: Vec<Span>| {
+        (values.iter().enumerate())
+            .filter(|(_, (v, _, _))| spans.iter().all(|s| v.start <= s.start && s.end <= v.end))
+            .min_by_key(|(_, (v, _, _))| v.end - v.start)
+            .map(|(i, _)| i)
+    };
+    // The bytecode numbers the function values of `example` lines after the others; they
+    // have no typed form.
+    assert!(typed.lambdas.len() <= chunk.lambdas.len(), "`{name}`");
+    if f.examples.is_empty() {
+        assert_eq!(typed.lambdas.len(), chunk.lambdas.len(), "`{name}`");
+    }
+    for (i, form) in typed.lambdas.iter().enumerate() {
+        let code = &chunk.lambdas[i];
+        let at = innermost(code.spans.clone())
+            .unwrap_or_else(|| panic!("`{name}`: function value {i} is not in the source"));
+        let (_, params, captures) = values[at];
+        assert_eq!(
+            code.nparams as usize, params,
+            "`{name}`: function value {i}"
+        );
+        assert_eq!(
+            form.params.len(),
+            params + captures,
+            "`{name}`: function value {i}"
+        );
+        let spans: Vec<Span> = (form.blocks.iter())
+            .flat_map(|b| b.insts.iter().map(|inst| inst.span))
+            .collect();
+        if !spans.is_empty() {
+            assert_eq!(innermost(spans), Some(at), "`{name}`: function value {i}");
+        }
+    }
+}
+
+/// Checks every function with a body in module `t` of `ws`: it runs in the typed form
+/// (`tir::qualifies`), and its function values are numbered as in its bytecode.
+pub fn assert_every_function_of_t_lowers(ws: &Workspace, what: &str) {
+    for id in 0..ws.headers.len() as rift::check::SymbolId {
+        let has_body = matches!(
+            ws.defs[id as usize].as_ref().and_then(|d| d.parsed.as_ref()).map(|d| &d.kind),
+            Some(rift::ast::DefKind::Function(f)) if !f.is_extern
+        );
+        if has_body && ws.qualified_name(id).starts_with("t.") {
+            if let Err(reason) = rift::tir::qualifies(ws, id) {
+                panic!(
+                    "{what}: `{}` has no typed form: {reason}",
+                    ws.qualified_name(id)
+                );
+            }
+            assert_lambdas_numbered_as_bytecode(ws, id);
+        }
+    }
+}
+
 /// Number programs that `tests/review_tir.rs` and `tests/review_typed_code.rs` run in two
 /// modes. Each check runs a program in `Modes::base` and in `Modes::new`; the two runs
 /// must print the same output, end the same way with the same error message and frames,
@@ -1266,7 +1350,7 @@ effects { io }
         total
     }
 
-    pub fn editing_a_callee_so_that_a_caller_stops_qualifying_keeps_the_next_run_right(m: Modes) {
+    pub fn holding_back_and_editing_a_callee_keeps_the_next_run_right(m: Modes) {
         let src = program(
             "function helper(n: I64) -> I64 {
   return n + 1
@@ -1288,14 +1372,11 @@ effects { io }
         assert_eq!(o.output, "84\n");
         assert_eq!(stats.typed_entries, 1);
         let helper = ws.lookup("t", "helper").unwrap();
-        // The signature stays, so the caller's bytecode stays; the body now has 8,200
-        // locals, and a function with that many has no typed form.
-        let mut locals = "var v0 = n - 39".to_string();
-        for i in 1..8200 {
-            locals.push_str(&format!("\n  var v{i} = {i}"));
-        }
-        let body = format!("{locals}\n  return v0");
-        let text = ws.def_text(helper).replace("return n + 1", &body);
+        // The signature stays, so the caller's bytecode stays. Every function has a
+        // typed form, so the test holds `helper` back to make it run as bytecode.
+        ws.hold_back(helper);
+        let body = "return n - 39";
+        let text = ws.def_text(helper).replace("return n + 1", body);
         ws.replace_def(helper, text);
         let errors: Vec<_> = diags_of(&ws)
             .into_iter()
@@ -1304,16 +1385,17 @@ effects { io }
         assert!(errors.is_empty(), "{errors:#?}");
         let (o, stats) = agree_main(m, &ws, None, "after the edit");
         assert_eq!(o.output, "4\n");
-        // `caller` calls a function without a typed form, so it runs as bytecode.
+        // `caller` calls a function that is held back, so it runs as bytecode.
         assert_eq!(stats.typed_entries, 0);
         let caller = ws.lookup("t", "caller").unwrap();
         let reason = rift::tir::qualifies(&ws, caller).unwrap_err();
         assert!(reason.contains("t.helper"), "{reason}");
-        let text = ws.def_text(helper).replace(&body, "return n - 1");
+        let text = ws.def_text(helper).replace(body, "return n - 1");
         ws.replace_def(helper, text);
         let (o, stats) = agree_main(m, &ws, None, "after the second edit");
         assert_eq!(o.output, "80\n");
-        assert_eq!(stats.typed_entries, 1);
+        // `helper` is still held back.
+        assert_eq!(stats.typed_entries, 0);
     }
 
     pub fn an_overflow_in_x_equals_x_plus_a_negative_literal_reports_x(m: Modes) {
@@ -3876,18 +3958,16 @@ function sum_with(xs: List<I64>, f: fn(I64) -> I64) -> I64 {
 
 "#;
 
-    /// A `main` with 8,200 locals, which has no typed form (`tests/review_tir.rs` pins
-    /// the reason), that calls the functions of `MIXED_FUNCTIONS`.
+    /// A `main` that calls the functions of `MIXED_FUNCTIONS`. A test holds it back
+    /// (`Workspace::hold_back`), so that it runs as bytecode.
     pub fn mixed() -> String {
-        let mut locals = String::new();
-        for i in 0..8200 {
-            locals.push_str(&format!("  var v{i} = {i}\n"));
-        }
         format!(
             "{MIXED_FUNCTIONS}function main() -> Unit
 effects {{ io }}
 {{
-{locals}  const add3 = make_adder(3)
+  var v1 = 1
+  var v8199 = 8199
+  const add3 = make_adder(3)
   print(text_of_int(add3(4)))
   print(text_of_int(sum_with([1, 2, 3], add3) + v8199))
   print(text_of_int(sum_with([10], make_adder(v1))))

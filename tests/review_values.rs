@@ -504,10 +504,11 @@ fn the_typed_interpreter_leaks_nothing_with_function_values_that_hold_lists() {
 
 #[test]
 fn a_bytecode_entry_runs_a_graph_that_calls_a_function_value_as_bytecode() {
-    let ws = workspace(&[("t.rift", &program(&values::mixed()))]);
+    let mut ws = workspace(&[("t.rift", &program(&values::mixed()))]);
     let main = vm::find_entry(&ws, None).unwrap();
+    ws.hold_back(main);
     let reason = rift::tir::qualifies(&ws, main).unwrap_err();
-    assert!(reason.contains("locals"), "{reason}");
+    assert!(reason.contains("held back"), "{reason}");
     assert_eq!(qualifies(&ws, "make_adder"), Ok(()));
     assert_eq!(qualifies(&ws, "sum_with"), Ok(()));
     let calls = |name: &str| rift::tir::calls_values(&ws, ws.lookup("t", name).unwrap());

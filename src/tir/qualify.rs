@@ -1,6 +1,7 @@
-//! Which functions run in the typed form. A function qualifies when it has a typed form
-//! by itself (`lower` succeeds) and so does every function it can call. The name
-//! `NumberFunctions` dates from when the typed form held only numbers.
+//! Which functions run in the typed form. Every checked function with a body has a
+//! typed form (`lower`), so a function qualifies unless it or a function it can call is
+//! held back (`Workspace::hold_back`, which tests use to get bytecode that calls typed
+//! code). The name `NumberFunctions` dates from when the typed form held only numbers.
 //!
 //! A function's own typed form is kept with its bytecode and dropped under the same
 //! rule. A caller's typed form is not dropped when only a callee's body changes, so the
@@ -41,8 +42,8 @@ use crate::store::Workspace;
 /// and its code for the typed interpreter.
 pub struct Answer {
     symbol: SymbolId,
-    /// `None` when the function or one it can call has no typed form. Else whether the
-    /// graph calls a function value (rule 2 above).
+    /// `None` when the function or one it can call is held back. Else whether the graph
+    /// calls a function value (rule 2 above).
     calls_values: Option<bool>,
     /// Whether every function of the graph holds only numbers, `Bool`, and `Unit`.
     numbers: bool,
@@ -346,8 +347,8 @@ fn calls_values_in(graph: &[&Func]) -> Vec<bool> {
     calls
 }
 
-/// The typed forms of `id` and of every function it can call, or why one of them has no
-/// typed form. `read` gets every function whose typed form it read.
+/// The typed forms of `id` and of every function it can call, or why one of them does
+/// not run in the typed form. `read` gets every function whose typed form it read.
 fn reach<'w>(
     ws: &'w Workspace,
     id: SymbolId,
@@ -359,6 +360,13 @@ fn reach<'w>(
     seen.insert(id);
     while let Some(n) = todo.pop() {
         read.push(n);
+        if ws.held_back(n) {
+            return Err(if n == id {
+                "it is held back (`Workspace::hold_back`)".into()
+            } else {
+                format!("it can call `{}`, which is held back", ws.qualified_name(n))
+            });
+        }
         let f = match ws.typed(n) {
             Ok(f) => f,
             Err(reason) if n == id => return Err(reason.to_string()),

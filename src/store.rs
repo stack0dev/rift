@@ -274,7 +274,7 @@ pub struct Workspace {
     /// checked again.
     code: Vec<OnceLock<Arc<Chunk>>>,
     /// The typed form per definition (`tir::lower`), built on first use and dropped with
-    /// the bytecode. `Err` says why the definition is not a number function by itself.
+    /// the bytecode. `Err` for a definition that is not a checked function with a body.
     typed: Vec<OnceLock<Result<tir::Func, String>>>,
     /// What runs decided from the typed forms about each function's call graph, with
     /// the graph's machine code and its code for the typed interpreter. `drop_code`
@@ -282,6 +282,11 @@ pub struct Workspace {
     answers: tir::Answers,
     /// How many times `typed_code` built a graph's code.
     typed_code_builds: AtomicU64,
+    /// How many times a definition's bytecode was compiled (`shared_chunk`).
+    chunk_builds: AtomicU64,
+    /// The functions `hold_back` named: each of them, and every function that can call
+    /// one, does not run in the typed form.
+    held_back: HashSet<SymbolId>,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
     /// every definition.
     with_diags: std::collections::BTreeSet<SymbolId>,
@@ -422,6 +427,8 @@ impl Workspace {
             typed: Vec::new(),
             answers: tir::Answers::default(),
             typed_code_builds: AtomicU64::new(0),
+            chunk_builds: AtomicU64::new(0),
+            held_back: HashSet::new(),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
@@ -1013,10 +1020,10 @@ impl Workspace {
         self.answers.forget(id);
     }
 
-    /// The typed form of a function with a body (`tir::lower`), built on first use. `Err`
-    /// says why the function is not a number function by itself; whether the functions
-    /// it calls are is decided separately (`typed_answer`). The workspace must have
-    /// no errors.
+    /// The typed form of a function with a body (`tir::lower`), built on first use from
+    /// the checked source; it needs no bytecode. `Err` when `id` is not a checked function
+    /// with a body. Whether its call graph runs in the typed form is decided separately
+    /// (`typed_answer`). The workspace must have no errors.
     pub fn typed(&self, id: SymbolId) -> Result<&tir::Func, &str> {
         let Some(cell) = self.typed.get(id as usize) else {
             return Err("it is not a definition");
@@ -1060,6 +1067,25 @@ impl Workspace {
         self.typed_code_builds.load(Ordering::Relaxed)
     }
 
+    /// How many times this workspace compiled the bytecode of a definition.
+    pub fn chunk_builds(&self) -> u64 {
+        self.chunk_builds.load(Ordering::Relaxed)
+    }
+
+    /// Makes function `id` and every function that can call it run as bytecode in the
+    /// `tir` and `typed` modes, as if `id` had no typed form. Only tests use it: every
+    /// function with a body has a typed form, and the tests of bytecode that calls typed
+    /// code need a function that does not.
+    pub fn hold_back(&mut self, id: SymbolId) {
+        self.held_back.insert(id);
+        self.answers.forget(id);
+    }
+
+    /// Whether `hold_back` named function `id`.
+    pub fn held_back(&self, id: SymbolId) -> bool {
+        self.held_back.contains(&id)
+    }
+
     /// Bytecode for a function with a body, compiled on first use. The workspace must
     /// have no errors.
     pub fn chunk(&self, id: SymbolId) -> Option<Arc<Chunk>> {
@@ -1094,6 +1120,7 @@ impl Workspace {
         let call_kind = |s: SymbolId| self.call_kind(s);
         let options = self.compile_options;
         Some(self.code[id as usize].get_or_init(|| {
+            self.chunk_builds.fetch_add(1, Ordering::Relaxed);
             let chunk = if law {
                 compile_law(id, f, ann, &e.text, &call_kind, options)
             } else {

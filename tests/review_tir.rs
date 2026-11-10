@@ -92,8 +92,8 @@ fn generated_number_functions_agree() {
 }
 
 #[test]
-fn editing_a_callee_so_that_a_caller_stops_qualifying_keeps_the_next_run_right() {
-    modes::editing_a_callee_so_that_a_caller_stops_qualifying_keeps_the_next_run_right(M);
+fn holding_back_and_editing_a_callee_keeps_the_next_run_right() {
+    modes::holding_back_and_editing_a_callee_keeps_the_next_run_right(M);
 }
 
 #[test]
@@ -234,8 +234,9 @@ fn sources(path: &str) -> Vec<(String, String)> {
 }
 
 /// Lowers every function of `ws` with a body; lowering checks each result with
-/// `verify`. Returns the qualified names of the functions that run in the typed
-/// interpreter, and how many functions there are, for the modules `keep` accepts.
+/// `verify`, and each must number its function values as its bytecode does. Returns the
+/// qualified names of the functions that run in the typed interpreter, and how many
+/// functions there are, for the modules `keep` accepts.
 fn lower_all(ws: &Workspace, keep: &dyn Fn(&str) -> bool) -> (Vec<String>, usize) {
     let mut qualify = Vec::new();
     let mut total = 0;
@@ -255,6 +256,7 @@ fn lower_all(ws: &Workspace, keep: &dyn Fn(&str) -> bool) -> (Vec<String>, usize
         if own.is_ok() {
             // A function's own form passes `verify`, or lowering panics.
             assert!(rift::tir::verify(ws.typed(id).unwrap()).is_ok());
+            common::assert_lambdas_numbered_as_bytecode(ws, id);
         }
         match whole {
             Ok(()) => qualify.push(name),
@@ -320,6 +322,7 @@ fn every_function_of_the_benchmarks_examples_and_prelude_lowers() {
             "wordfreq.main"
         ]
     );
+    assert_eq!(bench.len(), bench_total, "{bench:?}");
     // Since plan 047 every function of the examples and the prelude lowers too.
     assert_eq!(examples.len(), examples_total, "{examples:?}");
     assert_eq!(prelude.len(), prelude_total, "{prelude:?}");
@@ -349,12 +352,11 @@ effects {{ io }}
 }
 
 #[test]
-fn a_function_with_8_192_locals_is_not_a_number_function() {
-    let ws = workspace(&[("t.rift", &program(&many_locals(8200)))]);
-    let id = ws.lookup("t", "wide").unwrap();
-    let reason = rift::tir::qualifies(&ws, id).unwrap_err();
-    assert!(reason.contains("locals"), "{reason}");
-    let ws = workspace(&[("t.rift", &program(&many_locals(100)))]);
-    let id = ws.lookup("t", "wide").unwrap();
-    assert_eq!(rift::tir::qualifies(&ws, id), Ok(()));
+fn a_function_with_8_200_locals_is_a_number_function() {
+    // Until plan 052 a function with 0x2000 locals or constants had no typed form.
+    for n in [100, 8200] {
+        let ws = workspace(&[("t.rift", &program(&many_locals(n)))]);
+        let id = ws.lookup("t", "wide").unwrap();
+        assert_eq!(rift::tir::qualifies(&ws, id), Ok(()), "{n} locals");
+    }
 }

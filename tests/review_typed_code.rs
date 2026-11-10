@@ -97,8 +97,8 @@ fn generated_number_functions_agree() {
 }
 
 #[test]
-fn editing_a_callee_so_that_a_caller_stops_qualifying_keeps_the_next_run_right() {
-    modes::editing_a_callee_so_that_a_caller_stops_qualifying_keeps_the_next_run_right(M);
+fn holding_back_and_editing_a_callee_keeps_the_next_run_right() {
+    modes::holding_back_and_editing_a_callee_keeps_the_next_run_right(M);
 }
 
 #[test]

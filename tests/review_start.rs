@@ -16,45 +16,39 @@ use rift::vm::{self, Limits, Native};
 /// The modes that use the typed form.
 const TYPED_MODES: [Native; 2] = [Native::Tir, Native::Typed];
 
-/// A body of `n` local variables. A function with 8,200 locals has no typed form, so a
-/// function with this body runs as bytecode.
-fn locals(n: usize) -> String {
-    let mut out = "var v0 = 0".to_string();
-    for i in 1..n {
-        out.push_str(&format!("\n  var v{i} = {i}"));
-    }
-    out
+/// `probe` runs in the typed form from its start. `wide` is held back
+/// (`Workspace::hold_back`), so it runs as bytecode, and calls `caller` and `step`;
+/// `step` calls a function value, so in a run whose entry is bytecode it runs as bytecode
+/// too.
+fn edit_workspace() -> Workspace {
+    let src = program(
+        "function helper(n: I64) -> I64 {
+  return n + 1
 }
 
-/// `probe` runs in the typed form from its start. `wide` runs as bytecode and calls
-/// `caller` and `step`; `step` calls a function value, so in a run whose entry is
-/// bytecode it runs as bytecode too.
-fn edit_program() -> String {
-    program(&format!(
-        "function helper(n: I64) -> I64 {{
-  return n + 1
-}}
-
-function caller(n: I64) -> I64 {{
+function caller(n: I64) -> I64 {
   return helper(n) * 2
-}}
+}
 
-function step(n: I64) -> I64 {{
-  const f = fn(x: I64) -> I64 {{ return x + 3 }}
+function step(n: I64) -> I64 {
+  const f = fn(x: I64) -> I64 { return x + 3 }
   return f(n)
-}}
+}
 
-function probe(n: I64) -> I64 {{
+function probe(n: I64) -> I64 {
   return caller(n) + step(n)
-}}
+}
 
-function wide(n: I64) -> I64 {{
-  {}
+function wide(n: I64) -> I64 {
+  var v0 = 0
   return caller(n) + step(n) + v0
-}}
+}
 ",
-        locals(8200)
-    ))
+    );
+    let mut ws = workspace(&[("t.rift", &src)]);
+    let wide = ws.lookup("t", "wide").unwrap();
+    ws.hold_back(wide);
+    ws
 }
 
 /// Runs `t.name(n)` in `mode`, checks that it agrees with bytecode, and returns the
@@ -87,7 +81,7 @@ fn assert_no_errors(ws: &Workspace) {
 #[test]
 fn each_edit_of_a_callee_changes_the_next_run_in_the_typed_modes() {
     for mode in TYPED_MODES {
-        let mut ws = workspace(&[("t.rift", &edit_program())]);
+        let mut ws = edit_workspace();
         let both = |ws: &Workspace| {
             assert_no_errors(ws);
             (result(ws, mode, "probe", 10), result(ws, mode, "wide", 10))
@@ -126,7 +120,7 @@ fn each_edit_of_a_callee_changes_the_next_run_in_the_typed_modes() {
 #[test]
 fn removing_and_adding_a_callee_changes_the_next_run_in_the_typed_modes() {
     for mode in TYPED_MODES {
-        let mut ws = workspace(&[("t.rift", &edit_program())]);
+        let mut ws = edit_workspace();
         assert_eq!(result(&ws, mode, "probe", 1), "Int(8)", "{mode:?}");
         let helper = ws.lookup("t", "helper").unwrap();
         let text = ws.def_text(helper).to_string();
@@ -142,7 +136,7 @@ fn removing_and_adding_a_callee_changes_the_next_run_in_the_typed_modes() {
 #[test]
 fn runs_on_8_threads_at_once_agree_with_one_thread() {
     for mode in TYPED_MODES {
-        let one = workspace(&[("t.rift", &edit_program())]);
+        let one = edit_workspace();
         let expected: Vec<(String, String)> = (0..40)
             .map(|n| {
                 (
@@ -152,7 +146,7 @@ fn runs_on_8_threads_at_once_agree_with_one_thread() {
             })
             .collect();
         // A new workspace, so the threads race to decide the graphs and build the code.
-        let ws = workspace(&[("t.rift", &edit_program())]);
+        let ws = edit_workspace();
         std::thread::scope(|s| {
             let handles: Vec<_> = (0..8)
                 .map(|t| {
@@ -254,7 +248,7 @@ effects { io }
 #[test]
 fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
     for mode in TYPED_MODES {
-        let mut ws = workspace(&[("t.rift", &edit_program())]);
+        let mut ws = edit_workspace();
         let probe = ws.lookup("t", "probe").unwrap();
         let wide = ws.lookup("t", "wide").unwrap();
         let run = |ws: &Workspace, entry, n: i64| {
@@ -266,7 +260,7 @@ fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
         // One decision for `probe` sets the answers of its whole graph.
         assert_eq!(ws.typed_decisions(), 1, "{mode:?}");
         assert_eq!(run(&ws, wide, 10), "Int(35)");
-        // `wide` has no typed form; `caller` and `step` were decided with `probe`.
+        // `wide` is held back; `caller` and `step` were decided with `probe`.
         assert_eq!(ws.typed_decisions(), 2, "{mode:?}");
         let builds = ws.typed_code_builds();
         // In `typed` mode: the code of the graph of `probe`, and of `caller`, which `wide`
