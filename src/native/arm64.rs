@@ -163,6 +163,16 @@ impl Asm {
         self.put(0x3940_0000 | offset << 10 | x(rn) << 5 | x(rt));
     }
 
+    /// `ldrh wt, [rn, #offset]`: the 16 bits at `rn + offset`, zero-extended into `rt`.
+    /// The offset is in bytes, even, and below `2 * INDEX_LIMIT`.
+    pub fn ldrh(&mut self, rt: X, rn: X, offset: u32) {
+        assert!(
+            offset.is_multiple_of(2) && offset / 2 < INDEX_LIMIT,
+            "the offset does not fit in the instruction"
+        );
+        self.put(0x7940_0000 | (offset / 2) << 10 | x(rn) << 5 | x(rt));
+    }
+
     /// `stp r1, r2, [sp, #-16]!`.
     pub fn push_x(&mut self, r1: X, r2: X) {
         self.put(0xA9BF_0000 | x(r2) << 10 | x(SP) << 5 | x(r1));
@@ -764,6 +774,28 @@ mod tests {
                 0x394003ec, 0x397fffec, 0x39400520, 0x394045bc, 0xaa0e21ac, 0xaa01ff80, 0xaa0700c5,
                 0xf1000d9f, 0x913fffe8, 0x914007e8, 0x9100418c,
             ]
+        );
+    }
+
+    /// The halfword load that reads a case's tag, as this assembly, whose words the
+    /// assembler gave:
+    ///
+    /// ```text
+    ///   ldrh w12, [sp, #0]
+    ///   ldrh w13, [sp, #8190]
+    ///   ldrh w0, [x9, #2]
+    ///   ldrh w28, [x13, #18]
+    /// ```
+    #[test]
+    fn halfword_loads_encode() {
+        let mut a = Asm::new();
+        a.ldrh(X(12), SP, 0);
+        a.ldrh(X(13), SP, 8190);
+        a.ldrh(X(0), X(9), 2);
+        a.ldrh(X(28), X(13), 18);
+        assert_eq!(
+            a.finish().unwrap(),
+            [0x794003ec, 0x797fffed, 0x79400520, 0x794025bc]
         );
     }
 

@@ -1938,6 +1938,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let outside = native::Outside {
                     ws,
                     host: &mut *self.host,
+                    error_path: &mut self.error_path,
                 };
                 let r = native::run_typed(
                     &code,
@@ -1967,9 +1968,15 @@ impl<'w, 'h> Machine<'w, 'h> {
                     values.clear();
                     let kinds = g.params.iter().map(|&p| g.kind(p));
                     values.extend(kinds.zip(words).map(|(k, &w)| tir::run::value(k, w)));
-                    // A graph of number functions makes no entries of its own.
+                    // A graph of number functions makes no entries of its own, and holds
+                    // no `Err`, so its `Err` path stays empty.
                     let mut inner = 0;
-                    let outside = native::Outside { ws, host };
+                    let mut no_path = None;
+                    let outside = native::Outside {
+                        ws,
+                        host,
+                        error_path: &mut no_path,
+                    };
                     let r = native::run_typed(
                         &code,
                         g.symbol,

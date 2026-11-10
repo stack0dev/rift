@@ -142,10 +142,11 @@ mod none {
         }
     }
 
-    /// The run's workspace and host, as machine code would use them.
+    /// The run's workspace, host, and last `Err` path, as machine code would use them.
     pub struct Outside<'c> {
         pub ws: &'c crate::store::Workspace,
         pub host: &'c mut dyn crate::host::Host,
+        pub error_path: &'c mut Option<crate::vm::ErrorPath>,
     }
 
     pub struct Stopped {

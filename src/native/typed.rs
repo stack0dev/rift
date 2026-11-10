@@ -1,5 +1,5 @@
-//! Machine code built from the typed form (`src/tir/`), for a call graph of number
-//! functions whose values are all `I64`, `F64`, `Bool`, or `Unit`.
+//! Machine code built from the typed form (`src/tir/`), for a call graph of functions
+//! whose values are all `I64`, `F64`, `Bool`, `Unit`, or owned values.
 //!
 //! All functions of one graph are compiled together into one mapping, so a call is a
 //! `bl` to a known place. A function follows the arm64 calling convention: integer and
@@ -27,7 +27,10 @@
 //! a stop drops exactly what each frame still owns: the path from a stop to the
 //! epilogue calls `rt_drop_slots` on the frame's owned slots. A value of `Unit`, `Bool`,
 //! `Int`, or `F64` holds no pointer, so the code copies and drops it inline, at the
-//! offsets in `value::layout`; any other value goes through the runtime.
+//! offsets in `value::layout`; any other value goes through the runtime. `TagIs` reads
+//! the tag byte and the case tag inline, and a case with no values is written inline;
+//! every other instruction on records and cases, value comparisons, and the `Err` path
+//! call a runtime function.
 
 use std::collections::{HashMap, HashSet};
 
@@ -54,6 +57,8 @@ const TAG_WORD: u32 = (layout::TAG / 8) as u32;
 const PAYLOAD_WORD: u32 = (layout::PAYLOAD / 8) as u32;
 /// The shift of the `bool` of `Bool` in the tag's word.
 const BOOL_SHIFT: u32 = 8 * (layout::BOOL % 8) as u32;
+/// The shift of the `u16` case tag of `Variant` in the tag's word.
+const VARIANT_SHIFT: u32 = 8 * (layout::VARIANT_TAG % 8) as u32;
 /// The highest tag of a value that holds no pointer: `Unit`, `Bool`, `Int`, and `F64` are
 /// copied as 16 bytes and dropped by writing `Unit`.
 const PLAIN_TAG: u8 = layout::TAG_F64;
@@ -62,6 +67,9 @@ const _: () = {
     assert!(layout::SIZE == 16);
     assert!(layout::TAG.is_multiple_of(8) && layout::PAYLOAD.is_multiple_of(8));
     assert!(layout::PAYLOAD / 8 != layout::TAG / 8 && layout::BOOL / 8 == layout::TAG / 8);
+    // The case tag is in the tag's word, after the tag byte, and aligned for `ldrh`.
+    assert!(layout::VARIANT_TAG / 8 == layout::TAG / 8 && layout::VARIANT_TAG > layout::TAG);
+    assert!(layout::VARIANT_TAG.is_multiple_of(2) && layout::VARIANT_TAG % 8 + 2 <= 8);
     // A word of zeros at the tag's word is `Unit`.
     assert!(layout::TAG_UNIT == 0);
     assert!(layout::TAG_BOOL <= PLAIN_TAG && layout::TAG_INT <= PLAIN_TAG);
@@ -100,7 +108,17 @@ pub struct TypedCode {
     sites: Vec<Site>,
     /// The constants of every function's `Op::ConstValue`, one after another.
     values: Vec<Value>,
+    /// The field positions of every `Op::UpdateRecord`, by the index its code passes.
+    positions: Vec<Box<[u16]>>,
     stack_size: usize,
+}
+
+/// What the code of the functions of a graph refers to by index: the sites and the
+/// field positions of the record updates.
+#[derive(Default)]
+struct Tables {
+    sites: Vec<Site>,
+    positions: Vec<Box<[u16]>>,
 }
 
 /// Where a function of the graph starts, and its signature.
@@ -114,7 +132,7 @@ pub struct Sig {
 struct Generated {
     words: Vec<u32>,
     funcs: HashMap<SymbolId, Sig>,
-    sites: Vec<Site>,
+    tables: Tables,
     values: Vec<Value>,
     stack_size: usize,
 }
@@ -130,8 +148,9 @@ impl TypedCode {
         Some(TypedCode {
             mem,
             funcs: g.funcs,
-            sites: g.sites,
+            sites: g.tables.sites,
             values: g.values,
+            positions: g.tables.positions,
             stack_size: g.stack_size,
         })
     }
@@ -151,6 +170,10 @@ impl TypedCode {
 
     pub(super) fn values(&self) -> &[Value] {
         &self.values
+    }
+
+    pub(super) fn positions(&self) -> &[Box<[u16]>] {
+        &self.positions
     }
 
     /// The signature of function `symbol` of the graph, and the address of its code.
@@ -180,7 +203,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     stub(&mut a);
     let labels: HashMap<SymbolId, Label> = graph.iter().map(|f| (f.symbol, a.label())).collect();
     let numbers = number_graphs(graph);
-    let mut sites = Vec::new();
+    let mut tables = Tables::default();
     let mut values = Vec::new();
     let mut funcs = HashMap::new();
     for ((f, asg), frame) in graph.iter().zip(assignments).zip(frames) {
@@ -193,14 +216,14 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
         a.bind(labels[&f.symbol]);
         let value_base = values.len() as u64;
         values.extend(f.values.iter().cloned());
-        let mut g = FnGen::new(&mut a, f, &labels, &numbers, &mut sites, asg, frame)?;
+        let mut g = FnGen::new(&mut a, f, &labels, &numbers, &mut tables, asg, frame)?;
         g.value_base = value_base;
         g.emit();
     }
     Some(Generated {
         words: a.finish()?,
         funcs,
-        sites,
+        tables,
         values,
         stack_size,
     })
@@ -237,18 +260,10 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
 }
 
 /// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, `Unit`, or an
-/// owned value, at most eight arguments go in each kind of register, where an owned
-/// argument takes an integer register, and it holds no instruction on records, cases,
-/// or the `Err` path (`needs_interpreter`) and no `End::Stop`. Those have no machine
-/// code yet (plan 045). A function with another integer kind or with one of those
-/// instructions runs in the typed interpreter.
+/// owned value, and at most eight arguments go in each kind of register, where an owned
+/// argument takes an integer register. A function with another integer kind runs in
+/// the typed interpreter.
 fn fits(f: &Func) -> bool {
-    let shapes = f.blocks.iter().any(|b| {
-        matches!(b.end, End::Stop { .. }) || b.insts.iter().any(|i| needs_interpreter(&i.op))
-    });
-    if shapes {
-        return false;
-    }
     let kinds = f.kinds.iter().all(|k| {
         matches!(
             k,
@@ -262,25 +277,6 @@ fn fits(f: &Func) -> bool {
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
     kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
-}
-
-/// Whether `op` runs only in the typed interpreter: the instructions on records, cases of
-/// a union, `Option`, or `Result`, comparisons of owned values other than text, and the
-/// `Err` path.
-fn needs_interpreter(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::CompareValue { .. }
-            | Op::MakeRecord { .. }
-            | Op::Field { .. }
-            | Op::TakeField { .. }
-            | Op::UpdateRecord { .. }
-            | Op::MakeVariant { .. }
-            | Op::TagIs { .. }
-            | Op::Payload { .. }
-            | Op::ErrMade { .. }
-            | Op::ErrPassed { .. }
-    )
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -317,14 +313,18 @@ impl Frame {
     fn new(f: &Func, asg: &Assignment) -> Option<Frame> {
         let region = (asg.slots * 8).next_multiple_of(16);
         // A built-in call's arguments, and the `Value` of a result the form holds as a
-        // number; a list's items.
+        // number; a list's items, a record's fields, a case's values, and the values of
+        // a record update.
         let area = f
             .blocks
             .iter()
             .flat_map(|b| &b.insts)
             .map(|i| match &i.op {
                 Op::CallExtern { args, .. } => args.len().max(1),
-                Op::MakeList { items } => items.len(),
+                Op::MakeList { items: values }
+                | Op::MakeRecord { fields: values }
+                | Op::MakeVariant { values, .. }
+                | Op::UpdateRecord { values, .. } => values.len(),
                 _ => 0,
             })
             .max()
@@ -431,7 +431,7 @@ struct FnGen<'g> {
     labels: &'g HashMap<SymbolId, Label>,
     /// The functions of the graph whose own graph holds no owned value.
     numbers: &'g HashSet<SymbolId>,
-    sites: &'g mut Vec<Site>,
+    tables: &'g mut Tables,
     asg: Assignment,
     frame: Frame,
     blocks: Vec<Label>,
@@ -488,6 +488,19 @@ fn slot(v: Val) -> u16 {
     v.0 as u16
 }
 
+/// The code of `rel` that `rt_compare_text` and `rt_compare_value` take: its index in
+/// `typed_rt::RELS`.
+fn rel_code(rel: Rel) -> u64 {
+    let code = typed_rt::RELS.iter().position(|&r| r == rel);
+    code.expect("every relation has a code") as u64
+}
+
+/// The word at a `Value`'s tag word that the case `tag` without values has: the tag
+/// byte of `Variant` and the case tag. The other bytes of the word are padding.
+fn variant_word(tag: u16) -> u64 {
+    layout::TAG_VARIANT as u64 | (tag as u64) << VARIANT_SHIFT
+}
+
 /// The condition that holds after `cmp a, b` when `a rel b` holds.
 fn int_cond(rel: Rel) -> Cond {
     match rel {
@@ -520,7 +533,7 @@ impl<'g> FnGen<'g> {
         f: &'g Func,
         labels: &'g HashMap<SymbolId, Label>,
         numbers: &'g HashSet<SymbolId>,
-        sites: &'g mut Vec<Site>,
+        tables: &'g mut Tables,
         asg: Assignment,
         frame: Frame,
     ) -> Option<FnGen<'g>> {
@@ -533,7 +546,7 @@ impl<'g> FnGen<'g> {
             f,
             labels,
             numbers,
-            sites,
+            tables,
             asg,
             frame,
             blocks,
@@ -577,6 +590,16 @@ impl<'g> FnGen<'g> {
         } else {
             self.address(rd, offset);
             self.a.ldrb(rd, rd, 0);
+        }
+    }
+
+    /// Loads the 16 bits at `sp + offset`, which is even, into `rd`.
+    fn load_half(&mut self, rd: X, offset: u32) {
+        if offset / 2 < INDEX_LIMIT {
+            self.a.ldrh(rd, SP, offset);
+        } else {
+            self.address(rd, offset);
+            self.a.ldrh(rd, rd, 0);
         }
     }
 
@@ -715,12 +738,13 @@ impl<'g> FnGen<'g> {
 
     /// A new site of this function, and its index.
     fn site(&mut self, span: crate::span::Span, kind: SiteKind) -> u64 {
-        self.sites.push(Site {
+        let sites = &mut self.tables.sites;
+        sites.push(Site {
             func: self.f.symbol,
             span,
             kind,
         });
-        self.sites.len() as u64 - 1
+        sites.len() as u64 - 1
     }
 
     /// A label for a block after the function's blocks that stops the program at
@@ -982,31 +1006,128 @@ impl<'g> FnGen<'g> {
                 self.call_status(typed_rt::concat_address());
             }
             Op::CompareText { rel, a, b } => {
-                let code = typed_rt::RELS
-                    .iter()
-                    .position(|r| r == rel)
-                    .expect("every relation has a code");
                 let (x, y) = (self.owned(*a), self.owned(*b));
                 self.a.mov(X(0), CONTEXT);
-                self.a.mov_imm(X(1), code as u64);
+                self.a.mov_imm(X(1), rel_code(*rel));
                 self.address(X(2), x);
                 self.address(X(3), y);
                 self.call_status(typed_rt::compare_text_address());
                 self.write_x(out(), X(1));
             }
-            Op::CompareValue { .. }
-            | Op::MakeRecord { .. }
-            | Op::Field { .. }
-            | Op::TakeField { .. }
-            | Op::UpdateRecord { .. }
-            | Op::MakeVariant { .. }
-            | Op::TagIs { .. }
-            | Op::Payload { .. }
-            | Op::ErrMade { .. }
-            | Op::ErrPassed { .. } => {
-                unreachable!("`fits` refuses a function that holds {:?}", inst.op)
+            Op::CompareValue { rel, a, b } => {
+                let (x, y) = (self.owned(*a), self.owned(*b));
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), rel_code(*rel));
+                self.address(X(2), x);
+                self.address(X(3), y);
+                self.call_status(typed_rt::compare_value_address());
+                self.write_x(out(), X(1));
             }
+            Op::MakeRecord { fields } => {
+                let address = typed_rt::make_record_address();
+                self.build_from_area(None, fields, out(), address);
+            }
+            Op::Field { record, index } => {
+                let address = typed_rt::field_address();
+                self.read_part(*record, *index, out(), address);
+            }
+            Op::TakeField { record, index } => {
+                let address = typed_rt::take_field_address();
+                self.read_part(*record, *index, out(), address);
+            }
+            Op::UpdateRecord {
+                base,
+                values,
+                positions,
+            } => {
+                let positions_table = &mut self.tables.positions;
+                positions_table.push(positions.clone());
+                let update = positions_table.len() as u64 - 1;
+                self.fill_area(values);
+                let (from, to) = (self.owned(*base), self.owned(out()));
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), update);
+                self.address(X(2), from);
+                self.address(X(3), self.frame.region);
+                self.a.mov_imm(X(4), values.len() as u64);
+                self.address(X(5), to);
+                self.call_status(typed_rt::update_record_address());
+            }
+            Op::MakeVariant { tag, values } if values.is_empty() => {
+                // A case with no values holds no pointer: its tag byte and case tag, and
+                // zero for the absent fields.
+                let to = self.owned(out());
+                self.a.mov_imm(T0, variant_word(*tag));
+                self.a.str_x(T0, SP, to / 8 + TAG_WORD);
+                self.a.str_x(XZR, SP, to / 8 + PAYLOAD_WORD);
+            }
+            Op::MakeVariant { tag, values } => {
+                let address = typed_rt::make_variant_address();
+                self.build_from_area(Some(*tag), values, out(), address);
+            }
+            Op::TagIs { a, tag } => self.tag_is(out(), *a, *tag),
+            Op::Payload { a, index } => {
+                let address = typed_rt::payload_address();
+                self.read_part(*a, *index, out(), address);
+            }
+            Op::ErrMade { a } => self.err_path(span, *a, typed_rt::err_made_address()),
+            Op::ErrPassed { a } => self.err_path(span, *a, typed_rt::err_passed_address()),
         }
+    }
+
+    /// A record of `values`, or the case `tag` of them, built by the runtime function at
+    /// `address` from the argument area, which defines `v`.
+    fn build_from_area(&mut self, tag: Option<u16>, values: &[Val], v: Val, address: u64) {
+        self.fill_area(values);
+        let to = self.owned(v);
+        self.a.mov(X(0), CONTEXT);
+        let mut next = 1;
+        if let Some(tag) = tag {
+            self.a.mov_imm(X(1), tag as u64);
+            next = 2;
+        }
+        self.address(X(next), self.frame.region);
+        self.a.mov_imm(X(next + 1), values.len() as u64);
+        self.address(X(next + 2), to);
+        self.call_status(address);
+    }
+
+    /// A field or a case's value `index` of owned value `a`, read by the runtime function
+    /// at `address`, which defines `v`.
+    fn read_part(&mut self, a: Val, index: u16, v: Val, address: u64) {
+        let (from, to) = (self.owned(a), self.owned(v));
+        self.a.mov(X(0), CONTEXT);
+        self.address(X(1), from);
+        self.a.mov_imm(X(2), index as u64);
+        self.address(X(3), to);
+        self.call_status(address);
+    }
+
+    /// Whether the case in `a`'s slot has tag `tag`, inline: its tag byte and its case
+    /// tag against a `Variant`'s tag byte and `tag`. Any other value has another tag
+    /// byte, so the bytes at the case tag's place, which are padding then, decide
+    /// nothing.
+    fn tag_is(&mut self, v: Val, a: Val, tag: u16) {
+        let at = self.owned(a);
+        let r = self.dst_x(v, T2);
+        self.load_byte(T0, at + layout::TAG as u32);
+        self.load_half(T1, at + layout::VARIANT_TAG as u32);
+        self.a.orr_lsl(T0, T0, T1, VARIANT_SHIFT);
+        self.a.mov_imm(T1, variant_word(tag));
+        self.a.cmp(T0, T1);
+        self.a.cset(r, Cond::Eq);
+        self.write_x(v, r);
+    }
+
+    /// `ErrMade` or `ErrPassed` at `span` on the `Err` in `a`'s slot, through the runtime
+    /// function at `address`.
+    fn err_path(&mut self, span: crate::span::Span, a: Val, address: u64) {
+        let site = self.site(span, SiteKind::ErrPath);
+        let at = self.owned(a);
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        self.address(X(2), at);
+        self.call_status(address);
     }
 
     /// Calls the runtime function at `address`, whose arguments are in place, and stops
@@ -1262,7 +1383,11 @@ impl<'g> FnGen<'g> {
                 }
                 self.a.b(self.epilogue);
             }
-            End::Stop { .. } => unreachable!("`fits` refuses a function that holds a stop"),
+            End::Stop { message, span } => {
+                // As a failed `Check`: the stop drops the frame's slots and returns.
+                let l = self.stop_at(*span, SiteKind::Stop(message.clone()), Vec::new());
+                self.a.b(l);
+            }
             End::Jump(t) => {
                 self.pass(t);
                 if t.block.0 as usize != next {
@@ -1549,9 +1674,21 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
     /// including its own.
     fn run_graph(
         graph: &[&Func],
-        mut args: Vec<Value>,
+        args: Vec<Value>,
         depth: usize,
     ) -> Result<Value, typed_rt::Stopped> {
+        run_graph_with_path(graph, args, depth).0
+    }
+
+    /// `run_graph`, which also returns the run's last `Err` path.
+    fn run_graph_with_path(
+        graph: &[&Func],
+        mut args: Vec<Value>,
+        depth: usize,
+    ) -> (
+        Result<Value, typed_rt::Stopped>,
+        Option<crate::vm::ErrorPath>,
+    ) {
         let code = TypedCode::build(graph).expect("the graph has machine code");
         let mut stack = super::super::mem::Stack::new(code.stack_size()).unwrap();
         let mut counters = crate::tir::run::Counters {
@@ -1564,9 +1701,11 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         let (ws, _) = Workspace::build(Vec::new(), 1);
         let mut out = Vec::new();
         let mut host = crate::host::LiveHost::new(&mut out, false);
+        let mut error_path = None;
         let outside = typed_rt::Outside {
             ws: &ws,
             host: &mut host,
+            error_path: &mut error_path,
         };
         let r = typed_rt::run(
             &code,
@@ -1578,11 +1717,11 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             outside,
         );
         // The function took every owned argument.
-        assert!(
-            args.iter()
-                .all(|v| !matches!(v, Value::Text(_) | Value::List(_)))
-        );
-        r
+        assert!(args.iter().all(|v| !matches!(
+            v,
+            Value::Text(_) | Value::List(_) | Value::Record(_) | Value::Variant(..)
+        )));
+        (r, error_path)
     }
 
     const I: Kind = Kind::Int(IntKind::I64);
@@ -1867,5 +2006,386 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         );
         // Twelve times 100, plus 1 + 2 + ... + 12.
         assert_eq!(r.unwrap(), Value::Int(1200 + 78));
+    }
+
+    const B: Kind = Kind::Bool;
+
+    fn record(fields: Vec<Value>) -> Value {
+        Value::Record(fields.into())
+    }
+
+    fn list(items: &[i64]) -> Value {
+        Value::List(
+            items
+                .iter()
+                .map(|&i| Value::Int(i))
+                .collect::<Vec<_>>()
+                .into(),
+        )
+    }
+
+    /// Whether the record in `v` has no other reference.
+    fn unique(v: &mut Value) -> bool {
+        match v {
+            Value::Record(f) => f.get_mut().is_some(),
+            _ => false,
+        }
+    }
+
+    /// A function of one block with `insts` that returns `ret`.
+    fn one_block(kinds: &[Kind], params: u32, insts: Vec<Inst>, ret: u32) -> Func {
+        let kind = kinds[ret as usize];
+        hand(
+            kinds,
+            params,
+            kind,
+            vec![block(&[], insts, End::Return(Val(ret)))],
+        )
+    }
+
+    #[test]
+    fn a_record_is_built_read_and_updated_through_the_runtime() {
+        let make = one_block(
+            &[V, V, V],
+            2,
+            vec![inst(
+                Some(2),
+                Op::MakeRecord {
+                    fields: vec![Val(0), Val(1)],
+                },
+            )],
+            2,
+        );
+        let r = run_graph(&[&make], vec![Value::text("a"), list(&[1])], 1).unwrap();
+        assert_eq!(r, record(vec![Value::text("a"), list(&[1])]));
+        let field = one_block(
+            &[V, V],
+            1,
+            vec![
+                inst(
+                    Some(1),
+                    Op::Field {
+                        record: Val(0),
+                        index: 1,
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(0) }),
+            ],
+            1,
+        );
+        let r = run_graph(&[&field], vec![record(vec![Value::Int(1), list(&[2])])], 1);
+        assert_eq!(r.unwrap(), list(&[2]));
+        let update = one_block(
+            &[V, V, V],
+            2,
+            vec![inst(
+                Some(2),
+                Op::UpdateRecord {
+                    base: Val(0),
+                    values: vec![Val(1)],
+                    positions: Box::new([1]),
+                },
+            )],
+            2,
+        );
+        let base = || record(vec![Value::Int(1), Value::text("old")]);
+        let want = record(vec![Value::Int(1), Value::text("new")]);
+        // With one reference the record changes in place.
+        let r = run_graph(&[&update], vec![base(), Value::text("new")], 1);
+        assert_eq!(r.unwrap(), want);
+        // With two, a copy changes, and the other reference keeps the old fields.
+        let mut kept = base();
+        let r = run_graph(&[&update], vec![kept.clone(), Value::text("new")], 1);
+        assert_eq!(r.unwrap(), want);
+        assert_eq!(kept, base());
+        assert!(unique(&mut kept));
+    }
+
+    /// `f(r) = record { take_field(r, 0), r }`.
+    fn take_then_keep() -> Func {
+        one_block(
+            &[V, V, V],
+            1,
+            vec![
+                inst(
+                    Some(1),
+                    Op::TakeField {
+                        record: Val(0),
+                        index: 0,
+                    },
+                ),
+                inst(
+                    Some(2),
+                    Op::MakeRecord {
+                        fields: vec![Val(1), Val(0)],
+                    },
+                ),
+            ],
+            2,
+        )
+    }
+
+    #[test]
+    fn take_field_moves_the_field_out_of_a_record_with_one_reference_and_copies_it_from_one_with_two()
+     {
+        let f = take_then_keep();
+        let fresh = || record(vec![list(&[1, 2]), Value::Int(3)]);
+        // One reference: the field moves out and leaves `Unit` in the record.
+        let r = run_graph(&[&f], vec![fresh()], 1).unwrap();
+        assert_eq!(
+            r,
+            record(vec![
+                list(&[1, 2]),
+                record(vec![Value::Unit, Value::Int(3)])
+            ])
+        );
+        // Two: the field is copied, and the record is unchanged.
+        let mut kept = fresh();
+        let r = run_graph(&[&f], vec![kept.clone()], 1).unwrap();
+        assert_eq!(r, record(vec![list(&[1, 2]), fresh()]));
+        assert_eq!(kept, fresh());
+        // The result holds the other reference.
+        assert!(!unique(&mut kept));
+        drop(r);
+        assert!(unique(&mut kept));
+    }
+
+    #[test]
+    fn cases_are_built_tested_and_read_inline_and_through_the_runtime() {
+        let with_value = one_block(
+            &[V, V],
+            1,
+            vec![inst(
+                Some(1),
+                Op::MakeVariant {
+                    tag: 3,
+                    values: vec![Val(0)],
+                },
+            )],
+            1,
+        );
+        let r = run_graph(&[&with_value], vec![Value::text("x")], 1).unwrap();
+        assert_eq!(r, Value::variant(3, vec![Value::text("x")]));
+        // A case without values is written inline; dropping one goes through the runtime.
+        let bare = one_block(
+            &[V, V],
+            0,
+            vec![
+                inst(
+                    Some(0),
+                    Op::MakeVariant {
+                        tag: 0xBEEF,
+                        values: Vec::new(),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(0) }),
+                inst(
+                    Some(1),
+                    Op::MakeVariant {
+                        tag: 5,
+                        values: Vec::new(),
+                    },
+                ),
+            ],
+            1,
+        );
+        assert_eq!(
+            run_graph(&[&bare], Vec::new(), 1).unwrap(),
+            Value::Variant(5, None)
+        );
+        let words = generate(&[&bare]).unwrap().words;
+        // The stub's call, the `Drop`, and the drop of the frame's slots after it stops.
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 3);
+        let tag_is = one_block(
+            &[V, B],
+            1,
+            vec![
+                inst(Some(1), Op::TagIs { a: Val(0), tag: 3 }),
+                inst(None, Op::Drop { a: Val(0) }),
+            ],
+            1,
+        );
+        let cases = [
+            (Value::variant(3, vec![Value::Int(1)]), true),
+            (Value::Variant(3, None), true),
+            (Value::Variant(4, None), false),
+            (Value::Variant(3 | 1 << 8, None), false),
+            (Value::variant(0, vec![Value::text("x")]), false),
+            // Not a case: the bytes where a case keeps its tag decide nothing.
+            (Value::Int(3 << 16 | 0x0600), false),
+            (Value::Int(-1), false),
+            (Value::text("abc"), false),
+            (Value::Unit, false),
+        ];
+        for (v, want) in cases {
+            let r = run_graph(&[&tag_is], vec![v.clone()], 1).unwrap();
+            assert_eq!(r, Value::Bool(want), "{v:?}");
+        }
+        // `TagIs` calls nothing: the stub's call, the `Drop`, and the frame's drop.
+        let words = generate(&[&tag_is]).unwrap().words;
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 3);
+        let payload = one_block(
+            &[V, V],
+            1,
+            vec![
+                inst(
+                    Some(1),
+                    Op::Payload {
+                        a: Val(0),
+                        index: 1,
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(0) }),
+            ],
+            1,
+        );
+        let case = Value::variant(2, vec![Value::Int(7), Value::text("second")]);
+        assert_eq!(
+            run_graph(&[&payload], vec![case], 1).unwrap(),
+            Value::text("second")
+        );
+    }
+
+    #[test]
+    fn owned_values_compare_by_value() {
+        for rel in [Rel::Eq, Rel::Ne] {
+            let f = one_block(
+                &[V, V, B],
+                2,
+                vec![
+                    inst(
+                        Some(2),
+                        Op::CompareValue {
+                            rel,
+                            a: Val(0),
+                            b: Val(1),
+                        },
+                    ),
+                    inst(None, Op::Drop { a: Val(0) }),
+                    inst(None, Op::Drop { a: Val(1) }),
+                ],
+                2,
+            );
+            let r = |a: Value, b: Value| run_graph(&[&f], vec![a, b], 1).unwrap();
+            let p = || record(vec![Value::Int(1), Value::text("a")]);
+            let eq = rel == Rel::Eq;
+            assert_eq!(r(p(), p()), Value::Bool(eq));
+            let q = record(vec![Value::Int(1), Value::text("b")]);
+            assert_eq!(r(p(), q), Value::Bool(!eq));
+            let c = || Value::variant(1, vec![list(&[1, 2])]);
+            assert_eq!(r(c(), c()), Value::Bool(eq));
+            assert_eq!(r(c(), Value::Variant(1, None)), Value::Bool(!eq));
+        }
+    }
+
+    #[test]
+    fn err_made_and_err_passed_record_their_function_and_span() {
+        let at = |start, end| crate::span::Span { start, end };
+        let f = one_block(
+            &[V],
+            1,
+            vec![
+                Inst {
+                    dst: None,
+                    op: Op::ErrMade { a: Val(0) },
+                    span: at(3, 9),
+                },
+                Inst {
+                    dst: None,
+                    op: Op::ErrPassed { a: Val(0) },
+                    span: at(20, 21),
+                },
+            ],
+            0,
+        );
+        let err = Value::variant(1, vec![Value::text("bad")]);
+        let (r, path) = run_graph_with_path(&[&f], vec![err.clone()], 1);
+        assert_eq!(r.unwrap(), err);
+        let path = path.expect("the run made an `Err`");
+        assert_eq!(path.made, Some((0, at(3, 9))));
+        assert_eq!(path.passed, [(0, at(20, 21))]);
+        assert_eq!(path.omitted, 0);
+    }
+
+    /// `f1(r)` holds `r` and a case of it, and stops: no `match` arm matched. `f0(r)`
+    /// holds a record and a case of `r` while it calls `f1(r)`.
+    fn stop_holding_shapes() -> [Func; 2] {
+        let caller = hand_calling(
+            0,
+            &[1],
+            &[V, V, V, V, V, I],
+            1,
+            I,
+            vec![block(
+                &[],
+                vec![
+                    inst(Some(1), Op::Dup { a: Val(0) }),
+                    inst(
+                        Some(2),
+                        Op::MakeRecord {
+                            fields: vec![Val(1)],
+                        },
+                    ),
+                    inst(Some(3), Op::Dup { a: Val(0) }),
+                    inst(
+                        Some(4),
+                        Op::MakeVariant {
+                            tag: 2,
+                            values: vec![Val(3)],
+                        },
+                    ),
+                    inst(
+                        Some(5),
+                        Op::Call {
+                            func: 1,
+                            args: vec![Val(0)],
+                        },
+                    ),
+                    inst(None, Op::Drop { a: Val(2) }),
+                    inst(None, Op::Drop { a: Val(4) }),
+                ],
+                End::Return(Val(5)),
+            )],
+        );
+        let callee = hand_calling(
+            1,
+            &[],
+            &[V, V, V],
+            1,
+            I,
+            vec![block(
+                &[],
+                vec![
+                    inst(Some(1), Op::Dup { a: Val(0) }),
+                    inst(
+                        Some(2),
+                        Op::MakeVariant {
+                            tag: 1,
+                            values: vec![Val(1)],
+                        },
+                    ),
+                ],
+                End::Stop {
+                    message: "no arm matched".into(),
+                    span: crate::span::Span { start: 4, end: 8 },
+                },
+            )],
+        );
+        [caller, callee]
+    }
+
+    #[test]
+    fn a_stop_drops_the_records_and_cases_of_every_frame() {
+        let [caller, callee] = stop_holding_shapes();
+        let mut kept = record(vec![list(&[1, 2, 3]), Value::text("t")]);
+        for _ in 0..3 {
+            let r = run_graph(&[&caller, &callee], vec![kept.clone()], 1);
+            let stop = r.unwrap_err();
+            assert_eq!(stop.message, "no arm matched");
+            assert_eq!(stop.count, 2);
+            assert_eq!(stop.frame(0), (1, crate::span::Span { start: 4, end: 8 }));
+            // Both frames dropped every reference to the record they held.
+            assert!(unique(&mut kept));
+        }
     }
 }

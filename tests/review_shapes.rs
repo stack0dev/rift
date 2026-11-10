@@ -584,14 +584,14 @@ const T: Modes = Modes {
     new: Native::Typed,
 };
 
-/// Every program of `common::shapes` with a `main`, by name.
+/// Every program of `common::shapes` with a `main` whose runs repeat, by name:
+/// `RANDOM_ROLLS` rolls dice, so only a replay of it repeats.
 fn shape_mains() -> Vec<(&'static str, &'static str)> {
     let mut mains: Vec<(&str, &str)> = shapes::PROGRAMS.iter().map(|p| (p.0, p.1)).collect();
     mains.extend([
         ("field take", shapes::FIELD_TAKE),
         ("main ok", shapes::MAIN_OK),
         ("main err", shapes::MAIN_ERR),
-        ("random rolls", shapes::RANDOM_ROLLS),
         ("deep err", shapes::DEEP_ERR),
         ("built-in err", shapes::BUILT_IN_ERR),
         ("many passes", shapes::MANY_PASSES),
@@ -768,7 +768,11 @@ fn machine_code_leaks_nothing_on_records_unions_and_matches() {
             } else {
                 "index"
             };
-            assert!(failure.message.contains(want), "{what}: {}", failure.message);
+            assert!(
+                failure.message.contains(want),
+                "{what}: {}",
+                failure.message
+            );
             assert_eq!(failure.frames.len() as i64, depth + 2, "{what}");
             no_leak(&what, || {
                 run_go(&ensures, Native::Typed, depth, how, None);
@@ -838,14 +842,18 @@ fn the_last_err_is_the_same_in_off_and_typed_mode() {
         let main = vm::find_entry(&ws, None).unwrap();
         let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
         ran_as_machine_code(&stats, name);
-        assert_eq!(same_error_path_in_typed_mode(src), same_error_path(src), "{name}");
+        assert_eq!(
+            same_error_path_in_typed_mode(src),
+            same_error_path(src),
+            "{name}"
+        );
     }
 }
 
 #[test]
 #[ignore = "machine code for records and cases comes in step 3 of plan 045"]
 fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways() {
-    for src in [shapes::MAIN_OK, shapes::MAIN_ERR, shapes::RANDOM_ROLLS] {
+    for src in [shapes::MAIN_OK, shapes::MAIN_ERR] {
         let ws = workspace(&[("t.rift", &program(src))]);
         let main = vm::find_entry(&ws, None).unwrap();
         let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
@@ -856,6 +864,16 @@ fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways
         assert_eq!(off_out, typed_out);
         assert_eq!(replay(&ws, Native::Typed, &off), off_out);
         assert_eq!(replay(&ws, Native::Off, &typed), off_out);
+    }
+    // Dice: a recording in one mode replays in the other.
+    let ws = workspace(&[("t.rift", &program(shapes::RANDOM_ROLLS))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    ran_as_machine_code(&stats, "random rolls");
+    for (from, to) in [(Native::Off, Native::Typed), (Native::Typed, Native::Off)] {
+        let (trace, out) = record(&ws, from);
+        assert!(trace.contains("random_below"), "{trace}");
+        assert_eq!(replay(&ws, to, &trace), out);
     }
 }
 

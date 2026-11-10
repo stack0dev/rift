@@ -54,8 +54,12 @@ const CALLER_D: [u8; 21] = [
 const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Whether `op` calls another function, which may change every caller-saved register.
-/// `Dup` and `Drop` call the runtime for a value that holds a pointer.
+/// `Dup` and `Drop` call the runtime for a value that holds a pointer. `TagIs` and a
+/// case with no values are inline.
 fn calls(op: &Op) -> bool {
+    if let Op::MakeVariant { values, .. } = op {
+        return !values.is_empty();
+    }
     matches!(
         op,
         Op::Call { .. }
@@ -76,6 +80,14 @@ fn calls(op: &Op) -> bool {
             | Op::ListLen { .. }
             | Op::Concat { .. }
             | Op::CompareText { .. }
+            | Op::CompareValue { .. }
+            | Op::MakeRecord { .. }
+            | Op::Field { .. }
+            | Op::TakeField { .. }
+            | Op::UpdateRecord { .. }
+            | Op::Payload { .. }
+            | Op::ErrMade { .. }
+            | Op::ErrPassed { .. }
     )
 }
 
