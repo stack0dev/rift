@@ -45,13 +45,27 @@ How to edit:
    the current text. Read it, adapt your change, and send it again.
 
 To see how a change affects the program, record runs with `rift_run` and `record: true`, then
-send the change with `dry_run: true` and `behavior: true`. Rift replays up to 20 recorded runs
-from `.rift/traces`, newest first, against the changed code. Each run in `behavior.runs` is
-`same`, `different` (with `at`, `recorded`, and `called`: the first effect call that differs),
-`error` (the changed program stops with a run-time error), or `not_runnable` (with `reason`).
-Rift skips a trace recorded on older code than the committed program and counts it in
-`stale_traces`. A run that is `same` can still compute different values that never reach
-an effect call such as `print` or `file_write`.
+send the change with `dry_run: true` and `behavior: true`. `behavior` needs `dry_run`. Rift
+replays the recorded runs in `.rift/traces` against the changed code, newest first, in a
+separate process. The result has `behavior.runs`. Each run is one of:
+
+- `same`.
+- `different`. It has `at`, `recorded`, and `called`: the first effect call that differs.
+  Each of the two texts is cut to 200 characters.
+- `error`. The changed program stops with a run-time error.
+- `not_runnable`. It has `reason`.
+
+A run reports only its first difference. A run that is `same` can still compute different
+values that never reach an effect call such as `print` or `file_write`.
+
+Rift replays only current traces. A trace is stale when the committed program differs from the
+program it was recorded on. Rift skips stale traces and counts them in `stale_traces`. Set
+`include_stale: true` to replay them too; their runs have `stale: true`.
+
+Rift replays at most 20 traces and at most 50 MiB of trace text. It counts the others in
+`skipped_traces`. The replays have 60 seconds in total. If they run out of time, `behavior` has
+`timed_out: true` and only the runs that finished. If the changed code has errors, `behavior` is
+`{"runnable": false, "errors": N}`. If the dry run has conflicts, `behavior` is `null`.
 
 Changes are `replace`, `add`, `remove`, `rename`, `change_signature`, and `write_file`.
 A `rename` changes every reference in every module. Use `write_file` to create a file or to change
