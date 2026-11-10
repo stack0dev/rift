@@ -28,7 +28,7 @@ use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
-use crate::vm::{self, Extern, TRAP_INNER_FRAMES};
+use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES};
 
 /// What a run counts, carried in from the caller and back out.
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +85,9 @@ pub struct Env<'a, 'w> {
     pub counters: Counters,
     /// Runs calls that enter a graph of number functions, in `typed` mode.
     pub machine: Option<&'a mut MachineCall<'a, 'w>>,
+    /// The run's last `Err` and the `?` it passed (`Machine::error_path`), which
+    /// `ErrMade` and `ErrPassed` change as the bytecode's instructions do.
+    pub error_path: &'a mut Option<ErrorPath>,
 }
 
 /// The word for a `Value` of a number, `Bool`, or `Unit`.
@@ -224,7 +227,7 @@ enum Ins {
     Step,
     Check {
         cond: u32,
-        /// The index of the instruction in `Code::checks`.
+        /// The index of the message in `Code::messages`.
         message: u32,
     },
     Call(u32),
@@ -274,6 +277,59 @@ enum Ins {
         a: u32,
         b: u32,
     },
+    CompareValue {
+        rel: Rel,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    MakeRecord {
+        d: u32,
+        /// The index of the fields in `Code::lists`.
+        fields: u32,
+    },
+    Field {
+        d: u32,
+        record: u32,
+        index: u16,
+    },
+    TakeField {
+        d: u32,
+        record: u32,
+        index: u16,
+    },
+    UpdateRecord {
+        d: u32,
+        base: u32,
+        /// The index of the values and positions in `Code::updates`.
+        update: u32,
+    },
+    MakeVariant {
+        tag: u16,
+        d: u32,
+        /// The index of the values in `Code::lists`.
+        values: u32,
+    },
+    TagIs {
+        tag: u16,
+        d: u32,
+        a: u32,
+    },
+    Payload {
+        index: u16,
+        d: u32,
+        a: u32,
+    },
+    ErrMade {
+        a: u32,
+    },
+    ErrPassed {
+        a: u32,
+    },
+    /// Stops the program with `Code::messages[message]`.
+    Stop {
+        message: u32,
+    },
     /// Counts a step first when `step`. Runs `Code::moves[moves..moves + len]`, through
     /// a copy of the sources first when `parallel`, then goes to `to`.
     Jump {
@@ -319,8 +375,13 @@ struct Code<'w> {
     moves: Vec<Move>,
     calls: Vec<CallSite>,
     externs: Vec<ExternSite<'w>>,
+    /// The owned slots of the items of a list, the fields of a record, or the values of
+    /// a case.
     lists: Vec<Vec<u32>>,
-    checks: Vec<&'w str>,
+    /// The owned slots of the values of a record update, and their fields.
+    updates: Vec<(Vec<u32>, &'w [u16])>,
+    /// The messages of `Check` and `Stop`.
+    messages: Vec<&'w str>,
 }
 
 /// A caller waiting for a call to return.
@@ -492,7 +553,8 @@ fn translate<'w>(
         calls: Vec::new(),
         externs: Vec::new(),
         lists: Vec::new(),
-        checks: Vec::new(),
+        updates: Vec::new(),
+        messages: Vec::new(),
     };
     let mut starts = Vec::with_capacity(func.blocks.len());
     // Jumps with arguments out of a branch, made after the blocks.
@@ -604,10 +666,10 @@ fn translate<'w>(
                 },
                 Op::Step => Ins::Step,
                 Op::Check { cond, message } => {
-                    code.checks.push(message);
+                    code.messages.push(message);
                     Ins::Check {
                         cond: word_of(*cond),
-                        message: code.checks.len() as u32 - 1,
+                        message: code.messages.len() as u32 - 1,
                     }
                 }
                 Op::Call { func: callee, args } => {
@@ -683,7 +745,64 @@ fn translate<'w>(
                     a: owned_of(*a),
                     b: owned_of(*b),
                 },
-                op => unimplemented!("the typed interpreter does not run {op:?} yet"),
+                Op::CompareValue { rel, a, b } => Ins::CompareValue {
+                    rel: *rel,
+                    d: word_of(d()),
+                    a: owned_of(*a),
+                    b: owned_of(*b),
+                },
+                Op::MakeRecord { fields } => {
+                    code.lists
+                        .push(fields.iter().map(|&v| owned_of(v)).collect());
+                    Ins::MakeRecord {
+                        d: owned_of(d()),
+                        fields: code.lists.len() as u32 - 1,
+                    }
+                }
+                Op::Field { record, index } => Ins::Field {
+                    d: owned_of(d()),
+                    record: owned_of(*record),
+                    index: *index,
+                },
+                Op::TakeField { record, index } => Ins::TakeField {
+                    d: owned_of(d()),
+                    record: owned_of(*record),
+                    index: *index,
+                },
+                Op::UpdateRecord {
+                    base,
+                    values,
+                    positions,
+                } => {
+                    let values = values.iter().map(|&v| owned_of(v)).collect();
+                    code.updates.push((values, positions));
+                    Ins::UpdateRecord {
+                        d: owned_of(d()),
+                        base: owned_of(*base),
+                        update: code.updates.len() as u32 - 1,
+                    }
+                }
+                Op::MakeVariant { tag, values } => {
+                    code.lists
+                        .push(values.iter().map(|&v| owned_of(v)).collect());
+                    Ins::MakeVariant {
+                        tag: *tag,
+                        d: owned_of(d()),
+                        values: code.lists.len() as u32 - 1,
+                    }
+                }
+                Op::TagIs { a, tag } => Ins::TagIs {
+                    tag: *tag,
+                    d: word_of(d()),
+                    a: owned_of(*a),
+                },
+                Op::Payload { a, index } => Ins::Payload {
+                    index: *index,
+                    d: owned_of(d()),
+                    a: owned_of(*a),
+                },
+                Op::ErrMade { a } => Ins::ErrMade { a: owned_of(*a) },
+                Op::ErrPassed { a } => Ins::ErrPassed { a: owned_of(*a) },
             };
             code.ins.push(ins);
             code.spans.push(span);
@@ -698,7 +817,12 @@ fn translate<'w>(
             }
         };
         let ins = match &b.end {
-            End::Stop { .. } => unimplemented!("the typed interpreter does not stop yet"),
+            End::Stop { message, .. } => {
+                code.messages.push(message);
+                Ins::Stop {
+                    message: code.messages.len() as u32 - 1,
+                }
+            }
             End::Return(v) => Ins::Return(places[v.0 as usize]),
             End::Jump(t) => {
                 let (moves, len, parallel) = moves_of(&mut code, t);
@@ -742,7 +866,10 @@ fn translate<'w>(
             }
         };
         code.ins.push(ins);
-        code.spans.push(fused_step.unwrap_or(end_span));
+        code.spans.push(match &b.end {
+            End::Stop { span, .. } => *span,
+            _ => fused_step.unwrap_or(end_span),
+        });
     }
     let mut stub_starts = Vec::with_capacity(stubs.len());
     for (t, span) in stubs {
@@ -864,9 +991,10 @@ fn run<'w>(
             Ins::Step => check!(vm::take_step(&mut env.counters.steps, max_steps)),
             Ins::Check { cond, message } => {
                 if w[cond as usize] == 0 {
-                    stop!(code.checks[message as usize].to_string());
+                    stop!(code.messages[message as usize].to_string());
                 }
             }
+            Ins::Stop { message } => stop!(code.messages[message as usize].to_string()),
             Ins::Jump {
                 to,
                 moves,
@@ -1072,6 +1200,62 @@ fn run<'w>(
                 let yes =
                     vm::compare_text(rel, borrow(o, ob + a as usize), borrow(o, ob + b as usize));
                 st.words[wb + d as usize] = yes as u64;
+            }
+            Ins::CompareValue { rel, d, a, b } => {
+                let o = &st.owned;
+                let yes =
+                    vm::values_hold(rel, borrow(o, ob + a as usize), borrow(o, ob + b as usize));
+                st.words[wb + d as usize] = yes as u64;
+            }
+            Ins::MakeRecord { d, fields } => {
+                let owned = &mut st.owned;
+                let fields = code.lists[fields as usize]
+                    .iter()
+                    .map(|&i| take(owned, ob + i as usize));
+                let v = vm::make_record(fields);
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::Field { d, record, index } => {
+                let v = vm::field(borrow(&st.owned, ob + record as usize), index);
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::TakeField { d, record, index } => {
+                let record = st.owned[ob + record as usize]
+                    .as_mut()
+                    .expect("an owned value is read after it is given up");
+                let v = vm::take_field(record, index);
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::UpdateRecord { d, base, update } => {
+                let (values, positions) = &code.updates[update as usize];
+                let base = take(&mut st.owned, ob + base as usize);
+                let owned = &mut st.owned;
+                let values = values.iter().map(|&i| take(owned, ob + i as usize));
+                let v = vm::update_record(base, values, positions);
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::MakeVariant { tag, d, values } => {
+                let owned = &mut st.owned;
+                let values = code.lists[values as usize]
+                    .iter()
+                    .map(|&i| take(owned, ob + i as usize));
+                let v = vm::make_variant(tag, values);
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::TagIs { tag, d, a } => {
+                w[d as usize] = vm::tag_is(borrow(&st.owned, ob + a as usize), tag) as u64;
+            }
+            Ins::Payload { index, d, a } => {
+                let v = vm::payload(borrow(&st.owned, ob + a as usize), index);
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::ErrMade { a } => {
+                let at = (code.func.symbol, code.spans[pc - 1]);
+                vm::err_made(env.error_path, borrow(&st.owned, ob + a as usize), at);
+            }
+            Ins::ErrPassed { a } => {
+                let at = (code.func.symbol, code.spans[pc - 1]);
+                vm::err_passed(env.error_path, borrow(&st.owned, ob + a as usize), at);
             }
         }
     }

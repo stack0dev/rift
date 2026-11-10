@@ -1004,6 +1004,124 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
     }
 }
 
+/// `MakeRecord`: a record of `fields`, in declaration order.
+#[inline(always)]
+pub fn make_record<I>(fields: I) -> Value
+where
+    I: IntoIterator<Item = Value>,
+    I::IntoIter: ExactSizeIterator,
+{
+    Value::Record(Fields::from_exact(fields))
+}
+
+/// `Field` and `FieldLocal`: a copy of field `index` of `record`.
+#[inline(always)]
+pub fn field(record: &Value, index: u16) -> Value {
+    match record {
+        Value::Record(fields) => fields[index as usize].clone(),
+        other => panic!("field of {other:?}; the checker should prevent this"),
+    }
+}
+
+/// `TakeField`: field `index` of `record`, moved out when nothing else refers to the
+/// record, which leaves `Unit` in the field; else a copy.
+#[inline(always)]
+pub fn take_field(record: &mut Value, index: u16) -> Value {
+    match record {
+        Value::Record(fields) => match fields.get_mut() {
+            Some(values) => std::mem::replace(&mut values[index as usize], Value::Unit),
+            None => fields[index as usize].clone(),
+        },
+        other => panic!("field of {other:?}; the checker should prevent this"),
+    }
+}
+
+/// `UpdateRecord`: `base` with each of `values` written at its field in `positions`.
+/// The record changes in place when nothing else refers to it; else a copy changes.
+pub fn update_record(base: Value, values: impl Iterator<Item = Value>, positions: &[u16]) -> Value {
+    let Value::Record(mut fields) = base else {
+        panic!("record update of {base:?}; the checker should prevent this");
+    };
+    if fields.get_mut().is_none() {
+        // Shared: change a copy.
+        fields = Fields::from_exact(fields.iter().cloned());
+    }
+    let slots = fields.get_mut().expect("a new copy has one reference");
+    for (value, &pos) in values.zip(positions.iter()) {
+        slots[pos as usize] = value;
+    }
+    Value::Record(fields)
+}
+
+/// `MakeVariant`: the case `tag` with `values`. A case without values allocates
+/// nothing.
+#[inline(always)]
+pub fn make_variant<I>(tag: u16, values: I) -> Value
+where
+    I: IntoIterator<Item = Value>,
+    I::IntoIter: ExactSizeIterator,
+{
+    let values = values.into_iter();
+    if values.len() == 0 {
+        Value::Variant(tag, None)
+    } else {
+        Value::Variant(tag, Some(Fields::from_exact(values)))
+    }
+}
+
+/// `TagIs`, `TagIsLocal`, and `JumpUnlessTag`: whether `v` is the case `tag`.
+#[inline(always)]
+pub fn tag_is(v: &Value, tag: u16) -> bool {
+    matches!(v, Value::Variant(t, _) if *t == tag)
+}
+
+/// `Payload` and `PayloadLocal`: a copy of value `index` of the case `v`.
+#[inline(always)]
+pub fn payload(v: &Value, index: u16) -> Value {
+    match v {
+        Value::Variant(_, Some(values)) => values[index as usize].clone(),
+        other => panic!("payload of {other:?}; the checker should prevent this"),
+    }
+}
+
+/// `Eq` and `Ne`: whether `a rel b` holds by `Value`'s `==`. `rel` is `Eq` or `Ne`.
+#[inline(always)]
+pub fn values_hold(rel: Rel, a: &Value, b: &Value) -> bool {
+    match rel {
+        Rel::Eq => a == b,
+        Rel::Ne => a != b,
+        _ => unreachable!("only numbers and text are ordered"),
+    }
+}
+
+/// `ErrMade`: the `Err` `err` was made at `at`, so the run's last `Err` path starts
+/// again there.
+pub fn err_made(path: &mut Option<ErrorPath>, err: &Value, at: (SymbolId, Span)) {
+    *path = Some(ErrorPath {
+        value: err.clone(),
+        made: Some(at),
+        passed: Vec::new(),
+        omitted: 0,
+    });
+}
+
+/// `ErrPassed`: a `?` at `at` returns the `Err` `err`. An `Err` that is not the run's
+/// last one, such as one a prelude function written in Rust made, starts a path with no
+/// `made` position.
+pub fn err_passed(path: &mut Option<ErrorPath>, err: &Value, at: (SymbolId, Span)) {
+    match path {
+        Some(p) if p.is_for(err) => p.pass(at),
+        slot => {
+            *slot = Some(ErrorPath {
+                value: err.clone(),
+                made: None,
+                passed: vec![at],
+                omitted: 0,
+            });
+        }
+    }
+}
+
 /// The function of a frame and the span of the instruction it ran last.
 fn at(f: &Frame) -> (SymbolId, Span) {
     let i =
@@ -1678,7 +1796,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// Whether the variant in local `slot` has case `tag`.
     #[inline(always)]
     fn has_tag(&self, slot: u32, tag: u16) -> bool {
-        matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag)
+        tag_is(&self.stack[self.cur.base + slot as usize], tag)
     }
 
     /// Whether `a rel b` holds on the `I64`s in locals or constants.
@@ -1869,6 +1987,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                     numbers,
                     counters,
                     machine: Some(&mut call),
+                    error_path: &mut self.error_path,
                 };
                 let r = interpreter.call(f, args, &mut env);
                 counters = env.counters;
@@ -1998,10 +2117,7 @@ impl<'w, 'h> Machine<'w, 'h> {
 
     #[inline(always)]
     pub(crate) fn field_local(&mut self, slot: u32, index: u16) {
-        let v = match &self.stack[self.cur.base + slot as usize] {
-            Value::Record(fields) => fields[index as usize].clone(),
-            other => panic!("field of {other:?}; the checker should prevent this"),
-        };
+        let v = field(&self.stack[self.cur.base + slot as usize], index);
         self.push(v);
     }
 
@@ -2066,31 +2182,22 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// `Op::ErrMade`: the `Err` on top was made at the instruction before `pc`. The
     /// caller has set `self.cur.pc` past the instruction.
     fn err_made(&mut self) {
-        self.error_path = Some(ErrorPath {
-            value: self.stack[self.cur.top - 1].clone(),
-            made: Some(at(&self.cur)),
-            passed: Vec::new(),
-            omitted: 0,
-        });
+        err_made(
+            &mut self.error_path,
+            &self.stack[self.cur.top - 1],
+            at(&self.cur),
+        );
     }
 
     /// `Op::ErrPassed`: a `?` at the instruction before `pc` returns the `Err` on top.
     /// An `Err` that is not the run's last one, such as one a prelude function written
     /// in Rust made, starts a path with no `made` position.
     fn err_passed(&mut self) {
-        let here = at(&self.cur);
-        let err = &self.stack[self.cur.top - 1];
-        match &mut self.error_path {
-            Some(path) if path.is_for(err) => path.pass(here),
-            slot => {
-                *slot = Some(ErrorPath {
-                    value: err.clone(),
-                    made: None,
-                    passed: vec![here],
-                    omitted: 0,
-                });
-            }
-        }
+        err_passed(
+            &mut self.error_path,
+            &self.stack[self.cur.top - 1],
+            at(&self.cur),
+        );
     }
 
     #[inline(always)]
@@ -2175,15 +2282,11 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let a = self.pop();
                 self.push(Value::Bool(compare(op, n, &a, &b)));
             }
-            Op::Eq => {
+            Op::Eq | Op::Ne => {
                 let b = self.pop();
                 let a = self.pop();
-                self.push(Value::Bool(a == b));
-            }
-            Op::Ne => {
-                let b = self.pop();
-                let a = self.pop();
-                self.push(Value::Bool(a != b));
+                let rel = if op == Op::Eq { Rel::Eq } else { Rel::Ne };
+                self.push(Value::Bool(values_hold(rel, &a, &b)));
             }
             Op::Not => {
                 let a = self.pop();
@@ -2206,14 +2309,11 @@ impl<'w, 'h> Machine<'w, 'h> {
                 *top = Value::Bool(if op == Op::EqInt { same } else { !same });
             }
             Op::TagIsLocal { slot, tag } => {
-                let is = matches!(&self.stack[self.cur.base + slot as usize], Value::Variant(t, _) if *t == tag);
+                let is = self.has_tag(slot, tag);
                 self.push(Value::Bool(is));
             }
             Op::PayloadLocal { slot, index } => {
-                let v = match &self.stack[self.cur.base + slot as usize] {
-                    Value::Variant(_, Some(values)) => values[index as usize].clone(),
-                    other => panic!("payload of {other:?}; the checker should prevent this"),
-                };
+                let v = payload(&self.stack[self.cur.base + slot as usize], index);
                 self.push(v);
             }
             Op::FieldLocal { slot, index } => self.field_local(slot, index),
@@ -2320,56 +2420,36 @@ impl<'w, 'h> Machine<'w, 'h> {
                     let at = self.cur.top - n - 1;
                     std::mem::replace(&mut self.stack[at], Value::Unit)
                 };
-                let Value::Record(mut fields) = base else {
-                    panic!("record update of {base:?}; the checker should prevent this");
-                };
-                if fields.get_mut().is_none() {
-                    // Shared: change a copy.
-                    fields = Fields::from_exact(fields.iter().cloned());
-                }
-                let slots = fields.get_mut().expect("a new copy has one reference");
-                for (value, &pos) in self.take_top(n).zip(positions.iter()) {
-                    slots[pos as usize] = value;
-                }
+                let v = update_record(base, self.take_top(n), positions);
                 if !base_last {
                     self.pop();
                 }
-                self.push(Value::Record(fields));
+                self.push(v);
             }
             Op::MakeRecord(n) => {
-                let fields = Fields::from_exact(self.take_top(n as usize));
-                self.push(Value::Record(fields));
+                let v = make_record(self.take_top(n as usize));
+                self.push(v);
             }
-            Op::Field(i) => match self.pop() {
-                Value::Record(fields) => self.push(fields[i as usize].clone()),
-                other => panic!("field of {other:?}; the checker should prevent this"),
-            },
+            Op::Field(i) => {
+                let record = self.pop();
+                self.push(field(&record, i));
+            }
             Op::TakeField { slot, field } => {
-                let v = match &mut self.stack[self.cur.base + slot as usize] {
-                    Value::Record(fields) => match fields.get_mut() {
-                        Some(values) => std::mem::replace(&mut values[field as usize], Value::Unit),
-                        None => fields[field as usize].clone(),
-                    },
-                    other => panic!("field of {other:?}; the checker should prevent this"),
-                };
+                let v = take_field(&mut self.stack[self.cur.base + slot as usize], field);
                 self.push(v);
             }
             Op::MakeVariant { tag, n } => {
-                let v = if n == 0 {
-                    Value::Variant(tag, None)
-                } else {
-                    Value::Variant(tag, Some(Fields::from_exact(self.take_top(n as usize))))
-                };
+                let v = make_variant(tag, self.take_top(n as usize));
                 self.push(v);
             }
             Op::TagIs(t) => {
                 let v = self.pop();
-                self.push(Value::Bool(matches!(v, Value::Variant(tag, _) if tag == t)));
+                self.push(Value::Bool(tag_is(&v, t)));
             }
-            Op::Payload(i) => match self.pop() {
-                Value::Variant(_, Some(values)) => self.push(values[i as usize].clone()),
-                other => panic!("payload of {other:?}; the checker should prevent this"),
-            },
+            Op::Payload(i) => {
+                let v = self.pop();
+                self.push(payload(&v, i));
+            }
             Op::Trap(i) => return Err(self.cur.chunk.messages[i as usize].clone()),
             Op::MakeList(n) => {
                 let items: Vec<Value> = self.take_top(n as usize).collect();
