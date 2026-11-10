@@ -248,25 +248,78 @@ fn human(d: &Located) -> String {
     s
 }
 
+/// A source file read from the command line.
+struct Input {
+    /// The path as the command line spelled it. Diagnostics print this name.
+    name: String,
+    /// The path below the root it was found under, with `/` separators. For a file
+    /// given as a root, the file's name. The program hash uses this name.
+    relative: String,
+    text: String,
+}
+
 /// Reads every `.rift` file under the given paths (default: the current directory).
-fn read_inputs(positional: &[String]) -> Result<Vec<(String, String)>, String> {
+fn read_sources(positional: &[String]) -> Result<Vec<Input>, String> {
     let roots = if positional.is_empty() {
         vec![".".to_string()]
     } else {
         positional.to_vec()
     };
-    let mut paths = Vec::new();
+    let mut paths: Vec<(PathBuf, String)> = Vec::new();
     for r in &roots {
-        collect_files(Path::new(r), &mut paths).map_err(|e| format!("cannot read `{r}`: {e}"))?;
+        let root = Path::new(r);
+        let mut found = Vec::new();
+        collect_files(root, &mut found).map_err(|e| format!("cannot read `{r}`: {e}"))?;
+        for p in found {
+            let below = if root.is_file() {
+                p.file_name().map(PathBuf::from)
+            } else {
+                p.strip_prefix(root).ok().map(Path::to_path_buf)
+            };
+            let relative = below
+                .ok_or_else(|| format!("`{}` is not under `{r}`", p.display()))?
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            paths.push((p, relative));
+        }
     }
     paths.sort();
     let mut inputs = Vec::with_capacity(paths.len());
-    for p in &paths {
-        let text = std::fs::read_to_string(p)
+    for (p, relative) in paths {
+        let text = std::fs::read_to_string(&p)
             .map_err(|e| format!("cannot read `{}`: {e}", p.display()))?;
-        inputs.push((p.display().to_string(), text));
+        inputs.push(Input {
+            name: p.display().to_string(),
+            relative,
+            text,
+        });
     }
     Ok(inputs)
+}
+
+/// The files as `Workspace::build` takes them.
+fn named_texts(inputs: &[Input]) -> Vec<(String, String)> {
+    inputs
+        .iter()
+        .map(|i| (i.name.clone(), i.text.clone()))
+        .collect()
+}
+
+/// The program hash a project computes for the same files: the relative names and
+/// texts of the user files, and the prelude.
+fn program_hash(ws: &Workspace, inputs: &[Input]) -> String {
+    let prelude = ws
+        .files
+        .iter()
+        .position(|f| f.path == PRELUDE_PATH)
+        .map(|i| ws.file_text(i as rift::store::FileId));
+    let files = inputs
+        .iter()
+        .map(|i| (i.relative.as_str(), i.text.as_str()))
+        .chain(prelude.as_deref().map(|text| (PRELUDE_PATH, text)));
+    rift::store::hash_program(files)
 }
 
 fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
@@ -335,7 +388,9 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     let threads = args.num("threads", default_threads())?;
-    let (ws, _) = Workspace::build(read_inputs(&args.positional)?, threads);
+    let sources = read_sources(&args.positional)?;
+    let (ws, _) = Workspace::build(named_texts(&sources), threads);
+    let hash = program_hash(&ws, &sources);
     let errors: Vec<Located> = user_diagnostics(&ws)
         .into_iter()
         .filter(|d| !rift::diag::is_lint(d.code))
@@ -371,7 +426,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                     ws.qualified_name(entry)
                 ));
             }
-            if trace.program != ws.program_hash() {
+            if trace.program != hash {
                 report!("rift: note: the program changed since `{path}` was recorded");
             }
             let mut host = ReplayHost::new(stdout, trace);
@@ -402,7 +457,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     if let (Some(path), Some(entries)) = (args.value("record"), recorded) {
         let trace = Trace {
             entry: ws.qualified_name(entry),
-            program: ws.program_hash(),
+            program: hash,
             entries,
         };
         std::fs::write(path, write_trace(&trace))
@@ -425,7 +480,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     };
     let threads = args.num("threads", default_threads())?;
-    let inputs = read_inputs(&args.positional)?;
+    let inputs = named_texts(&read_sources(&args.positional)?);
     let file_count = inputs.len();
     let start = Instant::now();
     let (ws, t) = Workspace::build(inputs, threads);
