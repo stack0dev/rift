@@ -183,6 +183,18 @@ fn a_trace_that_cannot_be_read_is_not_runnable() {
     assert_eq!(text(only_run(&result), "outcome"), "not_runnable");
 }
 
+/// A limit of the effect-level view: `score` returns another value, but no effect call
+/// changes, so the run is reported as `same`.
+#[test]
+fn a_changed_value_that_never_reaches_an_effect_is_the_same() {
+    let old = "module t\n\nfunction score() -> I64\n{\n  return 5\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  if score() > 0 {\n    print(\"ok\")\n  }\n}\n";
+    let new = old.replace("return 5", "return 3");
+    let trace = ("t.trace".to_string(), write_trace(&record(old)));
+    let files = vec![("t.rift".to_string(), new)];
+    let result = tools::behavior(&files, &[trace], 1, 1_000_000);
+    assert_eq!(text(only_run(&result), "outcome"), "same");
+}
+
 #[test]
 fn a_program_with_a_type_error_is_not_runnable() {
     let result = behavior_of(&SHOP.replace("n * rate()", "n * \"x\""));
