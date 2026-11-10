@@ -148,8 +148,8 @@ pub enum Op {
     Not {
         a: Val,
     },
-    /// Calls a number function. A `Step` comes before it. Stops the program when the
-    /// call would nest too deeply.
+    /// Calls a function with a typed form. A `Step` comes before it. Stops the program
+    /// when the call would nest too deeply.
     Call {
         func: SymbolId,
         args: Vec<Val>,

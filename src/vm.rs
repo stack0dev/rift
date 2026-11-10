@@ -146,11 +146,19 @@ pub struct Stats {
     pub native_entries: u64,
     /// How many steps the run counted: backward jumps, calls, and prelude calls.
     pub steps: u64,
-    /// How many calls went from the bytecode interpreter to a number function, in the
-    /// typed interpreter or as machine code.
+    /// How many calls entered a graph of number functions (one whose functions hold only
+    /// numbers, `Bool`, and `Unit`) from outside it: from the bytecode interpreter, at
+    /// the start of the run, or from a function of the typed form whose graph holds
+    /// owned values. Machine code can run these calls.
     pub typed_entries: u64,
     /// How many of those ran as machine code.
     pub machine_entries: u64,
+    /// How many calls went from the bytecode interpreter, or the start of the run, to a
+    /// function of the typed form whose graph holds owned values.
+    pub owned_entries: u64,
+    /// Whether the run's entry ran in the typed form, so the bytecode interpreter ran
+    /// none of the program.
+    pub entry_typed: bool,
 }
 
 /// One call's place on the value stack. Its slots start at `base`: the locals, then
@@ -366,7 +374,7 @@ fn set_f64(slot: &mut Value, v: f64) {
 /// The prelude functions the runtime implements, found once by name so a call
 /// does not compare names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Builtin {
+pub(crate) enum Builtin {
     TextOfInt,
     TextLength,
     TextSlice,
@@ -490,7 +498,7 @@ impl Builtin {
 /// Prelude functions without effects run here. Functions with effects go to the host.
 /// How a prelude function runs, found once per run for each function called.
 #[derive(Clone, Copy)]
-enum Extern {
+pub(crate) enum Extern {
     /// It has effects: the host performs it.
     Effect,
     Builtin(Builtin),
@@ -498,7 +506,7 @@ enum Extern {
     Missing,
 }
 
-fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
+pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
     let name = ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match &ws.ifaces[func as usize] {
         Some(Iface::Function(sig)) if sig.effects.0 != 0 => Extern::Effect,
@@ -508,7 +516,8 @@ fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
 }
 
 /// `args` holds the arguments; the call may take them, and the caller clears it after.
-fn call_extern(
+/// The bytecode's `CallExtern` and the typed interpreter's both run here.
+pub(crate) fn call_extern(
     ws: &Workspace,
     func: SymbolId,
     kind: Extern,
@@ -909,6 +918,38 @@ fn in_list(index: i64, len: usize) -> Result<usize, String> {
     Ok(index as usize)
 }
 
+/// `Op::Index`: the element of `list` at `index`, or the error that stops the program.
+/// The typed interpreter uses it too.
+#[inline(always)]
+pub(crate) fn list_item(list: &Value, index: i64) -> Result<Value, String> {
+    let items = list.as_list();
+    let i = in_list(index, items.len())?;
+    Ok(items[i].clone())
+}
+
+/// `Op::Concat`: the text `a` followed by `b`. The typed interpreter uses it too.
+pub(crate) fn concat(a: &Value, b: &Value) -> Value {
+    let ((x, xa), (y, ya)) = (a.as_text_ascii(), b.as_text_ascii());
+    let mut s = String::with_capacity(x.len() + y.len());
+    s.push_str(x);
+    s.push_str(y);
+    Value::text_of(s, xa && ya)
+}
+
+/// `Op::CompareText`: whether `a rel b` holds on two texts. UTF-8 byte order is code
+/// point order. The typed interpreter uses it too.
+pub(crate) fn compare_text(rel: Rel, a: &Value, b: &Value) -> bool {
+    let (x, y) = (a.as_text(), b.as_text());
+    match rel {
+        Rel::Lt => x < y,
+        Rel::Le => x <= y,
+        Rel::Gt => x > y,
+        Rel::Ge => x >= y,
+        Rel::Eq => x == y,
+        Rel::Ne => x != y,
+    }
+}
+
 /// Whether `v` is a value of type `t`.
 fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
     if depth > 256 {
@@ -979,36 +1020,47 @@ fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
     })
 }
 
-/// How a number call stopped the program: the message and the typed frames, innermost
-/// first.
-enum Frames {
-    /// From the typed interpreter, with every frame.
-    Typed(tir::run::Stop),
-    /// From machine code, with the frames `shortened_trap` reports.
-    Machine(native::Stopped),
+/// How machine code stopped, with the frames `shortened_trap` reports: the innermost
+/// `TRAP_INNER_FRAMES` and the outermost `TRAP_OUTER_FRAMES`.
+fn machine_stop(s: native::Stopped) -> tir::run::Stop {
+    let n = s.count;
+    let first = n.min(TRAP_INNER_FRAMES);
+    let last = n.saturating_sub(TRAP_OUTER_FRAMES).max(first);
+    let mut frames: Vec<(SymbolId, Span)> = (0..first).map(|i| s.frame(i)).collect();
+    frames.extend((last..n).map(|i| s.frame(i)));
+    tir::run::Stop {
+        message: s.message,
+        frames,
+        hidden: last - first,
+    }
 }
 
-impl Frames {
-    fn message(&self) -> &str {
-        match self {
-            Frames::Typed(stop) => &stop.message,
-            Frames::Machine(stop) => &stop.message,
-        }
+/// The machine code for a call of number function `f`, with a stack large enough for
+/// it, or `None` when the call runs in the typed interpreter: the mode is not `typed`,
+/// or `f`'s graph has no machine code.
+fn machine_code<'s>(
+    ws: &Workspace,
+    machine: bool,
+    numbers: &tir::NumberFunctions,
+    code: &mut Vec<Option<Option<std::sync::Arc<native::TypedCode>>>>,
+    stack: &'s mut Option<native::Stack>,
+    f: &tir::Func,
+) -> Option<(std::sync::Arc<native::TypedCode>, &'s mut native::Stack)> {
+    if !machine {
+        return None;
     }
-
-    fn count(&self) -> usize {
-        match self {
-            Frames::Typed(stop) => stop.frames.len(),
-            Frames::Machine(stop) => stop.count,
-        }
+    let id = f.symbol as usize;
+    if code.len() <= id {
+        code.resize(id + 1, None);
     }
-
-    fn get(&self, i: usize) -> (SymbolId, Span) {
-        match self {
-            Frames::Typed(stop) => stop.frames[i],
-            Frames::Machine(stop) => stop.frame(i),
-        }
+    let code = code[id]
+        .get_or_insert_with(|| ws.typed_code(f.symbol, &numbers.graph(f.symbol)))
+        .clone()?;
+    let size = code.stack_size();
+    if stack.as_ref().is_none_or(|s| s.size() < size) {
+        *stack = native::Stack::new(size);
     }
+    Some((code, stack.as_mut()?))
 }
 
 /// What a run keeps for native code: the slot array, reused for each entry, and how many
@@ -1089,11 +1141,14 @@ pub fn run_with_stats(
         Err(trap) => return (Err(trap), Stats::default()),
     };
     let result = m.run();
+    let typed = m.typed.as_deref();
     let stats = Stats {
         native_entries: m.native_run.entries,
         steps: m.steps,
-        typed_entries: m.typed.as_ref().map_or(0, |t| t.entries),
-        machine_entries: m.typed.as_ref().map_or(0, |t| t.machine_entries),
+        typed_entries: typed.map_or(0, |t| t.entries + t.interpreter.entries),
+        machine_entries: typed.map_or(0, |t| t.machine_entries),
+        owned_entries: typed.map_or(0, |t| t.owned_entries),
+        entry_typed: typed.is_some_and(|t| t.entry_typed),
     };
     (result, stats)
 }
@@ -1157,7 +1212,7 @@ pub struct Machine<'w, 'h> {
     typed: Option<Box<Typed<'w>>>,
 }
 
-/// What a run in `tir` or `typed` mode keeps for number functions.
+/// What a run in `tir` or `typed` mode keeps for the typed form.
 struct Typed<'w> {
     numbers: tir::NumberFunctions<'w>,
     interpreter: tir::run::Interpreter<'w>,
@@ -1172,37 +1227,15 @@ struct Typed<'w> {
     /// The error of the typed call that stopped the program, with the bytecode frames
     /// of its callers, until `Machine::trap` reports it.
     pending: Option<Trap>,
-    /// How many calls went from the bytecode interpreter to a number function.
+    /// How many calls from the bytecode interpreter, or the start of the run, entered a
+    /// graph of number functions (`Stats::typed_entries`).
     entries: u64,
-    /// How many of those ran as machine code.
+    /// How many calls entered a graph of number functions as machine code.
     machine_entries: u64,
-}
-
-impl Typed<'_> {
-    /// The machine code for a call of number function `f`, with a stack large enough
-    /// for it, or `None` when the call runs in the typed interpreter.
-    fn machine_code(
-        &mut self,
-        ws: &Workspace,
-        f: &tir::Func,
-    ) -> Option<(std::sync::Arc<native::TypedCode>, &mut native::Stack)> {
-        if !self.machine {
-            return None;
-        }
-        let id = f.symbol as usize;
-        if self.code.len() <= id {
-            self.code.resize(id + 1, None);
-        }
-        let numbers = &self.numbers;
-        let code = self.code[id]
-            .get_or_insert_with(|| ws.typed_code(f.symbol, &numbers.graph(f.symbol)))
-            .clone()?;
-        let size = code.stack_size();
-        if self.stack.as_ref().is_none_or(|s| s.size() < size) {
-            self.stack = native::Stack::new(size);
-        }
-        Some((code, self.stack.as_mut()?))
-    }
+    /// `Stats::owned_entries`.
+    owned_entries: u64,
+    /// `Stats::entry_typed`.
+    entry_typed: bool,
 }
 
 /// Where `Machine::frame_address` is inside a `Machine`, for function code.
@@ -1269,6 +1302,8 @@ impl<'w, 'h> Machine<'w, 'h> {
                     pending: None,
                     entries: 0,
                     machine_entries: 0,
+                    owned_entries: 0,
+                    entry_typed: false,
                 })
             }),
         })
@@ -1330,14 +1365,56 @@ impl<'w, 'h> Machine<'w, 'h> {
         self.frames.push(std::mem::replace(&mut self.cur, callee));
     }
 
-    /// Runs until the entry returns or the program stops.
+    /// Runs until the entry returns or the program stops. In `tir` and `typed` mode, an
+    /// entry with a typed form runs there from the start, and the bytecode interpreter
+    /// runs none of the program.
     pub fn run(&mut self) -> Result<Value, Trap> {
         if self.functions
             && let Some(result) = native::run_functions(self)
         {
             return result;
         }
+        // An example's chunk carries its function's symbol, so the chunk must be the
+        // function's own.
+        let symbol = self.cur.chunk.symbol;
+        let own_chunk = self
+            .ws
+            .chunk_ref(symbol)
+            .is_some_and(|c| std::ptr::eq(c, self.cur.chunk));
+        if self.typed.is_some()
+            && own_chunk
+            && self.frames.is_empty()
+            && self.cur.pc == 0
+            && let Some(f) = self.number_function(symbol)
+        {
+            return self.run_typed_entry(f);
+        }
         self.interpret()
+    }
+
+    /// Runs the whole program in the typed form, from entry `f`, whose arguments are the
+    /// first slots of the stack. Ends as `ret` does when the entry returns.
+    #[inline(never)]
+    fn run_typed_entry(&mut self, f: &'w tir::Func) -> Result<Value, Trap> {
+        if let Some(t) = self.typed.as_mut() {
+            t.entry_typed = true;
+        }
+        let top = self.cur.base + f.params.len();
+        self.cur.top = top;
+        let result = match self.typed_call(f, 0, 1) {
+            Ok(v) => v,
+            Err(stop) => {
+                return Err(shortened_trap(stop.message.clone(), stop.count(), |i| {
+                    stop.frame(i)
+                }));
+            }
+        };
+        self.host.finish().map_err(|message| Trap {
+            message,
+            frames: Vec::new(),
+            omitted: 0,
+        })?;
+        Ok(result)
     }
 
     /// Runs in the interpreter, from the next instruction, until the entry returns or
@@ -1638,74 +1715,126 @@ impl<'w, 'h> Machine<'w, 'h> {
         Ok(())
     }
 
-    /// The typed form of `func` when this run is in `tir` mode and `func` is a number
-    /// function.
+    /// The typed form of `func` when this run is in `tir` or `typed` mode and `func` and
+    /// every function it can call have one.
     fn number_function(&mut self, func: SymbolId) -> Option<&'w tir::Func> {
         self.typed.as_mut()?.numbers.get(func)
     }
 
-    /// Runs number function `f` on the operands from `from` to the top, which it takes,
-    /// and puts the result at `result`, the new top. It runs as machine code in `typed`
-    /// mode when its call graph has it, and else in the typed interpreter. The steps and
-    /// the nested calls carry over in both directions. When the program stops, the error
-    /// gets the bytecode frames of the callers outside the typed ones, and waits in
+    /// Runs function `f` of the typed form on the operands from `from` to the top, which
+    /// it takes, and puts the result at `result`, the new top. The steps and the nested
+    /// calls carry over in both directions. When the program stops, the error gets the
+    /// bytecode frames of the callers outside the typed ones, and waits in
     /// `Typed::pending` for `trap`.
     #[inline(never)]
     fn call_typed(&mut self, f: &'w tir::Func, from: usize, result: usize) -> Result<(), String> {
-        let mut typed = self
-            .typed
-            .take()
-            .expect("only `tir` and `typed` mode call number functions");
-        typed.entries += 1;
-        let args: Vec<u64> = self.stack[from..self.cur.top]
-            .iter_mut()
-            .map(|v| tir::run::word(&take_unit(v)))
-            .collect();
-        self.cur.top = result;
-        let mut counters = tir::run::Counters {
-            steps: self.steps,
-            max_steps: self.max_steps,
-            // The bytecode frames and the callee's.
-            depth: self.frames.len() + 2,
-        };
-        let outcome = match typed.machine_code(self.ws, f) {
-            Some((code, stack)) => {
-                let r = native::run_typed(&code, f.symbol, &args, stack, &mut counters);
-                typed.machine_entries += 1;
-                r.map_err(Frames::Machine)
-            }
-            None => {
-                let numbers = &typed.numbers;
-                let r = typed
-                    .interpreter
-                    .call(f, &args, &|id| numbers.func(id), &mut counters);
-                r.map_err(Frames::Typed)
-            }
-        };
-        self.steps = counters.steps;
-        let out = match outcome {
-            Ok(word) => {
-                self.push(tir::run::value(f.ret, word));
+        let n = self.frames.len();
+        let outcome = self.typed_call(f, from, n + 2);
+        match outcome {
+            Ok(v) => {
+                self.cur.top = result;
+                self.push(v);
                 Ok(())
             }
-            Err(frames) => {
-                let (inner, n) = (frames.count(), self.frames.len());
-                let message = frames.message().to_string();
+            Err(stop) => {
+                self.cur.top = result;
+                let inner = stop.count();
+                let message = stop.message.clone();
                 let trap = shortened_trap(message.clone(), inner + n + 1, |i| {
                     if i < inner {
-                        frames.get(i)
+                        stop.frame(i)
                     } else if i == inner {
                         at(&self.cur)
                     } else {
                         at(&self.frames[n - (i - inner)])
                     }
                 });
-                typed.pending = Some(trap);
+                if let Some(t) = self.typed.as_mut() {
+                    t.pending = Some(trap);
+                }
                 Err(message)
             }
+        }
+    }
+
+    /// Runs function `f` of the typed form on the operands from `from` to the top, which
+    /// it takes, with `depth` frames running including its own. A graph of number
+    /// functions runs as machine code in `typed` mode when it has it; anything else runs
+    /// in the typed interpreter, which runs the calls it makes into such graphs as
+    /// machine code the same way.
+    fn typed_call(
+        &mut self,
+        f: &'w tir::Func,
+        from: usize,
+        depth: usize,
+    ) -> Result<Value, tir::run::Stop> {
+        let mut typed = self
+            .typed
+            .take()
+            .expect("only `tir` and `typed` mode call the typed form");
+        let args: Vec<Value> = self.stack[from..self.cur.top]
+            .iter_mut()
+            .map(take_unit)
+            .collect();
+        self.cur.top = from;
+        let mut counters = tir::run::Counters {
+            steps: self.steps,
+            max_steps: self.max_steps,
+            depth,
         };
+        let Typed {
+            numbers,
+            interpreter,
+            machine,
+            code,
+            stack,
+            entries,
+            machine_entries,
+            owned_entries,
+            ..
+        } = &mut *typed;
+        let numbers = &*numbers;
+        let outcome = if interpreter.is_number_graph(numbers, f.symbol) {
+            *entries += 1;
+            match machine_code(self.ws, *machine, numbers, code, stack, f) {
+                Some((code, stack)) => {
+                    *machine_entries += 1;
+                    let words: Vec<u64> = args.iter().map(tir::run::word).collect();
+                    let r = native::run_typed(&code, f.symbol, &words, stack, &mut counters);
+                    Some(r.map(|w| tir::run::value(f.ret, w)).map_err(machine_stop))
+                }
+                None => None,
+            }
+        } else {
+            *owned_entries += 1;
+            None
+        };
+        let outcome = match outcome {
+            Some(outcome) => outcome,
+            None => {
+                let ws = self.ws;
+                let mut call =
+                    |g: &'w tir::Func, words: &[u64], counters: &mut tir::run::Counters| {
+                        let (code, stack) = machine_code(ws, *machine, numbers, code, stack, g)?;
+                        *machine_entries += 1;
+                        let r = native::run_typed(&code, g.symbol, words, stack, counters);
+                        Some(r.map_err(machine_stop))
+                    };
+                let mut env = tir::run::Env {
+                    ws,
+                    host: &mut *self.host,
+                    numbers,
+                    counters,
+                    machine: Some(&mut call),
+                };
+                let r = interpreter.call(f, args, &mut env);
+                counters = env.counters;
+                r
+            }
+        };
+        self.steps = counters.steps;
         self.typed = Some(typed);
-        out
+        outcome
     }
 
     /// `Op::CallValue`: counts a step and calls the function value below the top `argc`
@@ -1925,9 +2054,8 @@ impl<'w, 'h> Machine<'w, 'h> {
     pub(crate) fn index(&mut self) -> Result<(), String> {
         let index = self.pop().as_int();
         let list = self.pop();
-        let items = list.as_list();
-        let i = in_list(index, items.len())?;
-        self.push(items[i].clone());
+        let item = list_item(&list, index)?;
+        self.push(item);
         Ok(())
     }
 
@@ -2021,25 +2149,12 @@ impl<'w, 'h> Machine<'w, 'h> {
             Op::Concat => {
                 let b = self.pop();
                 let a = self.pop();
-                let ((x, xa), (y, ya)) = (a.as_text_ascii(), b.as_text_ascii());
-                let mut s = String::with_capacity(x.len() + y.len());
-                s.push_str(x);
-                s.push_str(y);
-                self.push(Value::text_of(s, xa && ya));
+                self.push(concat(&a, &b));
             }
             Op::CompareText(rel) => {
                 let b = self.pop();
                 let a = self.pop();
-                // UTF-8 byte order is code point order.
-                let (x, y) = (a.as_text(), b.as_text());
-                self.push(Value::Bool(match rel {
-                    Rel::Lt => x < y,
-                    Rel::Le => x <= y,
-                    Rel::Gt => x > y,
-                    Rel::Ge => x >= y,
-                    Rel::Eq => x == y,
-                    Rel::Ne => x != y,
-                }));
+                self.push(Value::Bool(compare_text(rel, &a, &b)));
             }
             Op::EqInt | Op::NeInt => {
                 let b = self.pop().as_int();
@@ -2316,15 +2431,20 @@ mod tests {
     use super::*;
     use crate::host::LiveHost;
 
-    /// Runs `t.main` one instruction at a time, as `Machine::run` does, and checks after
-    /// every return to a caller that no slot above the caller's operands holds a value.
-    /// Returns the result and how many such returns ran.
+    /// Runs `t.main` one instruction at a time in the bytecode interpreter, as
+    /// `Machine::run` does in `off` mode, and checks after every return to a caller that
+    /// no slot above the caller's operands holds a value. Returns the result and how many
+    /// such returns ran.
     fn run_checking_returns(src: &str) -> (Result<Value, Trap>, usize) {
         let ws = Workspace::build(vec![("t.rift".to_string(), src.to_string())], 1).0;
         let entry = ws.lookup("t", "main").expect("the program defines t.main");
         let mut out = Vec::new();
         let mut host = LiveHost::new(&mut out, false);
-        let mut m = Machine::new(&ws, entry, Vec::new(), &mut host, Limits::default()).unwrap();
+        let limits = Limits {
+            max_steps: None,
+            native: Native::Off,
+        };
+        let mut m = Machine::new(&ws, entry, Vec::new(), &mut host, limits).unwrap();
         let mut returns = 0;
         loop {
             let op = m.chunk().code[m.pc()];

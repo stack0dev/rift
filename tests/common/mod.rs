@@ -1275,10 +1275,11 @@ effects { io }
         assert_eq!(o.output, "84\n");
         assert_eq!(stats.typed_entries, 1);
         let helper = ws.lookup("t", "helper").unwrap();
-        // The signature stays, so the caller's bytecode stays; the body now uses text.
+        // The signature stays, so the caller's bytecode stays; the body now makes a function
+        // value, which the typed form does not hold.
         let text = ws.def_text(helper).replace(
             "return n + 1",
-            "const s = text_of_int(n)\n  return text_length(s)",
+            "const s = text_of_int(n)\n  return text_length(s) + list_length<I64>(list_map<I64, I64>([n], fn(x: I64) -> I64 { return x })) - 1",
         );
         ws.replace_def(helper, text);
         let errors: Vec<_> = diags_of(&ws)
@@ -1288,13 +1289,13 @@ effects { io }
         assert!(errors.is_empty(), "{errors:#?}");
         let (o, stats) = agree_main(m, &ws, None, "after the edit");
         assert_eq!(o.output, "4\n");
-        // `caller` calls a function that uses text, so it runs as bytecode.
+        // `caller` calls a function without a typed form, so it runs as bytecode.
         assert_eq!(stats.typed_entries, 0);
         let caller = ws.lookup("t", "caller").unwrap();
         let reason = rift::tir::qualifies(&ws, caller).unwrap_err();
         assert!(reason.contains("t.helper"), "{reason}");
         let text = ws.def_text(helper).replace(
-            "const s = text_of_int(n)\n  return text_length(s)",
+            "const s = text_of_int(n)\n  return text_length(s) + list_length<I64>(list_map<I64, I64>([n], fn(x: I64) -> I64 { return x })) - 1",
             "return n - 1",
         );
         ws.replace_def(helper, text);

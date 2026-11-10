@@ -1,20 +1,34 @@
-//! Runs functions in the typed form on raw numbers. It is the reference that machine
-//! code built from the form is tested against, and is not meant to be fast.
+//! Runs functions in the typed form. It is the reference that machine code built from
+//! the form is tested against, and runs whole programs in the `tir` and `typed` modes.
 //!
-//! Each value is one 64-bit word: an integer as `Value::Int` holds it, an `F64` as its
-//! bits, a `Bool` as 0 or 1, `Unit` as 0. Arithmetic, comparisons, built-ins, step
-//! counting, and the nested-call limit call the bytecode interpreter's own functions
-//! (`src/vm.rs`), so the results and the error messages are the same.
+//! A number, `Bool`, or `Unit` is one 64-bit word: an integer as `Value::Int` holds it,
+//! an `F64` as its bits, a `Bool` as 0 or 1, `Unit` as 0. An owned value is a `Value` in
+//! a slot of its own. An operand that takes the value (`Op::operands`) moves it out and
+//! leaves the slot empty; reading an empty slot panics, so a missing `Dup` or a value
+//! taken twice fails loudly in tests.
+//!
+//! Arithmetic, comparisons, built-ins, effects, step counting, and the nested-call
+//! limit call the bytecode interpreter's own functions (`src/vm.rs`), so the results,
+//! the effects, and the error messages are the same.
+//!
+//! Before a function first runs, it is translated into a flat list of instructions
+//! (`Code`): constants are written once when a frame starts, a compare whose only use is
+//! the branch after it becomes part of the branch, a step before a jump becomes part of
+//! the jump, and the arguments of a jump become moves between slots.
 //!
 //! Calls do not use the Rust stack: the interpreter keeps its own frames, so a run can
 //! nest as deeply as the bytecode interpreter allows.
 
-use super::{Const, End, Func, Kind, Op, Target, Val};
-use crate::check::{IntKind, SymbolId};
-use crate::compile::Num;
+use std::collections::HashMap;
+
+use super::{Builtin, Const, End, Func, Kind, NumberFunctions, Op, Target, Val};
+use crate::check::{IntKind, SymbolId, Ty};
+use crate::compile::{Arith, Num, Rel};
+use crate::host::Host;
 use crate::span::Span;
+use crate::store::Workspace;
 use crate::value::Value;
-use crate::vm;
+use crate::vm::{self, Extern, TRAP_INNER_FRAMES};
 
 /// What a run counts, carried in from the caller and back out.
 #[derive(Clone, Copy, Debug)]
@@ -31,27 +45,45 @@ pub struct Counters {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stop {
     pub message: String,
+    /// The frames kept. When `hidden` is above 0, that many frames are left out after
+    /// the first `TRAP_INNER_FRAMES`: machine code keeps only the frames a trap reports.
     pub frames: Vec<(SymbolId, Span)>,
+    pub hidden: usize,
 }
 
-/// A caller waiting for a call to return.
-struct Frame<'w> {
-    func: &'w Func,
-    block: usize,
-    /// The index of the call instruction.
-    inst: usize,
-    /// Where the caller's values start in `Interpreter::values`.
-    base: usize,
+impl Stop {
+    /// How many frames there are, kept or not.
+    pub fn count(&self) -> usize {
+        self.frames.len() + self.hidden
+    }
+
+    /// Frame `i`, counting from the innermost. `vm::shortened_trap` asks only for frames
+    /// that are kept.
+    pub fn frame(&self, i: usize) -> (SymbolId, Span) {
+        if i < TRAP_INNER_FRAMES || self.hidden == 0 {
+            self.frames[i]
+        } else {
+            self.frames[i - self.hidden]
+        }
+    }
 }
 
-/// The interpreter's stacks, kept between calls so a run allocates them once.
-#[derive(Default)]
-pub struct Interpreter<'w> {
-    frames: Vec<Frame<'w>>,
-    /// Every frame's values, by `Val`, the outermost first.
-    values: Vec<u64>,
-    /// The arguments of the jump or call being made.
-    args: Vec<u64>,
+/// Runs a call that enters a graph of number functions as machine code: the function,
+/// one word per argument, and the counters. `None` when the graph has no machine code.
+pub type MachineCall<'a, 'w> =
+    dyn FnMut(&'w Func, &[u64], &mut Counters) -> Option<Result<u64, Stop>> + 'a;
+
+/// What a run of the interpreter uses from outside it.
+pub struct Env<'a, 'w> {
+    pub ws: &'w Workspace,
+    /// Performs the effects of built-in calls.
+    pub host: &'a mut dyn Host,
+    /// The typed forms of this run. The function called and everything it can call are
+    /// decided already.
+    pub numbers: &'a NumberFunctions<'w>,
+    pub counters: Counters,
+    /// Runs calls that enter a graph of number functions, in `typed` mode.
+    pub machine: Option<&'a mut MachineCall<'a, 'w>>,
 }
 
 /// The word for a `Value` of a number, `Bool`, or `Unit`.
@@ -61,7 +93,7 @@ pub fn word(v: &Value) -> u64 {
         Value::F64(f) => f.to_bits(),
         Value::Bool(b) => *b as u64,
         Value::Unit => 0,
-        other => panic!("{other:?} is not a number; the typed form holds only numbers"),
+        other => panic!("{other:?} is not a number; it is held as an owned value"),
     }
 }
 
@@ -90,185 +122,1020 @@ fn f(w: u64) -> f64 {
     f64::from_bits(w)
 }
 
+/// Whether `a rel b` holds on two words of kind `kind`.
+#[inline(always)]
+fn holds(kind: Kind, rel: Rel, a: u64, b: u64) -> bool {
+    match kind {
+        Kind::Int(IntKind::I64) => vm::holds(rel, a as i64, b as i64),
+        Kind::Int(k) => vm::int_holds(rel, num(k), a as i64, b as i64),
+        Kind::F64 => vm::holds(rel, f(a), f(b)),
+        Kind::Bool | Kind::Unit => vm::holds(rel, a, b),
+        Kind::Value => unreachable!("`verify` rejects a compare of owned values"),
+    }
+}
+
+/// Where a value lives in a frame: a word slot or an owned slot, by index from the
+/// frame's start.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Word(u32),
+    Owned(u32),
+}
+
+/// One move of a jump's argument to a block parameter, or of a call's argument to a
+/// parameter of the callee.
+#[derive(Clone, Copy, Debug)]
+struct Move {
+    from: Place,
+    to: Place,
+}
+
+/// A call of a function with a body.
+struct CallSite {
+    /// The callee's index in `Interpreter::codes`.
+    callee: u32,
+    args: Vec<Place>,
+    dst: Place,
+    /// The call enters a graph of number functions from a function whose graph holds
+    /// owned values: machine code can run it.
+    enters_numbers: bool,
+}
+
+/// A call of a prelude function through `vm::call_extern`.
+struct ExternSite<'w> {
+    func: SymbolId,
+    kind: Extern,
+    types: &'w [Ty],
+    /// Each argument and its kind.
+    args: Vec<(Place, Kind)>,
+    dst: Place,
+    dst_kind: Kind,
+}
+
+/// One instruction of `Code`. Slots are indexes from the frame's start: word slots for
+/// numbers and owned slots for owned values. Jump targets are instruction indexes.
+#[derive(Clone, Copy, Debug)]
+enum Ins {
+    I64Arith {
+        op: Arith,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    IntArith {
+        kind: IntKind,
+        op: Arith,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    IntNeg {
+        kind: IntKind,
+        d: u32,
+        a: u32,
+    },
+    F64Arith {
+        op: Arith,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    F64Neg {
+        d: u32,
+        a: u32,
+    },
+    Compare {
+        kind: Kind,
+        rel: Rel,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    Not {
+        d: u32,
+        a: u32,
+    },
+    Builtin {
+        builtin: Builtin,
+        d: u32,
+        a: u32,
+    },
+    Step,
+    Check {
+        cond: u32,
+        /// The index of the instruction in `Code::checks`.
+        message: u32,
+    },
+    Call(u32),
+    CallExtern(u32),
+    ConstValue {
+        d: u32,
+        index: u32,
+    },
+    Dup {
+        d: u32,
+        a: u32,
+    },
+    Drop {
+        a: u32,
+    },
+    Box {
+        kind: Kind,
+        d: u32,
+        a: u32,
+    },
+    Unbox {
+        d: u32,
+        a: u32,
+    },
+    MakeList {
+        d: u32,
+        /// The index of the items in `Code::lists`.
+        items: u32,
+    },
+    Index {
+        d: u32,
+        list: u32,
+        index: u32,
+    },
+    ListLen {
+        d: u32,
+        list: u32,
+    },
+    Concat {
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    CompareText {
+        rel: Rel,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    /// Counts a step first when `step`. Runs `Code::moves[moves..moves + len]`, through
+    /// a copy of the sources first when `parallel`, then goes to `to`.
+    Jump {
+        to: u32,
+        moves: u32,
+        len: u16,
+        step: bool,
+        parallel: bool,
+    },
+    Branch {
+        cond: u32,
+        then: u32,
+        els: u32,
+    },
+    BranchI64 {
+        rel: Rel,
+        a: u32,
+        b: u32,
+        then: u32,
+        els: u32,
+    },
+    BranchCompare {
+        kind: Kind,
+        rel: Rel,
+        a: u32,
+        b: u32,
+        then: u32,
+        els: u32,
+    },
+    Return(Place),
+}
+
+/// A function translated for the interpreter.
+struct Code<'w> {
+    func: &'w Func,
+    ins: Vec<Ins>,
+    /// The span of each instruction, for errors.
+    spans: Vec<Span>,
+    /// A frame's word slots when it starts: the constants in place, zero elsewhere.
+    template: Vec<u64>,
+    owned: u32,
+    params: Vec<Place>,
+    moves: Vec<Move>,
+    calls: Vec<CallSite>,
+    externs: Vec<ExternSite<'w>>,
+    lists: Vec<Vec<u32>>,
+    checks: Vec<&'w str>,
+}
+
+/// A caller waiting for a call to return.
+struct Frame {
+    code: u32,
+    /// The index of the instruction after the call.
+    pc: u32,
+    words: usize,
+    owned: usize,
+}
+
+/// The interpreter's code and stacks, kept between calls so a run translates each
+/// function and allocates the stacks once.
+#[derive(Default)]
+pub struct Interpreter<'w> {
+    codes: Vec<Code<'w>>,
+    /// Each translated function's index in `codes`.
+    index: HashMap<SymbolId, u32>,
+    /// Whether each function's graph holds only numbers, `Bool`, and `Unit`.
+    number_graph: HashMap<SymbolId, bool>,
+    stacks: Stacks,
+    /// How many calls entered a graph of number functions from a function whose graph
+    /// holds owned values.
+    pub entries: u64,
+}
+
+#[derive(Default)]
+struct Stacks {
+    frames: Vec<Frame>,
+    /// Every frame's word slots, the outermost first.
+    words: Vec<u64>,
+    /// Every frame's owned slots, the outermost first.
+    owned: Vec<Option<Value>>,
+    /// The sources of a parallel move, and the arguments of a built-in call.
+    move_words: Vec<u64>,
+    move_owned: Vec<Option<Value>>,
+    extern_args: Vec<Value>,
+    machine_args: Vec<u64>,
+}
+
 impl<'w> Interpreter<'w> {
-    /// Calls `entry` with `args`, one word per parameter, and returns the result's word.
-    /// `callee` gives the typed form of each function a call names. The caller has
-    /// counted the step of this call and checked its nesting.
+    /// Whether every function `id` can call, and `id` itself, holds only numbers,
+    /// `Bool`, and `Unit`: machine code can run such a graph.
+    pub fn is_number_graph(&mut self, numbers: &NumberFunctions<'w>, id: SymbolId) -> bool {
+        *self
+            .number_graph
+            .entry(id)
+            .or_insert_with(|| numbers.graph(id).iter().all(|f| !f.holds_owned()))
+    }
+
+    /// Calls `entry` with `args`, one value per parameter, and returns the result. The
+    /// caller has counted the step of this call and checked its nesting.
     pub fn call(
         &mut self,
         entry: &'w Func,
-        args: &[u64],
-        callee: &dyn Fn(SymbolId) -> &'w Func,
-        counters: &mut Counters,
-    ) -> Result<u64, Stop> {
-        self.frames.clear();
-        self.values.clear();
-        self.values.resize(entry.kinds.len(), 0);
-        for (p, &w) in entry.params.iter().zip(args) {
-            self.values[p.0 as usize] = w;
+        args: Vec<Value>,
+        env: &mut Env<'_, 'w>,
+    ) -> Result<Value, Stop> {
+        let ci = self.prepare(entry, env);
+        let stacks = &mut self.stacks;
+        stacks.frames.clear();
+        stacks.words.clear();
+        stacks.owned.clear();
+        let code = &self.codes[ci as usize];
+        stacks.words.extend_from_slice(&code.template);
+        stacks.owned.resize(code.owned as usize, None);
+        for (&p, v) in code.params.iter().zip(args) {
+            match p {
+                Place::Word(i) => stacks.words[i as usize] = word(&v),
+                Place::Owned(i) => stacks.owned[i as usize] = Some(v),
+            }
         }
-        let (mut func, mut base, mut block, mut inst) = (entry, 0, 0, 0);
-        loop {
-            let b = &func.blocks[block];
-            let Some(i) = b.insts.get(inst) else {
-                match &b.end {
-                    End::Jump(t) => block = self.enter(func, base, t),
-                    End::Branch { cond, then, els } => {
-                        let t = if self.get(base, *cond) != 0 {
-                            then
-                        } else {
-                            els
-                        };
-                        block = self.enter(func, base, t);
-                    }
-                    End::Return(v) => {
-                        let w = self.get(base, *v);
-                        let Some(caller) = self.frames.pop() else {
-                            return Ok(w);
-                        };
-                        counters.depth -= 1;
-                        self.values.truncate(base);
-                        (func, base, block, inst) =
-                            (caller.func, caller.base, caller.block, caller.inst);
-                        let dst = func.blocks[block].insts[inst]
-                            .dst
-                            .expect("a call defines a value");
-                        self.set(base, dst, w);
-                        inst += 1;
-                        continue;
-                    }
-                }
-                inst = 0;
-                continue;
-            };
-            let result = match &i.op {
-                Op::Call { func: id, args } => {
-                    if let Err(m) = vm::check_nesting(counters.depth) {
-                        return Err(self.stop(m, func, block, inst));
-                    }
-                    counters.depth += 1;
-                    let g = callee(*id);
-                    self.args.clear();
-                    let values = &self.values;
-                    self.args
-                        .extend(args.iter().map(|&a| values[base + a.0 as usize]));
-                    self.frames.push(Frame {
-                        func,
-                        block,
-                        inst,
-                        base,
-                    });
-                    base += func.kinds.len();
-                    self.values.resize(base + g.kinds.len(), 0);
-                    for (p, &w) in g.params.iter().zip(&self.args) {
-                        self.values[base + p.0 as usize] = w;
-                    }
-                    (func, block, inst) = (g, 0, 0);
+        let ret = entry.ret;
+        let (w, owned) = run(&self.codes, stacks, &mut self.entries, ci, env)?;
+        Ok(match owned {
+            Some(v) => v,
+            None => value(ret, w),
+        })
+    }
+
+    /// The index of `entry`'s code, after translating it and every function it can call
+    /// that is not translated yet.
+    fn prepare(&mut self, entry: &'w Func, env: &Env<'_, 'w>) -> u32 {
+        if let Some(&i) = self.index.get(&entry.symbol) {
+            return i;
+        }
+        let graph = env.numbers.graph(entry.symbol);
+        let new: Vec<&'w Func> = graph
+            .into_iter()
+            .filter(|f| !self.index.contains_key(&f.symbol))
+            .collect();
+        for (k, f) in new.iter().enumerate() {
+            self.index.insert(f.symbol, (self.codes.len() + k) as u32);
+        }
+        for f in new {
+            let number_graph = self.is_number_graph(env.numbers, f.symbol);
+            let mut enters = HashMap::new();
+            for c in &f.callees {
+                let callee = self.is_number_graph(env.numbers, c.symbol);
+                enters.insert(c.symbol, !number_graph && callee);
+            }
+            let code = translate(f, env.ws, &self.index, &enters);
+            self.codes.push(code);
+        }
+        self.index[&entry.symbol]
+    }
+}
+
+/// The places of a function's values: a word slot for each number, `Bool`, and `Unit`,
+/// and an owned slot for each owned value.
+fn places(func: &Func) -> (Vec<Place>, u32, u32) {
+    let (mut words, mut owned) = (0u32, 0u32);
+    let places = func
+        .kinds
+        .iter()
+        .map(|&k| {
+            if k == Kind::Value {
+                owned += 1;
+                Place::Owned(owned - 1)
+            } else {
+                words += 1;
+                Place::Word(words - 1)
+            }
+        })
+        .collect();
+    (places, words, owned)
+}
+
+/// A jump target before the layout is known: a block, or a stub that moves a side's
+/// arguments of a branch and then jumps.
+const STUB: u32 = 1 << 31;
+
+/// Translates `func`. `index` gives each callee's code, and `enters` whether a call of
+/// it enters a graph of number functions.
+fn translate<'w>(
+    func: &'w Func,
+    ws: &Workspace,
+    index: &HashMap<SymbolId, u32>,
+    enters: &HashMap<SymbolId, bool>,
+) -> Code<'w> {
+    let (places, words, owned) = places(func);
+    let word_of = |v: Val| match places[v.0 as usize] {
+        Place::Word(i) => i,
+        Place::Owned(_) => unreachable!("{v} is an owned value"),
+    };
+    let owned_of = |v: Val| match places[v.0 as usize] {
+        Place::Owned(i) => i,
+        Place::Word(_) => unreachable!("{v} is not an owned value"),
+    };
+    let mut uses = vec![0u32; func.kinds.len()];
+    for b in &func.blocks {
+        for i in &b.insts {
+            for v in i.op.uses() {
+                uses[v.0 as usize] += 1;
+            }
+        }
+        for v in b.end.uses() {
+            uses[v.0 as usize] += 1;
+        }
+    }
+    let mut code = Code {
+        func,
+        ins: Vec::new(),
+        spans: Vec::new(),
+        template: vec![0; words as usize],
+        owned,
+        params: func.params.iter().map(|p| places[p.0 as usize]).collect(),
+        moves: Vec::new(),
+        calls: Vec::new(),
+        externs: Vec::new(),
+        lists: Vec::new(),
+        checks: Vec::new(),
+    };
+    let mut starts = Vec::with_capacity(func.blocks.len());
+    // Jumps with arguments out of a branch, made after the blocks.
+    let mut stubs: Vec<(&Target, Span)> = Vec::new();
+    let moves_of = |code: &mut Code, t: &Target| -> (u32, u16, bool) {
+        let params = &func.block(t.block).params;
+        let start = code.moves.len();
+        for (&a, &p) in t.args.iter().zip(params) {
+            if a != p {
+                code.moves.push(Move {
+                    from: places[a.0 as usize],
+                    to: places[p.0 as usize],
+                });
+            }
+        }
+        let moves = &code.moves[start..];
+        let same = |x: Place, y: Place| match (x, y) {
+            (Place::Word(a), Place::Word(b)) | (Place::Owned(a), Place::Owned(b)) => a == b,
+            _ => false,
+        };
+        let parallel = moves
+            .iter()
+            .any(|m| moves.iter().any(|n| same(m.from, n.to)));
+        (start as u32, (code.moves.len() - start) as u16, parallel)
+    };
+    for b in &func.blocks {
+        starts.push(code.ins.len() as u32);
+        let last = b.insts.len().checked_sub(1);
+        // The compare that the branch tests, when nothing else reads it.
+        let fused_compare = match (&b.end, last.map(|l| &b.insts[l])) {
+            (End::Branch { cond, .. }, Some(i))
+                if i.dst == Some(*cond)
+                    && uses[cond.0 as usize] == 1
+                    && matches!(i.op, Op::Compare { .. }) =>
+            {
+                Some(&i.op)
+            }
+            _ => None,
+        };
+        let fused_step = match (&b.end, last.map(|l| &b.insts[l])) {
+            (End::Jump(_), Some(i)) if matches!(i.op, Op::Step) => Some(i.span),
+            _ => None,
+        };
+        let skip_last = fused_compare.is_some() || fused_step.is_some();
+        for (ii, inst) in b.insts.iter().enumerate() {
+            if skip_last && Some(ii) == last {
+                break;
+            }
+            let span = inst.span;
+            let d = || inst.dst.expect("the instruction has a result");
+            let ins = match &inst.op {
+                Op::Const(c) => {
+                    code.template[word_of(d()) as usize] = match *c {
+                        Const::Int(v) => v as u64,
+                        Const::F64(v) => v.to_bits(),
+                        Const::Bool(v) => v as u64,
+                        Const::Unit => 0,
+                    };
                     continue;
                 }
-                op => self.op(op, base, counters),
+                Op::IntArith {
+                    kind: IntKind::I64,
+                    op,
+                    a,
+                    b,
+                } => Ins::I64Arith {
+                    op: *op,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::IntArith { kind, op, a, b } => Ins::IntArith {
+                    kind: *kind,
+                    op: *op,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::IntNeg { kind, a } => Ins::IntNeg {
+                    kind: *kind,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                },
+                Op::F64Arith { op, a, b } => Ins::F64Arith {
+                    op: *op,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::F64Neg { a } => Ins::F64Neg {
+                    d: word_of(d()),
+                    a: word_of(*a),
+                },
+                Op::Compare { kind, rel, a, b } => Ins::Compare {
+                    kind: *kind,
+                    rel: *rel,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::Not { a } => Ins::Not {
+                    d: word_of(d()),
+                    a: word_of(*a),
+                },
+                Op::CallBuiltin { builtin, args } => Ins::Builtin {
+                    builtin: *builtin,
+                    d: word_of(d()),
+                    a: word_of(args[0]),
+                },
+                Op::Step => Ins::Step,
+                Op::Check { cond, message } => {
+                    code.checks.push(message);
+                    Ins::Check {
+                        cond: word_of(*cond),
+                        message: code.checks.len() as u32 - 1,
+                    }
+                }
+                Op::Call { func: callee, args } => {
+                    code.calls.push(CallSite {
+                        callee: index[callee],
+                        args: args.iter().map(|a| places[a.0 as usize]).collect(),
+                        dst: places[d().0 as usize],
+                        enters_numbers: enters[callee],
+                    });
+                    Ins::Call(code.calls.len() as u32 - 1)
+                }
+                Op::CallExtern {
+                    func: callee,
+                    types,
+                    args,
+                } => {
+                    code.externs.push(ExternSite {
+                        func: *callee,
+                        kind: vm::resolve_extern(ws, *callee),
+                        types,
+                        args: args
+                            .iter()
+                            .map(|a| (places[a.0 as usize], func.kind(*a)))
+                            .collect(),
+                        dst: places[d().0 as usize],
+                        dst_kind: func.kind(d()),
+                    });
+                    Ins::CallExtern(code.externs.len() as u32 - 1)
+                }
+                Op::ConstValue(i) => Ins::ConstValue {
+                    d: owned_of(d()),
+                    index: *i,
+                },
+                Op::Dup { a } => Ins::Dup {
+                    d: owned_of(d()),
+                    a: owned_of(*a),
+                },
+                Op::Drop { a } => Ins::Drop { a: owned_of(*a) },
+                Op::Box { a } => Ins::Box {
+                    kind: func.kind(*a),
+                    d: owned_of(d()),
+                    a: word_of(*a),
+                },
+                Op::Unbox { a, .. } => Ins::Unbox {
+                    d: word_of(d()),
+                    a: owned_of(*a),
+                },
+                Op::MakeList { items } => {
+                    code.lists
+                        .push(items.iter().map(|&v| owned_of(v)).collect());
+                    Ins::MakeList {
+                        d: owned_of(d()),
+                        items: code.lists.len() as u32 - 1,
+                    }
+                }
+                Op::Index { list, index } => Ins::Index {
+                    d: owned_of(d()),
+                    list: owned_of(*list),
+                    index: word_of(*index),
+                },
+                Op::ListLen { list } => Ins::ListLen {
+                    d: word_of(d()),
+                    list: owned_of(*list),
+                },
+                Op::Concat { a, b } => Ins::Concat {
+                    d: owned_of(d()),
+                    a: owned_of(*a),
+                    b: owned_of(*b),
+                },
+                Op::CompareText { rel, a, b } => Ins::CompareText {
+                    rel: *rel,
+                    d: word_of(d()),
+                    a: owned_of(*a),
+                    b: owned_of(*b),
+                },
             };
-            match result {
-                Ok(Some(w)) => self.set(base, i.dst.expect("the instruction has a result"), w),
-                Ok(None) => {}
-                Err(m) => return Err(self.stop(m, func, block, inst)),
+            code.ins.push(ins);
+            code.spans.push(span);
+        }
+        let end_span = b.insts.last().map_or(Span::default(), |i| i.span);
+        let mut target = |t: &'w Target| -> u32 {
+            if t.args.is_empty() {
+                t.block.0
+            } else {
+                stubs.push((t, end_span));
+                STUB | (stubs.len() as u32 - 1)
             }
-            inst += 1;
+        };
+        let ins = match &b.end {
+            End::Return(v) => Ins::Return(places[v.0 as usize]),
+            End::Jump(t) => {
+                let (moves, len, parallel) = moves_of(&mut code, t);
+                Ins::Jump {
+                    to: t.block.0,
+                    moves,
+                    len,
+                    step: fused_step.is_some(),
+                    parallel,
+                }
+            }
+            End::Branch { cond, then, els } => {
+                let (then, els) = (target(then), target(els));
+                match fused_compare {
+                    Some(&Op::Compare {
+                        kind: Kind::Int(IntKind::I64),
+                        rel,
+                        a,
+                        b,
+                    }) => Ins::BranchI64 {
+                        rel,
+                        a: word_of(a),
+                        b: word_of(b),
+                        then,
+                        els,
+                    },
+                    Some(&Op::Compare { kind, rel, a, b }) => Ins::BranchCompare {
+                        kind,
+                        rel,
+                        a: word_of(a),
+                        b: word_of(b),
+                        then,
+                        els,
+                    },
+                    _ => Ins::Branch {
+                        cond: word_of(*cond),
+                        then,
+                        els,
+                    },
+                }
+            }
+        };
+        code.ins.push(ins);
+        code.spans.push(fused_step.unwrap_or(end_span));
+    }
+    let mut stub_starts = Vec::with_capacity(stubs.len());
+    for (t, span) in stubs {
+        stub_starts.push(code.ins.len() as u32);
+        let (moves, len, parallel) = moves_of(&mut code, t);
+        code.ins.push(Ins::Jump {
+            to: t.block.0,
+            moves,
+            len,
+            step: false,
+            parallel,
+        });
+        code.spans.push(span);
+    }
+    let at = |t: u32| {
+        if t & STUB != 0 {
+            stub_starts[(t & !STUB) as usize]
+        } else {
+            starts[t as usize]
+        }
+    };
+    for ins in &mut code.ins {
+        match ins {
+            Ins::Jump { to, .. } => *to = at(*to),
+            Ins::Branch { then, els, .. }
+            | Ins::BranchI64 { then, els, .. }
+            | Ins::BranchCompare { then, els, .. } => {
+                *then = at(*then);
+                *els = at(*els);
+            }
+            _ => {}
         }
     }
+    code
+}
 
-    fn get(&self, base: usize, v: Val) -> u64 {
-        self.values[base + v.0 as usize]
+/// Takes the owned value out of slot `i`.
+#[inline(always)]
+fn take(owned: &mut [Option<Value>], i: usize) -> Value {
+    owned[i]
+        .take()
+        .expect("an owned value is taken once; a `Dup` is missing")
+}
+
+/// The owned value in slot `i`, still owned there.
+#[inline(always)]
+fn borrow(owned: &[Option<Value>], i: usize) -> &Value {
+    owned[i]
+        .as_ref()
+        .expect("an owned value is read after it is given up")
+}
+
+/// Runs code `entry` on the frame the caller set up, and returns its result: a word, or
+/// an owned value.
+fn run<'w>(
+    codes: &[Code<'w>],
+    st: &mut Stacks,
+    entries: &mut u64,
+    entry: u32,
+    env: &mut Env<'_, 'w>,
+) -> Result<(u64, Option<Value>), Stop> {
+    let mut ci = entry;
+    let mut code = &codes[ci as usize];
+    let mut pc: usize = 0;
+    let (mut wb, mut ob) = (0usize, 0usize);
+    let max_steps = env.counters.max_steps;
+    // The error at the instruction before `pc`, with the frames of the callers.
+    macro_rules! stop {
+        ($message:expr) => {{
+            let message: String = $message;
+            return Err(stop(codes, &st.frames, ci, pc, message, None));
+        }};
     }
-
-    fn set(&mut self, base: usize, v: Val, w: u64) {
-        self.values[base + v.0 as usize] = w;
-    }
-
-    /// Passes a jump's arguments to its block's parameters and returns the block.
-    fn enter(&mut self, func: &Func, base: usize, t: &Target) -> usize {
-        self.args.clear();
-        let values = &self.values;
-        self.args
-            .extend(t.args.iter().map(|&a| values[base + a.0 as usize]));
-        let to = t.block.0 as usize;
-        for (p, &w) in func.blocks[to].params.iter().zip(&self.args) {
-            self.values[base + p.0 as usize] = w;
-        }
-        to
-    }
-
-    /// Runs one instruction other than a call. Returns the word of its result, if it has
-    /// one, or the message of the error that stops the program.
-    fn op(&self, op: &Op, base: usize, counters: &mut Counters) -> Result<Option<u64>, String> {
-        let get = |v: Val| self.get(base, v);
-        Ok(Some(match op {
-            Op::Const(c) => match *c {
-                Const::Int(v) => v as u64,
-                Const::F64(v) => v.to_bits(),
-                Const::Bool(b) => b as u64,
-                Const::Unit => 0,
-            },
-            Op::IntArith { kind, op, a, b } => {
-                let (x, y) = (get(*a) as i64, get(*b) as i64);
-                let r = match kind {
-                    IntKind::I64 => vm::i64_arith(*op, x, y).map_err(str::to_string),
-                    k => vm::int_arith(*op, num(*k), x, y),
-                };
-                r? as u64
+    macro_rules! check {
+        ($e:expr) => {
+            match $e {
+                Ok(v) => v,
+                Err(m) => stop!(m.to_string()),
             }
-            Op::IntNeg { kind, a } => {
-                let x = get(*a) as i64;
+        };
+    }
+    loop {
+        let ins = code.ins[pc];
+        pc += 1;
+        let w = &mut st.words[wb..];
+        match ins {
+            Ins::I64Arith { op, d, a, b } => {
+                let r = check!(vm::i64_arith(
+                    op,
+                    w[a as usize] as i64,
+                    w[b as usize] as i64
+                ));
+                w[d as usize] = r as u64;
+            }
+            Ins::IntArith { kind, op, d, a, b } => {
+                let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
+                w[d as usize] = check!(vm::int_arith(op, num(kind), x, y)) as u64;
+            }
+            Ins::IntNeg { kind, d, a } => {
+                let x = w[a as usize] as i64;
                 let r = match kind {
                     IntKind::I64 => vm::i64_neg(x).map_err(str::to_string),
-                    k => vm::int_neg(num(*k), x),
+                    k => vm::int_neg(num(k), x),
                 };
-                r? as u64
+                w[d as usize] = check!(r) as u64;
             }
-            Op::F64Arith { op, a, b } => vm::f64_arith(*op, f(get(*a)), f(get(*b))).to_bits(),
-            Op::F64Neg { a } => (-f(get(*a))).to_bits(),
-            Op::Compare { kind, rel, a, b } => {
-                let (x, y) = (get(*a), get(*b));
-                let holds = match kind {
-                    Kind::Int(IntKind::I64) => vm::holds(*rel, x as i64, y as i64),
-                    Kind::Int(k) => vm::int_holds(*rel, num(*k), x as i64, y as i64),
-                    Kind::F64 => vm::holds(*rel, f(x), f(y)),
-                    Kind::Bool | Kind::Unit => vm::holds(*rel, x, y),
-                    Kind::Value => unreachable!("`verify` rejects a compare of owned values"),
-                };
-                holds as u64
+            Ins::F64Arith { op, d, a, b } => {
+                w[d as usize] = vm::f64_arith(op, f(w[a as usize]), f(w[b as usize])).to_bits();
             }
-            Op::Not { a } => (get(*a) == 0) as u64,
-            Op::CallBuiltin { builtin, args } => {
-                let arg = value(builtin.param(), get(args[0]));
-                word(&vm::number_builtin(*builtin, &arg)?)
+            Ins::F64Neg { d, a } => w[d as usize] = (-f(w[a as usize])).to_bits(),
+            Ins::Compare { kind, rel, d, a, b } => {
+                w[d as usize] = holds(kind, rel, w[a as usize], w[b as usize]) as u64;
             }
-            Op::Step => {
-                vm::take_step(&mut counters.steps, counters.max_steps)?;
-                return Ok(None);
+            Ins::Not { d, a } => w[d as usize] = (w[a as usize] == 0) as u64,
+            Ins::Builtin { builtin, d, a } => {
+                let arg = value(builtin.param(), w[a as usize]);
+                w[d as usize] = word(&check!(vm::number_builtin(builtin, &arg)));
             }
-            Op::Check { cond, message } => {
-                if get(*cond) == 0 {
-                    return Err(message.to_string());
+            Ins::Step => check!(vm::take_step(&mut env.counters.steps, max_steps)),
+            Ins::Check { cond, message } => {
+                if w[cond as usize] == 0 {
+                    stop!(code.checks[message as usize].to_string());
                 }
-                return Ok(None);
             }
-            Op::Call { .. } => unreachable!("`call` runs calls itself"),
-            op => unreachable!("lowering does not make {op:?} yet"),
-        }))
+            Ins::Jump {
+                to,
+                moves,
+                len,
+                step,
+                parallel,
+            } => {
+                if step {
+                    check!(vm::take_step(&mut env.counters.steps, max_steps));
+                }
+                let moves = &code.moves[moves as usize..moves as usize + len as usize];
+                if parallel {
+                    move_parallel(st, wb, ob, moves);
+                } else {
+                    for m in moves {
+                        move_one(st, wb, ob, m.from, m.to);
+                    }
+                }
+                pc = to as usize;
+            }
+            Ins::Branch { cond, then, els } => {
+                pc = if w[cond as usize] != 0 { then } else { els } as usize;
+            }
+            Ins::BranchI64 {
+                rel,
+                a,
+                b,
+                then,
+                els,
+            } => {
+                let yes = vm::holds(rel, w[a as usize] as i64, w[b as usize] as i64);
+                pc = if yes { then } else { els } as usize;
+            }
+            Ins::BranchCompare {
+                kind,
+                rel,
+                a,
+                b,
+                then,
+                els,
+            } => {
+                let yes = holds(kind, rel, w[a as usize], w[b as usize]);
+                pc = if yes { then } else { els } as usize;
+            }
+            Ins::Call(site) => {
+                let site = &code.calls[site as usize];
+                if let Err(m) = vm::check_nesting(env.counters.depth) {
+                    stop!(m);
+                }
+                env.counters.depth += 1;
+                let callee = &codes[site.callee as usize];
+                if site.enters_numbers {
+                    *entries += 1;
+                    if let Some(machine) = env.machine.as_mut() {
+                        st.machine_args.clear();
+                        for &a in &site.args {
+                            match a {
+                                Place::Word(i) => st.machine_args.push(st.words[wb + i as usize]),
+                                Place::Owned(_) => {
+                                    unreachable!("a number graph takes no owned value")
+                                }
+                            }
+                        }
+                        if let Some(r) = machine(callee.func, &st.machine_args, &mut env.counters) {
+                            match r {
+                                Ok(result) => {
+                                    env.counters.depth -= 1;
+                                    if let Place::Word(d) = site.dst {
+                                        st.words[wb + d as usize] = result;
+                                    }
+                                    continue;
+                                }
+                                Err(inner) => {
+                                    return Err(stop(
+                                        codes,
+                                        &st.frames,
+                                        ci,
+                                        pc,
+                                        String::new(),
+                                        Some(inner),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                let (nwb, nob) = (st.words.len(), st.owned.len());
+                st.words.extend_from_slice(&callee.template);
+                st.owned.resize(nob + callee.owned as usize, None);
+                for (&from, &to) in site.args.iter().zip(&callee.params) {
+                    match (from, to) {
+                        (Place::Word(a), Place::Word(p)) => {
+                            st.words[nwb + p as usize] = st.words[wb + a as usize];
+                        }
+                        (Place::Owned(a), Place::Owned(p)) => {
+                            st.owned[nob + p as usize] = Some(take(&mut st.owned, ob + a as usize));
+                        }
+                        _ => unreachable!("an argument has its parameter's kind"),
+                    }
+                }
+                st.frames.push(Frame {
+                    code: ci,
+                    pc: pc as u32,
+                    words: wb,
+                    owned: ob,
+                });
+                (ci, wb, ob, pc) = (site.callee, nwb, nob, 0);
+                code = callee;
+            }
+            Ins::Return(place) => {
+                let (result, owned) = match place {
+                    Place::Word(i) => (w[i as usize], None),
+                    Place::Owned(i) => (0, Some(take(&mut st.owned, ob + i as usize))),
+                };
+                debug_assert!(
+                    st.owned[ob..].iter().all(Option::is_none),
+                    "`{}` returns while it still owns a value",
+                    code.func.name
+                );
+                st.words.truncate(wb);
+                st.owned.truncate(ob);
+                let Some(caller) = st.frames.pop() else {
+                    return Ok((result, owned));
+                };
+                env.counters.depth -= 1;
+                (ci, wb, ob, pc) = (caller.code, caller.words, caller.owned, caller.pc as usize);
+                code = &codes[ci as usize];
+                let Ins::Call(site) = code.ins[pc - 1] else {
+                    unreachable!("a frame waits at a call");
+                };
+                match (code.calls[site as usize].dst, owned) {
+                    (Place::Word(d), None) => st.words[wb + d as usize] = result,
+                    (Place::Owned(d), Some(v)) => st.owned[ob + d as usize] = Some(v),
+                    _ => unreachable!("a call's result has the callee's kind"),
+                }
+            }
+            Ins::CallExtern(site) => {
+                let site = &code.externs[site as usize];
+                let args = &mut st.extern_args;
+                for &(p, kind) in &site.args {
+                    args.push(match p {
+                        Place::Word(i) => value(kind, st.words[wb + i as usize]),
+                        Place::Owned(i) => take(&mut st.owned, ob + i as usize),
+                    });
+                }
+                let r = vm::call_extern(
+                    env.ws,
+                    site.func,
+                    site.kind,
+                    args,
+                    site.types,
+                    &mut *env.host,
+                );
+                args.clear();
+                let r = check!(r);
+                match site.dst {
+                    Place::Word(d) => {
+                        debug_assert_ne!(site.dst_kind, Kind::Value);
+                        st.words[wb + d as usize] = word(&r);
+                    }
+                    Place::Owned(d) => st.owned[ob + d as usize] = Some(r),
+                }
+            }
+            Ins::ConstValue { d, index } => {
+                st.owned[ob + d as usize] = Some(code.func.values[index as usize].clone());
+            }
+            Ins::Dup { d, a } => {
+                let v = borrow(&st.owned, ob + a as usize).clone();
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::Drop { a } => drop(take(&mut st.owned, ob + a as usize)),
+            Ins::Box { kind, d, a } => {
+                st.owned[ob + d as usize] = Some(value(kind, w[a as usize]));
+            }
+            Ins::Unbox { d, a } => {
+                let v = take(&mut st.owned, ob + a as usize);
+                st.words[wb + d as usize] = word(&v);
+            }
+            Ins::MakeList { d, items } => {
+                let items: Vec<Value> = code.lists[items as usize]
+                    .iter()
+                    .map(|&i| take(&mut st.owned, ob + i as usize))
+                    .collect();
+                st.owned[ob + d as usize] = Some(Value::List(items.into()));
+            }
+            Ins::Index { d, list, index } => {
+                let i = w[index as usize] as i64;
+                let item = check!(vm::list_item(borrow(&st.owned, ob + list as usize), i));
+                st.owned[ob + d as usize] = Some(item);
+            }
+            Ins::ListLen { d, list } => {
+                let n = borrow(&st.owned, ob + list as usize).as_list().len();
+                st.words[wb + d as usize] = n as u64;
+            }
+            Ins::Concat { d, a, b } => {
+                let o = &st.owned;
+                let v = vm::concat(borrow(o, ob + a as usize), borrow(o, ob + b as usize));
+                st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::CompareText { rel, d, a, b } => {
+                let o = &st.owned;
+                let yes =
+                    vm::compare_text(rel, borrow(o, ob + a as usize), borrow(o, ob + b as usize));
+                st.words[wb + d as usize] = yes as u64;
+            }
+        }
     }
+}
 
-    /// The error `message` at instruction `inst` of `block`, with the frames of the
-    /// callers.
-    fn stop(&self, message: String, func: &Func, block: usize, inst: usize) -> Stop {
-        let span = |f: &Func, b: usize, i: usize| f.blocks[b].insts[i].span;
-        let mut frames = vec![(func.symbol, span(func, block, inst))];
-        frames.extend(
-            self.frames
-                .iter()
-                .rev()
-                .map(|c| (c.func.symbol, span(c.func, c.block, c.inst))),
-        );
-        Stop { message, frames }
+/// Moves one value between the slots of the frame at `wb` and `ob`.
+#[inline(always)]
+fn move_one(st: &mut Stacks, wb: usize, ob: usize, from: Place, to: Place) {
+    match (from, to) {
+        (Place::Word(a), Place::Word(p)) => st.words[wb + p as usize] = st.words[wb + a as usize],
+        (Place::Owned(a), Place::Owned(p)) => {
+            let v = take(&mut st.owned, ob + a as usize);
+            st.owned[ob + p as usize] = Some(v);
+        }
+        _ => unreachable!("a jump argument has its parameter's kind"),
     }
+}
+
+/// Moves values whose sources and destinations overlap: every source is read first.
+fn move_parallel(st: &mut Stacks, wb: usize, ob: usize, moves: &[Move]) {
+    st.move_words.clear();
+    st.move_owned.clear();
+    for m in moves {
+        match m.from {
+            Place::Word(a) => st.move_words.push(st.words[wb + a as usize]),
+            Place::Owned(a) => {
+                let v = take(&mut st.owned, ob + a as usize);
+                st.move_owned.push(Some(v));
+            }
+        }
+    }
+    let (mut w, mut o) = (0, 0);
+    for m in moves {
+        match m.to {
+            Place::Word(p) => {
+                st.words[wb + p as usize] = st.move_words[w];
+                w += 1;
+            }
+            Place::Owned(p) => {
+                st.owned[ob + p as usize] = st.move_owned[o].take();
+                o += 1;
+            }
+        }
+    }
+}
+
+/// The error `message` at the instruction before `pc` of code `ci`, with the frames of
+/// the callers. With `inner`, the error happened in machine code called there: its
+/// message and frames come first.
+fn stop(
+    codes: &[Code],
+    frames: &[Frame],
+    ci: u32,
+    pc: usize,
+    message: String,
+    inner: Option<Stop>,
+) -> Stop {
+    let at = |ci: u32, pc: usize| {
+        let c = &codes[ci as usize];
+        (c.func.symbol, c.spans[pc - 1])
+    };
+    let mut out = inner.unwrap_or(Stop {
+        message,
+        frames: Vec::new(),
+        hidden: 0,
+    });
+    out.frames.push(at(ci, pc));
+    out.frames
+        .extend(frames.iter().rev().map(|f| at(f.code, f.pc as usize)));
+    out
 }

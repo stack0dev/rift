@@ -1,5 +1,6 @@
-//! Which functions run in the typed interpreter. A function qualifies when it is a
-//! number function by itself (`lower` succeeds) and so is every function it can call.
+//! Which functions run in the typed form. A function qualifies when it has a typed form
+//! by itself (`lower` succeeds) and so does every function it can call. The name
+//! `NumberFunctions` dates from when the typed form held only numbers.
 //!
 //! A function's own typed form is kept with its bytecode and dropped under the same
 //! rule. A caller's bytecode is not dropped when only a callee's body changes, so the
@@ -18,7 +19,7 @@ enum State<'w> {
     Yes(&'w Func),
 }
 
-/// The number functions of one run, decided the first time each is called.
+/// The functions of one run that qualify, decided the first time each is called.
 pub struct NumberFunctions<'w> {
     ws: &'w Workspace,
     state: Vec<State<'w>>,
@@ -60,7 +61,7 @@ impl<'w> NumberFunctions<'w> {
     pub fn func(&self, id: SymbolId) -> &'w Func {
         match self.state[id as usize] {
             State::Yes(f) => f,
-            _ => panic!("symbol {id} is not a number function of this run"),
+            _ => panic!("symbol {id} does not qualify in this run"),
         }
     }
 
@@ -89,7 +90,7 @@ pub fn qualifies(ws: &Workspace, id: SymbolId) -> Result<(), String> {
 }
 
 /// The typed forms of `id` and of every function it can call that `known` does not
-/// already accept, or why one of them is not a number function.
+/// already accept, or why one of them has no typed form.
 fn reach<'w>(
     ws: &'w Workspace,
     id: SymbolId,

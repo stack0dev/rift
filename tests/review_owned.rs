@@ -10,17 +10,38 @@ use common::{TestDir, numbers};
 use rift::check::SymbolId;
 use rift::host::{LiveHost, ReplayHost, Trace, write_trace};
 use rift::store::Workspace;
-use rift::vm::{self, Limits, Native};
+use rift::vm::{self, Limits, Native, Stats};
 
 const M: Modes = Modes {
     base: Native::Off,
     new: Native::Tir,
 };
 
-/// Runs the program's `main` in both modes and checks that the runs agree.
+/// Runs the program's `main` in both modes and checks that the runs agree, and that the
+/// run in `tir` mode ran in the typed form from its start exactly when `main` has a
+/// typed form. Also returns what the `tir` run counted.
+fn agree_typed(ws: &Workspace, max_steps: Option<u64>, what: &str) -> (Outcome, Stats) {
+    let (o, stats) = agree_main(M, ws, max_steps, what);
+    let main = vm::find_entry(ws, None).unwrap();
+    let typed = rift::tir::qualifies(ws, main).is_ok();
+    assert_eq!(stats.entry_typed, typed, "{what}");
+    (o, stats)
+}
+
+/// Like `agree_typed`, for a program whose `main` has a typed form.
 fn agree_owned(src: &str, max_steps: Option<u64>) -> Outcome {
     let ws = workspace(&[("t.rift", src)]);
-    agree_ws(M, &ws, max_steps, src)
+    if let Err(reason) = qualifies(&ws, "main") {
+        panic!("`main` has no typed form: {reason}");
+    }
+    agree_typed(&ws, max_steps, src).0
+}
+
+/// Like `agree_typed`, for a program whose `main` has no typed form.
+fn agree_bytecode(src: &str) -> Outcome {
+    let ws = workspace(&[("t.rift", src)]);
+    assert!(qualifies(&ws, "main").is_err());
+    agree_typed(&ws, None, src).0
 }
 
 /// Whether `t.name` runs in the typed form, with every function it can call.
@@ -87,7 +108,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn text_literals_concatenation_compares_and_built_ins_agree() {
     let o = agree_owned(&program(TEXT), None);
     assert_eq!(o.result, Ok("Unit".into()));
@@ -99,7 +119,6 @@ fn text_literals_concatenation_compares_and_built_ins_agree() {
 
 /// `text_find` returns an `Option`, so the function that calls it stays in bytecode.
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn a_text_built_in_that_returns_an_option_keeps_its_caller_in_bytecode() {
     let src = program(
         "function position(s: Text, part: Text) -> I64 {
@@ -121,14 +140,13 @@ effects { io }
 }
 ",
     );
-    let o = agree_owned(&src, None);
+    let o = agree_bytecode(&src);
     assert_eq!(o.output, "2\n-1\n");
     let ws = workspace(&[("t.rift", &src)]);
     assert!(qualifies(&ws, "position").is_err());
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn a_bad_text_slice_three_calls_deep_reports_every_frame() {
     let src = program(
         "function cut(s: Text, n: I64) -> Text {
@@ -241,7 +259,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn list_literals_indexing_built_ins_and_for_loops_agree() {
     let o = agree_owned(&program(LISTS), None);
     assert_eq!(
@@ -253,7 +270,6 @@ fn list_literals_indexing_built_ins_and_for_loops_agree() {
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn maps_through_their_built_ins_agree() {
     let src = program(
         "function count_words(words: List<Text>) -> Map<Text, I64> {
@@ -363,7 +379,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn every_ownership_shape_agrees() {
     let o = agree_owned(&program(SHAPES), None);
     assert_eq!(o.result, Ok("Unit".into()));
@@ -374,7 +389,6 @@ fn every_ownership_shape_agrees() {
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn one_million_pushes_change_the_list_in_place() {
     let src = program(
         "function main() -> Unit
@@ -392,7 +406,7 @@ effects { io }
     );
     let ws = workspace(&[("t.rift", &src)]);
     let start = std::time::Instant::now();
-    let (o, _) = run_entry(
+    let (o, stats) = run_entry(
         &ws,
         vm::find_entry(&ws, None).unwrap(),
         Vec::new(),
@@ -400,6 +414,7 @@ effects { io }
         None,
     );
     let took = start.elapsed();
+    assert!(stats.entry_typed);
     assert_eq!(o.output, "1000000 999999\n");
     // A copy on each push would take hours. A debug build runs the interpreter about
     // twenty times slower.
@@ -411,12 +426,12 @@ effects { io }
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn sieve_at_its_real_size_counts_the_primes() {
     let path = manifest("bench/lang/rift/sieve.rift");
     let text = std::fs::read_to_string(&path).unwrap();
     let ws = workspace(&[("sieve.rift", &text)]);
-    let o = agree_ws(M, &ws, None, &path);
+    let (o, stats) = agree_typed(&ws, None, &path);
+    assert!(stats.entry_typed);
     assert_eq!(o.output, "348513\n");
 }
 
@@ -489,9 +504,9 @@ fn replay(ws: &Workspace, mode: Native, trace: &str) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn effects_run_in_the_same_order_and_record_the_same_trace() {
     let ws = workspace(&[("t.rift", &program(EFFECTS))]);
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
     let (off, off_out, off_status) = record(&ws, Native::Off);
     let (tir, tir_out, tir_status) = record(&ws, Native::Tir);
     assert_eq!(off, tir);
@@ -524,9 +539,9 @@ effects { io, clock, random }
 ";
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn a_recording_in_one_mode_replays_in_the_other() {
     let ws = workspace(&[("t.rift", &program(RANDOM))]);
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
     for (from, to) in [(Native::Off, Native::Tir), (Native::Tir, Native::Off)] {
         let mut out = Vec::new();
         let mut host = LiveHost::new(&mut out, true);
@@ -556,7 +571,6 @@ fn a_recording_in_one_mode_replays_in_the_other() {
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn file_effects_agree() {
     let dir = TestDir::new("rift-review-owned-files");
     let path = dir.join("note.txt");
@@ -599,7 +613,8 @@ effects {{ io, fs }}
 ",
         path.display()
     ));
-    let o = agree_owned(&src, None);
+    // `file_read` and `file_write` return a `Result`, so their callers stay in bytecode.
+    let o = agree_bytecode(&src);
     assert_eq!(o.output, "first\nfirst second\n");
 }
 
@@ -631,14 +646,14 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn every_step_limit_from_1_to_300_agrees_on_a_for_loop_with_text_and_calls() {
     let ws = workspace(&[("t.rift", &program(STEPS))]);
-    let o = agree_ws(M, &ws, None, "no step limit");
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
+    let (o, _) = agree_typed(&ws, None, "no step limit");
     assert_eq!(o.output, "0\n");
     let mut stopped = 0;
     for limit in 1..=300 {
-        let o = agree_ws(M, &ws, Some(limit), &format!("step limit {limit}"));
+        let (o, _) = agree_typed(&ws, Some(limit), &format!("step limit {limit}"));
         if o.result.is_err() {
             stopped += 1;
         }
@@ -648,7 +663,6 @@ fn every_step_limit_from_1_to_300_agrees_on_a_for_loop_with_text_and_calls() {
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn a_main_that_returns_a_result_does_not_qualify_and_runs_as_before() {
     let src = program(
         "function main() -> Result<Unit, Text>
@@ -659,24 +673,35 @@ effects { io }
 }
 ",
     );
-    let o = agree_owned(&src, None);
+    let o = agree_bytecode(&src);
     assert_eq!(o.output, "before\n");
-    let ws = workspace(&[("t.rift", &src)]);
-    assert!(qualifies(&ws, "main").is_err());
+    assert_eq!(
+        o.result,
+        Ok("Variant(1, Some(Fields([Text(\"failed\")])))".into())
+    );
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn the_benchmark_programs_agree() {
     modes::every_benchmark_program_agrees(M);
+    let mut typed = Vec::new();
+    for name in modes::BENCHMARKS {
+        let path = manifest(&format!("bench/lang/rift/{name}.rift"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let ws = workspace(&[(&format!("{name}.rift"), &text)]);
+        let (_, stats) = agree_typed(&ws, None, &path);
+        if stats.entry_typed {
+            typed.push(name);
+        }
+    }
+    assert_eq!(typed, ["fib", "loop", "sieve", "sort", "strings"]);
 }
 
 #[test]
-#[ignore = "plan 042: owned values are not in the typed form yet"]
 fn generated_programs_with_lists_and_text_agree() {
     let mut rng = numbers::Rng(numbers::SEED ^ 0x42);
     let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
-    let (mut functions, mut qualify) = (0, 0);
+    let (mut functions, mut qualify, mut mains) = (0, 0, 0);
     for n in 0..2000 {
         let (src, next) = numbers::generated_owned_program(rng);
         rng = next;
@@ -689,14 +714,78 @@ fn generated_programs_with_lists_and_text_agree() {
                 }
             }
         }
-        let o = agree_ws(M, &ws, Some(5000), &format!("program {n}:\n{src}"));
+        let (o, stats) = agree_typed(&ws, Some(5000), &format!("program {n}:\n{src}"));
+        mains += stats.entry_typed as u32;
         match &o.result {
             Ok(_) => normal += 1,
             Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
             Err(_) => by_error += 1,
         }
     }
-    println!("functions: {functions}, in the typed form: {qualify}");
+    println!("functions: {functions}, in the typed form: {qualify}, `main` in it: {mains}");
     println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
     assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+}
+
+/// `s` is read after `text_length` takes it, so a `Dup` comes first; `+` borrows it, so
+/// a `Drop` comes after; `text_upper` takes the last reference.
+const TWICE: &str = "function twice(s: Text) -> Text {
+  const n = text_length(s)
+  if n > 3 {
+    return s + s
+  }
+  return text_upper(s)
+}
+";
+
+#[test]
+fn the_printed_form_gives_up_each_owned_value_once() {
+    let ws = workspace(&[("t.rift", &program(TWICE))]);
+    let form = ws
+        .typed(ws.lookup("t", "twice").unwrap())
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        form,
+        "func t.twice(v0: Value) -> Value
+b0:
+  step                          ; 2:13
+  v6 = dup v0                   ; 2:13
+  v1 = extern text_length(v6)   ; 2:13
+  v2 = const 3                  ; 3:10
+  v3 = gt.I64 v1, v2            ; 3:6
+  branch v3, b1(), b2()
+b1:
+  v4 = concat v0, v0            ; 4:12
+  drop v0                       ; 4:12
+  return v4
+b2:
+  step                          ; 6:10
+  v5 = extern text_upper(v0)    ; 6:10
+  return v5
+"
+    );
+    // The sieve's inner loop passes its list to `list_set` without a `Dup`, so the list
+    // changes in place.
+    let path = manifest("bench/lang/rift/sieve.rift");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let ws = workspace(&[("sieve.rift", &text)]);
+    let sieve = ws
+        .typed(ws.lookup("sieve", "main").unwrap())
+        .unwrap()
+        .to_string();
+    let inner = "b7(v23: Value, v24: I64):
+  v25 = le.I64 v24, v0          ; 17:13
+  branch v25, b8(), b9()
+b8:
+  v26 = const true              ; 18:50
+  v27 = box v26                 ; 18:21
+  step                          ; 18:21
+  v28 = extern list_set(v23, v24, v27) ; 18:21
+  v29 = add.I64 v24, v15        ; 19:13
+  step                          ; 17:13
+  jump b7(v28, v29)
+";
+    assert!(sieve.contains(inner), "{sieve}");
+    assert!(!sieve.contains("dup"), "{sieve}");
 }

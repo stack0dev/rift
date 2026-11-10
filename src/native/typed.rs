@@ -808,4 +808,31 @@ function fib(n: I64) -> I64 {
         assert!(!words.iter().any(|&w| slot_access(w)));
         assert_eq!(g.stack_size, 32 * MAX_FRAMES + RUNTIME_ROOM);
     }
+
+    #[test]
+    fn a_graph_with_an_owned_value_or_another_built_in_has_no_machine_code() {
+        let src = "module t
+
+function size(s: Text) -> I64 {
+  return text_length(s)
+}
+
+function clock() -> I64
+effects { clock }
+{
+  return now_ms() % 7
+}
+";
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+        for name in ["size", "clock"] {
+            let f = ws.typed(ws.lookup("t", name).unwrap()).unwrap();
+            assert!(!fits(f), "{name}");
+            assert!(generate(&[f]).is_none(), "{name}");
+        }
+        // `clock` holds only numbers, but calls a built-in the code does not run.
+        let clock = ws.typed(ws.lookup("t", "clock").unwrap()).unwrap();
+        assert!(!clock.holds_owned());
+        let fib = Workspace::build(vec![("t.rift".into(), FIB.into())], 1).0;
+        assert!(fits(fib.typed(fib.lookup("t", "fib").unwrap()).unwrap()));
+    }
 }

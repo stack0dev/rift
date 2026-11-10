@@ -453,8 +453,8 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*a, Kind::Bool)?;
             Some(Kind::Bool)
         }
-        // The callee's signature is checked when a run decides which functions are
-        // number functions; this function holds only its own kinds.
+        // The callee's signature is checked when a run decides which functions
+        // qualify; this function holds only its own kinds.
         Op::Call { .. } | Op::CallExtern { .. } => match dst {
             Some(d) => Some(kind(d)),
             None => return Err("a call defines no value".into()),
