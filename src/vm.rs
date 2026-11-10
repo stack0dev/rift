@@ -156,6 +156,8 @@ pub struct Stats {
     /// How many calls went from the bytecode interpreter, or the start of the run, to a
     /// function of the typed form whose graph holds owned values.
     pub owned_entries: u64,
+    /// How many of those ran as machine code.
+    pub owned_machine_entries: u64,
     /// Whether the run's entry ran in the typed form, so the bytecode interpreter ran
     /// none of the program.
     pub entry_typed: bool,
@@ -1148,6 +1150,7 @@ pub fn run_with_stats(
         typed_entries: typed.map_or(0, |t| t.entries + t.interpreter.entries),
         machine_entries: typed.map_or(0, |t| t.machine_entries),
         owned_entries: typed.map_or(0, |t| t.owned_entries),
+        owned_machine_entries: typed.map_or(0, |t| t.owned_machine_entries),
         entry_typed: typed.is_some_and(|t| t.entry_typed),
     };
     (result, stats)
@@ -1234,6 +1237,8 @@ struct Typed<'w> {
     machine_entries: u64,
     /// `Stats::owned_entries`.
     owned_entries: u64,
+    /// `Stats::owned_machine_entries`.
+    owned_machine_entries: u64,
     /// `Stats::entry_typed`.
     entry_typed: bool,
 }
@@ -1303,6 +1308,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                     entries: 0,
                     machine_entries: 0,
                     owned_entries: 0,
+                    owned_machine_entries: 0,
                     entry_typed: false,
                 })
             }),
