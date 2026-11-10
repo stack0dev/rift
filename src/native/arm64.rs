@@ -179,6 +179,11 @@ impl Asm {
         self.put(0xAA00_03E0 | x(rm) << 16 | x(rd));
     }
 
+    /// `mov rd, sp`, which is `add rd, sp, #0`.
+    pub fn mov_from_sp(&mut self, rd: X) {
+        self.put(0x9100_0000 | x(SP) << 5 | x(rd));
+    }
+
     /// `fmov dd, dn`.
     pub fn fmov(&mut self, dd: D, dn: D) {
         self.put(0x1E60_4000 | d(dn) << 5 | d(dd));
@@ -287,6 +292,20 @@ impl Asm {
 
     pub fn cbz(&mut self, rt: X, to: Label) {
         self.branch(0xB400_0000 | x(rt), to, Field::Imm19);
+    }
+
+    pub fn cbnz(&mut self, rt: X, to: Label) {
+        self.branch(0xB500_0000 | x(rt), to, Field::Imm19);
+    }
+
+    /// `br rn`: jumps to the address in `rn`.
+    pub fn br(&mut self, rn: X) {
+        self.put(0xD61F_0000 | x(rn) << 5);
+    }
+
+    /// `blr rn`: calls the function at the address in `rn`.
+    pub fn blr(&mut self, rn: X) {
+        self.put(0xD63F_0000 | x(rn) << 5);
     }
 
     pub fn ret(&mut self) {
@@ -443,6 +462,53 @@ mod tests {
             [
                 0x1400000d, 0x17ffffff, 0x54000160, 0x54ffffa1, 0x54000126, 0x5400010a, 0x540000eb,
                 0x540000cc, 0x540000ad, 0x54000085, 0x54000068, 0xb400004a, 0xb4fffe83, 0xd65f03c0,
+            ]
+        );
+    }
+
+    /// The forms that code for whole functions uses, as this assembly, whose words the
+    /// assembler gave:
+    ///
+    /// ```text
+    /// back:
+    ///   blr x16
+    ///   blr x9
+    ///   br x1
+    ///   br x17
+    ///   cbnz x0, fwd
+    ///   cbnz x0, back
+    ///   cbnz x13, fwd
+    ///   mov x29, sp
+    ///   mov x0, x19
+    ///   ldr x16, [x20, #8]
+    ///   ldr x17, [x20, #200]
+    /// fwd:
+    ///   ret
+    /// ```
+    #[test]
+    fn calls_indirect_jumps_and_cbnz_encode() {
+        let mut a = Asm::new();
+        let back = a.label();
+        let fwd = a.label();
+        a.bind(back);
+        a.blr(X(16));
+        a.blr(X(9));
+        a.br(X(1));
+        a.br(X(17));
+        a.cbnz(X(0), fwd);
+        a.cbnz(X(0), back);
+        a.cbnz(X(13), fwd);
+        a.mov_from_sp(X(29));
+        a.mov(X(0), X(19));
+        a.ldr_x(X(16), X(20), 1);
+        a.ldr_x(X(17), X(20), 25);
+        a.bind(fwd);
+        a.ret();
+        assert_eq!(
+            a.finish().unwrap(),
+            [
+                0xd63f0200, 0xd63f0120, 0xd61f0020, 0xd61f0220, 0xb50000e0, 0xb5ffff60, 0xb50000ad,
+                0x910003fd, 0xaa1303e0, 0xf9400690, 0xf9406691, 0xd65f03c0,
             ]
         );
     }
