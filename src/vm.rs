@@ -2006,7 +2006,7 @@ fn take_unit(slot: &mut Value) -> Value {
 }
 
 /// The function to run: `spec` as `module.function`, or the only `main` outside the
-/// prelude. It must take no parameters and return `Unit`.
+/// prelude. It must take no parameters and return `Unit` or `Result<Unit, Text>`.
 pub fn find_entry(ws: &Workspace, spec: Option<&str>) -> Result<SymbolId, String> {
     let id = match spec {
         Some(spec) => {
@@ -2047,12 +2047,21 @@ pub fn find_entry(ws: &Workspace, spec: Option<&str>) -> Result<SymbolId, String
         }
     };
     match &ws.ifaces[id as usize] {
-        Some(Iface::Function(sig)) if sig.params.is_empty() && sig.ret == Ty::Unit => Ok(id),
+        Some(Iface::Function(sig)) if sig.params.is_empty() && is_entry_return(&sig.ret) => Ok(id),
         Some(Iface::Function(_)) => Err(format!(
-            "the entry `{}` must take no parameters and return Unit",
+            "the entry `{}` must take no parameters and return Unit or Result<Unit, Text>",
             ws.qualified_name(id)
         )),
         _ => Err(format!("`{}` is not a function", ws.qualified_name(id))),
+    }
+}
+
+/// Whether an entry may return `ty`: `Unit` or `Result<Unit, Text>`.
+fn is_entry_return(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unit => true,
+        Ty::Result(ok, err) => **ok == Ty::Unit && **err == Ty::Text,
+        _ => false,
     }
 }
 

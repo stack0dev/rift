@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use rift::host::{Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use rift::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use rift::json;
 use rift::par::default_threads;
 use rift::store::{Located, PRELUDE_PATH, Workspace};
@@ -383,17 +383,22 @@ fn print_last_error(ws: &Workspace, path: &ErrorPath) {
     }
 }
 
-/// Reports the last `Err` of a run that ended normally with a nonzero exit status.
-/// Only `--json` reports it: a program that sets its own status has decided what its
+/// Reports a run that ended normally with a nonzero exit status, or with an entry that
+/// returned `Err`, as the `--json` object. Without `--json` the program decides what its
 /// stderr says.
-fn print_exit(ws: &Workspace, status: u8, path: &ErrorPath) {
+fn print_exit(ws: &Workspace, status: u8, returned_error: Option<&str>, path: Option<&ErrorPath>) {
     let mut out = String::from("{");
     let mut first = true;
     json::key(&mut out, &mut first, "ok");
     out.push_str("true");
     json::field_num(&mut out, &mut first, "exit_status", status);
-    json::key(&mut out, &mut first, "last_error");
-    out.push_str(&rift::report::last_error(ws, path).to_string());
+    if let Some(text) = returned_error {
+        json::field_str(&mut out, &mut first, "returned_error", text);
+    }
+    if let Some(path) = path {
+        json::key(&mut out, &mut first, "last_error");
+        out.push_str(&rift::report::last_error(ws, path).to_string());
+    }
     out.push('}');
     report!("{out}");
 }
@@ -471,7 +476,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 Ok(())
             };
             (
-                result.map(|_| host.exit_status()),
+                result.map(|value| (host.exit_status(), Returned::of_value(&value))),
                 error_path,
                 None,
                 flushed,
@@ -488,7 +493,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 Ok(())
             };
             (
-                result.map(|_| host.exit_status()),
+                result.map(|value| (host.exit_status(), Returned::of_value(&value))),
                 error_path,
                 host.recorded.take(),
                 flushed,
@@ -500,14 +505,29 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             entry: ws.qualified_name(entry),
             program: hash,
             entries,
+            returned: result.as_ref().ok().map(|(_, returned)| returned.clone()),
         };
         std::fs::write(path, write_trace(&trace))
             .map_err(|e| format!("cannot write `{path}`: {e}"))?;
     }
     match result {
-        Ok(status) => {
-            if let (true, true, Some(path)) = (status != 0, args.has("json"), &error_path) {
-                print_exit(&ws, status, path);
+        Ok((status, returned)) => {
+            // An entry that returns `Err` ends with status 1 unless the program set one.
+            let status = match (&returned, status) {
+                (Returned::Err(_), 0) => 1,
+                _ => status,
+            };
+            let as_json = args.has("json");
+            match returned.error() {
+                Some(text) if as_json => print_exit(&ws, status, Some(text), error_path.as_ref()),
+                // A person running the program sees its message and nothing more.
+                Some(text) => report!("{text}"),
+                None if as_json && status != 0 => {
+                    if let Some(path) = &error_path {
+                        print_exit(&ws, status, None, Some(path));
+                    }
+                }
+                None => {}
             }
             Ok(ExitCode::from(status))
         }

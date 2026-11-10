@@ -55,6 +55,7 @@ fn f64_text_reads_back_as_the_same_number() {
 fn trace_text_flags_match_the_decoded_contents() {
     let samples = ["", "abc", "éa", "日本語", "😀x", "a\0b"];
     let trace = Trace {
+        returned: None,
         entry: "t.main".into(),
         program: "review".into(),
         entries: samples

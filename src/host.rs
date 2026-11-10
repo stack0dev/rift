@@ -5,6 +5,9 @@
 //! that failed has `error` instead of `result`, so replay reproduces the failure:
 //! `{"effect":"random_below","args":[10],"result":7}`
 //! `{"effect":"random_below","args":[0],"error":"..."}`
+//!
+//! When the run ended normally, the header also has `returned`: what the entry
+//! returned, as `{"ok":true}` or `{"error":"text"}`. An older trace has no `returned`.
 
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -40,12 +43,58 @@ pub struct TraceEntry {
     pub result: Result<Value, String>,
 }
 
+/// What an entry returned: `Unit` or `Ok`, or `Err` with its text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Returned {
+    Ok,
+    Err(String),
+}
+
+impl Returned {
+    /// The result of an entry that returns `Unit` or `Result<Unit, Text>`.
+    pub fn of_value(value: &Value) -> Returned {
+        match value {
+            Value::Variant(1, Some(fields)) => Returned::Err(fields[0].as_text().to_string()),
+            _ => Returned::Ok,
+        }
+    }
+
+    /// The text for the `returned_error` field, or `None` for `Ok`.
+    pub fn error(&self) -> Option<&str> {
+        match self {
+            Returned::Ok => None,
+            Returned::Err(text) => Some(text),
+        }
+    }
+
+    pub fn to_json(&self) -> Json {
+        match self {
+            Returned::Ok => Json::Object(vec![("ok".into(), Json::Bool(true))]),
+            Returned::Err(text) => Json::Object(vec![("error".into(), Json::Str(text.clone()))]),
+        }
+    }
+
+    fn from_json(j: &Json) -> Result<Returned, String> {
+        match j {
+            Json::Object(f) => match f.as_slice() {
+                [(k, Json::Bool(true))] if k == "ok" => Ok(Returned::Ok),
+                [(k, Json::Str(text))] if k == "error" => Ok(Returned::Err(text.clone())),
+                _ => Err(format!("the trace header has a bad `returned`: {j}")),
+            },
+            _ => Err(format!("the trace header has a bad `returned`: {j}")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace {
     pub entry: String,
     /// Hash of the program source at record time.
     pub program: String,
     pub entries: Vec<TraceEntry>,
+    /// What the entry returned, when the run ended normally. `None` for a run that
+    /// stopped with a run-time error, and for a trace recorded before this was kept.
+    pub returned: Option<Returned>,
 }
 
 /// Performs real effects. Optionally records each one.
@@ -588,12 +637,16 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
 }
 
 pub fn write_trace(trace: &Trace) -> String {
-    let header = Json::Object(vec![
+    let mut header = vec![
         ("rift_trace".into(), Json::Num("1".into())),
         ("version".into(), Json::Str(crate::VERSION.into())),
         ("entry".into(), Json::Str(trace.entry.clone())),
         ("program".into(), Json::Str(trace.program.clone())),
-    ]);
+    ];
+    if let Some(returned) = &trace.returned {
+        header.push(("returned".into(), returned.to_json()));
+    }
+    let header = Json::Object(header);
     let mut out = format!("{header}\n");
     for e in &trace.entries {
         let line = Json::Object(vec![
@@ -628,6 +681,10 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
         entry: field(&header, "entry")?,
         program: field(&header, "program")?,
         entries: Vec::new(),
+        returned: header
+            .get("returned")
+            .map(Returned::from_json)
+            .transpose()?,
     };
     for (i, line) in lines.enumerate() {
         let j = json::parse(line).map_err(|e| format!("trace line {}: {e}", i + 2))?;

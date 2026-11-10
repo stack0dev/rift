@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::ast::Shape;
 use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
 use crate::diag::{is_error, is_lint};
-use crate::host::{Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use crate::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use crate::json::{self, Json};
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
@@ -1141,6 +1141,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
                     entry: ws.qualified_name(entry),
                     program: ws.program_hash(),
                     entries,
+                    returned: result.as_ref().ok().map(Returned::of_value),
                 };
                 recorded = Some(write_trace(&trace));
             }
@@ -1168,8 +1169,25 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
             f.push(("trace_omitted", n(trap.omitted)));
         }
     }
-    // The last `Err` explains a failed run, and a run that ends with a nonzero status.
-    if let Some(path) = error_path.filter(|_| result.is_err() || exit_status != 0) {
+    // An entry that returns `Err` ends with status 1 unless the program set one.
+    let returned_error = result
+        .as_ref()
+        .ok()
+        .map(Returned::of_value)
+        .and_then(|r| r.error().map(str::to_string));
+    let exit_status = if returned_error.is_some() && exit_status == 0 {
+        1
+    } else {
+        exit_status
+    };
+    if let Some(text) = returned_error {
+        f.push(("exit_status", n(exit_status)));
+        f.push(("returned_error", s(text)));
+        if let Some(path) = &error_path {
+            f.push(("last_error", report::last_error(&ws, path)));
+        }
+    } else if let Some(path) = error_path.filter(|_| result.is_err() || exit_status != 0) {
+        // The last `Err` explains a failed run, and a run that ends with a nonzero status.
         if result.is_ok() {
             f.push(("exit_status", n(exit_status)));
         }
@@ -1285,6 +1303,7 @@ fn behavior_of_trace(ws: &Workspace, path: &str, text: &str, max_steps: u64) -> 
     // A recorded effect error also stops the replay, with the same message.
     let recorded_stop = trace.entries.last().and_then(|e| e.result.clone().err());
     let total = trace.entries.len();
+    let recorded_returned = trace.returned.clone();
     let mut host = ReplayHost::new(std::io::sink(), trace);
     let limits = Limits {
         max_steps: Some(max_steps),
@@ -1301,7 +1320,18 @@ fn behavior_of_trace(ws: &Workspace, path: &str, text: &str, max_steps: u64) -> 
             f.push(("called", shown(&d.called)));
             Outcome::Different
         }
-        (Ok(_), None) => Outcome::Same,
+        (Ok(value), None) => {
+            let returned = Returned::of_value(value);
+            match recorded_returned {
+                Some(recorded) if recorded != returned => {
+                    f.push(("outcome", s(Outcome::Different.name())));
+                    f.push(("recorded_returned", recorded.to_json()));
+                    f.push(("returned", returned.to_json()));
+                    Outcome::Different
+                }
+                _ => Outcome::Same,
+            }
+        }
         (Err(trap), None)
             if host.matched() == total && recorded_stop.as_ref() == Some(&trap.message) =>
         {

@@ -71,6 +71,7 @@ fn eprint_write_failure_is_a_runtime_error_in_live_and_replay() {
     fs::write(
         &trace,
         write_trace(&Trace {
+            returned: None,
             entry: "t.main".into(),
             program: ws.program_hash(),
             entries: vec![TraceEntry {

@@ -193,7 +193,6 @@ fn assert_deep_positions(j: &Json) {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn an_entry_that_returns_ok_ends_with_status_zero_and_no_stderr() {
     let dir = project("ok", OK);
     for args in [&[][..], &["--json"][..]] {
@@ -205,7 +204,6 @@ fn an_entry_that_returns_ok_ends_with_status_zero_and_no_stderr() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn an_entry_that_returns_err_prints_the_text_to_stderr_and_ends_with_status_one() {
     let dir = project("err", ERR);
     let out = rift(&dir, &[]);
@@ -215,7 +213,6 @@ fn an_entry_that_returns_err_prints_the_text_to_stderr_and_ends_with_status_one(
 }
 
 #[test]
-#[ignore = "step 2"]
 fn a_status_the_program_set_is_kept_when_the_entry_returns_err() {
     let dir = project("status", STATUS);
     let out = rift(&dir, &[]);
@@ -225,7 +222,6 @@ fn a_status_the_program_set_is_kept_when_the_entry_returns_err() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn json_reports_the_returned_error_and_where_the_err_was_made() {
     let dir = project("json", DEEP);
     let out = rift(&dir, &["--json"]);
@@ -243,7 +239,6 @@ fn json_reports_the_returned_error_and_where_the_err_was_made() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn json_keeps_the_status_the_program_set() {
     let dir = project("json_status", STATUS);
     let out = rift(&dir, &["--json"]);
@@ -257,7 +252,6 @@ fn json_keeps_the_status_the_program_set() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn run_snapshot_reports_the_returned_error() {
     let r = run_snapshot(&request(DEEP), 1, &SharedOutput::default());
     assert_eq!(r.get("ok"), Some(&Json::Bool(true)), "{r}");
@@ -340,7 +334,6 @@ impl Drop for Session {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn rift_run_through_a_session_reports_the_returned_error() {
     let dir = project("mcp", DEEP);
     let mut s = Session::start(&dir);
@@ -352,7 +345,6 @@ fn rift_run_through_a_session_reports_the_returned_error() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn an_entry_named_with_entry_may_return_a_result() {
     let dir = project("named", JOB);
     let out = rift(&dir, &["--entry", "app.job"]);
@@ -370,7 +362,6 @@ fn an_entry_named_with_entry_may_return_a_result() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn other_entry_types_are_refused_with_the_new_message() {
     let cases = [
         ("Result<I64, Text>", "return Ok(1)"),
@@ -397,7 +388,6 @@ fn other_entry_types_are_refused_with_the_new_message() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn a_recorded_run_that_returns_err_replays_with_the_same_stderr_and_status() {
     let dir = project("replay", ERR);
     let trace = dir.join("run.trace");
@@ -411,7 +401,6 @@ fn a_recorded_run_that_returns_err_replays_with_the_same_stderr_and_status() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn the_trace_of_a_run_records_what_the_entry_returned() {
     for (src, expected) in [
         (OK, "{\"ok\":true}"),
@@ -429,7 +418,6 @@ fn the_trace_of_a_run_records_what_the_entry_returned() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn a_run_time_error_still_reports_as_before() {
     let dir = project("trap", TRAP);
     let out = rift(&dir, &[]);
@@ -501,7 +489,6 @@ fn outcome(report: &Json) -> &str {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn an_edit_that_turns_an_ok_run_into_an_err_run_is_a_difference() {
     let trace = record(OK);
     let edited = OK.replace("return Ok(())", "return Err(\"gone\")");
@@ -521,7 +508,6 @@ fn an_edit_that_turns_an_ok_run_into_an_err_run_is_a_difference() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn an_edit_that_changes_the_err_text_is_a_difference() {
     let trace = record(ERR);
     let edited = ERR.replace("no such file", "no such directory");
@@ -541,7 +527,6 @@ fn an_edit_that_changes_the_err_text_is_a_difference() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn a_replay_that_returns_the_recorded_result_is_the_same() {
     for src in [ERR, OK] {
         let trace = record(src);
@@ -551,7 +536,6 @@ fn a_replay_that_returns_the_recorded_result_is_the_same() {
 }
 
 #[test]
-#[ignore = "step 2"]
 fn a_trace_without_the_returned_record_is_never_a_difference_for_it() {
     let trace = without_returned(&record(OK));
     let edited = OK.replace("return Ok(())", "return Err(\"gone\")");

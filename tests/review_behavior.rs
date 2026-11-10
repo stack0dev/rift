@@ -29,6 +29,7 @@ fn record(src: &str) -> Trace {
     let mut host = LiveHost::new(&mut sink, true);
     vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).unwrap();
     Trace {
+        returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
         entries: host.recorded.take().unwrap(),
@@ -214,6 +215,7 @@ fn a_recorded_effect_error_that_repeats_is_the_same() {
     let mut host = LiveHost::new(&mut sink, true);
     assert!(vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).is_err());
     let trace = Trace {
+        returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
         entries: host.recorded.take().unwrap(),
@@ -547,6 +549,7 @@ fn two_file_trace(util: &str) -> (String, String) {
     let mut host = LiveHost::new(&mut sink, true);
     vm::run(&ws, entry(&ws), Vec::new(), &mut host, Limits::default()).unwrap();
     let trace = Trace {
+        returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
         entries: host.recorded.take().unwrap(),

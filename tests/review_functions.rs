@@ -169,6 +169,7 @@ fn agree_on_replay(ws: &Workspace, args: &[&str], input: &str, what: &str) -> Ou
         .with_input(input.to_string());
     let _ = run_with(ws, Native::Off, None, &mut host);
     let trace = Trace {
+        returned: None,
         entry: ws.qualified_name(entry),
         program: String::new(),
         entries: host.recorded.take().expect("the host records"),
@@ -396,6 +397,7 @@ fn record_and_replay(record: Native, replay: Native) {
     let mut host = LiveHost::new(&mut out, true);
     let (recorded, steps) = run_with(&ws, record, None, &mut host);
     let trace = Trace {
+        returned: None,
         entry: ws.qualified_name(entry),
         program: String::new(),
         entries: host.recorded.take().unwrap(),

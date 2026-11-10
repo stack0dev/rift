@@ -301,6 +301,7 @@ fn replay_returns_recorded_file_results_without_touching_files() {
     drop(host);
     std::fs::remove_file(&file).unwrap();
     let trace = Trace {
+        returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
         entries,

@@ -118,6 +118,7 @@ fn replay_read_line_flushes_the_prompt() {
     let mut host = ReplayHost::new(
         FlushFails,
         Trace {
+            returned: None,
             entry: "t.main".into(),
             program: String::new(),
             entries: vec![

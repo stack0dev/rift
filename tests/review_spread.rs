@@ -235,6 +235,7 @@ effects { io, random }
     let mut host = LiveHost::new(&mut out, true);
     vm::run(&ws, id, Vec::new(), &mut host, Limits::default()).unwrap();
     let trace = Trace {
+        returned: None,
         entry: "t.main".into(),
         program: ws.program_hash(),
         entries: host.recorded.take().unwrap(),
