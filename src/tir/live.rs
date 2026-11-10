@@ -12,7 +12,7 @@ use super::{Func, Val};
 pub struct Values(Vec<u64>);
 
 impl Values {
-    fn with_room(n: usize) -> Values {
+    pub(super) fn with_room(n: usize) -> Values {
         Values(vec![0; n.div_ceil(64)])
     }
 
@@ -21,12 +21,12 @@ impl Values {
         self.0[i / 64] & (1 << (i % 64)) != 0
     }
 
-    fn insert(&mut self, v: Val) {
+    pub(super) fn insert(&mut self, v: Val) {
         let i = v.0 as usize;
         self.0[i / 64] |= 1 << (i % 64);
     }
 
-    fn remove(&mut self, v: Val) {
+    pub(super) fn remove(&mut self, v: Val) {
         let i = v.0 as usize;
         self.0[i / 64] &= !(1 << (i % 64));
     }
@@ -45,9 +45,12 @@ impl Values {
     /// The values in the set, in order.
     pub fn iter(&self) -> impl Iterator<Item = Val> + '_ {
         self.0.iter().enumerate().flat_map(|(w, &bits)| {
-            (0..64)
-                .filter(move |b| bits & (1 << b) != 0)
-                .map(move |b| Val((w * 64 + b) as u32))
+            let mut rest = bits;
+            std::iter::from_fn(move || {
+                let b = (rest != 0).then(|| rest.trailing_zeros())?;
+                rest &= rest - 1;
+                Some(Val(w as u32 * 64 + b))
+            })
         })
     }
 }

@@ -15,9 +15,7 @@
 //! - Nothing is dropped on the way to a block that only stops the program
 //!   (`End::Stop`): the stop drops the frame's owned values.
 
-use std::collections::BTreeSet;
-
-use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, liveness};
+use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, Values, liveness};
 use crate::span::Span;
 
 /// Inserts `Dup` and `Drop` into `func`.
@@ -28,10 +26,7 @@ pub fn insert(func: &mut Func) {
     let live = liveness(func);
     let original = func.blocks.len();
     for b in 0..original {
-        let live_out: BTreeSet<Val> = live.live_out[b]
-            .iter()
-            .filter(|&v| func.kind(v) == Kind::Value)
-            .collect();
+        let live_out = &live.live_out[b];
         let entry_params = if b == 0 {
             func.params.clone()
         } else {
@@ -45,7 +40,7 @@ pub fn insert(func: &mut Func) {
                 end: End::Return(Val(0)),
             },
         );
-        let rebuilt = rewrite_block(func, block, &entry_params, &live_out);
+        let rebuilt = rewrite_block(func, block, &entry_params, live_out);
         func.blocks[b] = rebuilt;
         rewrite_edges(func, b, &live);
     }
@@ -53,36 +48,35 @@ pub fn insert(func: &mut Func) {
 
 /// Rewrites the instructions of one block: copies before taking uses of values used
 /// again, and drops after last borrows and unused definitions.
-fn rewrite_block(
-    func: &mut Func,
-    block: Block,
-    entry_params: &[Val],
-    live_out: &BTreeSet<Val>,
-) -> Block {
+fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: &Values) -> Block {
     let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
-    // The owned values read after the current point, starting with the end's.
+    // The values read after the current point, starting with the end's. Only owned
+    // values are asked for.
     let mut after = live_out.clone();
-    after.extend(block.end.uses().into_iter().filter(|&v| owned(func, v)));
+    for (v, _) in block.end.operands() {
+        after.insert(v);
+    }
     let mut out: Vec<Inst> = Vec::with_capacity(block.insts.len());
+    let mut distinct: Vec<Val> = Vec::new();
     for mut inst in block.insts.into_iter().rev() {
         let mut post = Vec::new();
-        if let Some(d) = inst.dst.filter(|&d| owned(func, d))
-            && !after.remove(&d)
-        {
-            post.push(drop(d, inst.span));
+        if let Some(d) = inst.dst.filter(|&d| owned(func, d)) {
+            if !after.contains(d) {
+                post.push(drop(d, inst.span));
+            }
+            after.remove(d);
         }
-        let operands: Vec<(Val, Use)> = inst
-            .op
-            .operands()
-            .into_iter()
-            .filter(|&(v, _)| owned(func, v))
-            .collect();
+        let mut operands = inst.op.operands();
+        operands.retain(|&(v, _)| owned(func, v));
         let mut pre = Vec::new();
-        let distinct: BTreeSet<Val> = operands.iter().map(|&(v, _)| v).collect();
-        for v in distinct {
+        distinct.clear();
+        distinct.extend(operands.iter().map(|&(v, _)| v));
+        distinct.sort_unstable();
+        distinct.dedup();
+        for &v in &distinct {
             let count = |how: Use| operands.iter().filter(|&&o| o == (v, how)).count();
             let (takes, borrows) = (count(Use::Take), count(Use::Borrow));
-            let later = after.contains(&v);
+            let later = after.contains(v);
             if takes == 0 {
                 if !later {
                     post.push(drop(v, inst.span));
@@ -115,7 +109,7 @@ fn rewrite_block(
     }
     let start = out.last().map_or(Span::default(), |i| i.span);
     for &p in block.params.iter().chain(entry_params).rev() {
-        if owned(func, p) && !after.contains(&p) {
+        if owned(func, p) && !after.contains(p) {
             out.push(drop(p, start));
         }
     }
@@ -131,13 +125,16 @@ fn rewrite_block(
 /// the block for a `Jump`, and in a new block for a side of a `Branch`.
 fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness) {
     let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
-    let held: BTreeSet<Val> = {
+    // The owned values live out of the block or read by its end, in order.
+    let held: Vec<Val> = {
         let block = &func.blocks[b];
-        let mut held: BTreeSet<Val> = live.live_out[b]
+        let mut held: Vec<Val> = live.live_out[b]
             .iter()
             .filter(|&v| owned(func, v))
             .collect();
         held.extend(block.end.uses().into_iter().filter(|&v| owned(func, v)));
+        held.sort_unstable();
+        held.dedup();
         held
     };
     let span = func.blocks[b]
