@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
-use crate::items::ViewMut;
+use crate::items::{View, ViewMut};
 use crate::json_value;
 use crate::native;
 use crate::span::Span;
@@ -700,8 +700,8 @@ pub(crate) fn call_extern(
                     .collect(),
             ))
         }
-        Builtin::ListContains => Ok(Value::Bool(args[0].as_list().iter().any(|v| v == args[1]))),
-        Builtin::ListIndexOf => Ok(match args[0].as_list().iter().position(|v| v == args[1]) {
+        Builtin::ListContains => Ok(Value::Bool(position(args[0].as_list(), &args[1]).is_some())),
+        Builtin::ListIndexOf => Ok(match position(args[0].as_list(), &args[1]) {
             Some(i) => Value::variant(0, vec![Value::Int(i as i64)]),
             None => Value::variant(1, Vec::new()),
         }),
@@ -781,20 +781,10 @@ pub(crate) fn call_extern(
             Ok(Value::Map(map))
         }
         Builtin::MapKeys => Ok(Value::List(
-            args[0]
-                .as_map()
-                .iter()
-                .map(|(k, _)| k.clone())
-                .collect::<Vec<_>>()
-                .into(),
+            args[0].as_map().iter().map(|(k, _)| k.clone()).collect(),
         )),
         Builtin::MapValues => Ok(Value::List(
-            args[0]
-                .as_map()
-                .iter()
-                .map(|(_, v)| v.clone())
-                .collect::<Vec<_>>()
-                .into(),
+            args[0].as_map().iter().map(|(_, v)| v.clone()).collect(),
         )),
         Builtin::ListConcat => {
             let second = args
@@ -876,13 +866,52 @@ pub(crate) fn shortened_trap(
 
 /// Sorts `list`, whose elements have type `t`, by `order`. The sort is stable.
 fn sort(ws: &Workspace, t: &Ty, list: &mut Items) {
-    match list.view_mut() {
-        ViewMut::Values(items) => items.sort_by(|a, b| order(ws, t, a, b)),
+    // A flat list sorts its words with the order `order` gives their values. Elements that
+    // order as equal there are the same bits, so an unstable sort gives the same list.
+    match (unnamed(ws, t), list.view_mut()) {
+        (_, ViewMut::Values(items)) => items.sort_by(|a, b| order(ws, t, a, b)),
+        (Ty::Int(IntKind::U64), ViewMut::Ints(words)) => words.sort_unstable_by_key(|&n| n as u64),
+        (Ty::Int(_), ViewMut::Ints(words)) => words.sort_unstable(),
+        (Ty::F64, ViewMut::F64s(words)) => words.sort_unstable_by(|x, y| f64_order(*x, *y)),
+        (Ty::Bool, ViewMut::Bools(words)) => {
+            let falses = words.iter().filter(|b| !**b).count();
+            words[..falses].fill(false);
+            words[falses..].fill(true);
+        }
         _ => {
             let mut items: Vec<Value> = list.iter().collect();
             items.sort_by(|a, b| order(ws, t, a, b));
             *list = Items::from(items);
         }
+    }
+}
+
+/// The type under the nominal types `t` names, if any.
+fn unnamed<'a>(ws: &'a Workspace, mut t: &'a Ty) -> &'a Ty {
+    while let Ty::Named(id, _) = t {
+        match &ws.ifaces[*id as usize] {
+            Some(Iface::Nominal { inner }) => t = inner,
+            _ => break,
+        }
+    }
+    t
+}
+
+/// -inf up to inf, with -0.0 before 0.0, then every NaN whatever its sign.
+fn f64_order(x: f64, y: f64) -> std::cmp::Ordering {
+    x.is_nan().cmp(&y.is_nan()).then(x.total_cmp(&y))
+}
+
+/// The position of the first element of `list` equal to `item`. A flat list compares
+/// words: integers by value, `F64` with `==` (a NaN equals nothing, `-0.0` equals `0.0`),
+/// as `Value`'s equality does.
+fn position(list: &Items, item: &Value) -> Option<usize> {
+    match (list.view(), item) {
+        (View::Values(items), item) => items.iter().position(|v| v == item),
+        (View::Ints(words), Value::Int(n)) => words.iter().position(|w| w == n),
+        (View::F64s(words), Value::F64(f)) => words.iter().position(|w| w == f),
+        (View::Bools(words), Value::Bool(b)) => words.iter().position(|w| w == b),
+        _ => list.iter().position(|v| v == *item),
     }
 }
 
@@ -892,11 +921,7 @@ fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
     match t {
         Ty::Int(IntKind::U64) => (a.as_int() as u64).cmp(&(b.as_int() as u64)),
         Ty::Int(_) => a.as_int().cmp(&b.as_int()),
-        // -inf up to inf, with -0.0 before 0.0, then every NaN whatever its sign.
-        Ty::F64 => {
-            let (x, y) = (a.as_f64(), b.as_f64());
-            x.is_nan().cmp(&y.is_nan()).then(x.total_cmp(&y))
-        }
+        Ty::F64 => f64_order(a.as_f64(), b.as_f64()),
         // UTF-8 byte order is code point order.
         Ty::Text => a.as_text().cmp(b.as_text()),
         Ty::Bool => a.as_bool().cmp(&b.as_bool()),
@@ -2557,8 +2582,8 @@ impl<'w, 'h> Machine<'w, 'h> {
             }
             Op::Trap(i) => return Err(self.cur.chunk.messages[i as usize].clone()),
             Op::MakeList(n) => {
-                let items: Vec<Value> = self.take_top(n as usize).collect();
-                self.push(Value::List(items.into()));
+                let items: Items = self.take_top(n as usize).collect();
+                self.push(Value::List(items));
             }
             Op::Index => self.index()?,
             Op::ErrMade => self.err_made(),

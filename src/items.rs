@@ -773,8 +773,37 @@ impl From<Vec<Value>> for Items {
 }
 
 impl FromIterator<Value> for Items {
+    /// As `From<Vec<Value>>`: a flat list when every element has the kind of the first,
+    /// else a list of values. The elements go straight into the list's own allocation.
     fn from_iter<I: IntoIterator<Item = Value>>(iter: I) -> Items {
-        Items::from(iter.into_iter().collect::<Vec<_>>())
+        let mut iter = iter.into_iter();
+        let Some(first) = iter.next() else {
+            return Items::new();
+        };
+        let (more, _) = iter.size_hint();
+        let mut items = Items::allocate(Kind::of(&first), more.saturating_add(1));
+        // SAFETY: the new allocation is unique with room for one element, and its kind
+        // was chosen to hold `first`.
+        unsafe {
+            items.write(0, first);
+            items.set_len(1);
+        }
+        for v in iter {
+            if !items.kind().holds(&v) {
+                // An element of another tag: the list was built from several at once,
+                // which is allowed to mix them, so this is not a checker bug.
+                items.make_values(1);
+            }
+            items.reserve(1);
+            let len = items.len();
+            // SAFETY: `reserve` left the handle unique with room for one more element,
+            // and the kind holds `v`.
+            unsafe {
+                items.write(len, v);
+                items.set_len(len + 1);
+            }
+        }
+        items
     }
 }
 
@@ -1289,6 +1318,20 @@ pub(crate) mod tests {
             Kind::Values
         );
         assert_eq!(Items::from(vec![Value::Unit]).kind(), Kind::Values);
+        // Built from several elements at once, a list may mix tags; it becomes values.
+        let collected: Items = [Value::Int(1), Value::Int(2), Value::text("a")]
+            .into_iter()
+            .collect();
+        assert_eq!(collected.kind(), Kind::Values);
+        assert_eq!(
+            collected.iter().collect::<Vec<_>>(),
+            [Value::Int(1), Value::Int(2), Value::text("a")]
+        );
+        let collected: Items = (0..100).map(|i| Value::F64(i as f64)).collect();
+        assert_eq!(collected.kind(), Kind::F64s);
+        assert_eq!(collected.get(99), Some(Value::F64(99.0)));
+        let collected: Items = std::iter::empty().collect();
+        assert_eq!(collected.kind(), Kind::Empty);
         let mut pushed = Items::new();
         pushed.push(Value::F64(0.5));
         assert_eq!(pushed.kind(), Kind::F64s);

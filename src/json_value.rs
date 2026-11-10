@@ -40,9 +40,7 @@ fn from_json(j: &Json) -> Value {
         Json::Str(s) => Value::variant(TEXT, vec![Value::text(s)]),
         Json::Array(items) => Value::variant(
             ARRAY,
-            vec![Value::List(
-                items.iter().map(from_json).collect::<Vec<_>>().into(),
-            )],
+            vec![Value::List(items.iter().map(from_json).collect())],
         ),
         Json::Object(fields) => {
             let mut map = Map::default();

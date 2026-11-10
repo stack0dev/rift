@@ -13,7 +13,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, Json};
-use crate::value::{Key, Map, Value};
+use crate::value::{Items, Key, Map, Value};
 
 pub trait Host {
     /// Performs one effect. An `Err` stops the program with that message.
@@ -201,13 +201,7 @@ impl<W: Write> LiveHost<W> {
                 self.exit_status = exit_status(status)?;
                 Value::Unit
             }
-            "program_args" => Value::List(
-                self.args
-                    .iter()
-                    .map(|a| Value::text(a))
-                    .collect::<Vec<_>>()
-                    .into(),
-            ),
+            "program_args" => Value::List(self.args.iter().map(|a| Value::text(a)).collect()),
             "env_get" => match std::env::var(args[0].as_text()) {
                 Ok(v) => some(Value::text(&v)),
                 Err(_) => none(),
@@ -325,13 +319,7 @@ fn list_dir(path: &str) -> std::io::Result<Value> {
         names.push(name.to_string());
     }
     names.sort();
-    Ok(Value::List(
-        names
-            .iter()
-            .map(|n| Value::text(n))
-            .collect::<Vec<_>>()
-            .into(),
-    ))
+    Ok(Value::List(names.iter().map(|n| Value::text(n)).collect()))
 }
 
 /// Runs a program to completion with no standard input and returns a `ProcessOutput`
@@ -600,8 +588,7 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                 items
                     .iter()
                     .map(decode_value)
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into(),
+                    .collect::<Result<Items, _>>()?,
             ),
             [(k, Json::Array(pairs))] if k == "map" => {
                 let mut map = Map::default();
