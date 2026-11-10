@@ -58,19 +58,30 @@ impl Display for Func {
                 writeln!(f, "b{i}({}):", params.join(", "))?;
             }
             for inst in &b.insts {
-                let mut line = format!("  {}", self.inst(inst));
-                let (l, c) = line_col(&self.text, inst.span.start);
-                let pad = POSITION_COLUMN.saturating_sub(line.chars().count()).max(1);
-                let _ = write!(line, "{:pad$}; {l}:{c}", "");
-                writeln!(f, "{line}")?;
+                writeln!(f, "{}", self.positioned(self.inst(inst), inst.span))?;
             }
-            writeln!(f, "  {}", end(&b.end))?;
+            match &b.end {
+                End::Stop { message, span } => {
+                    writeln!(f, "{}", self.positioned(format!("stop {message:?}"), *span))?
+                }
+                e => writeln!(f, "  {}", end(e))?,
+            }
         }
         Ok(())
     }
 }
 
 impl Func {
+    /// One line of an instruction or a stop, indented, with the line and column of
+    /// `span`.
+    fn positioned(&self, text: String, span: crate::span::Span) -> String {
+        let mut line = format!("  {text}");
+        let (l, c) = line_col(&self.text, span.start);
+        let pad = POSITION_COLUMN.saturating_sub(line.chars().count()).max(1);
+        let _ = write!(line, "{:pad$}; {l}:{c}", "");
+        line
+    }
+
     /// One instruction without its position.
     fn inst(&self, inst: &Inst) -> String {
         let op = match &inst.op {
@@ -113,6 +124,27 @@ impl Func {
             Op::ListLen { list } => format!("len {list}"),
             Op::Concat { a, b } => format!("concat {a}, {b}"),
             Op::CompareText { rel, a, b } => format!("{}.Text {a}, {b}", relation(*rel)),
+            Op::CompareValue { rel, a, b } => format!("{}.Value {a}, {b}", relation(*rel)),
+            Op::MakeRecord { fields } => format!("record [{}]", list(fields)),
+            Op::Field { record, index } => format!("field {record}, {index}"),
+            Op::TakeField { record, index } => format!("take_field {record}, {index}"),
+            Op::UpdateRecord {
+                base,
+                values,
+                positions,
+            } => {
+                let writes: Vec<String> = positions
+                    .iter()
+                    .zip(values)
+                    .map(|(p, v)| format!("{p}: {v}"))
+                    .collect();
+                format!("update {base} [{}]", writes.join(", "))
+            }
+            Op::MakeVariant { tag, values } => format!("variant {tag} [{}]", list(values)),
+            Op::TagIs { a, tag } => format!("tag_is {a}, {tag}"),
+            Op::Payload { a, index } => format!("payload {a}, {index}"),
+            Op::ErrMade { a } => format!("err_made {a}"),
+            Op::ErrPassed { a } => format!("err_passed {a}"),
         };
         match inst.dst {
             Some(d) => format!("{d} = {op}"),
@@ -181,5 +213,6 @@ fn end(e: &End) -> String {
             format!("branch {cond}, {}, {}", target(then), target(els))
         }
         End::Return(v) => format!("return {v}"),
+        End::Stop { message, .. } => format!("stop {message:?}"),
     }
 }

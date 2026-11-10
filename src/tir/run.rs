@@ -683,6 +683,7 @@ fn translate<'w>(
                     a: owned_of(*a),
                     b: owned_of(*b),
                 },
+                op => unimplemented!("the typed interpreter does not run {op:?} yet"),
             };
             code.ins.push(ins);
             code.spans.push(span);
@@ -697,6 +698,7 @@ fn translate<'w>(
             }
         };
         let ins = match &b.end {
+            End::Stop { .. } => unimplemented!("the typed interpreter does not stop yet"),
             End::Return(v) => Ins::Return(places[v.0 as usize]),
             End::Jump(t) => {
                 let (moves, len, parallel) = moves_of(&mut code, t);

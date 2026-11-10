@@ -44,8 +44,8 @@ pub enum Kind {
     F64,
     Bool,
     Unit,
-    /// An owned value: text, a list, a map, or a number boxed as a `Value`. See the
-    /// ownership rule above.
+    /// An owned value: text, a list, a map, a record, a case of a union, `Option`, or
+    /// `Result`, or a number boxed as a `Value`. See the ownership rule above.
     Value,
 }
 
@@ -77,7 +77,8 @@ pub struct Func {
     /// The prelude functions the runtime implements that `Op::CallExtern` calls, each
     /// once, in the order of their first call.
     pub externs: Vec<Callee>,
-    /// The constants of `Op::ConstValue`: text literals.
+    /// The constants of `Op::ConstValue`: text literals, and the values `match`
+    /// patterns compare with.
     pub values: Vec<Value>,
     /// The definition's text. Spans index it, and the printer shows the line and column
     /// of each instruction within it.
@@ -215,6 +216,62 @@ pub enum Op {
         a: Val,
         b: Val,
     },
+    /// Defines whether `a rel b` holds on two owned values of the same type, by
+    /// `Value`'s `==`. `rel` is `Eq` or `Ne`.
+    CompareValue {
+        rel: Rel,
+        a: Val,
+        b: Val,
+    },
+    /// Defines a record of `fields`, in declaration order.
+    MakeRecord {
+        fields: Vec<Val>,
+    },
+    /// Defines a copy of field `index` of `record`.
+    Field {
+        record: Val,
+        index: u16,
+    },
+    /// Defines field `index` of `record`, moved out when the record has one reference,
+    /// which leaves `Unit` in the field, else a copy: the bytecode's `TakeField`.
+    /// Lowering puts it only where the bytecode does, and only when no other variable
+    /// holds the record, so nothing reads the field before the record is given up or
+    /// the field is written again.
+    TakeField {
+        record: Val,
+        index: u16,
+    },
+    /// Defines `base` with `values[i]` written at field `positions[i]`: `base` itself,
+    /// changed in place, when it has one reference, else a copy.
+    UpdateRecord {
+        base: Val,
+        values: Vec<Val>,
+        positions: Box<[u16]>,
+    },
+    /// Defines the case `tag` of a union, `Option`, or `Result` with `values`.
+    MakeVariant {
+        tag: u16,
+        values: Vec<Val>,
+    },
+    /// Defines whether the case `a` has tag `tag`.
+    TagIs {
+        a: Val,
+        tag: u16,
+    },
+    /// Defines a copy of value `index` of the case `a`.
+    Payload {
+        a: Val,
+        index: u16,
+    },
+    /// The `Err` `a` was made here: the run's last `Err` path starts again at this
+    /// instruction.
+    ErrMade {
+        a: Val,
+    },
+    /// A `?` here returns the `Err` `a`: the run's last `Err` path gets this position.
+    ErrPassed {
+        a: Val,
+    },
     /// Counts one step. Stops the program when the run is out of steps. Placed where the
     /// bytecode interpreter counts: before every call and at every jump back to the
     /// start of a loop.
@@ -247,6 +304,13 @@ pub enum End {
         els: Target,
     },
     Return(Val),
+    /// Stops the program with the run-time error `message` at `span`: the bytecode's
+    /// `Trap`, after the last arm of a `match`. The end gives up nothing; the frame's
+    /// owned values are dropped as at every other stop.
+    Stop {
+        message: Box<str>,
+        span: Span,
+    },
 }
 
 /// A jump's destination and the arguments for its parameters.
@@ -351,12 +415,19 @@ impl Op {
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
             | Op::Concat { a, b }
-            | Op::CompareText { a, b, .. } => vec![(*a, Borrow), (*b, Borrow)],
+            | Op::CompareText { a, b, .. }
+            | Op::CompareValue { a, b, .. } => vec![(*a, Borrow), (*b, Borrow)],
             Op::IntNeg { a, .. }
             | Op::F64Neg { a }
             | Op::Not { a }
             | Op::Dup { a }
-            | Op::Box { a } => vec![(*a, Borrow)],
+            | Op::Box { a }
+            | Op::TagIs { a, .. }
+            | Op::Payload { a, .. }
+            | Op::ErrMade { a }
+            | Op::ErrPassed { a }
+            | Op::Field { record: a, .. }
+            | Op::TakeField { record: a, .. } => vec![(*a, Borrow)],
             Op::Check { cond, .. } => vec![(*cond, Borrow)],
             Op::Index { list, index } => vec![(*list, Borrow), (*index, Borrow)],
             Op::ListLen { list } => vec![(*list, Borrow)],
@@ -364,7 +435,13 @@ impl Op {
             Op::Call { args, .. }
             | Op::CallBuiltin { args, .. }
             | Op::CallExtern { args, .. }
-            | Op::MakeList { items: args } => args.iter().map(|&a| (a, Take)).collect(),
+            | Op::MakeList { items: args }
+            | Op::MakeRecord { fields: args }
+            | Op::MakeVariant { values: args, .. } => args.iter().map(|&a| (a, Take)).collect(),
+            Op::UpdateRecord { base, values, .. } => std::iter::once(base)
+                .chain(values)
+                .map(|&a| (a, Take))
+                .collect(),
         }
     }
 }
@@ -375,7 +452,7 @@ impl End {
         match self {
             End::Jump(t) => vec![t],
             End::Branch { then, els, .. } => vec![then, els],
-            End::Return(_) => Vec::new(),
+            End::Return(_) | End::Stop { .. } => Vec::new(),
         }
     }
 
@@ -387,12 +464,13 @@ impl End {
 
     /// The ownership table of block ends, in the order of `uses`: a branch borrows its
     /// condition, and `Return` and each jump argument take their value. Only one target
-    /// of a branch runs, so its arguments are taken on that path only.
+    /// of a branch runs, so its arguments are taken on that path only. `Stop` reads
+    /// nothing.
     pub fn operands(&self) -> Vec<(Val, Use)> {
         let mut out = match self {
             End::Branch { cond, .. } => vec![(*cond, Use::Borrow)],
             End::Return(v) => vec![(*v, Use::Take)],
-            End::Jump(_) => Vec::new(),
+            End::Jump(_) | End::Stop { .. } => Vec::new(),
         };
         for t in self.targets() {
             out.extend(t.args.iter().map(|&a| (a, Use::Take)));

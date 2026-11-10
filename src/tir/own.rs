@@ -12,6 +12,8 @@
 //! - A value that is live at the end of a block but not at the start of a successor is
 //!   dropped on the way there. A jump argument that the successor also reads gets a
 //!   `Dup`. When a branch's side needs either, the side gets a new block for them.
+//! - Nothing is dropped on the way to a block that only stops the program
+//!   (`End::Stop`): the stop drops the frame's owned values.
 
 use std::collections::BTreeSet;
 
@@ -146,6 +148,10 @@ fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness) {
     let is_branch = matches!(func.blocks[b].end, End::Branch { .. });
     for (side, t) in targets.into_iter().enumerate() {
         let to = t.block.0 as usize;
+        let target = &func.blocks[to];
+        if matches!(target.end, End::Stop { .. }) && target.insts.is_empty() {
+            continue;
+        }
         let mut actions = Vec::new();
         let mut args = t.args.clone();
         for (i, &a) in t.args.iter().enumerate() {
@@ -219,7 +225,12 @@ fn replace_take(op: &mut Op, v: Val, copy: Val) {
         Op::Call { args, .. }
         | Op::CallBuiltin { args, .. }
         | Op::CallExtern { args, .. }
-        | Op::MakeList { items: args } => args.iter_mut().find(|a| **a == v),
+        | Op::MakeList { items: args }
+        | Op::MakeRecord { fields: args }
+        | Op::MakeVariant { values: args, .. } => args.iter_mut().find(|a| **a == v),
+        Op::UpdateRecord { base, values, .. } => std::iter::once(base)
+            .chain(values.iter_mut())
+            .find(|a| **a == v),
         _ => None,
     };
     match slot {

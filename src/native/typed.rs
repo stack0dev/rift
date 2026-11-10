@@ -237,10 +237,18 @@ fn number_graphs(graph: &[&Func]) -> HashSet<SymbolId> {
 }
 
 /// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, `Unit`, or an
-/// owned value, and at most eight arguments go in each kind of register, where an owned
-/// argument takes an integer register. A function with another integer kind runs in the
-/// typed interpreter.
+/// owned value, at most eight arguments go in each kind of register, where an owned
+/// argument takes an integer register, and it holds no instruction on records, cases,
+/// or the `Err` path (`needs_interpreter`) and no `End::Stop`. Those have no machine
+/// code yet (plan 045). A function with another integer kind or with one of those
+/// instructions runs in the typed interpreter.
 fn fits(f: &Func) -> bool {
+    let shapes = f.blocks.iter().any(|b| {
+        matches!(b.end, End::Stop { .. }) || b.insts.iter().any(|i| needs_interpreter(&i.op))
+    });
+    if shapes {
+        return false;
+    }
     let kinds = f.kinds.iter().all(|k| {
         matches!(
             k,
@@ -254,6 +262,25 @@ fn fits(f: &Func) -> bool {
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
     kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+}
+
+/// Whether `op` runs only in the typed interpreter: the instructions on records, cases of
+/// a union, `Option`, or `Result`, comparisons of owned values other than text, and the
+/// `Err` path.
+fn needs_interpreter(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::CompareValue { .. }
+            | Op::MakeRecord { .. }
+            | Op::Field { .. }
+            | Op::TakeField { .. }
+            | Op::UpdateRecord { .. }
+            | Op::MakeVariant { .. }
+            | Op::TagIs { .. }
+            | Op::Payload { .. }
+            | Op::ErrMade { .. }
+            | Op::ErrPassed { .. }
+    )
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
@@ -967,6 +994,18 @@ impl<'g> FnGen<'g> {
                 self.call_status(typed_rt::compare_text_address());
                 self.write_x(out(), X(1));
             }
+            Op::CompareValue { .. }
+            | Op::MakeRecord { .. }
+            | Op::Field { .. }
+            | Op::TakeField { .. }
+            | Op::UpdateRecord { .. }
+            | Op::MakeVariant { .. }
+            | Op::TagIs { .. }
+            | Op::Payload { .. }
+            | Op::ErrMade { .. }
+            | Op::ErrPassed { .. } => {
+                unreachable!("`fits` refuses a function that holds {:?}", inst.op)
+            }
         }
     }
 
@@ -1223,6 +1262,7 @@ impl<'g> FnGen<'g> {
                 }
                 self.a.b(self.epilogue);
             }
+            End::Stop { .. } => unreachable!("`fits` refuses a function that holds a stop"),
             End::Jump(t) => {
                 self.pass(t);
                 if t.block.0 as usize != next {

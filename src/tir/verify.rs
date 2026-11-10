@@ -85,8 +85,10 @@ pub fn verify(func: &Func) -> Result<(), String> {
 /// Checks the ownership rule of the typed form (`Op::operands`, `End::operands`): every
 /// owned value, on every path from its definition, is given up exactly once, and is not
 /// used after that. A block's owned values must be the same on every path into it, so
-/// a value given up on one path to a join only is an error. Each error names the
-/// function, the value, and a path from the entry.
+/// a value given up on one path to a join only is an error. A block that holds only a
+/// `Stop` accepts any set: the program stops there, and the frame's owned values are
+/// dropped with it. Each error names the function, the value, and a path from the
+/// entry.
 fn ownership(func: &Func) -> Result<(), String> {
     let owned = |v: Val| func.kind(v) == Kind::Value;
     let n = func.blocks.len();
@@ -154,12 +156,15 @@ fn ownership(func: &Func) -> Result<(), String> {
                 }
             }
             let to = t.block.0 as usize;
+            // A block that only stops reads none of the values it is reached with.
+            let stops =
+                matches!(func.blocks[to].end, End::Stop { .. }) && func.blocks[to].insts.is_empty();
             match &at_start[to] {
                 None => {
                     at_start[to] = Some(out);
                     came_from[to] = Some(b);
                 }
-                Some(before) if *before == out => {}
+                Some(before) if *before == out || stops => {}
                 Some(before) => {
                     let v = *before
                         .symmetric_difference(&out)
@@ -440,7 +445,9 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         }
         Op::Compare { kind: k, rel, a, b } => {
             if *k == Kind::Value {
-                return Err("owned values are compared with `CompareText`".into());
+                return Err(
+                    "owned values are compared with `CompareText` or `CompareValue`".into(),
+                );
             }
             if matches!(k, Kind::Bool | Kind::Unit) && !matches!(rel, Rel::Eq | Rel::Ne) {
                 return Err(format!("{k} values are not ordered"));
@@ -510,6 +517,50 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*a, Kind::Value)?;
             expect(*b, Kind::Value)?;
             Some(Kind::Bool)
+        }
+        Op::CompareValue { rel, a, b } => {
+            if !matches!(rel, Rel::Eq | Rel::Ne) {
+                return Err("owned values other than text are not ordered".into());
+            }
+            expect(*a, Kind::Value)?;
+            expect(*b, Kind::Value)?;
+            Some(Kind::Bool)
+        }
+        Op::MakeRecord { fields: values } | Op::MakeVariant { values, .. } => {
+            for &v in values {
+                expect(v, Kind::Value)?;
+            }
+            Some(Kind::Value)
+        }
+        Op::Field { record: a, .. } | Op::TakeField { record: a, .. } | Op::Payload { a, .. } => {
+            expect(*a, Kind::Value)?;
+            Some(Kind::Value)
+        }
+        Op::UpdateRecord {
+            base,
+            values,
+            positions,
+        } => {
+            if values.len() != positions.len() {
+                return Err(format!(
+                    "a record update writes {} values at {} positions",
+                    values.len(),
+                    positions.len()
+                ));
+            }
+            expect(*base, Kind::Value)?;
+            for &v in values {
+                expect(v, Kind::Value)?;
+            }
+            Some(Kind::Value)
+        }
+        Op::TagIs { a, .. } => {
+            expect(*a, Kind::Value)?;
+            Some(Kind::Bool)
+        }
+        Op::ErrMade { a } | Op::ErrPassed { a } => {
+            expect(*a, Kind::Value)?;
+            None
         }
         Op::CallBuiltin { builtin, args } => {
             check_builtin(*builtin, args, &expect)?;
@@ -1004,6 +1055,163 @@ b3(v5: I64):
             b: Val(0),
         };
         fails(&f, "owned values are compared with `CompareText`");
+    }
+
+    /// `f(v0: Value, v1: Value) -> Value`: makes a record of `v0` and `v1`, reads the
+    /// tag of the case `v0`, and on its tag 1 reads its first value; else it stops.
+    fn shaped() -> Func {
+        func(
+            &[0, 1],
+            VALUE,
+            vec![VALUE, VALUE, VALUE, Kind::Bool, VALUE, VALUE],
+            vec![
+                block(
+                    &[],
+                    vec![
+                        inst(Some(5), Op::Dup { a: Val(0) }),
+                        inst(
+                            Some(2),
+                            Op::MakeRecord {
+                                fields: vec![Val(5), Val(1)],
+                            },
+                        ),
+                        inst(Some(3), Op::TagIs { a: Val(0), tag: 1 }),
+                    ],
+                    branch(3, (1, vec![]), (2, vec![])),
+                ),
+                block(
+                    &[],
+                    vec![
+                        inst(
+                            Some(4),
+                            Op::Payload {
+                                a: Val(0),
+                                index: 0,
+                            },
+                        ),
+                        inst(None, Op::Drop { a: Val(0) }),
+                        inst(None, Op::Drop { a: Val(2) }),
+                    ],
+                    End::Return(Val(4)),
+                ),
+                block(
+                    &[],
+                    vec![],
+                    End::Stop {
+                        message: "no `match` arm matched".into(),
+                        span: Span::default(),
+                    },
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_function_with_records_cases_and_a_stop_passes() {
+        assert_eq!(verify(&shaped()), Ok(()));
+    }
+
+    #[test]
+    fn a_record_field_used_after_the_record_took_it_fails() {
+        let mut f = shaped();
+        // v1 is taken by the record, then read again.
+        f.kinds.push(Kind::Bool);
+        f.blocks[0].insts.push(inst(
+            Some(6),
+            Op::CompareValue {
+                rel: Rel::Eq,
+                a: Val(1),
+                b: Val(2),
+            },
+        ));
+        fails(
+            &f,
+            "in `t.f`, v1 is used after it is given up, at b0, instruction 3, on the path b0",
+        );
+    }
+
+    #[test]
+    fn a_payload_that_is_never_given_up_fails() {
+        let mut f = shaped();
+        f.kinds.push(VALUE);
+        f.blocks[1].insts.insert(
+            1,
+            inst(
+                Some(6),
+                Op::Payload {
+                    a: Val(0),
+                    index: 0,
+                },
+            ),
+        );
+        fails(&f, "in `t.f`, v6 is never given up, on the path b0 -> b1");
+    }
+
+    #[test]
+    fn a_value_dropped_before_a_stop_and_dropped_again_fails() {
+        let mut f = shaped();
+        f.blocks[2].insts = vec![
+            inst(None, Op::Drop { a: Val(2) }),
+            inst(None, Op::Drop { a: Val(2) }),
+        ];
+        fails(
+            &f,
+            "in `t.f`, v2 is used after it is given up, at b2, instruction 1, on the path b0 -> b2",
+        );
+    }
+
+    #[test]
+    fn a_stop_reached_with_different_owned_values_passes_but_a_block_that_reads_them_fails() {
+        // b2 stops; one jump to it owns v0 and v2, the other v0 alone.
+        let mut f = shaped();
+        f.kinds.push(Kind::Bool);
+        f.blocks[1]
+            .insts
+            .insert(0, inst(Some(6), Op::TagIs { a: Val(0), tag: 0 }));
+        let ret = std::mem::replace(&mut f.blocks[1].end, branch(6, (3, vec![]), (2, vec![])));
+        let rest = f.blocks[1].insts.split_off(1);
+        f.blocks[1].insts.push(inst(None, Op::Drop { a: Val(2) }));
+        f.blocks.push(block(&[], rest, ret));
+        // b3 drops v2 again; take it out of `rest`.
+        f.blocks[3].insts.retain(|i| i.op != Op::Drop { a: Val(2) });
+        assert_eq!(verify(&f), Ok(()));
+        f.blocks[2].insts.push(inst(None, Op::Drop { a: Val(0) }));
+        fails(
+            &f,
+            "v2 is owned on the jump from b0 to b2 but not on the jump from b1",
+        );
+    }
+
+    #[test]
+    fn an_ordered_compare_of_owned_values_fails() {
+        let mut f = shaped();
+        f.blocks[0].insts[2].op = Op::CompareValue {
+            rel: Rel::Lt,
+            a: Val(0),
+            b: Val(2),
+        };
+        fails(&f, "owned values other than text are not ordered");
+    }
+
+    #[test]
+    fn the_printed_form_shows_records_cases_and_stops() {
+        assert_eq!(
+            shaped().to_string(),
+            "func t.f(v0: Value, v1: Value) -> Value
+b0:
+  v5 = dup v0                   ; 1:1
+  v2 = record [v5, v1]          ; 1:1
+  v3 = tag_is v0, 1             ; 1:1
+  branch v3, b1(), b2()
+b1:
+  v4 = payload v0, 0            ; 1:1
+  drop v0                       ; 1:1
+  drop v2                       ; 1:1
+  return v4
+b2:
+  stop \"no `match` arm matched\" ; 1:1
+"
+        );
     }
 
     #[test]
