@@ -1025,8 +1025,9 @@ pub struct Machine<'w, 'h> {
     loops: bool,
     /// Whether every function runs as machine code.
     functions: bool,
-    /// How machine code stopped, for `run` to report.
-    native_exit: Option<NativeExit>,
+    /// How machine code stopped, for `run` to report. Boxed, so it adds one word to
+    /// `Machine`, which the interpreter loop uses on every instruction.
+    native_exit: Option<Box<NativeExit>>,
     /// How each prelude function runs, found the first time it is called.
     externs: Vec<Option<Extern>>,
     /// Each function's bytecode, found in the store the first time it is called.
@@ -1281,12 +1282,12 @@ impl<'w, 'h> Machine<'w, 'h> {
 
     /// Records how machine code stopped. Only the runtime functions call it.
     pub(crate) fn set_native_exit(&mut self, exit: NativeExit) {
-        self.native_exit = Some(exit);
+        self.native_exit = Some(Box::new(exit));
     }
 
     /// How machine code stopped, taken out.
     pub(crate) fn take_native_exit(&mut self) -> Option<NativeExit> {
-        self.native_exit.take()
+        self.native_exit.take().map(|exit| *exit)
     }
 
     /// The chunk of the current frame. Plan 033's machine code and tests that run a
@@ -1338,6 +1339,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// pass ran in the interpreter; the rest run as native code when the loop has it.
     /// Native code stops before any instruction that would stop the program, and the
     /// interpreter then runs that instruction. Plan 033 uses it.
+    #[inline(always)]
     pub fn jump_native(&mut self, target: u32) -> Result<(), String> {
         self.count_step()?;
         self.cur.pc = target as usize;
