@@ -20,8 +20,18 @@ type Live<'a> = BTreeSet<&'a str>;
 /// The variable reads in `f` after which no path reads the variable again before it is
 /// written. Reads in `ensures` clauses are not included.
 pub fn last_reads(f: &FnDef, ann: &Annotations) -> HashSet<ExprId> {
+    last_uses(f, ann).0
+}
+
+/// The captures in `f` after which no path reads the variable again before it is
+/// written, as the function value's id and the captured name.
+pub fn last_captures(f: &FnDef, ann: &Annotations) -> HashSet<(ExprId, Box<str>)> {
+    last_uses(f, ann).1
+}
+
+fn last_uses(f: &FnDef, ann: &Annotations) -> (HashSet<ExprId>, HashSet<(ExprId, Box<str>)>) {
     let Some(body) = &f.body else {
-        return HashSet::new();
+        return (HashSet::new(), HashSet::new());
     };
     let mut a = Analysis::new(f, ann);
     // `ensures` reads the parameters after `return`, so they stay live there.
@@ -37,7 +47,7 @@ pub fn last_reads(f: &FnDef, ann: &Annotations) -> HashSet<ExprId> {
     for &r in f.requires.iter().rev() {
         live = a.expr(r, live);
     }
-    a.last
+    (a.last, a.last_captures)
 }
 
 /// Whether the record a record update copies is evaluated after its written fields
@@ -53,9 +63,22 @@ pub fn record_base_last(f: &FnDef, ann: &Annotations, base: ExprId) -> bool {
 /// The last reads in the body of a function value written in `f`. Its parameters and
 /// captures are its own locals, and nothing is live when it returns.
 pub fn last_reads_in(f: &FnDef, ann: &Annotations, body: &Block) -> HashSet<ExprId> {
+    last_uses_in(f, ann, body).0
+}
+
+/// The last captures in the body of a function value written in `f`.
+pub fn last_captures_in(f: &FnDef, ann: &Annotations, body: &Block) -> HashSet<(ExprId, Box<str>)> {
+    last_uses_in(f, ann, body).1
+}
+
+fn last_uses_in(
+    f: &FnDef,
+    ann: &Annotations,
+    body: &Block,
+) -> (HashSet<ExprId>, HashSet<(ExprId, Box<str>)>) {
     let mut a = Analysis::new(f, ann);
     a.block(body, Live::new());
-    a.last
+    (a.last, a.last_captures)
 }
 
 struct LoopEdges<'a> {
@@ -74,6 +97,8 @@ struct Analysis<'a> {
     /// Whether to record last reads. Off while a loop is still settling.
     record: bool,
     last: HashSet<ExprId>,
+    /// Captures that are the last read of the variable, by function value and name.
+    last_captures: HashSet<(ExprId, Box<str>)>,
     /// The last settled head of each loop, by the loop's start offset. An enclosing
     /// loop's live sets only grow while it settles, so an inner loop can start from its
     /// previous result instead of from scratch; nested loops then cost no more than
@@ -90,6 +115,7 @@ impl<'a> Analysis<'a> {
             at_return: Live::new(),
             record: true,
             last: HashSet::new(),
+            last_captures: HashSet::new(),
             heads: HashMap::new(),
         }
     }
@@ -267,6 +293,13 @@ impl<'a> Analysis<'a> {
             ExprKind::Lambda(_) => {
                 let mut live = out;
                 if let Some(names) = self.ann.captures.get(&id.0) {
+                    for n in names {
+                        // A capture of a name that is not live after the function value
+                        // is the last read of it. The set holds a name once.
+                        if !live.contains(&**n) && self.record {
+                            self.last_captures.insert((id, n.clone()));
+                        }
+                    }
                     live.extend(names.iter().map(|n| &**n));
                 }
                 live

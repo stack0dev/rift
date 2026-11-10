@@ -247,6 +247,8 @@ struct Gen<'a> {
     last_reads: std::collections::HashSet<ExprId>,
     /// Field reads that move the field out of a local record; see `liveness::field_takes`.
     field_takes: std::collections::HashSet<ExprId>,
+    /// Captures after which the variable is not read again; see `liveness::last_captures`.
+    last_captures: std::collections::HashSet<(ExprId, Box<str>)>,
     /// The definition's function values compiled so far.
     lambdas: Vec<Chunk>,
     /// The furthest position a jump targets so far. Instructions are not merged across
@@ -293,6 +295,7 @@ pub fn compile(
     let last_reads = liveness::last_reads(f, ann);
     let field_takes = liveness::field_takes(f, ann, &last_reads);
     let mut g = Gen::new(symbol, f, ann, text, is_extern, last_reads, field_takes);
+    g.last_captures = liveness::last_captures(f, ann);
     for (p, _) in &f.params {
         g.declare(&p.text, false);
     }
@@ -359,6 +362,7 @@ impl<'a> Gen<'a> {
             loops: Vec::new(),
             last_reads,
             field_takes,
+            last_captures: std::collections::HashSet::new(),
             lambdas: Vec::new(),
             labels: 0,
         }
@@ -384,7 +388,14 @@ impl<'a> Gen<'a> {
         let captures: &'a [Box<str>] = self.ann.captures.get(&id.0).map_or(&[], Vec::as_slice);
         for c in captures {
             let slot = self.slot(c);
-            self.emit(Op::Load(slot), span);
+            // Moving the value is safe for any type: the analysis says nothing reads the
+            // variable again. The type test used for name reads is an optimization and is
+            // not needed here.
+            if self.last_captures.contains(&(id, c.clone())) {
+                self.emit(Op::Take(slot), span);
+            } else {
+                self.emit(Op::Load(slot), span);
+            }
         }
         let index = self.lambdas.len();
         // Reserve the index; nested function values compile while this one does.
@@ -400,6 +411,7 @@ impl<'a> Gen<'a> {
             last_reads,
             field_takes,
         );
+        child.last_captures = liveness::last_captures_in(self.f, self.ann, &l.body);
         child.lambdas = std::mem::take(&mut self.lambdas);
         for (p, _) in &l.params {
             child.declare(&p.text, false);
