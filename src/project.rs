@@ -1034,9 +1034,10 @@ impl Project {
 
     /// Writes revisions to `.rift/state.json` if they changed since the last save.
     pub fn save_state(&mut self) -> Result<(), String> {
-        if !self.dirty {
+        if !self.dirty || !self.ready {
             return Ok(());
         }
+        self.guard()?;
         // A file whose hash is not known yet gets one here.
         for i in 0..self.ws.files.len() {
             let path = self.ws.files[i].path.clone();
