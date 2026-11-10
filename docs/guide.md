@@ -5,7 +5,7 @@ Print it with `rift guide`. It always matches the installed compiler.
 
 ## Commands
 
-- `rift check [PATH...]` checks every `.rift` file under the paths.
+- `rift check [PATH...]` checks every `.rift` file under the paths and runs the examples.
 - `rift check --json` prints diagnostics as JSON. Use this form.
 - `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns `Unit`.
 - `rift run --entry module.function` runs another function with no parameters.
@@ -233,8 +233,8 @@ ensures true
 ```
 
 - Every parameter has a type. The return type is required; use `-> Unit` for none.
-- The signature order is: return type, `effects`, `requires`, `ensures`, `replaced_by`,
-  body.
+- The signature order is: return type, `effects`, `requires`, `ensures`, `example`,
+  `replaced_by`, body.
 - `replaced_by name` marks an old version of the function `name` in the same module.
   `change_signature` writes it for you.
 - `requires` and `ensures` take `Bool` expressions. `ensures` can use `result`.
@@ -243,6 +243,49 @@ ensures true
 - There are no methods. Write `total(order)`, not `order.total()`.
 - There is no overloading. Each name means one function.
 - `///` lines above a definition are its documentation.
+
+### Examples
+
+```rift
+function clamp(value: I64, low: I64, high: I64) -> I64
+requires low <= high
+example clamp(5, 0, 10) == 5
+example clamp(-3, 0, 10) == 0
+example clamp(99, 0, 10) == 10
+{
+  if value < low {
+    return low
+  }
+  if value > high {
+    return high
+  }
+  return value
+}
+```
+
+An `example` line is a `Bool` expression that must be true. `rift check` and `rift_edit`
+run the examples.
+
+- An example cannot read the parameters or `result`. It can use the functions and types
+  that the module can see.
+- An example cannot use effects (`EXA003`). A function with effects can have no example
+  that calls it.
+- An example must call its function (`EXA004`).
+- An example cannot use `?`, except inside a function value written there.
+- An `extern` function cannot have examples.
+
+Rift runs the examples of a function when the function and every definition it uses have
+no errors. Each example can take 1,000,000 steps. The result of an example is one of:
+
+- True: no diagnostic.
+- False: `EXA001`. When the example compares two numbers, `Bool`s, or `Text` values,
+  the notes give each value, such as `left: 4` and `right: 5`. Each value is cut to 200
+  characters.
+- Stopped by a run-time error or the step limit: `EXA002`. The notes give the call
+  stack, innermost call first, at most eight calls.
+
+Rift keeps the results. It runs the examples of a function again only when the text of
+the function, or of a definition the function uses, changes.
 
 ### Generic functions
 
@@ -829,7 +872,8 @@ a trace of a program that read a secret.
 `rift check --json` prints one object:
 
 ```json
-{"version":1,"ok":false,"errors":1,"lints":0,"definitions":12,"elapsed_ms":0.8,
+{"version":1,"ok":false,"errors":1,"lints":0,"examples":{"run":3,"failed":0},
+ "definitions":12,"elapsed_ms":0.8,
  "diagnostics":[{"code":"EFF001","severity":"error",
    "message":"`print` uses effect `io`, which `main` does not declare",
    "file":"app.rift","line":5,"column":3,"end_line":5,"end_column":14,
@@ -845,11 +889,18 @@ a trace of a program that read a secret.
 - Each repair is computed against the text as it is now. Apply one repair, then
   check again before applying another; two repairs from one check can overlap.
 - Codes are stable. Messages can change.
-- `severity` is `error` or `lint`. A lint marks code that works but should change. Lints
-  do not count as errors: they do not block `rift_edit`, `rift_run`, or `rift check`.
-  A function gets lints only when it has no errors, and a file gets import lints only
-  when none of its definitions has an error. Apply a lint's repair with
+- `severity` is `error`, `lint`, or `example`. A lint marks code that works but should
+  change. Lints do not count as errors: they do not block `rift_edit`, `rift_run`, or
+  `rift check`. A function gets lints only when it has no errors, and a file gets import
+  lints only when none of its definitions has an error. Apply a lint's repair with
   `rift_fix`, like an error's.
+- `example` marks an example that is false (`EXA001`) or that stopped (`EXA002`). These
+  do not count as errors and do not block `rift_edit` or `rift_run`. `rift check` exits
+  with status 1 and `ok` is `false` when an example fails.
+- `examples` gives how many examples ran and how many of them failed. `rift_status` and
+  `rift_diagnostics` return it too.
+- The `rift_edit` result has `failed_examples`: the failed examples of each function
+  whose examples ran again because of the change, in any file.
 
 | Code | Meaning |
 |---|---|
@@ -895,6 +946,10 @@ a trace of a program that read a secret.
 | VER001 | `replaced_by` names an unknown function or one in another module |
 | VER002 | `replaced_by` names something that is not a function |
 | VER003 | A function names itself in `replaced_by` |
+| EXA001 | Example: an example is false |
+| EXA002 | Example: an example stopped with a run-time error or at the step limit |
+| EXA003 | An example uses an effect |
+| EXA004 | An example does not call its function |
 | LNT001 | Lint: a variable is never used. Repair: replace its name with `_`. Names that start with `_` and parameters are not linted. |
 | LNT002 | Lint: a `var` never changes. Repair: declare it with `const`. |
 | LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |

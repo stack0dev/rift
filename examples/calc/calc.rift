@@ -37,7 +37,11 @@ effects { io }
   }
 }
 
-function evaluate_line(line: Text) -> Text {
+function evaluate_line(line: Text) -> Text
+example evaluate_line("1 + 2 * 3") == "7"
+example evaluate_line("-(4 - 6) % 3") == "2"
+example evaluate_line("4 / 0") == "error: division by zero"
+{
   match evaluate(line) {
     Ok(n) => return text_of_int(n)
     Err(message) => return "error: " + message
@@ -170,7 +174,10 @@ function apply(op: Text, a: I64, b: I64) -> Result<I64, Text> {
 }
 
 /// The result of `a op b`, or `None` when there is none or it does not fit in I64.
-function match_op(op: Text, a: I64, b: I64) -> Option<I64> {
+function match_op(op: Text, a: I64, b: I64) -> Option<I64>
+example match match_op("/", 7, 2) { Some(n) => n == 3, None => false }
+example match match_op("/", 1, 0) { Some(_) => false, None => true }
+{
   match op {
     "+" => return int_add_checked(a, b)
     "-" => return int_sub_checked(a, b)
