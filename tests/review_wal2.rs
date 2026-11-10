@@ -5,24 +5,17 @@ mod common;
 
 use std::fs;
 use std::hash::Hasher;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
+use common::TestDir;
 use rift::format::{format_chunk, format_file};
 use rift::json::Json;
 use rift::lexer::Fnv;
 use rift::project::{Op, Project, TxOptions};
 use rift::wal;
 
-fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "rift-review-wal2-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    fs::create_dir_all(&d).unwrap();
-    d
+fn dir() -> TestDir {
+    TestDir::new("rift-review-wal2")
 }
 
 fn hash(s: &str) -> u64 {

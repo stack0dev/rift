@@ -1,26 +1,16 @@
+mod common;
+
+use common::TestDir;
 use rift::{
     fsafe::Dir,
     project::{Op, Project, TxOptions},
 };
-use std::{
-    fs,
-    path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::fs;
 
 const A: &str = "module a\n\nfunction x() -> I64\n{\n  return 1\n}\n";
 
-fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("target")
-        .join(format!(
-            "review-wal4-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::SeqCst)
-        ));
-    fs::create_dir_all(&path).unwrap();
-    path
+fn dir() -> TestDir {
+    TestDir::new("review-wal4")
 }
 
 fn replace(p: &Project, n: u32) -> Op {

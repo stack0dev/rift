@@ -4,22 +4,14 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::TestDir;
 use rift::project::{Op, Project, TxOptions};
 
 const A: &str = "module a\n\nfunction x() -> I64\n{\n  return 1\n}\n";
 
-fn dir() -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let d = std::env::temp_dir().join(format!(
-        "rift-review-wal3-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    fs::create_dir_all(&d).unwrap();
-    d
+fn dir() -> TestDir {
+    TestDir::new("rift-review-wal3")
 }
 
 fn replace(p: &mut Project, n: u32) -> rift::project::TxResult {
