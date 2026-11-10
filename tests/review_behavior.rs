@@ -294,3 +294,71 @@ fn behavior_without_dry_run_is_an_error() {
     assert_eq!(err, "`behavior` needs `dry_run: true`");
     assert_eq!(p.snapshot, 0);
 }
+
+#[test]
+fn a_recorded_call_longer_than_200_characters_is_cut() {
+    let long = |c: &str| {
+        format!(
+            "module t\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n  print(\"{}\")\n}}\n",
+            c.repeat(300)
+        )
+    };
+    let trace = ("t.trace".to_string(), write_trace(&record(&long("a"))));
+    let files = vec![("t.rift".to_string(), long("b"))];
+    let result = tools::behavior(&files, &[trace], 1, 1_000_000);
+    let run = only_run(&result);
+    assert_eq!(text(run, "outcome"), "different");
+    for key in ["recorded", "called"] {
+        let shown = text(run, key);
+        assert_eq!(shown.chars().count(), 203, "{key}");
+        assert!(shown.ends_with("..."), "{key}");
+    }
+}
+
+#[test]
+fn only_the_newest_20_traces_are_replayed() {
+    let dir = project_dir(SHOP);
+    let mut p = Project::load(&dir, 1).unwrap();
+    for _ in 0..25 {
+        tool(&mut p, "rift_run", r#"{"record":true}"#);
+    }
+    let dry = rate_change(&p, 8).replace("{DRY}", "true");
+    let result = tool(&mut p, "rift_edit", &dry);
+    let Json::Array(runs) = field(field(&result, "behavior"), "runs") else {
+        panic!("{result}")
+    };
+    assert_eq!(runs.len(), 20);
+    assert_eq!(number(&result, "skipped_traces"), 5);
+    assert_eq!(number(&result, "stale_traces"), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_stale_trace_is_replayed_only_with_include_stale() {
+    let dir = project_dir(SHOP);
+    let mut p = Project::load(&dir, 1).unwrap();
+    tool(&mut p, "rift_run", r#"{"record":true}"#);
+    let commit = rate_change(&p, 8)
+        .replace("{DRY}", "false")
+        .replace(",\"behavior\":true", "");
+    tool(&mut p, "rift_edit", &commit);
+
+    let dry = rate_change(&p, 9).replace("{DRY}", "true");
+    let result = tool(&mut p, "rift_edit", &dry);
+    assert_eq!(number(&result, "stale_traces"), 1);
+    assert_eq!(
+        field(field(&result, "behavior"), "runs"),
+        &Json::Array(Vec::new())
+    );
+
+    let with_stale = dry.replace(
+        ",\"behavior\":true",
+        ",\"behavior\":true,\"include_stale\":true",
+    );
+    let result = tool(&mut p, "rift_edit", &with_stale);
+    assert_eq!(number(&result, "stale_traces"), 0);
+    let run = only_run(field(&result, "behavior"));
+    assert_eq!(field(run, "stale"), &Json::Bool(true));
+    assert_eq!(text(run, "outcome"), "different");
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -25,7 +25,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_context","description":"Return a definition, the signatures of everything it uses, and the names of the definitions that use it.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
 {"name":"rift_search","description":"Find definitions by name, kind, parameter type, return type, or effect.","inputSchema":{"type":"object","properties":{"query":{"type":"string","description":"Part of the name, or a name with a typing error."},"kind":{"type":"string","enum":["function","type"]},"returns":{"type":"string","description":"The return type as written, for example Option<I64>."},"takes":{"type":"string","description":"A parameter type as written."},"effect":{"type":"string","enum":["io","net","fs","clock","random","env","process"]},"limit":{"type":"integer","description":"The most results to return. The default is 20."}},"additionalProperties":false}},
 {"name":"rift_references","description":"Return every place that names a definition.","inputSchema":{"type":"object","properties":{"symbol":{"type":"string","description":"The definition as module.name."}},"required":["symbol"],"additionalProperties":false}},
-{"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
+{"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_run","description":"Run a function that takes no parameters and returns Unit. Return its output, or the run-time error and the call stack.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many instructions. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}}
@@ -615,18 +615,21 @@ fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
     if !opts.dry_run {
         return Err("`behavior` needs `dry_run: true`".into());
     }
+    let include_stale = arg_bool(args, "include_stale")?;
     let result = p.transact_preview(changes, &opts)?;
     let Json::Object(mut fields) = tx_json(&result) else {
         unreachable!("tx_json returns an object");
     };
     match &result.preview {
         Some(files) => {
-            let (traces, stale) = current_traces(p)?;
+            let set = collect_traces(p, include_stale)?;
+            let report = behavior(files, &set.traces, default_threads(), BEHAVIOR_STEPS);
             fields.push((
                 "behavior".into(),
-                behavior(files, &traces, default_threads(), DEFAULT_STEPS),
+                mark_stale_runs(report, &set.stale_replayed),
             ));
-            fields.push(("stale_traces".into(), n(stale)));
+            fields.push(("stale_traces".into(), n(set.stale_skipped)));
+            fields.push(("skipped_traces".into(), n(set.skipped)));
         }
         None => fields.push(("behavior".into(), Json::Null)),
     }
@@ -637,6 +640,12 @@ fn edit(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
 const BEHAVIOR_TRACES: usize = 20;
 /// The most trace files `rift_edit` looks at for one dry run.
 const BEHAVIOR_TRACE_FILES: usize = 100;
+/// The most trace text, in bytes, `rift_edit` replays for one dry run.
+const BEHAVIOR_TRACE_BYTES: usize = 50 << 20;
+/// The steps a replay of one trace may take.
+const BEHAVIOR_STEPS: u64 = 10_000_000;
+/// The longest a `recorded` or `called` text is, in characters.
+const BEHAVIOR_TEXT: usize = 200;
 
 /// The names in `.rift/traces`, newest first. A name is `<ms>-<n>.trace`.
 fn trace_names(p: &Project) -> Result<Vec<String>, String> {
@@ -661,15 +670,30 @@ fn trace_names(p: &Project) -> Result<Vec<String>, String> {
     Ok(names.into_iter().map(|(_, name)| name).collect())
 }
 
-/// The recorded runs that `rift_edit` replays, as `(path, text)`, and how many were
-/// left out because they were recorded on older code than the committed program.
-fn current_traces(p: &Project) -> Result<(Vec<(String, String)>, usize), String> {
+/// The recorded runs that `rift_edit` replays.
+#[derive(Default)]
+struct TraceSet {
+    /// The traces to replay, as `(path, text)`, newest first.
+    traces: Vec<(String, String)>,
+    /// The paths in `traces` that were recorded on older code than the committed
+    /// program. Only `include_stale` puts them there.
+    stale_replayed: Vec<String>,
+    /// Stale traces that were left out.
+    stale_skipped: usize,
+    /// Traces that were left out because of the limits.
+    skipped: usize,
+}
+
+/// Picks the recorded runs to replay, newest first, within the limits.
+fn collect_traces(p: &Project, include_stale: bool) -> Result<TraceSet, String> {
     let program = p.ws.program_hash();
-    let mut current = Vec::new();
-    let mut stale = 0;
-    for name in trace_names(p)?.into_iter().take(BEHAVIOR_TRACE_FILES) {
-        if current.len() == BEHAVIOR_TRACES {
-            break;
+    let mut set = TraceSet::default();
+    let mut bytes = 0;
+    let mut full = false;
+    for (i, name) in trace_names(p)?.into_iter().enumerate() {
+        if full || i >= BEHAVIOR_TRACE_FILES || set.traces.len() == BEHAVIOR_TRACES {
+            set.skipped += 1;
+            continue;
         }
         let path = format!(".rift/traces/{name}");
         let text = p.read_file(&path, true)?;
@@ -682,13 +706,57 @@ fn current_traces(p: &Project) -> Result<(Vec<(String, String)>, usize), String>
                 _ => None,
             });
         // A trace whose header cannot be read is replayed, and reported as not runnable.
-        if recorded_on.is_some_and(|h| h != program) {
-            stale += 1;
-        } else {
-            current.push((path, text));
+        let stale = recorded_on.is_some_and(|h| h != program);
+        if stale && !include_stale {
+            set.stale_skipped += 1;
+            continue;
+        }
+        if bytes + text.len() > BEHAVIOR_TRACE_BYTES {
+            full = true;
+            set.skipped += 1;
+            continue;
+        }
+        bytes += text.len();
+        if stale {
+            set.stale_replayed.push(path.clone());
+        }
+        set.traces.push((path, text));
+    }
+    Ok(set)
+}
+
+/// Adds `"stale": true` to the runs of the traces in `stale`.
+fn mark_stale_runs(report: Json, stale: &[String]) -> Json {
+    let Json::Object(mut fields) = report else {
+        return report;
+    };
+    for (key, value) in fields.iter_mut() {
+        let (Json::Array(runs), "runs") = (value, key.as_str()) else {
+            continue;
+        };
+        for run in runs.iter_mut() {
+            let Json::Object(run_fields) = run else {
+                continue;
+            };
+            let is_stale = run_fields
+                .iter()
+                .any(|(k, v)| k == "trace" && matches!(v, Json::Str(t) if stale.contains(t)));
+            if is_stale {
+                run_fields.push(("stale".into(), Json::Bool(true)));
+            }
         }
     }
-    Ok((current, stale))
+    Json::Object(fields)
+}
+
+/// Cuts a recorded or called effect to `BEHAVIOR_TEXT` characters.
+fn cut_text(text: String) -> String {
+    if text.chars().count() <= BEHAVIOR_TEXT {
+        return text;
+    }
+    let mut cut: String = text.chars().take(BEHAVIOR_TEXT).collect();
+    cut.push_str("...");
+    cut
 }
 
 fn fix(p: &mut Project, args: &Json, client: &str) -> Result<Json, String> {
@@ -1049,8 +1117,9 @@ fn behavior_of_trace(ws: &Workspace, path: &str, text: &str, max_steps: u64) -> 
         (_, Some(d)) => {
             f.push(("outcome", s(Outcome::Different.name())));
             f.push(("at", n(d.at)));
-            f.push(("recorded", d.recorded.clone().map_or(Json::Null, s)));
-            f.push(("called", d.called.clone().map_or(Json::Null, s)));
+            let shown = |text: &Option<String>| text.clone().map_or(Json::Null, |t| s(cut_text(t)));
+            f.push(("recorded", shown(&d.recorded)));
+            f.push(("called", shown(&d.called)));
             Outcome::Different
         }
         (Ok(_), None) => Outcome::Same,
