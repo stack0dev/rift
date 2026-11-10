@@ -421,6 +421,45 @@ pub mod numbers {
 
     /// A program `t.main` with one to three nested `while` loops over two to six `I64` and `F64` locals.
     pub fn generated_program(rng: Rng) -> (String, Rng) {
+        let (mut body, vars, rng) = generated_body(rng);
+        for (name, kind) in &vars {
+            let show = match kind {
+                Kind::Int => "text_of_int",
+                Kind::Float => "text_of_f64",
+            };
+            body.push_str(&format!("  print({show}({name}))\n"));
+        }
+        let src = format!("module t\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n{body}}}\n");
+        (src, rng)
+    }
+
+    /// The program `generated_program` makes from the same generator state, with the
+    /// locals and the loops in functions: one function for each local, which returns that
+    /// local. `t.main` calls each function in turn and prints the result. Also returns the
+    /// number of functions.
+    pub fn generated_function_program(rng: Rng) -> (String, usize, Rng) {
+        let (body, vars, rng) = generated_body(rng);
+        let mut functions = String::new();
+        let mut prints = String::new();
+        for (name, kind) in &vars {
+            let (ty, show) = match kind {
+                Kind::Int => ("I64", "text_of_int"),
+                Kind::Float => ("F64", "text_of_f64"),
+            };
+            functions.push_str(&format!(
+                "function final_{name}() -> {ty} {{\n{body}  return {name}\n}}\n\n"
+            ));
+            prints.push_str(&format!("  print({show}(final_{name}()))\n"));
+        }
+        let src = format!(
+            "module t\n\n{functions}function main() -> Unit\neffects {{ io }}\n{{\n{prints}}}\n"
+        );
+        (src, vars.len(), rng)
+    }
+
+    /// The locals and the loops of a generated program, the locals with their kinds, and
+    /// the generator's next state.
+    fn generated_body(rng: Rng) -> (String, Vec<(String, Kind)>, Rng) {
         let mut g = Gen {
             rng,
             vars: Vec::new(),
@@ -443,14 +482,6 @@ pub mod numbers {
             g.vars.push((format!("v{v}"), kind));
         }
         body.push_str(&g.while_loop("  ", 1));
-        for (name, kind) in &g.vars {
-            let show = match kind {
-                Kind::Int => "text_of_int",
-                Kind::Float => "text_of_f64",
-            };
-            body.push_str(&format!("  print({show}({name}))\n"));
-        }
-        let src = format!("module t\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n{body}}}\n");
-        (src, g.rng)
+        (body, g.vars, g.rng)
     }
 }
