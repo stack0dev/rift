@@ -306,6 +306,9 @@ pub struct Workspace {
     pub threads: usize,
     /// How bytecode is compiled. Change it before the first run: compiled code is kept.
     pub compile_options: Options,
+    /// The mode examples and laws run in (`vm::Limits::native`): `Native::from_env` when
+    /// the workspace is built. Tests change it to compare the modes.
+    pub examples_native: vm::Native,
 }
 
 type NameKey = (ModuleId, Box<str>);
@@ -437,6 +440,7 @@ impl Workspace {
             laws_executed: 0,
             threads,
             compile_options: Options::default(),
+            examples_native: vm::Native::from_env(),
         };
         for f in &mut ws.files {
             if let Some(m) = &f.preamble.module {
@@ -1509,7 +1513,7 @@ impl Workspace {
     fn run_examples_of(&self, id: SymbolId, first: usize, n: usize) -> Found {
         let limits = Limits {
             max_steps: Some(EXAMPLE_STEPS),
-            ..Limits::default()
+            native: self.examples_native,
         };
         let module = self.headers[id as usize].as_ref().map_or(0, |h| h.module);
         let run = |i: usize, part: usize| {
@@ -1597,7 +1601,7 @@ impl Workspace {
                 let limit = steps_left.min(LAW_CASE_STEPS);
                 let limits = Limits {
                     max_steps: Some(limit),
-                    ..Limits::default()
+                    native: self.examples_native,
                 };
                 let (result, stats) =
                     vm::run_with_stats(self, entry, args.clone(), &mut host, limits);
