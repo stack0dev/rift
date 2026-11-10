@@ -87,6 +87,9 @@ pub struct FnDef {
     pub effects_insert: u32,
     pub requires: Vec<ExprId>,
     pub ensures: Vec<ExprId>,
+    /// `example` conditions: `Bool` expressions that call the function. The checker runs
+    /// them.
+    pub examples: Vec<ExprId>,
     /// `replaced_by name`: this function is an old version of `name`.
     pub replaced_by: Option<Ident>,
     pub body: Option<Block>,

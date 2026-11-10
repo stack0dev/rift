@@ -522,6 +522,18 @@ impl<'a> P<'a> {
         while self.eat(Tok::Kw(Kw::Ensures)) {
             ensures.push(self.expr(true)?);
         }
+        let mut examples = Vec::new();
+        while self.at(Tok::Kw(Kw::Example)) {
+            let kw = self.bump().span;
+            if is_extern {
+                return Err(Diag::error(
+                    "SYN007",
+                    "an `extern` function cannot have examples",
+                    kw,
+                ));
+            }
+            examples.push(self.expr(true)?);
+        }
         let replaced_by = if self.eat(Tok::Kw(Kw::ReplacedBy)) {
             Some(self.ident("the name of the new version")?)
         } else {
@@ -529,11 +541,11 @@ impl<'a> P<'a> {
         };
         if matches!(
             self.peek(),
-            Tok::Kw(Kw::Effects | Kw::Requires | Kw::Ensures | Kw::ReplacedBy)
+            Tok::Kw(Kw::Effects | Kw::Requires | Kw::Ensures | Kw::Example | Kw::ReplacedBy)
         ) {
-            return Err(self
-                .unexpected("the function body")
-                .note("write `effects`, then `requires`, then `ensures`, then `replaced_by`"));
+            return Err(self.unexpected("the function body").note(
+                "write `effects`, then `requires`, then `ensures`, then `example`, then `replaced_by`",
+            ));
         }
         let body = if is_extern {
             None
@@ -556,6 +568,7 @@ impl<'a> P<'a> {
             effects_insert,
             requires,
             ensures,
+            examples,
             replaced_by,
             body,
             exprs: Vec::new(),
@@ -1007,8 +1020,8 @@ impl<'a> P<'a> {
         })
     }
 
-    /// `no_record` is true in `if`, `while`, `match`, `requires`, and `ensures`, where a
-    /// `{` after a name starts a block, not a record literal.
+    /// `no_record` is true in `if`, `while`, `match`, `requires`, `ensures`, and `example`,
+    /// where a `{` after a name starts a block, not a record literal.
     fn expr(&mut self, no_record: bool) -> PResult<ExprId> {
         self.nested(|p| p.binary(1, no_record))
     }
