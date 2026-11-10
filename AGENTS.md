@@ -28,6 +28,8 @@ The script skips the fault-injection tests and Miri with a message when the plat
 
 Integration tests are in `tests/`, one file per area (`tests/lists.rs`, `tests/project.rs`). Each review round adds a file named `tests/review_<area>.rs` with a regression test per finding. Add to the existing file for the area when one exists. Shared helpers are in `tests/common/mod.rs`. Test names are sentences, for example `a_panicking_iterator_drops_the_items_already_written`.
 
+- Tests create directories with `TestDir` from `tests/common/mod.rs`, which removes them when the test ends. Do not call `std::env::temp_dir()` for a project directory.
+
 ## Commits
 
 A plain imperative sentence, no prefix, no trailers. Examples from `git log`:
