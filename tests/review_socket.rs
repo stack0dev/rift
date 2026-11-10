@@ -3,6 +3,8 @@
 //! The check that refuses a peer owned by another user is not tested here. It needs
 //! two user accounts, and these tests run under one.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -12,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use common::TestDir;
 use rift::json::{self, Json};
 
 const UTIL: &str = "module util\n\nfunction double(n: I64) -> I64\n{\n  return n * 2\n}\n";
@@ -26,23 +29,44 @@ fn unique(prefix: &str) -> String {
     )
 }
 
-fn project_dir() -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(unique("rift-socket-test"));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("util.rift"), UTIL).unwrap();
-    dir
+fn project_dir() -> TestDir {
+    TestDir::with_files("rift-socket-test", &[("util.rift", UTIL)])
+}
+
+/// A short directory under `/tmp`, removed when the value is dropped. A test makes it
+/// before its project directory, so the project's daemon is stopped while the socket
+/// directory still exists.
+struct Base(PathBuf);
+
+impl std::ops::Deref for Base {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Base {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Base {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A short base directory under `/tmp` that only this user can enter.
-fn private_base() -> PathBuf {
+fn private_base() -> Base {
     named_base(&unique("/tmp/rift-t"))
 }
 
-fn named_base(path: &str) -> PathBuf {
+fn named_base(path: &str) -> Base {
     let base = PathBuf::from(path);
     fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
-    base
+    Base(base)
 }
 
 /// The directory the daemon must use under `base`.
@@ -50,7 +74,7 @@ fn socket_dir(base: &Path) -> PathBuf {
     base.join(format!("rift-{}", fs::metadata(base).unwrap().uid()))
 }
 
-/// Stops the project's daemon and removes the directory.
+/// Stops the project's daemon.
 fn stop(dir: &Path, tmpdir: Option<&Path>) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rift"));
     cmd.args(["daemon", "--stop"]).arg(dir);
@@ -58,7 +82,6 @@ fn stop(dir: &Path, tmpdir: Option<&Path>) {
         cmd.env("TMPDIR", t);
     }
     let _ = cmd.output();
-    let _ = fs::remove_dir_all(dir);
 }
 
 struct Finished {
@@ -208,8 +231,8 @@ fn entries(dir: &Path) -> usize {
 
 #[test]
 fn the_socket_is_in_a_private_directory() {
-    let dir = project_dir();
     let base = private_base();
+    let dir = project_dir();
     let mut s = Session::start(&dir, Some(&base));
     s.status_works();
     let socket = recorded_socket(&dir);
@@ -224,13 +247,12 @@ fn the_socket_is_in_a_private_directory() {
     );
     drop(s);
     stop(&dir, Some(&base));
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
 fn a_socket_directory_open_to_others_is_refused() {
-    let dir = project_dir();
     let base = private_base();
+    let dir = project_dir();
     let open = socket_dir(&base);
     fs::DirBuilder::new().mode(0o755).create(&open).unwrap();
     fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
@@ -248,13 +270,12 @@ fn a_socket_directory_open_to_others_is_refused() {
         "the mode of an existing directory is not changed"
     );
     stop(&dir, Some(&base));
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
 fn a_socket_directory_that_is_a_link_is_refused() {
-    let dir = project_dir();
     let base = private_base();
+    let dir = project_dir();
     let target = base.join("elsewhere");
     fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
     let link = socket_dir(&base);
@@ -268,14 +289,13 @@ fn a_socket_directory_that_is_a_link_is_refused() {
     );
     assert_eq!(entries(&target), 0);
     stop(&dir, Some(&base));
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
 fn two_sessions_with_different_tmpdir_share_one_daemon() {
-    let dir = project_dir();
     let base1 = private_base();
     let base2 = private_base();
+    let dir = project_dir();
     let mut a = Session::start(&dir, Some(&base1));
     a.status_works();
     let mut b = Session::start(&dir, Some(&base2));
@@ -296,14 +316,12 @@ fn two_sessions_with_different_tmpdir_share_one_daemon() {
     drop(a);
     drop(b);
     stop(&dir, Some(&base1));
-    fs::remove_dir_all(&base1).unwrap();
-    fs::remove_dir_all(&base2).unwrap();
 }
 
 #[test]
 fn a_file_that_is_not_a_socket_at_the_path_is_not_connected_to() {
-    let dir = project_dir();
     let base = private_base();
+    let dir = project_dir();
     let decoy = dir.join("not-a-socket");
     fs::write(&decoy, "plain text\n").unwrap();
     fs::create_dir_all(dir.join(".rift")).unwrap();
@@ -318,22 +336,20 @@ fn a_file_that_is_not_a_socket_at_the_path_is_not_connected_to() {
     assert_eq!(recorded_socket(&dir).parent().unwrap(), socket_dir(&base));
     drop(s);
     stop(&dir, Some(&base));
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
 fn a_long_base_directory_gives_a_clear_error() {
-    let dir = project_dir();
     let name = unique("/tmp/rift-t-long");
     let path = format!("{name}{}", "x".repeat(120 - name.len()));
     assert_eq!(path.len(), 120);
     let base = named_base(&path);
+    let dir = project_dir();
     let out = run_daemon(&dir, &base);
     assert!(!out.success);
     assert!(out.stderr.contains("TMPDIR"), "{}", out.stderr);
     assert!(out.stderr.contains("XDG_RUNTIME_DIR"), "{}", out.stderr);
     stop(&dir, Some(&base));
-    fs::remove_dir_all(&base).unwrap();
 }
 
 #[test]
