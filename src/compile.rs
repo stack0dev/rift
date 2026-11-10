@@ -59,6 +59,63 @@ pub enum Rel {
     Ne,
 }
 
+/// The arithmetic operator of `Op::I64Bin` and `Op::F64Bin`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arith {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+}
+
+/// Where a typed instruction reads a number: a local slot, or a constant of the chunk.
+/// Bit 15 marks a constant; the other bits are the slot or the constant's index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Src(u16);
+
+impl Src {
+    /// Slots and constant indexes must be below this to fit in a `Src`.
+    pub const LIMIT: usize = 0x8000;
+    const CONST: u16 = 0x8000;
+
+    pub fn local(slot: usize) -> Src {
+        assert!(slot < Self::LIMIT, "slot {slot} does not fit in a Src");
+        Src(slot as u16)
+    }
+
+    pub fn constant(index: usize) -> Src {
+        assert!(
+            index < Self::LIMIT,
+            "constant {index} does not fit in a Src"
+        );
+        Src(index as u16 | Self::CONST)
+    }
+
+    pub fn is_const(self) -> bool {
+        self.0 & Self::CONST != 0
+    }
+
+    /// The slot, or the index into `Chunk::consts`.
+    pub fn index(self) -> usize {
+        (self.0 & !Self::CONST) as usize
+    }
+}
+
+/// Switches for the compiler. The default is what programs run with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// Compile `I64` and `F64` arithmetic on locals to the typed instructions. Tests turn
+    /// this off to compare the two kinds of code.
+    pub typed_arith: bool,
+}
+
+impl Default for Options {
+    fn default() -> Options {
+        Options { typed_arith: true }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Const(u32),
@@ -182,6 +239,50 @@ pub enum Op {
     },
     /// Pops `argc` arguments and a function value, and calls it.
     CallValue(u16),
+    /// `dst = a op b` on `I64`, stopping on overflow and on division by zero.
+    I64Bin {
+        op: Arith,
+        dst: u16,
+        a: Src,
+        b: Src,
+    },
+    /// `dst = a op b` on `F64`.
+    F64Bin {
+        op: Arith,
+        dst: u16,
+        a: Src,
+        b: Src,
+    },
+    /// `dst = -a` on `I64`, stopping on overflow.
+    I64Neg {
+        dst: u16,
+        a: Src,
+    },
+    /// `dst = -a` on `F64`.
+    F64Neg {
+        dst: u16,
+        a: Src,
+    },
+    /// Copies an `I64` or `F64` into local `dst`.
+    MoveNum {
+        dst: u16,
+        src: Src,
+    },
+    /// Jumps to `target` unless `a rel b` holds, on `I64`.
+    JumpUnlessI64L {
+        rel: Rel,
+        a: Src,
+        b: Src,
+        target: u32,
+    },
+    /// Jumps to `target` unless `a rel b` holds, on `F64`. A comparison with NaN is false,
+    /// except `Ne`.
+    JumpUnlessF64L {
+        rel: Rel,
+        a: Src,
+        b: Src,
+        target: u32,
+    },
 }
 
 /// Bytecode for one function. `spans[i]` is the source of `code[i]`, relative to the
@@ -518,6 +619,18 @@ impl<'a> Gen<'a> {
             Op::JumpUnlessTag { slot, tag, .. } => Op::JumpUnlessTag {
                 slot,
                 tag,
+                target: t,
+            },
+            Op::JumpUnlessI64L { rel, a, b, .. } => Op::JumpUnlessI64L {
+                rel,
+                a,
+                b,
+                target: t,
+            },
+            Op::JumpUnlessF64L { rel, a, b, .. } => Op::JumpUnlessF64L {
+                rel,
+                a,
+                b,
                 target: t,
             },
             other => panic!("patching {other:?}, which is not a jump"),

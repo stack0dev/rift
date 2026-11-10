@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
-use crate::compile::{Chunk, Num, Op, Rel};
+use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
 use crate::json_value;
 use crate::span::Span;
@@ -122,6 +122,95 @@ fn compare(op: Op, n: Num, a: &Value, b: &Value) -> bool {
         Op::Gt(_) => x > y,
         Op::Ge(_) => x >= y,
         _ => unreachable!("not a comparison"),
+    }
+}
+
+/// Checked `I64` arithmetic. The stack instructions and `Op::I64Bin` both use it, so
+/// they stop with the same messages.
+#[inline(always)]
+fn i64_arith(op: Arith, a: i64, b: i64) -> Result<i64, &'static str> {
+    let (r, overflow) = match op {
+        Arith::Add => (
+            a.checked_add(b),
+            "integer overflow: the result of `+` does not fit in I64",
+        ),
+        Arith::Sub => (
+            a.checked_sub(b),
+            "integer overflow: the result of `-` does not fit in I64",
+        ),
+        Arith::Mul => (
+            a.checked_mul(b),
+            "integer overflow: the result of `*` does not fit in I64",
+        ),
+        Arith::Div | Arith::Rem if b == 0 => return Err("division by zero"),
+        Arith::Div => (
+            a.checked_div(b),
+            "integer overflow: the result of `/` does not fit in I64",
+        ),
+        Arith::Rem => (
+            a.checked_rem(b),
+            "integer overflow: the result of `%` does not fit in I64",
+        ),
+    };
+    r.ok_or(overflow)
+}
+
+/// Checked `I64` negation, shared like `i64_arith`.
+#[inline(always)]
+fn i64_neg(a: i64) -> Result<i64, &'static str> {
+    a.checked_neg()
+        .ok_or("integer overflow: the result of `-` does not fit in I64")
+}
+
+/// `F64` arithmetic follows IEEE rules and never stops the program.
+#[inline(always)]
+fn f64_arith(op: Arith, a: f64, b: f64) -> f64 {
+    match op {
+        Arith::Add => a + b,
+        Arith::Sub => a - b,
+        Arith::Mul => a * b,
+        Arith::Div => a / b,
+        Arith::Rem => a % b,
+    }
+}
+
+/// Whether `a rel b` holds. For `F64`, a comparison with NaN is false except `Ne`.
+#[inline(always)]
+fn holds<T: PartialOrd>(rel: Rel, a: T, b: T) -> bool {
+    match rel {
+        Rel::Lt => a < b,
+        Rel::Le => a <= b,
+        Rel::Gt => a > b,
+        Rel::Ge => a >= b,
+        Rel::Eq => a == b,
+        Rel::Ne => a != b,
+    }
+}
+
+/// The number a typed instruction reads from `s`.
+#[inline(always)]
+fn num_at<'a>(stack: &'a [Value], base: usize, consts: &'a [Value], s: Src) -> &'a Value {
+    if s.is_const() {
+        &consts[s.index()]
+    } else {
+        &stack[base + s.index()]
+    }
+}
+
+/// Writes a number into a slot that already holds a number, without dropping a value.
+#[inline(always)]
+fn set_int(slot: &mut Value, v: i64) {
+    match slot {
+        Value::Int(x) => *x = v,
+        other => *other = Value::Int(v),
+    }
+}
+
+#[inline(always)]
+fn set_f64(slot: &mut Value, v: f64) {
+    match slot {
+        Value::F64(x) => *x = v,
+        other => *other = Value::F64(v),
     }
 }
 
@@ -784,19 +873,16 @@ pub fn run(
                     .last_mut()
                     .expect("the compiler keeps the stack balanced");
                 let a = top.as_int();
-                let (sym, r) = match op {
-                    Op::Add(_) => ("+", a.checked_add(b)),
-                    Op::Sub(_) => ("-", a.checked_sub(b)),
-                    Op::Mul(_) => ("*", a.checked_mul(b)),
-                    _ if b == 0 => fail!("division by zero".to_string()),
-                    Op::Div(_) => ("/", a.checked_div(b)),
-                    _ => ("%", a.checked_rem(b)),
+                let which = match op {
+                    Op::Add(_) => Arith::Add,
+                    Op::Sub(_) => Arith::Sub,
+                    Op::Mul(_) => Arith::Mul,
+                    Op::Div(_) => Arith::Div,
+                    _ => Arith::Rem,
                 };
-                match r {
-                    Some(v) => *top = Value::Int(v),
-                    None => fail!(format!(
-                        "integer overflow: the result of `{sym}` does not fit in I64"
-                    )),
+                match i64_arith(which, a, b) {
+                    Ok(v) => *top = Value::Int(v),
+                    Err(m) => fail!(m.to_string()),
                 }
             }
             Op::Lt(Num::I64) | Op::Le(Num::I64) | Op::Gt(Num::I64) | Op::Ge(Num::I64) => {
@@ -824,13 +910,14 @@ pub fn run(
                     .last_mut()
                     .expect("the compiler keeps the stack balanced");
                 let a = top.as_f64();
-                *top = Value::F64(match op {
-                    Op::Add(_) => a + b,
-                    Op::Sub(_) => a - b,
-                    Op::Mul(_) => a * b,
-                    Op::Div(_) => a / b,
-                    _ => a % b,
-                });
+                let which = match op {
+                    Op::Add(_) => Arith::Add,
+                    Op::Sub(_) => Arith::Sub,
+                    Op::Mul(_) => Arith::Mul,
+                    Op::Div(_) => Arith::Div,
+                    _ => Arith::Rem,
+                };
+                *top = Value::F64(f64_arith(which, a, b));
             }
             Op::Add(n) | Op::Sub(n) | Op::Mul(n) | Op::Div(n) | Op::Rem(n) => {
                 let b = pop!();
@@ -838,6 +925,15 @@ pub fn run(
                 match arith(op, n, &a, &b) {
                     Ok(v) => stack.push(v),
                     Err(m) => fail!(m),
+                }
+            }
+            Op::Neg(Num::I64) => {
+                let top = stack
+                    .last_mut()
+                    .expect("the compiler keeps the stack balanced");
+                match i64_neg(top.as_int()) {
+                    Ok(v) => *top = Value::Int(v),
+                    Err(m) => fail!(m.to_string()),
                 }
             }
             Op::Neg(n) => {
@@ -977,6 +1073,53 @@ pub fn run(
                     None => {
                         fail!("integer overflow: the result of `+` does not fit in I64".to_string())
                     }
+                }
+            }
+            Op::I64Bin { op, dst, a, b } => {
+                let consts = &cur.chunk.consts;
+                let x = num_at(&stack, cur.base, consts, a).as_int();
+                let y = num_at(&stack, cur.base, consts, b).as_int();
+                match i64_arith(op, x, y) {
+                    Ok(v) => set_int(&mut stack[cur.base + dst as usize], v),
+                    Err(m) => fail!(m.to_string()),
+                }
+            }
+            Op::F64Bin { op, dst, a, b } => {
+                let consts = &cur.chunk.consts;
+                let x = num_at(&stack, cur.base, consts, a).as_f64();
+                let y = num_at(&stack, cur.base, consts, b).as_f64();
+                set_f64(&mut stack[cur.base + dst as usize], f64_arith(op, x, y));
+            }
+            Op::I64Neg { dst, a } => {
+                let x = num_at(&stack, cur.base, &cur.chunk.consts, a).as_int();
+                match i64_neg(x) {
+                    Ok(v) => set_int(&mut stack[cur.base + dst as usize], v),
+                    Err(m) => fail!(m.to_string()),
+                }
+            }
+            Op::F64Neg { dst, a } => {
+                let x = num_at(&stack, cur.base, &cur.chunk.consts, a).as_f64();
+                set_f64(&mut stack[cur.base + dst as usize], -x);
+            }
+            Op::MoveNum { dst, src } => match *num_at(&stack, cur.base, &cur.chunk.consts, src) {
+                Value::Int(v) => set_int(&mut stack[cur.base + dst as usize], v),
+                Value::F64(v) => set_f64(&mut stack[cur.base + dst as usize], v),
+                ref other => panic!("moved {other:?}; the compiler moves only numbers"),
+            },
+            Op::JumpUnlessI64L { rel, a, b, target } => {
+                let consts = &cur.chunk.consts;
+                let x = num_at(&stack, cur.base, consts, a).as_int();
+                let y = num_at(&stack, cur.base, consts, b).as_int();
+                if !holds(rel, x, y) {
+                    cur.pc = target as usize;
+                }
+            }
+            Op::JumpUnlessF64L { rel, a, b, target } => {
+                let consts = &cur.chunk.consts;
+                let x = num_at(&stack, cur.base, consts, a).as_f64();
+                let y = num_at(&stack, cur.base, consts, b).as_f64();
+                if !holds(rel, x, y) {
+                    cur.pc = target as usize;
                 }
             }
             Op::FuncRef(func) => {
