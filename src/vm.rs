@@ -10,6 +10,7 @@ use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
+use crate::tir;
 use crate::value::{Callee, Fields, Func, Key, Map, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
@@ -79,15 +80,19 @@ pub enum Native {
     Loops,
     /// Every function as native code, with number loops as in `Loops`.
     Functions,
+    /// The interpreter as in `Off`, with number functions in the typed interpreter
+    /// (`tir::run`). It is the reference for machine code built from the typed form.
+    Tir,
 }
 
 impl Native {
-    /// The mode named `off`, `loops`, or `functions`.
+    /// The mode named `off`, `loops`, `functions`, or `tir`.
     pub fn parse(name: &str) -> Option<Native> {
         match name {
             "off" => Some(Native::Off),
             "loops" => Some(Native::Loops),
             "functions" => Some(Native::Functions),
+            "tir" => Some(Native::Tir),
             _ => None,
         }
     }
@@ -103,7 +108,7 @@ impl Native {
             };
             value.to_str().and_then(Native::parse).unwrap_or_else(|| {
                 eprintln!(
-                    "rift: RIFT_NATIVE is `{}`, which is not off, loops, or functions; using loops",
+                    "rift: RIFT_NATIVE is `{}`, which is not off, loops, functions, or tir; using loops",
                     value.to_string_lossy()
                 );
                 Native::Loops
@@ -137,6 +142,8 @@ pub struct Stats {
     pub native_entries: u64,
     /// How many steps the run counted: backward jumps, calls, and prelude calls.
     pub steps: u64,
+    /// How many calls went from the bytecode interpreter to the typed interpreter.
+    pub typed_entries: u64,
 }
 
 /// One call's place on the value stack. Its slots start at `base`: the locals, then
@@ -188,21 +195,26 @@ fn arith(op: Op, n: Num, a: &Value, b: &Value) -> Result<Value, String> {
             _ => unreachable!("not an arithmetic instruction"),
         }));
     }
-    let (x, y) = (wide(n, a.as_int()), wide(n, b.as_int()));
+    int_arith(arith_of(op), n, a.as_int(), b.as_int()).map(Value::Int)
+}
+
+/// Checked arithmetic on two integers of kind `n`, held as `Value::Int` holds them. The
+/// stack instructions for the kinds other than `I64` and the typed interpreter use it.
+pub(crate) fn int_arith(op: Arith, n: Num, a: i64, b: i64) -> Result<i64, String> {
+    let (x, y) = (wide(n, a), wide(n, b));
     let (sym, r) = match op {
-        Op::Add(_) => ("+", x.checked_add(y)),
-        Op::Sub(_) => ("-", x.checked_sub(y)),
-        Op::Mul(_) => ("*", x.checked_mul(y)),
-        Op::Div(_) | Op::Rem(_) if y == 0 => return Err("division by zero".into()),
-        Op::Div(_) => ("/", x.checked_div(y)),
+        Arith::Add => ("+", x.checked_add(y)),
+        Arith::Sub => ("-", x.checked_sub(y)),
+        Arith::Mul => ("*", x.checked_mul(y)),
+        Arith::Div | Arith::Rem if y == 0 => return Err("division by zero".into()),
+        Arith::Div => ("/", x.checked_div(y)),
         // The smallest value of a signed type has no remainder by -1 that the
         // machine operation defines; every signed width treats it as an overflow.
-        Op::Rem(_) if y == -1 && matches!(n, Num::I32 | Num::I64) && !fits(n, -x) => ("%", None),
-        Op::Rem(_) => ("%", x.checked_rem(y)),
-        _ => unreachable!("not an arithmetic instruction"),
+        Arith::Rem if y == -1 && matches!(n, Num::I32 | Num::I64) && !fits(n, -x) => ("%", None),
+        Arith::Rem => ("%", x.checked_rem(y)),
     };
     match r {
-        Some(v) if fits(n, v) => Ok(Value::Int(narrow(n, v))),
+        Some(v) if fits(n, v) => Ok(narrow(n, v)),
         _ => Err(format!(
             "integer overflow: the result of `{sym}` does not fit in {}",
             n.name()
@@ -210,31 +222,42 @@ fn arith(op: Op, n: Num, a: &Value, b: &Value) -> Result<Value, String> {
     }
 }
 
+/// Checked negation of an integer of kind `n`, shared like `int_arith`.
+pub(crate) fn int_neg(n: Num, a: i64) -> Result<i64, String> {
+    let v = -wide(n, a);
+    if !fits(n, v) {
+        return Err(format!(
+            "integer overflow: the result of `-` does not fit in {}",
+            n.name()
+        ));
+    }
+    Ok(narrow(n, v))
+}
+
 fn compare(op: Op, n: Num, a: &Value, b: &Value) -> bool {
-    if n == Num::F64 {
-        let (x, y) = (a.as_f64(), b.as_f64());
-        return match op {
-            Op::Lt(_) => x < y,
-            Op::Le(_) => x <= y,
-            Op::Gt(_) => x > y,
-            Op::Ge(_) => x >= y,
-            _ => unreachable!("not a comparison"),
-        };
-    }
-    let (x, y) = (wide(n, a.as_int()), wide(n, b.as_int()));
-    match op {
-        Op::Lt(_) => x < y,
-        Op::Le(_) => x <= y,
-        Op::Gt(_) => x > y,
-        Op::Ge(_) => x >= y,
+    let rel = match op {
+        Op::Lt(_) => Rel::Lt,
+        Op::Le(_) => Rel::Le,
+        Op::Gt(_) => Rel::Gt,
+        Op::Ge(_) => Rel::Ge,
         _ => unreachable!("not a comparison"),
+    };
+    if n == Num::F64 {
+        return holds(rel, a.as_f64(), b.as_f64());
     }
+    int_holds(rel, n, a.as_int(), b.as_int())
+}
+
+/// Whether `a rel b` holds on two integers of kind `n`, held as `Value::Int` holds them.
+/// A `U64` compares as unsigned.
+pub(crate) fn int_holds(rel: Rel, n: Num, a: i64, b: i64) -> bool {
+    holds(rel, wide(n, a), wide(n, b))
 }
 
 /// Checked `I64` arithmetic. The stack instructions and `Op::I64Bin` both use it, so
 /// they stop with the same messages.
 #[inline(always)]
-fn i64_arith(op: Arith, a: i64, b: i64) -> Result<i64, &'static str> {
+pub(crate) fn i64_arith(op: Arith, a: i64, b: i64) -> Result<i64, &'static str> {
     let (r, overflow) = match op {
         Arith::Add => (
             a.checked_add(b),
@@ -263,7 +286,7 @@ fn i64_arith(op: Arith, a: i64, b: i64) -> Result<i64, &'static str> {
 
 /// Checked `I64` negation, shared like `i64_arith`.
 #[inline(always)]
-fn i64_neg(a: i64) -> Result<i64, &'static str> {
+pub(crate) fn i64_neg(a: i64) -> Result<i64, &'static str> {
     a.checked_neg()
         .ok_or("integer overflow: the result of `-` does not fit in I64")
 }
@@ -283,7 +306,7 @@ fn arith_of(op: Op) -> Arith {
 
 /// `F64` arithmetic follows IEEE rules and never stops the program.
 #[inline(always)]
-fn f64_arith(op: Arith, a: f64, b: f64) -> f64 {
+pub(crate) fn f64_arith(op: Arith, a: f64, b: f64) -> f64 {
     match op {
         Arith::Add => a + b,
         Arith::Sub => a - b,
@@ -295,7 +318,7 @@ fn f64_arith(op: Arith, a: f64, b: f64) -> f64 {
 
 /// Whether `a rel b` holds. For `F64`, a comparison with NaN is false except `Ne`.
 #[inline(always)]
-fn holds<T: PartialOrd>(rel: Rel, a: T, b: T) -> bool {
+pub(crate) fn holds<T: PartialOrd>(rel: Rel, a: T, b: T) -> bool {
     match rel {
         Rel::Lt => a < b,
         Rel::Le => a <= b,
@@ -566,11 +589,11 @@ fn call_extern(
                 None => Value::variant(1, Vec::new()),
             })
         }
-        Builtin::F64Round => Ok(Value::F64(args[0].as_f64().round())),
-        Builtin::F64Floor => Ok(Value::F64(args[0].as_f64().floor())),
-        Builtin::F64Ceil => Ok(Value::F64(args[0].as_f64().ceil())),
-        Builtin::F64Abs => Ok(Value::F64(args[0].as_f64().abs())),
-        Builtin::F64Sqrt => Ok(Value::F64(args[0].as_f64().sqrt())),
+        Builtin::F64Round => number_builtin(tir::Builtin::F64Round, &args[0]),
+        Builtin::F64Floor => number_builtin(tir::Builtin::F64Floor, &args[0]),
+        Builtin::F64Ceil => number_builtin(tir::Builtin::F64Ceil, &args[0]),
+        Builtin::F64Abs => number_builtin(tir::Builtin::F64Abs, &args[0]),
+        Builtin::F64Sqrt => number_builtin(tir::Builtin::F64Sqrt, &args[0]),
         Builtin::TextOfF64Fixed => {
             let decimals = args[1].as_int();
             if !(0..=17).contains(&decimals) {
@@ -587,8 +610,8 @@ fn call_extern(
                 &text
             }))
         }
-        Builtin::F64OfInt => Ok(Value::F64(args[0].as_int() as f64)),
-        Builtin::IntOfF64 => text::int_of_f64(args[0].as_f64()),
+        Builtin::F64OfInt => number_builtin(tir::Builtin::F64OfInt, &args[0]),
+        Builtin::IntOfF64 => number_builtin(tir::Builtin::IntOfF64, &args[0]),
         Builtin::ListLength => Ok(Value::Int(args[0].as_list().len() as i64)),
         Builtin::ListPush => {
             let item = args.pop().expect("list_push takes two values");
@@ -768,6 +791,69 @@ fn call_extern(
     }
 }
 
+/// The prelude functions on numbers without effects. `call_extern` and the typed
+/// interpreter both run them here.
+pub(crate) fn number_builtin(b: tir::Builtin, arg: &Value) -> Result<Value, String> {
+    Ok(match b {
+        tir::Builtin::F64Round => Value::F64(arg.as_f64().round()),
+        tir::Builtin::F64Floor => Value::F64(arg.as_f64().floor()),
+        tir::Builtin::F64Ceil => Value::F64(arg.as_f64().ceil()),
+        tir::Builtin::F64Abs => Value::F64(arg.as_f64().abs()),
+        tir::Builtin::F64Sqrt => Value::F64(arg.as_f64().sqrt()),
+        tir::Builtin::F64OfInt => Value::F64(arg.as_int() as f64),
+        tir::Builtin::IntOfF64 => return text::int_of_f64(arg.as_f64()),
+    })
+}
+
+/// Counts one step. A program runs without end only through a backward jump or a call,
+/// so those are the only places that count. `Machine::count_step` and the typed
+/// interpreter use it.
+#[inline(always)]
+pub(crate) fn take_step(steps: &mut u64, max_steps: u64) -> Result<(), String> {
+    *steps += 1;
+    if *steps > max_steps {
+        return Err(format!("the program ran more than {max_steps} steps"));
+    }
+    Ok(())
+}
+
+/// Whether a call may start while `live` frames are running.
+#[inline(always)]
+pub(crate) fn check_nesting(live: usize) -> Result<(), String> {
+    if live >= MAX_FRAMES {
+        return Err(format!(
+            "stack overflow: more than {MAX_FRAMES} nested calls"
+        ));
+    }
+    Ok(())
+}
+
+/// A run-time error with a call stack of `total` frames, where `frame(0)` is the
+/// innermost. A deep stack keeps its innermost `TRAP_INNER_FRAMES` frames and its
+/// outermost `TRAP_OUTER_FRAMES`.
+pub(crate) fn shortened_trap(
+    message: String,
+    total: usize,
+    frame: impl Fn(usize) -> (SymbolId, Span),
+) -> Trap {
+    let kept = TRAP_INNER_FRAMES + TRAP_OUTER_FRAMES;
+    if total <= kept {
+        return Trap {
+            message,
+            frames: (0..total).map(frame).collect(),
+            omitted: 0,
+        };
+    }
+    Trap {
+        message,
+        frames: (0..TRAP_INNER_FRAMES)
+            .chain(total - TRAP_OUTER_FRAMES..total)
+            .map(frame)
+            .collect(),
+        omitted: total - kept,
+    }
+}
+
 /// How two values of type `t` order. The checker allows `list_sort` only on `Bool`,
 /// `Text`, numbers, and nominal types over those.
 fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
@@ -880,25 +966,10 @@ fn at(f: &Frame) -> (SymbolId, Span) {
 }
 
 fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
-    let total = frames.len() + 1;
-    let kept = TRAP_INNER_FRAMES + TRAP_OUTER_FRAMES;
-    let mut out = vec![at(cur)];
-    if total <= kept {
-        out.extend(frames.iter().rev().map(at));
-        return Trap {
-            message,
-            frames: out,
-            omitted: 0,
-        };
-    }
-    let inner_from = frames.len() - (TRAP_INNER_FRAMES - 1);
-    out.extend(frames[inner_from..].iter().rev().map(at));
-    out.extend(frames[..TRAP_OUTER_FRAMES].iter().rev().map(at));
-    Trap {
-        message,
-        frames: out,
-        omitted: total - kept,
-    }
+    let n = frames.len();
+    shortened_trap(message, n + 1, |i| {
+        if i == 0 { at(cur) } else { at(&frames[n - i]) }
+    })
 }
 
 /// What a run keeps for native code: the slot array, reused for each entry, and how many
@@ -982,6 +1053,7 @@ pub fn run_with_stats(
     let stats = Stats {
         native_entries: m.native_run.entries,
         steps: m.steps,
+        typed_entries: m.typed.as_ref().map_or(0, |t| t.entries),
     };
     (result, stats)
 }
@@ -1040,6 +1112,20 @@ pub struct Machine<'w, 'h> {
     /// The address of the current frame's slot 0, as a number. Function code loads it
     /// into a register (`FRAME_ADDRESS_OFFSET`); `sync_frame_address` keeps it right.
     frame_address: usize,
+    /// The typed interpreter's state in `tir` mode, else `None`. Boxed, so it adds one
+    /// word to `Machine`.
+    typed: Option<Box<Typed<'w>>>,
+}
+
+/// What a run in `tir` mode keeps for the typed interpreter.
+struct Typed<'w> {
+    numbers: tir::NumberFunctions<'w>,
+    interpreter: tir::run::Interpreter<'w>,
+    /// The error of the typed call that stopped the program, with the bytecode frames
+    /// of its callers, until `Machine::trap` reports it.
+    pending: Option<Trap>,
+    /// How many calls went from the bytecode interpreter to the typed interpreter.
+    entries: u64,
 }
 
 /// Where `Machine::frame_address` is inside a `Machine`, for function code.
@@ -1087,7 +1173,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             },
             steps: 0,
             max_steps: limits.max_steps.unwrap_or(u64::MAX),
-            loops: limits.native != Native::Off,
+            loops: matches!(limits.native, Native::Loops | Native::Functions),
             functions: limits.native == Native::Functions,
             native_exit: None,
             externs: vec![None; ws.headers.len()],
@@ -1096,11 +1182,25 @@ impl<'w, 'h> Machine<'w, 'h> {
             native_run: NativeRun::default(),
             error_path: None,
             frame_address,
+            typed: (limits.native == Native::Tir).then(|| {
+                Box::new(Typed {
+                    numbers: tir::NumberFunctions::new(ws),
+                    interpreter: tir::run::Interpreter::default(),
+                    pending: None,
+                    entries: 0,
+                })
+            }),
         })
     }
 
     /// The run-time error `message` at the current instruction, with the call stack.
-    pub fn trap(&self, message: String) -> Trap {
+    /// When a call to the typed interpreter just stopped with `message`, it is that
+    /// call's error, with the typed frames inside the bytecode ones.
+    pub fn trap(&mut self, message: String) -> Trap {
+        if let Some(t) = self.typed.as_mut().and_then(|t| t.pending.take()) {
+            debug_assert_eq!(t.message, message);
+            return t;
+        }
         trap(message, &self.cur, &self.frames)
     }
 
@@ -1253,7 +1353,9 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Op::Call { func, argc } => {
                     self.cur.pc = pc;
                     check!(self.call(func, argc));
-                    pc = 0;
+                    // The callee's first instruction, or the next one here when the typed
+                    // interpreter ran the call.
+                    pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
                 Op::CallValue(argc) => {
@@ -1349,14 +1451,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// call, so those are the only places that count. Plan 033 uses it.
     #[inline(always)]
     pub fn count_step(&mut self) -> Result<(), String> {
-        self.steps += 1;
-        if self.steps > self.max_steps {
-            return Err(format!(
-                "the program ran more than {} steps",
-                self.max_steps
-            ));
-        }
-        Ok(())
+        take_step(&mut self.steps, self.max_steps)
     }
 
     /// `Op::Jump`: goes to `target`, and counts a step when the jump goes backward.
@@ -1441,34 +1536,92 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     /// `Op::Call`: counts a step and starts a frame for `func`, whose arguments are the
-    /// top `argc` operands. The next instruction is the callee's first. Plan 033 uses it.
+    /// top `argc` operands. The next instruction is the callee's first. In `tir` mode a
+    /// number function runs at once in the typed interpreter, its result is pushed, and
+    /// the next instruction is the one after the call. Plan 033 uses it.
     #[inline(always)]
     pub fn call(&mut self, func: SymbolId, argc: u16) -> Result<(), String> {
         self.count_step()?;
-        if self.frames.len() + 1 >= MAX_FRAMES {
-            return Err(format!(
-                "stack overflow: more than {MAX_FRAMES} nested calls"
-            ));
+        check_nesting(self.frames.len() + 1)?;
+        // The arguments become the callee's first locals where they are.
+        let base = self.cur.top - argc as usize;
+        if self.typed.is_some()
+            && let Some(f) = self.number_function(func)
+        {
+            return self.call_typed(f, base, base);
         }
         let Some(chunk) = chunk_of(&mut self.chunks, self.ws, func) else {
             return Err(format!("`{}` has no body", self.ws.qualified_name(func)));
         };
-        // The arguments become the callee's first locals where they are.
-        let base = self.cur.top - argc as usize;
         self.push_frame(chunk, base, base);
         Ok(())
     }
 
+    /// The typed form of `func` when this run is in `tir` mode and `func` is a number
+    /// function.
+    fn number_function(&mut self, func: SymbolId) -> Option<&'w tir::Func> {
+        self.typed.as_mut()?.numbers.get(func)
+    }
+
+    /// Runs number function `f` in the typed interpreter on the operands from `from` to
+    /// the top, which it takes, and puts the result at `result`, the new top. The steps
+    /// and the nested calls carry over in both directions. When the program stops, the
+    /// error gets the bytecode frames of the callers outside the typed ones, and waits in
+    /// `Typed::pending` for `trap`.
+    #[inline(never)]
+    fn call_typed(&mut self, f: &'w tir::Func, from: usize, result: usize) -> Result<(), String> {
+        let mut typed = self
+            .typed
+            .take()
+            .expect("only `tir` mode calls the typed interpreter");
+        typed.entries += 1;
+        let args: Vec<u64> = self.stack[from..self.cur.top]
+            .iter_mut()
+            .map(|v| tir::run::word(&take_unit(v)))
+            .collect();
+        self.cur.top = result;
+        let mut counters = tir::run::Counters {
+            steps: self.steps,
+            max_steps: self.max_steps,
+            // The bytecode frames and the callee's.
+            depth: self.frames.len() + 2,
+        };
+        let numbers = &typed.numbers;
+        let outcome = typed
+            .interpreter
+            .call(f, &args, &|id| numbers.func(id), &mut counters);
+        self.steps = counters.steps;
+        let out = match outcome {
+            Ok(word) => {
+                self.push(tir::run::value(f.ret, word));
+                Ok(())
+            }
+            Err(stop) => {
+                let (inner, n) = (stop.frames.len(), self.frames.len());
+                let trap = shortened_trap(stop.message.clone(), inner + n + 1, |i| {
+                    if i < inner {
+                        stop.frames[i]
+                    } else if i == inner {
+                        at(&self.cur)
+                    } else {
+                        at(&self.frames[n - (i - inner)])
+                    }
+                });
+                typed.pending = Some(trap);
+                Err(stop.message)
+            }
+        };
+        self.typed = Some(typed);
+        out
+    }
+
     /// `Op::CallValue`: counts a step and calls the function value below the top `argc`
-    /// operands. A prelude function runs at once and its result is pushed; any other
-    /// function gets a frame, and the next instruction is its first. Plan 033 uses it.
+    /// operands. A prelude function runs at once and its result is pushed; so does a
+    /// number function in `tir` mode. Any other function gets a frame, and the next
+    /// instruction is its first. Plan 033 uses it.
     pub fn call_value(&mut self, argc: u16) -> Result<(), String> {
         self.count_step()?;
-        if self.frames.len() + 1 >= MAX_FRAMES {
-            return Err(format!(
-                "stack overflow: more than {MAX_FRAMES} nested calls"
-            ));
-        }
+        check_nesting(self.frames.len() + 1)?;
         // The function value is below the arguments. Its slot becomes the caller's next
         // operand slot, where the result goes.
         let at = self.cur.top - argc as usize - 1;
@@ -1476,6 +1629,13 @@ impl<'w, 'h> Machine<'w, 'h> {
             panic!("called a value that is not a function; the checker should prevent this");
         };
         let base = at + 1;
+        if self.typed.is_some()
+            && let Callee::Named(func) = f.0.callee
+            && !is_extern(self.ws, func)
+            && let Some(tf) = self.number_function(func)
+        {
+            return self.call_typed(tf, base, at);
+        }
         let chunk = match f.0.callee {
             Callee::Named(func) if is_extern(self.ws, func) => {
                 let kind = *self.externs[func as usize]
@@ -1743,14 +1903,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 if n == Num::F64 {
                     self.push(Value::F64(-a.as_f64()));
                 } else {
-                    let v = -wide(n, a.as_int());
-                    if !fits(n, v) {
-                        return Err(format!(
-                            "integer overflow: the result of `-` does not fit in {}",
-                            n.name()
-                        ));
-                    }
-                    self.push(Value::Int(narrow(n, v)));
+                    self.push(Value::Int(int_neg(n, a.as_int())?));
                 }
             }
             Op::Lt(n) | Op::Le(n) | Op::Gt(n) | Op::Ge(n) => {

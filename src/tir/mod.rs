@@ -12,6 +12,7 @@
 mod lower;
 mod print;
 mod qualify;
+pub mod run;
 mod verify;
 
 pub use lower::lower;

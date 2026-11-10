@@ -690,7 +690,8 @@ fn rift_run_takes_the_native_mode_and_refuses_the_old_flag() {
     let bad = run(&["--native", "fast"]);
     assert_eq!(bad.status.code(), Some(2));
     assert!(
-        String::from_utf8_lossy(&bad.stderr).contains("--native takes off, loops, or functions"),
+        String::from_utf8_lossy(&bad.stderr)
+            .contains("--native takes off, loops, functions, or tir"),
     );
     let old = run(&["--no-native"]);
     assert_eq!(old.status.code(), Some(2));

@@ -16,10 +16,10 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
-- `rift run --native off|loops|functions` picks the code that runs the program:
-  the interpreter only, number loops as native code (the default), or every
-  function as native code. The results are the same. The environment variable
-  `RIFT_NATIVE` sets the default.
+- `rift run --native off|loops|functions|tir` picks the code that runs the program:
+  the interpreter only, number loops as native code (the default), every function
+  as native code, or the interpreter with number functions in the typed interpreter.
+  The results are the same. The environment variable `RIFT_NATIVE` sets the default.
 - `rift run PATH -- ARG...` passes the ARGs to the program; `program_args()` returns
   them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
   after a run-time error, and when the entry returns `Err` and the program set no

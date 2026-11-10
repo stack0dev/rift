@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 use super::{Block, BlockId, Builtin, Callee, Const, End, Func, Inst, Kind, Op, Target, Val};
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, Stmt, UnOp};
-use crate::check::{Annotations, Iface, Res, SymbolId, Ty};
+use crate::check::{Annotations, Iface, IntKind, Res, SymbolId, Ty};
 use crate::compile::{Arith, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
@@ -500,6 +500,15 @@ impl<'a> Lowerer<'a> {
             }
             Stmt::Assign { target, value, .. } => {
                 let v = self.expr(*value)?;
+                if let Some(span) = self.add_local_span(&target.text, *value) {
+                    let cur = self.cur.expect("an addition leaves the path reachable");
+                    let add = self.blocks[cur]
+                        .insts
+                        .last_mut()
+                        .expect("the addition is the last instruction");
+                    debug_assert_eq!(add.dst, Some(v));
+                    add.span = span;
+                }
                 let i = self
                     .lookup(&target.text)
                     .ok_or_else(|| format!("it assigns `{}`, which is not a local", target.text))?;
@@ -539,6 +548,29 @@ impl<'a> Lowerer<'a> {
             Stmt::Match { .. } => return Err("it uses `match`".into()),
         }
         Ok(())
+    }
+
+    /// The span the bytecode gives an overflow in `target = value` when it is not the
+    /// span of the `+`. For `x = x + -k` on an `I64`, the checker gives the literal `k`
+    /// no type, so the bytecode compiler does not use its typed instructions for the
+    /// expression (`lowerable` in `src/compile.rs`). It then merges the stack form into
+    /// `AddLocal`, whose overflow error reports the span of `x`.
+    fn add_local_span(&self, target: &str, value: ExprId) -> Option<Span> {
+        let ExprKind::Binary(BinOp::Add, l, r) = &self.ex(value).kind else {
+            return None;
+        };
+        let ExprKind::Name(n) = &self.ex(*l).kind else {
+            return None;
+        };
+        let ExprKind::Unary(UnOp::Neg, k) = &self.ex(*r).kind else {
+            return None;
+        };
+        let i64 = Ty::Int(IntKind::I64);
+        let fused = *n.text == *target
+            && matches!(self.ex(*k).kind, ExprKind::Int(_))
+            && *self.ty(value) == i64
+            && *self.ty(*k) != i64;
+        fused.then_some(self.ex(*l).span)
     }
 
     fn if_stmt(

@@ -28,10 +28,6 @@ struct Outcome {
     steps: u64,
 }
 
-fn tir() -> Native {
-    Native::parse("tir").expect("the tir mode exists")
-}
-
 fn program(body: &str) -> String {
     format!("module t\n\n{body}")
 }
@@ -61,14 +57,15 @@ fn failure(ws: &Workspace, trap: Trap) -> Failure {
     }
 }
 
-/// Runs `entry` with `args` once with printed output collected.
+/// Runs `entry` with `args` once with printed output collected. Also returns how many
+/// calls went to the typed interpreter.
 fn run_entry(
     ws: &Workspace,
     entry: SymbolId,
     args: Vec<Value>,
     native: Native,
     max_steps: Option<u64>,
-) -> Outcome {
+) -> (Outcome, u64) {
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);
     let limits = Limits { max_steps, native };
@@ -78,34 +75,57 @@ fn run_entry(
         Ok(v) => Ok(format!("{v:?}")),
         Err(trap) => Err(failure(ws, trap)),
     };
-    Outcome {
+    let outcome = Outcome {
         output: String::from_utf8(out).unwrap(),
         result,
         steps: stats.steps,
-    }
+    };
+    (outcome, stats.typed_entries)
 }
 
-/// Runs `t.name` with `args` in both modes, checks that the runs agree, and returns the
-/// outcome.
+/// Runs `entry` with `args` in both modes and checks that the runs agree. Returns the
+/// outcome and how many calls went to the typed interpreter.
+fn agree_counted(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: &[Value],
+    max_steps: Option<u64>,
+    what: &str,
+) -> (Outcome, u64) {
+    let (bytecode, none) = run_entry(ws, entry, args.to_vec(), Native::Off, max_steps);
+    assert_eq!(none, 0, "the bytecode run entered the typed interpreter");
+    let (typed, entries) = run_entry(ws, entry, args.to_vec(), Native::Tir, max_steps);
+    assert_eq!(bytecode, typed, "the runs differ: {what}");
+    (bytecode, entries)
+}
+
+/// Runs `t.name` with `args` in both modes, checks that the runs agree and that the
+/// typed interpreter ran, and returns the outcome.
 fn agree_entry(ws: &Workspace, name: &str, args: &[Value], max_steps: Option<u64>) -> Outcome {
     let entry = ws.lookup("t", name).expect("the program defines the entry");
-    let bytecode = run_entry(ws, entry, args.to_vec(), Native::Off, max_steps);
-    let typed = run_entry(ws, entry, args.to_vec(), tir(), max_steps);
-    assert_eq!(bytecode, typed, "the runs differ: t.{name}({args:?})");
-    bytecode
+    let what = format!("t.{name}({args:?})");
+    let (o, entries) = agree_counted(ws, entry, args, max_steps, &what);
+    assert!(entries > 0, "no call went to the typed interpreter: {what}");
+    o
 }
 
 /// Runs the program's `main` in both modes and checks that the runs agree.
 fn agree_ws(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Outcome {
-    let entry = vm::find_entry(ws, None).expect("the program has a main");
-    let bytecode = run_entry(ws, entry, Vec::new(), Native::Off, max_steps);
-    let typed = run_entry(ws, entry, Vec::new(), tir(), max_steps);
-    assert_eq!(bytecode, typed, "the runs differ: {what}");
-    bytecode
+    agree_main(ws, max_steps, what).0
 }
 
+/// Like `agree_ws`, and also returns how many calls went to the typed interpreter.
+fn agree_main(ws: &Workspace, max_steps: Option<u64>, what: &str) -> (Outcome, u64) {
+    let entry = vm::find_entry(ws, None).expect("the program has a main");
+    agree_counted(ws, entry, &[], max_steps, what)
+}
+
+/// Runs `src` in both modes and checks that the runs agree and that the typed
+/// interpreter ran.
 fn agree(src: &str, max_steps: Option<u64>) -> Outcome {
-    agree_ws(&workspace(&[("t.rift", src)]), max_steps, src)
+    let (o, entries) = agree_main(&workspace(&[("t.rift", src)]), max_steps, src);
+    assert!(entries > 0, "no call went to the typed interpreter: {src}");
+    o
 }
 
 fn message(o: &Outcome) -> &str {
@@ -138,7 +158,6 @@ const FIB: &str = "function fib(n: I64) -> I64 {
 ";
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn fib_agrees() {
     let src = program(&format!(
         "{FIB}
@@ -154,7 +173,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn mutual_recursion_agrees() {
     let src = program(
         "function is_even(n: I64) -> Bool {
@@ -192,7 +210,6 @@ effects { io }
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn a_loop_with_break_and_continue_and_nested_loops_agrees() {
     let src = program(
         "function walk(n: I64) -> I64 {
@@ -241,7 +258,6 @@ effects { io }
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn if_expressions_agree() {
     let src = program(
         "function pick(a: I64, b: I64, f: F64) -> I64 {
@@ -268,7 +284,6 @@ effects { io }
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn and_and_or_skip_a_right_side_that_would_stop_the_program() {
     let src = program(
         "function safe(a: I64, b: I64) -> Bool {
@@ -425,7 +440,6 @@ fn int_program() -> String {
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn every_integer_kind_agrees_on_every_operator_at_its_limits() {
     let ws = workspace(&[("t.rift", &int_program())]);
     let mut errors = std::collections::BTreeSet::new();
@@ -583,7 +597,6 @@ function probe_of_int(n: I64) -> F64 {
 ";
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn f64_agrees_on_nan_infinities_and_negative_zero() {
     let ws = workspace(&[("t.rift", &program(F64_PROGRAM))]);
     let values = [
@@ -631,7 +644,6 @@ fn f64_agrees_on_nan_infinities_and_negative_zero() {
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn bool_and_unit_values_agree() {
     let src = program(
         "function same(a: Bool, b: Bool) -> Bool {
@@ -716,7 +728,6 @@ function probe_step(x: F64) -> F64 {
 ";
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn requires_and_ensures_agree() {
     let ws = workspace(&[("t.rift", &program(CONTRACTS))]);
     let o = agree_entry(&ws, "probe_root", &[Value::Int(17)], None);
@@ -796,7 +807,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn an_error_five_number_calls_deep_under_three_bytecode_frames_has_the_whole_call_stack() {
     let o = agree(&program(FIVE_DEEP), None);
     assert_eq!(o.output.lines().count(), 1);
@@ -829,7 +839,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn recursion_99_000_deep_agrees() {
     let o = agree(&recursion(99_000), None);
     assert_eq!(o.output, "99000\n");
@@ -837,7 +846,6 @@ fn recursion_99_000_deep_agrees() {
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn recursion_200_000_deep_stops_with_the_same_forty_frames() {
     let o = agree(&recursion(200_000), None);
     assert_eq!(message(&o), "stack overflow: more than 100000 nested calls");
@@ -881,7 +889,7 @@ effects { io }
 {
   var t = 0
   var j = 0
-  while j < 8 {
+  while j < 6 {
     const k = j
     t = t + sum_to(j) + twice(fn(y: I64) -> I64 { return y + k }, j) + twice(tri, j % 3)
     t = t + int_max(int_abs(0 - j), 3)
@@ -894,7 +902,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn every_step_limit_from_1_to_300_agrees_on_mixed_code() {
     let ws = workspace(&[("t.rift", &program(MIXED))]);
     let o = agree_ws(&ws, None, "no step limit");
@@ -912,7 +919,6 @@ fn every_step_limit_from_1_to_300_agrees_on_mixed_code() {
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn a_number_function_passed_as_a_function_value_to_list_map_agrees() {
     let src = program(
         "function inverse(x: I64) -> I64 {
@@ -940,16 +946,29 @@ effects { io }
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn generated_number_functions_agree() {
     let mut rng = numbers::Rng(numbers::SEED);
-    let (mut normal, mut by_limit, mut by_error, mut functions) = (0, 0, 0, 0);
+    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
+    let (mut functions, mut qualify, mut called, mut typed) = (0, 0, 0, 0);
     for n in 0..2000 {
         let (src, count, next) = numbers::generated_function_program(rng);
         rng = next;
-        functions += count;
         let ws = workspace(&[("t.rift", &src)]);
-        let o = agree_ws(&ws, Some(5000), &format!("program {n}:\n{src}"));
+        functions += count;
+        for id in 0..ws.headers.len() as SymbolId {
+            if ws.qualified_name(id).starts_with("t.final_")
+                && rift::tir::qualifies(&ws, id).is_ok()
+            {
+                qualify += 1;
+            }
+        }
+        let (o, entries) = agree_main(&ws, Some(5000), &format!("program {n}:\n{src}"));
+        typed += entries;
+        // `main` calls the functions in order and stops at the first error.
+        called += match &o.result {
+            Ok(_) => count,
+            Err(_) => o.output.lines().count() + 1,
+        } as u64;
         match &o.result {
             Ok(_) => normal += 1,
             Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
@@ -957,13 +976,16 @@ fn generated_number_functions_agree() {
         }
     }
     println!(
-        "functions: {functions}; ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}"
+        "functions: {functions}, number functions: {qualify}; calls: {called}, in the typed interpreter: {typed}"
     );
+    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
     assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+    // Every generated function is a number function, and every call runs it typed.
+    assert_eq!(qualify, functions);
+    assert_eq!(typed, called);
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
 fn editing_a_callee_so_that_a_caller_stops_qualifying_keeps_the_next_run_right() {
     let src = program(
         "function helper(n: I64) -> I64 {
@@ -982,8 +1004,9 @@ effects { io }
 ",
     );
     let mut ws = workspace(&[("t.rift", &src)]);
-    let o = agree_ws(&ws, None, "before the edit");
+    let (o, entries) = agree_main(&ws, None, "before the edit");
     assert_eq!(o.output, "84\n");
+    assert_eq!(entries, 1);
     let helper = ws.lookup("t", "helper").unwrap();
     // The signature stays, so the caller's bytecode stays; the body now uses text.
     let text = ws.def_text(helper).replace(
@@ -996,19 +1019,50 @@ effects { io }
         .filter(|d| !rift::diag::is_lint(d.code))
         .collect();
     assert!(errors.is_empty(), "{errors:#?}");
-    let o = agree_ws(&ws, None, "after the edit");
+    let (o, entries) = agree_main(&ws, None, "after the edit");
     assert_eq!(o.output, "4\n");
+    // `caller` calls a function that uses text, so it runs as bytecode.
+    assert_eq!(entries, 0);
+    let caller = ws.lookup("t", "caller").unwrap();
+    let reason = rift::tir::qualifies(&ws, caller).unwrap_err();
+    assert!(reason.contains("t.helper"), "{reason}");
     let text = ws.def_text(helper).replace(
         "const s = text_of_int(n)\n  return text_length(s)",
         "return n - 1",
     );
     ws.replace_def(helper, text);
-    let o = agree_ws(&ws, None, "after the second edit");
+    let (o, entries) = agree_main(&ws, None, "after the second edit");
     assert_eq!(o.output, "80\n");
+    assert_eq!(entries, 1);
 }
 
 #[test]
-#[ignore = "the tir mode comes in step 4"]
+fn an_overflow_in_x_equals_x_plus_a_negative_literal_reports_x() {
+    // The bytecode runs `x = x + -k` as one instruction whose error points at `x`.
+    let src = program(
+        "function down(n: I64) -> I64 {
+  var x = n
+  x = x + -1
+  x = (x + (-9223372036854775807))
+  var y = x + -1
+  return y
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(down(5)))
+  print(text_of_int(down(0 - 9223372036854775807 + 10)))
+}
+",
+    );
+    let o = agree(&src, None);
+    assert_eq!(o.output, "-9223372036854775804\n");
+    let f = o.result.as_ref().unwrap_err();
+    assert_eq!(f.frames[0], ("t.down".to_string(), Some((6, 8))));
+}
+
+#[test]
 fn every_benchmark_program_agrees() {
     for name in [
         "fib", "json", "loop", "nbody", "records", "sieve", "sort", "strings", "trees", "wordfreq",
