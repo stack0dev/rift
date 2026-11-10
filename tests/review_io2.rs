@@ -10,14 +10,11 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-struct Scratch(PathBuf);
+struct Scratch(TestDir);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let path =
-            std::env::temp_dir().join(format!("rift-review-io2-{name}-{}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(TestDir::new(&format!("rift-review-io2-{name}")))
     }
 
     fn program(&self, body: &str) -> PathBuf {
@@ -31,12 +28,6 @@ impl Scratch {
         let path = self.0.join("main.rift");
         fs::write(&path, src).unwrap();
         path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

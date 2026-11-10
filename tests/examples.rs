@@ -1,7 +1,11 @@
 //! The programs in `examples/` check clean, are formatted, and give the expected output.
 
+mod common;
+
 use std::io::Write;
 use std::process::{Command, Stdio};
+
+use common::TestDir;
 
 fn rift() -> Command {
     Command::new(env!("CARGO_BIN_EXE_rift"))
@@ -72,7 +76,8 @@ fn the_benchmark_programs_check_clean_and_are_formatted() {
 
 #[test]
 fn wordcount_counts_words_in_files() {
-    let path = std::env::temp_dir().join(format!("rift-wordcount-{}.txt", std::process::id()));
+    let dir = TestDir::new("rift-wordcount");
+    let path = dir.join("words.txt");
     std::fs::write(&path, "The cat. the DOG, the cat's toy!\nDog dog").unwrap();
     let (out, _, status) = run("wordcount", &[path.to_str().unwrap(), "--top", "2"], "");
     assert_eq!(status, Some(0));
@@ -80,7 +85,6 @@ fn wordcount_counts_words_in_files() {
     let (_, err, status) = run("wordcount", &[], "");
     assert_eq!(status, Some(2));
     assert_eq!(err, "usage: wordcount FILE... [--top N]\n");
-    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]
@@ -91,12 +95,12 @@ fn orders_summarizes_json() {
         out,
         "[{\"customer\":\"bob\",\"orders\":1,\"total\":125.0},{\"customer\":\"ada\",\"orders\":2,\"total\":45.0},{\"customer\":\"cy\",\"orders\":1,\"total\":0.0}]\n"
     );
-    let bad = std::env::temp_dir().join(format!("rift-orders-{}.json", std::process::id()));
+    let dir = TestDir::new("rift-orders");
+    let bad = dir.join("bad.json");
     std::fs::write(&bad, r#"[{"id": 1, "customer": 5, "items": []}]"#).unwrap();
     let (_, err, status) = run("orders", &[bad.to_str().unwrap()], "");
     assert_eq!(status, Some(1));
     assert_eq!(err, "field `customer` must be text\n");
-    std::fs::remove_file(&bad).unwrap();
 }
 
 #[test]
@@ -115,8 +119,8 @@ fn calc_evaluates_lines() {
 
 #[test]
 fn todo_keeps_tasks_in_a_json_file() {
-    let path = std::env::temp_dir().join(format!("rift-todo-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&path);
+    let dir = TestDir::new("rift-todo");
+    let path = dir.join("todo.json");
     let p = path.to_str().unwrap();
     assert_eq!(run("todo", &[p, "list"], "").0, "no tasks\n");
     assert_eq!(run("todo", &[p, "add", "buy", "milk"], "").0, "added 1\n");
@@ -139,5 +143,4 @@ fn todo_keeps_tasks_in_a_json_file() {
     let (_, err, status) = run("todo", &[p, "list"], "");
     assert_eq!(status, Some(1));
     assert!(err.starts_with("invalid JSON: "), "{err}");
-    std::fs::remove_file(&path).unwrap();
 }
