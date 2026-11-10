@@ -281,3 +281,91 @@ fn a_journal_that_cannot_be_written_does_not_undo_the_commit() {
     assert_eq!(wal_len(&dir), 0);
     assert_eq!(journal_tags(&dir).len(), 2);
 }
+
+/// Changes `return 2` to `return 9` in the first record that holds it.
+fn damage_first_return(dir: &Path) {
+    let path = dir.join(".rift/wal.log");
+    let mut bytes = fs::read(&path).unwrap();
+    let at = bytes.windows(8).position(|w| w == b"return 2").unwrap();
+    bytes[at + 7] = b'9';
+    fs::write(&path, bytes).unwrap();
+}
+
+#[test]
+fn damage_before_a_later_commit_stops_the_project_from_opening() {
+    let dir = project_dir(&[("a.rift", A1), ("b.rift", B1)]);
+    drop(load(&dir));
+    log_commit(&dir, "T1", 1, &[("a.rift", Some(A1), A2)]);
+    log_commit(&dir, "T2", 2, &[("b.rift", Some(B1), B2)]);
+    damage_first_return(&dir);
+    let before = fs::read(dir.join(".rift/wal.log")).unwrap();
+    let err = match Project::load(&dir, 1) {
+        Ok(_) => panic!("a log damaged before a complete commit must not open"),
+        Err(e) => e,
+    };
+    assert!(err.contains("wal.log") && err.contains("damaged"), "{err}");
+    assert_eq!(fs::read(dir.join(".rift/wal.log")).unwrap(), before);
+    assert_eq!(read(&dir, "a.rift"), A1);
+    assert_eq!(read(&dir, "b.rift"), B1);
+    let tags = journal_tags(&dir);
+    assert!(!tags.contains(&"T1".to_string()) && !tags.contains(&"T2".to_string()));
+}
+
+#[test]
+fn damage_in_the_first_of_three_commits_names_the_next_complete_one() {
+    let dir = project_dir(&[("a.rift", A1), ("b.rift", B1)]);
+    drop(load(&dir));
+    log_commit(&dir, "T1", 1, &[("a.rift", Some(A1), A2)]);
+    let second = wal_len(&dir);
+    log_commit(&dir, "T2", 2, &[("b.rift", Some(B1), B2)]);
+    log_commit(&dir, "T3", 3, &[("a.rift", Some(A2), A3)]);
+    damage_first_return(&dir);
+    let err = match Project::load(&dir, 1) {
+        Ok(_) => panic!("a log damaged before a complete commit must not open"),
+        Err(e) => e,
+    };
+    assert!(err.contains("damaged at byte 0"), "{err}");
+    assert!(
+        err.contains(&format!("a complete commit follows at byte {second}")),
+        "{err}"
+    );
+}
+
+#[test]
+fn magic_bytes_inside_file_text_are_not_a_later_commit() {
+    let dir = project_dir(&[("a.rift", A1)]);
+    drop(load(&dir));
+    // A line that starts with the log's magic string (`MAGIC` in src/wal.rs). It is not
+    // a record, so the cut-short commit around it is dropped as usual.
+    let text = format!("{A2}RIFT-WAL not a record\n");
+    log_commit(&dir, "T1", 1, &[("a.rift", Some(A1), &text)]);
+    let path = dir.join(".rift/wal.log");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.truncate(bytes.len() - 3);
+    fs::write(&path, bytes).unwrap();
+    let p = load(&dir);
+    assert_eq!(read(&dir, "a.rift"), A1);
+    assert_eq!(wal_len(&dir), 0);
+    assert_eq!(p.snapshot, 0);
+}
+
+#[test]
+fn a_stopped_project_does_not_save_state() {
+    let dir = project_dir(&[("a.rift", A1)]);
+    let mut p = load(&dir);
+    let op = Op::Replace {
+        symbol: "a.x".into(),
+        text: "function x() -> I64\n{\n  return 2\n}\n".into(),
+        expected: p.revision("a.x").unwrap(),
+    };
+    assert!(p.transact(vec![op], &opts()).unwrap().committed);
+    let state = dir.join(".rift/state.json");
+    let before = fs::read(&state).ok();
+    // Another process replaces the lock, so Rift must stop writing.
+    let lock = dir.join(".rift/lock");
+    fs::remove_file(&lock).unwrap();
+    fs::write(&lock, b"").unwrap();
+    assert!(p.save().is_err());
+    assert_eq!(fs::read(&state).ok(), before);
+    p.abandon();
+}
