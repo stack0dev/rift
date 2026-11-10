@@ -14,6 +14,7 @@ pub mod diag;
 pub mod exhaust;
 pub mod format;
 pub mod fsafe;
+pub mod r#gen;
 pub mod host;
 pub mod json;
 pub mod json_value;
