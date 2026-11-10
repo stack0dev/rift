@@ -1061,7 +1061,16 @@ impl<'a> Gen<'a> {
             ExprKind::Call { callee, args, .. } => {
                 let value = matches!(self.res(id), Res::CallValue);
                 if value {
-                    self.expr(*callee);
+                    // The checker does not record a type for the callee name, so the
+                    // type test in the name read would keep a `Load`. A function value in
+                    // a local can hold captured lists, so its last call moves it out.
+                    match &self.ex(*callee).kind {
+                        ExprKind::Name(n) if self.last_reads.contains(callee) => {
+                            let slot = self.slot(&n.text);
+                            self.emit(Op::Take(slot), span);
+                        }
+                        _ => self.expr(*callee),
+                    }
                 }
                 for &a in args {
                     self.expr(a);
