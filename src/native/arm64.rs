@@ -61,6 +61,11 @@ impl Asm {
         Asm::default()
     }
 
+    /// The position of the next word.
+    pub fn position(&self) -> usize {
+        self.words.len()
+    }
+
     fn put(&mut self, word: u32) {
         self.words.push(word);
     }

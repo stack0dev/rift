@@ -189,6 +189,7 @@ mod tests {
             lambdas: Vec::new(),
             examples: Vec::new(),
             native: std::sync::OnceLock::new(),
+            func_code: std::sync::OnceLock::new(),
             depths: Depths::default(),
         }
     }

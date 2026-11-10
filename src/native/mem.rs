@@ -4,10 +4,15 @@
 //! writes turned on for this thread only while the code is copied.
 
 use super::Exit;
+use super::rt::RawMachine;
 
 /// A native loop. `slots` points to the loop's slot array, and `budget` is how many
 /// more steps the run may count.
 pub type LoopFn = unsafe extern "C" fn(slots: *mut u64, budget: u64) -> Exit;
+
+/// Enters function code at `at` with the machine `m`. Returns a status from `rt.rs`
+/// when the run ends, stops, or leaves machine code.
+pub type Enter = unsafe extern "C" fn(m: *mut RawMachine, at: *const u8) -> u64;
 
 unsafe extern "C" {
     /// Makes the instruction cache see new code (libSystem).
@@ -49,6 +54,10 @@ impl ExecMem {
     /// Copies `words` into new executable memory. `None` when there is no code or the
     /// system gives no executable memory.
     pub fn new(words: &[u32]) -> Option<ExecMem> {
+        #[cfg(test)]
+        if tests::refuse_mapping() {
+            return None;
+        }
         ExecMem::with_method(words, Method::Protect)
             .or_else(|| ExecMem::with_method(words, Method::MapJit))
     }
@@ -123,6 +132,21 @@ impl ExecMem {
         // caller must know that the code there follows the `LoopFn` contract.
         unsafe { std::mem::transmute::<*mut u8, LoopFn>(self.ptr.add(4 * word)) }
     }
+
+    /// The address of word `word` of the code.
+    pub fn address(&self, word: usize) -> *const u8 {
+        assert!(word < self.words, "the address is inside the code");
+        self.ptr.wrapping_add(4 * word)
+    }
+
+    /// The function code entry whose first instruction is word `word` of the code.
+    pub fn enter(&self, word: usize) -> Enter {
+        let at = self.address(word);
+        // SAFETY: `at` is inside the mapping and 4-byte aligned, which is all a function
+        // pointer to arm64 code needs. Calling it is `unsafe`: the caller must know that
+        // the code there follows the `Enter` contract.
+        unsafe { std::mem::transmute::<*const u8, Enter>(at) }
+    }
 }
 
 impl Drop for ExecMem {
@@ -134,9 +158,41 @@ impl Drop for ExecMem {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::native::arm64::{Asm, Cond, X, XZR};
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How many more mappings `ExecMem::new` makes on this thread before it refuses
+        /// every one. `None` puts no limit.
+        static MAPPINGS_LEFT: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// Lets `ExecMem::new` make `n` more mappings on this thread, then refuse, until
+    /// the returned value is dropped.
+    pub(crate) fn limit_mappings(n: usize) -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                MAPPINGS_LEFT.set(None);
+            }
+        }
+        MAPPINGS_LEFT.set(Some(n));
+        Reset
+    }
+
+    /// Whether `ExecMem::new` refuses this mapping, and counts it when it does not.
+    pub(super) fn refuse_mapping() -> bool {
+        match MAPPINGS_LEFT.get() {
+            None => false,
+            Some(0) => true,
+            Some(n) => {
+                MAPPINGS_LEFT.set(Some(n - 1));
+                false
+            }
+        }
+    }
 
     fn code(f: impl FnOnce(&mut Asm)) -> Vec<u32> {
         let mut a = Asm::new();

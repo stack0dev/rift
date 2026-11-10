@@ -694,3 +694,44 @@ fn rift_run_takes_the_native_mode_and_refuses_the_old_flag() {
     let old = run(&["--no-native"]);
     assert_eq!(old.status.code(), Some(2));
 }
+
+#[test]
+fn a_run_builds_function_code_only_for_the_functions_it_calls() {
+    let ws = workspace(&[(
+        "t.rift",
+        &program(
+            "function used(n: I64) -> I64
+{
+  return n + 1
+}
+
+function unused(n: I64) -> I64
+{
+  return n - 1
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(used(1)))
+}
+",
+        ),
+    )]);
+    let built = |name: &str| {
+        let id = ws.lookup("t", name).unwrap();
+        let chunk = ws.chunk_ref(id).unwrap();
+        chunk.func_code.get().map(|code| code.is_some())
+    };
+    assert_eq!(run_mode(&ws, Native::Loops, None).output, "2\n");
+    assert_eq!(built("main"), None);
+    assert_eq!(run_mode(&ws, Native::Functions, None).output, "2\n");
+    let expected = if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        Some(true)
+    } else {
+        None
+    };
+    assert_eq!(built("main"), expected);
+    assert_eq!(built("used"), expected);
+    assert_eq!(built("unused"), None);
+}

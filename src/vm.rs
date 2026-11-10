@@ -1002,6 +1002,14 @@ pub fn run_with_error_path(
     (result, m.error_path.take())
 }
 
+/// How machine code for functions stopped: the entry returned this value, the program
+/// stopped with this error, or a runtime function caught this panic.
+pub(crate) enum NativeExit {
+    Returned(Value),
+    Trapped(Trap),
+    Panicked(Box<dyn std::any::Any + Send>),
+}
+
 /// The whole state of one run: the value stack, the frames, and what the run has
 /// found and counted so far. Nothing in it is tied to a thread.
 pub struct Machine<'w, 'h> {
@@ -1015,6 +1023,10 @@ pub struct Machine<'w, 'h> {
     max_steps: u64,
     /// Whether number loops run as native code.
     loops: bool,
+    /// Whether every function runs as machine code.
+    functions: bool,
+    /// How machine code stopped, for `run` to report.
+    native_exit: Option<NativeExit>,
     /// How each prelude function runs, found the first time it is called.
     externs: Vec<Option<Extern>>,
     /// Each function's bytecode, found in the store the first time it is called.
@@ -1067,6 +1079,8 @@ impl<'w, 'h> Machine<'w, 'h> {
             steps: 0,
             max_steps: limits.max_steps.unwrap_or(u64::MAX),
             loops: limits.native != Native::Off,
+            functions: limits.native == Native::Functions,
+            native_exit: None,
             externs: vec![None; ws.headers.len()],
             chunks: vec![None; ws.headers.len()],
             scratch: Vec::with_capacity(8),
@@ -1127,6 +1141,17 @@ impl<'w, 'h> Machine<'w, 'h> {
 
     /// Runs until the entry returns or the program stops.
     pub fn run(&mut self) -> Result<Value, Trap> {
+        if self.functions
+            && let Some(result) = native::run_functions(self)
+        {
+            return result;
+        }
+        self.interpret()
+    }
+
+    /// Runs in the interpreter, from the next instruction, until the entry returns or
+    /// the program stops.
+    fn interpret(&mut self) -> Result<Value, Trap> {
         // The next instruction's index and the current frame's code stay in locals. `pc`
         // goes back to `self.cur.pc` before anything that reads it: a call, a return,
         // native code, and building a trap.
@@ -1145,14 +1170,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             };
         }
         loop {
-            debug_assert_eq!(
-                self.cur.top - self.cur.base - self.cur.chunk.nlocals as usize,
-                self.cur.chunk.depths.before[pc] as usize,
-                "the operand count differs from the computed depth before instruction {} ({:?}) of symbol {}",
-                pc,
-                code[pc],
-                self.cur.chunk.symbol
-            );
+            self.check_depth(pc);
             let op = code[pc];
             pc += 1;
             match op {
@@ -1245,6 +1263,30 @@ impl<'w, 'h> Machine<'w, 'h> {
                 _ => check!(self.do_op(op)),
             }
         }
+    }
+
+    /// In a debug build, panics when the operand count differs from the depth the
+    /// compiler computed before instruction `pc` of the current frame.
+    #[inline(always)]
+    pub(crate) fn check_depth(&self, pc: usize) {
+        debug_assert_eq!(
+            self.cur.top - self.cur.base - self.cur.chunk.nlocals as usize,
+            self.cur.chunk.depths.before[pc] as usize,
+            "the operand count differs from the computed depth before instruction {} ({:?}) of symbol {}",
+            pc,
+            self.cur.chunk.code[pc],
+            self.cur.chunk.symbol
+        );
+    }
+
+    /// Records how machine code stopped. Only the runtime functions call it.
+    pub(crate) fn set_native_exit(&mut self, exit: NativeExit) {
+        self.native_exit = Some(exit);
+    }
+
+    /// How machine code stopped, taken out.
+    pub(crate) fn take_native_exit(&mut self) -> Option<NativeExit> {
+        self.native_exit.take()
     }
 
     /// The chunk of the current frame. Plan 033's machine code and tests that run a
@@ -1451,30 +1493,30 @@ impl<'w, 'h> Machine<'w, 'h> {
     // arms in `run`, so the loop does not dispatch twice. Both call these.
 
     #[inline(always)]
-    fn konst(&mut self, i: u32) {
+    pub(crate) fn konst(&mut self, i: u32) {
         self.push(self.cur.chunk.consts[i as usize].clone());
     }
 
     #[inline(always)]
-    fn load(&mut self, slot: u32) {
+    pub(crate) fn load(&mut self, slot: u32) {
         self.push(self.stack[self.cur.base + slot as usize].clone());
     }
 
     #[inline(always)]
-    fn take(&mut self, slot: u32) {
+    pub(crate) fn take(&mut self, slot: u32) {
         let v = take_unit(&mut self.stack[self.cur.base + slot as usize]);
         self.push(v);
     }
 
     #[inline(always)]
-    fn store(&mut self, slot: u32) {
+    pub(crate) fn store(&mut self, slot: u32) {
         let v = self.pop();
         self.stack[self.cur.base + slot as usize] = v;
     }
 
     /// `I64` arithmetic on the top two operands, without widening to 128 bits.
     #[inline(always)]
-    fn i64_top(&mut self, op: Arith) -> Result<(), String> {
+    pub(crate) fn i64_top(&mut self, op: Arith) -> Result<(), String> {
         let b = self.pop().as_int();
         let top = self.last_mut();
         *top = Value::Int(i64_arith(op, top.as_int(), b)?);
@@ -1484,14 +1526,14 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// `F64` arithmetic on the top two operands. It never fails, so the top operand is
     /// updated in place.
     #[inline(always)]
-    fn f64_top(&mut self, op: Arith) {
+    pub(crate) fn f64_top(&mut self, op: Arith) {
         let b = self.pop().as_f64();
         let top = self.last_mut();
         *top = Value::F64(f64_arith(op, top.as_f64(), b));
     }
 
     #[inline(always)]
-    fn field_local(&mut self, slot: u32, index: u16) {
+    pub(crate) fn field_local(&mut self, slot: u32, index: u16) {
         let v = match &self.stack[self.cur.base + slot as usize] {
             Value::Record(fields) => fields[index as usize].clone(),
             other => panic!("field of {other:?}; the checker should prevent this"),
@@ -1500,7 +1542,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     #[inline(always)]
-    fn i64_bin(&mut self, op: Arith, dst: u16, a: Src, b: Src) -> Result<(), String> {
+    pub(crate) fn i64_bin(&mut self, op: Arith, dst: u16, a: Src, b: Src) -> Result<(), String> {
         let consts = &self.cur.chunk.consts;
         let x = num_at(&self.stack, self.cur.base, consts, a).as_int();
         let y = num_at(&self.stack, self.cur.base, consts, b).as_int();
@@ -1512,7 +1554,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     #[inline(always)]
-    fn f64_bin(&mut self, op: Arith, dst: u16, a: Src, b: Src) {
+    pub(crate) fn f64_bin(&mut self, op: Arith, dst: u16, a: Src, b: Src) {
         let consts = &self.cur.chunk.consts;
         let x = num_at(&self.stack, self.cur.base, consts, a).as_f64();
         let y = num_at(&self.stack, self.cur.base, consts, b).as_f64();
@@ -1525,7 +1567,12 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// `Op::CallExtern`: counts a step and runs a prelude function on the top `argc`
     /// operands.
     #[inline(always)]
-    fn call_builtin(&mut self, func: SymbolId, argc: u16, types: u32) -> Result<(), String> {
+    pub(crate) fn call_builtin(
+        &mut self,
+        func: SymbolId,
+        argc: u16,
+        types: u32,
+    ) -> Result<(), String> {
         self.count_step()?;
         let kind =
             *self.externs[func as usize].get_or_insert_with(|| resolve_extern(self.ws, func));
@@ -1583,7 +1630,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     #[inline(always)]
-    fn index(&mut self) -> Result<(), String> {
+    pub(crate) fn index(&mut self) -> Result<(), String> {
         let index = self.pop().as_int();
         let list = self.pop();
         let items = list.as_list();

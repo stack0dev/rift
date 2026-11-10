@@ -357,6 +357,9 @@ pub struct Chunk {
     /// The chunk's number loops as native code, built the first time a backward jump
     /// runs with native code on.
     pub native: std::sync::OnceLock<crate::native::Loops>,
+    /// The whole chunk as machine code, built the first time it runs with every
+    /// function as machine code. `None` when it could not be built.
+    pub func_code: std::sync::OnceLock<Option<crate::native::FuncCode>>,
     /// How many operands are on the stack before each instruction, and the most at
     /// any point. Computed when the chunk is built.
     pub depths: crate::native::depth::Depths,
@@ -377,6 +380,7 @@ impl Chunk {
             lambdas: Vec::new(),
             examples: Vec::new(),
             native: std::sync::OnceLock::new(),
+            func_code: std::sync::OnceLock::new(),
             depths: crate::native::depth::Depths::default(),
         }
     }
