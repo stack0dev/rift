@@ -1520,6 +1520,35 @@ function fib(n: I64) -> I64 {
         }
     }
 
+    /// The typed form and the code of `check` and `make` of `bench/lang/rift/trees.rift`
+    /// and of `main` of `json.rift`, as assembler lines, for `clang -c` and `otool -tv`:
+    /// `cargo test --release --lib the_code_of_trees_and_json -- --nocapture`.
+    #[test]
+    fn the_code_of_trees_and_json_tests_a_case_inline_and_calls_the_runtime_for_the_rest() {
+        let mut calls = HashMap::new();
+        for (file, name) in [("trees", "check"), ("trees", "make"), ("json", "main")] {
+            let path = format!("{}/bench/lang/rift/{file}.rift", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            let (ws, _) = Workspace::build(vec![(format!("{file}.rift"), text)], 1);
+            let f = ws.typed(ws.lookup(file, name).unwrap()).unwrap();
+            println!("{f}");
+            let g = generate(&[f]).expect("the function has machine code");
+            println!("// {file}.{name}");
+            let words = &g.words[g.funcs[&f.symbol].word..];
+            for w in words {
+                println!("  .inst 0x{w:08x}");
+            }
+            let count = |p: fn(u32) -> bool| words.iter().filter(|&&w| p(w)).count();
+            calls.insert(name, (count(is_bl), count(is_blr)));
+        }
+        // `check` and `make` each call themselves twice. On a `Node`, `check` calls the
+        // runtime for the two values and the drop of its argument, and `make` for the
+        // new case; `TagIs` and a `Leaf` call nothing.
+        assert_eq!(calls["check"].0, 2, "{calls:?}");
+        assert_eq!(calls["make"].0, 2, "{calls:?}");
+        println!("bl and blr in each function: {calls:?}");
+    }
+
     /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_code_of_fib -- --nocapture`.
     #[test]
