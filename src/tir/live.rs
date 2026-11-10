@@ -59,37 +59,55 @@ pub struct Liveness {
     pub live_out: Vec<Values>,
 }
 
-/// The live values of `func`'s blocks. The sets grow until no block's set changes,
-/// which takes one pass more than the deepest loop nesting.
+/// The live values of `func`'s blocks. Each block's own effect is found once: the values
+/// it reads before defining them (`reads`) and the values it defines, parameters
+/// included (`defines`). A block's live-in set is then `reads` and its live-out set
+/// without `defines`. The sets grow until no block's set changes, which takes one pass
+/// more than the deepest loop nesting.
 pub fn liveness(func: &Func) -> Liveness {
     let n = func.kinds.len();
     let blocks = func.blocks.len();
+    let mut reads = Vec::with_capacity(blocks);
+    let mut defines = Vec::with_capacity(blocks);
+    for b in &func.blocks {
+        let mut r = Values::with_room(n);
+        let mut d = Values::with_room(n);
+        for (v, _) in b.end.operands() {
+            r.insert(v);
+        }
+        for inst in b.insts.iter().rev() {
+            if let Some(v) = inst.dst {
+                r.remove(v);
+                d.insert(v);
+            }
+            for (v, _) in inst.op.operands() {
+                r.insert(v);
+            }
+        }
+        for &p in &b.params {
+            r.remove(p);
+            d.insert(p);
+        }
+        reads.push(r);
+        defines.push(d);
+    }
     let mut live_in = vec![Values::with_room(n); blocks];
     let mut live_out = vec![Values::with_room(n); blocks];
+    let mut out = Values::with_room(n);
     loop {
         let mut changed = false;
         for (bi, b) in func.blocks.iter().enumerate().rev() {
-            let mut out = Values::with_room(n);
+            out.0.fill(0);
             for t in b.end.targets() {
                 out.add_all(&live_in[t.block.0 as usize]);
             }
-            let mut live = out.clone();
-            for v in b.end.uses() {
-                live.insert(v);
-            }
-            for inst in b.insts.iter().rev() {
-                if let Some(d) = inst.dst {
-                    live.remove(d);
-                }
-                for v in inst.op.uses() {
-                    live.insert(v);
-                }
-            }
-            for &p in &b.params {
-                live.remove(p);
-            }
             changed |= live_out[bi].add_all(&out);
-            changed |= live_in[bi].add_all(&live);
+            let words = (live_in[bi].0.iter_mut()).zip(&reads[bi].0);
+            for ((i, &r), (&o, &d)) in words.zip(out.0.iter().zip(&defines[bi].0)) {
+                let new = *i | r | (o & !d);
+                changed |= new != *i;
+                *i = new;
+            }
         }
         if !changed {
             return Liveness { live_in, live_out };
