@@ -847,7 +847,7 @@ a trace of a program that read a secret.
 | MAT003 | Case already covered |
 | MAT004 | Pattern has the wrong number of values |
 | MAT005 | Pattern is missing the union name |
-| MAT006 | `match` is too complex to check; split it |
+| MAT006 | A `match`, or all the matches of one function together, is too complex to check; split it |
 | MAT007 | Name bound inside a pattern with `\|` |
 | RET001 | Function can end without returning a value |
 | RET002 | Code after `return`, `break`, or `continue` never runs |

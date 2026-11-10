@@ -89,7 +89,13 @@ impl Witness {
 }
 
 /// The search ran out of steps. Coverage is exponential in the worst case.
-pub struct TooComplex;
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TooComplex {
+    /// One `match` passed its own limits.
+    Match,
+    /// The matches of one definition passed their shared limits.
+    Definition,
+}
 
 /// How much work one question, `useful` or `missing`, may do, counted in pattern cells
 /// visited. Each step copies the rows it narrows, so steps alone do not bound the time.
@@ -103,6 +109,25 @@ const TOTAL_LIMIT: u64 = 20_000_000;
 /// about a third of it.
 const COMPARE_LIMIT: u64 = 200_000_000;
 
+/// How much work all the matches of one definition may do together: twice what one
+/// `match` may do, so one `match` can still use a full budget.
+const DEF_TOTAL_LIMIT: u64 = 2 * TOTAL_LIMIT;
+const DEF_COMPARE_LIMIT: u64 = 2 * COMPARE_LIMIT;
+
+/// The work all the matches of one definition have done so far.
+#[derive(Default)]
+pub struct DefBudget {
+    total: u64,
+    compares: u64,
+}
+
+impl DefBudget {
+    /// Whether the definition has used up its work.
+    pub fn spent(&self) -> bool {
+        self.total > DEF_TOTAL_LIMIT || self.compares > DEF_COMPARE_LIMIT
+    }
+}
+
 pub struct Coverage<'u> {
     /// The cases of a type, or `None` for a type whose values cannot be listed: an
     /// integer, `Text`, or a type with an error.
@@ -111,6 +136,8 @@ pub struct Coverage<'u> {
     steps: u64,
     total: u64,
     compares: u64,
+    /// The work of the whole definition, when the caller tracks it.
+    def: Option<&'u mut DefBudget>,
     /// How many missing values `missing` collects.
     limit: usize,
 }
@@ -123,8 +150,35 @@ impl<'u> Coverage<'u> {
             steps: 0,
             total: 0,
             compares: 0,
+            def: None,
             limit: 1,
         }
+    }
+
+    /// A `Coverage` whose work also counts against `def`, which the matches of one
+    /// definition share.
+    pub fn with_budget(
+        cases_of: &'u mut dyn FnMut(&Ty) -> Option<Vec<Case>>,
+        def: &'u mut DefBudget,
+    ) -> Coverage<'u> {
+        let mut cov = Coverage::new(cases_of);
+        cov.def = Some(def);
+        cov
+    }
+
+    /// Charges `n` pattern comparisons to this `match` and to its definition.
+    fn compare(&mut self, n: u64) -> Result<(), TooComplex> {
+        self.compares += n;
+        if self.compares > COMPARE_LIMIT {
+            return Err(TooComplex::Match);
+        }
+        if let Some(def) = self.def.as_deref_mut() {
+            def.compares += n;
+            if def.compares > DEF_COMPARE_LIMIT {
+                return Err(TooComplex::Definition);
+            }
+        }
+        Ok(())
     }
 
     fn cases(&mut self, t: &Ty) -> Option<Vec<Case>> {
@@ -148,7 +202,13 @@ impl<'u> Coverage<'u> {
         self.steps += cost;
         self.total += cost;
         if self.steps > STEP_LIMIT || self.total > TOTAL_LIMIT {
-            return Err(TooComplex);
+            return Err(TooComplex::Match);
+        }
+        if let Some(def) = self.def.as_deref_mut() {
+            def.total += cost;
+            if def.total > DEF_TOTAL_LIMIT {
+                return Err(TooComplex::Definition);
+            }
         }
         Ok(())
     }
@@ -179,10 +239,7 @@ impl<'u> Coverage<'u> {
     /// Whether no value matches both `a` and `b`. Each comparison counts against
     /// `COMPARE_LIMIT`, since alternatives multiply them.
     fn disjoint(&mut self, a: &Pat, b: &Pat) -> Result<bool, TooComplex> {
-        self.compares += 1;
-        if self.compares > COMPARE_LIMIT {
-            return Err(TooComplex);
-        }
+        self.compare(1)?;
         Ok(match (a, b) {
             (Pat::Or(alts), other) | (other, Pat::Or(alts)) => {
                 for x in alts {
@@ -208,10 +265,7 @@ impl<'u> Coverage<'u> {
                 if let (Lit::Text(a), Lit::Text(b)) = (x, y)
                     && a.hash == b.hash
                 {
-                    self.compares += a.text.len().min(b.text.len()) as u64 / 64;
-                    if self.compares > COMPARE_LIMIT {
-                        return Err(TooComplex);
-                    }
+                    self.compare(a.text.len().min(b.text.len()) as u64 / 64)?;
                 }
                 x != y
             }

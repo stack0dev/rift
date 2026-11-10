@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
-use crate::exhaust::{Case, Coverage, Lit, Pat, TextLit};
+use crate::exhaust::{Case, Coverage, DefBudget, Lit, Pat, TextLit, TooComplex};
 use crate::lexer::Tok;
 use crate::span::Span;
 
@@ -458,6 +458,12 @@ const SHOWN_MISSING: usize = 16;
 
 /// How many arms the MAT001 repair adds before it ends with `_`.
 const REPAIR_ARMS: usize = 64;
+
+/// MAT006 messages: one `match` is too complex, or the matches of one function are
+/// together too complex.
+const MATCH_COMPLEX_MSG: &str =
+    "this `match` is too complex to check for missing cases; split it into smaller matches";
+const DEF_COMPLEX_MSG: &str = "this function's `match` statements are together too complex to check; move some to another function";
 
 /// What a prelude function needs of its first type argument.
 #[derive(Clone, Copy)]
@@ -1190,6 +1196,9 @@ struct BodyCk<'a> {
     loops: u32,
     /// The function values being checked, innermost last.
     lambdas: Vec<LambdaFrame>,
+    /// The exhaustiveness work all the matches of this body have done, function values
+    /// included.
+    match_budget: DefBudget,
     /// Checking a `requires` or `ensures` condition, outside any function value.
     in_contract: bool,
     /// The starts of the statements being checked, innermost last.
@@ -1254,6 +1263,7 @@ pub fn check_body<'a>(
         },
         loops: 0,
         lambdas: Vec::new(),
+        match_budget: DefBudget::default(),
         in_contract: false,
         stmt_starts: Vec::new(),
         loop_conds: 0,
@@ -3362,10 +3372,20 @@ impl<'a> BodyCk<'a> {
         if pattern_errors || pat_ty == Ty::Error {
             return false;
         }
+        let span_start = span.start as usize;
+        if self.match_budget.spent() {
+            self.err(Diag::error(
+                "MAT006",
+                DEF_COMPLEX_MSG,
+                Span::new(span_start, span_start + 5),
+            ));
+            return false;
+        }
         let tys = [pat_ty];
+        let mut budget = std::mem::take(&mut self.match_budget);
         let coverage = {
             let mut cases_of = |t: &Ty| self.cases_of(t);
-            let mut cov = Coverage::new(&mut cases_of);
+            let mut cov = Coverage::with_budget(&mut cases_of, &mut budget);
             let mut redundant = Vec::new();
             let mut result = Ok(());
             for i in 0..rows.len() {
@@ -3382,13 +3402,21 @@ impl<'a> BodyCk<'a> {
                 .and_then(|()| cov.missing(rows, &tys, REPAIR_ARMS + 1))
                 .map(|missing| (redundant, missing))
         };
-        let Ok((redundant, missing)) = coverage else {
-            self.err(Diag::error(
-                "MAT006",
-                "this `match` is too complex to check for missing cases; split it into smaller matches",
-                Span::new(span.start as usize, span.start as usize + 5),
-            ));
-            return false;
+        self.match_budget = budget;
+        let (redundant, missing) = match coverage {
+            Ok(found) => found,
+            Err(e) => {
+                let msg = match e {
+                    TooComplex::Match => MATCH_COMPLEX_MSG,
+                    TooComplex::Definition => DEF_COMPLEX_MSG,
+                };
+                self.err(Diag::error(
+                    "MAT006",
+                    msg,
+                    Span::new(span_start, span_start + 5),
+                ));
+                return false;
+            }
         };
         for i in redundant {
             self.err(Diag::error(

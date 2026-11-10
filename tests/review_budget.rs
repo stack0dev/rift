@@ -30,7 +30,7 @@ fn heavy_match(seed: &mut u64, arms: usize) -> String {
 }
 
 fn heavy_type() -> String {
-    let fields = vec!["Bool"; FIELDS].join(", ");
+    let fields = ["Bool"; FIELDS].join(", ");
     format!("type P = union {{\n  P({fields})\n}}\n\n")
 }
 
@@ -53,13 +53,16 @@ fn errors_of(src: &str) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-/// The source of a 6,000-arm dispatch on nested literals, as a function body.
-fn literal_dispatch(offset: usize) -> String {
+const NESTED: &str = "Option<Option<Option<Text>>>";
+
+/// A 6,000-arm dispatch on nested literals over `o`. The arms do not return, so
+/// more than one of these fit in a function.
+fn literal_dispatch(prefix: &str) -> String {
     let mut out = String::from("  match o {\n");
     for i in 0..6000 {
-        out.push_str(&format!("    Some(\"cmd{}\") => return {i}\n", i + offset));
+        out.push_str(&format!("    Some(Some(Some(\"{prefix}{i}\"))) => {{}}\n"));
     }
-    out.push_str("    _ => return -1\n  }\n");
+    out.push_str("    _ => {}\n  }\n");
     out
 }
 
@@ -107,21 +110,20 @@ fn many_small_matches_are_unaffected() {
 #[test]
 fn the_big_literal_dispatch_still_checks() {
     let src = format!(
-        "module t\nfunction f(o: Option<Text>) -> I64 {{\n{}}}\n",
-        literal_dispatch(0)
+        "module t\nfunction f(o: {NESTED}) -> Unit {{\n{}}}\n",
+        literal_dispatch("a")
     );
-    assert!(!codes(&src).contains(&"MAT006"));
+    assert_eq!(errors_of(&src), []);
 }
 
 #[test]
 fn two_big_dispatches_in_one_function_still_check() {
     let src = format!(
-        "module t\nfunction f(o: Option<Text>) -> I64 {{\n{}{}}}\n",
-        literal_dispatch(0),
-        literal_dispatch(10000)
+        "module t\nfunction f(o: {NESTED}) -> Unit {{\n{}{}}}\n",
+        literal_dispatch("a"),
+        literal_dispatch("b")
     );
-    let found = codes(&src);
-    assert!(!found.contains(&"MAT006"), "{found:?}");
+    assert_eq!(errors_of(&src), []);
 }
 
 #[test]
