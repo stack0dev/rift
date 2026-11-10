@@ -259,6 +259,9 @@ pub struct TxResult {
     pub new_errors: Vec<Located>,
     /// How many errors the transaction removed.
     pub fixed: usize,
+    /// The failed examples of every function whose examples ran again because of the
+    /// transaction.
+    pub failed_examples: Vec<Located>,
     /// Each symbol the transaction changed and its new revision; `None` if removed.
     pub revisions: Vec<(String, Option<u64>)>,
     /// Old versions the transaction created.
@@ -280,6 +283,7 @@ impl TxResult {
             errors: 0,
             new_errors: Vec::new(),
             fixed: 0,
+            failed_examples: Vec::new(),
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -1111,7 +1115,10 @@ impl Project {
         }
         self.disk = disk;
         let mut names: Vec<String> = self.revisions.keys().cloned().collect();
-        self.ws = Workspace::build(inputs, self.threads).0;
+        let mut ws = Workspace::build(inputs, self.threads).0;
+        ws.adopt_examples(&self.ws);
+        ws.run_examples();
+        self.ws = ws;
         names.extend(self.all_names());
         names.sort();
         names.dedup();
@@ -1605,6 +1612,13 @@ impl Project {
             Ok(a) => a,
             Err(reason) => return Ok(TxResult::rejected(self.snapshot, reason, Vec::new())),
         };
+        let ran = self.ws.run_examples();
+        let failed_examples = self
+            .ws
+            .example_diagnostics(&ran)
+            .into_iter()
+            .filter(|d| d.at.file != PRELUDE_PATH)
+            .collect();
 
         let after = self.errors();
         let mut remaining: HashMap<_, usize> = HashMap::new();
@@ -1627,6 +1641,7 @@ impl Project {
             errors: after.len(),
             new_errors,
             fixed,
+            failed_examples,
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -2572,7 +2587,8 @@ impl Project {
             .collect();
         // The same file order as loading from disk, so duplicates resolve the same way.
         inputs.sort_by(|a, b| a.0.cmp(&b.0));
-        let new_ws = Workspace::build(inputs, self.threads).0;
+        let mut new_ws = Workspace::build(inputs, self.threads).0;
+        new_ws.adopt_examples(&self.ws);
         let old_ws = std::mem::replace(&mut self.ws, new_ws);
         Ok(Applied::Rebuilt(Box::new(old_ws)))
     }
@@ -2811,6 +2827,7 @@ impl Applied {
             }
             Applied::Rebuilt(old) => p.ws = *old,
         }
+        p.ws.run_examples();
     }
 }
 

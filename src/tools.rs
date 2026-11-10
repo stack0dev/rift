@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::ast::Shape;
 use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
-use crate::diag::is_lint;
+use crate::diag::{is_error, is_lint};
 use crate::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use crate::json::{self, Json};
 use crate::par::default_threads;
@@ -128,9 +128,19 @@ fn status(p: &Project) -> Json {
         ("files", n(p.ws.files.len().saturating_sub(1))),
         ("definitions", n(p.ws.definition_count())),
         ("errors", n(p.errors().len())),
-        ("lints", n(p.diagnostics().len() - p.errors().len())),
+        (
+            "lints",
+            n(p.diagnostics().iter().filter(|d| is_lint(d.code)).count()),
+        ),
+        ("examples", examples_json(p)),
         ("migrations", n(p.migrations().len())),
     ])
+}
+
+/// How many examples ran and how many of those failed.
+fn examples_json(p: &Project) -> Json {
+    let (run, failed) = p.ws.example_counts();
+    obj(vec![("run", n(run)), ("failed", n(failed))])
 }
 
 fn migrations(p: &Project) -> Json {
@@ -176,8 +186,9 @@ fn diagnostics(p: &Project, args: &Json) -> Result<Json, String> {
         .collect();
     Ok(obj(vec![
         ("snapshot", n(p.snapshot)),
-        ("errors", n(all.iter().filter(|d| !is_lint(d.code)).count())),
+        ("errors", n(all.iter().filter(|d| is_error(d.code)).count())),
         ("lints", n(all.iter().filter(|d| is_lint(d.code)).count())),
+        ("examples", examples_json(p)),
         ("diagnostics", Json::Array(picked)),
     ]))
 }
@@ -570,6 +581,15 @@ fn tx_json(r: &TxResult) -> Json {
             "new_errors",
             Json::Array(
                 r.new_errors
+                    .iter()
+                    .map(|d| report::located(d, None))
+                    .collect(),
+            ),
+        ),
+        (
+            "failed_examples",
+            Json::Array(
+                r.failed_examples
                     .iter()
                     .map(|d| report::located(d, None))
                     .collect(),

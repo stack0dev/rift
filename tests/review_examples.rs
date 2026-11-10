@@ -53,7 +53,6 @@ example clamp(99, 0, 10) == 10
 ";
 
 #[test]
-#[ignore]
 fn true_examples_give_no_diagnostic_and_count_as_run() {
     let ws = checked(CLAMP);
     assert!(diags_of(&ws).is_empty(), "{:#?}", diags_of(&ws));
@@ -61,7 +60,6 @@ fn true_examples_give_no_diagnostic_and_count_as_run() {
 }
 
 #[test]
-#[ignore]
 fn a_false_integer_comparison_reports_both_sides_on_the_expression() {
     let d = only(
         "module m\n\nfunction add(a: I64, b: I64) -> I64\nexample add(2, 2) == 5\n{\n  return a + b\n}\n",
@@ -69,13 +67,15 @@ fn a_false_integer_comparison_reports_both_sides_on_the_expression() {
     assert_eq!(d.code, "EXA001");
     assert_eq!(d.message, "example 1 of `add` is false");
     assert_eq!(d.notes, vec!["left: 4", "right: 5"]);
-    assert_eq!((d.at.line, d.at.col, d.at.end_line, d.at.end_col), (4, 9, 4, 23));
+    assert_eq!(
+        (d.at.line, d.at.col, d.at.end_line, d.at.end_col),
+        (4, 9, 4, 23)
+    );
     assert_eq!(d.symbol.as_deref(), Some("add"));
     assert_eq!(severity(&d), "example");
 }
 
 #[test]
-#[ignore]
 fn a_false_text_comparison_quotes_both_sides() {
     let d = only(
         "module m\n\nfunction greet(name: Text) -> Text\nexample greet(\"ada\") == \"hi ada\"\n{\n  return \"hello \" + name\n}\n",
@@ -85,7 +85,6 @@ fn a_false_text_comparison_quotes_both_sides() {
 }
 
 #[test]
-#[ignore]
 fn a_false_f64_comparison_reports_both_sides() {
     let d = only(
         "module m\n\nfunction half(x: F64) -> F64\nexample half(3.0) < 1.0\n{\n  return x / 2.0\n}\n",
@@ -95,7 +94,6 @@ fn a_false_f64_comparison_reports_both_sides() {
 }
 
 #[test]
-#[ignore]
 fn a_false_bool_comparison_counts_examples_from_one() {
     let d = only(
         "module m\n\nfunction is_even(n: I64) -> Bool\nexample is_even(4) == is_even(2)\nexample is_even(3) == is_even(4)\n{\n  return n % 2 == 0\n}\n",
@@ -105,7 +103,6 @@ fn a_false_bool_comparison_counts_examples_from_one() {
 }
 
 #[test]
-#[ignore]
 fn a_false_example_that_is_not_a_comparison_of_simple_values_has_no_notes() {
     let d = only(
         "module m\n\nfunction is_even(n: I64) -> Bool\nexample is_even(3)\n{\n  return n % 2 == 0\n}\n",
@@ -120,7 +117,6 @@ fn a_false_example_that_is_not_a_comparison_of_simple_values_has_no_notes() {
 }
 
 #[test]
-#[ignore]
 fn an_example_that_divides_by_zero_three_calls_deep_has_the_message_and_three_frames() {
     let src = "module m
 
@@ -155,7 +151,6 @@ function c(n: I64) -> I64
 }
 
 #[test]
-#[ignore]
 fn an_example_that_never_ends_stops_at_the_step_limit() {
     let d = only(
         "module m\n\nfunction spin(n: I64) -> I64\nexample spin(1) == 0\n{\n  var i = n\n  while i > 0 {\n    i = i + 1\n  }\n  return i\n}\n",
@@ -168,7 +163,6 @@ fn an_example_that_never_ends_stops_at_the_step_limit() {
 }
 
 #[test]
-#[ignore]
 fn a_deep_recursion_keeps_at_most_eight_frames() {
     let d = only(
         "module m\n\nfunction down(n: I64) -> I64\nexample down(50) == 0\n{\n  if n == 0 {\n    return 1 / n\n  }\n  return down(n - 1)\n}\n",
@@ -178,7 +172,6 @@ fn a_deep_recursion_keeps_at_most_eight_frames() {
 }
 
 #[test]
-#[ignore]
 fn an_example_cannot_call_a_function_with_effects() {
     let d = only(
         "module m\n\nfunction show(n: I64) -> I64\nexample show(1) == 1\neffects { io }\n{\n  print(text_of_int(n))\n  return n\n}\n",
@@ -193,21 +186,25 @@ fn an_example_cannot_call_a_function_with_effects() {
         "module m\n\nfunction later(n: I64) -> Bool\nexample later(now_ms())\n{\n  return n > 0\n}\n",
     );
     assert_eq!(d.code, "EXA003");
-    assert_eq!(d.message, "an example cannot use effects; `now_ms` uses `clock`");
+    assert_eq!(
+        d.message,
+        "an example cannot use effects; `now_ms` uses `clock`"
+    );
 }
 
 #[test]
-#[ignore]
 fn an_example_cannot_use_effects_inside_a_function_value() {
     let d = found(
         "module m\n\nfunction keep(n: I64) -> I64\nexample list_all<I64>([1], fn(x: I64) -> Bool effects { io } {\n  print(\"x\")\n  return keep(x) == x\n})\n{\n  return n\n}\n",
     );
     assert!(d.iter().all(|d| d.code == "EXA003"), "{d:#?}");
-    assert_eq!(d[0].message, "an example cannot use effects; `print` uses `io`");
+    assert_eq!(
+        d[0].message,
+        "an example cannot use effects; `print` uses `io`"
+    );
 }
 
 #[test]
-#[ignore]
 fn an_example_must_call_its_function() {
     let d = only(
         "module m\n\nfunction f(n: I64) -> I64\nexample g(1) == 1\n{\n  return n\n}\n\nfunction g(n: I64) -> I64\n{\n  return n\n}\n",
@@ -218,7 +215,6 @@ fn an_example_must_call_its_function() {
 }
 
 #[test]
-#[ignore]
 fn an_example_has_type_bool_and_sees_no_parameters() {
     let d = only("module m\n\nfunction f(n: I64) -> I64\nexample f(1)\n{\n  return n\n}\n");
     assert_eq!(d.code, "TYP001");
@@ -228,7 +224,6 @@ fn an_example_has_type_bool_and_sees_no_parameters() {
 }
 
 #[test]
-#[ignore]
 fn an_example_cannot_use_the_question_mark() {
     let d = only(
         "module m\n\nfunction parse(t: Text) -> Option<I64>\nexample parse(\"1\")? == 1\n{\n  return int_of_text(t)\n}\n",
@@ -238,7 +233,6 @@ fn an_example_cannot_use_the_question_mark() {
 }
 
 #[test]
-#[ignore]
 fn an_extern_function_cannot_have_examples() {
     let d = only("module m\n\nextern function f() -> I64\nexample f() == 1\n");
     assert_eq!(d.code, "SYN007");
@@ -246,7 +240,6 @@ fn an_extern_function_cannot_have_examples() {
 }
 
 #[test]
-#[ignore]
 fn an_example_before_ensures_is_an_order_error() {
     let d = only(
         "module m\n\nfunction f(n: I64) -> I64\nexample f(1) == 1\nensures result > 0\n{\n  return n\n}\n",
@@ -255,12 +248,13 @@ fn an_example_before_ensures_is_an_order_error() {
     assert_eq!(d.message, "expected the function body, found `ensures`");
     assert_eq!(
         d.notes,
-        vec!["write `effects`, then `requires`, then `ensures`, then `example`, then `replaced_by`"]
+        vec![
+            "write `effects`, then `requires`, then `ensures`, then `example`, then `replaced_by`"
+        ]
     );
 }
 
 #[test]
-#[ignore]
 fn an_example_is_skipped_when_a_function_it_reaches_has_an_error() {
     let ws = checked(
         "module m\n\nfunction f(n: I64) -> I64\nexample f(1) == 5\n{\n  return g(n)\n}\n\nfunction g(n: I64) -> I64\n{\n  return \"x\"\n}\n",
@@ -273,7 +267,6 @@ fn an_example_is_skipped_when_a_function_it_reaches_has_an_error() {
 }
 
 #[test]
-#[ignore]
 fn formatting_keeps_examples_after_ensures_in_written_order() {
     let src = "function f(x:I64)->I64\neffects {io}\nrequires x>0\nensures result>0\nexample f(1)==1\nexample  f( 2 )==2\nreplaced_by g\n{\nreturn x\n}\n";
     let want = "function f(x: I64) -> I64\neffects { io }\nrequires x > 0\nensures result > 0\nexample f(1) == 1\nexample f(2) == 2\nreplaced_by g\n{\n  return x\n}\n";
@@ -306,11 +299,11 @@ fn replace(p: &Project, symbol: &str, from: &str, to: &str) -> Op {
     }
 }
 
-const UTIL: &str = "module util\n\nfunction double(n: I64) -> I64\nexample double(2) == 4\n{\n  return n * 2\n}\n";
+const UTIL: &str =
+    "module util\n\nfunction double(n: I64) -> I64\nexample double(2) == 4\n{\n  return n * 2\n}\n";
 const SHOP: &str = "module shop\nimport util\n\nfunction quad(n: I64) -> I64\nexample quad(1) == 4\n{\n  return util.double(util.double(n))\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(quad(1)))\n}\n";
 
 #[test]
-#[ignore]
 fn an_edit_that_makes_a_callers_example_false_is_applied_and_reported() {
     let dir = TestDir::with_files("rift-examples", &[("util.rift", UTIL), ("shop.rift", SHOP)]);
     let mut p = Project::load(&dir, 1).unwrap();
@@ -330,7 +323,10 @@ fn an_edit_that_makes_a_callers_example_false_is_applied_and_reported() {
     assert!(text.contains("\"file\":\"shop.rift\""), "{text}");
     assert!(text.contains("\"symbol\":\"quad\""), "{text}");
     assert!(text.contains("\"severity\":\"example\""), "{text}");
-    assert!(text.contains("\"notes\":[\"left: 9\",\"right: 4\"]"), "{text}");
+    assert!(
+        text.contains("\"notes\":[\"left: 9\",\"right: 4\"]"),
+        "{text}"
+    );
     assert_eq!(p.errors().len(), 0);
     let run = tool(&mut p, "rift_run", "{}");
     assert_eq!(run.get("ok"), Some(&Json::Bool(true)), "{run}");
@@ -368,7 +364,6 @@ function unrelated() -> I64
 ";
 
 #[test]
-#[ignore]
 fn examples_run_once_and_again_only_when_something_they_reach_changes() {
     let dir = TestDir::with_files("rift-examples", &[("m.rift", COUNTED)]);
     let mut p = Project::load(&dir, 1).unwrap();
@@ -392,7 +387,6 @@ fn examples_run_once_and_again_only_when_something_they_reach_changes() {
 }
 
 #[test]
-#[ignore]
 fn change_signature_keeps_the_examples_of_both_versions() {
     let dir = TestDir::with_files("rift-examples", &[("util.rift", UTIL), ("shop.rift", SHOP)]);
     let mut p = Project::load(&dir, 1).unwrap();
@@ -405,7 +399,10 @@ fn change_signature_keeps_the_examples_of_both_versions() {
     let r = p.transact(vec![op], &opts()).unwrap();
     assert!(r.committed, "{:?}", r.reason);
     let old = p.ws.def_text(p.resolve("util.double_v1").unwrap());
-    assert!(old.contains("example double_v1(2) == 4\nreplaced_by double\n{"), "{old}");
+    assert!(
+        old.contains("example double_v1(2) == 4\nreplaced_by double\n{"),
+        "{old}"
+    );
     let new = p.ws.def_text(p.resolve("util.double").unwrap());
     assert!(new.contains("example double(2, 3) == 12\n{"), "{new}");
     assert!(p.diagnostics().is_empty(), "{:#?}", p.diagnostics());
@@ -413,7 +410,6 @@ fn change_signature_keeps_the_examples_of_both_versions() {
 }
 
 #[test]
-#[ignore]
 fn rift_check_fails_and_counts_a_false_example() {
     let dir = TestDir::with_files(
         "rift-examples",
@@ -450,5 +446,8 @@ fn rift_check_fails_and_counts_a_false_example() {
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success(), "{text}");
-    assert!(text.contains(r#""examples":{"run":1,"failed":0}"#), "{text}");
+    assert!(
+        text.contains(r#""examples":{"run":1,"failed":0}"#),
+        "{text}"
+    );
 }
