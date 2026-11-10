@@ -64,6 +64,12 @@ impl AsRef<Path> for TestDir {
     }
 }
 
+impl AsRef<std::ffi::OsStr> for TestDir {
+    fn as_ref(&self) -> &std::ffi::OsStr {
+        self.path.as_os_str()
+    }
+}
+
 impl Drop for TestDir {
     fn drop(&mut self) {
         if self.path.join(".rift/daemon.json").exists() {

@@ -1,24 +1,15 @@
 //! The formatter through transactions and the CLI.
 
-use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
+use std::fs;
+
+use common::TestDir;
 use rift::format::{format_chunk, format_file};
 use rift::project::{Op, Project, TxOptions};
 
-fn project_dir(files: &[(&str, &str)]) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "rift-format-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    for (path, text) in files {
-        fs::write(dir.join(path), text).unwrap();
-    }
-    dir
+fn project_dir(files: &[(&str, &str)]) -> TestDir {
+    TestDir::with_files("rift-format", files)
 }
 
 fn opts() -> TxOptions {

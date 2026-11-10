@@ -5,33 +5,17 @@ mod common;
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::normalized;
+use common::{TestDir, normalized};
 use rift::json::{self, Json};
 use rift::project::{Op, Project, TxOptions};
 use rift::store::Workspace;
 
 /// A fresh project directory with these files.
-fn project_dir(files: &[(&str, &str)]) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "rift-project-test-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    // A directory left by an earlier run whose process had the same id would carry its
-    // `.rift` state into this test.
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (path, text) in files {
-        let p = dir.join(path);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, text).unwrap();
-    }
-    dir
+fn project_dir(files: &[(&str, &str)]) -> TestDir {
+    TestDir::with_files("rift-project-test", files)
 }
 
 const SHOP: &str = "module shop\nimport util\n\ntype Kind = union {\n  Empty\n  Count(I64)\n}\n\nfunction size(k: Kind) -> I64\n{\n  match k {\n    Kind.Empty => {\n      return 0\n    }\n    Kind.Count(n) => {\n      return util.double(n)\n    }\n  }\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(size(Kind.Count(21))))\n}\n";

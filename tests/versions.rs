@@ -4,26 +4,15 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
-use common::{codes, normalized};
+use common::{TestDir, codes, normalized};
 use rift::json::{self, Json};
 use rift::project::{Op, Project, TxOptions};
 use rift::store::Workspace;
 
-fn project_dir(files: &[(&str, &str)]) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "rift-versions-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    for (path, text) in files {
-        fs::write(dir.join(path), text).unwrap();
-    }
-    dir
+fn project_dir(files: &[(&str, &str)]) -> TestDir {
+    TestDir::with_files("rift-versions", files)
 }
 
 const UTIL: &str = "module util\n\nfunction double(n: I64) -> I64\n{\n  return n * 2\n}\n\nfunction quad(n: I64) -> I64\n{\n  return double(double(n))\n}\n\nfunction count(n: I64) -> I64\n{\n  if n <= 0 {\n    return 0\n  }\n  return 1 + count(n - 1)\n}\n";
@@ -64,7 +53,7 @@ fn disk(dir: &Path) -> Workspace {
     Workspace::build(inputs, 1).0
 }
 
-fn setup() -> (PathBuf, Project) {
+fn setup() -> (TestDir, Project) {
     let dir = project_dir(&[("util.rift", UTIL), ("shop.rift", SHOP)]);
     let p = Project::load(&dir, 1).unwrap();
     (dir, p)

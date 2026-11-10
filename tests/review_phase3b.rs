@@ -3,25 +3,14 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
-use common::{codes, normalized};
+use common::{TestDir, codes, normalized};
 use rift::project::{Op, Project, TxOptions};
 use rift::store::Workspace;
 
-fn project_dir(files: &[(&str, &str)]) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "rift-review3b-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    fs::create_dir_all(&dir).unwrap();
-    for (path, text) in files {
-        fs::write(dir.join(path), text).unwrap();
-    }
-    dir
+fn project_dir(files: &[(&str, &str)]) -> TestDir {
+    TestDir::with_files("rift-review3b", files)
 }
 
 fn load(dir: &Path) -> Project {
