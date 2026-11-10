@@ -734,3 +734,596 @@ effects { io }
     assert_eq!(built("used"), expected);
     assert_eq!(built("unused"), None);
 }
+
+// Plan 037: the typed number instructions run as inline machine code in function code.
+
+/// Asserts that function `name` of module `t` has an instruction for which `test` holds.
+fn has_op(ws: &Workspace, name: &str, what: &str, test: impl Fn(&rift::compile::Op) -> bool) {
+    let id = ws
+        .lookup("t", name)
+        .expect("the program defines the function");
+    let code = &ws.chunk_ref(id).expect("the function has a body").code;
+    assert!(code.iter().any(test), "`{name}` has no {what}: {code:#?}");
+}
+
+/// `main` calls `h`, which calls `g`, which calls `f`, where `f` computes `expr` from
+/// its parameters `a` and `b`. The first call gives a result; the second stops.
+fn three_deep(expr: &str, normal: (&str, &str), failing: (&str, &str)) -> String {
+    program(&format!(
+        "function f(a: I64, b: I64) -> I64 {{
+  const r = {expr}
+  return r
+}}
+
+function g(a: I64, b: I64) -> I64 {{
+  return f(a, b)
+}}
+
+function h(a: I64, b: I64) -> I64 {{
+  return g(a, b)
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const min = 0 - 9223372036854775807 - 1
+  print(text_of_int(h({}, {})))
+  print(text_of_int(h({}, {})))
+}}
+",
+        normal.0, normal.1, failing.0, failing.1
+    ))
+}
+
+/// An expression of `f`, the arguments of a call that returns, the arguments of a call
+/// that stops, the error, and the operator of the `I64Bin` (`None` for `I64Neg`).
+type Case<'a> = (
+    &'a str,
+    (&'a str, &'a str),
+    (&'a str, &'a str),
+    String,
+    Option<rift::compile::Arith>,
+);
+
+#[test]
+fn each_failing_i64_instruction_stops_with_the_same_error_three_calls_deep() {
+    use rift::compile::{Arith, Op};
+    let overflow =
+        |sym: &str| format!("integer overflow: the result of `{sym}` does not fit in I64");
+    let zero = || "division by zero".to_string();
+    let max = "9223372036854775807";
+    let cases: Vec<Case> = vec![
+        (
+            "a + b",
+            ("3", "4"),
+            (max, "1"),
+            overflow("+"),
+            Some(Arith::Add),
+        ),
+        (
+            "a + 1",
+            ("3", "4"),
+            (max, "0"),
+            overflow("+"),
+            Some(Arith::Add),
+        ),
+        (
+            "1 + a",
+            ("3", "4"),
+            (max, "0"),
+            overflow("+"),
+            Some(Arith::Add),
+        ),
+        (
+            "a - b",
+            ("3", "4"),
+            ("min", "1"),
+            overflow("-"),
+            Some(Arith::Sub),
+        ),
+        (
+            "a - 1",
+            ("3", "4"),
+            ("min", "0"),
+            overflow("-"),
+            Some(Arith::Sub),
+        ),
+        (
+            "0 - a",
+            ("3", "4"),
+            ("min", "0"),
+            overflow("-"),
+            Some(Arith::Sub),
+        ),
+        (
+            "a * b",
+            ("-3", "4"),
+            ("min", "-1"),
+            overflow("*"),
+            Some(Arith::Mul),
+        ),
+        (
+            "a * 2",
+            ("-3", "4"),
+            ("4611686018427387904", "0"),
+            overflow("*"),
+            Some(Arith::Mul),
+        ),
+        (
+            "3 * a",
+            ("-3", "4"),
+            ("min", "0"),
+            overflow("*"),
+            Some(Arith::Mul),
+        ),
+        ("a / b", ("-7", "2"), ("5", "0"), zero(), Some(Arith::Div)),
+        ("a / 0", ("0", "4"), ("5", "0"), zero(), Some(Arith::Div)),
+        ("a % b", ("-7", "2"), ("5", "0"), zero(), Some(Arith::Rem)),
+        ("a % 0", ("0", "4"), ("5", "0"), zero(), Some(Arith::Rem)),
+        (
+            "a / b",
+            ("7", "-1"),
+            ("min", "-1"),
+            overflow("/"),
+            Some(Arith::Div),
+        ),
+        (
+            "a / -1",
+            ("7", "0"),
+            ("min", "0"),
+            overflow("/"),
+            Some(Arith::Div),
+        ),
+        (
+            "a % b",
+            ("7", "-1"),
+            ("min", "-1"),
+            overflow("%"),
+            Some(Arith::Rem),
+        ),
+        (
+            "a % -1",
+            ("7", "0"),
+            ("min", "0"),
+            overflow("%"),
+            Some(Arith::Rem),
+        ),
+        ("-a", ("3", "4"), ("min", "0"), overflow("-"), None),
+        ("-(a + b)", ("3", "4"), ("min", "0"), overflow("-"), None),
+    ];
+    for (expr, normal, failing, error, arith) in cases {
+        let src = three_deep(expr, normal, failing);
+        let ws = workspace(&[("t.rift", &src)]);
+        // The compiler keeps a division by a constant on the operand stack. A constant 0
+        // stops the first call too.
+        let by_constant = (expr.contains('/') || expr.contains('%')) && !expr.ends_with('b');
+        let by_zero = expr.ends_with(" 0");
+        match arith {
+            _ if by_constant => {}
+            Some(arith) => has_op(
+                &ws,
+                "f",
+                "I64Bin",
+                |op| matches!(*op, Op::I64Bin { op, .. } if op == arith),
+            ),
+            None => has_op(&ws, "f", "I64Neg", |op| matches!(op, Op::I64Neg { .. })),
+        }
+        let o = agree_ws(&ws, None, &src);
+        assert_eq!(message(&o), error, "{expr}");
+        let printed = if by_zero { 0 } else { 1 };
+        assert_eq!(o.output.lines().count(), printed, "{expr}");
+        let f = o.result.as_ref().unwrap_err();
+        let names: Vec<&str> = f.frames.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["t.f", "t.g", "t.h", "t.main"], "{expr}");
+    }
+}
+
+#[test]
+fn every_i64_instruction_gives_the_same_results_from_slots_and_constants() {
+    use rift::compile::Op;
+    let src = program(
+        "function f(a: I64, b: I64) -> I64 {
+  var s = a + b
+  s = s * 3 - b
+  var t = 7 - a
+  t = t * b + s % 5
+  var q = s / 2
+  q = 100 / b + q
+  var r = -a
+  r = -r - t
+  var m = a
+  m = 12
+  var n = m
+  if a < b {
+    n = n + 1
+  }
+  if a <= 3 {
+    n = n + 10
+  }
+  if 3 > b {
+    n = n + 100
+  }
+  if a >= b {
+    n = n + 1000
+  }
+  if a == 5 {
+    n = n + 10000
+  }
+  if b != a {
+    n = n + 100000
+  }
+  return s + t + q + r + n
+}
+
+function main() -> Unit
+effects { io }
+{
+  var i = 0 - 6
+  while i < 7 {
+    var j = 0 - 5
+    while j < 6 {
+      if j != 0 {
+        print(text_of_int(f(i, j)))
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    has_op(&ws, "f", "JumpUnlessI64L", |op| {
+        matches!(op, Op::JumpUnlessI64L { .. })
+    });
+    has_op(&ws, "f", "MoveNum", |op| matches!(op, Op::MoveNum { .. }));
+    let o = agree_ws(&ws, None, &src);
+    assert_eq!(o.result, Ok("Unit".into()));
+    assert_eq!(o.output.lines().count(), 13 * 10);
+}
+
+#[test]
+fn every_f64_instruction_gives_the_same_results_with_nan_infinity_and_negative_zero() {
+    use rift::compile::Op;
+    let src = program(
+        "function relations(x: F64, y: F64) -> I64 {
+  var n = 0
+  if x < y {
+    n = n + 1
+  }
+  if x <= y {
+    n = n + 2
+  }
+  if x > y {
+    n = n + 4
+  }
+  if x >= y {
+    n = n + 8
+  }
+  if x == y {
+    n = n + 16
+  }
+  if x != y {
+    n = n + 32
+  }
+  if x < 1.0 {
+    n = n + 64
+  }
+  if 1.0 >= y {
+    n = n + 128
+  }
+  return n
+}
+
+function arith(a: F64, b: F64) -> F64 {
+  var s = a + b
+  s = s * 2.5 - b
+  var d = a / b
+  d = 1.0 / d + d
+  var r = a % b
+  var m = -a
+  m = -(m * b)
+  var c = a
+  c = 0.25
+  var e = c
+  return s + d + r + m + e
+}
+
+function main() -> Unit
+effects { io }
+{
+  const nan = 0.0 / 0.0
+  const inf = 1.0 / 0.0
+  const values = [nan, inf, 0.0 - inf, 0.0, -0.0, 1.0, 2.0, -1.5]
+  var i = 0
+  while i < 8 {
+    var j = 0
+    while j < 8 {
+      const x = values[i]
+      const y = values[j]
+      print(text_of_int(relations(x, y)) + \" \" + text_of_f64(arith(x, y)))
+      j = j + 1
+    }
+    i = i + 1
+  }
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    has_op(&ws, "relations", "JumpUnlessF64L", |op| {
+        matches!(op, Op::JumpUnlessF64L { .. })
+    });
+    has_op(&ws, "arith", "F64Neg", |op| matches!(op, Op::F64Neg { .. }));
+    has_op(&ws, "arith", "MoveNum", |op| {
+        matches!(op, Op::MoveNum { .. })
+    });
+    let o = agree_ws(&ws, None, &src);
+    assert_eq!(o.result, Ok("Unit".into()));
+    assert_eq!(o.output.lines().count(), 64);
+    // NaN on either side: every relation is false except `!=`.
+    assert_eq!(o.output.lines().next().unwrap(), "32 NaN");
+}
+
+/// A function with `n` number locals that computes with the last ones.
+fn many_locals(n: usize) -> String {
+    let mut body = String::new();
+    for i in 0..n {
+        body.push_str(&format!("  var v{i} = x + {i}\n"));
+    }
+    let last = n - 1;
+    let before = n - 2;
+    format!(
+        "function wide(x: I64) -> I64 {{
+{body}  var s = v{last} * v{before} - v0
+  s = s / 3 + v{last}
+  if v{last} > v{before} {{
+    s = s + 1
+  }}
+  var y = 0.5
+  var z = y * 3.0
+  if z > y {{
+    s = s + 2
+  }}
+  return s
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(wide(5)))
+  print(text_of_int(wide(9223372036854775807 - {n})))
+}}
+"
+    )
+}
+
+#[test]
+fn a_function_with_2_200_number_locals_agrees_on_its_last_ones() {
+    use rift::compile::Op;
+    let src = program(&many_locals(2200));
+    let ws = workspace(&[("t.rift", &src)]);
+    has_op(
+        &ws,
+        "wide",
+        "I64Bin past slot 2100",
+        |op| matches!(*op, Op::I64Bin { dst, .. } if dst > 2100),
+    );
+    let o = agree_ws(&ws, None, "2,200 locals");
+    assert_eq!(o.output.lines().count(), 1);
+    assert_eq!(
+        message(&o),
+        "integer overflow: the result of `*` does not fit in I64"
+    );
+}
+
+/// `deep(n)` keeps 40 number locals live across a call of itself.
+const DEEP_LOCALS: &str = "function deep(n: I64) -> I64 {
+  if n == 0 {
+    return 0
+  }
+  var a0 = n + 0
+  var a1 = n + 1
+  var a2 = n * 2
+  var a3 = n - 3
+  var a4 = a0 + a1
+  var a5 = a1 + a2
+  var a6 = a2 + a3
+  var a7 = a3 + a4
+  var a8 = a4 + a5
+  var a9 = a5 + a6
+  var a10 = a6 + a7
+  var a11 = a7 + a8
+  var a12 = a8 + a9
+  var a13 = a9 + a10
+  var a14 = a10 % 7
+  var a15 = a11 / 3
+  var a16 = -a12
+  var a17 = a13 - a14
+  var a18 = a14 * 2
+  var a19 = a15 + a16
+  var a20 = a16 + a17
+  var a21 = a17 + a18
+  var a22 = a18 + a19
+  var a23 = a19 + a20
+  var a24 = a20 + a21
+  var a25 = a21 + a22
+  var a26 = a22 + a23
+  var a27 = a23 + a24
+  var a28 = a24 + a25
+  var a29 = a25 + a26
+  var a30 = a26 + a27
+  var a31 = a27 + a28
+  var a32 = a28 + a29
+  var a33 = a29 + a30
+  var a34 = a30 + a31
+  var a35 = a31 + a32
+  var a36 = a32 + a33
+  var a37 = a33 + a34
+  var a38 = a34 + a35
+  var a39 = a35 + a36
+  var f = 0.5
+  f = f * 3.0
+  const below = deep(n - 1)
+  var s = below % 1000003 + a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 + a9
+  s = s + a10 + a11 + a12 + a13 + a14 + a15 + a16 + a17 + a18 + a19
+  s = s + a20 + a21 + a22 + a23 + a24 + a25 + a26 + a27 + a28 + a29
+  s = s + a30 + a31 + a32 + a33 + a34 + a35 + a36 + a37 + a38 + a39
+  if f > 1.0 {
+    s = s + 1
+  }
+  return s
+}
+";
+
+#[test]
+fn number_locals_live_across_50_000_nested_calls_agree() {
+    let src = program(&format!(
+        "{DEEP_LOCALS}
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(deep(50000)))
+  print(text_of_int(deep(10)))
+}}
+"
+    ));
+    let o = agree(&src, None);
+    assert_eq!(o.result, Ok("Unit".into()));
+    assert_eq!(o.output.lines().count(), 2);
+}
+
+/// `outer` calls `apply`, which calls a function value, which calls `list_map` with a
+/// lambda that calls `deep`. The stack grows while the number locals of `outer` and
+/// `apply` wait below.
+const THROUGH_VALUES: &str = "function apply(f: fn(I64) -> I64, x: I64) -> I64 {
+  var before = x * 3
+  const r = f(x)
+  var after = before + r
+  after = after - x
+  return after
+}
+
+function outer(n: I64) -> I64 {
+  var x = n * 2
+  var y = x + 7
+  const r = apply(fn(v: I64) -> I64 {
+    var w = v + 1
+    const ys = list_map<I64, I64>([w, v], fn(u: I64) -> I64 {
+      var z = u * 5
+      z = z + deep(u)
+      return z
+    })
+    return ys[0] + ys[1] + w
+  }, x)
+  var t = x + y
+  t = t + r
+  return t
+}
+";
+
+#[test]
+fn number_locals_around_function_values_and_a_prelude_function_agree() {
+    use rift::compile::Op;
+    let src = program(&format!(
+        "{DEEP_LOCALS}
+{THROUGH_VALUES}
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(outer(2000)))
+  print(text_of_int(outer(3)))
+  print(text_of_int(outer(9223372036854775807 / 2)))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    has_op(&ws, "apply", "CallValue", |op| {
+        matches!(op, Op::CallValue(_))
+    });
+    let o = agree_ws(&ws, None, &src);
+    assert_eq!(o.output.lines().count(), 2);
+    assert_eq!(
+        message(&o),
+        "integer overflow: the result of `+` does not fit in I64"
+    );
+}
+
+/// A number loop between inline arithmetic before and after it.
+const AROUND_A_LOOP: &str = "function looped(n: I64) -> I64 {
+  var a = n * 2
+  var b = a - 1
+  var i = 0
+  var s = 0
+  while i < n {
+    s = s + i * b
+    i = i + 1
+  }
+  var c = s % 1000 + a
+  c = c - b
+  return c
+}
+";
+
+#[test]
+fn a_number_loop_between_inline_instructions_agrees() {
+    use rift::compile::Op;
+    let src = program(&format!(
+        "{AROUND_A_LOOP}
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(looped(1000)))
+  print(text_of_int(looped(0)))
+  print(text_of_int(looped(4611686018427387904)))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    has_op(&ws, "looped", "JumpNative", |op| {
+        matches!(op, Op::JumpNative(_))
+    });
+    let o = agree_ws(&ws, None, &src);
+    assert_eq!(o.output.lines().count(), 2);
+    assert_eq!(
+        message(&o),
+        "integer overflow: the result of `*` does not fit in I64"
+    );
+}
+
+#[test]
+fn every_step_limit_from_1_to_300_agrees_on_inline_number_instructions() {
+    let src = program(&format!(
+        "{DEEP_LOCALS}
+{THROUGH_VALUES}
+{AROUND_A_LOOP}
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(deep(150)))
+  print(text_of_int(outer(4)))
+  print(text_of_int(looped(30)))
+  const x = 0.0 / 0.0
+  if x < 1.0 {{
+    print(\"less\")
+  }}
+  print(text_of_int(looped(9223372036854775807)))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    let mut stopped = 0;
+    for limit in 1..=300 {
+        let o = agree_ws(&ws, Some(limit), &format!("step limit {limit}"));
+        if message(&o).starts_with("the program ran more than") {
+            stopped += 1;
+        }
+    }
+    let o = agree_ws(&ws, None, "no step limit");
+    assert_eq!(
+        message(&o),
+        "integer overflow: the result of `*` does not fit in I64"
+    );
+    assert!(o.steps > 200 && o.steps < 300, "{} steps", o.steps);
+    // A limit stops the run when the run counts more steps than the limit.
+    assert_eq!(stopped, o.steps - 1);
+}
