@@ -850,8 +850,8 @@ them. `rift_run` returns the same `trace` and `trace_omitted`.
 ### The last `Err`
 
 The run remembers the last `Err` that the program made and each `?` that returned it.
-The run reports this when it stops with a run-time error, and when it ends with an
-exit status other than 0. The `Err` can be a different one from the cause of the
+The run reports this when it stops with a run-time error. With `--json` and in
+`rift_run`, it also reports this when the run ends with an exit status other than 0. The `Err` can be a different one from the cause of the
 failure. Use it as a first place to look.
 
 With `--json`, a run-time error has a `last_error` field beside `trace`:
@@ -874,7 +874,9 @@ number left out between them. The field is absent when the program made no `Err`
 other than 0 reports `exit_status` and `last_error` instead of `trace`. `rift run --json`
 then prints them to stderr as one object with `"ok":true`.
 
-Without `--json`, `rift run` prints these lines to stderr after the call stack:
+Without `--json`, `rift run` prints these lines to stderr after the call stack of a
+run-time error. It prints nothing extra when the program ends normally, also with a
+nonzero exit status:
 
 ```
 last Err made at shop.rift:5:12 in shop.parse

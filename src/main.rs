@@ -383,20 +383,18 @@ fn print_last_error(ws: &Workspace, path: &ErrorPath) {
 }
 
 /// Reports the last `Err` of a run that ended normally with a nonzero exit status.
-fn print_exit(ws: &Workspace, status: u8, path: &ErrorPath, as_json: bool) {
-    if as_json {
-        let mut out = String::from("{");
-        let mut first = true;
-        json::key(&mut out, &mut first, "ok");
-        out.push_str("true");
-        json::field_num(&mut out, &mut first, "exit_status", status);
-        json::key(&mut out, &mut first, "last_error");
-        out.push_str(&rift::report::last_error(ws, path).to_string());
-        out.push('}');
-        report!("{out}");
-    } else {
-        print_last_error(ws, path);
-    }
+/// Only `--json` reports it: a program that sets its own status has decided what its
+/// stderr says.
+fn print_exit(ws: &Workspace, status: u8, path: &ErrorPath) {
+    let mut out = String::from("{");
+    let mut first = true;
+    json::key(&mut out, &mut first, "ok");
+    out.push_str("true");
+    json::field_num(&mut out, &mut first, "exit_status", status);
+    json::key(&mut out, &mut first, "last_error");
+    out.push_str(&rift::report::last_error(ws, path).to_string());
+    out.push('}');
+    report!("{out}");
 }
 
 fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
@@ -496,8 +494,8 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     }
     match result {
         Ok(status) => {
-            if let (true, Some(path)) = (status != 0, &error_path) {
-                print_exit(&ws, status, path, args.has("json"));
+            if let (true, true, Some(path)) = (status != 0, args.has("json"), &error_path) {
+                print_exit(&ws, status, path);
             }
             Ok(ExitCode::from(status))
         }

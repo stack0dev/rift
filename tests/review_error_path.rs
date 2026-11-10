@@ -398,9 +398,10 @@ fn an_err_followed_by_a_nonzero_exit_status_is_reported() {
     );
     assert_eq!(passed(&j).len(), 1);
 
-    let text = stderr(&rift(&dir, &[]));
-    assert!(text.starts_with("last Err made at "), "stderr is:\n{text}");
-    assert!(text.contains("\n  passed `?` at "), "stderr is:\n{text}");
+    // Without `--json` the program decides what stderr says.
+    let out = rift(&dir, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "");
 }
 
 #[test]
