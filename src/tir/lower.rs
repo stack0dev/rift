@@ -97,6 +97,8 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
             })
             .collect(),
         callees: l.callees,
+        externs: Vec::new(),
+        values: Vec::new(),
         text: entry.text.as_str().into(),
     };
     if let Err(e) = super::verify(&func) {

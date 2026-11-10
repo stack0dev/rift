@@ -12,8 +12,10 @@
 use std::fmt::{self, Display, Formatter, Write};
 
 use super::{Const, End, Func, Inst, Kind, Op, Target, Val};
+use crate::check::Ty;
 use crate::compile::{Arith, Rel};
 use crate::span::line_col;
+use crate::value::Value;
 
 /// Instructions are padded to this width before their position.
 const POSITION_COLUMN: usize = 32;
@@ -83,13 +85,53 @@ impl Func {
             Op::CallBuiltin { builtin, args } => {
                 format!("builtin {}({})", builtin.name(), list(args))
             }
+            Op::CallExtern { func, types, args } => {
+                let name = self.callee_name(*func);
+                let short = name.rsplit('.').next().unwrap_or(name);
+                if types.is_empty() {
+                    format!("extern {short}({})", list(args))
+                } else {
+                    let types: Vec<String> = types.iter().map(type_name).collect();
+                    format!("extern {short}<{}>({})", types.join(", "), list(args))
+                }
+            }
             Op::Step => "step".to_string(),
             Op::Check { cond, message } => format!("check {cond}, {message:?}"),
+            Op::ConstValue(i) => match self.values.get(*i as usize) {
+                Some(Value::Text(_)) => {
+                    format!("const {:?}", self.values[*i as usize].as_text())
+                }
+                Some(v) => format!("const {v:?}"),
+                None => format!("const value {i}"),
+            },
+            Op::Dup { a } => format!("dup {a}"),
+            Op::Drop { a } => format!("drop {a}"),
+            Op::Box { a } => format!("box {a}"),
+            Op::Unbox { a, kind } => format!("unbox.{kind} {a}"),
+            Op::MakeList { items } => format!("list [{}]", list(items)),
+            Op::Index { list, index } => format!("index {list}, {index}"),
+            Op::ListLen { list } => format!("len {list}"),
+            Op::Concat { a, b } => format!("concat {a}, {b}"),
+            Op::CompareText { rel, a, b } => format!("{}.Text {a}, {b}", relation(*rel)),
         };
         match inst.dst {
             Some(d) => format!("{d} = {op}"),
             None => op,
         }
+    }
+}
+
+/// A type argument of a built-in call. The typed form has only these types.
+fn type_name(t: &Ty) -> String {
+    match t {
+        Ty::Unit => "Unit".into(),
+        Ty::Bool => "Bool".into(),
+        Ty::Text => "Text".into(),
+        Ty::F64 => "F64".into(),
+        Ty::Int(k) => k.name().into(),
+        Ty::List(t) => format!("List<{}>", type_name(t)),
+        Ty::Map(k, v) => format!("Map<{}, {}>", type_name(k), type_name(v)),
+        _ => "?".into(),
     }
 }
 

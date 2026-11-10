@@ -1,7 +1,9 @@
 //! Checks that a function in the typed form is well formed. Lowering runs it on every
 //! function it builds; a failure is a bug in the compiler, not in the program.
 
-use super::{Builtin, Const, End, Func, Kind, Op, Target, Val};
+use std::collections::BTreeSet;
+
+use super::{Builtin, Const, End, Func, Kind, Op, Target, Use, Val};
 use crate::check::IntKind;
 use crate::compile::Rel;
 
@@ -24,7 +26,8 @@ struct Def {
 /// - each instruction's operands and result have the kinds it needs, and it defines a
 ///   value exactly when it has a result;
 /// - every jump names a block and passes the right number and kinds of arguments;
-/// - every `Return` returns the function's kind.
+/// - every `Return` returns the function's kind;
+/// - the ownership rule (`ownership`).
 ///
 /// Every block ends by construction: `Block::end` is not optional.
 pub fn verify(func: &Func) -> Result<(), String> {
@@ -76,7 +79,150 @@ pub fn verify(func: &Func) -> Result<(), String> {
             check_target(func, t).map_err(here)?;
         }
     }
+    ownership(func)
+}
+
+/// Checks the ownership rule of the typed form (`Op::operands`, `End::operands`): every
+/// owned value, on every path from its definition, is given up exactly once, and is not
+/// used after that. A block's owned values must be the same on every path into it, so
+/// a value given up on one path to a join only is an error. Each error names the
+/// function, the value, and a path from the entry.
+fn ownership(func: &Func) -> Result<(), String> {
+    let owned = |v: Val| func.kind(v) == Kind::Value;
+    let n = func.blocks.len();
+    // The owned values at the start of each block, before its parameters, and the
+    // block that first jumped there with them, for the path in errors.
+    let mut at_start: Vec<Option<BTreeSet<Val>>> = vec![None; n];
+    let mut came_from: Vec<Option<usize>> = vec![None; n];
+    at_start[0] = Some(func.params.iter().copied().filter(|&p| owned(p)).collect());
+    let fail = |what: String, came_from: &[Option<usize>], b: usize| {
+        Err(format!(
+            "in `{}`, {what}, on the path {}",
+            func.name,
+            path(came_from, b)
+        ))
+    };
+    // Gives up `v` when `how` takes it, after checking that it is still held.
+    let give = |held: &mut BTreeSet<Val>, v: Val, how: Use, at: &str| {
+        if !owned(v) {
+            return Ok(());
+        }
+        if !held.contains(&v) {
+            return Err(format!("{v} is used after it is given up, at {at}"));
+        }
+        if how == Use::Take {
+            held.remove(&v);
+        }
+        Ok(())
+    };
+    for b in reverse_postorder(func) {
+        let block = &func.blocks[b];
+        let Some(mut held) = at_start[b].clone() else {
+            unreachable!("reverse postorder reaches a block after a block that jumps to it");
+        };
+        held.extend(block.params.iter().copied().filter(|&p| owned(p)));
+        for (ii, inst) in block.insts.iter().enumerate() {
+            let at = format!("b{b}, instruction {ii}");
+            for (v, how) in inst.op.operands() {
+                if let Err(e) = give(&mut held, v, how, &at) {
+                    return fail(e, &came_from, b);
+                }
+            }
+            if let Some(d) = inst.dst.filter(|&d| owned(d)) {
+                held.insert(d);
+            }
+        }
+        let at = format!("the end of b{b}");
+        let mut taken = held.clone();
+        if let End::Return(v) | End::Branch { cond: v, .. } = &block.end {
+            let how = match block.end {
+                End::Return(_) => Use::Take,
+                _ => Use::Borrow,
+            };
+            if let Err(e) = give(&mut taken, *v, how, &at) {
+                return fail(e, &came_from, b);
+            }
+            if let Some(v) = taken.first().filter(|_| how == Use::Take) {
+                return fail(format!("{v} is never given up"), &came_from, b);
+            }
+        }
+        for t in block.end.targets() {
+            let mut out = held.clone();
+            for &a in &t.args {
+                if let Err(e) = give(&mut out, a, Use::Take, &at) {
+                    return fail(e, &came_from, b);
+                }
+            }
+            let to = t.block.0 as usize;
+            match &at_start[to] {
+                None => {
+                    at_start[to] = Some(out);
+                    came_from[to] = Some(b);
+                }
+                Some(before) if *before == out => {}
+                Some(before) => {
+                    let v = *before
+                        .symmetric_difference(&out)
+                        .next()
+                        .expect("the sets differ");
+                    let first = came_from[to].unwrap_or(to);
+                    let (has, lacks) = if out.contains(&v) {
+                        (b, first)
+                    } else {
+                        (first, b)
+                    };
+                    return fail(
+                        format!(
+                            "{v} is owned on the jump from b{has} to b{to} but not on the jump from b{lacks}"
+                        ),
+                        &came_from,
+                        b,
+                    );
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// The blocks from the entry to `b` along the jumps that first reached each block, as
+/// `b0 -> b2 -> b5`.
+fn path(came_from: &[Option<usize>], mut b: usize) -> String {
+    let mut blocks = vec![b];
+    while let Some(p) = came_from[b] {
+        if blocks.contains(&p) {
+            break;
+        }
+        blocks.push(p);
+        b = p;
+    }
+    let names: Vec<String> = blocks.iter().rev().map(|b| format!("b{b}")).collect();
+    names.join(" -> ")
+}
+
+/// The blocks reached from the entry in reverse postorder: each block after every block
+/// that jumps to it, except along a loop's jump back.
+fn reverse_postorder(func: &Func) -> Vec<usize> {
+    let n = func.blocks.len();
+    let mut order = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    seen[0] = true;
+    while let Some((b, next)) = stack.pop() {
+        let targets = func.blocks[b].end.targets();
+        if let Some(t) = targets.get(next) {
+            stack.push((b, next + 1));
+            let to = t.block.0 as usize;
+            if !seen[to] {
+                seen[to] = true;
+                stack.push((to, 0));
+            }
+        } else {
+            order.push(b);
+        }
+    }
+    order.reverse();
+    order
 }
 
 /// Where each value is defined. Fails when a value is defined twice, is out of range,
@@ -140,28 +286,14 @@ fn predecessors(func: &Func) -> Result<Vec<Vec<usize>>, String> {
 /// Fails when a block is not reached from the entry.
 fn dominators(func: &Func, preds: &[Vec<usize>]) -> Result<Vec<usize>, String> {
     let n = func.blocks.len();
-    // Reverse postorder from the entry.
-    let mut order = Vec::with_capacity(n);
+    let order = reverse_postorder(func);
     let mut seen = vec![false; n];
-    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
-    seen[0] = true;
-    while let Some((b, next)) = stack.pop() {
-        let targets = func.blocks[b].end.targets();
-        if let Some(t) = targets.get(next) {
-            stack.push((b, next + 1));
-            let to = t.block.0 as usize;
-            if !seen[to] {
-                seen[to] = true;
-                stack.push((to, 0));
-            }
-        } else {
-            order.push(b);
-        }
+    for &b in &order {
+        seen[b] = true;
     }
     if let Some(b) = seen.iter().position(|s| !s) {
         return Err(format!("b{b} is not reached from the entry"));
     }
-    order.reverse();
     let mut rank = vec![0; n];
     for (i, &b) in order.iter().enumerate() {
         rank[b] = i;
@@ -307,6 +439,9 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             Some(Kind::F64)
         }
         Op::Compare { kind: k, rel, a, b } => {
+            if *k == Kind::Value {
+                return Err("owned values are compared with `CompareText`".into());
+            }
             if matches!(k, Kind::Bool | Kind::Unit) && !matches!(rel, Rel::Eq | Rel::Ne) {
                 return Err(format!("{k} values are not ordered"));
             }
@@ -320,10 +455,62 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         }
         // The callee's signature is checked when a run decides which functions are
         // number functions; this function holds only its own kinds.
-        Op::Call { .. } => match dst {
+        Op::Call { .. } | Op::CallExtern { .. } => match dst {
             Some(d) => Some(kind(d)),
             None => return Err("a call defines no value".into()),
         },
+        Op::ConstValue(i) => {
+            if *i as usize >= func.values.len() {
+                return Err(format!("there is no constant value {i}"));
+            }
+            Some(Kind::Value)
+        }
+        Op::Dup { a } => {
+            expect(*a, Kind::Value)?;
+            Some(Kind::Value)
+        }
+        Op::Drop { a } => {
+            expect(*a, Kind::Value)?;
+            None
+        }
+        Op::Box { a } => {
+            if kind(*a) == Kind::Value {
+                return Err(format!("{a} is boxed, but it is an owned value already"));
+            }
+            Some(Kind::Value)
+        }
+        Op::Unbox { a, kind: k } => {
+            if *k == Kind::Value {
+                return Err("an unbox gives an owned value".into());
+            }
+            expect(*a, Kind::Value)?;
+            Some(*k)
+        }
+        Op::MakeList { items } => {
+            for &v in items {
+                expect(v, Kind::Value)?;
+            }
+            Some(Kind::Value)
+        }
+        Op::Index { list, index } => {
+            expect(*list, Kind::Value)?;
+            expect(*index, Kind::Int(IntKind::I64))?;
+            Some(Kind::Value)
+        }
+        Op::ListLen { list } => {
+            expect(*list, Kind::Value)?;
+            Some(Kind::Int(IntKind::I64))
+        }
+        Op::Concat { a, b } => {
+            expect(*a, Kind::Value)?;
+            expect(*b, Kind::Value)?;
+            Some(Kind::Value)
+        }
+        Op::CompareText { a, b, .. } => {
+            expect(*a, Kind::Value)?;
+            expect(*b, Kind::Value)?;
+            Some(Kind::Bool)
+        }
         Op::CallBuiltin { builtin, args } => {
             check_builtin(*builtin, args, &expect)?;
             Some(builtin.ret())
@@ -392,6 +579,8 @@ mod tests {
             kinds,
             blocks,
             callees: Vec::new(),
+            externs: Vec::new(),
+            values: Vec::new(),
             text: "function f() -> I64 {}".into(),
         }
     }
@@ -669,6 +858,172 @@ b2:
   jump b3(v4)
 b3(v5: I64):
   return v5
+"
+        );
+    }
+
+    const VALUE: Kind = Kind::Value;
+
+    /// `f(v0: Value, v1: Bool) -> I64`: reads the length of `v0`, then gives `v0` up on
+    /// each side of a branch, once through a second reference.
+    fn owning() -> Func {
+        func(
+            &[0, 1],
+            I64,
+            vec![VALUE, Kind::Bool, I64, VALUE, I64],
+            vec![
+                block(
+                    &[],
+                    vec![inst(Some(2), Op::ListLen { list: Val(0) })],
+                    branch(1, (1, vec![]), (2, vec![])),
+                ),
+                block(
+                    &[],
+                    vec![
+                        inst(Some(3), Op::Dup { a: Val(0) }),
+                        inst(None, Op::Drop { a: Val(3) }),
+                        inst(None, Op::Drop { a: Val(0) }),
+                    ],
+                    jump(3, vec![Val(2)]),
+                ),
+                block(
+                    &[],
+                    vec![inst(None, Op::Drop { a: Val(0) })],
+                    jump(3, vec![Val(2)]),
+                ),
+                block(&[4], vec![], End::Return(Val(4))),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_function_that_gives_up_each_owned_value_once_passes() {
+        assert_eq!(verify(&owning()), Ok(()));
+    }
+
+    #[test]
+    fn an_owned_value_that_is_never_given_up_fails() {
+        let mut f = owning();
+        f.blocks[1].insts.pop();
+        f.blocks[2].insts.pop();
+        fails(
+            &f,
+            "in `t.f`, v0 is never given up, on the path b0 -> b2 -> b3",
+        );
+    }
+
+    #[test]
+    fn an_owned_value_given_up_twice_fails() {
+        let mut f = owning();
+        f.blocks[1].insts.push(inst(None, Op::Drop { a: Val(0) }));
+        fails(
+            &f,
+            "in `t.f`, v0 is used after it is given up, at b1, instruction 3, on the path b0 -> b1",
+        );
+    }
+
+    #[test]
+    fn a_use_after_a_take_fails() {
+        let mut f = owning();
+        f.kinds.push(I64);
+        f.blocks[2]
+            .insts
+            .push(inst(Some(5), Op::ListLen { list: Val(0) }));
+        fails(
+            &f,
+            "in `t.f`, v0 is used after it is given up, at b2, instruction 1, on the path b0 -> b2",
+        );
+    }
+
+    #[test]
+    fn an_owned_value_given_up_on_one_path_to_a_join_only_fails() {
+        let mut f = owning();
+        f.blocks[2].insts.pop();
+        fails(
+            &f,
+            "in `t.f`, v0 is owned on the jump from b2 to b3 but not on the jump from b1, on the path b0 -> b1",
+        );
+    }
+
+    #[test]
+    fn a_jump_that_does_not_pass_an_owned_block_parameter_on_fails() {
+        // b1 owns its parameter v1 and jumps to b2 without passing it or giving it up.
+        let f = func(
+            &[0],
+            Kind::Unit,
+            vec![VALUE, VALUE, Kind::Unit],
+            vec![
+                block(&[], vec![], jump(1, vec![Val(0)])),
+                block(
+                    &[1],
+                    vec![inst(Some(2), Op::Const(Const::Unit))],
+                    jump(2, vec![]),
+                ),
+                block(&[], vec![], End::Return(Val(2))),
+            ],
+        );
+        fails(
+            &f,
+            "in `t.f`, v1 is never given up, on the path b0 -> b1 -> b2",
+        );
+    }
+
+    #[test]
+    fn a_jump_that_passes_an_owned_value_twice_fails() {
+        let f = func(
+            &[0],
+            Kind::Unit,
+            vec![VALUE, VALUE, VALUE, Kind::Unit],
+            vec![
+                block(&[], vec![], jump(1, vec![Val(0), Val(0)])),
+                block(
+                    &[1, 2],
+                    vec![
+                        inst(None, Op::Drop { a: Val(1) }),
+                        inst(None, Op::Drop { a: Val(2) }),
+                        inst(Some(3), Op::Const(Const::Unit)),
+                    ],
+                    End::Return(Val(3)),
+                ),
+            ],
+        );
+        fails(
+            &f,
+            "in `t.f`, v0 is used after it is given up, at the end of b0, on the path b0",
+        );
+    }
+
+    #[test]
+    fn a_number_compare_of_owned_values_fails() {
+        let mut f = owning();
+        f.kinds[2] = Kind::Bool;
+        f.blocks[0].insts[0].op = Op::Compare {
+            kind: VALUE,
+            rel: Rel::Eq,
+            a: Val(0),
+            b: Val(0),
+        };
+        fails(&f, "owned values are compared with `CompareText`");
+    }
+
+    #[test]
+    fn the_printed_form_shows_ownership() {
+        assert_eq!(
+            owning().to_string(),
+            "func t.f(v0: Value, v1: Bool) -> I64
+b0:
+  v2 = len v0                   ; 1:1
+  branch v1, b1(), b2()
+b1:
+  v3 = dup v0                   ; 1:1
+  drop v3                       ; 1:1
+  drop v0                       ; 1:1
+  jump b3(v2)
+b2:
+  drop v0                       ; 1:1
+  jump b3(v2)
+b3(v4: I64):
+  return v4
 "
         );
     }

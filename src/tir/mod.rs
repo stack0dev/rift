@@ -3,11 +3,19 @@
 //! `verify`, printed by `Display`, and run by `run`, the reference interpreter for the
 //! machine code built from it.
 //!
-//! Stage 1 covers number functions: functions whose values are all integers, `F64`,
-//! `Bool`, or `Unit` (see `lower`).
+//! A value is a number, a `Bool`, `Unit`, or an owned value (`Kind::Value`): any other
+//! Rift value, held as the same `Value` the bytecode interpreter uses and changed only
+//! by calls into the runtime (see `lower` for what qualifies).
 //!
 //! A value that differs by the path that reached a block is a parameter of that block,
 //! and each jump passes it. There are no variables and no memory.
+//!
+//! The ownership rule: every owned value is owned by exactly one place, and on every
+//! path from its definition it is given up exactly once. `Op::operands` and
+//! `End::operands` say which operands take an owned value (the instruction now owns it)
+//! and which borrow it (it is still owned after). Lowering inserts `Dup` and `Drop` to
+//! follow the rule, `verify` checks it, and the interpreter moves a taken value out of
+//! its slot. Machine code will trust it: a wrong count is a leak or a use after free.
 
 mod live;
 mod lower;
@@ -21,9 +29,10 @@ pub use lower::lower;
 pub use qualify::{NumberFunctions, qualifies};
 pub use verify::verify;
 
-use crate::check::{IntKind, SymbolId};
+use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Rel};
 use crate::span::Span;
+use crate::value::Value;
 
 /// The machine-level type of a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +43,9 @@ pub enum Kind {
     F64,
     Bool,
     Unit,
+    /// An owned value: text, a list, a map, or a number boxed as a `Value`. See the
+    /// ownership rule above.
+    Value,
 }
 
 /// A value: defined once, by a block parameter, a function parameter, or an
@@ -61,12 +73,17 @@ pub struct Func {
     /// The functions with a body that this function calls, each once, in the order of
     /// their first call.
     pub callees: Vec<Callee>,
+    /// The prelude functions the runtime implements that `Op::CallExtern` calls, each
+    /// once, in the order of their first call.
+    pub externs: Vec<Callee>,
+    /// The constants of `Op::ConstValue`: text literals.
+    pub values: Vec<Value>,
     /// The definition's text. Spans index it, and the printer shows the line and column
     /// of each instruction within it.
     pub text: Box<str>,
 }
 
-/// A function that `Inst::Call` names.
+/// A function that `Op::Call` or `Op::CallExtern` names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Callee {
     pub symbol: SymbolId,
@@ -136,10 +153,66 @@ pub enum Op {
         func: SymbolId,
         args: Vec<Val>,
     },
-    /// Calls a prelude function that the runtime implements. A `Step` comes before it.
+    /// Calls a prelude function on numbers that the runtime implements. A `Step` comes
+    /// before it.
     CallBuiltin {
         builtin: Builtin,
         args: Vec<Val>,
+    },
+    /// Calls any other prelude function that the runtime implements, with the call's
+    /// type arguments, through the function the bytecode's `CallExtern` uses. A function
+    /// with effects goes to the run's host. A `Step` comes before it. Machine code runs
+    /// the built-ins in `CallBuiltin` itself, so they stay there.
+    CallExtern {
+        func: SymbolId,
+        types: Box<[Ty]>,
+        args: Vec<Val>,
+    },
+    /// Defines a copy of `Func::values[index]`.
+    ConstValue(u32),
+    /// Defines a second owned reference to `a`.
+    Dup {
+        a: Val,
+    },
+    /// Gives up `a`.
+    Drop {
+        a: Val,
+    },
+    /// Defines the number, `Bool`, or `Unit` `a` as an owned value: an element of a list
+    /// or an argument of a generic built-in.
+    Box {
+        a: Val,
+    },
+    /// Defines the number, `Bool`, or `Unit` of kind `kind` that the owned value `a`
+    /// holds.
+    Unbox {
+        a: Val,
+        kind: Kind,
+    },
+    /// Defines a list of `items`, in order.
+    MakeList {
+        items: Vec<Val>,
+    },
+    /// Defines the element of `list` at `index`. Stops the program when the index is
+    /// outside the list.
+    Index {
+        list: Val,
+        index: Val,
+    },
+    /// Defines the length of `list`, an `I64`.
+    ListLen {
+        list: Val,
+    },
+    /// Defines the text `a` followed by `b`.
+    Concat {
+        a: Val,
+        b: Val,
+    },
+    /// Defines whether `a rel b` holds on two texts, by Unicode code point.
+    CompareText {
+        rel: Rel,
+        a: Val,
+        b: Val,
     },
     /// Counts one step. Stops the program when the run is out of steps. Placed where the
     /// bytecode interpreter counts: before every call and at every jump back to the
@@ -246,21 +319,51 @@ impl Kind {
             Kind::F64 => "F64",
             Kind::Bool => "Bool",
             Kind::Unit => "Unit",
+            Kind::Value => "Value",
         }
     }
+}
+
+/// How an instruction or a block end uses an operand. Only an operand of kind `Value`
+/// has an owner; a number is always read, which counts as a borrow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// The instruction now owns the value, and the place that held it does not.
+    Take,
+    /// The value is still owned by the same place after the instruction.
+    Borrow,
 }
 
 impl Op {
     /// The values the instruction reads, in order.
     pub fn uses(&self) -> Vec<Val> {
+        self.operands().into_iter().map(|(v, _)| v).collect()
+    }
+
+    /// The ownership table: each operand the instruction reads, in order, and whether it
+    /// takes or borrows it. Lowering, `verify`, and the interpreter all read it.
+    pub fn operands(&self) -> Vec<(Val, Use)> {
+        use Use::{Borrow, Take};
         match self {
-            Op::Const(_) | Op::Step => Vec::new(),
-            Op::IntArith { a, b, .. } | Op::F64Arith { a, b, .. } | Op::Compare { a, b, .. } => {
-                vec![*a, *b]
-            }
-            Op::IntNeg { a, .. } | Op::F64Neg { a } | Op::Not { a } => vec![*a],
-            Op::Call { args, .. } | Op::CallBuiltin { args, .. } => args.clone(),
-            Op::Check { cond, .. } => vec![*cond],
+            Op::Const(_) | Op::ConstValue(_) | Op::Step => Vec::new(),
+            Op::IntArith { a, b, .. }
+            | Op::F64Arith { a, b, .. }
+            | Op::Compare { a, b, .. }
+            | Op::Concat { a, b }
+            | Op::CompareText { a, b, .. } => vec![(*a, Borrow), (*b, Borrow)],
+            Op::IntNeg { a, .. }
+            | Op::F64Neg { a }
+            | Op::Not { a }
+            | Op::Dup { a }
+            | Op::Box { a } => vec![(*a, Borrow)],
+            Op::Check { cond, .. } => vec![(*cond, Borrow)],
+            Op::Index { list, index } => vec![(*list, Borrow), (*index, Borrow)],
+            Op::ListLen { list } => vec![(*list, Borrow)],
+            Op::Drop { a } | Op::Unbox { a, .. } => vec![(*a, Take)],
+            Op::Call { args, .. }
+            | Op::CallBuiltin { args, .. }
+            | Op::CallExtern { args, .. }
+            | Op::MakeList { items: args } => args.iter().map(|&a| (a, Take)).collect(),
         }
     }
 }
@@ -278,13 +381,20 @@ impl End {
     /// The values the end reads, in order: the condition or the returned value, then the
     /// arguments of each target.
     pub fn uses(&self) -> Vec<Val> {
+        self.operands().into_iter().map(|(v, _)| v).collect()
+    }
+
+    /// The ownership table of block ends, in the order of `uses`: a branch borrows its
+    /// condition, and `Return` and each jump argument take their value. Only one target
+    /// of a branch runs, so its arguments are taken on that path only.
+    pub fn operands(&self) -> Vec<(Val, Use)> {
         let mut out = match self {
-            End::Branch { cond, .. } => vec![*cond],
-            End::Return(v) => vec![*v],
+            End::Branch { cond, .. } => vec![(*cond, Use::Borrow)],
+            End::Return(v) => vec![(*v, Use::Take)],
             End::Jump(_) => Vec::new(),
         };
         for t in self.targets() {
-            out.extend(t.args.iter().copied());
+            out.extend(t.args.iter().map(|&a| (a, Use::Take)));
         }
         out
     }
@@ -303,7 +413,13 @@ impl Func {
     pub fn callee_name(&self, symbol: SymbolId) -> &str {
         self.callees
             .iter()
+            .chain(&self.externs)
             .find(|c| c.symbol == symbol)
             .map_or("?", |c| &c.name)
+    }
+
+    /// Whether any value of the function is an owned value.
+    pub fn holds_owned(&self) -> bool {
+        self.kinds.contains(&Kind::Value)
     }
 }

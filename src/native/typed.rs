@@ -147,12 +147,30 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
 }
 
 /// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, or `Unit`,
-/// and at most eight arguments go in each kind of register.
+/// every instruction is one of those on numbers, and at most eight arguments go in each
+/// kind of register. A function with an owned value or a call of another built-in runs
+/// in the typed interpreter.
 fn fits(f: &Func) -> bool {
     let kinds = f.kinds.iter().all(|k| {
         matches!(
             k,
             Kind::Int(IntKind::I64) | Kind::F64 | Kind::Bool | Kind::Unit
+        )
+    });
+    let ops = f.blocks.iter().flat_map(|b| &b.insts).all(|i| {
+        matches!(
+            i.op,
+            Op::Const(_)
+                | Op::IntArith { .. }
+                | Op::IntNeg { .. }
+                | Op::F64Arith { .. }
+                | Op::F64Neg { .. }
+                | Op::Compare { .. }
+                | Op::Not { .. }
+                | Op::Call { .. }
+                | Op::CallBuiltin { .. }
+                | Op::Step
+                | Op::Check { .. }
         )
     });
     let floats = f.params.iter().filter(|&&p| f.kind(p) == Kind::F64).count();
@@ -161,7 +179,7 @@ fn fits(f: &Func) -> bool {
         .iter()
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool))
         .count();
-    kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+    kinds && ops && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
 }
 
 /// The bytes a function's frame takes: the saved `x29` and `x30`, the callee-saved
@@ -537,6 +555,17 @@ impl<'g> FnGen<'g> {
                 let c = self.read_x(*cond, T0);
                 self.a.cbz(c, l);
             }
+            Op::CallExtern { .. }
+            | Op::ConstValue(_)
+            | Op::Dup { .. }
+            | Op::Drop { .. }
+            | Op::Box { .. }
+            | Op::Unbox { .. }
+            | Op::MakeList { .. }
+            | Op::Index { .. }
+            | Op::ListLen { .. }
+            | Op::Concat { .. }
+            | Op::CompareText { .. } => unreachable!("`fits` refuses {:?}", inst.op),
         }
     }
 
@@ -580,6 +609,7 @@ impl<'g> FnGen<'g> {
                 self.a.cmp(x, y);
                 self.a.cset(r, int_cond(rel));
             }
+            Kind::Value => unreachable!("`fits` refuses an owned value"),
         }
         self.write_x(v, r);
     }

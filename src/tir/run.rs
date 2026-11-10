@@ -72,6 +72,7 @@ pub fn value(kind: Kind, w: u64) -> Value {
         Kind::F64 => Value::F64(f64::from_bits(w)),
         Kind::Bool => Value::Bool(w != 0),
         Kind::Unit => Value::Unit,
+        Kind::Value => panic!("an owned value is not held as a word"),
     }
 }
 
@@ -233,6 +234,7 @@ impl<'w> Interpreter<'w> {
                     Kind::Int(k) => vm::int_holds(*rel, num(*k), x as i64, y as i64),
                     Kind::F64 => vm::holds(*rel, f(x), f(y)),
                     Kind::Bool | Kind::Unit => vm::holds(*rel, x, y),
+                    Kind::Value => unreachable!("`verify` rejects a compare of owned values"),
                 };
                 holds as u64
             }
@@ -252,6 +254,7 @@ impl<'w> Interpreter<'w> {
                 return Ok(None);
             }
             Op::Call { .. } => unreachable!("`call` runs calls itself"),
+            op => unreachable!("lowering does not make {op:?} yet"),
         }))
     }
 
