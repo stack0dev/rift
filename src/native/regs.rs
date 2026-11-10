@@ -5,18 +5,22 @@
 //! from its first to its last position where it is defined, used, or live
 //! (`tir::liveness`). A value whose interval holds a call gets a callee-saved register,
 //! which the call keeps; any other value gets a caller-saved register. A value gets a
-//! frame slot when no register of its sort is free.
+//! frame slot when no register of its sort is free. An owned value never gets a
+//! register: it lives in a 16-byte slot of its own (`Loc::Owned`), and the code moves it
+//! with loads and stores and calls into the runtime.
 
 use super::arm64::{Asm, D, SP, X};
 use crate::tir::{Func, Kind, Op, liveness};
 
-/// Where a value lives: a general register, a floating-point register, or a frame slot,
-/// counted in 8-byte words from `sp`.
+/// Where a value lives: a general register, a floating-point register, a frame slot,
+/// counted in 8-byte words from `sp`, or the owned slot of an owned value, counted in
+/// owned slots (`typed::Frame` gives its place).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Loc {
     X(u8),
     D(u8),
     Slot(u32),
+    Owned(u32),
 }
 
 /// Where the values of one function live.
@@ -26,6 +30,8 @@ pub struct Assignment {
     pub locs: Vec<Option<Loc>>,
     /// The frame slots the function uses.
     pub slots: u32,
+    /// The owned slots the function uses.
+    pub owned: u32,
     /// The callee-saved registers the function uses, which its prologue saves, in
     /// pairs: an even number of each sort.
     pub saved_x: Vec<u8>,
@@ -48,6 +54,7 @@ const CALLER_D: [u8; 21] = [
 const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Whether `op` calls another function, which may change every caller-saved register.
+/// `Dup` and `Drop` call the runtime for a value that holds a pointer.
 fn calls(op: &Op) -> bool {
     matches!(
         op,
@@ -60,6 +67,15 @@ fn calls(op: &Op) -> bool {
                 op: crate::compile::Arith::Rem,
                 ..
             }
+            | Op::CallExtern { .. }
+            | Op::ConstValue(_)
+            | Op::Dup { .. }
+            | Op::Drop { .. }
+            | Op::MakeList { .. }
+            | Op::Index { .. }
+            | Op::ListLen { .. }
+            | Op::Concat { .. }
+            | Op::CompareText { .. }
     )
 }
 
@@ -119,11 +135,18 @@ pub fn assign(func: &Func) -> Assignment {
         let after = call_positions.partition_point(|&c| c <= lo[i]);
         call_positions.get(after).is_some_and(|&c| c < hi[i])
     };
+    let mut locs: Vec<Option<Loc>> = vec![None; n];
+    let mut owned = 0;
+    for (i, &k) in func.kinds.iter().enumerate() {
+        if k == Kind::Value {
+            locs[i] = Some(Loc::Owned(owned));
+            owned += 1;
+        }
+    }
     let mut order: Vec<usize> = (0..n)
-        .filter(|&i| func.kinds[i] != Kind::Unit && lo[i] != u32::MAX)
+        .filter(|&i| !matches!(func.kinds[i], Kind::Unit | Kind::Value) && lo[i] != u32::MAX)
         .collect();
     order.sort_by_key(|&i| (lo[i], i));
-    let mut locs: Vec<Option<Loc>> = vec![None; n];
     let mut slots = 0;
     // The values holding a register, by the end of their interval.
     let mut active: Vec<usize> = Vec::new();
@@ -164,6 +187,7 @@ pub fn assign(func: &Func) -> Assignment {
     Assignment {
         locs,
         slots,
+        owned,
         saved_x: in_pairs(used_x, &CALLEE_X),
         saved_d: in_pairs(used_d, &CALLEE_D),
     }
@@ -193,7 +217,14 @@ pub const CARRY: X = X(16);
 /// every move reads its source before another move writes it. A cycle, such as two
 /// values that trade places, goes through `CYCLE`.
 pub fn order(moves: &[(Loc, Loc)]) -> Vec<(Loc, Loc)> {
-    let mut pending: Vec<(Loc, Loc)> = moves.iter().copied().filter(|(f, t)| f != t).collect();
+    order_through(moves, Loc::X(CYCLE.0))
+}
+
+/// `order`, with `copy` as the place that holds a value while a cycle is broken. The
+/// order also suits moves that take their value: a place is written only after every
+/// move that reads it, so it is empty by then when each place holds one value.
+pub fn order_through<P: Copy + Eq + std::fmt::Debug>(moves: &[(P, P)], copy: P) -> Vec<(P, P)> {
+    let mut pending: Vec<(P, P)> = moves.iter().copied().filter(|(f, t)| f != t).collect();
     debug_assert!(
         pending
             .iter()
@@ -212,7 +243,6 @@ pub fn order(moves: &[(Loc, Loc)]) -> Vec<(Loc, Loc)> {
                 // Every place still to be written is still to be read: the moves form
                 // cycles. Save one such place, and read it from the copy instead.
                 let saved = pending[0].1;
-                let copy = Loc::X(CYCLE.0);
                 out.push((saved, copy));
                 for m in &mut pending {
                     if m.0 == saved {
@@ -239,6 +269,9 @@ pub fn emit(a: &mut Asm, from: Loc, to: Loc) {
         (Loc::Slot(f), Loc::Slot(t)) => {
             a.ldr_x(CARRY, SP, f);
             a.str_x(CARRY, SP, t);
+        }
+        (Loc::Owned(_), _) | (_, Loc::Owned(_)) => {
+            unreachable!("an owned value moves between owned slots, not as a word")
         }
     }
 }
@@ -304,6 +337,57 @@ mod tests {
         for code in 0..4u32.pow(4) {
             let sources: Vec<usize> = (0..4).map(|i| (code / 4u32.pow(i) % 4) as usize).collect();
             check(&places, &sources);
+        }
+    }
+
+    /// Runs `moves` on places that each hold one owned value, as the code does: a move
+    /// takes the value and leaves its source empty. Checks that no move reads an empty
+    /// place or writes a full one, and returns what each place holds after.
+    fn simulate_taking(moves: &[(u32, u32)], places: u32, copy: u32) -> Vec<Option<u32>> {
+        let mut held: Vec<Option<u32>> = (0..places).map(Some).collect();
+        held.push(None);
+        assert_eq!(copy, places);
+        for &(from, to) in moves {
+            let v = held[from as usize].take();
+            assert!(v.is_some(), "{from} is read after it is taken in {moves:?}");
+            assert!(
+                held[to as usize].is_none(),
+                "{to} is full when written in {moves:?}"
+            );
+            held[to as usize] = v;
+        }
+        held
+    }
+
+    #[test]
+    fn every_arrangement_of_four_owned_slots_moves_and_takes_right() {
+        // Each arrangement is a permutation: an owned value goes to one place only.
+        let mut perms = vec![vec![]];
+        for n in 0..4u32 {
+            perms = perms
+                .into_iter()
+                .flat_map(|p: Vec<u32>| {
+                    (0..=n).map(move |i| {
+                        let mut q = p.clone();
+                        q.insert(i as usize, n);
+                        q
+                    })
+                })
+                .collect();
+        }
+        assert_eq!(perms.len(), 24);
+        for sources in perms {
+            let moves: Vec<(u32, u32)> = sources
+                .iter()
+                .enumerate()
+                .map(|(to, &from)| (from, to as u32))
+                .collect();
+            let ordered = order_through(&moves, 4);
+            let held = simulate_taking(&ordered, 4, 4);
+            for (to, &from) in sources.iter().enumerate() {
+                assert_eq!(held[to], Some(from), "{moves:?} as {ordered:?}");
+            }
+            assert_eq!(held[4], None, "the copy is empty after {ordered:?}");
         }
     }
 
@@ -387,7 +471,7 @@ mod assign_tests {
                 .filter(|l| match l {
                     Loc::X(r) => !float && pool.contains(r),
                     Loc::D(r) => float && pool.contains(r),
-                    Loc::Slot(_) => false,
+                    Loc::Slot(_) | Loc::Owned(_) => false,
                 })
                 .count()
         };

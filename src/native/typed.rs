@@ -18,10 +18,20 @@
 //! place in `TypedCode::sites`, sets `x22`, and returns through the epilogue. After a
 //! call that returns with `x22` set, the caller calls `rt_frame` to add its own frame,
 //! and returns too. So a stop builds the same call stack as the typed interpreter.
+//!
+//! An owned value (`Kind::Value`) lives in a 16-byte slot of its function's frame, never
+//! in a register (`Frame`). A slot holds a live `Value` or `Unit`: the prologue writes
+//! `Unit` to every owned slot, because the stack is reused and holds old bytes, and an
+//! instruction that takes a value copies its 16 bytes to where it goes and writes `Unit`
+//! to the slot it came from. So every owned slot is `Unit` when a function returns, and
+//! a stop drops exactly what each frame still owns: the path from a stop to the
+//! epilogue calls `rt_drop_slots` on the frame's owned slots. A value of `Unit`, `Bool`,
+//! `Int`, or `F64` holds no pointer, so the code copies and drops it inline, at the
+//! offsets in `value::layout`; any other value goes through the runtime.
 
 use std::collections::HashMap;
 
-use super::arm64::{Asm, Cond, D, Label, SP, X};
+use super::arm64::{Asm, Cond, D, INDEX_LIMIT, Label, SP, X, XZR};
 use super::mem::{ExecMem, TypedEnter};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Loc};
@@ -31,8 +41,33 @@ use super::typed_rt::{
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
 use crate::tir::{Builtin, Const, End, Func, Inst, Kind, Op, Target, Val};
-use crate::value::Value;
+use crate::value::{Value, layout};
 use crate::vm::{self, MAX_FRAMES};
+
+/// The 8-byte words of a `Value`.
+const VALUE_WORDS: u32 = (layout::SIZE / 8) as u32;
+/// The word of a `Value` that holds its tag, which is that word's lowest byte, and the
+/// `bool` of `Bool` in another byte.
+const TAG_WORD: u32 = (layout::TAG / 8) as u32;
+/// The word of a `Value` that holds the number of `Int` and `F64`.
+const PAYLOAD_WORD: u32 = (layout::PAYLOAD / 8) as u32;
+/// The shift of the `bool` of `Bool` in the tag's word.
+const BOOL_SHIFT: u32 = 8 * (layout::BOOL % 8) as u32;
+/// The highest tag of a value that holds no pointer: `Unit`, `Bool`, `Int`, and `F64` are
+/// copied as 16 bytes and dropped by writing `Unit`.
+const PLAIN_TAG: u8 = layout::TAG_F64;
+
+const _: () = {
+    assert!(layout::SIZE == 16);
+    assert!(layout::TAG.is_multiple_of(8) && layout::PAYLOAD.is_multiple_of(8));
+    assert!(layout::PAYLOAD / 8 != layout::TAG / 8 && layout::BOOL / 8 == layout::TAG / 8);
+    // A word of zeros at the tag's word is `Unit`.
+    assert!(layout::TAG_UNIT == 0);
+    assert!(layout::TAG_BOOL <= PLAIN_TAG && layout::TAG_INT <= PLAIN_TAG);
+    assert!(layout::TAG_TEXT > PLAIN_TAG && layout::TAG_RECORD > PLAIN_TAG);
+    assert!(layout::TAG_VARIANT > PLAIN_TAG && layout::TAG_LIST > PLAIN_TAG);
+    assert!(layout::TAG_MAP > PLAIN_TAG && layout::TAG_FUNC > PLAIN_TAG);
+};
 
 /// The context pointer.
 pub const CONTEXT: X = X(19);
@@ -118,7 +153,12 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
         return None;
     }
     let assignments: Vec<Assignment> = graph.iter().map(|f| regs::assign(f)).collect();
-    let frame = assignments.iter().map(frame_bytes).max().unwrap_or(0);
+    let frames: Vec<Frame> = graph
+        .iter()
+        .zip(&assignments)
+        .map(|(f, asg)| Frame::new(f, asg))
+        .collect::<Option<_>>()?;
+    let frame = frames.iter().map(Frame::bytes).max().unwrap_or(0) as usize;
     let stack_size = frame.checked_mul(MAX_FRAMES)?.checked_add(RUNTIME_ROOM)?;
     if stack_size > STACK_LIMIT {
         return None;
@@ -128,7 +168,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     let labels: HashMap<SymbolId, Label> = graph.iter().map(|f| (f.symbol, a.label())).collect();
     let mut sites = Vec::new();
     let mut funcs = HashMap::new();
-    for (f, asg) in graph.iter().zip(assignments) {
+    for ((f, asg), frame) in graph.iter().zip(assignments).zip(frames) {
         let sig = Sig {
             word: a.position(),
             params: f.params.iter().map(|&p| f.kind(p)).collect(),
@@ -136,7 +176,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
         };
         funcs.insert(f.symbol, sig);
         a.bind(labels[&f.symbol]);
-        FnGen::new(&mut a, f, &labels, &mut sites, asg)?.emit();
+        FnGen::new(&mut a, f, &labels, &mut sites, asg, frame)?.emit();
     }
     Some(Generated {
         words: a.finish()?,
@@ -146,15 +186,15 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     })
 }
 
-/// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, or `Unit`,
-/// every instruction is one of those on numbers, and at most eight arguments go in each
-/// kind of register. A function with an owned value or a call of another built-in runs
-/// in the typed interpreter.
+/// Whether machine code can run `f`: every value is `I64`, `F64`, `Bool`, `Unit`, or an
+/// owned value, every instruction is one the code generator has, and at most eight
+/// arguments go in each kind of register. A function with another integer kind runs in
+/// the typed interpreter.
 fn fits(f: &Func) -> bool {
     let kinds = f.kinds.iter().all(|k| {
         matches!(
             k,
-            Kind::Int(IntKind::I64) | Kind::F64 | Kind::Bool | Kind::Unit
+            Kind::Int(IntKind::I64) | Kind::F64 | Kind::Bool | Kind::Unit | Kind::Value
         )
     });
     let ops = f.blocks.iter().flat_map(|b| &b.insts).all(|i| {
@@ -171,26 +211,100 @@ fn fits(f: &Func) -> bool {
                 | Op::CallBuiltin { .. }
                 | Op::Step
                 | Op::Check { .. }
+                | Op::Dup { .. }
+                | Op::Drop { .. }
+                | Op::Box { .. }
+                | Op::Unbox { .. }
         )
     });
+    // Owned parameters and results come with calls that pass them.
+    let signature = f.ret != Kind::Value && f.params.iter().all(|&p| f.kind(p) != Kind::Value);
     let floats = f.params.iter().filter(|&&p| f.kind(p) == Kind::F64).count();
     let ints = f
         .params
         .iter()
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool))
         .count();
-    kinds && ops && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
-}
-
-/// The bytes a function's frame takes: the saved `x29` and `x30`, the callee-saved
-/// registers it uses, and its slots, rounded up to keep `sp` 16-byte aligned.
-fn frame_bytes(asg: &Assignment) -> usize {
-    16 + saved_bytes(asg) as usize + (asg.slots as usize * 8).next_multiple_of(16)
+    kinds && ops && signature && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.
 fn saved_bytes(asg: &Assignment) -> u32 {
     8 * (asg.saved_x.len() + asg.saved_d.len()) as u32
+}
+
+/// A function's frame below its saved registers, in bytes from `sp`: the word slots
+/// (`Loc::Slot`) from 0, then the 16-byte slots of `Value`s, from `region`: the area where
+/// the arguments of a runtime call are built, a slot for each owned value
+/// (`Loc::Owned`), and a slot that holds a value while a cycle of moves is broken. Last,
+/// the word that keeps the address where an owned result goes.
+struct Frame {
+    /// The bytes of the saved registers above the frame.
+    saved: u32,
+    /// Where the 16-byte slots start. A multiple of 16, so each slot is aligned.
+    region: u32,
+    /// The slots of the argument area.
+    area: u32,
+    /// The owned slots.
+    owned: u32,
+    /// Every 16-byte slot: the area, the owned slots, and the cycle slot.
+    slots: u32,
+    /// The bytes from `sp` to the saved registers, a multiple of 16.
+    room: u32,
+}
+
+impl Frame {
+    /// The frame of `f`. `None` when a slot would be beyond the reach of the load and
+    /// store forms.
+    fn new(f: &Func, asg: &Assignment) -> Option<Frame> {
+        let region = (asg.slots * 8).next_multiple_of(16);
+        // A built-in call's arguments, and the `Value` of a result the form holds as a
+        // number; a list's items.
+        let area = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .map(|i| match &i.op {
+                Op::CallExtern { args, .. } => args.len().max(1),
+                Op::MakeList { items } => items.len(),
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0);
+        let area = u32::try_from(area).ok()?;
+        let owned = asg.owned;
+        let slots = if owned > 0 { area + owned + 1 } else { area };
+        let room = region.checked_add(slots.checked_mul(layout::SIZE as u32)?)?;
+        // The last word of the frame is within reach of `ldr` and `str`.
+        if room / 8 >= INDEX_LIMIT {
+            return None;
+        }
+        Some(Frame {
+            saved: saved_bytes(asg),
+            region,
+            area,
+            owned,
+            slots,
+            room,
+        })
+    }
+
+    /// The bytes the function's frame takes: the saved `x29` and `x30`, the callee-saved
+    /// registers, and the room below them.
+    fn bytes(&self) -> u32 {
+        16 + self.saved + self.room
+    }
+
+    /// The offset of 16-byte slot `i`: the area's slots first, then the owned slots.
+    fn slot(&self, i: u32) -> u32 {
+        debug_assert!(i < self.slots);
+        self.region + i * layout::SIZE as u32
+    }
+
+    /// The offset of owned slot `k`; slot `self.owned` is the cycle slot.
+    fn owned_slot(&self, k: u32) -> u32 {
+        self.slot(self.area + k)
+    }
 }
 
 /// The entry stub, `TypedEnter(cx, at, top)`: saves the registers it changes, switches
@@ -229,7 +343,7 @@ pub fn stub(a: &mut Asm) {
     a.ret();
 }
 
-/// Code after the function's blocks, reached only when the program stops.
+/// Code after the function's blocks, reached rarely.
 enum Cold {
     /// Calls `rt_stop` for the site, after storing the operands in the context.
     Stop { site: u64, operands: Vec<Val> },
@@ -237,6 +351,14 @@ enum Cold {
     Frame { site: u64 },
     /// A runtime function recorded the stop already.
     Stopped,
+    /// Calls the runtime function at `address` with the context and the addresses of the
+    /// 16-byte slots at `slots`, stops when it returns a status other than 0, and else
+    /// goes back to `back`. `Dup` and `Drop` of a value that holds a pointer.
+    Slow {
+        address: u64,
+        slots: Vec<u32>,
+        back: Label,
+    },
 }
 
 /// The code generator of one function.
@@ -246,8 +368,12 @@ struct FnGen<'g> {
     labels: &'g HashMap<SymbolId, Label>,
     sites: &'g mut Vec<Site>,
     asg: Assignment,
+    frame: Frame,
     blocks: Vec<Label>,
     epilogue: Label,
+    /// The code that drops the frame's owned slots and returns with the stop flag set,
+    /// made the first time a runtime function can stop.
+    stopped: Option<Label>,
     cold: Vec<(Label, Cold)>,
 }
 
@@ -328,6 +454,7 @@ impl<'g> FnGen<'g> {
         labels: &'g HashMap<SymbolId, Label>,
         sites: &'g mut Vec<Site>,
         asg: Assignment,
+        frame: Frame,
     ) -> Option<FnGen<'g>> {
         let blocks = f.blocks.iter().map(|_| a.label()).collect();
         let epilogue = a.label();
@@ -339,10 +466,108 @@ impl<'g> FnGen<'g> {
             labels,
             sites,
             asg,
+            frame,
             blocks,
             epilogue,
+            stopped: None,
             cold: Vec::new(),
         })
+    }
+
+    /// The offset from `sp` of owned value `v`'s slot.
+    fn owned(&self, v: Val) -> u32 {
+        match self.loc(v) {
+            Some(Loc::Owned(k)) => self.frame.owned_slot(k),
+            other => unreachable!("{v} is not an owned value: {other:?}"),
+        }
+    }
+
+    /// Puts `sp + offset` in `rd`.
+    fn address(&mut self, rd: X, offset: u32) {
+        if offset >= INDEX_LIMIT {
+            self.a.add_imm_lsl12(rd, SP, offset >> 12);
+            if offset & 0xfff != 0 {
+                self.a.add_imm(rd, rd, offset & 0xfff);
+            }
+        } else {
+            self.a.add_imm(rd, SP, offset);
+        }
+    }
+
+    /// Loads the byte at `sp + offset` into `rd`.
+    fn load_byte(&mut self, rd: X, offset: u32) {
+        if offset < INDEX_LIMIT {
+            self.a.ldrb(rd, SP, offset);
+        } else {
+            self.address(rd, offset);
+            self.a.ldrb(rd, rd, 0);
+        }
+    }
+
+    /// Writes `Unit` to the 16-byte slot at `base + offset`. Only the tag's word is
+    /// written; the rest of a `Unit` is padding.
+    fn unit(&mut self, base: X, offset: u32) {
+        self.a.str_x(XZR, base, offset / 8 + TAG_WORD);
+    }
+
+    /// Copies the `Value` at `from` to `to`, each a base register and an offset.
+    fn copy_value(&mut self, from: (X, u32), to: (X, u32)) {
+        for w in 0..VALUE_WORDS {
+            self.a.ldr_x(T0, from.0, from.1 / 8 + w);
+            self.a.str_x(T0, to.0, to.1 / 8 + w);
+        }
+    }
+
+    /// Moves the `Value` at `from` to `to` and leaves `Unit` at `from`.
+    fn take_value(&mut self, from: (X, u32), to: (X, u32)) {
+        self.copy_value(from, to);
+        self.unit(from.0, from.1);
+    }
+
+    /// Branches to `slow` when the 16-byte slot at `sp + offset` holds a value with a
+    /// pointer.
+    fn unless_plain(&mut self, offset: u32, slow: Label) {
+        self.load_byte(T0, offset + layout::TAG as u32);
+        self.a.cmp_imm(T0, PLAIN_TAG as u32);
+        self.a.b_cond(Cond::Hi, slow);
+    }
+
+    /// The code that drops the frame's owned slots and returns with the stop flag set.
+    fn stopped(&mut self) -> Label {
+        if let Some(l) = self.stopped {
+            return l;
+        }
+        let l = self.a.label();
+        self.cold.push((l, Cold::Stopped));
+        self.stopped = Some(l);
+        l
+    }
+
+    /// A call of the runtime function at `address` with the context and the addresses of
+    /// the slots at `slots`, out of line, that comes back to the next instruction.
+    fn slow_call(&mut self, slow: Label, address: u64, slots: Vec<u32>) {
+        let back = self.a.label();
+        self.cold.push((
+            slow,
+            Cold::Slow {
+                address,
+                slots,
+                back,
+            },
+        ));
+        self.a.bind(back);
+    }
+
+    /// Drops every owned slot of the frame, as a stop leaves it.
+    fn drop_frame(&mut self) {
+        if self.frame.slots == 0 {
+            return;
+        }
+        self.address(X(1), self.frame.region);
+        self.a.mov_imm(X(2), self.frame.slots as u64);
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(TARGET, typed_rt::drop_slots_address());
+        self.a.blr(TARGET);
     }
 
     fn loc(&self, v: Val) -> Option<Loc> {
@@ -362,7 +587,7 @@ impl<'g> FnGen<'g> {
                 self.a.movz(scratch, 0, 0);
                 scratch
             }
-            Some(Loc::D(_)) => unreachable!("{v} is not an integer"),
+            Some(Loc::D(_) | Loc::Owned(_)) => unreachable!("{v} is not an integer"),
         }
     }
 
@@ -399,7 +624,7 @@ impl<'g> FnGen<'g> {
             Some(Loc::X(t)) if t != r.0 => self.a.mov(X(t), r),
             Some(Loc::Slot(s)) => self.a.str_x(r, SP, s),
             Some(Loc::X(_)) | None => {}
-            Some(Loc::D(_)) => unreachable!("{v} is not an integer"),
+            Some(Loc::D(_) | Loc::Owned(_)) => unreachable!("{v} is not an integer"),
         }
     }
 
@@ -408,7 +633,7 @@ impl<'g> FnGen<'g> {
             Some(Loc::D(t)) if t != r.0 => self.a.fmov(D(t), r),
             Some(Loc::Slot(s)) => self.a.str_d(r, SP, s),
             Some(Loc::D(_)) | None => {}
-            Some(Loc::X(_)) => unreachable!("{v} is not an F64"),
+            Some(Loc::X(_) | Loc::Owned(_)) => unreachable!("{v} is not an F64"),
         }
     }
 
@@ -441,15 +666,19 @@ impl<'g> FnGen<'g> {
             }
             self.end(bi, &block.end);
         }
-        for (l, cold) in std::mem::take(&mut self.cold) {
-            self.a.bind(l);
-            self.cold(cold);
+        // Cold code can add more of it: a slow path's stop.
+        while !self.cold.is_empty() {
+            for (l, cold) in std::mem::take(&mut self.cold) {
+                self.a.bind(l);
+                self.cold(cold);
+            }
         }
         self.epilogue();
     }
 
     /// Saves `x29`, `x30`, and the callee-saved registers the function uses, makes room
-    /// for the slots, and moves the arguments to where the parameters live.
+    /// for the slots, writes `Unit` to every 16-byte slot, and moves the arguments to
+    /// where the parameters live.
     fn prologue(&mut self) {
         self.a.push_x(FP, LR);
         self.a.mov_from_sp(FP);
@@ -459,12 +688,17 @@ impl<'g> FnGen<'g> {
         for pair in self.asg.saved_d.chunks(2) {
             self.a.push_d(D(pair[0]), D(pair[1]));
         }
-        let room = frame_bytes(&self.asg) as u32 - 16 - saved_bytes(&self.asg);
+        let room = self.frame.room;
         if room >= 4096 {
             self.a.sub_imm_lsl12(SP, SP, room >> 12);
         }
         if room & 0xfff != 0 {
             self.a.sub_imm(SP, SP, room & 0xfff);
+        }
+        // The stack holds old bytes, and a stop drops every slot.
+        for i in 0..self.frame.slots {
+            let at = self.frame.slot(i);
+            self.unit(SP, at);
         }
         let moves = arg_regs(self.f.params.iter().map(|&p| (self.f.kind(p), self.loc(p))));
         regs::emit_all(self.a, &moves);
@@ -473,7 +707,7 @@ impl<'g> FnGen<'g> {
     /// Restores what the prologue saved and returns.
     fn epilogue(&mut self) {
         self.a.bind(self.epilogue);
-        self.a.sub_imm(SP, FP, saved_bytes(&self.asg));
+        self.a.sub_imm(SP, FP, self.frame.saved);
         for pair in self.asg.saved_d.chunks(2).rev() {
             self.a.pop_d(D(pair[0]), D(pair[1]));
         }
@@ -492,10 +726,33 @@ impl<'g> FnGen<'g> {
                     self.a.str_x(r, CONTEXT, OPERANDS + i as u32);
                 }
                 self.call_runtime(typed_rt::stop_address(), site);
+                self.drop_frame();
                 self.a.movz(STOP, 1, 0);
             }
-            Cold::Frame { site } => self.call_runtime(typed_rt::frame_address(), site),
-            Cold::Stopped => self.a.movz(STOP, 1, 0),
+            Cold::Frame { site } => {
+                self.call_runtime(typed_rt::frame_address(), site);
+                self.drop_frame();
+            }
+            Cold::Stopped => {
+                self.drop_frame();
+                self.a.movz(STOP, 1, 0);
+            }
+            Cold::Slow {
+                address,
+                slots,
+                back,
+            } => {
+                for (i, at) in slots.into_iter().enumerate() {
+                    self.address(X(1 + i as u8), at);
+                }
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(TARGET, address);
+                self.a.blr(TARGET);
+                let stopped = self.stopped();
+                self.a.cbnz(X(0), stopped);
+                self.a.b(back);
+                return;
+            }
         }
         self.a.b(self.epilogue);
     }
@@ -555,18 +812,90 @@ impl<'g> FnGen<'g> {
                 let c = self.read_x(*cond, T0);
                 self.a.cbz(c, l);
             }
+            Op::Box { a } => {
+                let to = self.owned(out());
+                self.box_value(*a, to);
+            }
+            Op::Unbox { a, kind } => {
+                let from = self.owned(*a);
+                self.unbox_value(from, out(), *kind);
+            }
+            Op::Dup { a } => {
+                let (from, to) = (self.owned(*a), self.owned(out()));
+                let slow = self.a.label();
+                self.unless_plain(from, slow);
+                self.copy_value((SP, from), (SP, to));
+                self.slow_call(slow, typed_rt::dup_address(), vec![from, to]);
+            }
+            Op::Drop { a } => {
+                let at = self.owned(*a);
+                let slow = self.a.label();
+                self.unless_plain(at, slow);
+                self.unit(SP, at);
+                self.slow_call(slow, typed_rt::drop_address(), vec![at]);
+            }
             Op::CallExtern { .. }
             | Op::ConstValue(_)
-            | Op::Dup { .. }
-            | Op::Drop { .. }
-            | Op::Box { .. }
-            | Op::Unbox { .. }
             | Op::MakeList { .. }
             | Op::Index { .. }
             | Op::ListLen { .. }
             | Op::Concat { .. }
             | Op::CompareText { .. } => unreachable!("`fits` refuses {:?}", inst.op),
         }
+    }
+
+    /// Writes number, `Bool`, or `Unit` value `v` as a `Value` to the 16-byte slot at
+    /// `sp + to`, which holds `Unit`.
+    fn box_value(&mut self, v: Val, to: u32) {
+        let tag_word = to / 8 + TAG_WORD;
+        match self.f.kind(v) {
+            Kind::Int(_) => {
+                let r = self.read_x(v, T1);
+                self.a.movz(T0, layout::TAG_INT as u16, 0);
+                self.a.str_x(T0, SP, tag_word);
+                self.a.str_x(r, SP, to / 8 + PAYLOAD_WORD);
+            }
+            Kind::F64 => {
+                let r = self.read_d(v, F0);
+                self.a.movz(T0, layout::TAG_F64 as u16, 0);
+                self.a.str_x(T0, SP, tag_word);
+                self.a.str_d(r, SP, to / 8 + PAYLOAD_WORD);
+            }
+            Kind::Bool => {
+                let r = self.read_x(v, T1);
+                self.a.movz(T0, layout::TAG_BOOL as u16, 0);
+                self.a.orr_lsl(T0, T0, r, BOOL_SHIFT);
+                self.a.str_x(T0, SP, tag_word);
+            }
+            Kind::Unit => self.unit(SP, to),
+            Kind::Value => unreachable!("`verify` rejects a box of an owned value"),
+        }
+    }
+
+    /// Defines `v` of kind `kind` as the number, `Bool`, or `Unit` that the `Value` in the
+    /// 16-byte slot at `sp + from` holds, and writes `Unit` there. A number holds no
+    /// pointer, so nothing is dropped.
+    fn unbox_value(&mut self, from: u32, v: Val, kind: Kind) {
+        match kind {
+            Kind::Int(_) => {
+                let r = self.dst_x(v, T2);
+                self.a.ldr_x(r, SP, from / 8 + PAYLOAD_WORD);
+                self.write_x(v, r);
+            }
+            Kind::F64 => {
+                let r = self.dst_d(v, F2);
+                self.a.ldr_d(r, SP, from / 8 + PAYLOAD_WORD);
+                self.write_d(v, r);
+            }
+            Kind::Bool => {
+                let r = self.dst_x(v, T2);
+                self.load_byte(r, from + layout::BOOL as u32);
+                self.write_x(v, r);
+            }
+            Kind::Unit => {}
+            Kind::Value => unreachable!("`verify` rejects an unbox to an owned value"),
+        }
+        self.unit(SP, from);
     }
 
     fn constant(&mut self, v: Val, c: Const) {
@@ -645,8 +974,7 @@ impl<'g> FnGen<'g> {
                 regs::emit_all(self.a, &[(from, Loc::D(0))]);
                 let site = self.site(span, SiteKind::IntOfF64);
                 self.call_runtime(typed_rt::int_of_f64_address(), site);
-                let stopped = self.a.label();
-                self.cold.push((stopped, Cold::Stopped));
+                let stopped = self.stopped();
                 self.a.cbnz(X(0), stopped);
                 self.write_x(v, X(1));
             }
@@ -701,8 +1029,9 @@ impl<'g> FnGen<'g> {
             }
             End::Branch { cond, then, els } => {
                 let c = self.read_x(*cond, T0);
-                let els_moves = self.target_moves(els);
-                let els_edge = (!els_moves.is_empty()).then(|| self.a.label());
+                let els_moves =
+                    !self.target_moves(els).is_empty() || !self.owned_moves(els).is_empty();
+                let els_edge = els_moves.then(|| self.a.label());
                 self.a
                     .cbz(c, els_edge.unwrap_or(self.blocks[els.block.0 as usize]));
                 self.pass(then);
@@ -711,7 +1040,7 @@ impl<'g> FnGen<'g> {
                 }
                 if let Some(l) = els_edge {
                     self.a.bind(l);
-                    regs::emit_all(self.a, &els_moves);
+                    self.pass(els);
                     if els.block.0 as usize != next {
                         self.a.b(self.blocks[els.block.0 as usize]);
                     }
@@ -720,19 +1049,40 @@ impl<'g> FnGen<'g> {
         }
     }
 
-    /// The moves that pass a jump's arguments to its block's parameters.
+    /// The moves of words that pass a jump's arguments to its block's parameters.
     fn target_moves(&self, t: &Target) -> Vec<(Loc, Loc)> {
         let params = &self.f.blocks[t.block.0 as usize].params;
         t.args
             .iter()
             .zip(params)
             .filter_map(|(&a, &p)| Some((self.loc(a)?, self.loc(p)?)))
+            .filter(|(a, _)| !matches!(a, Loc::Owned(_)))
+            .collect()
+    }
+
+    /// The moves of owned values that pass a jump's arguments to its block's parameters,
+    /// between owned slots.
+    fn owned_moves(&self, t: &Target) -> Vec<(u32, u32)> {
+        let params = &self.f.blocks[t.block.0 as usize].params;
+        t.args
+            .iter()
+            .zip(params)
+            .filter_map(|(&a, &p)| match (self.loc(a)?, self.loc(p)?) {
+                (Loc::Owned(a), Loc::Owned(p)) => Some((a, p)),
+                _ => None,
+            })
             .collect()
     }
 
     fn pass(&mut self, t: &Target) {
         let moves = self.target_moves(t);
         regs::emit_all(self.a, &moves);
+        // The cycle slot follows the owned slots.
+        let cycle = self.frame.owned;
+        for (from, to) in regs::order_through(&self.owned_moves(t), cycle) {
+            let (from, to) = (self.frame.owned_slot(from), self.frame.owned_slot(to));
+            self.take_value((SP, from), (SP, to));
+        }
     }
 }
 
@@ -760,7 +1110,7 @@ fn arg_regs(values: impl Iterator<Item = (Kind, Option<Loc>)>) -> Vec<(Loc, Loc)
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::native) mod tests {
     use super::*;
     use crate::store::Workspace;
 
@@ -834,5 +1184,194 @@ effects { clock }
         assert!(!clock.holds_owned());
         let fib = Workspace::build(vec![("t.rift".into(), FIB.into())], 1).0;
         assert!(fits(fib.typed(fib.lookup("t", "fib").unwrap()).unwrap()));
+    }
+
+    /// An instruction of a hand-built function.
+    pub(in crate::native) fn inst(dst: Option<u32>, op: Op) -> Inst {
+        Inst {
+            dst: dst.map(Val),
+            op,
+            span: crate::span::Span::default(),
+        }
+    }
+
+    pub(in crate::native) fn jump(block: u32, args: &[u32]) -> End {
+        End::Jump(target(block, args))
+    }
+
+    pub(in crate::native) fn target(block: u32, args: &[u32]) -> Target {
+        Target {
+            block: crate::tir::BlockId(block),
+            args: args.iter().map(|&a| Val(a)).collect(),
+        }
+    }
+
+    pub(in crate::native) fn block(
+        params: &[u32],
+        insts: Vec<Inst>,
+        end: End,
+    ) -> crate::tir::Block {
+        crate::tir::Block {
+            params: params.iter().map(|&p| Val(p)).collect(),
+            insts,
+            end,
+        }
+    }
+
+    /// A function `t.f`, symbol 0, whose first `params` values are its parameters. It
+    /// must pass `tir::verify`.
+    pub(in crate::native) fn hand(
+        kinds: &[Kind],
+        params: u32,
+        ret: Kind,
+        blocks: Vec<crate::tir::Block>,
+    ) -> Func {
+        let f = Func {
+            symbol: 0,
+            name: "t.f".into(),
+            params: (0..params).map(Val).collect(),
+            ret,
+            kinds: kinds.to_vec(),
+            blocks,
+            callees: Vec::new(),
+            externs: Vec::new(),
+            values: Vec::new(),
+            text: "".into(),
+        };
+        assert_eq!(crate::tir::verify(&f), Ok(()), "{f}");
+        f
+    }
+
+    /// Runs `f`, the only function of its graph, with `args`, and returns the result's
+    /// word.
+    fn run_hand(f: &Func, args: &[u64]) -> u64 {
+        let code = TypedCode::build(&[f]).expect("the function has machine code");
+        let mut stack = super::super::mem::Stack::new(code.stack_size()).unwrap();
+        let mut counters = crate::tir::run::Counters {
+            steps: 0,
+            max_steps: 1000,
+            depth: 1,
+        };
+        typed_rt::run(&code, f.symbol, args, &mut stack, &mut counters)
+            .expect("the function returns")
+    }
+
+    const I: Kind = Kind::Int(IntKind::I64);
+    const V: Kind = Kind::Value;
+
+    /// `return unbox(dup(box a))` for `a` of kind `k`, with the boxed original dropped.
+    fn round_trip(k: Kind) -> Func {
+        // `Unit` is a constant: a parameter of kind `Unit` takes no register.
+        let params = (k != Kind::Unit) as u32;
+        let mut insts = Vec::new();
+        if k == Kind::Unit {
+            insts.push(inst(Some(0), Op::Const(Const::Unit)));
+        }
+        insts.extend([
+            inst(Some(1), Op::Box { a: Val(0) }),
+            inst(Some(2), Op::Dup { a: Val(1) }),
+            inst(None, Op::Drop { a: Val(1) }),
+            inst(Some(3), Op::Unbox { a: Val(2), kind: k }),
+        ]);
+        hand(
+            &[k, V, V, k],
+            params,
+            k,
+            vec![block(&[], insts, End::Return(Val(3)))],
+        )
+    }
+
+    #[test]
+    fn each_number_kind_boxes_copies_drops_and_unboxes_inline() {
+        for a in [0, 1, -1, i64::MIN, i64::MAX] {
+            assert_eq!(run_hand(&round_trip(I), &[a as u64]) as i64, a);
+        }
+        for x in [0.0, -0.0, 2.5, f64::INFINITY, f64::NAN] {
+            let r = f64::from_bits(run_hand(&round_trip(Kind::F64), &[x.to_bits()]));
+            assert_eq!(r.to_bits(), x.to_bits());
+        }
+        for b in [0, 1] {
+            assert_eq!(run_hand(&round_trip(Kind::Bool), &[b]), b);
+        }
+        assert_eq!(run_hand(&round_trip(Kind::Unit), &[]), 0);
+        // The calls are the stub's, the out-of-line `Dup` and `Drop` of a value with a
+        // pointer, and the drop of the frame's slots when one of those stops.
+        let words = generate(&[&round_trip(I)]).unwrap().words;
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 4);
+    }
+
+    /// Boxes `a`, `b`, and `c`, then rotates the three owned values through a loop's
+    /// parameters `n` times, and returns the first, unboxed.
+    fn rotate() -> Func {
+        // v0..v3: a, b, c, n. v4..v6 the boxes. b1(v7, v8, v9: Value, v10: I64).
+        let kinds = [I, I, I, I, V, V, V, V, V, V, I, Kind::Bool, I, I, I, I];
+        hand(
+            &kinds,
+            4,
+            I,
+            vec![
+                block(
+                    &[],
+                    vec![
+                        inst(Some(4), Op::Box { a: Val(0) }),
+                        inst(Some(5), Op::Box { a: Val(1) }),
+                        inst(Some(6), Op::Box { a: Val(2) }),
+                        inst(Some(12), Op::Const(Const::Int(0))),
+                    ],
+                    jump(1, &[4, 5, 6, 12]),
+                ),
+                block(
+                    &[7, 8, 9, 10],
+                    vec![inst(
+                        Some(11),
+                        Op::Compare {
+                            kind: I,
+                            rel: Rel::Lt,
+                            a: Val(10),
+                            b: Val(3),
+                        },
+                    )],
+                    End::Branch {
+                        cond: Val(11),
+                        then: target(2, &[]),
+                        els: target(3, &[]),
+                    },
+                ),
+                block(
+                    &[],
+                    vec![
+                        inst(Some(13), Op::Const(Const::Int(1))),
+                        inst(
+                            Some(14),
+                            Op::IntArith {
+                                kind: IntKind::I64,
+                                op: Arith::Add,
+                                a: Val(10),
+                                b: Val(13),
+                            },
+                        ),
+                    ],
+                    jump(1, &[8, 9, 7, 14]),
+                ),
+                block(
+                    &[],
+                    vec![
+                        inst(None, Op::Drop { a: Val(8) }),
+                        inst(None, Op::Drop { a: Val(9) }),
+                        inst(Some(15), Op::Unbox { a: Val(7), kind: I }),
+                    ],
+                    End::Return(Val(15)),
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn owned_values_rotate_through_block_parameters_with_the_cycle_slot() {
+        let f = rotate();
+        for n in 0..7u64 {
+            let r = run_hand(&f, &[10, 20, 30, n]);
+            assert_eq!(r, [10, 20, 30][n as usize % 3], "{n} rotations");
+        }
     }
 }

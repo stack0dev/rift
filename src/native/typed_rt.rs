@@ -25,7 +25,7 @@ use crate::compile::Arith;
 use crate::span::Span;
 use crate::tir::run::{Counters, word};
 use crate::tir::{Builtin, Kind};
-use crate::value::Value;
+use crate::value::{Value, layout};
 use crate::vm::{self, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES};
 
 /// A `Context` as machine code holds it: an opaque pointer.
@@ -301,6 +301,132 @@ extern "C" fn rt_f64_rem(a: f64, b: f64) -> f64 {
     vm::f64_arith(Arith::Rem, a, b)
 }
 
+/// The address of a 16-byte slot that holds a `Value`, as machine code passes it to a
+/// runtime function.
+///
+/// The invariant that makes reading and writing through it sound: machine code passes
+/// only addresses of slots in its own frames on the run's stack, or of the `Value`s that
+/// `run` passes in and takes out. Each holds an initialized `Value`, because the
+/// prologue writes `Unit` to every slot of its frame and `run`'s values are `Value`s. The
+/// ownership rule that `tir::verify` checks means that a slot a runtime function takes
+/// from is owned by that frame, and is not read again as a value until it is written; a
+/// slot a runtime function writes to holds `Unit`, so nothing is lost. The frames
+/// outlive the runtime call, because the function returns to them. No two addresses of
+/// one call name the same slot, except two operands that borrow.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug)]
+pub struct SlotPtr(*mut Value);
+
+impl SlotPtr {
+    /// The tag byte of the value in the slot.
+    ///
+    /// # Safety
+    ///
+    /// As for `SlotPtr`.
+    unsafe fn tag(self) -> u8 {
+        // SAFETY: by the invariant on `SlotPtr`, the slot holds an initialized `Value`,
+        // whose byte at `layout::TAG` is its tag.
+        unsafe { *(self.0 as *const u8).add(layout::TAG) }
+    }
+
+    /// Checks, in a debug build, that the slot holds a value with a valid tag, so a
+    /// stale address fails in tests instead of corrupting memory.
+    ///
+    /// # Safety
+    ///
+    /// As for `SlotPtr`.
+    unsafe fn check(self) {
+        if cfg!(debug_assertions) {
+            // SAFETY: as for `SlotPtr`.
+            let tag = unsafe { self.tag() };
+            assert!(tag <= layout::TAG_FUNC, "slot {:?} holds tag {tag}", self.0);
+        }
+    }
+
+    /// The value in the slot, which still owns it.
+    ///
+    /// # Safety
+    ///
+    /// As for `SlotPtr`; the reference ends before the slot is written.
+    unsafe fn borrow<'a>(self) -> &'a Value {
+        // SAFETY: as for `SlotPtr`.
+        unsafe {
+            self.check();
+            &*self.0
+        }
+    }
+
+    /// Takes the value out of the slot and leaves `Unit` there.
+    ///
+    /// # Safety
+    ///
+    /// As for `SlotPtr`.
+    unsafe fn take(self) -> Value {
+        // SAFETY: as for `SlotPtr`: the slot holds a `Value` that its frame owns, and
+        // `replace` leaves an initialized `Unit` in its place.
+        unsafe {
+            self.check();
+            std::ptr::replace(self.0, Value::Unit)
+        }
+    }
+
+    /// Puts `v` in the slot, which holds `Unit`.
+    ///
+    /// # Safety
+    ///
+    /// As for `SlotPtr`.
+    unsafe fn put(self, v: Value) {
+        // SAFETY: as for `SlotPtr`: the slot holds `Unit`, which owns nothing, so writing
+        // over it without a drop loses nothing.
+        unsafe {
+            if cfg!(debug_assertions) {
+                let tag = self.tag();
+                assert_eq!(
+                    tag,
+                    layout::TAG_UNIT,
+                    "slot {:?} is written while full",
+                    self.0
+                );
+            }
+            std::ptr::write(self.0, v);
+        }
+    }
+
+    /// The slot `n` slots after this one.
+    fn at(self, n: usize) -> SlotPtr {
+        SlotPtr(self.0.wrapping_add(n))
+    }
+}
+
+/// Writes a second reference to the value at `from` to `to`. Returns 0, or 1 after a
+/// panic.
+unsafe extern "C" fn rt_dup(raw: *mut RawContext, from: SlotPtr, to: SlotPtr) -> u64 {
+    // SAFETY: the code passes the pointer it was entered with (see `RawContext`) and two
+    // slots of its frame (see `SlotPtr`).
+    let done = unsafe { with_context(raw, |_| to.put(from.borrow().clone())) };
+    done.is_none() as u64
+}
+
+/// Drops the value at `at` and leaves `Unit` there. Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe { with_context(raw, |_| drop(at.take())) };
+    done.is_none() as u64
+}
+
+/// Drops the values of the `count` slots from `first` and leaves `Unit` in each: what a
+/// frame still owns when the program stops.
+unsafe extern "C" fn rt_drop_slots(raw: *mut RawContext, first: SlotPtr, count: u64) {
+    // SAFETY: as in `rt_dup`; the code passes its frame's consecutive owned slots.
+    unsafe {
+        with_context(raw, |_| {
+            for i in 0..count as usize {
+                drop(first.at(i).take());
+            }
+        });
+    }
+}
+
 /// The addresses of the runtime functions, for the code to call.
 pub fn stop_address() -> u64 {
     rt_stop as *const () as u64
@@ -316,6 +442,18 @@ pub fn int_of_f64_address() -> u64 {
 
 pub fn f64_rem_address() -> u64 {
     rt_f64_rem as *const () as u64
+}
+
+pub fn dup_address() -> u64 {
+    rt_dup as *const () as u64
+}
+
+pub fn drop_address() -> u64 {
+    rt_drop as *const () as u64
+}
+
+pub fn drop_slots_address() -> u64 {
+    rt_drop_slots as *const () as u64
 }
 
 /// Calls the function at `at` through the entry stub `enter` on `stack`, with the
@@ -494,6 +632,73 @@ mod tests {
         // The thread's own stack is far from the mapping.
         let here = &stack as *const Stack as u64;
         assert!(!(low..high).contains(&here));
+    }
+
+    /// Boxes `n` and holds two owned values over a `Step`, then returns `n`.
+    fn holds_two_over_a_step() -> crate::tir::Func {
+        use crate::check::IntKind;
+        use crate::native::typed::tests::{block, hand, inst};
+        use crate::tir::{End, Op, Val};
+        let i = Kind::Int(IntKind::I64);
+        hand(
+            &[i, Kind::Value, Kind::Value, i],
+            1,
+            i,
+            vec![block(
+                &[],
+                vec![
+                    inst(Some(1), Op::Box { a: Val(0) }),
+                    inst(Some(2), Op::Dup { a: Val(1) }),
+                    inst(None, Op::Step),
+                    inst(None, Op::Drop { a: Val(1) }),
+                    inst(Some(3), Op::Unbox { a: Val(2), kind: i }),
+                ],
+                End::Return(Val(3)),
+            )],
+        )
+    }
+
+    #[test]
+    fn a_stop_drops_the_owned_slots_of_a_frame_on_a_stack_full_of_old_bytes() {
+        let f = holds_two_over_a_step();
+        let code = TypedCode::build(&[&f]).unwrap();
+        let mut stack = Stack::new(code.stack_size()).unwrap();
+        // Writes all ones over the 64 KB below `sp`, as old frames leave bytes behind.
+        let (mem, start) = with_stub(|a| {
+            let top = a.label();
+            a.mov_imm(X(9), u64::MAX);
+            a.add_imm(X(10), SP, 0);
+            a.movz(X(11), 8192, 0);
+            a.bind(top);
+            a.sub_imm(X(10), X(10), 8);
+            a.str_x(X(9), X(10), 0);
+            a.subs_imm(X(11), X(11), 1);
+            a.b_cond(Cond::Ne, top);
+            a.ret();
+        });
+        let mut counters = Counters {
+            steps: 0,
+            max_steps: 0,
+            depth: 1,
+        };
+        for _ in 0..3 {
+            let mut cx = Context::new([0; 16], 0, 0, &[], 0);
+            assert_eq!(run(&mem, start, &mut cx, &mut stack), 0);
+            counters.steps = 0;
+            let stop = super::run(&code, 0, &[7], &mut stack, &mut counters).unwrap_err();
+            assert!(
+                stop.message.starts_with("the program ran more than"),
+                "{}",
+                stop.message
+            );
+            assert_eq!(counters.steps, 1);
+        }
+        counters.max_steps = 1;
+        counters.steps = 0;
+        assert_eq!(
+            super::run(&code, 0, &[7], &mut stack, &mut counters).unwrap(),
+            7
+        );
     }
 
     #[test]

@@ -153,6 +153,16 @@ impl Asm {
         self.put(0xFD00_0000 | index << 10 | x(rn) << 5 | d(dt));
     }
 
+    /// `ldrb wt, [rn, #offset]`: the byte at `rn + offset`, zero-extended into `rt`. The
+    /// offset is in bytes, below `INDEX_LIMIT`.
+    pub fn ldrb(&mut self, rt: X, rn: X, offset: u32) {
+        assert!(
+            offset < INDEX_LIMIT,
+            "the offset does not fit in the instruction"
+        );
+        self.put(0x3940_0000 | offset << 10 | x(rn) << 5 | x(rt));
+    }
+
     /// `stp r1, r2, [sp, #-16]!`.
     pub fn push_x(&mut self, r1: X, r2: X) {
         self.put(0xA9BF_0000 | x(r2) << 10 | x(SP) << 5 | x(r1));
@@ -243,6 +253,11 @@ impl Asm {
         self.put(0xF100_0000 | imm << 10 | x(rn) << 5 | x(rd));
     }
 
+    /// `cmp rn, #imm`, which is `subs xzr, rn, #imm`.
+    pub fn cmp_imm(&mut self, rn: X, imm: u32) {
+        self.subs_imm(XZR, rn, imm);
+    }
+
     /// `cmn rn, #imm`, which is `adds xzr, rn, #imm`.
     pub fn cmn_imm(&mut self, rn: X, imm: u32) {
         assert!(imm < 4096, "the immediate does not fit in the instruction");
@@ -292,7 +307,6 @@ impl Asm {
     }
 
     /// `add rd, rn, #imm, lsl #12`: adds `imm * 4096`.
-    #[cfg(test)]
     pub fn add_imm_lsl12(&mut self, rd: X, rn: X, imm: u32) {
         assert!(imm < 4096, "the immediate does not fit in the instruction");
         self.put(0x9140_0000 | imm << 10 | x(rn) << 5 | x(rd));
@@ -319,6 +333,12 @@ impl Asm {
     pub fn cset(&mut self, rd: X, cond: Cond) {
         let inverse = cond as u32 ^ 1;
         self.put(0x9A9F_07E0 | inverse << 12 | x(rd));
+    }
+
+    /// `orr rd, rn, rm, lsl #shift`.
+    pub fn orr_lsl(&mut self, rd: X, rn: X, rm: X, shift: u32) {
+        assert!(shift < 64);
+        self.put(0xAA00_0000 | x(rm) << 16 | shift << 10 | x(rn) << 5 | x(rd));
     }
 
     /// `eor rd, rn, #1`.
@@ -705,6 +725,45 @@ mod tests {
         assert_eq!(
             a.finish().unwrap(),
             [0x94000004, 0x97ffffff, 0x54000044, 0x54ffffa9, 0xd65f03c0]
+        );
+    }
+
+    /// The forms that code for owned values uses, as this assembly, whose words the
+    /// assembler gave:
+    ///
+    /// ```text
+    ///   ldrb w12, [sp, #0]
+    ///   ldrb w12, [sp, #4095]
+    ///   ldrb w0, [x9, #1]
+    ///   ldrb w28, [x13, #17]
+    ///   orr x12, x13, x14, lsl #8
+    ///   orr x0, x28, x1, lsl #63
+    ///   orr x5, x6, x7
+    ///   cmp x12, #3
+    ///   add x8, sp, #4095
+    ///   add x8, sp, #1, lsl #12
+    ///   add x12, x12, #16
+    /// ```
+    #[test]
+    fn byte_loads_shifted_ors_and_immediate_compares_encode() {
+        let mut a = Asm::new();
+        a.ldrb(X(12), SP, 0);
+        a.ldrb(X(12), SP, 4095);
+        a.ldrb(X(0), X(9), 1);
+        a.ldrb(X(28), X(13), 17);
+        a.orr_lsl(X(12), X(13), X(14), 8);
+        a.orr_lsl(X(0), X(28), X(1), 63);
+        a.orr_lsl(X(5), X(6), X(7), 0);
+        a.cmp_imm(X(12), 3);
+        a.add_imm(X(8), SP, 4095);
+        a.add_imm_lsl12(X(8), SP, 1);
+        a.add_imm(X(12), X(12), 16);
+        assert_eq!(
+            a.finish().unwrap(),
+            [
+                0x394003ec, 0x397fffec, 0x39400520, 0x394045bc, 0xaa0e21ac, 0xaa01ff80, 0xaa0700c5,
+                0xf1000d9f, 0x913fffe8, 0x914007e8, 0x9100418c,
+            ]
         );
     }
 
