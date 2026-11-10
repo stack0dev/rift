@@ -56,6 +56,7 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
     block.end.each_operand(|v, _| after.insert(v));
     let mut out: Vec<Inst> = Vec::with_capacity(block.insts.len());
     let mut distinct: Vec<Val> = Vec::new();
+    let mut operands: Vec<(Val, Use)> = Vec::new();
     for mut inst in block.insts.into_iter().rev() {
         let mut post = Vec::new();
         if let Some(d) = inst.dst.filter(|&d| owned(func, d)) {
@@ -64,8 +65,12 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
             }
             after.remove(d);
         }
-        let mut operands = inst.op.operands();
-        operands.retain(|&(v, _)| owned(func, v));
+        operands.clear();
+        inst.op.each_operand(|v, how| {
+            if owned(func, v) {
+                operands.push((v, how));
+            }
+        });
         let mut pre = Vec::new();
         distinct.clear();
         distinct.extend(operands.iter().map(|&(v, _)| v));

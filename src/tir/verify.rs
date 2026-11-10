@@ -40,7 +40,8 @@ pub fn verify(func: &Func) -> Result<(), String> {
     if !preds[0].is_empty() {
         return Err("a jump goes to the entry block".into());
     }
-    let idom = dominators(func, &preds)?;
+    let order = reverse_postorder(func);
+    let idom = dominators(func, &preds, &order)?;
     // Each instruction's operands, in a list kept for the whole function.
     let mut operands = Vec::new();
     for (bi, b) in func.blocks.iter().enumerate() {
@@ -82,7 +83,7 @@ pub fn verify(func: &Func) -> Result<(), String> {
             check_target(func, t).map_err(here)?;
         }
     }
-    ownership(func)
+    ownership(func, &order)
 }
 
 /// Checks the ownership rule of the typed form (`Op::operands`, `End::operands`): every
@@ -92,7 +93,7 @@ pub fn verify(func: &Func) -> Result<(), String> {
 /// `Stop` accepts any set: the program stops there, and the frame's owned values are
 /// dropped with it. Each error names the function, the value, and a path from the
 /// entry.
-fn ownership(func: &Func) -> Result<(), String> {
+fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
     let owned = |v: Val| func.kind(v) == Kind::Value;
     let n = func.blocks.len();
     let values = func.kinds.len();
@@ -126,7 +127,7 @@ fn ownership(func: &Func) -> Result<(), String> {
         }
         Ok(())
     };
-    for b in reverse_postorder(func) {
+    for &b in order {
         let block = &func.blocks[b];
         let Some(mut held) = at_start[b].clone() else {
             unreachable!("reverse postorder reaches a block after a block that jumps to it");
@@ -355,11 +356,10 @@ fn predecessors(func: &Func) -> Result<Vec<Vec<usize>>, String> {
 
 /// The immediate dominator of each block, by the method of Cooper, Harvey, and Kennedy.
 /// Fails when a block is not reached from the entry.
-fn dominators(func: &Func, preds: &[Vec<usize>]) -> Result<Vec<usize>, String> {
+fn dominators(func: &Func, preds: &[Vec<usize>], order: &[usize]) -> Result<Vec<usize>, String> {
     let n = func.blocks.len();
-    let order = reverse_postorder(func);
     let mut seen = vec![false; n];
-    for &b in &order {
+    for &b in order {
         seen[b] = true;
     }
     if let Some(b) = seen.iter().position(|s| !s) {

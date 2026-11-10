@@ -284,6 +284,8 @@ struct Lowerer<'a> {
     /// Where `return` goes when there are `ensures` checks.
     epilogue: Option<Join>,
     callees: Vec<Callee>,
+    /// The symbols in `callees`, so that adding one does not search the list.
+    callee_symbols: HashSet<SymbolId>,
     externs: Vec<Callee>,
     /// The constants of `Op::ConstValue`.
     values: Vec<Value>,
@@ -332,6 +334,7 @@ impl<'a> Lowerer<'a> {
             loops: Vec::new(),
             epilogue: None,
             callees: Vec::new(),
+            callee_symbols: HashSet::new(),
             externs: Vec::new(),
             values: Vec::new(),
             field_takes,
@@ -433,10 +436,12 @@ impl<'a> Lowerer<'a> {
             field_takes,
         );
         child.callees = std::mem::take(&mut self.callees);
+        child.callee_symbols = std::mem::take(&mut self.callee_symbols);
         child.externs = std::mem::take(&mut self.externs);
         child.lambdas = std::mem::take(&mut self.lambdas);
         let lowered = child.lambda_params_and_body(l, fty, names, kinds);
         self.callees = std::mem::take(&mut child.callees);
+        self.callee_symbols = std::mem::take(&mut child.callee_symbols);
         self.externs = std::mem::take(&mut child.externs);
         self.lambdas = std::mem::take(&mut child.lambdas);
         let (params, ret) = lowered?;
@@ -1878,7 +1883,7 @@ impl<'a> Lowerer<'a> {
     /// Adds `func`, a function with a body, to the functions this definition calls or
     /// names.
     fn add_callee(&mut self, func: SymbolId) {
-        if !self.callees.iter().any(|c| c.symbol == func) {
+        if self.callee_symbols.insert(func) {
             self.callees.push(Callee {
                 symbol: func,
                 name: self.ws.qualified_name(func).into(),
