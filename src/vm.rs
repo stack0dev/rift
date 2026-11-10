@@ -101,23 +101,27 @@ impl Native {
         }
     }
 
-    /// The mode in the environment variable `RIFT_NATIVE`, read once, or `Loops` when
+    /// The mode a value of `RIFT_NATIVE` names: `Typed` when the variable is not set.
+    /// A value that names no mode is reported on stderr, and `Typed` is used.
+    fn from_value(value: Option<&std::ffi::OsStr>) -> Native {
+        let Some(value) = value else {
+            return Native::Typed;
+        };
+        value.to_str().and_then(Native::parse).unwrap_or_else(|| {
+            eprintln!(
+                "rift: RIFT_NATIVE is `{}`, which is not off, loops, functions, tir, or typed; using typed",
+                value.to_string_lossy()
+            );
+            Native::Typed
+        })
+    }
+
+    /// The mode in the environment variable `RIFT_NATIVE`, read once, or `Typed` when
     /// it is not set. A value that names no mode is reported once on stderr, and
-    /// `Loops` is used.
+    /// `Typed` is used.
     pub fn from_env() -> Native {
         static MODE: std::sync::OnceLock<Native> = std::sync::OnceLock::new();
-        *MODE.get_or_init(|| {
-            let Some(value) = std::env::var_os("RIFT_NATIVE") else {
-                return Native::Loops;
-            };
-            value.to_str().and_then(Native::parse).unwrap_or_else(|| {
-                eprintln!(
-                    "rift: RIFT_NATIVE is `{}`, which is not off, loops, functions, tir, or typed; using loops",
-                    value.to_string_lossy()
-                );
-                Native::Loops
-            })
-        })
+        *MODE.get_or_init(|| Native::from_value(std::env::var_os("RIFT_NATIVE").as_deref()))
     }
 }
 
@@ -2577,6 +2581,22 @@ fn is_entry_return(ty: &Ty) -> bool {
 mod tests {
     use super::*;
     use crate::host::LiveHost;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_mode_is_typed_when_rift_native_is_not_set_or_names_no_mode() {
+        assert_eq!(Native::from_value(None), Native::Typed);
+        assert_eq!(Native::from_value(Some(OsStr::new("fast"))), Native::Typed);
+        for (name, mode) in [
+            ("off", Native::Off),
+            ("loops", Native::Loops),
+            ("functions", Native::Functions),
+            ("tir", Native::Tir),
+            ("typed", Native::Typed),
+        ] {
+            assert_eq!(Native::from_value(Some(OsStr::new(name))), mode);
+        }
+    }
 
     /// Runs `t.main` one instruction at a time in the bytecode interpreter, as
     /// `Machine::run` does in `off` mode, and checks after every return to a caller that

@@ -6,15 +6,16 @@ cd "$(dirname "$0")/.."
 
 cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
+# The default mode, `typed`: number functions as machine code built from the typed form.
 cargo test --release
-# The whole suite again with every function as machine code. The results must be the
-# same as the interpreter's.
+# The whole suite again with number loops as machine code in the interpreter. The
+# results must be the same as in the default mode.
+RIFT_NATIVE=loops cargo test --release
+# And with every function as machine code.
 RIFT_NATIVE=functions cargo test --release
 # And with number functions in the typed interpreter (src/tir/), the reference for
 # machine code built from the typed form.
 RIFT_NATIVE=tir cargo test --release
-# And with number functions as machine code built from the typed form.
-RIFT_NATIVE=typed cargo test --release
 
 # The fault-injection tests replace libc calls with DYLD_INSERT_LIBRARIES.
 if [ "$(uname)" = Darwin ]; then

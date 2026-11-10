@@ -710,8 +710,8 @@ requires low <= high
     ws.run_examples();
     let errors: Vec<_> = common::diags_of(&ws);
     assert!(errors.is_empty(), "{errors:#?}");
-    // Laws run in the mode `RIFT_NATIVE` names; `scripts/verify.sh` runs the whole suite
-    // in `typed` mode too.
+    // Laws run in the mode `RIFT_NATIVE` names, `typed` when it is not set;
+    // `scripts/verify.sh` runs the whole suite in the other modes too.
     let builds = if Native::from_env() == Native::Typed {
         1
     } else {

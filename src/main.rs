@@ -65,10 +65,10 @@ Commands:
       --record FILE   Write every effect to a trace file
       --replay FILE   Replay a trace: effects return recorded results
       --max-steps N   Stop after N loop passes and calls
-      --native MODE   Run the program with native code: off, loops (the
-                      default), functions, tir (number functions in
-                      the typed interpreter), or typed (number
-                      functions as machine code)
+      --native MODE   Run the program with native code: typed (the
+                      default; number functions as machine code), tir
+                      (number functions in the typed interpreter), or
+                      the older paths off, loops, and functions
       --json          Print a run-time error as JSON on stderr
   mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
                       (starts the project's daemon if needed)

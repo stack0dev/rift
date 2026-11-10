@@ -10,10 +10,10 @@ Rift is a programming language for AI agents. It has a checker, a bytecode inter
 
 - `cargo fmt --check`
 - `cargo clippy --release --all-targets -- -D warnings`
-- `cargo test --release`
+- `cargo test --release` (the default mode, `typed`: number functions as machine code built from the typed form)
+- `RIFT_NATIVE=loops cargo test --release` (the whole suite with number loops as machine code in the interpreter)
 - `RIFT_NATIVE=functions cargo test --release` (the whole suite with every function as machine code)
 - `RIFT_NATIVE=tir cargo test --release` (the whole suite with number functions in the typed interpreter)
-- `RIFT_NATIVE=typed cargo test --release` (the whole suite with number functions as machine code built from the typed form)
 - `sh tests/fault/run.sh` (fault-injection tests, macOS only)
 - `cargo +nightly miri test --lib -- thin:: value::` (Miri on the unsafe code)
 
