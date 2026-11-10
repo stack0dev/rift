@@ -847,6 +847,43 @@ A call stack deeper than 40 frames is shortened to the 32 innermost and the 8
 outermost frames. `trace_omitted` is then the number of frames left out between
 them. `rift_run` returns the same `trace` and `trace_omitted`.
 
+### The last `Err`
+
+The run remembers the last `Err` that the program made and each `?` that returned it.
+The run reports this when it stops with a run-time error, and when it ends with an
+exit status other than 0. The `Err` can be a different one from the cause of the
+failure. Use it as a first place to look.
+
+With `--json`, a run-time error has a `last_error` field beside `trace`:
+
+```json
+"last_error": {
+  "made": {"function":"shop.parse","file":"shop.rift","line":5,"column":12},
+  "passed": [{"function":"shop.load","file":"shop.rift","line":11,"column":21}],
+  "passed_omitted": 0
+}
+```
+
+`made` is where `Err(...)` was written. It is `null` when a built-in function made the
+`Err`, for example `json_parse`. `passed` lists the `?` positions the `Err` returned
+through, in order. It keeps the first 8 and the last 56, and `passed_omitted` is the
+number left out between them. The field is absent when the program made no `Err`.
+`Option` values and `None` are not tracked.
+
+`rift_run` returns the same `last_error`. A run that ends normally with an exit status
+other than 0 reports `exit_status` and `last_error` instead of `trace`. `rift run --json`
+then prints them to stderr as one object with `"ok":true`.
+
+Without `--json`, `rift run` prints these lines to stderr after the call stack:
+
+```
+last Err made at shop.rift:5:12 in shop.parse
+  passed `?` at shop.rift:11:21 in shop.load
+```
+
+When a built-in function made the `Err`, the first line is
+`last Err made by a built-in function`.
+
 ## Record and replay
 
 Every effect goes through the runtime. `rift run --record run.trace` writes each effect
