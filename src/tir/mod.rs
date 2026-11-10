@@ -9,12 +9,14 @@
 //! A value that differs by the path that reached a block is a parameter of that block,
 //! and each jump passes it. There are no variables and no memory.
 
+mod live;
 mod lower;
 mod print;
 mod qualify;
 pub mod run;
 mod verify;
 
+pub use live::{Liveness, Values, liveness};
 pub use lower::lower;
 pub use qualify::{NumberFunctions, qualifies};
 pub use verify::verify;

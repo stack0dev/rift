@@ -1,8 +1,14 @@
 //! Where each value of a function in the typed form lives in its machine code, and the
 //! moves that pass several values at once, as a jump to a block with parameters does.
+//!
+//! Values get registers by one linear pass in block order. Each value's interval runs
+//! from its first to its last position where it is defined, used, or live
+//! (`tir::liveness`). A value whose interval holds a call gets a callee-saved register,
+//! which the call keeps; any other value gets a caller-saved register. A value gets a
+//! frame slot when no register of its sort is free.
 
 use super::arm64::{Asm, D, SP, X};
-use crate::tir::{Func, Kind};
+use crate::tir::{Func, Kind, Op, liveness};
 
 /// Where a value lives: a general register, a floating-point register, or a frame slot,
 /// counted in 8-byte words from `sp`.
@@ -20,22 +26,162 @@ pub struct Assignment {
     pub locs: Vec<Option<Loc>>,
     /// The frame slots the function uses.
     pub slots: u32,
+    /// The callee-saved registers the function uses, which its prologue saves, in
+    /// pairs: an even number of each sort.
+    pub saved_x: Vec<u8>,
+    pub saved_d: Vec<u8>,
 }
 
-/// Every value in its own frame slot.
-pub fn plain(func: &Func) -> Assignment {
-    let mut slots = 0;
-    let locs = func
-        .kinds
-        .iter()
-        .map(|&k| {
-            (k != Kind::Unit).then(|| {
-                slots += 1;
-                Loc::Slot(slots - 1)
-            })
-        })
+/// The caller-saved general registers that hold values. `x12` to `x15` are the
+/// scratch registers of `num.rs`, `x16` and `x17` carry moves and calls, `x18` is never
+/// used, and `x19` to `x22` hold the run's state.
+const CALLER_X: [u8; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+/// The callee-saved general registers that hold values.
+const CALLEE_X: [u8; 6] = [23, 24, 25, 26, 27, 28];
+/// The caller-saved floating-point registers that hold values. `d0` to `d2` are the
+/// scratch registers of `num.rs`.
+const CALLER_D: [u8; 21] = [
+    3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+];
+/// The callee-saved floating-point registers that hold values. The calling convention
+/// keeps their low 64 bits, which is all a value uses.
+const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Whether `op` calls another function, which may change every caller-saved register.
+fn calls(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Call { .. }
+            | Op::CallBuiltin {
+                builtin: crate::tir::Builtin::IntOfF64,
+                ..
+            }
+            | Op::F64Arith {
+                op: crate::compile::Arith::Rem,
+                ..
+            }
+    )
+}
+
+/// Gives the values of `func` registers, and frame slots where none is free.
+pub fn assign(func: &Func) -> Assignment {
+    let n = func.kinds.len();
+    let live = liveness(func);
+    // The positions: each block's start, each instruction, and each block's end, in
+    // block order. A value's interval covers every position where it is defined, used,
+    // or live.
+    let mut lo = vec![u32::MAX; n];
+    let mut hi = vec![0u32; n];
+    let mut touch = |v: crate::tir::Val, p: u32| {
+        let i = v.0 as usize;
+        lo[i] = lo[i].min(p);
+        hi[i] = hi[i].max(p);
+    };
+    let mut call_positions = Vec::new();
+    // Which values an instruction defines, rather than a parameter.
+    let mut by_inst = vec![false; n];
+    let mut p = 0u32;
+    for &v in &func.params {
+        touch(v, 0);
+    }
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for v in live.live_in[bi].iter() {
+            touch(v, p);
+        }
+        for &v in &b.params {
+            touch(v, p);
+        }
+        for inst in &b.insts {
+            p += 1;
+            for v in inst.op.uses() {
+                touch(v, p);
+            }
+            if let Some(d) = inst.dst {
+                touch(d, p);
+                by_inst[d.0 as usize] = true;
+            }
+            if calls(&inst.op) {
+                call_positions.push(p);
+            }
+        }
+        p += 1;
+        for v in b.end.uses() {
+            touch(v, p);
+        }
+        for v in live.live_out[bi].iter() {
+            touch(v, p);
+        }
+        p += 1;
+    }
+    // A call at `c` changes the caller-saved registers of a value live before and
+    // after it. A value defined by the call, or last used by it, is not.
+    let crosses = |i: usize| {
+        let after = call_positions.partition_point(|&c| c <= lo[i]);
+        call_positions.get(after).is_some_and(|&c| c < hi[i])
+    };
+    let mut order: Vec<usize> = (0..n)
+        .filter(|&i| func.kinds[i] != Kind::Unit && lo[i] != u32::MAX)
         .collect();
-    Assignment { locs, slots }
+    order.sort_by_key(|&i| (lo[i], i));
+    let mut locs: Vec<Option<Loc>> = vec![None; n];
+    let mut slots = 0;
+    // The values holding a register, by the end of their interval.
+    let mut active: Vec<usize> = Vec::new();
+    let mut used_x = Vec::new();
+    let mut used_d = Vec::new();
+    for i in order {
+        // An instruction reads its operands before it writes its result, so a value
+        // whose interval ends at the instruction that defines this one gives up its
+        // register. Parameters are written together by the moves of a jump or of the
+        // entry, so a parameter that is never read keeps its register from the others.
+        active.retain(|&a| hi[a] > lo[i] || (hi[a] == lo[i] && !by_inst[i]));
+        let taken = |l: Loc| active.iter().any(|&a| locs[a] == Some(l));
+        let float = func.kinds[i] == Kind::F64;
+        let pool: &[u8] = match (float, crosses(i)) {
+            (false, false) => &CALLER_X,
+            (false, true) => &CALLEE_X,
+            (true, false) => &CALLER_D,
+            (true, true) => &CALLEE_D,
+        };
+        let reg = |r: u8| if float { Loc::D(r) } else { Loc::X(r) };
+        let free = pool.iter().map(|&r| reg(r)).find(|&l| !taken(l));
+        match free {
+            Some(l) => {
+                match l {
+                    Loc::X(r) if CALLEE_X.contains(&r) && !used_x.contains(&r) => used_x.push(r),
+                    Loc::D(r) if CALLEE_D.contains(&r) && !used_d.contains(&r) => used_d.push(r),
+                    _ => {}
+                }
+                locs[i] = Some(l);
+                active.push(i);
+            }
+            None => {
+                locs[i] = Some(Loc::Slot(slots));
+                slots += 1;
+            }
+        }
+    }
+    Assignment {
+        locs,
+        slots,
+        saved_x: in_pairs(used_x, &CALLEE_X),
+        saved_d: in_pairs(used_d, &CALLEE_D),
+    }
+}
+
+/// `used`, sorted, with one more register of `pool` when the count is odd, so the
+/// prologue saves them in pairs.
+fn in_pairs(mut used: Vec<u8>, pool: &[u8]) -> Vec<u8> {
+    used.sort_unstable();
+    if used.len() % 2 == 1 {
+        let extra = pool
+            .iter()
+            .find(|r| !used.contains(r))
+            .expect("the pool has an even number of registers");
+        used.push(*extra);
+        used.sort_unstable();
+    }
+    used
 }
 
 /// Holds a value while a cycle of moves is broken.
@@ -173,5 +319,122 @@ mod tests {
         ];
         let ordered = order(&moves);
         assert_eq!(ordered.len(), 6, "{ordered:?}");
+    }
+}
+
+#[cfg(test)]
+mod assign_tests {
+    use super::*;
+    use crate::store::Workspace;
+
+    fn assigned(src: &str, name: &str) -> (Assignment, Vec<Kind>) {
+        let text = format!("module t\n\n{src}");
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+        let id = ws.lookup("t", name).unwrap();
+        let f = ws.typed(id).unwrap();
+        (assign(f), f.kinds.clone())
+    }
+
+    const FIB: &str = "function fib(n: I64) -> I64 {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+";
+
+    #[test]
+    fn fib_keeps_n_and_the_first_result_in_callee_saved_registers() {
+        // v0 is `n` and v5 the result of `fib(n - 1)`; see
+        // `the_printed_form_of_fib_stays_the_same`.
+        let (a, _) = assigned(FIB, "fib");
+        assert_eq!(a.locs[0], Some(Loc::X(23)));
+        assert_eq!(a.locs[5], Some(Loc::X(24)));
+        assert_eq!(a.saved_x, [23, 24]);
+        assert!(a.saved_d.is_empty());
+        assert_eq!(a.slots, 0);
+        for (i, l) in a.locs.iter().enumerate() {
+            if i != 0 && i != 5 {
+                assert!(
+                    matches!(l, Some(Loc::X(r)) if CALLER_X.contains(r)),
+                    "v{i}: {l:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn values_beyond_the_registers_of_their_sort_get_slots() {
+        // Forty integers and forty floats live across a call.
+        let mut body = String::new();
+        let mut sum = Vec::new();
+        for i in 0..40 {
+            body.push_str(&format!(
+                "  const i{i} = a + {i}\n  const f{i} = x * {i}.5\n"
+            ));
+            sum.push(format!("f64_of_int(i{i}) + f{i}"));
+        }
+        let src = format!(
+            "function id(a: I64) -> I64 {{\n  return a\n}}\n\n\
+             function spill(a: I64, x: F64) -> F64 {{\n{body}  const c = id(a)\n  return f64_of_int(c) + {}\n}}\n",
+            sum.join(" + ")
+        );
+        let (a, kinds) = assigned(&src, "spill");
+        let held = |pool: &[u8], float: bool| {
+            a.locs
+                .iter()
+                .flatten()
+                .filter(|l| match l {
+                    Loc::X(r) => !float && pool.contains(r),
+                    Loc::D(r) => float && pool.contains(r),
+                    Loc::Slot(_) => false,
+                })
+                .count()
+        };
+        assert_eq!(held(&CALLEE_X, false), 6);
+        assert_eq!(held(&CALLEE_D, true), 8);
+        assert!(a.slots >= 80 - 14, "{}", a.slots);
+        assert_eq!(a.saved_x, CALLEE_X);
+        assert_eq!(a.saved_d, CALLEE_D);
+        // Each register holds values of one sort.
+        for (i, l) in a.locs.iter().enumerate() {
+            match (kinds[i], l) {
+                (Kind::F64, Some(Loc::X(_))) | (Kind::Int(_), Some(Loc::D(_))) => {
+                    panic!("v{i} is {:?} in {l:?}", kinds[i])
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn parameters_that_are_never_read_keep_registers_of_their_own() {
+        let src = "module t
+
+function f(n: I64, unused: I64, m: I64) -> I64 {
+  var a = 0
+  var b = 1
+  var i = 0
+  while i < n {
+    a = i
+    b = b + m
+    i = i + 1
+  }
+  return b
+}
+";
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        let a = assign(f);
+        let distinct = |vals: &[crate::tir::Val]| {
+            let locs: Vec<_> = vals.iter().filter_map(|v| a.locs[v.0 as usize]).collect();
+            locs.iter()
+                .enumerate()
+                .all(|(i, l)| !locs[i + 1..].contains(l))
+        };
+        assert!(distinct(&f.params), "{:?}", a.locs);
+        for b in &f.blocks {
+            assert!(distinct(&b.params), "{:?}", a.locs);
+        }
     }
 }

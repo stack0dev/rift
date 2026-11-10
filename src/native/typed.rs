@@ -117,7 +117,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     if !graph.iter().all(|f| fits(f)) {
         return None;
     }
-    let assignments: Vec<Assignment> = graph.iter().map(|f| regs::plain(f)).collect();
+    let assignments: Vec<Assignment> = graph.iter().map(|f| regs::assign(f)).collect();
     let frame = assignments.iter().map(frame_bytes).max().unwrap_or(0);
     let stack_size = frame.checked_mul(MAX_FRAMES)?.checked_add(RUNTIME_ROOM)?;
     if stack_size > STACK_LIMIT {
@@ -164,10 +164,15 @@ fn fits(f: &Func) -> bool {
     kinds && floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
 }
 
-/// The bytes a function's frame takes: the saved `x29` and `x30`, and its slots,
-/// rounded up to keep `sp` 16-byte aligned.
+/// The bytes a function's frame takes: the saved `x29` and `x30`, the callee-saved
+/// registers it uses, and its slots, rounded up to keep `sp` 16-byte aligned.
 fn frame_bytes(asg: &Assignment) -> usize {
-    16 + (asg.slots as usize * 8).next_multiple_of(16)
+    16 + saved_bytes(asg) as usize + (asg.slots as usize * 8).next_multiple_of(16)
+}
+
+/// The bytes of the callee-saved registers, which come in pairs.
+fn saved_bytes(asg: &Assignment) -> u32 {
+    8 * (asg.saved_x.len() + asg.saved_d.len()) as u32
 }
 
 /// The entry stub, `TypedEnter(cx, at, top)`: saves the registers it changes, switches
@@ -425,12 +430,18 @@ impl<'g> FnGen<'g> {
         self.epilogue();
     }
 
-    /// Saves `x29` and `x30`, makes room for the slots, and moves the arguments to
-    /// where the parameters live.
+    /// Saves `x29`, `x30`, and the callee-saved registers the function uses, makes room
+    /// for the slots, and moves the arguments to where the parameters live.
     fn prologue(&mut self) {
         self.a.push_x(FP, LR);
         self.a.mov_from_sp(FP);
-        let room = frame_bytes(&self.asg) as u32 - 16;
+        for pair in self.asg.saved_x.chunks(2) {
+            self.a.push_x(X(pair[0]), X(pair[1]));
+        }
+        for pair in self.asg.saved_d.chunks(2) {
+            self.a.push_d(D(pair[0]), D(pair[1]));
+        }
+        let room = frame_bytes(&self.asg) as u32 - 16 - saved_bytes(&self.asg);
         if room >= 4096 {
             self.a.sub_imm_lsl12(SP, SP, room >> 12);
         }
@@ -441,9 +452,16 @@ impl<'g> FnGen<'g> {
         regs::emit_all(self.a, &moves);
     }
 
+    /// Restores what the prologue saved and returns.
     fn epilogue(&mut self) {
         self.a.bind(self.epilogue);
-        self.a.mov_to_sp(FP);
+        self.a.sub_imm(SP, FP, saved_bytes(&self.asg));
+        for pair in self.asg.saved_d.chunks(2).rev() {
+            self.a.pop_d(D(pair[0]), D(pair[1]));
+        }
+        for pair in self.asg.saved_x.chunks(2).rev() {
+            self.a.pop_x(X(pair[0]), X(pair[1]));
+        }
         self.a.pop_x(FP, LR);
         self.a.ret();
     }
@@ -709,4 +727,55 @@ fn arg_regs(values: impl Iterator<Item = (Kind, Option<Loc>)>) -> Vec<(Loc, Loc)
         out.push((reg, loc.expect("a value that is not Unit has a place")));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Workspace;
+
+    /// `bench/lang/rift/fib.rift`'s `fib`.
+    const FIB: &str = "module t
+
+function fib(n: I64) -> I64 {
+  if n < 2 {
+    return n
+  }
+  return fib(n - 1) + fib(n - 2)
+}
+";
+
+    /// Whether `w` is `bl`, `blr`, or a load or store with `sp` as its base.
+    fn is_bl(w: u32) -> bool {
+        w & 0xFC00_0000 == 0x9400_0000
+    }
+
+    fn is_blr(w: u32) -> bool {
+        w & 0xFFFF_FC1F == 0xD63F_0000
+    }
+
+    /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
+    /// `cargo test --release --lib the_code_of_fib -- --nocapture`.
+    #[test]
+    fn the_code_of_fib_calls_itself_twice_and_keeps_every_value_in_a_register() {
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), FIB.into())], 1);
+        let id = ws.lookup("t", "fib").unwrap();
+        let g = generate(&[ws.typed(id).unwrap()]).unwrap();
+        let words = &g.words[g.funcs[&id].word..];
+        for w in words {
+            println!("  .inst 0x{w:08x}");
+        }
+        assert_eq!(words.iter().filter(|&&w| is_bl(w)).count(), 2);
+        // Out of line: the overflow of `<`'s operands never stops, but `-`, `-`, `+`,
+        // two steps, two nested-call checks, and two unwinds each call the runtime.
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 9);
+        // No slot: nothing is loaded from or stored at `sp` but the saved pairs.
+        let slot_access = |w: u32| {
+            let base = (w >> 5) & 31;
+            let unsigned_offset = matches!(w & 0xFFC0_0000, 0xF940_0000 | 0xF900_0000);
+            unsigned_offset && base == 31
+        };
+        assert!(!words.iter().any(|&w| slot_access(w)));
+        assert_eq!(g.stack_size, 32 * MAX_FRAMES + RUNTIME_ROOM);
+    }
 }
