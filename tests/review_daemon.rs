@@ -1,37 +1,19 @@
 //! Regression tests for the daemon start and the MCP transport.
 
+mod common;
+
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::TestDir;
 use rift::json::{self, Json};
 
 const UTIL: &str = "module util\n\nfunction double(n: I64) -> I64\n{\n  return n * 2\n}\n";
 
-fn project_dir(files: &[(&str, &str)]) -> PathBuf {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
-        "rift-daemon-test-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    for (path, text) in files {
-        fs::write(dir.join(path), text).unwrap();
-    }
-    dir
-}
-
-/// Stops the project's daemon and removes the directory.
-fn stop(dir: &Path) {
-    let _ = Command::new(env!("CARGO_BIN_EXE_rift"))
-        .args(["daemon", "--stop"])
-        .arg(dir)
-        .output();
-    let _ = fs::remove_dir_all(dir);
+fn project_dir(files: &[(&str, &str)]) -> TestDir {
+    TestDir::with_files("rift-daemon-test", files)
 }
 
 /// One agent session: a `rift mcp` process.
@@ -123,7 +105,6 @@ fn a_tool_named_shutdown_is_refused() {
     let (is_error, text) = s.tool_text("rift_status", "{}");
     assert!(!is_error, "the daemon is still running: {text}");
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -143,7 +124,6 @@ fn invalid_utf8_on_stdin_gets_an_error_and_the_server_goes_on() {
     let ping = s.rpc("ping", "{}");
     assert!(ping.get("result").is_some(), "{ping}");
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -159,7 +139,6 @@ fn a_batch_array_gets_an_invalid_request_error() {
     );
     assert_eq!(reply.get("id"), Some(&Json::Null), "{reply}");
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -183,7 +162,6 @@ fn a_second_daemon_does_not_remove_a_live_socket() {
     let (is_error, text) = s.tool_text("rift_status", "{}");
     assert!(!is_error, "{text}");
     drop(s);
-    stop(&dir);
 }
 
 #[test]
@@ -198,7 +176,6 @@ fn idle_minutes_zero_is_refused() {
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("--idle-minutes"), "{stderr}");
-    stop(&dir);
 }
 
 #[test]
@@ -216,5 +193,4 @@ fn a_reconnect_after_the_daemon_stopped_still_works() {
     let (is_error, text) = s.tool_text("rift_status", "{}");
     assert!(!is_error, "{text}");
     drop(s);
-    stop(&dir);
 }
