@@ -22,6 +22,7 @@ The script skips the fault-injection tests and Miri with a message when the plat
 - `docs/guide.md` is shipped to agents as the truth about the language. A change to `src/prelude.rift`, a diagnostic code, a tool in `src/tools.rs`, or a CLI flag in `src/main.rs` changes the guide in the same commit.
 - The daemon recovers from a panic inside a request with `catch_unwind` (`src/daemon.rs`). Do not set `panic = "abort"`.
 - Every `unsafe` block has a `// SAFETY:` comment that states the invariant. New unsafe code in `src/thin.rs` gets a unit test that Miri can run.
+- Native code (`src/native/`) has `unsafe` only in `src/native/mem.rs` (executable memory) and at the one call of a native loop in `src/native/loops.rs`. Miri cannot run generated machine code, so the guard is `tests/review_native.rs`, which runs every program in the interpreter and as native code and compares the results. Memory is never writable and executable at the same time.
 - File access for a project goes through `src/fsafe.rs` (directory handles, no symbolic links). Do not use `std::fs` with a path built from tool input.
 
 ## Tests
