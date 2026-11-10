@@ -7,34 +7,69 @@
 
 use super::{Func, Val};
 
-/// A set of values, as bits by `Val`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Values(Vec<u64>);
+/// How many words of bits a set holds without allocating.
+const INLINE: usize = 2;
+
+/// A set of values, as bits by `Val`. A function with at most `64 * INLINE` values
+/// keeps its sets inline, so most sets need no allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Values(Words);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Words {
+    Inline([u64; INLINE]),
+    Heap(Vec<u64>),
+}
+
+impl Default for Values {
+    fn default() -> Values {
+        Values(Words::Inline([0; INLINE]))
+    }
+}
 
 impl Values {
     pub(super) fn with_room(n: usize) -> Values {
-        Values(vec![0; n.div_ceil(64)])
+        let words = n.div_ceil(64);
+        if words <= INLINE {
+            Values::default()
+        } else {
+            Values(Words::Heap(vec![0; words]))
+        }
+    }
+
+    fn words(&self) -> &[u64] {
+        match &self.0 {
+            Words::Inline(w) => w,
+            Words::Heap(w) => w,
+        }
+    }
+
+    fn words_mut(&mut self) -> &mut [u64] {
+        match &mut self.0 {
+            Words::Inline(w) => w,
+            Words::Heap(w) => w,
+        }
     }
 
     pub fn contains(&self, v: Val) -> bool {
         let i = v.0 as usize;
-        self.0[i / 64] & (1 << (i % 64)) != 0
+        self.words()[i / 64] & (1 << (i % 64)) != 0
     }
 
     pub(super) fn insert(&mut self, v: Val) {
         let i = v.0 as usize;
-        self.0[i / 64] |= 1 << (i % 64);
+        self.words_mut()[i / 64] |= 1 << (i % 64);
     }
 
     pub(super) fn remove(&mut self, v: Val) {
         let i = v.0 as usize;
-        self.0[i / 64] &= !(1 << (i % 64));
+        self.words_mut()[i / 64] &= !(1 << (i % 64));
     }
 
     /// Adds every value of `other`, and returns whether that changed the set.
     fn add_all(&mut self, other: &Values) -> bool {
         let mut changed = false;
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
+        for (a, b) in self.words_mut().iter_mut().zip(other.words()) {
             let new = *a | b;
             changed |= new != *a;
             *a = new;
@@ -42,9 +77,22 @@ impl Values {
         changed
     }
 
+    /// Makes `self` the values of `reads` and the values of `out` not in `defines`, with
+    /// the values already in it, and returns whether that changed the set.
+    fn add_flow(&mut self, reads: &Values, out: &Values, defines: &Values) -> bool {
+        let mut changed = false;
+        let sources = reads.words().iter().zip(out.words()).zip(defines.words());
+        for (i, ((&r, &o), &d)) in self.words_mut().iter_mut().zip(sources) {
+            let new = *i | r | (o & !d);
+            changed |= new != *i;
+            *i = new;
+        }
+        changed
+    }
+
     /// The values in the set, in order.
     pub fn iter(&self) -> impl Iterator<Item = Val> + '_ {
-        self.0.iter().enumerate().flat_map(|(w, &bits)| {
+        self.words().iter().enumerate().flat_map(|(w, &bits)| {
             let mut rest = bits;
             std::iter::from_fn(move || {
                 let b = (rest != 0).then(|| rest.trailing_zeros())?;
@@ -96,17 +144,12 @@ pub fn liveness(func: &Func) -> Liveness {
     loop {
         let mut changed = false;
         for (bi, b) in func.blocks.iter().enumerate().rev() {
-            out.0.fill(0);
+            out.words_mut().fill(0);
             for t in b.end.each_target() {
                 out.add_all(&live_in[t.block.0 as usize]);
             }
             changed |= live_out[bi].add_all(&out);
-            let words = (live_in[bi].0.iter_mut()).zip(&reads[bi].0);
-            for ((i, &r), (&o, &d)) in words.zip(out.0.iter().zip(&defines[bi].0)) {
-                let new = *i | r | (o & !d);
-                changed |= new != *i;
-                *i = new;
-            }
+            changed |= live_in[bi].add_flow(&reads[bi], &out, &defines[bi]);
         }
         if !changed {
             return Liveness { live_in, live_out };

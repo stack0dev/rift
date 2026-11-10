@@ -135,7 +135,11 @@ fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness) {
             .iter()
             .filter(|&v| owned(func, v))
             .collect();
-        held.extend(block.end.uses().into_iter().filter(|&v| owned(func, v)));
+        block.end.each_operand(|v, _| {
+            if owned(func, v) {
+                held.push(v);
+            }
+        });
         held.sort_unstable();
         held.dedup();
         held
