@@ -560,10 +560,9 @@ fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
 }
 
 #[test]
-fn the_graph_of_each_benchmark_and_example_entry_has_machine_code_but_shop() {
-    // Since plan 048 function values have machine code. `examples/shop.rift` keeps a
-    // `U32` stock, and machine code has no `U32`, so `shop.remove_one` does not fit and
-    // its graph runs in the typed interpreter.
+fn the_graph_of_each_benchmark_and_example_entry_has_machine_code() {
+    // Since plan 048 function values have machine code, and since plan 050 every integer
+    // kind, so the `U32` stock of `examples/shop.rift` has machine code too.
     let mut without = Vec::new();
     for (name, ws) in entry_programs() {
         let entry = vm::find_entry(&ws, None).unwrap();
@@ -581,7 +580,7 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code_but_shop() {
             without.push(name);
         }
     }
-    assert_eq!(without, ["examples/shop.rift"]);
+    assert_eq!(without, Vec::<String>::new());
     let ws = workspace(&[(
         "shop.rift",
         &std::fs::read_to_string(manifest("examples/shop.rift")).unwrap(),
@@ -593,7 +592,7 @@ fn the_graph_of_each_benchmark_and_example_entry_has_machine_code_but_shop() {
         f.kinds
             .contains(&rift::tir::Kind::Int(rift::check::IntKind::U32))
     );
-    assert!(rift::native::TypedCode::build(&[f]).is_none());
+    assert!(rift::native::TypedCode::build(&[f]).is_some());
 }
 
 // Machine code for records, cases, `match`, and the `Err` path (plan 045): the same
@@ -926,7 +925,6 @@ fn a_record_and_lists_of_every_integer_kind_agree_in_off_and_tir_mode() {
 }
 
 #[test]
-#[ignore = "until the other integer kinds have machine code"]
 fn a_record_and_lists_of_every_integer_kind_agree_in_tir_and_typed_mode_and_run_as_machine_code() {
     let ws = workspace(&[("t.rift", &program(&common::kinds::records_and_lists()))]);
     let (full, stats) = agree_typed(T, &ws, None, "kinds");
@@ -944,7 +942,6 @@ fn a_record_and_lists_of_every_integer_kind_agree_in_tir_and_typed_mode_and_run_
 }
 
 #[test]
-#[ignore = "until the other integer kinds have machine code"]
 fn shop_runs_its_entry_as_machine_code() {
     let ws = workspace(&[(
         "shop.rift",

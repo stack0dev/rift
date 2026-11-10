@@ -4172,7 +4172,7 @@ function show_{n}(x: {k}) -> Text {{
                 "4294967296",
             ],
         };
-        if rng.chance(15) {
+        if rng.chance(8) {
             return rng.pick(extreme).to_string();
         }
         if signed(kind) && rng.chance(20) {
@@ -4207,7 +4207,7 @@ function show_{n}(x: {k}) -> Text {{
                 let inner = self.tree(kind, depth - 1);
                 return format!("identity<{kind}>({inner})");
             }
-            if self.rng.chance(8) {
+            if self.rng.chance(4) {
                 let inner = self.tree(kind, depth - 1);
                 return if signed(kind) && self.rng.chance(50) {
                     format!("(-({inner}))")
@@ -4215,7 +4215,7 @@ function show_{n}(x: {k}) -> Text {{
                     format!("(0 - {inner})")
                 };
             }
-            let op = self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]);
+            let op = self.rng.pick(&["+", "+", "-", "*", "/", "/", "%", "%"]);
             let l = self.tree(kind, depth - 1);
             let r = self.tree(kind, depth - 1);
             format!("({l} {op} {r})")
@@ -4243,7 +4243,9 @@ function show_{n}(x: {k}) -> Text {{
         fn while_loop(&mut self, indent: &str, level: u32) -> String {
             let n = format!("n{}", self.counters);
             self.counters += 1;
-            let bound = self.rng.pick(&["2", "3", "4", "6", "9", "1000000"]);
+            let bound = self
+                .rng
+                .pick(&["2", "3", "4", "6", "9", "1000000", "1000000"]);
             let inner = format!("{indent}  ");
             let mut out = format!("{indent}var {n} = 0\n{indent}while {n} < {bound} {{\n");
             for _ in 0..3 + self.rng.below(10) {

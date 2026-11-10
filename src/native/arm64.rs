@@ -22,6 +22,11 @@ pub const INDEX_LIMIT: u32 = 4096;
 pub enum Cond {
     Eq = 0,
     Ne = 1,
+    /// Carry set: unsigned higher or same after `cmp`, and an unsigned carry out of
+    /// `adds`.
+    Hs = 2,
+    /// Carry clear: unsigned lower after `cmp`, and a borrow out of `subs`.
+    Lo = 3,
     Mi = 4,
     Vs = 6,
     Pl = 5,
@@ -31,6 +36,17 @@ pub enum Cond {
     Lt = 11,
     Gt = 12,
     Le = 13,
+}
+
+/// How `cmp_extended` widens the low bits of its second register to 64 bits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extend {
+    /// The low 8 bits, with zeros above.
+    Uxtb = 0b000,
+    /// The low 32 bits, with zeros above.
+    Uxtw = 0b010,
+    /// The low 32 bits, with copies of bit 31 above.
+    Sxtw = 0b110,
 }
 
 /// A position in the code that branches can name before it is bound.
@@ -279,6 +295,12 @@ impl Asm {
         self.subs(XZR, rn, rm);
     }
 
+    /// `cmp xn, wm, <extend>`: compares `rn` with the low bits of `rm` widened by
+    /// `extend`, which is `subs xzr, xn, wm, <extend>`. Register 31 is `sp` as `rn`.
+    pub fn cmp_extended(&mut self, rn: X, rm: X, extend: Extend) {
+        self.put(0xEB20_0000 | x(rm) << 16 | (extend as u32) << 13 | x(rn) << 5 | x(XZR));
+    }
+
     /// `negs rd, rm`, which is `subs rd, xzr, rm`.
     pub fn negs(&mut self, rd: X, rm: X) {
         self.subs(rd, XZR, rm);
@@ -297,6 +319,16 @@ impl Asm {
     /// `sdiv rd, rn, rm`.
     pub fn sdiv(&mut self, rd: X, rn: X, rm: X) {
         self.put(0x9AC0_0C00 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `umulh rd, rn, rm`: the high 64 bits of the unsigned product.
+    pub fn umulh(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x9BC0_7C00 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `udiv rd, rn, rm`: the unsigned quotient.
+    pub fn udiv(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x9AC0_0800 | x(rm) << 16 | x(rn) << 5 | x(rd));
     }
 
     /// `msub rd, rn, rm, ra`: `rd = ra - rn * rm`.
@@ -535,6 +567,76 @@ mod tests {
         assert_eq!(one(|a| a.msub(X(11), X(11), X(10), X(9))), [0x9b0aa56b]);
         assert_eq!(one(|a| a.asr(X(13), X(11), 63)), [0x937ffd6d]); // asr x13, x11, #63
         assert_eq!(one(|a| a.asr(X(1), X(28), 1)), [0x9341ff81]); // asr x1, x28, #1
+    }
+
+    #[test]
+    fn unsigned_and_narrow_integer_arithmetic_encodes() {
+        // cmp x14, w14, sxtw
+        assert_eq!(
+            one(|a| a.cmp_extended(X(14), X(14), Extend::Sxtw)),
+            [0xeb2ec1df]
+        );
+        // cmp x0, w28, sxtw
+        assert_eq!(
+            one(|a| a.cmp_extended(X(0), X(28), Extend::Sxtw)),
+            [0xeb3cc01f]
+        );
+        // cmp x14, w14, uxtw
+        assert_eq!(
+            one(|a| a.cmp_extended(X(14), X(14), Extend::Uxtw)),
+            [0xeb2e41df]
+        );
+        // cmp x28, w1, uxtw
+        assert_eq!(
+            one(|a| a.cmp_extended(X(28), X(1), Extend::Uxtw)),
+            [0xeb21439f]
+        );
+        // cmp x14, w14, uxtb
+        assert_eq!(
+            one(|a| a.cmp_extended(X(14), X(14), Extend::Uxtb)),
+            [0xeb2e01df]
+        );
+        // cmp x3, w9, uxtb
+        assert_eq!(
+            one(|a| a.cmp_extended(X(3), X(9), Extend::Uxtb)),
+            [0xeb29007f]
+        );
+        assert_eq!(one(|a| a.udiv(X(14), X(12), X(13))), [0x9acd098e]); // udiv x14, x12, x13
+        assert_eq!(one(|a| a.udiv(X(0), X(28), X(1))), [0x9ac10b80]); // udiv x0, x28, x1
+        assert_eq!(one(|a| a.umulh(X(15), X(12), X(13))), [0x9bcd7d8f]); // umulh x15, x12, x13
+        assert_eq!(one(|a| a.umulh(X(28), X(0), X(9))), [0x9bc97c1c]); // umulh x28, x0, x9
+        assert_eq!(one(|a| a.cset(X(0), Cond::Hs)), [0x9a9f37e0]); // cset x0, hs
+        assert_eq!(one(|a| a.cset(X(9), Cond::Lo)), [0x9a9f27e9]); // cset x9, lo
+        assert_eq!(one(|a| a.cset(X(2), Cond::Hi)), [0x9a9f97e2]); // cset x2, hi
+    }
+
+    /// The unsigned conditions, as this assembly, whose words the assembler gave:
+    ///
+    /// ```text
+    /// back:
+    ///   b.hs fwd
+    ///   b.lo back
+    ///   b.hs back
+    ///   b.lo fwd
+    /// fwd:
+    ///   ret
+    /// ```
+    #[test]
+    fn the_unsigned_conditions_encode_forward_and_backward() {
+        let mut a = Asm::new();
+        let back = a.label();
+        let fwd = a.label();
+        a.bind(back);
+        a.b_cond(Cond::Hs, fwd);
+        a.b_cond(Cond::Lo, back);
+        a.b_cond(Cond::Hs, back);
+        a.b_cond(Cond::Lo, fwd);
+        a.bind(fwd);
+        a.ret();
+        assert_eq!(
+            a.finish().unwrap(),
+            [0x54000082, 0x54ffffe3, 0x54ffffc2, 0x54000023, 0xd65f03c0]
+        );
     }
 
     #[test]

@@ -619,16 +619,9 @@ fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_and_runs_as_mac
     mains.push(("in place", values::IN_PLACE.to_string()));
     for (name, src) in mains {
         let ws = workspace(&[("t.rift", &program(&src))]);
-        // `generics` calls `identity<U64>`, and machine code has no `U64`, so its graph
-        // runs in the typed interpreter.
-        let check = |stats: &vm::Stats, what: &str| {
-            if name == "generics" {
-                assert!(stats.entry_typed, "{what}");
-                assert_eq!(stats.owned_machine_entries, 0, "{what}");
-            } else {
-                ran_as_machine_code(stats, what);
-            }
-        };
+        // Since plan 050 `generics`, which calls `identity<U64>`, runs as machine code
+        // too.
+        let check = |stats: &vm::Stats, what: &str| ran_as_machine_code(stats, what);
         let (full, stats) = agree_typed(T, &ws, None, name);
         check(&stats, name);
         let mut stopped = 0;

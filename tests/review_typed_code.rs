@@ -579,7 +579,8 @@ effects { io }
 ",
     );
     let (o, stats) = agree_counted_src(M, &src, None);
-    assert_eq!(stats.machine_entries, 0);
+    // Since plan 050 every integer kind has machine code.
+    ran_as_machine_code(&stats, "i32");
     assert_eq!(o.output, "fits\n");
     assert_eq!(
         message(&o),
@@ -722,7 +723,6 @@ requires low <= high
 // Machine code for `I32`, `U8`, `U32`, and `U64` (plan 050).
 
 #[test]
-#[ignore = "until the other integer kinds have machine code"]
 fn every_operator_of_every_integer_kind_runs_as_machine_code_at_its_limits() {
     // Each row of the table calls a number function from bytecode, and each must run as
     // machine code, also where it stops.
@@ -743,7 +743,6 @@ fn ran_as_machine_code(stats: &vm::Stats, what: &str) {
 }
 
 #[test]
-#[ignore = "until the other integer kinds have machine code"]
 fn generated_programs_over_every_integer_kind_agree_and_run_as_machine_code() {
     let mut rng = common::numbers::Rng(common::numbers::SEED ^ 0x50);
     let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
