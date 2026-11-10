@@ -321,6 +321,7 @@ fn a_run_snapshot_outside_its_own_group_stops_only_itself() {
         max_steps: 1_000_000,
         record: false,
         replay: None,
+        stdin: None,
         timeout_ms: 300,
     };
     let mut child = Command::new(env!("CARGO_BIN_EXE_rift"))

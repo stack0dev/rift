@@ -102,6 +102,8 @@ process it started; the result then has `timed_out: true` and the output up to
 that point. `output` holds at most 64 KiB of what the program printed, and
 `stderr` holds what it wrote with `eprint`. `record: true` writes a trace and
 returns its path as `trace_file`; pass that path as `replay` to run it again.
+`stdin` is the text the program reads with `read_line`; without it the program sees
+the end of input at once.
 Other sessions can read and edit while a program runs; the program runs the
 code as it was when the call arrived.
 
@@ -710,9 +712,11 @@ call and its result. `rift run --replay run.trace` runs the program again and re
 the recorded results instead of performing the effects, so the run is identical.
 Replay stops with an error when the program makes a different effect call than the
 trace has.
-A trace replays only for the function it was recorded for. When the program
-text changed since the recording, `rift run` prints a note and `rift_run`
-returns `program_changed: true`; the replay still runs.
+A trace replays only for the function it was recorded for. A trace records a hash
+of the program: the text of every file and its path inside the project. The same
+project gives the same hash wherever it is on disk and however its path is written
+on the command line. When the hash differs from the program's, `rift run` prints a
+note and `rift_run` returns `program_changed: true`; the replay still runs.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
 

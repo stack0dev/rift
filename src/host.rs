@@ -54,6 +54,9 @@ pub struct LiveHost<W: Write> {
     rng: u64,
     /// What `program_args` returns.
     args: Vec<String>,
+    /// What `read_line` reads. When it is `None`, `read_line` reads the process's
+    /// standard input.
+    input: Option<std::io::Cursor<String>>,
     exit_status: u8,
     pub recorded: Option<Vec<TraceEntry>>,
 }
@@ -68,9 +71,16 @@ impl<W: Write> LiveHost<W> {
             out,
             rng: seed | 1,
             args: Vec::new(),
+            input: None,
             exit_status: 0,
             recorded: record.then(Vec::new),
         }
+    }
+
+    /// Makes `read_line` read this text instead of the process's standard input.
+    pub fn with_input(mut self, text: String) -> LiveHost<W> {
+        self.input = Some(std::io::Cursor::new(text));
+        self
     }
 
     /// Sets the arguments that `program_args` returns.
@@ -119,9 +129,11 @@ impl<W: Write> LiveHost<W> {
                     .flush()
                     .map_err(|e| format!("cannot write output: {e}"))?;
                 let mut line = String::new();
-                let n = std::io::stdin()
-                    .read_line(&mut line)
-                    .map_err(|e| format!("cannot read standard input: {e}"))?;
+                let read = match &mut self.input {
+                    Some(input) => std::io::BufRead::read_line(input, &mut line),
+                    None => std::io::stdin().read_line(&mut line),
+                };
+                let n = read.map_err(|e| format!("cannot read standard input: {e}"))?;
                 if n == 0 {
                     none()
                 } else {

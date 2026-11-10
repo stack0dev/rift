@@ -27,7 +27,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit. Return its output, or the run-time error and the call stack.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many instructions. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}}
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit. Return its output, or the run-time error and the call stack.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many instructions. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}}
 ]"#;
 
 pub fn definitions() -> Json {
@@ -42,6 +42,7 @@ const DEFAULT_STEPS: u64 = 10_000_000;
 const MAX_STEPS: u64 = 1_000_000_000;
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
+const MAX_STDIN: usize = 1024 * 1024;
 
 fn obj(fields: Vec<(&str, Json)>) -> Json {
     Json::Object(
@@ -648,6 +649,8 @@ pub struct RunRequest {
     pub record: bool,
     /// The trace to replay: its path as the caller gave it, and its text.
     pub replay: Option<(String, String)>,
+    /// What the program reads with `read_line`. A replay ignores it.
+    pub stdin: Option<String>,
     pub timeout_ms: u64,
 }
 
@@ -678,6 +681,7 @@ impl RunRequest {
             ("max_steps", n(self.max_steps)),
             ("record", Json::Bool(self.record)),
             ("replay", replay),
+            ("stdin", self.stdin.clone().map_or(Json::Null, s)),
             ("timeout_ms", n(self.timeout_ms)),
         ])
     }
@@ -700,6 +704,7 @@ impl RunRequest {
             max_steps: arg_u64(j, "max_steps")?.ok_or("`max_steps` is required")?,
             record: arg_bool(j, "record")?,
             replay,
+            stdin: arg_str(j, "stdin")?.map(str::to_string),
             timeout_ms: arg_u64(j, "timeout_ms")?.ok_or("`timeout_ms` is required")?,
         })
     }
@@ -762,6 +767,10 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         Some(path) => Some((path.to_string(), p.read_file(path, true)?)),
         None => None,
     };
+    let stdin = arg_str(args, "stdin")?;
+    if stdin.is_some_and(|text| text.len() > MAX_STDIN) {
+        return Err(format!("`stdin` is longer than {MAX_STDIN} bytes"));
+    }
     let files = (0..p.ws.files.len() as u32)
         .filter(|&f| p.ws.files[f as usize].path != PRELUDE_PATH)
         .map(|f| (p.ws.files[f as usize].path.clone(), p.ws.file_text(f)))
@@ -772,6 +781,7 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         max_steps,
         record,
         replay,
+        stdin: stdin.map(str::to_string),
         timeout_ms,
     })
 }
@@ -821,7 +831,9 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
             vm::run(&ws, entry, Vec::new(), &mut host, limits)
         }
         None => {
-            let mut host = LiveHost::new(output.clone(), req.record);
+            // A tool run never reads the real standard input of this process.
+            let mut host = LiveHost::new(output.clone(), req.record)
+                .with_input(req.stdin.clone().unwrap_or_default());
             let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
             if let Some(entries) = host.recorded.take() {
                 let trace = Trace {
