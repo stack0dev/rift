@@ -5,7 +5,9 @@
 //! the range of its type, and a finite `F64`.
 //!
 //! `value` makes a random value of a size from 0 up. Size 0 gives the smallest value of
-//! the type. `problem` tells the checker why a type cannot be generated.
+//! the type. The parts of a list, map, option, result, or union case have half the size,
+//! and a record's fields the same size, so a recursive type ends. `problem` tells the
+//! checker why a type cannot be generated.
 
 use std::collections::{HashMap, HashSet};
 
@@ -277,7 +279,7 @@ impl<'w> Generator<'w> {
                 if pick(rng, 4) == 0 || !self.finite(t) {
                     return Value::variant(1, Vec::new());
                 }
-                Value::variant(0, vec![self.make(t, size, below, rng)])
+                Value::variant(0, vec![self.make(t, size / 2, below, rng)])
             }
             Ty::Result(ok, err) => {
                 let use_err = match (self.finite(ok), self.finite(err)) {
@@ -285,9 +287,9 @@ impl<'w> Generator<'w> {
                     (ok_finite, _) => !ok_finite,
                 };
                 if use_err {
-                    Value::variant(1, vec![self.make(err, size, below, rng)])
+                    Value::variant(1, vec![self.make(err, size / 2, below, rng)])
                 } else {
-                    Value::variant(0, vec![self.make(ok, size, below, rng)])
+                    Value::variant(0, vec![self.make(ok, size / 2, below, rng)])
                 }
             }
             Ty::Named(id, args) => match ws.ifaces.get(*id as usize).and_then(Option::as_ref) {
@@ -312,7 +314,7 @@ impl<'w> Generator<'w> {
                     let (tag, payload) = &cases[pick(rng, cases.len() as u64) as usize];
                     let values = payload
                         .iter()
-                        .map(|t| self.make(t, size, below, rng))
+                        .map(|t| self.make(t, size / 2, below, rng))
                         .collect();
                     Value::variant(*tag as u16, values)
                 }

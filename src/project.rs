@@ -262,6 +262,8 @@ pub struct TxResult {
     /// The failed examples of every function whose examples ran again because of the
     /// transaction.
     pub failed_examples: Vec<Located>,
+    /// The failed laws whose results changed because of the transaction.
+    pub failed_laws: Vec<Located>,
     /// Each symbol the transaction changed and its new revision; `None` if removed.
     pub revisions: Vec<(String, Option<u64>)>,
     /// Old versions the transaction created.
@@ -284,6 +286,7 @@ impl TxResult {
             new_errors: Vec::new(),
             fixed: 0,
             failed_examples: Vec::new(),
+            failed_laws: Vec::new(),
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),
@@ -1613,12 +1616,12 @@ impl Project {
             Err(reason) => return Ok(TxResult::rejected(self.snapshot, reason, Vec::new())),
         };
         let ran = self.ws.run_examples();
-        let failed_examples = self
+        let (failed_laws, failed_examples) = self
             .ws
-            .example_diagnostics(&ran)
+            .test_diagnostics(&ran)
             .into_iter()
             .filter(|d| d.at.file != PRELUDE_PATH)
-            .collect();
+            .partition(|d| crate::diag::is_law(d.code));
 
         let after = self.errors();
         let mut remaining: HashMap<_, usize> = HashMap::new();
@@ -1642,6 +1645,7 @@ impl Project {
             new_errors,
             fixed,
             failed_examples,
+            failed_laws,
             revisions: Vec::new(),
             migrations: Vec::new(),
             warnings: Vec::new(),

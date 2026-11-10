@@ -133,6 +133,7 @@ fn status(p: &Project) -> Json {
             n(p.diagnostics().iter().filter(|d| is_lint(d.code)).count()),
         ),
         ("examples", examples_json(p)),
+        ("laws", laws_json(p)),
         ("migrations", n(p.migrations().len())),
     ])
 }
@@ -140,6 +141,12 @@ fn status(p: &Project) -> Json {
 /// How many examples ran and how many of those failed.
 fn examples_json(p: &Project) -> Json {
     let (run, failed) = p.ws.example_counts();
+    obj(vec![("run", n(run)), ("failed", n(failed))])
+}
+
+/// How many laws ran and how many of those failed.
+fn laws_json(p: &Project) -> Json {
+    let (run, failed) = p.ws.law_counts();
     obj(vec![("run", n(run)), ("failed", n(failed))])
 }
 
@@ -189,6 +196,7 @@ fn diagnostics(p: &Project, args: &Json) -> Result<Json, String> {
         ("errors", n(all.iter().filter(|d| is_error(d.code)).count())),
         ("lints", n(all.iter().filter(|d| is_lint(d.code)).count())),
         ("examples", examples_json(p)),
+        ("laws", laws_json(p)),
         ("diagnostics", Json::Array(picked)),
     ]))
 }
@@ -597,6 +605,15 @@ fn tx_json(r: &TxResult) -> Json {
             "failed_examples",
             Json::Array(
                 r.failed_examples
+                    .iter()
+                    .map(|d| report::located(d, None))
+                    .collect(),
+            ),
+        ),
+        (
+            "failed_laws",
+            Json::Array(
+                r.failed_laws
                     .iter()
                     .map(|d| report::located(d, None))
                     .collect(),

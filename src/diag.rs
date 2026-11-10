@@ -57,17 +57,27 @@ pub fn is_example(code: &str) -> bool {
     matches!(code, "EXA001" | "EXA002")
 }
 
-/// Whether a diagnostic code names an error: not a lint and not an example result.
-pub fn is_error(code: &str) -> bool {
-    !is_lint(code) && !is_example(code)
+/// Whether a diagnostic code reports a law that is false, that stopped, or whose
+/// `requires` rejected almost every input. Like examples, these do not block a commit or
+/// a run, but `rift check` fails on them.
+pub fn is_law(code: &str) -> bool {
+    matches!(code, "LAW001" | "LAW002" | "LAW006")
 }
 
-/// The severity of a diagnostic code: `error`, `lint`, or `example`.
+/// Whether a diagnostic code names an error: not a lint, an example result, or a law
+/// result.
+pub fn is_error(code: &str) -> bool {
+    !is_lint(code) && !is_example(code) && !is_law(code)
+}
+
+/// The severity of a diagnostic code: `error`, `lint`, `example`, or `law`.
 pub fn severity(code: &str) -> &'static str {
     if is_lint(code) {
         "lint"
     } else if is_example(code) {
         "example"
+    } else if is_law(code) {
+        "law"
     } else {
         "error"
     }

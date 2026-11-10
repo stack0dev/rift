@@ -73,7 +73,6 @@ requires low <= high
 ";
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn a_true_law_gives_no_diagnostic() {
     let d = found(CLAMP);
     assert!(d.is_empty(), "{d:#?}");
@@ -100,7 +99,6 @@ law keep_returns_its_input(n: I64)
 ";
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn a_law_false_for_negative_numbers_names_a_negative_input_every_time() {
     let d = only(NEGATIVE);
     assert_eq!(d.code, "LAW001");
@@ -181,7 +179,6 @@ const FALSE_FOR_SOME: [(&str, &str); 9] = [
 ];
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn the_input_of_a_false_law_is_rift_source_for_a_failing_value_of_each_type() {
     for (ty, body) in FALSE_FOR_SOME {
         let src = format!("module m\n\n{TYPES}\nlaw holds_for_all(x: {ty})\n{{\n  {body}\n}}\n");
@@ -191,7 +188,7 @@ fn the_input_of_a_false_law_is_rift_source_for_a_failing_value_of_each_type() {
         assert!(!value.ends_with("..."), "{ty}: {value}");
         // The value checks as a constant of the type, and the law's body is false for it.
         let probe = format!(
-            "module m\n\n{TYPES}\nfunction holds(x: {ty}) -> Bool\nexample holds({value}) == false\n{{\n  {body}\n}}\n\nfunction probe() -> {ty}\n{{\n  const v: {ty} = {value}\n  return v\n}}\n"
+            "module m\n\n{TYPES}\nfunction holds(x: {ty}) -> Bool\nexample !holds({value})\n{{\n  {body}\n}}\n\nfunction probe() -> {ty}\n{{\n  const v: {ty} = {value}\n  return v\n}}\n"
         );
         let d = found(&probe);
         assert!(d.is_empty(), "{ty}: {value}\n{d:#?}");
@@ -199,7 +196,6 @@ fn the_input_of_a_false_law_is_rift_source_for_a_failing_value_of_each_type() {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn requires_skips_the_inputs_it_rejects() {
     let d = found(
         "module m\n\nlaw halves(n: I64)\nrequires n % 2 == 0\n{\n  return (n / 2) * 2 == n\n}\n",
@@ -215,7 +211,6 @@ fn requires_skips_the_inputs_it_rejects() {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn a_law_that_divides_by_zero_stops_with_its_inputs_and_frames() {
     let d = only(
         "module m\n\nfunction ratio(a: I64, b: I64) -> I64\n{\n  return a / b\n}\n\nlaw ratio_is_small(a: I64, b: I64)\n{\n  return ratio(a, b) <= a\n}\n",
@@ -236,7 +231,6 @@ fn a_law_that_divides_by_zero_stops_with_its_inputs_and_frames() {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn a_law_that_never_ends_stops_at_the_step_limit_of_a_case() {
     let d = only(
         "module m\n\nlaw spins(n: I64)\n{\n  var i = 0\n  while i >= 0 {\n    i = i + 1\n  }\n  return n == i\n}\n",
@@ -256,7 +250,6 @@ fn a_law_that_never_ends_stops_at_the_step_limit_of_a_case() {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn a_law_whose_cases_are_slow_ends_at_the_total_step_limit_without_a_failure() {
     let src = "module m\n\nlaw slow(n: I64)\n{\n  var i = 0\n  while i < 30000 {\n    i = i + 1\n  }\n  return i == 30000\n}\n";
     let start = Instant::now();
@@ -335,7 +328,6 @@ fn a_law_body_returns_bool() {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn a_law_with_no_parameters_runs_once() {
     let d = only("module m\n\nlaw sums()\n{\n  return 1 + 1 == 3\n}\n");
     assert_eq!(d.code, "LAW001");
@@ -344,7 +336,6 @@ fn a_law_with_no_parameters_runs_once() {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn a_law_is_skipped_when_a_definition_it_reaches_has_an_error() {
     let d = found(
         "module m\n\nlaw wrong(n: I64)\n{\n  return g(n) == 0\n}\n\nfunction g(n: I64) -> I64\n{\n  return \"x\"\n}\n",
@@ -394,11 +385,78 @@ fn change_signature_refuses_a_law() {
     );
 }
 
+fn replace(p: &Project, symbol: &str, from: &str, to: &str) -> Op {
+    let id = p.resolve(symbol).unwrap();
+    let text = p.ws.def_text(id);
+    assert!(text.contains(from), "{text}");
+    Op::Replace {
+        symbol: symbol.into(),
+        text: text.replace(from, to),
+        expected: p.revision(symbol).unwrap(),
+    }
+}
+
+const COUNTED: &str = "module m
+
+law top_is_positive(n: I64)
+requires n >= 0 && n < 1000
+{
+  return mid(n) > 0
+}
+
+function mid(n: I64) -> I64
+{
+  return low(n) + 1
+}
+
+function low(n: I64) -> I64
+{
+  return n
+}
+
+function unrelated() -> I64
+{
+  return 1
+}
+";
+
+#[test]
+fn a_law_runs_once_and_again_only_when_something_it_reaches_changes() {
+    let dir = TestDir::with_files("rift-laws", &[("m.rift", COUNTED)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    assert_eq!(p.ws.laws_executed(), 1);
+    assert_eq!(p.ws.law_counts(), (1, 0));
+    tool(&mut p, "rift_diagnostics", "{}");
+    tool(&mut p, "rift_status", "{}");
+    assert_eq!(p.ws.laws_executed(), 1);
+
+    let op = replace(&p, "m.unrelated", "return 1", "return 2");
+    assert!(p.transact(vec![op], &opts()).unwrap().committed);
+    assert_eq!(p.ws.laws_executed(), 1);
+
+    let op = replace(&p, "m.low", "return n", "return n - 1");
+    let r = p.transact(vec![op], &opts()).unwrap();
+    assert!(r.committed);
+    assert_eq!(p.ws.laws_executed(), 2);
+    assert_eq!(r.failed_laws.len(), 1, "{:#?}", r.failed_laws);
+    assert_eq!(r.failed_laws[0].message, "law `top_is_positive` is false");
+    assert_eq!(r.failed_laws[0].notes, vec!["n: 0", "case 1 of 200"]);
+    assert!(r.failed_examples.is_empty());
+    assert_eq!(p.ws.law_counts(), (1, 1));
+
+    // Undoing the change takes the kept results back without running the law.
+    let op = replace(&p, "m.low", "return n - 1", "return n");
+    let r = p.transact(vec![op], &opts()).unwrap();
+    assert!(r.committed);
+    assert!(r.failed_laws.is_empty());
+    assert_eq!(p.ws.laws_executed(), 2);
+    assert_eq!(p.ws.law_counts(), (1, 0));
+}
+
 const UTIL: &str = "module util\n\nfunction double(n: I64) -> I64\n{\n  return n * 2\n}\n";
 const LAWS: &str = "module laws\nimport util\n\nlaw double_is_even(n: I64)\nrequires n > -1000000 && n < 1000000\n{\n  return util.double(n) % 2 == 0\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  print(text_of_int(util.double(1)))\n}\n";
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn an_edit_that_makes_a_law_false_is_applied_and_reported() {
     let dir = TestDir::with_files("rift-laws", &[("util.rift", UTIL), ("laws.rift", LAWS)]);
     let mut p = Project::load(&dir, 1).unwrap();
@@ -434,7 +492,6 @@ fn an_edit_that_makes_a_law_false_is_applied_and_reported() {
 }
 
 #[test]
-#[ignore = "laws run in step 4"]
 fn rift_check_fails_and_counts_a_false_law() {
     let dir = TestDir::with_files("rift-laws", &[("m.rift", NEGATIVE)]);
     let (ok, j) = check_json(&dir);

@@ -352,7 +352,8 @@ pub struct Chunk {
     /// The function values written in this definition, at any depth, by the index
     /// `Op::MakeClosure` names. Empty in a function value's own chunk.
     pub lambdas: Vec<std::sync::Arc<Chunk>>,
-    /// The definition's `example` lines, in written order. Empty in other chunks.
+    /// The definition's `example` lines, or a law's `requires` lines, in written order.
+    /// Empty in other chunks.
     pub examples: Vec<ExampleCode>,
     /// The chunk's number loops as native code, built the first time a backward jump
     /// runs with native code on.
@@ -386,11 +387,12 @@ impl Chunk {
     }
 }
 
-/// The bytecode of one `example` line. Each chunk takes no arguments and returns a value;
-/// its function values are in the definition's chunk.
+/// The bytecode of one `example` line, or of one `requires` line of a law. Each chunk
+/// returns a value; its function values are in the definition's chunk.
 #[derive(Debug)]
 pub struct ExampleCode {
-    /// Returns the condition.
+    /// Returns the condition. An example's takes no arguments; a law's takes the law's
+    /// parameters.
     pub test: Chunk,
     /// For a comparison of numbers, `Bool`s, or `Text`: each side by itself, and their
     /// type.
@@ -521,6 +523,31 @@ pub fn compile(
     call_kind: &dyn Fn(SymbolId) -> CallKind,
     options: Options,
 ) -> Chunk {
+    build(symbol, f, ann, text, call_kind, options, false)
+}
+
+/// Compiles a law whose body checked clean. Its `requires` lines do not stop the
+/// program: each is a chunk in `examples` that the store runs before the body.
+pub fn compile_law(
+    symbol: SymbolId,
+    f: &FnDef,
+    ann: &Annotations,
+    text: &str,
+    call_kind: &dyn Fn(SymbolId) -> CallKind,
+    options: Options,
+) -> Chunk {
+    build(symbol, f, ann, text, call_kind, options, true)
+}
+
+fn build(
+    symbol: SymbolId,
+    f: &FnDef,
+    ann: &Annotations,
+    text: &str,
+    call_kind: &dyn Fn(SymbolId) -> CallKind,
+    options: Options,
+    law: bool,
+) -> Chunk {
     let last_reads = liveness::last_reads(f, ann);
     let field_takes = liveness::field_takes(f, ann, &last_reads);
     let mut g = Gen::new(symbol, f, ann, text, call_kind, last_reads, field_takes);
@@ -529,8 +556,10 @@ pub fn compile(
     for (p, _) in &f.params {
         g.declare(&p.text, false);
     }
-    for &r in &f.requires {
-        g.contract(r, "requires");
+    if !law {
+        for &r in &f.requires {
+            g.contract(r, "requires");
+        }
     }
     if !f.ensures.is_empty() {
         g.result_slot = Some(g.declare("$result", false));
@@ -557,7 +586,11 @@ pub fn compile(
         g.emit(Op::Load(slot), end);
         g.emit(Op::Return, end);
     }
-    let examples = f.examples.iter().map(|&e| g.example(e)).collect();
+    let examples = if law {
+        f.requires.iter().map(|&e| g.condition(e)).collect()
+    } else {
+        f.examples.iter().map(|&e| g.example(e)).collect()
+    };
     let lambdas = std::mem::take(&mut g.lambdas);
     let mut chunk = g.into_chunk(f.params.len());
     chunk.lambdas = lambdas.into_iter().map(std::sync::Arc::new).collect();
@@ -701,6 +734,32 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         ExampleCode { test, sides }
+    }
+
+    /// Compiles a law's `requires` condition as a chunk that takes the law's parameters
+    /// and returns the condition. Its function values join this definition's.
+    fn condition(&mut self, e: ExprId) -> ExampleCode {
+        let mut child = Gen::new(
+            self.symbol,
+            self.f,
+            self.ann,
+            self.text,
+            self.call_kind,
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        child.options = self.options;
+        child.lambdas = std::mem::take(&mut self.lambdas);
+        for (p, _) in &self.f.params {
+            child.declare(&p.text, false);
+        }
+        child.expr(e);
+        child.emit(Op::Return, self.ex(e).span);
+        self.lambdas = std::mem::take(&mut child.lambdas);
+        ExampleCode {
+            test: child.into_chunk(self.f.params.len()),
+            sides: None,
+        }
     }
 
     /// Compiles one expression that reads no locals as a chunk with no parameters that

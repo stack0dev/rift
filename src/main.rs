@@ -539,7 +539,8 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         .count();
     let lints = diags.iter().filter(|d| rift::diag::is_lint(d.code)).count();
     let (examples_run, examples_failed) = ws.example_counts();
-    let ok = errors == 0 && examples_failed == 0;
+    let (laws_run, laws_failed) = ws.law_counts();
+    let ok = errors == 0 && examples_failed == 0 && laws_failed == 0;
     let defs = ws.definition_count();
     if args.has("json") {
         let mut out = String::from("{");
@@ -549,12 +550,17 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         out.push_str(if ok { "true" } else { "false" });
         json::field_num(&mut out, &mut first, "errors", errors);
         json::field_num(&mut out, &mut first, "lints", lints);
-        json::key(&mut out, &mut first, "examples");
-        out.push('{');
-        let mut f = true;
-        json::field_num(&mut out, &mut f, "run", examples_run);
-        json::field_num(&mut out, &mut f, "failed", examples_failed);
-        out.push('}');
+        for (name, run, failed) in [
+            ("examples", examples_run, examples_failed),
+            ("laws", laws_run, laws_failed),
+        ] {
+            json::key(&mut out, &mut first, name);
+            out.push('{');
+            let mut f = true;
+            json::field_num(&mut out, &mut f, "run", run);
+            json::field_num(&mut out, &mut f, "failed", failed);
+            out.push('}');
+        }
         json::field_num(&mut out, &mut first, "definitions", defs);
         json::field_num(
             &mut out,
@@ -576,16 +582,20 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         for d in &diags {
             say_raw!("{}", human(d));
         }
-        let examples = if examples_run > 0 {
-            format!(", {examples_failed} of {examples_run} example(s) failed")
-        } else {
-            String::new()
-        };
+        let mut tests = String::new();
+        if examples_run > 0 {
+            tests.push_str(&format!(
+                ", {examples_failed} of {examples_run} example(s) failed"
+            ));
+        }
+        if laws_run > 0 {
+            tests.push_str(&format!(", {laws_failed} of {laws_run} law(s) failed"));
+        }
         say!(
             "{} error(s), {} lint(s){} in {} definition(s), {} file(s), {:.1} ms",
             errors,
             lints,
-            examples,
+            tests,
             defs,
             file_count,
             elapsed.as_secs_f64() * 1000.0

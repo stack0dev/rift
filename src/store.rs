@@ -13,13 +13,15 @@ use crate::check::{
     self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, IntKind, ModuleId, Modules,
     Refs, Scope, SymbolId, Ty,
 };
-use crate::compile::{CallKind, Chunk, Options, compile};
+use crate::compile::{CallKind, Chunk, Options, compile, compile_law};
 use crate::diag::{Diag, Edit, Repair, is_error, is_lint};
+use crate::r#gen::Generator;
 use crate::host::Host;
 use crate::lexer::Fnv;
 use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
 use crate::span::{Span, count_newlines, line_col};
+use crate::synth::Rng;
 use crate::value::Value;
 use crate::vm::{self, Limits};
 
@@ -81,35 +83,77 @@ pub struct DefEntry {
     /// Modules the signature and the body name as qualifiers.
     pub iface_modules: Vec<Box<str>>,
     pub body_modules: Vec<Box<str>>,
-    /// What the definition's examples found the last time they ran.
-    pub examples: Option<ExampleResults>,
-    /// The results before those, so that undoing a change does not run the examples
-    /// again.
-    examples_before: Option<ExampleResults>,
+    /// What the definition's examples, or the law, found the last time they ran.
+    pub results: Option<TestResults>,
+    /// The results before those, so that undoing a change does not run the examples or
+    /// the law again.
+    results_before: Option<TestResults>,
 }
 
-/// Entry ids from this one up run a part of an example during `run_examples`; see
-/// `Workspace::example_entries`. Definition ids stay below it.
+/// Entry ids from this one up run a part of an example, or a `requires` line of a law,
+/// during `run_examples`; see `Workspace::example_entries`. Definition ids stay below it.
 const EXAMPLE_IDS: SymbolId = 1 << 31;
 
 /// How many steps one example may take.
 pub const EXAMPLE_STEPS: u64 = 1_000_000;
 
-/// How many call frames the diagnostic of a stopped example lists.
+/// How many call frames the diagnostic of a stopped example or law lists.
 const EXAMPLE_FRAMES: usize = 8;
 
-/// How many characters of each compared value a false example reports.
+/// How many characters of each value a failed example or law reports.
 const EXAMPLE_VALUE_CHARS: usize = 200;
 
-/// What running one function's examples found.
+/// How many cases a law with parameters runs. Case `i` has inputs of size `i / 10`.
+pub const LAW_CASES: usize = 200;
+
+/// How many steps each `requires` line and the body may take in one case of a law.
+pub const LAW_CASE_STEPS: u64 = 100_000;
+
+/// How many steps all the cases of one law may take together. A law that reaches this
+/// ends with the cases run so far.
+pub const LAW_STEPS: u64 = 4_000_000;
+
+/// A law whose `requires` lets fewer cases than this through gets LAW006.
+const LAW_MIN_CASES: usize = 20;
+
+/// What running a function's examples, or a law, found.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ExampleResults {
-    /// The hash of the definitions the examples could reach when they ran; see
-    /// `Workspace::example_key`.
+pub struct TestResults {
+    /// The hash of the definitions the run could reach; see `Workspace::example_key`.
     key: u64,
-    /// How many examples ran.
-    pub run: usize,
-    pub failures: Vec<ExampleFailure>,
+    pub found: Found,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Found {
+    /// How many examples ran, and the ones that failed.
+    Examples {
+        run: usize,
+        failures: Vec<ExampleFailure>,
+    },
+    /// The first failure of a law, or `None` when it held for every case run.
+    Law(Option<LawFailure>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LawFailure {
+    /// The body returned false.
+    False(LawCase),
+    /// A run-time error or the step limit of a case stopped it: the message and the
+    /// call stack, innermost first.
+    Stopped(LawCase, String, Vec<(SymbolId, Span)>),
+    /// `requires` rejected this many inputs of the cases run.
+    Rejected { rejected: usize, cases: usize },
+}
+
+/// One case of a law.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LawCase {
+    /// The case, counting from 1, and the number of cases the law has.
+    pub number: usize,
+    pub of: usize,
+    /// Each parameter with its value as Rift writes it: `n: -5`.
+    pub inputs: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,28 +173,14 @@ pub enum ExampleOutcome {
     Stopped(String, Vec<(SymbolId, Span)>),
 }
 
-/// The host examples run with. The checker lets no example use an effect; this host
-/// refuses every effect in case one is asked for anyway.
-struct NoEffects;
+/// The host examples and laws run with. The checker lets neither use an effect; this
+/// host refuses every effect in case one is asked for anyway. It holds what is running:
+/// "an example" or "a law".
+struct NoEffects(&'static str);
 
 impl Host for NoEffects {
     fn effect(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
-        Err(format!("an example cannot use effects; it called `{name}`"))
-    }
-}
-
-/// A value a false example compared, as Rift writes it, cut to `EXAMPLE_VALUE_CHARS`.
-fn shown(v: &Value, t: &Ty) -> String {
-    let text = match t {
-        Ty::Int(IntKind::U64) => (v.as_int() as u64).to_string(),
-        Ty::Int(_) => v.as_int().to_string(),
-        Ty::F64 => crate::text::of_f64(v.as_f64()).as_text().to_string(),
-        Ty::Bool => v.as_bool().to_string(),
-        _ => quoted(v.as_text()),
-    };
-    match text.char_indices().nth(EXAMPLE_VALUE_CHARS) {
-        Some((cut, _)) => format!("{}...", &text[..cut]),
-        None => text,
+        Err(format!("{} cannot use effects; it called `{name}`", self.0))
     }
 }
 
@@ -245,14 +275,17 @@ pub struct Workspace {
     with_diags: std::collections::BTreeSet<SymbolId>,
     /// While a transaction runs, what each definition was before its first change.
     recording: Option<Recording>,
-    /// Definitions whose text, names, or diagnostics may have changed since examples
-    /// last ran.
+    /// Definitions whose text, names, or diagnostics may have changed since examples and
+    /// laws last ran.
     examples_dirty: BTreeSet<SymbolId>,
     /// During `run_examples`, what each entry id from `EXAMPLE_IDS` runs: the function,
-    /// the example, and 0 for the condition, 1 and 2 for the sides of a comparison.
+    /// the example, and 0 for the condition, 1 and 2 for the sides of a comparison. For
+    /// a law: the law, the `requires` line, and 0.
     example_entries: Vec<(SymbolId, u32, u8)>,
     /// How many examples this workspace has run.
     examples_executed: u64,
+    /// How many times this workspace has run a law.
+    laws_executed: u64,
     pub threads: usize,
     /// How bytecode is compiled. Change it before the first run: compiled code is kept.
     pub compile_options: Options,
@@ -379,6 +412,7 @@ impl Workspace {
             examples_dirty: BTreeSet::new(),
             example_entries: Vec::new(),
             examples_executed: 0,
+            laws_executed: 0,
             threads,
             compile_options: Options::default(),
         };
@@ -818,7 +852,7 @@ impl Workspace {
     fn index_diags(&mut self, id: SymbolId) {
         let has = self.defs[id as usize]
             .as_ref()
-            .is_some_and(|e| entry_diags(e).next().is_some() || failed_examples(e));
+            .is_some_and(|e| entry_diags(e).next().is_some() || failed_tests(e));
         if has {
             self.with_diags.insert(id);
         } else {
@@ -960,7 +994,8 @@ impl Workspace {
 
     /// The bytecode of `id` borrowed from the workspace, compiled on first use. It
     /// lives as long as the borrow, so a run can hold it without a reference count.
-    /// During `run_examples`, an id from `EXAMPLE_IDS` names a part of an example.
+    /// During `run_examples`, an id from `EXAMPLE_IDS` names a part of an example or a
+    /// `requires` line of a law.
     pub fn chunk_ref(&self, id: SymbolId) -> Option<&Chunk> {
         if id >= EXAMPLE_IDS {
             let &(func, n, part) = self.example_entries.get((id - EXAMPLE_IDS) as usize)?;
@@ -976,19 +1011,22 @@ impl Workspace {
 
     fn shared_chunk(&self, id: SymbolId) -> Option<&Arc<Chunk>> {
         let e = self.defs.get(id as usize)?.as_ref()?;
-        let DefKind::Function(f) = &e.parsed.as_ref()?.kind else {
-            return None;
+        let (f, law) = match &e.parsed.as_ref()?.kind {
+            DefKind::Function(f) if !f.is_extern => (f, false),
+            DefKind::Law(f) => (f, true),
+            _ => return None,
         };
-        if f.is_extern {
-            return None;
-        }
         let ann = e.ann.as_ref()?;
         let call_kind = |s: SymbolId| self.call_kind(s);
         let options = self.compile_options;
-        Some(
-            self.code[id as usize]
-                .get_or_init(|| Arc::new(compile(id, f, ann, &e.text, &call_kind, options))),
-        )
+        Some(self.code[id as usize].get_or_init(|| {
+            let chunk = if law {
+                compile_law(id, f, ann, &e.text, &call_kind, options)
+            } else {
+                compile(id, f, ann, &e.text, &call_kind, options)
+            };
+            Arc::new(chunk)
+        }))
     }
 
     /// How a call of `id` compiles. `list_update` and `map_update` are prelude functions
@@ -1173,7 +1211,7 @@ impl Workspace {
     }
 
     /// Every diagnostic with its file, line, and column, in file order: errors, lints,
-    /// and failed examples.
+    /// failed examples, and failed laws.
     pub fn diagnostics(&self) -> Vec<Located> {
         self.collect(true)
     }
@@ -1184,7 +1222,7 @@ impl Workspace {
         self.collect(false)
     }
 
-    /// `lints` adds lints and failed examples to the errors.
+    /// `lints` adds lints, failed examples, and failed laws to the errors.
     fn collect(&self, lints: bool) -> Vec<Located> {
         let mut out = Vec::new();
         let files_with_diags: HashSet<FileId> = self
@@ -1219,7 +1257,7 @@ impl Workspace {
                     out.push(locate(f, d, &e.text, base, symbol.clone()));
                 }
                 if lints {
-                    for d in self.example_diags(e) {
+                    for d in self.test_diags(e) {
                         out.push(locate(f, &d, &e.text, base, symbol.clone()));
                     }
                 }
@@ -1231,10 +1269,10 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Runs the examples of every function that can reach a definition changed since the
-    /// last call, unless results for the same definitions are kept. A function is skipped
-    /// while it or a definition it can reach has an error. Returns the functions whose
-    /// results changed, in id order.
+    /// Runs the examples of every function, and every law, that can reach a definition
+    /// changed since the last call, unless results for the same definitions are kept. A
+    /// function or law is skipped while it or a definition it can reach has an error.
+    /// Returns the definitions whose results changed, in id order.
     pub fn run_examples(&mut self) -> Vec<SymbolId> {
         let dirty = std::mem::take(&mut self.examples_dirty);
         let mut todo: Vec<SymbolId> = dirty.iter().copied().collect();
@@ -1244,7 +1282,7 @@ impl Workspace {
             let Some(e) = self.defs.get(id as usize).and_then(Option::as_ref) else {
                 continue;
             };
-            if has_examples(e) || e.examples.is_some() || e.examples_before.is_some() {
+            if has_tests(e) || e.results.is_some() || e.results_before.is_some() {
                 affected.push(id);
             }
             for &d in self.iface_dependents[id as usize]
@@ -1264,7 +1302,7 @@ impl Workspace {
             let e = self.defs[id as usize]
                 .as_ref()
                 .expect("affected ids are live");
-            let key = if has_examples(e) {
+            let key = if has_tests(e) {
                 self.example_key(id, &mut hashes)
             } else {
                 None
@@ -1272,48 +1310,59 @@ impl Workspace {
             let e = self.defs[id as usize]
                 .as_mut()
                 .expect("affected ids are live");
-            if !has_examples(e) {
-                e.examples_before = None;
+            if !has_tests(e) {
+                e.results_before = None;
             }
             match key {
                 None => {
-                    if let Some(r) = e.examples.take() {
-                        e.examples_before = Some(r);
+                    if let Some(r) = e.results.take() {
+                        e.results_before = Some(r);
                         changed.push(id);
                     }
                 }
-                Some(k) if e.examples.as_ref().is_some_and(|r| r.key == k) => {}
-                Some(k) if e.examples_before.as_ref().is_some_and(|r| r.key == k) => {
-                    std::mem::swap(&mut e.examples, &mut e.examples_before);
+                Some(k) if e.results.as_ref().is_some_and(|r| r.key == k) => {}
+                Some(k) if e.results_before.as_ref().is_some_and(|r| r.key == k) => {
+                    std::mem::swap(&mut e.results, &mut e.results_before);
                     changed.push(id);
                 }
                 Some(k) => to_run.push((id, k)),
             }
         }
-        // Each part of each example to run gets an entry id for `vm::run`.
+        // Each part of each example, and each `requires` line of each law, to run gets
+        // an entry id for `vm::run`.
         self.example_entries.clear();
         let mut runs = Vec::with_capacity(to_run.len());
         for (id, key) in to_run {
+            let law = self.defs[id as usize].as_ref().is_some_and(is_law);
             let n = self.chunk_ref(id).map_or(0, |c| c.examples.len());
             let first = self.example_entries.len();
             for i in 0..n as u32 {
-                for part in 0..3 {
+                let parts = if law { 1 } else { 3 };
+                for part in 0..parts {
                     self.example_entries.push((id, i, part));
                 }
             }
-            runs.push((id, key, first, n));
+            runs.push((id, key, first, n, law));
         }
         let results = {
             let ws = &*self;
-            par_map(&runs, self.threads, |_, &(id, key, first, n)| {
-                ws.run_examples_of(id, key, first, n)
+            par_map(&runs, self.threads, |_, &(id, key, first, n, law)| {
+                let found = if law {
+                    ws.run_law(id, first, n)
+                } else {
+                    ws.run_examples_of(id, first, n)
+                };
+                TestResults { key, found }
             })
         };
         self.example_entries.clear();
         for (&(id, ..), r) in runs.iter().zip(results) {
-            self.examples_executed += r.run as u64;
-            let e = self.defs[id as usize].as_mut().expect("ran its examples");
-            e.examples_before = e.examples.replace(r);
+            match &r.found {
+                Found::Examples { run, .. } => self.examples_executed += *run as u64,
+                Found::Law(_) => self.laws_executed += 1,
+            }
+            let e = self.defs[id as usize].as_mut().expect("ran its tests");
+            e.results_before = e.results.replace(r);
             changed.push(id);
         }
         changed.sort_unstable();
@@ -1356,14 +1405,21 @@ impl Workspace {
 
     /// Runs the `n` examples of `id`, whose parts have the entry ids from
     /// `EXAMPLE_IDS + first`.
-    fn run_examples_of(&self, id: SymbolId, key: u64, first: usize, n: usize) -> ExampleResults {
+    fn run_examples_of(&self, id: SymbolId, first: usize, n: usize) -> Found {
         let limits = Limits {
             max_steps: Some(EXAMPLE_STEPS),
             ..Limits::default()
         };
+        let module = self.headers[id as usize].as_ref().map_or(0, |h| h.module);
         let run = |i: usize, part: usize| {
             let entry = EXAMPLE_IDS + (first + 3 * i + part) as SymbolId;
-            vm::run(self, entry, Vec::new(), &mut NoEffects, limits)
+            vm::run(
+                self,
+                entry,
+                Vec::new(),
+                &mut NoEffects("an example"),
+                limits,
+            )
         };
         let mut failures = Vec::new();
         for i in 0..n {
@@ -1376,7 +1432,9 @@ impl Workspace {
                         .and_then(|code| code.sides.as_ref())
                         .map(|s| &s.2);
                     let sides = match (t, run(i, 1), run(i, 2)) {
-                        (Some(t), Ok(l), Ok(r)) => Some((shown(&l, t), shown(&r, t))),
+                        (Some(t), Ok(l), Ok(r)) => {
+                            Some((self.shown(&l, t, module), self.shown(&r, t, module)))
+                        }
                         _ => None,
                     };
                     ExampleOutcome::False(sides)
@@ -1391,27 +1449,272 @@ impl Workspace {
             };
             failures.push(ExampleFailure { index: i, outcome });
         }
-        ExampleResults {
-            key,
-            run: n,
-            failures,
+        Found::Examples { run: n, failures }
+    }
+
+    /// Runs the law `id` on generated inputs until a case fails, every case has run, or
+    /// the cases have taken `LAW_STEPS`. Its `n` `requires` lines have the entry ids from
+    /// `EXAMPLE_IDS + first`. The inputs depend only on the law's qualified name, so they
+    /// are the same on every run and every machine.
+    fn run_law(&self, id: SymbolId, first: usize, n: usize) -> Found {
+        let Some(Iface::Law(sig)) = &self.ifaces[id as usize] else {
+            return Found::Law(None);
+        };
+        let module = self.headers[id as usize].as_ref().map_or(0, |h| h.module);
+        let mut rng = Rng::new({
+            use std::hash::Hasher;
+            let mut h = Fnv::new();
+            h.write(self.qualified_name(id).as_bytes());
+            h.finish()
+        });
+        let mut generator = Generator::new(self);
+        let mut host = NoEffects("a law");
+        let cases = if sig.params.is_empty() { 1 } else { LAW_CASES };
+        let mut steps_left = LAW_STEPS;
+        let mut kept = 0;
+        for i in 0..cases {
+            let size = (i / 10) as u32;
+            let args: Vec<Value> = sig
+                .params
+                .iter()
+                .map(|(_, t)| generator.value(t, size, &mut rng))
+                .collect();
+            let case = || LawCase {
+                number: i + 1,
+                of: cases,
+                inputs: sig
+                    .params
+                    .iter()
+                    .zip(&args)
+                    .map(|((p, t), v)| format!("{p}: {}", self.shown(v, t, module)))
+                    .collect(),
+            };
+            // Each `requires` line, then the body.
+            let entries = (0..n).map(|c| EXAMPLE_IDS + (first + c) as SymbolId);
+            let mut rejected = false;
+            for (k, entry) in entries.chain([id]).enumerate() {
+                let limit = steps_left.min(LAW_CASE_STEPS);
+                let limits = Limits {
+                    max_steps: Some(limit),
+                    ..Limits::default()
+                };
+                let (result, stats) =
+                    vm::run_with_stats(self, entry, args.clone(), &mut host, limits);
+                steps_left = steps_left.saturating_sub(stats.steps);
+                match result {
+                    Ok(Value::Bool(true)) => {}
+                    Ok(_) if k < n => {
+                        rejected = true;
+                        break;
+                    }
+                    Ok(_) => return Found::Law(Some(LawFailure::False(case()))),
+                    // The steps of the whole law ran out, not those of this case.
+                    Err(_) if stats.steps > limit && limit < LAW_CASE_STEPS => {
+                        return Found::Law(None);
+                    }
+                    Err(trap) => {
+                        let mut frames = trap.frames;
+                        frames.truncate(EXAMPLE_FRAMES);
+                        let failure = LawFailure::Stopped(case(), trap.message, frames);
+                        return Found::Law(Some(failure));
+                    }
+                }
+            }
+            if !rejected {
+                kept += 1;
+            }
+        }
+        if kept < LAW_MIN_CASES.min(cases) {
+            let failure = LawFailure::Rejected {
+                rejected: cases - kept,
+                cases,
+            };
+            return Found::Law(Some(failure));
+        }
+        Found::Law(None)
+    }
+
+    /// A value as Rift source in `module`, cut to `EXAMPLE_VALUE_CHARS`: `-5`, `"a\n"`,
+    /// `[1, 2]`, `Some(true)`, `Pair { name: "a", count: 1 }`, `Shape.Box(1, "x")`. A
+    /// map is written with `map_set` and `map_empty`.
+    fn shown(&self, v: &Value, t: &Ty, module: ModuleId) -> String {
+        let mut text = String::new();
+        self.write_value(&mut text, v, t, module);
+        match text.char_indices().nth(EXAMPLE_VALUE_CHARS) {
+            Some((cut, _)) => format!("{}...", &text[..cut]),
+            None => text,
         }
     }
 
-    /// The diagnostics of the examples of a definition that failed when they last ran.
-    fn example_diags(&self, e: &DefEntry) -> Vec<Diag> {
-        let (Some(r), Some(def)) = (&e.examples, &e.parsed) else {
-            return Vec::new();
+    /// Writes `v` as Rift source. It stops early once `out` holds more than the cut.
+    fn write_value(&self, out: &mut String, v: &Value, t: &Ty, module: ModuleId) {
+        use std::fmt::Write;
+        // A character is at most four bytes, so this many bytes hold more than the cut.
+        if out.len() > 4 * EXAMPLE_VALUE_CHARS {
+            return;
+        }
+        let each = |out: &mut String, items: &mut dyn Iterator<Item = (&Value, &Ty)>| {
+            for (i, (x, t)) in items.enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                self.write_value(out, x, t, module);
+            }
         };
-        let DefKind::Function(f) = &def.kind else {
+        let payload = |v: &Value| match v {
+            Value::Variant(_, Some(f)) => f.to_vec(),
+            _ => Vec::new(),
+        };
+        match t {
+            Ty::Unit => out.push_str("()"),
+            Ty::Bool => out.push_str(if v.as_bool() { "true" } else { "false" }),
+            Ty::Int(IntKind::U64) => {
+                let _ = write!(out, "{}", v.as_int() as u64);
+            }
+            Ty::Int(_) => {
+                let _ = write!(out, "{}", v.as_int());
+            }
+            Ty::F64 => out.push_str(crate::text::of_f64(v.as_f64()).as_text()),
+            Ty::Text => out.push_str(&quoted(v.as_text())),
+            Ty::List(e) => {
+                out.push('[');
+                each(out, &mut v.as_list().iter().map(|x| (x, &**e)));
+                out.push(']');
+            }
+            Ty::Map(k, x) => {
+                let m = v.as_map();
+                let types = format!(
+                    "<{}, {}>",
+                    self.type_source(k, module),
+                    self.type_source(x, module)
+                );
+                for _ in 0..m.len() {
+                    let _ = write!(out, "map_set{types}(");
+                }
+                let _ = write!(out, "map_empty{types}()");
+                for (key, value) in m.iter() {
+                    out.push_str(", ");
+                    each(out, &mut [(key, &**k), (value, &**x)].into_iter());
+                    out.push(')');
+                }
+            }
+            Ty::Option(e) => match v {
+                Value::Variant(0, Some(f)) => {
+                    out.push_str("Some(");
+                    self.write_value(out, &f[0], e, module);
+                    out.push(')');
+                }
+                _ => out.push_str("None"),
+            },
+            Ty::Result(ok, err) => {
+                let (name, t) = match v {
+                    Value::Variant(0, _) => ("Ok(", ok),
+                    _ => ("Err(", err),
+                };
+                out.push_str(name);
+                self.write_value(out, &payload(v)[0], t, module);
+                out.push(')');
+            }
+            Ty::Named(id, args) => {
+                let name = self.type_source(&Ty::Named(*id, Vec::new()), module);
+                match self.ifaces[*id as usize].as_ref() {
+                    Some(Iface::Nominal { inner }) => {
+                        let _ = write!(out, "{name}(");
+                        self.write_value(out, v, &check::subst(inner, args), module);
+                        out.push(')');
+                    }
+                    Some(Iface::Record { fields, .. }) => {
+                        let Value::Record(values) = v else {
+                            out.push('?');
+                            return;
+                        };
+                        let _ = write!(out, "{} {{", self.type_source(t, module));
+                        for (i, ((field, ft), x)) in fields.iter().zip(values.iter()).enumerate() {
+                            let _ = write!(out, "{} {field}: ", if i > 0 { "," } else { "" });
+                            self.write_value(out, x, &check::subst(ft, args), module);
+                        }
+                        out.push_str(if fields.is_empty() { "}" } else { " }" });
+                    }
+                    Some(Iface::Union { variants, .. }) => {
+                        let Value::Variant(tag, _) = v else {
+                            out.push('?');
+                            return;
+                        };
+                        let Some((case, tys)) = variants.get(*tag as usize) else {
+                            out.push('?');
+                            return;
+                        };
+                        let _ = write!(out, "{name}.{case}");
+                        if !tys.is_empty() {
+                            let tys: Vec<Ty> = tys.iter().map(|t| check::subst(t, args)).collect();
+                            let values = payload(v);
+                            out.push('(');
+                            each(out, &mut values.iter().zip(&tys));
+                            out.push(')');
+                        }
+                    }
+                    _ => out.push('?'),
+                }
+            }
+            Ty::Fn(_) | Ty::Param(_) | Ty::Error => out.push('?'),
+        }
+    }
+
+    /// A type as Rift source in `module`: a type from another module, except the
+    /// prelude, gets its module name.
+    fn type_source(&self, t: &Ty, module: ModuleId) -> String {
+        let list = |ts: &[&Ty]| {
+            let parts: Vec<String> = ts.iter().map(|t| self.type_source(t, module)).collect();
+            parts.join(", ")
+        };
+        match t {
+            Ty::Unit => "Unit".into(),
+            Ty::Bool => "Bool".into(),
+            Ty::Text => "Text".into(),
+            Ty::F64 => "F64".into(),
+            Ty::Int(k) => k.name().into(),
+            Ty::Option(x) => format!("Option<{}>", list(&[x])),
+            Ty::List(x) => format!("List<{}>", list(&[x])),
+            Ty::Result(a, b) => format!("Result<{}>", list(&[a, b])),
+            Ty::Map(k, v) => format!("Map<{}>", list(&[k, v])),
+            Ty::Named(id, args) => {
+                let Some(h) = &self.headers[*id as usize] else {
+                    return "?".into();
+                };
+                let mut s = String::new();
+                if h.module != module && Some(h.module) != self.prelude {
+                    s.push_str(&self.modules.names[h.module as usize]);
+                    s.push('.');
+                }
+                s.push_str(&h.name);
+                if !args.is_empty() {
+                    let args: Vec<&Ty> = args.iter().collect();
+                    s.push_str(&format!("<{}>", list(&args)));
+                }
+                s
+            }
+            Ty::Fn(_) | Ty::Param(_) | Ty::Error => "?".into(),
+        }
+    }
+
+    /// The diagnostics of the examples of a definition, or of a law, that failed when they
+    /// last ran.
+    fn test_diags(&self, e: &DefEntry) -> Vec<Diag> {
+        let (Some(r), Some(def)) = (&e.results, &e.parsed) else {
             return Vec::new();
         };
         if has_error(e) {
             return Vec::new();
         }
         let name = &def.name.text;
+        let (DefKind::Function(f), Found::Examples { failures, .. }) = (&def.kind, &r.found) else {
+            if let Found::Law(Some(failure)) = &r.found {
+                return vec![self.law_diag(name, def.name.span, failure)];
+            }
+            return Vec::new();
+        };
         let mut out = Vec::new();
-        for failure in &r.failures {
+        for failure in failures {
             let Some(at) = f.examples.get(failure.index) else {
                 continue;
             };
@@ -1432,11 +1735,7 @@ impl Workspace {
                     let msg = format!("example {n} of `{name}` stopped: {message}");
                     let mut d = Diag::error("EXA002", msg, span);
                     for &(fid, fspan) in frames {
-                        let func = self.qualified_name(fid);
-                        d = d.note(match self.locate_span(fid, fspan) {
-                            Some(at) => format!("at {func} ({}:{}:{})", at.file, at.line, at.col),
-                            None => format!("at {func}"),
-                        });
+                        d = d.note(self.frame_note(fid, fspan));
                     }
                     d
                 }
@@ -1445,9 +1744,46 @@ impl Workspace {
         out
     }
 
-    /// The failed examples of these definitions, with their file, line, and column, in
-    /// file order.
-    pub fn example_diagnostics(&self, ids: &[SymbolId]) -> Vec<Located> {
+    /// The diagnostic of a law that failed, on the law's name.
+    fn law_diag(&self, name: &str, span: Span, failure: &LawFailure) -> Diag {
+        let with_case = |mut d: Diag, case: &LawCase, frames: &[(SymbolId, Span)]| {
+            for input in &case.inputs {
+                d = d.note(input.clone());
+            }
+            for &(fid, fspan) in frames {
+                d = d.note(self.frame_note(fid, fspan));
+            }
+            d.note(format!("case {} of {}", case.number, case.of))
+        };
+        match failure {
+            LawFailure::False(case) => {
+                let d = Diag::error("LAW001", format!("law `{name}` is false"), span);
+                with_case(d, case, &[])
+            }
+            LawFailure::Stopped(case, message, frames) => {
+                let msg = format!("law `{name}` stopped: {message}");
+                with_case(Diag::error("LAW002", msg, span), case, frames)
+            }
+            LawFailure::Rejected { rejected, cases } => Diag::error(
+                "LAW006",
+                format!("the `requires` of law `{name}` rejected {rejected} of {cases} inputs"),
+                span,
+            ),
+        }
+    }
+
+    /// A note for one call frame: `at m.f (file.rift:3:10)`.
+    fn frame_note(&self, id: SymbolId, span: Span) -> String {
+        let func = self.qualified_name(id);
+        match self.locate_span(id, span) {
+            Some(at) => format!("at {func} ({}:{}:{})", at.file, at.line, at.col),
+            None => format!("at {func}"),
+        }
+    }
+
+    /// The failed examples and laws of these definitions, with their file, line, and
+    /// column, in file order.
+    pub fn test_diagnostics(&self, ids: &[SymbolId]) -> Vec<Located> {
         let mut ids = ids.to_vec();
         ids.sort_by_key(|&id| self.order_key(id));
         let mut out = Vec::new();
@@ -1460,7 +1796,7 @@ impl Workspace {
             let symbol = self.headers[id as usize]
                 .as_ref()
                 .map(|h| h.name.to_string());
-            for d in self.example_diags(e) {
+            for d in self.test_diags(e) {
                 out.push(locate(f, &d, &e.text, base, symbol.clone()));
             }
         }
@@ -1470,13 +1806,28 @@ impl Workspace {
     /// How many examples ran, and how many of those failed, as of the last
     /// `run_examples`.
     pub fn example_counts(&self) -> (usize, usize) {
-        self.defs
+        let results = self
+            .defs
             .iter()
             .flatten()
-            .filter_map(|e| e.examples.as_ref())
-            .fold((0, 0), |(run, failed), r| {
-                (run + r.run, failed + r.failures.len())
-            })
+            .filter_map(|e| e.results.as_ref());
+        results.fold((0, 0), |(run, failed), r| match &r.found {
+            Found::Examples { run: n, failures } => (run + n, failed + failures.len()),
+            Found::Law(_) => (run, failed),
+        })
+    }
+
+    /// How many laws ran, and how many of those failed, as of the last `run_examples`.
+    pub fn law_counts(&self) -> (usize, usize) {
+        let results = self
+            .defs
+            .iter()
+            .flatten()
+            .filter_map(|e| e.results.as_ref());
+        results.fold((0, 0), |(run, failed), r| match &r.found {
+            Found::Law(failure) => (run + 1, failed + usize::from(failure.is_some())),
+            Found::Examples { .. } => (run, failed),
+        })
     }
 
     /// How many examples this workspace has run, counting each run of each example.
@@ -1484,12 +1835,18 @@ impl Workspace {
         self.examples_executed
     }
 
-    /// Takes the example results of `old` for the functions of the same name, so that a
-    /// rebuilt workspace runs only the examples whose definitions changed. Results are
-    /// reused only when their definitions hash the same here (see `example_key`).
+    /// How many times this workspace has run a law.
+    pub fn laws_executed(&self) -> u64 {
+        self.laws_executed
+    }
+
+    /// Takes the example and law results of `old` for the definitions of the same name,
+    /// so that a rebuilt workspace runs only the examples and laws whose definitions
+    /// changed. Results are reused only when their definitions hash the same here (see
+    /// `example_key`).
     pub fn adopt_examples(&mut self, old: &Workspace) {
         for id in 0..self.defs.len() as SymbolId {
-            if !self.defs[id as usize].as_ref().is_some_and(has_examples) {
+            if !self.defs[id as usize].as_ref().is_some_and(has_tests) {
                 continue;
             }
             let name = self.qualified_name(id);
@@ -1500,29 +1857,37 @@ impl Workspace {
             else {
                 continue;
             };
-            let examples = prev.examples.as_ref().and_then(|r| self.moved(old, r));
+            let results = prev.results.as_ref().and_then(|r| self.moved(old, r));
             let before = prev
-                .examples_before
+                .results_before
                 .as_ref()
                 .and_then(|r| self.moved(old, r));
             let e = self.defs[id as usize].as_mut().expect("checked above");
-            e.examples = examples;
-            e.examples_before = before;
+            e.results = results;
+            e.results_before = before;
         }
     }
 
     /// Results from `old` with their call frames naming the definitions of the same name
     /// here, or `None` when one of them is missing.
-    fn moved(&self, old: &Workspace, r: &ExampleResults) -> Option<ExampleResults> {
+    fn moved(&self, old: &Workspace, r: &TestResults) -> Option<TestResults> {
         let mut r = r.clone();
-        for failure in &mut r.failures {
-            if let ExampleOutcome::Stopped(_, frames) = &mut failure.outcome {
-                for (fid, _) in frames {
-                    let name = old.qualified_name(*fid);
-                    let (m, n) = name.split_once('.')?;
-                    *fid = self.lookup(m, n)?;
+        let mut frames: Vec<&mut Vec<(SymbolId, Span)>> = Vec::new();
+        match &mut r.found {
+            Found::Examples { failures, .. } => {
+                for failure in failures {
+                    if let ExampleOutcome::Stopped(_, f) = &mut failure.outcome {
+                        frames.push(f);
+                    }
                 }
             }
+            Found::Law(Some(LawFailure::Stopped(_, _, f))) => frames.push(f),
+            Found::Law(_) => {}
+        }
+        for (fid, _) in frames.into_iter().flatten() {
+            let name = old.qualified_name(*fid);
+            let (m, n) = name.split_once('.')?;
+            *fid = self.lookup(m, n)?;
         }
         Some(r)
     }
@@ -1607,14 +1972,33 @@ fn has_error(e: &DefEntry) -> bool {
     entry_diags(e).any(|d| is_error(d.code))
 }
 
-/// Whether a definition is a function with `example` lines.
-fn has_examples(e: &DefEntry) -> bool {
-    matches!(&e.parsed, Some(Def { kind: DefKind::Function(f), .. }) if !f.examples.is_empty())
+/// Whether a definition is a function with `example` lines, or a law.
+fn has_tests(e: &DefEntry) -> bool {
+    match &e.parsed {
+        Some(Def {
+            kind: DefKind::Function(f),
+            ..
+        }) => !f.examples.is_empty(),
+        _ => is_law(e),
+    }
 }
 
-/// Whether a definition has examples that failed when they last ran.
-fn failed_examples(e: &DefEntry) -> bool {
-    e.examples.as_ref().is_some_and(|r| !r.failures.is_empty())
+fn is_law(e: &DefEntry) -> bool {
+    matches!(
+        &e.parsed,
+        Some(Def {
+            kind: DefKind::Law(_),
+            ..
+        })
+    )
+}
+
+/// Whether a definition has examples, or is a law, that failed when they last ran.
+fn failed_tests(e: &DefEntry) -> bool {
+    e.results.as_ref().is_some_and(|r| match &r.found {
+        Found::Examples { failures, .. } => !failures.is_empty(),
+        Found::Law(failure) => failure.is_some(),
+    })
 }
 
 /// A definition's diagnostics. Lints are left out while the definition has any error,
@@ -1742,11 +2126,13 @@ mod tests {
             ("clock", "now_ms"),
         ] {
             let id = ws.lookup("m", name).unwrap();
-            let trap = vm::run(&ws, id, Vec::new(), &mut NoEffects, limits).unwrap_err();
-            assert_eq!(
-                trap.message,
-                format!("an example cannot use effects; it called `{effect}`")
-            );
+            for what in ["an example", "a law"] {
+                let trap = vm::run(&ws, id, Vec::new(), &mut NoEffects(what), limits).unwrap_err();
+                assert_eq!(
+                    trap.message,
+                    format!("{what} cannot use effects; it called `{effect}`")
+                );
+            }
         }
         assert!(!std::path::Path::new(path).exists());
     }

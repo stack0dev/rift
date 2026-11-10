@@ -915,7 +915,7 @@ a trace of a program that read a secret.
 
 ```json
 {"version":1,"ok":false,"errors":1,"lints":0,"examples":{"run":3,"failed":0},
- "definitions":12,"elapsed_ms":0.8,
+ "laws":{"run":2,"failed":0},"definitions":12,"elapsed_ms":0.8,
  "diagnostics":[{"code":"EFF001","severity":"error",
    "message":"`print` uses effect `io`, which `main` does not declare",
    "file":"app.rift","line":5,"column":3,"end_line":5,"end_column":14,
@@ -931,7 +931,7 @@ a trace of a program that read a secret.
 - Each repair is computed against the text as it is now. Apply one repair, then
   check again before applying another; two repairs from one check can overlap.
 - Codes are stable. Messages can change.
-- `severity` is `error`, `lint`, or `example`. A lint marks code that works but should
+- `severity` is `error`, `lint`, `example`, or `law`. A lint marks code that works but should
   change. Lints do not count as errors: they do not block `rift_edit`, `rift_run`, or
   `rift check`. A function gets lints only when it has no errors, and a file gets import
   lints only when none of its definitions has an error. Apply a lint's repair with
@@ -939,10 +939,16 @@ a trace of a program that read a secret.
 - `example` marks an example that is false (`EXA001`) or that stopped (`EXA002`). These
   do not count as errors and do not block `rift_edit` or `rift_run`. `rift check` exits
   with status 1 and `ok` is `false` when an example fails.
-- `examples` gives how many examples ran and how many of them failed. `rift_status` and
-  `rift_diagnostics` return it too.
+- `law` marks a law that is false (`LAW001`), that stopped (`LAW002`), or whose
+  `requires` let too few inputs through (`LAW006`). These behave like `example`: they do
+  not block `rift_edit` or `rift_run`, and `rift check` exits with status 1 and `ok` is
+  `false`.
+- `examples` gives how many examples ran and how many of them failed, and `laws` how
+  many laws ran and how many of them failed. `rift_status` and `rift_diagnostics` return
+  them too.
 - The `rift_edit` result has `failed_examples`: the failed examples of each function
-  whose examples ran again because of the change, in any file.
+  whose examples ran again because of the change, in any file. It has `failed_laws`: the
+  failed laws that ran again because of the change, in any file.
 
 | Code | Meaning |
 |---|---|
@@ -992,9 +998,12 @@ a trace of a program that read a secret.
 | EXA002 | Example: an example stopped with a run-time error or at the step limit |
 | EXA003 | An example uses an effect |
 | EXA004 | An example does not call its function |
+| LAW001 | Law: a law is false for an input |
+| LAW002 | Law: a law stopped with a run-time error or at the step limit |
 | LAW003 | A law uses an effect |
 | LAW004 | A law parameter has a function type, or a type with no finite value |
 | LAW005 | A law is called or used as a value |
+| LAW006 | Law: the `requires` of a law let fewer than 20 of its inputs through |
 | LNT001 | Lint: a variable is never used. Repair: replace its name with `_`. Names that start with `_` and parameters are not linted. |
 | LNT002 | Lint: a `var` never changes. Repair: declare it with `const`. |
 | LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |
