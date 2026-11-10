@@ -10,19 +10,23 @@ pub struct X(pub u8);
 pub struct D(pub u8);
 
 pub const XZR: X = X(31);
+/// The stack pointer, in the forms whose register 31 is `sp`: loads and stores, `add`
+/// and `sub` with an immediate, and the pair forms.
+pub const SP: X = X(31);
 
 /// The load and store forms take an offset of at most `INDEX_LIMIT - 1` 8-byte words.
 pub const INDEX_LIMIT: u32 = 4096;
-const SP: X = X(31);
 
 /// A branch condition, by its 4-bit code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cond {
     Eq = 0,
     Ne = 1,
+    Mi = 4,
     Vs = 6,
     Pl = 5,
     Hi = 8,
+    Ls = 9,
     Ge = 10,
     Lt = 11,
     Gt = 12,
@@ -276,6 +280,46 @@ impl Asm {
         self.put(0x9340_FC00 | shift << 16 | x(rn) << 5 | x(rd));
     }
 
+    /// `add rd, rn, #imm`. Register 31 is `sp` in both places.
+    pub fn add_imm(&mut self, rd: X, rn: X, imm: u32) {
+        assert!(imm < 4096, "the immediate does not fit in the instruction");
+        self.put(0x9100_0000 | imm << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `add rd, rn, #imm, lsl #12`: adds `imm * 4096`.
+    pub fn add_imm_lsl12(&mut self, rd: X, rn: X, imm: u32) {
+        assert!(imm < 4096, "the immediate does not fit in the instruction");
+        self.put(0x9140_0000 | imm << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `sub rd, rn, #imm`. Register 31 is `sp` in both places.
+    pub fn sub_imm(&mut self, rd: X, rn: X, imm: u32) {
+        assert!(imm < 4096, "the immediate does not fit in the instruction");
+        self.put(0xD100_0000 | imm << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `sub rd, rn, #imm, lsl #12`: subtracts `imm * 4096`.
+    pub fn sub_imm_lsl12(&mut self, rd: X, rn: X, imm: u32) {
+        assert!(imm < 4096, "the immediate does not fit in the instruction");
+        self.put(0xD140_0000 | imm << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `mov sp, rn`, which is `add sp, rn, #0`.
+    pub fn mov_to_sp(&mut self, rn: X) {
+        self.add_imm(SP, rn, 0);
+    }
+
+    /// `cset rd, cond`, which is `csinc rd, xzr, xzr, !cond`: 1 when `cond` holds, else 0.
+    pub fn cset(&mut self, rd: X, cond: Cond) {
+        let inverse = cond as u32 ^ 1;
+        self.put(0x9A9F_07E0 | inverse << 12 | x(rd));
+    }
+
+    /// `eor rd, rn, #1`.
+    pub fn eor_one(&mut self, rd: X, rn: X) {
+        self.put(0xD240_0000 | x(rn) << 5 | x(rd));
+    }
+
     // ---- Floating-point arithmetic ----
 
     pub fn fadd(&mut self, dd: D, dn: D, dm: D) {
@@ -302,10 +346,43 @@ impl Asm {
         self.put(0x1E60_2000 | d(dm) << 16 | d(dn) << 5);
     }
 
+    pub fn fsqrt(&mut self, dd: D, dn: D) {
+        self.put(0x1E61_C000 | d(dn) << 5 | d(dd));
+    }
+
+    pub fn fabs(&mut self, dd: D, dn: D) {
+        self.put(0x1E60_C000 | d(dn) << 5 | d(dd));
+    }
+
+    /// `frintm dd, dn`: rounds toward minus infinity.
+    pub fn frintm(&mut self, dd: D, dn: D) {
+        self.put(0x1E65_4000 | d(dn) << 5 | d(dd));
+    }
+
+    /// `frintp dd, dn`: rounds toward plus infinity.
+    pub fn frintp(&mut self, dd: D, dn: D) {
+        self.put(0x1E64_C000 | d(dn) << 5 | d(dd));
+    }
+
+    /// `frinta dd, dn`: rounds to the nearest, with halves away from zero.
+    pub fn frinta(&mut self, dd: D, dn: D) {
+        self.put(0x1E66_4000 | d(dn) << 5 | d(dd));
+    }
+
+    /// `scvtf dd, xn`: the signed integer in `xn` as an `F64`, rounded to the nearest.
+    pub fn scvtf(&mut self, dd: D, xn: X) {
+        self.put(0x9E62_0000 | x(xn) << 5 | d(dd));
+    }
+
     // ---- Branches ----
 
     pub fn b(&mut self, to: Label) {
         self.branch(0x1400_0000, to, Field::Imm26);
+    }
+
+    /// `bl to`: calls the code at `to`.
+    pub fn bl(&mut self, to: Label) {
+        self.branch(0x9400_0000, to, Field::Imm26);
     }
 
     pub fn b_cond(&mut self, cond: Cond, to: Label) {
@@ -532,6 +609,93 @@ mod tests {
                 0xd63f0200, 0xd63f0120, 0xd61f0020, 0xd61f0220, 0xb50000e0, 0xb5ffff60, 0xb50000ad,
                 0x910003fd, 0xaa1303e0, 0xf9400690, 0xf9406691, 0xd65f03c0,
             ]
+        );
+    }
+
+    #[test]
+    fn immediate_adds_and_subtracts_with_sp_encode() {
+        assert_eq!(one(|a| a.add_imm(X(21), X(21), 1)), [0x910006b5]); // add x21, x21, #1
+        assert_eq!(one(|a| a.add_imm(X(0), X(28), 4095)), [0x913fff80]); // add x0, x28, #4095
+        assert_eq!(one(|a| a.mov_to_sp(X(9))), [0x9100013f]); // add sp, x9, #0
+        assert_eq!(one(|a| a.add_imm(X(9), SP, 0)), [0x910003e9]); // add x9, sp, #0
+        assert_eq!(one(|a| a.sub_imm(X(20), X(20), 1)), [0xd1000694]); // sub x20, x20, #1
+        assert_eq!(one(|a| a.sub_imm(X(0), X(28), 4095)), [0xd13fff80]); // sub x0, x28, #4095
+        assert_eq!(one(|a| a.sub_imm(SP, SP, 16)), [0xd10043ff]); // sub sp, sp, #16
+        assert_eq!(one(|a| a.sub_imm(SP, SP, 4080)), [0xd13fc3ff]); // sub sp, sp, #4080
+        assert_eq!(one(|a| a.sub_imm(SP, X(29), 48)), [0xd100c3bf]); // sub sp, x29, #48
+        // sub sp, sp, #1, lsl #12
+        assert_eq!(one(|a| a.sub_imm_lsl12(SP, SP, 1)), [0xd14007ff]);
+        // sub sp, sp, #255, lsl #12
+        assert_eq!(one(|a| a.sub_imm_lsl12(SP, SP, 255)), [0xd143ffff]);
+        // add sp, sp, #3, lsl #12
+        assert_eq!(one(|a| a.add_imm_lsl12(SP, SP, 3)), [0x91400fff]);
+    }
+
+    #[test]
+    fn cset_and_eor_encode() {
+        assert_eq!(one(|a| a.cset(X(0), Cond::Eq)), [0x9a9f17e0]); // cset x0, eq
+        assert_eq!(one(|a| a.cset(X(9), Cond::Ne)), [0x9a9f07e9]); // cset x9, ne
+        assert_eq!(one(|a| a.cset(X(28), Cond::Lt)), [0x9a9fa7fc]); // cset x28, lt
+        assert_eq!(one(|a| a.cset(X(1), Cond::Le)), [0x9a9fc7e1]); // cset x1, le
+        assert_eq!(one(|a| a.cset(X(2), Cond::Gt)), [0x9a9fd7e2]); // cset x2, gt
+        assert_eq!(one(|a| a.cset(X(3), Cond::Ge)), [0x9a9fb7e3]); // cset x3, ge
+        assert_eq!(one(|a| a.cset(X(4), Cond::Mi)), [0x9a9f57e4]); // cset x4, mi
+        assert_eq!(one(|a| a.cset(X(5), Cond::Ls)), [0x9a9f87e5]); // cset x5, ls
+        assert_eq!(one(|a| a.eor_one(X(0), X(1))), [0xd2400020]); // eor x0, x1, #1
+        assert_eq!(one(|a| a.eor_one(X(28), X(9))), [0xd240013c]); // eor x28, x9, #1
+    }
+
+    #[test]
+    fn floating_point_built_ins_encode() {
+        assert_eq!(one(|a| a.fsqrt(D(0), D(1))), [0x1e61c020]); // fsqrt d0, d1
+        assert_eq!(one(|a| a.fsqrt(D(31), D(8))), [0x1e61c11f]); // fsqrt d31, d8
+        assert_eq!(one(|a| a.fabs(D(2), D(3))), [0x1e60c062]); // fabs d2, d3
+        assert_eq!(one(|a| a.fabs(D(15), D(30))), [0x1e60c3cf]); // fabs d15, d30
+        assert_eq!(one(|a| a.frintm(D(4), D(5))), [0x1e6540a4]); // frintm d4, d5
+        assert_eq!(one(|a| a.frintp(D(6), D(7))), [0x1e64c0e6]); // frintp d6, d7
+        assert_eq!(one(|a| a.frinta(D(8), D(9))), [0x1e664128]); // frinta d8, d9
+        assert_eq!(one(|a| a.frintm(D(31), D(16))), [0x1e65421f]); // frintm d31, d16
+        assert_eq!(one(|a| a.frintp(D(16), D(31))), [0x1e64c3f0]); // frintp d16, d31
+        assert_eq!(one(|a| a.frinta(D(30), D(0))), [0x1e66401e]); // frinta d30, d0
+        assert_eq!(one(|a| a.scvtf(D(0), X(0))), [0x9e620000]); // scvtf d0, x0
+        assert_eq!(one(|a| a.scvtf(D(31), X(28))), [0x9e62039f]); // scvtf d31, x28
+        assert_eq!(one(|a| a.scvtf(D(9), X(13))), [0x9e6201a9]); // scvtf d9, x13
+    }
+
+    #[test]
+    fn loads_and_stores_from_sp_encode() {
+        assert_eq!(one(|a| a.ldr_x(X(0), SP, 1)), [0xf94007e0]); // ldr x0, [sp, #8]
+        assert_eq!(one(|a| a.str_x(X(28), SP, 4095)), [0xf93ffffc]); // str x28, [sp, #32760]
+        assert_eq!(one(|a| a.ldr_d(D(3), SP, 2)), [0xfd400be3]); // ldr d3, [sp, #16]
+        assert_eq!(one(|a| a.str_d(D(31), SP, 0)), [0xfd0003ff]); // str d31, [sp, #0]
+    }
+
+    /// The same code as this assembly, whose words the assembler gave:
+    ///
+    /// ```text
+    /// back:
+    ///   bl fwd
+    ///   bl back
+    ///   b.mi fwd
+    ///   b.ls back
+    /// fwd:
+    ///   ret
+    /// ```
+    #[test]
+    fn bl_and_the_new_conditions_encode_forward_and_backward() {
+        let mut a = Asm::new();
+        let back = a.label();
+        let fwd = a.label();
+        a.bind(back);
+        a.bl(fwd);
+        a.bl(back);
+        a.b_cond(Cond::Mi, fwd);
+        a.b_cond(Cond::Ls, back);
+        a.bind(fwd);
+        a.ret();
+        assert_eq!(
+            a.finish().unwrap(),
+            [0x94000004, 0x97ffffff, 0x54000044, 0x54ffffa9, 0xd65f03c0]
         );
     }
 

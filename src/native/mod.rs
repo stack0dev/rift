@@ -44,17 +44,26 @@ pub struct Exit {
 pub mod depth;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[allow(dead_code)]
 mod arm64;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod func;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod loops;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[allow(dead_code)]
 mod mem;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod num;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod rt;
+// Plan 041 step 2: the stub and the stack, used by code generation from step 3.
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[allow(dead_code)]
+mod typed;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+#[allow(dead_code)]
+mod typed_rt;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use func::FuncCode;

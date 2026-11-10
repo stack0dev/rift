@@ -2,9 +2,13 @@
 //! executable at the same time: the code is copied into read-write memory, which then
 //! becomes read-execute. When macOS refuses that change, `MAP_JIT` memory is used, with
 //! writes turned on for this thread only while the code is copied.
+//!
+//! Also the stack that machine code built from the typed form runs on (`Stack`), which
+//! is read-write and never executable.
 
 use super::Exit;
 use super::rt::RawMachine;
+use super::typed_rt::RawContext;
 
 /// A native loop. `slots` points to the loop's slot array, and `budget` is how many
 /// more steps the run may count.
@@ -13,6 +17,11 @@ pub type LoopFn = unsafe extern "C" fn(slots: *mut u64, budget: u64) -> Exit;
 /// Enters function code at `at` with the machine `m`. Returns a status from `rt.rs`
 /// when the run ends, stops, or leaves machine code.
 pub type Enter = unsafe extern "C" fn(m: *mut RawMachine, at: *const u8) -> u64;
+
+/// The entry stub of machine code built from the typed form: switches to the stack
+/// whose highest address is `top`, calls the function at `at` with the arguments in the
+/// context, and returns the stop flag. See `typed_rt`.
+pub type TypedEnter = unsafe extern "C" fn(cx: *mut RawContext, at: *const u8, top: *mut u8) -> u64;
 
 unsafe extern "C" {
     /// Makes the instruction cache see new code (libSystem).
@@ -147,12 +156,88 @@ impl ExecMem {
         // the code there follows the `Enter` contract.
         unsafe { std::mem::transmute::<*const u8, Enter>(at) }
     }
+
+    /// The entry stub of typed code whose first instruction is word `word` of the code.
+    pub fn typed_enter(&self, word: usize) -> TypedEnter {
+        let at = self.address(word);
+        // SAFETY: `at` is inside the mapping and 4-byte aligned, which is all a function
+        // pointer to arm64 code needs. Calling it is `unsafe`: the caller must know that
+        // the code there follows the `TypedEnter` contract.
+        unsafe { std::mem::transmute::<*const u8, TypedEnter>(at) }
+    }
 }
 
 impl Drop for ExecMem {
     fn drop(&mut self) {
         // SAFETY: `ptr` and `len` are the mapping `new` made, and no `LoopFn` from it
         // runs after its owner is dropped: callers hold the owner while they call.
+        unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
+    }
+}
+
+/// A stack for machine code: an anonymous read-write mapping with an inaccessible guard
+/// page at its low end. It is never executable. Memory is only touched as the code uses
+/// it, so a large stack costs little until it is used.
+pub struct Stack {
+    ptr: *mut u8,
+    /// The whole mapping, guard page included.
+    len: usize,
+}
+
+impl Stack {
+    /// A stack with at least `size` usable bytes above its guard page. `None` when the
+    /// system refuses the mapping or the guard page.
+    pub fn new(size: usize) -> Option<Stack> {
+        let page = page_size();
+        let usable = size.checked_add(page - 1)? / page * page;
+        let len = usable.checked_add(page)?;
+        // SAFETY: an anonymous mapping at an address the system picks touches no
+        // existing memory.
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return None;
+        }
+        // From here `Drop` unmaps the memory on every path.
+        let stack = Stack {
+            ptr: ptr as *mut u8,
+            len,
+        };
+        // SAFETY: the first page is inside the mapping made above, which nothing else
+        // uses. Code that runs past the stack's end faults on it instead of writing
+        // other memory.
+        let r = unsafe { libc::mprotect(ptr, page, libc::PROT_NONE) };
+        if r != 0 {
+            return None;
+        }
+        Some(stack)
+    }
+
+    /// The usable bytes, above the guard page.
+    pub fn size(&self) -> usize {
+        self.len - page_size()
+    }
+
+    /// The address just above the highest usable byte, where the stack starts. It is
+    /// a multiple of the page size, so it is 16-byte aligned.
+    pub fn top(&self) -> *mut u8 {
+        self.ptr.wrapping_add(self.len)
+    }
+}
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` and `len` are the mapping `new` made. No code runs on the stack
+        // after its owner is dropped: the entry stub switches back before it returns,
+        // and callers hold the owner while they call.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
     }
 }
