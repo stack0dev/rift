@@ -2,11 +2,13 @@
 //! Each program runs in the bytecode interpreter only (`off`) and in the typed
 //! interpreter (`tir`). The two runs must print the same output, end the same way with
 //! the same error message and frames, count the same steps, record the same trace, and
-//! report the same last `Err`. The programs are in `common::shapes`.
+//! report the same last `Err`. The programs are in `common::shapes`. Since plan 045 the
+//! same programs also run as machine code (`typed`), which must agree with `tir` and run
+//! the entry as machine code.
 //!
 //! This test binary counts the live allocations of each thread, as
-//! `tests/review_owned_code.rs` does, so a run in `tir` mode that leaks a value fails
-//! here.
+//! `tests/review_owned_code.rs` does, so a run in `tir` or `typed` mode that leaks a
+//! value fails here.
 
 mod common;
 
@@ -571,4 +573,308 @@ fn the_entries_of_the_benchmarks_and_examples_that_qualify_are_pinned() {
         .map(|(n, r)| (n.to_string(), r.map(str::to_string)))
         .collect();
     assert_eq!(entries(), want);
+}
+
+// Machine code for records, cases, `match`, and the `Err` path (plan 045): the same
+// programs in `tir` and `typed` mode.
+
+/// The typed interpreter against machine code.
+const T: Modes = Modes {
+    base: Native::Tir,
+    new: Native::Typed,
+};
+
+/// Every program of `common::shapes` with a `main`, by name.
+fn shape_mains() -> Vec<(&'static str, &'static str)> {
+    let mut mains: Vec<(&str, &str)> = shapes::PROGRAMS.iter().map(|p| (p.0, p.1)).collect();
+    mains.extend([
+        ("field take", shapes::FIELD_TAKE),
+        ("main ok", shapes::MAIN_OK),
+        ("main err", shapes::MAIN_ERR),
+        ("random rolls", shapes::RANDOM_ROLLS),
+        ("deep err", shapes::DEEP_ERR),
+        ("built-in err", shapes::BUILT_IN_ERR),
+        ("many passes", shapes::MANY_PASSES),
+    ]);
+    mains
+}
+
+/// Asserts that the run's entry, and every other call from outside the typed form into
+/// a graph that holds owned values, ran as machine code.
+fn ran_as_machine_code(stats: &vm::Stats, what: &str) {
+    assert!(stats.entry_typed, "{what}");
+    assert!(stats.owned_entries > 0, "{what}");
+    assert_eq!(
+        stats.owned_machine_entries, stats.owned_entries,
+        "{what} ran in the typed interpreter"
+    );
+}
+
+#[test]
+#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
+fn each_program_agrees_in_tir_and_typed_mode_at_every_step_limit_from_1_to_300() {
+    for (name, src) in shape_mains() {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        assert_eq!(qualifies(&ws, "main"), Ok(()), "{name}");
+        let (full, stats) = agree_typed(T, &ws, None, name);
+        ran_as_machine_code(&stats, name);
+        let mut stopped = 0;
+        for limit in 1..=300 {
+            let what = format!("{name} at {limit}");
+            let (o, stats) = agree_typed(T, &ws, Some(limit), &what);
+            ran_as_machine_code(&stats, &what);
+            if o.result
+                .as_ref()
+                .is_err_and(|f| f.message.starts_with("the program ran more than"))
+            {
+                stopped += 1;
+            }
+        }
+        assert_eq!(stopped, full.steps.min(301) - 1, "{name}");
+    }
+}
+
+#[test]
+#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
+fn the_entry_of_each_program_runs_as_machine_code() {
+    for (name, src) in shape_mains() {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+        ran_as_machine_code(&stats, name);
+    }
+    let ws = workspace(&[("t.rift", &program(shapes::LEAKS))]);
+    let (_, stats) = run_go(&ws, Native::Typed, 3, 0, None);
+    ran_as_machine_code(&stats, "leaks");
+    let ws = workspace(&[("t.rift", &program(ENSURES_AFTER_TRY))]);
+    let (_, stats) = run_go(&ws, Native::Typed, 3, 0, None);
+    ran_as_machine_code(&stats, "ensures after ?");
+}
+
+#[test]
+#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
+fn generated_programs_with_records_unions_and_matches_agree_and_run_as_machine_code() {
+    let mut rng = numbers::Rng(numbers::SEED ^ 0x44);
+    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
+    for n in 0..2000 {
+        let (src, _, next) = shapes::generated_program(rng);
+        rng = next;
+        let ws = workspace(&[("t.rift", &src)]);
+        let what = format!("program {n}:\n{src}");
+        let (o, stats) = agree_typed(T, &ws, Some(5000), &what);
+        ran_as_machine_code(&stats, &what);
+        match &o.result {
+            Ok(_) => normal += 1,
+            Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
+            Err(_) => by_error += 1,
+        }
+    }
+    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
+    assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+}
+
+/// A record and a case held in every frame of a recursion `depth` calls deep, then an
+/// `ensures` that fails after a `?` returned `Ok` (`how` 0), or an index error inside a
+/// `match` arm (`how` 1).
+const ENSURES_AFTER_TRY: &str = r#"type Held = record {
+  names: List<Text>
+  level: I64
+}
+
+type Chain = union {
+  Done
+  Link(Held, Chain)
+}
+
+function count(c: Chain) -> I64 {
+  match c {
+    Chain.Done => return 0
+    Chain.Link(h, rest) => return list_length<Text>(h.names) + count(rest)
+  }
+}
+
+function leaf(level: I64) -> Result<I64, Text> {
+  return Ok(level * 10)
+}
+
+function down(level: I64, depth: I64, how: I64, chain: Chain) -> Result<I64, Text>
+ensures level < depth
+{
+  const h = Held { names: ["at " + text_of_int(level), "x"], level: level }
+  const here = Chain.Link(h, chain)
+  if level == depth {
+    if how == 1 {
+      match here {
+        Chain.Link(x, _) => return Ok(text_length(x.names[7]))
+        Chain.Done => return Ok(0)
+      }
+    }
+    const v = leaf(level)?
+    return Ok(v + count(here))
+  }
+  const inner = down(level + 1, depth, how, here)?
+  return Ok(inner + h.level)
+}
+
+function go(depth: I64, how: I64) -> Text {
+  match down(0, depth, how, Chain.Done) {
+    Ok(v) => return text_of_int(v)
+    Err(e) => return "err " + e
+  }
+}
+"#;
+
+#[test]
+#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
+fn machine_code_leaks_nothing_on_records_unions_and_matches() {
+    let ws = workspace(&[("t.rift", &program(shapes::LEAKS))]);
+    let (o, stats) = run_go(&ws, Native::Typed, 2, 0, None);
+    ran_as_machine_code(&stats, "go");
+    assert_eq!(
+        o.result,
+        Ok("Text(\"level 2t2level 1t1level 0t0/1/0\")".into())
+    );
+    no_leak("a normal end in typed mode", || {
+        run_go(&ws, Native::Typed, 3, 0, None);
+    });
+    for how in 1..=4 {
+        for depth in 0..=5 {
+            let (tir, _) = run_go(&ws, Native::Tir, depth, how, None);
+            let (typed, stats) = run_go(&ws, Native::Typed, depth, how, None);
+            ran_as_machine_code(&stats, &format!("{how} at {depth}"));
+            assert_eq!(tir, typed, "{how} at {depth}");
+            if how > 1 {
+                let failure = typed.result.as_ref().expect_err("the run stops");
+                assert_eq!(failure.frames.len() as i64, depth + 2, "{how} at {depth}");
+            }
+            no_leak(&format!("end {how} at depth {depth} in typed mode"), || {
+                run_go(&ws, Native::Typed, depth, how, None);
+            });
+        }
+    }
+    let ensures = workspace(&[("t.rift", &program(ENSURES_AFTER_TRY))]);
+    for how in 0..=1 {
+        for depth in 0..=5 {
+            let what = format!("ensures {how} at {depth}");
+            let (off, _) = run_go(&ensures, Native::Off, depth, how, None);
+            let (tir, _) = run_go(&ensures, Native::Tir, depth, how, None);
+            let (typed, stats) = run_go(&ensures, Native::Typed, depth, how, None);
+            ran_as_machine_code(&stats, &what);
+            assert_eq!(off, tir, "{what}");
+            assert_eq!(tir, typed, "{what}");
+            let failure = typed.result.as_ref().expect_err("the run stops");
+            let want = if how == 0 {
+                "`ensures level < depth` failed"
+            } else {
+                "index"
+            };
+            assert!(failure.message.contains(want), "{what}: {}", failure.message);
+            assert_eq!(failure.frames.len() as i64, depth + 2, "{what}");
+            no_leak(&what, || {
+                run_go(&ensures, Native::Typed, depth, how, None);
+            });
+        }
+    }
+    // Every step limit is a stop at a different instruction.
+    let (full, _) = run_go(&ws, Native::Typed, 80, 0, None);
+    assert!(full.steps > 300, "{} steps", full.steps);
+    let round = || {
+        for limit in 1..=300 {
+            let tir = run_go(&ws, Native::Tir, 80, 0, Some(limit)).0;
+            assert_eq!(tir, run_go(&ws, Native::Typed, 80, 0, Some(limit)).0);
+        }
+    };
+    round();
+    round();
+    let before = live();
+    round();
+    round();
+    let after = live();
+    println!(
+        "every step limit in typed mode: {before} live allocations after 600 runs, {after} after 1,200"
+    );
+    assert_eq!(before, after, "a step limit in typed mode leaks");
+    for (name, src) in shape_mains() {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        no_leak(&format!("{name} in typed mode"), || {
+            run_entry(&ws, main, Vec::new(), Native::Typed, None);
+        });
+    }
+}
+
+/// The last `Err` of `src` in `off` and `typed` mode, which must be the same, and the
+/// `last_error` report of each.
+fn same_error_path_in_typed_mode(src: &str) -> Path {
+    let ws = workspace(&[("t.rift", &program(src))]);
+    let off = error_path(&ws, Native::Off);
+    let typed = error_path(&ws, Native::Typed);
+    assert_eq!(off, typed);
+    let report = |native| {
+        let entry = vm::find_entry(&ws, None).unwrap();
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let limits = Limits {
+            max_steps: None,
+            native,
+        };
+        let (_, path) = vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+        path.map(|p| rift::report::last_error(&ws, &p).to_string())
+    };
+    assert_eq!(report(Native::Off), report(Native::Typed));
+    off.1.expect("the run made an `Err`")
+}
+
+#[test]
+#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
+fn the_last_err_is_the_same_in_off_and_typed_mode() {
+    for (name, src) in [
+        ("deep err", shapes::DEEP_ERR),
+        ("built-in err", shapes::BUILT_IN_ERR),
+        ("many passes", shapes::MANY_PASSES),
+        ("main err", shapes::MAIN_ERR),
+    ] {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+        ran_as_machine_code(&stats, name);
+        assert_eq!(same_error_path_in_typed_mode(src), same_error_path(src), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
+fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways() {
+    for src in [shapes::MAIN_OK, shapes::MAIN_ERR, shapes::RANDOM_ROLLS] {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        let (_, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+        ran_as_machine_code(&stats, src);
+        let (off, off_out) = record(&ws, Native::Off);
+        let (typed, typed_out) = record(&ws, Native::Typed);
+        assert_eq!(off, typed);
+        assert_eq!(off_out, typed_out);
+        assert_eq!(replay(&ws, Native::Typed, &off), off_out);
+        assert_eq!(replay(&ws, Native::Off, &typed), off_out);
+    }
+}
+
+#[test]
+#[ignore = "machine code for records and cases comes in step 3 of plan 045"]
+fn a_list_field_written_back_100_000_times_changes_in_place_in_machine_code() {
+    let ws = workspace(&[("t.rift", &program(shapes::FIELD_TAKE))]);
+    let start = std::time::Instant::now();
+    let (o, stats) = run_entry(
+        &ws,
+        vm::find_entry(&ws, None).unwrap(),
+        Vec::new(),
+        Native::Typed,
+        None,
+    );
+    let took = start.elapsed();
+    ran_as_machine_code(&stats, "field take");
+    assert_eq!(o.output, "100000 99999\n");
+    // A copy on each pass copies five billion elements.
+    let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
+    assert!(took.as_secs_f64() < limit, "100,000 passes took {took:?}");
 }
