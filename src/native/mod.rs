@@ -45,6 +45,53 @@ pub struct Exit {
 
 pub mod depth;
 
+/// The stack one run's typed code runs on. Each thread keeps one spare stack: a run
+/// takes it the first time it needs a stack, and gives it back when the run ends, so
+/// short runs do not map and unmap a stack each.
+///
+/// A stack is in one place at a time, the thread's spare or one `RunStack`, and only the
+/// run that owns a `RunStack` runs code on its stack. So two runs never use one stack:
+/// a run that starts inside another on the same thread, from a host's effect for
+/// example, finds no spare while the outer run holds it, and maps a stack of its own.
+#[derive(Default)]
+pub struct RunStack(Option<Stack>);
+
+thread_local! {
+    static SPARE_STACK: std::cell::Cell<Option<Stack>> = const { std::cell::Cell::new(None) };
+}
+
+impl RunStack {
+    /// The run's stack, with at least `size` usable bytes: the one it has when that is
+    /// large enough, else the thread's spare when that is, else a new one. `None` when
+    /// the system refuses a new stack.
+    pub fn get(&mut self, size: usize) -> Option<&mut Stack> {
+        if self.0.as_ref().is_none_or(|s| s.size() < size) {
+            let spare = SPARE_STACK.try_with(|s| s.take()).ok().flatten();
+            self.0 = match spare.filter(|s| s.size() >= size) {
+                Some(s) => Some(s),
+                None => Some(Stack::new(size)?),
+            };
+        }
+        self.0.as_mut()
+    }
+}
+
+impl Drop for RunStack {
+    /// Gives the stack back as the thread's spare; of two, the larger stays.
+    fn drop(&mut self) {
+        let Some(mine) = self.0.take() else {
+            return;
+        };
+        let _ = SPARE_STACK.try_with(|s| {
+            let kept = match s.take() {
+                Some(other) if other.size() > mine.size() => other,
+                _ => mine,
+            };
+            s.set(Some(kept));
+        });
+    }
+}
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod arm64;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]

@@ -250,3 +250,47 @@ effects { io }
         assert_eq!(host.results, [Ok(Value::Int(5000)), Ok(Value::Int(5002))]);
     }
 }
+
+#[test]
+fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
+    for mode in TYPED_MODES {
+        let mut ws = workspace(&[("t.rift", &edit_program())]);
+        let probe = ws.lookup("t", "probe").unwrap();
+        let wide = ws.lookup("t", "wide").unwrap();
+        let run = |ws: &Workspace, entry, n: i64| {
+            let (o, _) = run_entry(ws, entry, vec![Value::Int(n)], mode, None);
+            o.result.expect("the run ends normally")
+        };
+        assert_eq!(ws.typed_decisions(), 0);
+        assert_eq!(run(&ws, probe, 10), "Int(35)");
+        // One decision for `probe` sets the answers of its whole graph.
+        assert_eq!(ws.typed_decisions(), 1, "{mode:?}");
+        assert_eq!(run(&ws, wide, 10), "Int(35)");
+        // `wide` has no typed form; `caller` and `step` were decided with `probe`.
+        assert_eq!(ws.typed_decisions(), 2, "{mode:?}");
+        let builds = ws.typed_code_builds();
+        // In `typed` mode: the code of the graph of `probe`, and of `caller`, which `wide`
+        // calls.
+        assert_eq!(builds, 2 * u64::from(mode == Native::Typed), "{mode:?}");
+        for n in 0..1000 {
+            assert_eq!(run(&ws, probe, n), format!("Int({})", 3 * n + 5));
+        }
+        for n in 0..1000 {
+            assert_eq!(run(&ws, wide, n), format!("Int({})", 3 * n + 5));
+        }
+        assert_eq!(ws.typed_decisions(), 2, "{mode:?}");
+        assert_eq!(ws.typed_code_builds(), builds, "{mode:?}");
+
+        // An edit of `helper` drops every answer decided from it, once.
+        replace(&mut ws, "helper", "return n + 1", "return n + 2");
+        assert_eq!(run(&ws, probe, 10), "Int(37)");
+        assert_eq!(run(&ws, wide, 10), "Int(37)");
+        for n in 0..100 {
+            assert_eq!(run(&ws, probe, n), format!("Int({})", 3 * n + 7));
+        }
+        // `probe` is decided again; the answer for `wide` read only its own typed form,
+        // which the edit keeps.
+        assert_eq!(ws.typed_decisions(), 3, "{mode:?}");
+        assert_eq!(ws.typed_code_builds(), 2 * builds, "{mode:?}");
+    }
+}

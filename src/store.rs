@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::ast::{Def, DefKind, Ident, Shape};
@@ -276,10 +276,10 @@ pub struct Workspace {
     /// The typed form per definition (`tir::lower`), built on first use and dropped with
     /// the bytecode. `Err` says why the definition is not a number function by itself.
     typed: Vec<OnceLock<Result<tir::Func, String>>>,
-    /// Machine code for the call graph of each number function, with the key of the
-    /// definitions it was built from; see `typed_code`. `None` when the graph has no
-    /// machine code.
-    typed_code: Mutex<HashMap<SymbolId, KeyedCode>>,
+    /// What runs decided from the typed forms about each function's call graph, with
+    /// the graph's machine code and its code for the typed interpreter. `drop_code`
+    /// drops what depended on a typed form it drops.
+    answers: tir::Answers,
     /// How many times `typed_code` built a graph's code.
     typed_code_builds: AtomicU64,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
@@ -304,9 +304,6 @@ pub struct Workspace {
 }
 
 type NameKey = (ModuleId, Box<str>);
-
-/// The key of the definitions a graph's machine code was built from, and the code.
-type KeyedCode = (u64, Option<Arc<native::TypedCode>>);
 
 fn name_key(h: &Header) -> NameKey {
     (h.module, h.name.clone())
@@ -423,7 +420,7 @@ impl Workspace {
             name_sets_body: HashMap::new(),
             code: Vec::new(),
             typed: Vec::new(),
-            typed_code: Mutex::new(HashMap::new()),
+            answers: tir::Answers::default(),
             typed_code_builds: AtomicU64::new(0),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
@@ -461,6 +458,7 @@ impl Workspace {
         ws.body_dependents = vec![BTreeSet::new(); n];
         ws.code = (0..n).map(|_| OnceLock::new()).collect();
         ws.typed = (0..n).map(|_| OnceLock::new()).collect();
+        ws.answers = tir::Answers::new(n);
         // Ids follow program order here, so the first claim of a name wins.
         for id in 0..n {
             let Some(h) = &ws.headers[id] else { continue };
@@ -939,6 +937,7 @@ impl Workspace {
         self.body_dependents.push(BTreeSet::new());
         self.code.push(OnceLock::new());
         self.typed.push(OnceLock::new());
+        self.answers.push();
         (id, self.place(id, file, at, text))
     }
 
@@ -1007,15 +1006,16 @@ impl Workspace {
     }
 
     /// Drops the bytecode and the typed form of a definition, to be built again on next
-    /// use.
+    /// use, and every answer about a call graph decided from that typed form.
     fn drop_code(&mut self, id: SymbolId) {
         self.code[id as usize] = OnceLock::new();
         self.typed[id as usize] = OnceLock::new();
+        self.answers.forget(id);
     }
 
     /// The typed form of a function with a body (`tir::lower`), built on first use. `Err`
     /// says why the function is not a number function by itself; whether the functions
-    /// it calls are is decided per run (`tir::NumberFunctions`). The workspace must have
+    /// it calls are is decided separately (`typed_answer`). The workspace must have
     /// no errors.
     pub fn typed(&self, id: SymbolId) -> Result<&tir::Func, &str> {
         let Some(cell) = self.typed.get(id as usize) else {
@@ -1026,44 +1026,33 @@ impl Workspace {
             .map_err(String::as_str)
     }
 
-    /// The machine code of the call graph of number function `entry`: `graph` holds
-    /// `entry` and every function it can call, as `tir::NumberFunctions::graph` gives
-    /// them. The code is built once and kept. It is keyed like example results, by a
-    /// hash of the text of every definition in the graph, and the key is checked on
-    /// each call, because a callee's edit does not drop its callers' typed forms.
-    /// `None` when the graph has no machine code (`native::TypedCode::build`).
-    pub fn typed_code(
-        &self,
-        entry: SymbolId,
-        graph: &[&tir::Func],
-    ) -> Option<Arc<native::TypedCode>> {
-        let key = {
-            use std::hash::Hasher;
-            let mut funcs: Vec<&tir::Func> = graph.to_vec();
-            funcs.sort_by_key(|f| f.symbol);
-            let mut h = Fnv::new();
-            for f in funcs {
-                h.write(&f.symbol.to_le_bytes());
-                h.write(f.name.as_bytes());
-                h.write(&[0]);
-                h.write(f.text.as_bytes());
-                h.write(&[0]);
-            }
-            h.finish()
-        };
-        let mut cache = self
-            .typed_code
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some((k, code)) = cache.get(&entry)
-            && *k == key
-        {
-            return code.clone();
-        }
-        self.typed_code_builds.fetch_add(1, Ordering::Relaxed);
-        let code = native::TypedCode::build(graph).map(Arc::new);
-        cache.insert(entry, (key, code.clone()));
-        code
+    /// Whether function `id` and its call graph run in the typed form, decided the first
+    /// time a run asks and kept until a typed form it was decided from is dropped. `None`
+    /// for an id that is not a definition.
+    pub fn typed_answer(&self, id: SymbolId) -> Option<&tir::Answer> {
+        self.answers.get(self, id)
+    }
+
+    /// How many times a run decided whether a call graph runs in the typed form.
+    pub fn typed_decisions(&self) -> u64 {
+        self.answers.decisions()
+    }
+
+    /// The machine code of the call graph of number function `entry`, built the first
+    /// time a run asks and kept with its answer (`typed_answer`). `None` when `entry`
+    /// does not qualify or its graph has no machine code (`native::TypedCode::build`).
+    pub fn typed_code(&self, entry: SymbolId) -> Option<&native::TypedCode> {
+        let answer = self.typed_answer(entry).filter(|a| a.qualifies())?;
+        answer.code(|| {
+            self.typed_code_builds.fetch_add(1, Ordering::Relaxed);
+            let graph: Vec<&tir::Func> = (answer.graph(self).iter())
+                .map(|&s| {
+                    self.typed(s)
+                        .expect("a graph that qualifies has typed forms")
+                })
+                .collect();
+            native::TypedCode::build(&graph)
+        })
     }
 
     /// How many times this workspace built the machine code of a call graph.

@@ -12,8 +12,9 @@
 //! functions (`src/vm.rs`), so the results, the effects, the error messages, and the
 //! reported `Err` path are the same.
 //!
-//! Before a function first runs, it is translated into a flat list of instructions
-//! (`Code`): constants are written once when a frame starts, a compare whose only use is
+//! Before a call graph first runs, each function of it is translated into a flat list
+//! of instructions (`Code`), and the workspace keeps the result (`Program`) for every
+//! run until a typed form of the graph changes (`tir::Answer::program`): constants are written once when a frame starts, a compare whose only use is
 //! the branch after it becomes part of the branch, a step before a jump becomes part of
 //! the jump, and the arguments of a jump become moves between slots.
 //!
@@ -157,7 +158,7 @@ struct Move {
 
 /// A call of a function with a body.
 struct CallSite {
-    /// The callee's index in `Interpreter::codes`.
+    /// The callee's index in `Program::codes`.
     callee: u32,
     args: Vec<Place>,
     dst: Place,
@@ -175,10 +176,10 @@ struct ValueSite {
 }
 
 /// A call of a prelude function through `vm::call_extern`.
-struct ExternSite<'w> {
+struct ExternSite {
     func: SymbolId,
     kind: Extern,
-    types: &'w [Ty],
+    types: Box<[Ty]>,
     /// Each argument and its kind.
     args: Vec<(Place, Kind)>,
     dst: Place,
@@ -405,9 +406,15 @@ enum Ins {
     Return(Place),
 }
 
-/// A function translated for the interpreter.
-struct Code<'w> {
-    func: &'w Func,
+/// A function translated for the interpreter. It holds copies of what it uses from the
+/// typed form, so that the workspace can keep it.
+struct Code {
+    /// The symbol of the function, or of the definition a function value is written in.
+    symbol: SymbolId,
+    name: Box<str>,
+    ret: Kind,
+    /// The constants of `Op::ConstValue`.
+    values: Vec<Value>,
     ins: Vec<Ins>,
     /// The span of each instruction, for errors.
     spans: Vec<Span>,
@@ -418,14 +425,14 @@ struct Code<'w> {
     moves: Vec<Move>,
     calls: Vec<CallSite>,
     value_calls: Vec<ValueSite>,
-    externs: Vec<ExternSite<'w>>,
+    externs: Vec<ExternSite>,
     /// The owned slots of the items of a list, the fields of a record, or the values of
     /// a case.
     lists: Vec<Vec<u32>>,
     /// The owned slots of the values of a record update, and their fields.
-    updates: Vec<(Vec<u32>, &'w [u16])>,
+    updates: Vec<(Vec<u32>, Box<[u16]>)>,
     /// The messages of `Check` and `Stop`.
-    messages: Vec<&'w str>,
+    messages: Vec<Box<str>>,
 }
 
 /// A caller waiting for a call to return.
@@ -440,7 +447,7 @@ struct Frame {
 /// Where the code of each target of a function value is, by symbol, for `CallValue`.
 #[derive(Default)]
 struct Targets {
-    /// The index in `Interpreter::codes` of each translated function, or `NONE`.
+    /// The index in `Program::codes` of each translated function, or `NONE`.
     named: Vec<u32>,
     /// The index of the code of function value 0 of each translated definition, or
     /// `NONE`. The definition's other function values follow it.
@@ -481,16 +488,59 @@ pub fn no_typed_target(ws: &Workspace, callee: Callee) -> ! {
     )
 }
 
-/// The interpreter's code and stacks, kept between calls so a run translates each
-/// function and allocates the stacks once.
-#[derive(Default)]
-pub struct Interpreter<'w> {
-    codes: Vec<Code<'w>>,
-    /// Each translated function's index in `codes`.
-    index: HashMap<SymbolId, u32>,
+/// A call graph translated for the interpreter: the code of each function of the graph,
+/// the graph's first function at index 0, each followed by the code of its function
+/// values. The workspace keeps one per graph (`tir::Answer::program`), shared by every
+/// run and thread.
+pub struct Program {
+    codes: Vec<Code>,
+    /// Empty when the graph calls no function value: no `CallValue` looks in it.
     targets: Targets,
-    /// Whether each function's graph holds only numbers, `Bool`, and `Unit`.
-    number_graph: HashMap<SymbolId, bool>,
+}
+
+impl Program {
+    /// Translates every function of `graph`, a call graph whose functions qualify, its
+    /// first function first. `calls_values` says whether the graph calls a function value.
+    pub(super) fn new(ws: &Workspace, graph: &[SymbolId], calls_values: bool) -> Program {
+        let typed = |s: SymbolId| ws.typed(s).expect("a graph that qualifies has typed forms");
+        let numbers = |s: SymbolId| ws.typed_answer(s).is_some_and(|a| a.holds_only_numbers());
+        let mut index = HashMap::with_capacity(graph.len());
+        let mut targets = Targets::default();
+        if calls_values {
+            let symbols = ws.headers.len();
+            targets.named.resize(symbols, NONE);
+            targets.lambdas.resize(symbols, NONE);
+        }
+        let mut next = 0u32;
+        for &s in graph {
+            let f = typed(s);
+            index.insert(s, next);
+            if calls_values {
+                targets.named[s as usize] = next;
+                if !f.lambdas.is_empty() {
+                    targets.lambdas[s as usize] = next + 1;
+                }
+            }
+            next += 1 + f.lambdas.len() as u32;
+        }
+        let mut codes = Vec::with_capacity(next as usize);
+        for &s in graph {
+            let f = typed(s);
+            let number_graph = numbers(s);
+            let enters: HashMap<SymbolId, bool> = (f.callees.iter())
+                .map(|c| (c.symbol, !number_graph && numbers(c.symbol)))
+                .collect();
+            for g in std::iter::once(f).chain(&f.lambdas) {
+                codes.push(translate(g, ws, &index, &enters));
+            }
+        }
+        Program { codes, targets }
+    }
+}
+
+/// The interpreter's stacks, kept between calls so a run allocates them once.
+#[derive(Default)]
+pub struct Interpreter {
     stacks: Stacks,
     /// How many calls entered a graph of number functions from a function whose graph
     /// holds owned values.
@@ -514,30 +564,21 @@ struct Stacks {
     value_externs: Vec<Option<Extern>>,
 }
 
-impl<'w> Interpreter<'w> {
-    /// Whether every function `id` can call, and `id` itself, holds only numbers,
-    /// `Bool`, and `Unit`: machine code can run such a graph.
-    pub fn is_number_graph(&mut self, numbers: &NumberFunctions<'w>, id: SymbolId) -> bool {
-        *self
-            .number_graph
-            .entry(id)
-            .or_insert_with(|| numbers.graph(id).iter().all(|f| !f.holds_owned()))
-    }
-
+impl Interpreter {
     /// Calls `entry` with `args`, one value per parameter, and returns the result. The
     /// caller has counted the step of this call and checked its nesting.
-    pub fn call(
+    pub fn call<'w>(
         &mut self,
         entry: &'w Func,
         args: Vec<Value>,
         env: &mut Env<'_, 'w>,
     ) -> Result<Value, Stop> {
-        let ci = self.prepare(entry, env);
+        let program = env.numbers.answer(entry.symbol).program(env.ws);
         let stacks = &mut self.stacks;
         stacks.frames.clear();
         stacks.words.clear();
         stacks.owned.clear();
-        let code = &self.codes[ci as usize];
+        let code = &program.codes[0];
         stacks.words.extend_from_slice(&code.template);
         stacks.owned.resize(code.owned as usize, None);
         for (&p, v) in code.params.iter().zip(args) {
@@ -547,52 +588,12 @@ impl<'w> Interpreter<'w> {
             }
         }
         let ret = entry.ret;
-        let codes = (&self.codes[..], &self.targets);
-        let (w, owned) = run(codes, stacks, &mut self.entries, ci, env)?;
+        let codes = (&program.codes[..], &program.targets);
+        let (w, owned) = run(codes, stacks, &mut self.entries, 0, env)?;
         Ok(match owned {
             Some(v) => v,
             None => value(ret, w),
         })
-    }
-
-    /// The index of `entry`'s code, after translating it and every function it can call
-    /// that is not translated yet. A function's function values are translated with it
-    /// and follow its code.
-    fn prepare(&mut self, entry: &'w Func, env: &Env<'_, 'w>) -> u32 {
-        if let Some(&i) = self.index.get(&entry.symbol) {
-            return i;
-        }
-        let graph = env.numbers.graph(entry.symbol);
-        let new: Vec<&'w Func> = graph
-            .into_iter()
-            .filter(|f| !self.index.contains_key(&f.symbol))
-            .collect();
-        let symbols = env.ws.headers.len();
-        let targets = &mut self.targets;
-        targets.named.resize(symbols, NONE);
-        targets.lambdas.resize(symbols, NONE);
-        let mut next = self.codes.len() as u32;
-        for f in &new {
-            self.index.insert(f.symbol, next);
-            targets.named[f.symbol as usize] = next;
-            if !f.lambdas.is_empty() {
-                targets.lambdas[f.symbol as usize] = next + 1;
-            }
-            next += 1 + f.lambdas.len() as u32;
-        }
-        for f in new {
-            let number_graph = self.is_number_graph(env.numbers, f.symbol);
-            let mut enters = HashMap::new();
-            for c in &f.callees {
-                let callee = self.is_number_graph(env.numbers, c.symbol);
-                enters.insert(c.symbol, !number_graph && callee);
-            }
-            for g in std::iter::once(f).chain(&f.lambdas) {
-                let code = translate(g, env.ws, &self.index, &enters);
-                self.codes.push(code);
-            }
-        }
-        self.index[&entry.symbol]
     }
 }
 
@@ -622,12 +623,12 @@ const STUB: u32 = 1 << 31;
 
 /// Translates `func`. `index` gives each callee's code, and `enters` whether a call of
 /// it enters a graph of number functions.
-fn translate<'w>(
-    func: &'w Func,
+fn translate<'f>(
+    func: &'f Func,
     ws: &Workspace,
     index: &HashMap<SymbolId, u32>,
     enters: &HashMap<SymbolId, bool>,
-) -> Code<'w> {
+) -> Code {
     let (places, words, owned) = places(func);
     let word_of = |v: Val| match places[v.0 as usize] {
         Place::Word(i) => i,
@@ -649,7 +650,10 @@ fn translate<'w>(
         }
     }
     let mut code = Code {
-        func,
+        symbol: func.symbol,
+        name: func.name.clone().into(),
+        ret: func.ret,
+        values: func.values.clone(),
         ins: Vec::new(),
         spans: Vec::new(),
         template: vec![0; words as usize],
@@ -773,7 +777,7 @@ fn translate<'w>(
                 },
                 Op::Step => Ins::Step,
                 Op::Check { cond, message } => {
-                    code.messages.push(message);
+                    code.messages.push(message.clone());
                     Ins::Check {
                         cond: word_of(*cond),
                         message: code.messages.len() as u32 - 1,
@@ -796,7 +800,7 @@ fn translate<'w>(
                     code.externs.push(ExternSite {
                         func: *callee,
                         kind: vm::resolve_extern(ws, *callee),
-                        types,
+                        types: types.clone(),
                         args: args
                             .iter()
                             .map(|a| (places[a.0 as usize], func.kind(*a)))
@@ -882,7 +886,7 @@ fn translate<'w>(
                     positions,
                 } => {
                     let values = values.iter().map(|&v| owned_of(v)).collect();
-                    code.updates.push((values, positions));
+                    code.updates.push((values, positions.clone()));
                     Ins::UpdateRecord {
                         d: owned_of(d()),
                         base: owned_of(*base),
@@ -959,7 +963,7 @@ fn translate<'w>(
             code.spans.push(span);
         }
         let end_span = b.insts.last().map_or(Span::default(), |i| i.span);
-        let mut target = |t: &'w Target| -> u32 {
+        let mut target = |t: &'f Target| -> u32 {
             if t.args.is_empty() {
                 t.block.0
             } else {
@@ -969,7 +973,7 @@ fn translate<'w>(
         };
         let ins = match &b.end {
             End::Stop { message, .. } => {
-                code.messages.push(message);
+                code.messages.push(message.clone());
                 Ins::Stop {
                     message: code.messages.len() as u32 - 1,
                 }
@@ -1077,7 +1081,7 @@ fn borrow(owned: &[Option<Value>], i: usize) -> &Value {
 /// an owned value. `codes` is every translated function, with where the targets of
 /// function values are.
 fn run<'w>(
-    (codes, targets): (&[Code<'w>], &Targets),
+    (codes, targets): (&[Code], &Targets),
     st: &mut Stacks,
     entries: &mut u64,
     entry: u32,
@@ -1211,7 +1215,12 @@ fn run<'w>(
                             }
                         }
                         let (args, counters) = (&st.machine_args, &mut env.counters);
-                        if let Some(r) = machine(callee.func, args, counters, &mut *env.host) {
+                        if let Some(r) = machine(
+                            env.numbers.func(callee.symbol),
+                            args,
+                            counters,
+                            &mut *env.host,
+                        ) {
                             match r {
                                 Ok(result) => {
                                     env.counters.depth -= 1;
@@ -1265,7 +1274,7 @@ fn run<'w>(
                 debug_assert!(
                     st.owned[ob..].iter().all(Option::is_none),
                     "`{}` returns while it still owns a value",
-                    code.func.name
+                    code.name
                 );
                 st.words.truncate(wb);
                 st.owned.truncate(ob);
@@ -1273,7 +1282,7 @@ fn run<'w>(
                     return Ok((result, owned));
                 };
                 env.counters.depth -= 1;
-                let ret = code.func.ret;
+                let ret = code.ret;
                 (ci, wb, ob, pc) = (caller.code, caller.words, caller.owned, caller.pc as usize);
                 code = &codes[ci as usize];
                 match code.ins[pc - 1] {
@@ -1304,7 +1313,7 @@ fn run<'w>(
                     site.func,
                     site.kind,
                     args,
-                    site.types,
+                    &site.types,
                     &mut *env.host,
                 );
                 args.clear();
@@ -1318,7 +1327,7 @@ fn run<'w>(
                 }
             }
             Ins::ConstValue { d, index } => {
-                st.owned[ob + d as usize] = Some(code.func.values[index as usize].clone());
+                st.owned[ob + d as usize] = Some(code.values[index as usize].clone());
             }
             Ins::Dup { d, a } => {
                 let v = borrow(&st.owned, ob + a as usize).clone();
@@ -1408,11 +1417,11 @@ fn run<'w>(
                 st.owned[ob + d as usize] = Some(v);
             }
             Ins::ErrMade { a } => {
-                let at = (code.func.symbol, code.spans[pc - 1]);
+                let at = (code.symbol, code.spans[pc - 1]);
                 vm::err_made(env.error_path, borrow(&st.owned, ob + a as usize), at);
             }
             Ins::ErrPassed { a } => {
-                let at = (code.func.symbol, code.spans[pc - 1]);
+                let at = (code.symbol, code.spans[pc - 1]);
                 vm::err_passed(env.error_path, borrow(&st.owned, ob + a as usize), at);
             }
             Ins::FuncRef { d, func } => {
@@ -1426,7 +1435,7 @@ fn run<'w>(
                     .map(|&i| take(owned, ob + i as usize))
                     .collect();
                 let callee = Callee::Lambda {
-                    owner: code.func.symbol,
+                    owner: code.symbol,
                     index,
                 };
                 st.owned[ob + d as usize] = Some(Value::Func(FuncValue::new(callee, held)));
@@ -1597,7 +1606,7 @@ fn stop(
 ) -> Stop {
     let at = |ci: u32, pc: usize| {
         let c = &codes[ci as usize];
-        (c.func.symbol, c.spans[pc - 1])
+        (c.symbol, c.spans[pc - 1])
     };
     let mut out = inner.unwrap_or(Stop {
         message,

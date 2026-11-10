@@ -1214,30 +1214,18 @@ fn machine_stop(s: native::Stopped) -> tir::run::Stop {
 
 /// The machine code for a call of function `f` of the typed form, with a stack large
 /// enough for it, or `None` when the call runs in the typed interpreter: the mode is not
-/// `typed`, or `f`'s graph has no machine code.
-fn machine_code<'s>(
-    ws: &Workspace,
+/// `typed`, or `f`'s graph has no machine code. The workspace keeps the code.
+fn machine_code<'w, 's>(
+    ws: &'w Workspace,
     machine: bool,
-    numbers: &tir::NumberFunctions,
-    code: &mut Vec<Option<Option<std::sync::Arc<native::TypedCode>>>>,
-    stack: &'s mut Option<native::Stack>,
+    stack: &'s mut native::RunStack,
     f: &tir::Func,
-) -> Option<(std::sync::Arc<native::TypedCode>, &'s mut native::Stack)> {
+) -> Option<(&'w native::TypedCode, &'s mut native::Stack)> {
     if !machine {
         return None;
     }
-    let id = f.symbol as usize;
-    if code.len() <= id {
-        code.resize(id + 1, None);
-    }
-    let code = code[id]
-        .get_or_insert_with(|| ws.typed_code(f.symbol, &numbers.graph(f.symbol)))
-        .clone()?;
-    let size = code.stack_size();
-    if stack.as_ref().is_none_or(|s| s.size() < size) {
-        *stack = native::Stack::new(size);
-    }
-    Some((code, stack.as_mut()?))
+    let code = ws.typed_code(f.symbol)?;
+    Some((code, stack.get(code.stack_size())?))
 }
 
 /// What a run keeps for native code: the slot array, reused for each entry, and how many
@@ -1393,15 +1381,12 @@ pub struct Machine<'w, 'h> {
 /// What a run in `tir` or `typed` mode keeps for the typed form.
 struct Typed<'w> {
     numbers: tir::NumberFunctions<'w>,
-    interpreter: tir::run::Interpreter<'w>,
+    interpreter: tir::run::Interpreter,
     /// Whether number functions run as machine code where they have it (`typed` mode).
     machine: bool,
-    /// The machine code of each number function's call graph, by symbol, found the first
-    /// time the run calls it: `Some(None)` when the graph has none.
-    code: Vec<Option<Option<std::sync::Arc<native::TypedCode>>>>,
-    /// The stack machine code runs on, made the first time the run needs it and reused
+    /// The stack machine code runs on, taken the first time the run needs it and reused
     /// for every call after.
-    stack: Option<native::Stack>,
+    stack: native::RunStack,
     /// The error of the typed call that stopped the program, with the bytecode frames
     /// of its callers, until `Machine::trap` reports it.
     pending: Option<Trap>,
@@ -1477,8 +1462,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                     numbers: tir::NumberFunctions::new(ws),
                     interpreter: tir::run::Interpreter::default(),
                     machine: limits.native == Native::Typed,
-                    code: Vec::new(),
-                    stack: None,
+                    stack: native::RunStack::default(),
                     pending: None,
                     entries: 0,
                     machine_entries: 0,
@@ -1966,7 +1950,6 @@ impl<'w, 'h> Machine<'w, 'h> {
             numbers,
             interpreter,
             machine,
-            code,
             stack,
             entries,
             machine_entries,
@@ -1976,13 +1959,13 @@ impl<'w, 'h> Machine<'w, 'h> {
         } = &mut *typed;
         let numbers = &*numbers;
         let ws = self.ws;
-        let number_graph = interpreter.is_number_graph(numbers, f.symbol);
+        let number_graph = numbers.answer(f.symbol).holds_only_numbers();
         if number_graph {
             *entries += 1;
         } else {
             *owned_entries += 1;
         }
-        let outcome = match machine_code(ws, *machine, numbers, code, stack, f) {
+        let outcome = match machine_code(ws, *machine, stack, f) {
             Some((code, stack)) => {
                 if number_graph {
                     *machine_entries += 1;
@@ -1997,7 +1980,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                     error_path: &mut self.error_path,
                 };
                 let r = native::run_typed(
-                    &code,
+                    code,
                     f.symbol,
                     &mut args,
                     stack,
@@ -2019,7 +2002,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                                 words: &[u64],
                                 counters: &mut tir::run::Counters,
                                 host: &mut dyn Host| {
-                    let (code, stack) = machine_code(ws, *machine, numbers, code, stack, g)?;
+                    let (code, stack) = machine_code(ws, *machine, stack, g)?;
                     *machine_entries += 1;
                     values.clear();
                     let kinds = g.params.iter().map(|&p| g.kind(p));
@@ -2034,7 +2017,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                         error_path: &mut no_path,
                     };
                     let r = native::run_typed(
-                        &code,
+                        code,
                         g.symbol,
                         &mut values,
                         stack,

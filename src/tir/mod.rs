@@ -29,7 +29,7 @@ mod verify;
 
 pub use live::{Liveness, Values, liveness};
 pub use lower::lower;
-pub use qualify::{NumberFunctions, calls_values, qualifies};
+pub use qualify::{Answer, Answers, NumberFunctions, calls_values, qualifies};
 pub use verify::verify;
 
 use crate::check::{IntKind, SymbolId, Ty};
