@@ -287,8 +287,8 @@ fn space_between(toks: &[Token], generic: &[bool], p: usize, n: usize) -> bool {
     if is_prefix(toks, generic, p) {
         return false;
     }
-    // `Item { ..item, ... }`
-    if a == Tok::LBrace && b == Tok::Dot {
+    // `Item { ..item, ... }` and `effects { io, ..f }`
+    if matches!(a, Tok::LBrace | Tok::Comma) && b == Tok::Dot {
         return true;
     }
     match b {
