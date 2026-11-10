@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::ast::Shape;
 use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
 use crate::diag::{is_error, is_lint};
-use crate::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use crate::host::{Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use crate::json::{self, Json};
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
@@ -1087,7 +1087,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
     };
     let mut recorded = None;
     let mut program_changed = false;
-    let result = match &req.replay {
+    let (result, error_path, exit_status) = match &req.replay {
         Some((path, text)) => {
             let trace = match read_trace(text) {
                 Ok(t) => t,
@@ -1102,13 +1102,16 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
             }
             program_changed = trace.program != ws.program_hash();
             let mut host = ReplayHost::new(output.clone(), trace);
-            vm::run(&ws, entry, Vec::new(), &mut host, limits)
+            let (result, error_path) =
+                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+            (result, error_path, host.exit_status())
         }
         None => {
             // A tool run never reads the real standard input of this process.
             let mut host = LiveHost::new(output.clone(), req.record)
                 .with_input(req.stdin.clone().unwrap_or_default());
-            let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
+            let (result, error_path) =
+                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
             if let Some(entries) = host.recorded.take() {
                 let trace = Trace {
                     entry: ws.qualified_name(entry),
@@ -1117,7 +1120,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
                 };
                 recorded = Some(write_trace(&trace));
             }
-            result
+            (result, error_path, host.exit_status())
         }
     };
     let (text, truncated) = output.snapshot();
@@ -1141,6 +1144,13 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
             f.push(("trace_omitted", n(trap.omitted)));
         }
     }
+    // The last `Err` explains a failed run, and a run that ends with a nonzero status.
+    if let Some(path) = error_path.filter(|_| result.is_err() || exit_status != 0) {
+        if result.is_ok() {
+            f.push(("exit_status", n(exit_status)));
+        }
+        f.push(("last_error", report::last_error(&ws, &path)));
+    }
     if let Some(text) = recorded {
         f.push(("recorded", s(text)));
     }
@@ -1148,11 +1158,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
 }
 
 fn frame_json(ws: &Workspace, id: SymbolId, span: Span) -> Json {
-    let mut fr = vec![("function", s(ws.qualified_name(id)))];
-    if let Some(at) = ws.locate_span(id, span) {
-        fr.extend(location_json(&at));
-    }
-    obj(fr)
+    report::place(ws, id, span)
 }
 
 /// How many stack frames a `behavior` error reports.

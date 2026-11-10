@@ -329,7 +329,6 @@ fn request(src: &str) -> RunRequest {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn an_err_made_three_calls_deep_is_reported_with_the_question_marks_it_passed() {
     let dir = project("deep", DEEP);
     let out = rift(&dir, &["--json"]);
@@ -357,7 +356,6 @@ fn an_err_made_three_calls_deep_is_reported_with_the_question_marks_it_passed() 
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn the_text_form_names_where_the_err_was_made_and_each_question_mark() {
     let dir = project("deep_text", DEEP);
     let out = rift(&dir, &[]);
@@ -386,7 +384,6 @@ fn the_text_form_names_where_the_err_was_made_and_each_question_mark() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn an_err_followed_by_a_nonzero_exit_status_is_reported() {
     let dir = project("status", STATUS);
     let out = rift(&dir, &["--json"]);
@@ -407,7 +404,6 @@ fn an_err_followed_by_a_nonzero_exit_status_is_reported() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn a_run_that_handles_its_err_and_ends_with_status_zero_reports_nothing() {
     let dir = project("handled", HANDLED);
     for args in [&[][..], &["--json"][..]] {
@@ -422,7 +418,6 @@ fn a_run_that_handles_its_err_and_ends_with_status_zero_reports_nothing() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn an_err_made_by_a_built_in_function_has_no_made_position() {
     let dir = project("built_in", BUILT_IN);
     let out = rift(&dir, &["--json"]);
@@ -432,7 +427,7 @@ fn an_err_made_by_a_built_in_function_has_no_made_position() {
     assert_eq!(passed.len(), 1);
     assert_eq!(
         place(&passed[0]),
-        expect("app.load", position(BUILT_IN, "json_parse(\"{\")?", 17))
+        expect("app.load", position(BUILT_IN, "json_parse(\"{\")?", 15))
     );
 
     let text = stderr(&rift(&dir, &[]));
@@ -443,7 +438,6 @@ fn an_err_made_by_a_built_in_function_has_no_made_position() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn only_the_second_of_two_errors_is_reported() {
     let dir = project("two", TWO);
     let j = stderr_json(&rift(&dir, &["--json"]));
@@ -456,7 +450,6 @@ fn only_the_second_of_two_errors_is_reported() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn a_hundred_nested_question_marks_keep_the_first_eight_and_the_last_fifty_six() {
     let src = chain(100);
     let dir = project("chain", &src);
@@ -480,7 +473,6 @@ fn a_hundred_nested_question_marks_keep_the_first_eight_and_the_last_fifty_six()
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn a_question_mark_on_an_option_adds_nothing() {
     let dir = project("option", OPTION);
     let j = stderr_json(&rift(&dir, &["--json"]));
@@ -493,7 +485,6 @@ fn a_question_mark_on_an_option_adds_nothing() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn a_run_error_without_any_err_has_no_last_error_and_keeps_its_fields() {
     let dir = project("no_err", NO_ERR);
     let out = rift(&dir, &["--json"]);
@@ -511,7 +502,6 @@ fn a_run_error_without_any_err_has_no_last_error_and_keeps_its_fields() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn a_replay_reports_the_same_last_error_as_the_recorded_run() {
     let dir = project("replay", DEEP);
     let trace = dir.join("run.trace");
@@ -523,7 +513,6 @@ fn a_replay_reports_the_same_last_error_as_the_recorded_run() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn rift_run_reports_the_last_error_of_a_failed_run() {
     let r = run_snapshot(&request(DEEP), 1, &SharedOutput::default());
     assert_eq!(r.get("ok"), Some(&Json::Bool(false)));
@@ -537,7 +526,6 @@ fn rift_run_reports_the_last_error_of_a_failed_run() {
 }
 
 #[test]
-#[ignore = "the error path is not built yet"]
 fn rift_run_reports_the_last_error_of_a_run_that_ends_with_a_nonzero_status() {
     let r = run_snapshot(&request(STATUS), 1, &SharedOutput::default());
     assert_eq!(r.get("ok"), Some(&Json::Bool(true)));

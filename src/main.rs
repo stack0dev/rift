@@ -6,7 +6,7 @@ use rift::host::{Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use rift::json;
 use rift::par::default_threads;
 use rift::store::{Located, PRELUDE_PATH, Workspace};
-use rift::vm::{self, Limits, Trap};
+use rift::vm::{self, ErrorPath, Limits, Trap};
 
 /// Writes a line to standard output, or returns from the enclosing function with an
 /// error when standard output is closed.
@@ -321,7 +321,7 @@ fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
         .collect()
 }
 
-fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
+fn print_trap(ws: &Workspace, trap: &Trap, path: Option<&ErrorPath>, as_json: bool) {
     let frames: Vec<(String, Option<rift::store::Location>)> = trap
         .frames
         .iter()
@@ -353,6 +353,10 @@ fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
         if trap.omitted > 0 {
             json::field_num(&mut out, &mut first, "trace_omitted", trap.omitted);
         }
+        if let Some(path) = path {
+            json::key(&mut out, &mut first, "last_error");
+            out.push_str(&rift::report::last_error(ws, path).to_string());
+        }
         out.push('}');
         report!("{out}");
     } else {
@@ -366,6 +370,32 @@ fn print_trap(ws: &Workspace, trap: &Trap, as_json: bool) {
                 None => report!("  at {name}"),
             }
         }
+        if let Some(path) = path {
+            print_last_error(ws, path);
+        }
+    }
+}
+
+fn print_last_error(ws: &Workspace, path: &ErrorPath) {
+    for line in rift::report::last_error_lines(ws, path) {
+        report!("{line}");
+    }
+}
+
+/// Reports the last `Err` of a run that ended normally with a nonzero exit status.
+fn print_exit(ws: &Workspace, status: u8, path: &ErrorPath, as_json: bool) {
+    if as_json {
+        let mut out = String::from("{");
+        let mut first = true;
+        json::key(&mut out, &mut first, "ok");
+        out.push_str("true");
+        json::field_num(&mut out, &mut first, "exit_status", status);
+        json::key(&mut out, &mut first, "last_error");
+        out.push_str(&rift::report::last_error(ws, path).to_string());
+        out.push('}');
+        report!("{out}");
+    } else {
+        print_last_error(ws, path);
     }
 }
 
@@ -407,7 +437,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     let stdout = std::io::BufWriter::new(std::io::stdout());
     // `flushed` is the result of writing the program's buffered output after a trap.
     // A normal end flushes in `Host::finish`.
-    let (result, recorded, flushed) = match args.value("replay") {
+    let (result, error_path, recorded, flushed) = match args.value("replay") {
         Some(path) => {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
@@ -423,18 +453,8 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 report!("rift: note: the program changed since `{path}` was recorded");
             }
             let mut host = ReplayHost::new(stdout, trace);
-            let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
-            let flushed = if result.is_err() {
-                host.flush()
-            } else {
-                Ok(())
-            };
-            (result.map(|_| host.exit_status()), None, flushed)
-        }
-        None => {
-            let mut host =
-                LiveHost::new(stdout, args.value("record").is_some()).with_args(args.rest.clone());
-            let result = vm::run(&ws, entry, Vec::new(), &mut host, limits);
+            let (result, error_path) =
+                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
             let flushed = if result.is_err() {
                 host.flush()
             } else {
@@ -442,6 +462,24 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             };
             (
                 result.map(|_| host.exit_status()),
+                error_path,
+                None,
+                flushed,
+            )
+        }
+        None => {
+            let mut host =
+                LiveHost::new(stdout, args.value("record").is_some()).with_args(args.rest.clone());
+            let (result, error_path) =
+                vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
+            let flushed = if result.is_err() {
+                host.flush()
+            } else {
+                Ok(())
+            };
+            (
+                result.map(|_| host.exit_status()),
+                error_path,
                 host.recorded.take(),
                 flushed,
             )
@@ -457,9 +495,14 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             .map_err(|e| format!("cannot write `{path}`: {e}"))?;
     }
     match result {
-        Ok(status) => Ok(ExitCode::from(status)),
+        Ok(status) => {
+            if let (true, Some(path)) = (status != 0, &error_path) {
+                print_exit(&ws, status, path, args.has("json"));
+            }
+            Ok(ExitCode::from(status))
+        }
         Err(trap) => {
-            print_trap(&ws, &trap, args.has("json"));
+            print_trap(&ws, &trap, error_path.as_ref(), args.has("json"));
             if let Err(e) = flushed {
                 report!("rift: {e}");
             }

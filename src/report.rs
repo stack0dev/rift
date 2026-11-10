@@ -1,7 +1,10 @@
 //! JSON forms of diagnostics, shared by `rift check --json` and the agent tools.
 
+use crate::check::SymbolId;
 use crate::json::Json;
-use crate::store::{Located, Location};
+use crate::span::Span;
+use crate::store::{Located, Location, Workspace};
+use crate::vm::ErrorPath;
 
 fn num(n: u32) -> Json {
     Json::Num(n.to_string())
@@ -58,4 +61,58 @@ pub fn located(d: &Located, id: Option<&str>) -> Json {
         .collect();
     fields.push(("repairs".into(), Json::Array(repairs)));
     Json::Object(fields)
+}
+
+/// A position in a function: its name, and the file, line, and column when they are known.
+pub fn place(ws: &Workspace, id: SymbolId, span: Span) -> Json {
+    let mut fields = vec![("function".to_string(), Json::Str(ws.qualified_name(id)))];
+    if let Some(at) = ws.locate_span(id, span) {
+        fields.push(("file".into(), Json::Str(at.file)));
+        fields.push(("line".into(), num(at.line)));
+        fields.push(("column".into(), num(at.col)));
+    }
+    Json::Object(fields)
+}
+
+/// The `last_error` field of a failed run: where the last `Err` was made (`null` when a
+/// built-in function made it) and the `?` it passed.
+pub fn last_error(ws: &Workspace, path: &ErrorPath) -> Json {
+    let made = path
+        .made
+        .map_or(Json::Null, |(id, span)| place(ws, id, span));
+    let passed = path
+        .passed
+        .iter()
+        .map(|&(id, span)| place(ws, id, span))
+        .collect();
+    Json::Object(vec![
+        ("made".into(), made),
+        ("passed".into(), Json::Array(passed)),
+        ("passed_omitted".into(), Json::Num(path.omitted.to_string())),
+    ])
+}
+
+/// `last_error` as the lines `rift run` prints.
+pub fn last_error_lines(ws: &Workspace, path: &ErrorPath) -> Vec<String> {
+    let at = |id: SymbolId, span: Span| match ws.locate_span(id, span) {
+        Some(at) => format!(
+            "{}:{}:{} in {}",
+            at.file,
+            at.line,
+            at.col,
+            ws.qualified_name(id)
+        ),
+        None => format!("in {}", ws.qualified_name(id)),
+    };
+    let mut lines = vec![match path.made {
+        Some((id, span)) => format!("last Err made at {}", at(id, span)),
+        None => "last Err made by a built-in function".to_string(),
+    }];
+    for (i, &(id, span)) in path.passed.iter().enumerate() {
+        if path.omitted > 0 && i == crate::vm::PATH_FIRST {
+            lines.push(format!("  ... {} more `?` ...", path.omitted));
+        }
+        lines.push(format!("  passed `?` at {}", at(id, span)));
+    }
+    lines
 }
