@@ -1196,7 +1196,10 @@ effects { io }
 }
 ",
         );
-        let o = agree(m, &src, None);
+        // Since plan 047 `main` and `list_map` run in the typed form, and `inverse` is
+        // called through a function value there.
+        let (o, stats) = agree_main(m, &workspace(&[("t.rift", &src)]), None, &src);
+        assert!(stats.entry_typed);
         assert_eq!(o.output, "175\n");
         assert_eq!(message(&o), "division by zero");
         let names = frame_names(&o);
@@ -1275,12 +1278,14 @@ effects { io }
         assert_eq!(o.output, "84\n");
         assert_eq!(stats.typed_entries, 1);
         let helper = ws.lookup("t", "helper").unwrap();
-        // The signature stays, so the caller's bytecode stays; the body now makes a function
-        // value, which the typed form does not hold.
-        let text = ws.def_text(helper).replace(
-            "return n + 1",
-            "const s = text_of_int(n)\n  return text_length(s) + list_length<I64>(list_map<I64, I64>([n], fn(x: I64) -> I64 { return x })) - 1",
-        );
+        // The signature stays, so the caller's bytecode stays; the body now has 8,200
+        // locals, and a function with that many has no typed form.
+        let mut locals = "var v0 = n - 39".to_string();
+        for i in 1..8200 {
+            locals.push_str(&format!("\n  var v{i} = {i}"));
+        }
+        let body = format!("{locals}\n  return v0");
+        let text = ws.def_text(helper).replace("return n + 1", &body);
         ws.replace_def(helper, text);
         let errors: Vec<_> = diags_of(&ws)
             .into_iter()
@@ -1294,10 +1299,7 @@ effects { io }
         let caller = ws.lookup("t", "caller").unwrap();
         let reason = rift::tir::qualifies(&ws, caller).unwrap_err();
         assert!(reason.contains("t.helper"), "{reason}");
-        let text = ws.def_text(helper).replace(
-            "const s = text_of_int(n)\n  return text_length(s) + list_length<I64>(list_map<I64, I64>([n], fn(x: I64) -> I64 { return x })) - 1",
-            "return n - 1",
-        );
+        let text = ws.def_text(helper).replace(&body, "return n - 1");
         ws.replace_def(helper, text);
         let (o, stats) = agree_main(m, &ws, None, "after the second edit");
         assert_eq!(o.output, "80\n");

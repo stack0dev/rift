@@ -1116,7 +1116,7 @@ impl Workspace {
 
     /// How a call of `id` compiles. `list_update` and `map_update` are prelude functions
     /// that the compiler expands; their plain forms use other prelude functions.
-    fn call_kind(&self, id: SymbolId) -> CallKind {
+    pub(crate) fn call_kind(&self, id: SymbolId) -> CallKind {
         let parsed = self.defs[id as usize]
             .as_ref()
             .and_then(|e| e.parsed.as_ref());

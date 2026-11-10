@@ -25,12 +25,13 @@
 //! whose value differs between the incoming paths becomes a parameter of the joining
 //! block. A variable assigned inside a loop is a parameter of the loop's first block.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use super::{Block, BlockId, Builtin, Callee, Const, End, Func, Inst, Kind, Op, Target, Val};
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
-use crate::check::{Annotations, Iface, IntKind, Res, SymbolId, Ty};
-use crate::compile::{Arith, Rel};
+use crate::check::{Annotations, FnTy, Iface, IntKind, Res, SymbolId, Ty};
+use crate::compile::{Arith, CallKind, Chunk, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
@@ -63,17 +64,23 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
         return Err("the bytecode compiler does not use typed instructions".into());
     }
     let chunk = ws.chunk_ref(id).ok_or("it has no bytecode")?;
-    if chunk.consts.len() >= BYTECODE_ROOM || chunk.nlocals as usize >= BYTECODE_ROOM {
-        return Err(format!(
-            "its bytecode has {} constants and {} locals; from {BYTECODE_ROOM} on, the \
-             bytecode reports some errors at other positions",
-            chunk.consts.len(),
-            chunk.nlocals
-        ));
+    for c in std::iter::once(chunk).chain(chunk.lambdas.iter().map(|c| &**c)) {
+        if c.consts.len() >= BYTECODE_ROOM || c.nlocals as usize >= BYTECODE_ROOM {
+            return Err(format!(
+                "its bytecode has {} constants and {} locals; from {BYTECODE_ROOM} on, the \
+                 bytecode reports some errors at other positions",
+                c.consts.len(),
+                c.nlocals
+            ));
+        }
     }
     let ret =
         kind_of(ws, &sig.ret).ok_or_else(|| format!("it returns {}", type_name(ws, &sig.ret)))?;
-    let mut l = Lowerer::new(ws, f, ann, &entry.text);
+    let last_reads = crate::liveness::last_reads(f, ann);
+    let field_takes = crate::liveness::field_takes(f, ann, &last_reads);
+    let order = Rc::new(lambda_indexes(f));
+    let mut l = Lowerer::new(ws, f, ann, &entry.text, chunk, order, field_takes);
+    l.lambdas = (0..l.order.len()).map(|_| None).collect();
     let mut params = Vec::with_capacity(sig.params.len());
     for (name, ty) in &sig.params {
         let kind = kind_of(ws, ty)
@@ -87,47 +94,66 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
         });
     }
     l.body(ret)?;
-    let mut func = Func {
-        symbol: id,
-        name: ws.qualified_name(id).into(),
-        params,
-        ret,
-        kinds: l.kinds,
-        blocks: l
-            .blocks
-            .into_iter()
-            .map(|b| Block {
-                params: b.params,
-                insts: b.insts,
-                end: b.end.expect("every block lowering creates ends"),
-            })
-            .collect(),
-        callees: l.callees,
-        externs: l.externs,
-        values: l.values,
-        text: entry.text.as_str().into(),
-        lambdas: Vec::new(),
-    };
-    super::own::insert(&mut func);
-    if let Err(e) = super::verify(&func) {
-        panic!(
-            "the typed form of `{}` is not well formed: {e}\n{func}",
-            func.name
-        );
+    // A function value in code that does not run is never made, so it has no form.
+    let mut lambdas = std::mem::take(&mut l.lambdas)
+        .into_iter()
+        .collect::<Option<Vec<Func>>>()
+        .ok_or("it has a function value in code that does not run")?;
+    let mut func = l.finish_func(params, ret, ws.qualified_name(id).into());
+    for lambda in &mut lambdas {
+        lambda.callees = func.callees.clone();
+        lambda.externs = func.externs.clone();
     }
+    func.lambdas = lambdas;
     Ok(func)
 }
 
+/// The index of each function value of `f` in `Chunk::lambdas`. The bytecode compiler
+/// numbers them in the order it compiles them: the `requires` lines, the body, then the
+/// `ensures` lines, each in written order, a function value before the ones written
+/// inside it. The function values of `example` lines come after those and have no
+/// typed form.
+fn lambda_indexes(f: &FnDef) -> HashMap<ExprId, u32> {
+    let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
+    let span_of = |e: ExprId| f.exprs[e.0 as usize].span;
+    let mut found: Vec<(u32, u32, ExprId)> = Vec::new();
+    for (i, e) in f.exprs.iter().enumerate() {
+        if !matches!(e.kind, ExprKind::Lambda(_)) {
+            continue;
+        }
+        let section = if f.requires.iter().any(|&r| within(e.span, span_of(r))) {
+            0
+        } else if f.body.as_ref().is_some_and(|b| within(e.span, b.span)) {
+            1
+        } else if f.ensures.iter().any(|&r| within(e.span, span_of(r))) {
+            2
+        } else {
+            continue;
+        };
+        found.push((section, e.span.start, ExprId(i as u32)));
+    }
+    found.sort_by_key(|&(section, start, _)| (section, start));
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, _, id))| (id, i as u32))
+        .collect()
+}
+
 /// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
-/// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, a type
-/// parameter, or a nominal type over one of those. This is the one list of the owned
+/// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, a function
+/// value, a type parameter, or a nominal type over one of those. This is the one list of the owned
 /// types. A generic function has one typed form, so a value of a type parameter is an
 /// owned value whatever type a call gives it.
 pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
     match t {
-        Ty::Text | Ty::List(_) | Ty::Map(..) | Ty::Option(_) | Ty::Result(..) | Ty::Param(_) => {
-            true
-        }
+        Ty::Text
+        | Ty::List(_)
+        | Ty::Map(..)
+        | Ty::Option(_)
+        | Ty::Result(..)
+        | Ty::Fn(_)
+        | Ty::Param(_) => true,
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Record { .. } | Iface::Union { .. }) => true,
             Some(Iface::Nominal { inner }) => owned_type(ws, inner),
@@ -259,6 +285,13 @@ struct Lowerer<'a> {
     /// The field reads that the bytecode compiles to `TakeField`, before its type test
     /// (`liveness::field_takes`).
     field_takes: HashSet<ExprId>,
+    /// The definition's bytecode, whose function values the typed ones match.
+    chunk: &'a Chunk,
+    /// The index of each function value of the definition (`lambda_indexes`).
+    order: Rc<HashMap<ExprId, u32>>,
+    /// The typed forms of the definition's function values made so far, by index. The
+    /// definition and its function values share this list and `callees` and `externs`.
+    lambdas: Vec<Option<Func>>,
 }
 
 /// The body of an arm of a `match`: a block for a statement, a value for an
@@ -269,9 +302,15 @@ enum ArmBody<'a> {
 }
 
 impl<'a> Lowerer<'a> {
-    fn new(ws: &'a Workspace, f: &'a FnDef, ann: &'a Annotations, text: &'a str) -> Self {
-        let last_reads = crate::liveness::last_reads(f, ann);
-        let field_takes = crate::liveness::field_takes(f, ann, &last_reads);
+    fn new(
+        ws: &'a Workspace,
+        f: &'a FnDef,
+        ann: &'a Annotations,
+        text: &'a str,
+        chunk: &'a Chunk,
+        order: Rc<HashMap<ExprId, u32>>,
+        field_takes: HashSet<ExprId>,
+    ) -> Self {
         Lowerer {
             ws,
             f,
@@ -291,7 +330,210 @@ impl<'a> Lowerer<'a> {
             externs: Vec::new(),
             values: Vec::new(),
             field_takes,
+            chunk,
+            order,
+            lambdas: Vec::new(),
         }
+    }
+
+    /// The typed form of what was lowered, with the `Dup` and `Drop` instructions of the
+    /// ownership rule, checked by `verify`.
+    ///
+    /// Panics when `verify` rejects it: that is a bug in this lowering.
+    fn finish_func(self, params: Vec<Val>, ret: Kind, name: Box<str>) -> Func {
+        let mut func = Func {
+            symbol: self.chunk.symbol,
+            name,
+            params,
+            ret,
+            kinds: self.kinds,
+            blocks: self
+                .blocks
+                .into_iter()
+                .map(|b| Block {
+                    params: b.params,
+                    insts: b.insts,
+                    end: b.end.expect("every block lowering creates ends"),
+                })
+                .collect(),
+            callees: self.callees,
+            externs: self.externs,
+            values: self.values,
+            text: self.text.into(),
+            lambdas: Vec::new(),
+        };
+        super::own::insert(&mut func);
+        if let Err(e) = super::verify(&func) {
+            panic!(
+                "the typed form of `{}` is not well formed: {e}\n{func}",
+                func.name
+            );
+        }
+        func
+    }
+
+    /// `fn(params) -> T { body }`: the typed form of the function value, kept by its
+    /// index, and the value made from its captures. The captures are read in the order
+    /// the bytecode pushes them; the value's own form takes them after its parameters.
+    fn lambda(&mut self, id: ExprId, l: &'a ast::Lambda, span: Span) -> Result<Val, String> {
+        let Ty::Fn(fty) = self.ty(id) else {
+            return Err("it makes a function value the checker did not resolve".into());
+        };
+        let names: &'a [Box<str>] = self.ann.captures.get(&id.0).map_or(&[], Vec::as_slice);
+        let mut captures = Vec::with_capacity(names.len());
+        let mut kinds = Vec::with_capacity(names.len());
+        for c in names {
+            let i = self
+                .lookup(c)
+                .ok_or_else(|| format!("it captures `{c}`, which is not a local"))?;
+            kinds.push(self.vars[i].kind);
+            let v = self.vars[i].value;
+            captures.push(self.boxed(v, span));
+        }
+        let index = *self
+            .order
+            .get(&id)
+            .ok_or("it has a function value the bytecode does not number")?;
+        let nparams = self.chunk.lambdas.get(index as usize).map(|c| c.nparams);
+        assert_eq!(
+            nparams,
+            Some(l.params.len() as u16),
+            "function value {index} of `{}` is not the bytecode's",
+            self.ws.qualified_name(self.chunk.symbol)
+        );
+        let func = self.lambda_form(index, l, fty, names, &kinds)?;
+        self.lambdas[index as usize] = Some(func);
+        Ok(self.value(Op::MakeClosure { index, captures }, Kind::Value, span))
+    }
+
+    /// The typed form of function value `index`, `l`, whose captures `names` have
+    /// `kinds`. It shares the definition's lists of callees and function values.
+    fn lambda_form(
+        &mut self,
+        index: u32,
+        l: &'a ast::Lambda,
+        fty: &'a FnTy,
+        names: &'a [Box<str>],
+        kinds: &[Kind],
+    ) -> Result<Func, String> {
+        let last_reads = crate::liveness::last_reads_in(self.f, self.ann, &l.body);
+        let field_takes = crate::liveness::field_takes_in(self.f, self.ann, &l.body, &last_reads);
+        let mut child = Lowerer::new(
+            self.ws,
+            self.f,
+            self.ann,
+            self.text,
+            self.chunk,
+            self.order.clone(),
+            field_takes,
+        );
+        child.callees = std::mem::take(&mut self.callees);
+        child.externs = std::mem::take(&mut self.externs);
+        child.lambdas = std::mem::take(&mut self.lambdas);
+        let lowered = child.lambda_params_and_body(l, fty, names, kinds);
+        self.callees = std::mem::take(&mut child.callees);
+        self.externs = std::mem::take(&mut child.externs);
+        self.lambdas = std::mem::take(&mut child.lambdas);
+        let (params, ret) = lowered?;
+        let name = format!("{}/fn{index}", self.ws.qualified_name(self.chunk.symbol));
+        Ok(child.finish_func(params, ret, name.into()))
+    }
+
+    /// The parameters of a function value, then its captures, and its body, which
+    /// returns `Unit` at its end as the bytecode's does. Returns the parameters and the
+    /// result's kind.
+    fn lambda_params_and_body(
+        &mut self,
+        l: &'a ast::Lambda,
+        fty: &'a FnTy,
+        names: &'a [Box<str>],
+        kinds: &[Kind],
+    ) -> Result<(Vec<Val>, Kind), String> {
+        let mut params = Vec::with_capacity(l.params.len() + names.len());
+        for ((name, _), ty) in l.params.iter().zip(&fty.params) {
+            let kind = kind_of(self.ws, ty).ok_or_else(|| {
+                format!(
+                    "a function value's parameter `{}` is {}",
+                    name.text,
+                    type_name(self.ws, ty)
+                )
+            })?;
+            let v = self.new_val(kind);
+            params.push(v);
+            self.vars.push(Var {
+                name: name.text.to_string(),
+                kind,
+                value: v,
+            });
+        }
+        for (name, &kind) in names.iter().zip(kinds) {
+            let v = self.new_val(kind);
+            params.push(v);
+            self.vars.push(Var {
+                name: name.to_string(),
+                kind,
+                value: v,
+            });
+        }
+        let ret = kind_of(self.ws, &fty.ret)
+            .ok_or_else(|| format!("a function value returns {}", type_name(self.ws, &fty.ret)))?;
+        self.block(&l.body)?;
+        if self.cur.is_some() {
+            if ret != Kind::Unit {
+                return Err("the end of a function value's body can be reached".into());
+            }
+            let end = Span::new(l.body.span.end as usize - 1, l.body.span.end as usize);
+            let unit = self.value(Op::Const(Const::Unit), Kind::Unit, end);
+            self.end(End::Return(unit));
+        }
+        Ok((params, ret))
+    }
+
+    /// The named function `func` as a function value.
+    fn func_ref(&mut self, func: SymbolId, span: Span) -> Val {
+        let is_extern =
+            matches!(&self.ws.ifaces[func as usize], Some(Iface::Function(sig)) if sig.is_extern);
+        if is_extern {
+            if !self.externs.iter().any(|c| c.symbol == func) {
+                self.externs.push(Callee {
+                    symbol: func,
+                    name: self.ws.qualified_name(func).into(),
+                });
+            }
+        } else {
+            self.add_callee(func);
+        }
+        self.value(Op::FuncRef(func), Kind::Value, span)
+    }
+
+    /// A call of a function value, as the bytecode compiles it: the value, then the
+    /// arguments left to right, each boxed, then a step and the call. The result is
+    /// unboxed to the call's kind.
+    fn call_value(
+        &mut self,
+        callee: ExprId,
+        args: &[ExprId],
+        kind: Kind,
+        span: Span,
+    ) -> Result<Val, String> {
+        // The checker records no type for a callee that is a name.
+        let f = match &self.ex(callee).kind {
+            ExprKind::Name(n) => {
+                let i = self
+                    .lookup(&n.text)
+                    .ok_or_else(|| format!("it calls `{}`, which is not a local", n.text))?;
+                self.vars[i].value
+            }
+            _ => self.expr(callee)?,
+        };
+        let mut vals = Vec::with_capacity(args.len());
+        for &a in args {
+            let v = self.expr(a)?;
+            vals.push(self.boxed(v, span));
+        }
+        self.emit(Op::Step, None, span);
+        let v = self.value(Op::CallValue { f, args: vals }, Kind::Value, span);
+        Ok(self.unboxed(v, kind, span))
     }
 
     fn new_val(&mut self, kind: Kind) -> Val {
@@ -962,9 +1204,7 @@ impl<'a> Lowerer<'a> {
             ExprKind::Unit => self.value(Op::Const(Const::Unit), kind, span),
             ExprKind::Name(n) => match &self.ann.res[id.0 as usize] {
                 Res::Variant(tag) => self.make_variant(id, *tag, Vec::new(), span),
-                Res::FuncRef(_) => {
-                    return Err(format!("it uses `{}` as a value", n.text));
-                }
+                Res::FuncRef(func) => self.func_ref(*func, span),
                 _ => {
                     let i = self
                         .lookup(&n.text)
@@ -1032,6 +1272,7 @@ impl<'a> Lowerer<'a> {
                 Res::Variant(tag) => self.make_variant(id, *tag, Vec::new(), span),
                 Res::NominalValue => self.expr(*base)?,
                 Res::Field(index) => self.field(id, *base, *index, kind, span)?,
+                Res::FuncRef(func) => self.func_ref(*func, span),
                 _ => return Err(format!("it uses `{}` as a value", name.text)),
             },
             ExprKind::Record { fields, base, .. } => {
@@ -1048,7 +1289,7 @@ impl<'a> Lowerer<'a> {
                 self.match_on(*scrut, &arms, Some(kind), span)?
                     .expect("a `match` value gives a value")
             }
-            ExprKind::Lambda(_) => return Err("it makes a function value".into()),
+            ExprKind::Lambda(l) => self.lambda(id, l, span)?,
             ExprKind::Try(inner) => self.try_value(*inner, kind, span)?,
         })
     }
@@ -1393,7 +1634,12 @@ impl<'a> Lowerer<'a> {
     fn call(&mut self, id: ExprId, args: &[ExprId], kind: Kind, span: Span) -> Result<Val, String> {
         let func = match &self.ann.res[id.0 as usize] {
             Res::Call(func) => *func,
-            Res::CallValue => return Err("it calls a function value".into()),
+            Res::CallValue => {
+                let ExprKind::Call { callee, .. } = &self.ex(id).kind else {
+                    unreachable!("a call of a function value is a call");
+                };
+                return self.call_value(*callee, args, kind, span);
+            }
             Res::Variant(tag) => {
                 let tag = *tag;
                 let mut vals = Vec::with_capacity(args.len());
@@ -1416,6 +1662,12 @@ impl<'a> Lowerer<'a> {
                 self.ws.qualified_name(func)
             ));
         };
+        match self.ws.call_kind(func) {
+            CallKind::ListUpdate { .. } | CallKind::MapUpdate { .. } => {
+                return Err(format!("it calls `{}`", self.ws.qualified_name(func)));
+            }
+            CallKind::Body | CallKind::Extern => {}
+        }
         if !sig.is_extern {
             // A generic function has one typed form, which holds a value of a type
             // parameter as an owned value: a number, `Bool`, or `Unit` the call passes
