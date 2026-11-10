@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use common::*;
@@ -11,11 +11,8 @@ use rift::host::{Host, LiveHost, ReplayHost, Trace};
 use rift::vm::{self, Limits};
 
 /// A new empty directory for one test.
-fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rift-io-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn scratch(name: &str) -> TestDir {
+    TestDir::new(&format!("rift-io-{name}"))
 }
 
 fn program(body: &str) -> String {
@@ -90,7 +87,6 @@ fn files_and_directories() {
         run(&body),
         "created\nabsent\none\ntwö\nnotes.txt,z.txt\nremoved\ngone\n"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -127,7 +123,6 @@ fn file_failures_are_results_not_traps() {
             b.display()
         )
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -249,7 +244,6 @@ fn cli_passes_arguments_stdin_stderr_and_status_and_replays_them() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stderr), "warn\n");
     assert_eq!(out.status.code(), Some(5));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -284,7 +278,6 @@ fn cli_refuses_to_replay_a_trace_for_another_entry() {
         stderr.contains("app.main") && stderr.contains("app.other"),
         "{stderr}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -317,7 +310,6 @@ fn replay_returns_recorded_file_results_without_touching_files() {
     vm::run(&ws, main, Vec::new(), &mut host, Limits::default()).unwrap();
     drop(host);
     assert_eq!(String::from_utf8(replayed).unwrap(), "recorded\n");
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -344,5 +336,4 @@ fn processes_can_run_in_a_directory() {
             dir.join("missing").display()
         )
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
