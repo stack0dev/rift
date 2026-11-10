@@ -10,15 +10,18 @@ use std::time::{Duration, Instant};
 
 use crate::ast::{Def, DefKind, Ident, Shape};
 use crate::check::{
-    self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, ModuleId, Modules, Refs, Scope,
-    SymbolId,
+    self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, IntKind, ModuleId, Modules,
+    Refs, Scope, SymbolId, Ty,
 };
 use crate::compile::{CallKind, Chunk, Options, compile};
-use crate::diag::{Diag, Edit, Repair, is_lint};
+use crate::diag::{Diag, Edit, Repair, is_error, is_lint};
+use crate::host::Host;
 use crate::lexer::Fnv;
 use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
 use crate::span::{Span, count_newlines, line_col};
+use crate::value::Value;
+use crate::vm::{self, Limits};
 
 pub type FileId = u32;
 
@@ -78,6 +81,96 @@ pub struct DefEntry {
     /// Modules the signature and the body name as qualifiers.
     pub iface_modules: Vec<Box<str>>,
     pub body_modules: Vec<Box<str>>,
+    /// What the definition's examples found the last time they ran.
+    pub examples: Option<ExampleResults>,
+    /// The results before those, so that undoing a change does not run the examples
+    /// again.
+    examples_before: Option<ExampleResults>,
+}
+
+/// Entry ids from this one up run a part of an example during `run_examples`; see
+/// `Workspace::example_entries`. Definition ids stay below it.
+const EXAMPLE_IDS: SymbolId = 1 << 31;
+
+/// How many steps one example may take.
+pub const EXAMPLE_STEPS: u64 = 1_000_000;
+
+/// How many call frames the diagnostic of a stopped example lists.
+const EXAMPLE_FRAMES: usize = 8;
+
+/// How many characters of each compared value a false example reports.
+const EXAMPLE_VALUE_CHARS: usize = 200;
+
+/// What running one function's examples found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExampleResults {
+    /// The hash of the definitions the examples could reach when they ran; see
+    /// `Workspace::example_key`.
+    key: u64,
+    /// How many examples ran.
+    pub run: usize,
+    pub failures: Vec<ExampleFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExampleFailure {
+    /// Which example, counting from 0.
+    pub index: usize,
+    pub outcome: ExampleOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ExampleOutcome {
+    /// The condition is false. For a comparison of numbers, `Bool`s, or `Text`, the two
+    /// sides as Rift writes them.
+    False(Option<(String, String)>),
+    /// A run-time error or the step limit stopped the example: the message and the call
+    /// stack, innermost first, without the example itself.
+    Stopped(String, Vec<(SymbolId, Span)>),
+}
+
+/// The host examples run with. The checker lets no example use an effect; this host
+/// refuses every effect in case one is asked for anyway.
+struct NoEffects;
+
+impl Host for NoEffects {
+    fn effect(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+        Err(format!("an example cannot use effects; it called `{name}`"))
+    }
+}
+
+/// A value a false example compared, as Rift writes it, cut to `EXAMPLE_VALUE_CHARS`.
+fn shown(v: &Value, t: &Ty) -> String {
+    let text = match t {
+        Ty::Int(IntKind::U64) => (v.as_int() as u64).to_string(),
+        Ty::Int(_) => v.as_int().to_string(),
+        Ty::F64 => crate::text::of_f64(v.as_f64()).as_text().to_string(),
+        Ty::Bool => v.as_bool().to_string(),
+        _ => quoted(v.as_text()),
+    };
+    match text.char_indices().nth(EXAMPLE_VALUE_CHARS) {
+        Some((cut, _)) => format!("{}...", &text[..cut]),
+        None => text,
+    }
+}
+
+/// A text literal for `s`, with the escapes Rift reads.
+fn quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// What definitions were before a transaction changed them. A definition is listed if it
@@ -152,6 +245,14 @@ pub struct Workspace {
     with_diags: std::collections::BTreeSet<SymbolId>,
     /// While a transaction runs, what each definition was before its first change.
     recording: Option<Recording>,
+    /// Definitions whose text, names, or diagnostics may have changed since examples
+    /// last ran.
+    examples_dirty: BTreeSet<SymbolId>,
+    /// During `run_examples`, what each entry id from `EXAMPLE_IDS` runs: the function,
+    /// the example, and 0 for the condition, 1 and 2 for the sides of a comparison.
+    example_entries: Vec<(SymbolId, u32, u8)>,
+    /// How many examples this workspace has run.
+    examples_executed: u64,
     pub threads: usize,
     /// How bytecode is compiled. Change it before the first run: compiled code is kept.
     pub compile_options: Options,
@@ -275,6 +376,9 @@ impl Workspace {
             code: Vec::new(),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
+            examples_dirty: BTreeSet::new(),
+            example_entries: Vec::new(),
+            examples_executed: 0,
             threads,
             compile_options: Options::default(),
         };
@@ -699,11 +803,18 @@ impl Workspace {
         stats
     }
 
-    /// Keeps `with_diags` in step with one definition's diagnostics.
+    /// Keeps `with_diags` in step with one definition's diagnostics, and marks the
+    /// examples that can reach the definition to run again.
     fn note_diags(&mut self, id: SymbolId) {
+        self.examples_dirty.insert(id);
+        self.index_diags(id);
+    }
+
+    /// Keeps `with_diags` in step with one definition's diagnostics.
+    fn index_diags(&mut self, id: SymbolId) {
         let has = self.defs[id as usize]
             .as_ref()
-            .is_some_and(|e| entry_diags(e).next().is_some());
+            .is_some_and(|e| entry_diags(e).next().is_some() || failed_examples(e));
         if has {
             self.with_diags.insert(id);
         } else {
@@ -845,7 +956,17 @@ impl Workspace {
 
     /// The bytecode of `id` borrowed from the workspace, compiled on first use. It
     /// lives as long as the borrow, so a run can hold it without a reference count.
+    /// During `run_examples`, an id from `EXAMPLE_IDS` names a part of an example.
     pub fn chunk_ref(&self, id: SymbolId) -> Option<&Chunk> {
+        if id >= EXAMPLE_IDS {
+            let &(func, n, part) = self.example_entries.get((id - EXAMPLE_IDS) as usize)?;
+            let code = self.shared_chunk(func)?.examples.get(n as usize)?;
+            return match part {
+                0 => Some(&code.test),
+                1 => code.sides.as_ref().map(|s| &s.0),
+                _ => code.sides.as_ref().map(|s| &s.1),
+            };
+        }
         self.shared_chunk(id).map(|chunk| &**chunk)
     }
 
@@ -917,10 +1038,17 @@ impl Workspace {
     pub fn locate_span(&self, id: SymbolId, span: Span) -> Option<Location> {
         let e = self.defs.get(id as usize)?.as_ref()?;
         let f = &self.files[e.file as usize];
+        Some(location(f, &e.text, span, self.first_line(id)?))
+    }
+
+    /// The line of its file on which a definition starts.
+    fn first_line(&self, id: SymbolId) -> Option<u32> {
+        let e = self.defs.get(id as usize)?.as_ref()?;
+        let f = &self.files[e.file as usize];
         let mut base = 1 + count_newlines(&f.preamble_text);
         for &c in &f.chunks {
             if c == id {
-                return Some(location(f, &e.text, span, base));
+                return Some(base);
             }
             base += count_newlines(self.def_text(c));
         }
@@ -1040,7 +1168,8 @@ impl Workspace {
         defs + pre
     }
 
-    /// Every diagnostic with its file, line, and column, in file order.
+    /// Every diagnostic with its file, line, and column, in file order: errors, lints,
+    /// and failed examples.
     pub fn diagnostics(&self) -> Vec<Located> {
         self.collect(true)
     }
@@ -1051,6 +1180,7 @@ impl Workspace {
         self.collect(false)
     }
 
+    /// `lints` adds lints and failed examples to the errors.
     fn collect(&self, lints: bool) -> Vec<Located> {
         let mut out = Vec::new();
         let files_with_diags: HashSet<FileId> = self
@@ -1084,6 +1214,11 @@ impl Workspace {
                 for d in entry_diags(e).filter(|d| lints || !is_lint(d.code)) {
                     out.push(locate(f, d, &e.text, base, symbol.clone()));
                 }
+                if lints {
+                    for d in self.example_diags(e) {
+                        out.push(locate(f, &d, &e.text, base, symbol.clone()));
+                    }
+                }
                 base += count_newlines(&e.text);
             }
         }
@@ -1092,6 +1227,302 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// Runs the examples of every function that can reach a definition changed since the
+    /// last call, unless results for the same definitions are kept. A function is skipped
+    /// while it or a definition it can reach has an error. Returns the functions whose
+    /// results changed, in id order.
+    pub fn run_examples(&mut self) -> Vec<SymbolId> {
+        let dirty = std::mem::take(&mut self.examples_dirty);
+        let mut todo: Vec<SymbolId> = dirty.iter().copied().collect();
+        let mut seen: HashSet<SymbolId> = dirty.into_iter().collect();
+        let mut affected = Vec::new();
+        while let Some(id) = todo.pop() {
+            let Some(e) = self.defs.get(id as usize).and_then(Option::as_ref) else {
+                continue;
+            };
+            if has_examples(e) || e.examples.is_some() || e.examples_before.is_some() {
+                affected.push(id);
+            }
+            for &d in self.iface_dependents[id as usize]
+                .iter()
+                .chain(&self.body_dependents[id as usize])
+            {
+                if seen.insert(d) {
+                    todo.push(d);
+                }
+            }
+        }
+        affected.sort_unstable();
+        let mut hashes = HashMap::new();
+        let mut changed = Vec::new();
+        let mut to_run = Vec::new();
+        for id in affected {
+            let e = self.defs[id as usize]
+                .as_ref()
+                .expect("affected ids are live");
+            let key = if has_examples(e) {
+                self.example_key(id, &mut hashes)
+            } else {
+                None
+            };
+            let e = self.defs[id as usize]
+                .as_mut()
+                .expect("affected ids are live");
+            if !has_examples(e) {
+                e.examples_before = None;
+            }
+            match key {
+                None => {
+                    if let Some(r) = e.examples.take() {
+                        e.examples_before = Some(r);
+                        changed.push(id);
+                    }
+                }
+                Some(k) if e.examples.as_ref().is_some_and(|r| r.key == k) => {}
+                Some(k) if e.examples_before.as_ref().is_some_and(|r| r.key == k) => {
+                    std::mem::swap(&mut e.examples, &mut e.examples_before);
+                    changed.push(id);
+                }
+                Some(k) => to_run.push((id, k)),
+            }
+        }
+        // Each part of each example to run gets an entry id for `vm::run`.
+        self.example_entries.clear();
+        let mut runs = Vec::with_capacity(to_run.len());
+        for (id, key) in to_run {
+            let n = self.chunk_ref(id).map_or(0, |c| c.examples.len());
+            let first = self.example_entries.len();
+            for i in 0..n as u32 {
+                for part in 0..3 {
+                    self.example_entries.push((id, i, part));
+                }
+            }
+            runs.push((id, key, first, n));
+        }
+        let results = {
+            let ws = &*self;
+            par_map(&runs, self.threads, |_, &(id, key, first, n)| {
+                ws.run_examples_of(id, key, first, n)
+            })
+        };
+        self.example_entries.clear();
+        for (&(id, ..), r) in runs.iter().zip(results) {
+            self.examples_executed += r.run as u64;
+            let e = self.defs[id as usize].as_mut().expect("ran its examples");
+            e.examples_before = e.examples.replace(r);
+            changed.push(id);
+        }
+        changed.sort_unstable();
+        for &id in &changed {
+            self.index_diags(id);
+        }
+        changed
+    }
+
+    /// A hash of the definitions `id` can reach through what they name, `id` included, or
+    /// `None` when one of them has an error. The hash does not depend on ids, so results
+    /// keep their meaning in a rebuilt workspace. `hashes` keeps each definition's hash
+    /// for one batch.
+    fn example_key(&self, id: SymbolId, hashes: &mut HashMap<SymbolId, u64>) -> Option<u64> {
+        let mut todo = vec![id];
+        let mut seen = HashSet::from([id]);
+        let mut key = 0u64;
+        while let Some(s) = todo.pop() {
+            let e = self.defs[s as usize].as_ref()?;
+            if has_error(e) {
+                return None;
+            }
+            let h = *hashes.entry(s).or_insert_with(|| {
+                use std::hash::Hasher;
+                let mut h = Fnv::new();
+                h.write(self.files[e.file as usize].path.as_bytes());
+                h.write(&[0]);
+                h.write(e.text.as_bytes());
+                h.finish()
+            });
+            key = key.wrapping_add(h);
+            for &d in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+                if seen.insert(d) {
+                    todo.push(d);
+                }
+            }
+        }
+        Some(key)
+    }
+
+    /// Runs the `n` examples of `id`, whose parts have the entry ids from
+    /// `EXAMPLE_IDS + first`.
+    fn run_examples_of(&self, id: SymbolId, key: u64, first: usize, n: usize) -> ExampleResults {
+        let limits = Limits {
+            max_steps: Some(EXAMPLE_STEPS),
+            native: true,
+        };
+        let run = |i: usize, part: usize| {
+            let entry = EXAMPLE_IDS + (first + 3 * i + part) as SymbolId;
+            vm::run(self, entry, Vec::new(), &mut NoEffects, limits)
+        };
+        let mut failures = Vec::new();
+        for i in 0..n {
+            let outcome = match run(i, 0) {
+                Ok(Value::Bool(true)) => continue,
+                Ok(_) => {
+                    let t = self
+                        .chunk_ref(id)
+                        .and_then(|c| c.examples.get(i))
+                        .and_then(|code| code.sides.as_ref())
+                        .map(|s| &s.2);
+                    let sides = match (t, run(i, 1), run(i, 2)) {
+                        (Some(t), Ok(l), Ok(r)) => Some((shown(&l, t), shown(&r, t))),
+                        _ => None,
+                    };
+                    ExampleOutcome::False(sides)
+                }
+                Err(trap) => {
+                    let mut frames = trap.frames;
+                    // The outermost frame is the example itself.
+                    frames.pop();
+                    frames.truncate(EXAMPLE_FRAMES);
+                    ExampleOutcome::Stopped(trap.message, frames)
+                }
+            };
+            failures.push(ExampleFailure { index: i, outcome });
+        }
+        ExampleResults {
+            key,
+            run: n,
+            failures,
+        }
+    }
+
+    /// The diagnostics of the examples of a definition that failed when they last ran.
+    fn example_diags(&self, e: &DefEntry) -> Vec<Diag> {
+        let (Some(r), Some(def)) = (&e.examples, &e.parsed) else {
+            return Vec::new();
+        };
+        let DefKind::Function(f) = &def.kind else {
+            return Vec::new();
+        };
+        if has_error(e) {
+            return Vec::new();
+        }
+        let name = &def.name.text;
+        let mut out = Vec::new();
+        for failure in &r.failures {
+            let Some(at) = f.examples.get(failure.index) else {
+                continue;
+            };
+            let span = f.exprs[at.0 as usize].span;
+            let n = failure.index + 1;
+            out.push(match &failure.outcome {
+                ExampleOutcome::False(sides) => {
+                    let msg = format!("example {n} of `{name}` is false");
+                    let mut d = Diag::error("EXA001", msg, span);
+                    if let Some((left, right)) = sides {
+                        d = d
+                            .note(format!("left: {left}"))
+                            .note(format!("right: {right}"));
+                    }
+                    d
+                }
+                ExampleOutcome::Stopped(message, frames) => {
+                    let msg = format!("example {n} of `{name}` stopped: {message}");
+                    let mut d = Diag::error("EXA002", msg, span);
+                    for &(fid, fspan) in frames {
+                        let func = self.qualified_name(fid);
+                        d = d.note(match self.locate_span(fid, fspan) {
+                            Some(at) => format!("at {func} ({}:{}:{})", at.file, at.line, at.col),
+                            None => format!("at {func}"),
+                        });
+                    }
+                    d
+                }
+            });
+        }
+        out
+    }
+
+    /// The failed examples of these definitions, with their file, line, and column, in
+    /// file order.
+    pub fn example_diagnostics(&self, ids: &[SymbolId]) -> Vec<Located> {
+        let mut ids = ids.to_vec();
+        ids.sort_by_key(|&id| self.order_key(id));
+        let mut out = Vec::new();
+        for id in ids {
+            let (Some(e), Some(base)) = (self.defs[id as usize].as_ref(), self.first_line(id))
+            else {
+                continue;
+            };
+            let f = &self.files[e.file as usize];
+            let symbol = self.headers[id as usize]
+                .as_ref()
+                .map(|h| h.name.to_string());
+            for d in self.example_diags(e) {
+                out.push(locate(f, &d, &e.text, base, symbol.clone()));
+            }
+        }
+        out
+    }
+
+    /// How many examples ran, and how many of those failed, as of the last
+    /// `run_examples`.
+    pub fn example_counts(&self) -> (usize, usize) {
+        self.defs
+            .iter()
+            .flatten()
+            .filter_map(|e| e.examples.as_ref())
+            .fold((0, 0), |(run, failed), r| {
+                (run + r.run, failed + r.failures.len())
+            })
+    }
+
+    /// How many examples this workspace has run, counting each run of each example.
+    pub fn examples_executed(&self) -> u64 {
+        self.examples_executed
+    }
+
+    /// Takes the example results of `old` for the functions of the same name, so that a
+    /// rebuilt workspace runs only the examples whose definitions changed. Results are
+    /// reused only when their definitions hash the same here (see `example_key`).
+    pub fn adopt_examples(&mut self, old: &Workspace) {
+        for id in 0..self.defs.len() as SymbolId {
+            if !self.defs[id as usize].as_ref().is_some_and(has_examples) {
+                continue;
+            }
+            let name = self.qualified_name(id);
+            let Some(prev) = name
+                .split_once('.')
+                .and_then(|(m, n)| old.lookup(m, n))
+                .and_then(|o| old.defs[o as usize].as_ref())
+            else {
+                continue;
+            };
+            let examples = prev.examples.as_ref().and_then(|r| self.moved(old, r));
+            let before = prev
+                .examples_before
+                .as_ref()
+                .and_then(|r| self.moved(old, r));
+            let e = self.defs[id as usize].as_mut().expect("checked above");
+            e.examples = examples;
+            e.examples_before = before;
+        }
+    }
+
+    /// Results from `old` with their call frames naming the definitions of the same name
+    /// here, or `None` when one of them is missing.
+    fn moved(&self, old: &Workspace, r: &ExampleResults) -> Option<ExampleResults> {
+        let mut r = r.clone();
+        for failure in &mut r.failures {
+            if let ExampleOutcome::Stopped(_, frames) = &mut failure.outcome {
+                for (fid, _) in frames {
+                    let name = old.qualified_name(*fid);
+                    let (m, n) = name.split_once('.')?;
+                    *fid = self.lookup(m, n)?;
+                }
+            }
+        }
+        Some(r)
+    }
+
     /// LNT005: imports that no definition in the file names as a qualifier. Left out
     /// while the file has any error, because a definition that does not parse or resolve
     /// records no modules.
@@ -1167,8 +1598,23 @@ fn import_line(text: &str, span: Span) -> Span {
     }
 }
 
+/// Whether a definition has an error, wherever it comes from.
+fn has_error(e: &DefEntry) -> bool {
+    entry_diags(e).any(|d| is_error(d.code))
+}
+
+/// Whether a definition is a function with `example` lines.
+fn has_examples(e: &DefEntry) -> bool {
+    matches!(&e.parsed, Some(Def { kind: DefKind::Function(f), .. }) if !f.examples.is_empty())
+}
+
+/// Whether a definition has examples that failed when they last ran.
+fn failed_examples(e: &DefEntry) -> bool {
+    e.examples.as_ref().is_some_and(|r| !r.failures.is_empty())
+}
+
 /// A definition's diagnostics. Lints are left out while the definition has any error,
-/// wherever the error comes from.
+/// wherever the error comes from. Failed examples are not included.
 fn entry_diags(e: &DefEntry) -> impl Iterator<Item = &Diag> {
     let has_error = !e.parse_diags.is_empty()
         || !e.reg_diags.is_empty()

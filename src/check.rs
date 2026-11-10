@@ -3110,9 +3110,7 @@ impl<'a> BodyCk<'a> {
                 mutable,
                 span,
             } => {
-                let declared = ty
-                    .as_ref()
-                    .map(|t| self.r.resolve_type(t, self.tparams()));
+                let declared = ty.as_ref().map(|t| self.r.resolve_type(t, self.tparams()));
                 let vt = self.expr(*value, declared.as_ref());
                 let ty = match declared {
                     Some(d) => {

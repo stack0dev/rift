@@ -342,6 +342,8 @@ pub struct Chunk {
     /// The function values written in this definition, at any depth, by the index
     /// `Op::MakeClosure` names. Empty in a function value's own chunk.
     pub lambdas: Vec<std::sync::Arc<Chunk>>,
+    /// The definition's `example` lines, in written order. Empty in other chunks.
+    pub examples: Vec<ExampleCode>,
     /// The chunk's number loops as native code, built the first time a backward jump
     /// runs with native code on.
     pub native: std::sync::OnceLock<crate::native::Loops>,
@@ -360,9 +362,26 @@ impl Chunk {
             nparams: 0,
             nlocals: 0,
             lambdas: Vec::new(),
+            examples: Vec::new(),
             native: std::sync::OnceLock::new(),
         }
     }
+}
+
+/// The bytecode of one `example` line. Each chunk takes no arguments and returns a value;
+/// its function values are in the definition's chunk.
+#[derive(Debug)]
+pub struct ExampleCode {
+    /// Returns the condition.
+    pub test: Chunk,
+    /// For a comparison of numbers, `Bool`s, or `Text`: each side by itself, and their
+    /// type.
+    pub sides: Option<(Chunk, Chunk, Ty)>,
+}
+
+/// Whether an example that compares values of type `t` reports the two values.
+fn shows_sides(t: &Ty) -> bool {
+    matches!(t, Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Text)
 }
 
 struct Gen<'a> {
@@ -520,9 +539,11 @@ pub fn compile(
         g.emit(Op::Load(slot), end);
         g.emit(Op::Return, end);
     }
+    let examples = f.examples.iter().map(|&e| g.example(e)).collect();
     let lambdas = std::mem::take(&mut g.lambdas);
     let mut chunk = g.into_chunk(f.params.len());
     chunk.lambdas = lambdas.into_iter().map(std::sync::Arc::new).collect();
+    chunk.examples = examples;
     chunk
 }
 
@@ -638,6 +659,39 @@ impl<'a> Gen<'a> {
             },
             span,
         );
+    }
+
+    /// Compiles an `example` condition, and the sides of a comparison that shows them.
+    fn example(&mut self, e: ExprId) -> ExampleCode {
+        let test = self.standalone(e);
+        let sides = match &self.ex(e).kind {
+            ExprKind::Binary(op, l, r) if rel_of(*op).is_some() && shows_sides(self.ty(*l)) => {
+                let t = self.ty(*l).clone();
+                Some((self.standalone(*l), self.standalone(*r), t))
+            }
+            _ => None,
+        };
+        ExampleCode { test, sides }
+    }
+
+    /// Compiles one expression that reads no locals as a chunk with no parameters that
+    /// returns its value. Its function values join this definition's.
+    fn standalone(&mut self, e: ExprId) -> Chunk {
+        let mut child = Gen::new(
+            self.symbol,
+            self.f,
+            self.ann,
+            self.text,
+            self.call_kind,
+            std::collections::HashSet::new(),
+            std::collections::HashSet::new(),
+        );
+        child.options = self.options;
+        child.lambdas = std::mem::take(&mut self.lambdas);
+        child.expr(e);
+        child.emit(Op::Return, self.ex(e).span);
+        self.lambdas = std::mem::take(&mut child.lambdas);
+        child.into_chunk(0)
     }
 
     fn emit(&mut self, op: Op, span: Span) -> usize {

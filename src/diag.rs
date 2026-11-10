@@ -51,6 +51,28 @@ pub fn is_lint(code: &str) -> bool {
     code.starts_with("LNT")
 }
 
+/// Whether a diagnostic code reports an example that is false or that stopped. These do
+/// not block a commit or a run, but `rift check` fails on them.
+pub fn is_example(code: &str) -> bool {
+    matches!(code, "EXA001" | "EXA002")
+}
+
+/// Whether a diagnostic code names an error: not a lint and not an example result.
+pub fn is_error(code: &str) -> bool {
+    !is_lint(code) && !is_example(code)
+}
+
+/// The severity of a diagnostic code: `error`, `lint`, or `example`.
+pub fn severity(code: &str) -> &'static str {
+    if is_lint(code) {
+        "lint"
+    } else if is_example(code) {
+        "example"
+    } else {
+        "error"
+    }
+}
+
 /// A compiler error or lint. `code` is stable across versions; the message can change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diag {

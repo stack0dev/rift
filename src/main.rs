@@ -228,11 +228,7 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
 }
 
 fn human(d: &Located) -> String {
-    let kind = if rift::diag::is_lint(d.code) {
-        "lint"
-    } else {
-        "error"
-    };
+    let kind = rift::diag::severity(d.code);
     let mut s = format!(
         "{}:{}:{}: {kind}[{}] {}\n",
         d.at.file, d.at.line, d.at.col, d.code, d.message
@@ -480,23 +476,32 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let inputs = named_texts(&read_sources(&args.positional)?);
     let file_count = inputs.len();
     let start = Instant::now();
-    let (ws, t) = Workspace::build(inputs, threads);
+    let (mut ws, t) = Workspace::build(inputs, threads);
+    ws.run_examples();
     let elapsed = start.elapsed();
     let diags = user_diagnostics(&ws);
     let errors = diags
         .iter()
-        .filter(|d| !rift::diag::is_lint(d.code))
+        .filter(|d| rift::diag::is_error(d.code))
         .count();
-    let lints = diags.len() - errors;
+    let lints = diags.iter().filter(|d| rift::diag::is_lint(d.code)).count();
+    let (examples_run, examples_failed) = ws.example_counts();
+    let ok = errors == 0 && examples_failed == 0;
     let defs = ws.definition_count();
     if args.has("json") {
         let mut out = String::from("{");
         let mut first = true;
         json::field_num(&mut out, &mut first, "version", 1);
         json::key(&mut out, &mut first, "ok");
-        out.push_str(if errors == 0 { "true" } else { "false" });
+        out.push_str(if ok { "true" } else { "false" });
         json::field_num(&mut out, &mut first, "errors", errors);
         json::field_num(&mut out, &mut first, "lints", lints);
+        json::key(&mut out, &mut first, "examples");
+        out.push('{');
+        let mut f = true;
+        json::field_num(&mut out, &mut f, "run", examples_run);
+        json::field_num(&mut out, &mut f, "failed", examples_failed);
+        out.push('}');
         json::field_num(&mut out, &mut first, "definitions", defs);
         json::field_num(
             &mut out,
@@ -518,10 +523,16 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         for d in &diags {
             say_raw!("{}", human(d));
         }
+        let examples = if examples_run > 0 {
+            format!(", {examples_failed} of {examples_run} example(s) failed")
+        } else {
+            String::new()
+        };
         say!(
-            "{} error(s), {} lint(s) in {} definition(s), {} file(s), {:.1} ms",
+            "{} error(s), {} lint(s){} in {} definition(s), {} file(s), {:.1} ms",
             errors,
             lints,
+            examples,
             defs,
             file_count,
             elapsed.as_secs_f64() * 1000.0
@@ -537,7 +548,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             );
         }
     }
-    Ok(if errors == 0 {
+    Ok(if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
