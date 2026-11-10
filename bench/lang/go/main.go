@@ -208,9 +208,13 @@ func main() {
 		for _, x := range grown {
 			grownSum = (grownSum + x) % mod
 		}
-		folded := 7
+		var scaled []int
 		for _, x := range acct.history {
-			folded = (folded*31 + (x*3+1)%mod) % mod
+			scaled = append(scaled, (x*3+1)%mod)
+		}
+		folded := 7
+		for _, x := range scaled {
+			folded = (folded*31 + x) % mod
 		}
 		fmt.Println(acct.balance, len(acct.history), accountsSum, folded, grownSum)
 	}
