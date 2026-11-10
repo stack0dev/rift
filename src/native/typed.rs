@@ -1971,6 +1971,155 @@ function fib(n: I64) -> I64 {
         w & 0xFFFF_FC1F == 0xD63F_0000
     }
 
+    /// `words` with each `movz` and `movk` run into `TARGET` written as the name of the
+    /// runtime function whose address it loads, so that two builds and two processes
+    /// print the same text for the same code.
+    fn named_words(words: &[u32]) -> Vec<String> {
+        use typed_rt::*;
+        let names: [(u64, &str); 32] = [
+            (stop_address(), "stop"),
+            (frame_address(), "frame"),
+            (int_of_f64_address(), "int_of_f64"),
+            (f64_rem_address(), "f64_rem"),
+            (const_address(), "const"),
+            (extern_address(), "extern"),
+            (make_list_address(), "make_list"),
+            (index_address(), "index"),
+            (list_len_address(), "list_len"),
+            (concat_address(), "concat"),
+            (compare_text_address(), "compare_text"),
+            (dup_address(), "dup"),
+            (drop_address(), "drop"),
+            (drop_slots_address(), "drop_slots"),
+            (compare_value_address(), "compare_value"),
+            (make_record_address(), "make_record"),
+            (field_address(), "field"),
+            (take_field_address(), "take_field"),
+            (update_record_address(), "update_record"),
+            (make_variant_address(), "make_variant"),
+            (payload_address(), "payload"),
+            (err_made_address(), "err_made"),
+            (err_passed_address(), "err_passed"),
+            (func_ref_address(), "func_ref"),
+            (make_closure_address(), "make_closure"),
+            (value_target_address(), "value_target"),
+            (captures_address(), "captures"),
+            (value_extern_address(), "value_extern"),
+            (list_take_at_address(), "list_take_at"),
+            (list_put_at_address(), "list_put_at"),
+            (map_take_at_address(), "map_take_at"),
+            (map_put_at_address(), "map_put_at"),
+        ];
+        let is_mov = |w: u32| {
+            w & 31 == TARGET.0 as u32 && matches!(w & 0xFF80_0000, 0xD280_0000 | 0xF280_0000)
+        };
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < words.len() {
+            if !is_mov(words[i]) {
+                out.push(format!("{:08x}", words[i]));
+                i += 1;
+                continue;
+            }
+            let mut value = 0u64;
+            while i < words.len() && is_mov(words[i]) {
+                let w = words[i];
+                let shift = 16 * ((w >> 21) & 3);
+                let imm = ((w >> 5) & 0xFFFF) as u64;
+                value = if w & 0xFF80_0000 == 0xD280_0000 {
+                    imm << shift
+                } else {
+                    value & !(0xFFFF << shift) | imm << shift
+                };
+                i += 1;
+            }
+            match names.iter().find(|(a, _)| *a == value) {
+                Some((_, name)) => out.push(format!("rt:{name}")),
+                None => out.push(format!("imm:{value:x}")),
+            }
+        }
+        out
+    }
+
+    /// Prints the typed form of every function of the benchmarks, the examples, and the
+    /// prelude, and the machine code of the graph of each one that has machine code,
+    /// with runtime addresses by name. Two builds that print the same text build the
+    /// same typed forms and the same code:
+    /// `cargo test --release --lib every_typed_form_and_code -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn every_typed_form_and_code_printed() {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let mut programs: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        let rift_files = |dir: &str| {
+            let mut out: Vec<String> = std::fs::read_dir(format!("{root}/{dir}"))
+                .unwrap()
+                .map(|e| e.unwrap().path().to_string_lossy().into_owned())
+                .collect();
+            out.sort();
+            out
+        };
+        let read = |path: &str| {
+            (
+                path[root.len() + 1..].to_string(),
+                std::fs::read_to_string(path).unwrap(),
+            )
+        };
+        for path in rift_files("bench/lang/rift") {
+            programs.push((path.clone(), vec![read(&path)]));
+        }
+        for path in rift_files("examples") {
+            let files = if path.ends_with(".rift") {
+                vec![read(&path)]
+            } else {
+                let mut files = Vec::new();
+                for p in std::fs::read_dir(&path).unwrap() {
+                    let p = p.unwrap().path().to_string_lossy().into_owned();
+                    if p.ends_with(".rift") {
+                        files.push(read(&p));
+                    }
+                }
+                files.sort();
+                files
+            };
+            programs.push((path, files));
+        }
+        for (name, files) in programs {
+            let (ws, _) = Workspace::build(files, 1);
+            println!("== {}", &name[root.len() + 1..]);
+            for id in 0..ws.headers.len() as crate::check::SymbolId {
+                let Ok(f) = ws.typed(id) else { continue };
+                println!("{f}");
+                if crate::tir::qualifies(&ws, id).is_err() {
+                    continue;
+                }
+                let mut numbers = crate::tir::NumberFunctions::new(&ws);
+                numbers.entry(id);
+                let graph = numbers.graph(id);
+                let Some(g) = generate(&graph) else {
+                    println!("// no machine code");
+                    continue;
+                };
+                let mut funcs: Vec<_> = g.funcs.iter().map(|(k, s)| (*k, s.word)).collect();
+                funcs.sort();
+                let mut entries: Vec<_> = g.entries.iter().map(|(k, w)| (*k, *w)).collect();
+                entries.sort();
+                println!(
+                    "// stack {} funcs {funcs:?} entries {entries:?}",
+                    g.stack_size
+                );
+                println!(
+                    "// values {} sites {}",
+                    g.values.len(),
+                    g.tables.sites.len()
+                );
+                for line in named_words(&g.words).chunks(8) {
+                    println!("{}", line.join(" "));
+                }
+            }
+        }
+    }
+
     /// The code of `main` of `bench/lang/rift/loop.rift` and `sieve.rift` as assembler
     /// lines, for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_code_of_loop_and_sieve -- --nocapture`.
