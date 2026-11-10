@@ -37,16 +37,23 @@ effects { io }
         const dz = a.z - b.z
         const d2 = dx * dx + dy * dy + dz * dz
         const mag = 0.01 / (d2 * f64_sqrt(d2))
-        bodies = list_set<Body>(bodies, i, Body { ..a, vx: a.vx - dx * b.mass * mag, vy: a.vy - dy * b.mass * mag, vz: a.vz - dz * b.mass * mag })
-        bodies = list_set<Body>(bodies, j, Body { ..b, vx: b.vx + dx * a.mass * mag, vy: b.vy + dy * a.mass * mag, vz: b.vz + dz * a.mass * mag })
+        const bm = b.mass
+        const am = a.mass
+        bodies = list_update<Body>(bodies, i, fn(p: Body) -> Body {
+          return Body { ..p, vx: p.vx - dx * bm * mag, vy: p.vy - dy * bm * mag, vz: p.vz - dz * bm * mag }
+        })
+        bodies = list_update<Body>(bodies, j, fn(q: Body) -> Body {
+          return Body { ..q, vx: q.vx + dx * am * mag, vy: q.vy + dy * am * mag, vz: q.vz + dz * am * mag }
+        })
         j = j + 1
       }
       i = i + 1
     }
     var k = 0
     while k < 5 {
-      const p = bodies[k]
-      bodies = list_set<Body>(bodies, k, Body { ..p, x: p.x + 0.01 * p.vx, y: p.y + 0.01 * p.vy, z: p.z + 0.01 * p.vz })
+      bodies = list_update<Body>(bodies, k, fn(r: Body) -> Body {
+        return Body { ..r, x: r.x + 0.01 * r.vx, y: r.y + 0.01 * r.vy, z: r.z + 0.01 * r.vz }
+      })
       k = k + 1
     }
     step = step + 1

@@ -31,8 +31,10 @@ effects { io }
   }
   for i in list_range(0, updates) {
     const at = i % count
-    const a = accounts[at]
-    accounts = list_set<Account>(accounts, at, Account { ..a, balance: (a.balance + i) % modulus, history: list_push<I64>(a.history, i % 1000) })
+    const bump = i
+    accounts = list_update<Account>(accounts, at, fn(a: Account) -> Account {
+      return Account { ..a, balance: (a.balance + bump) % modulus, history: list_push<I64>(a.history, bump % 1000) }
+    })
   }
   var accounts_sum = 0
   for a in accounts {
