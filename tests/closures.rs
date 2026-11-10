@@ -129,7 +129,7 @@ fn errors_in_function_values() {
         ),
         // A function with effects does not fit where a pure one is expected.
         (
-            "function f() -> List<Unit>\neffects { io }\n{\n  return list_map<Text, Unit>([\"a\"], print)\n}\n",
+            "function apply(f: fn(Text) -> Unit, x: Text) -> Unit\n{\n  f(x)\n}\n\nfunction g() -> Unit\neffects { io }\n{\n  apply(print, \"a\")\n}\n",
             "TYP001",
         ),
         // Every path returns.

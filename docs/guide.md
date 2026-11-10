@@ -294,7 +294,8 @@ The clause can mix names and spreads: `effects { io, ..f, ..g }`. Inside the fun
 spread parameter. It cannot be returned, stored, or passed where a function type
 without `..` is expected (`TYP001`), and a function value written inside the function
 cannot call it (`EFF001`). A function with a spread parameter is not a function value
-(`TYP004`). A spread is not allowed in a function type or on a function value.
+(`TYP004`). `rift_search` with an `effect` matches the listed effects only, so it does
+not find a function whose clause is just `..f`. A spread is not allowed in a function type or on a function value.
 
 ## Statements
 

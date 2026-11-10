@@ -162,10 +162,7 @@ effects { io, clock }
   both([1], say, tick)
 }
 ";
-    assert_eq!(
-        error_codes(&[both, SAY, TICK, caller]),
-        Vec::<&str>::new()
-    );
+    assert_eq!(error_codes(&[both, SAY, TICK, caller]), Vec::<&str>::new());
 }
 
 #[test]
@@ -205,6 +202,15 @@ fn the_list_functions_have_the_effects_of_their_argument() {
         run(&[&main]),
         "1\n2\n3\nkeep\nkeep\nkeep\nfold\nfold\nfold\nany\nall\nall\nfind\nfind\n11\na\nb\ns\n"
     );
+}
+
+#[test]
+fn list_map_accepts_a_function_with_io_in_a_caller_with_io() {
+    let main = main_with("  const _ = list_map<Text, Unit>([\"a\"], print)");
+    assert_eq!(run(&[&main]), "a\n");
+    let caller =
+        "function caller() -> List<Unit>\n{\n  return list_map<Text, Unit>([\"a\"], print)\n}\n";
+    assert_eq!(error_codes(&[caller]), vec!["EFF001"]);
 }
 
 #[test]
@@ -473,9 +479,7 @@ fn formatting_an_effects_clause_with_a_spread_is_stable() {
     assert_eq!(format_file(&once), once);
     assert!(once.contains("effects { io, ..g }"), "{once}");
     assert!(
-        diags(&once)
-            .iter()
-            .all(|d| rift::diag::is_lint(d.code)),
+        diags(&once).iter().all(|d| rift::diag::is_lint(d.code)),
         "{:#?}",
         diags(&once)
     );
@@ -487,8 +491,7 @@ fn changing_a_helper_to_a_spread_rechecks_its_callers() {
     let quiet_def = QUIET;
     let plain = "function helper(f: fn(I64) -> Unit) -> Unit\neffects { io }\n{\n  f(1)\n}\n";
     let spread = "function helper(f: fn(I64) -> Unit) -> Unit\neffects { ..f }\n{\n  f(1)\n}\n";
-    let caller_io_quiet =
-        "function caller() -> Unit\neffects { io }\n{\n  helper(quiet)\n}\n";
+    let caller_io_quiet = "function caller() -> Unit\neffects { io }\n{\n  helper(quiet)\n}\n";
     let caller_quiet = "function caller() -> Unit\n{\n  helper(quiet)\n}\n";
     let caller_say = "function caller() -> Unit\n{\n  helper(say)\n}\n";
     let caller_io_say = "function caller() -> Unit\neffects { io }\n{\n  helper(say)\n}\n";
@@ -496,7 +499,10 @@ fn changing_a_helper_to_a_spread_rechecks_its_callers() {
     let src = module(&[plain, say_def, quiet_def, caller_io_quiet]);
     let mut ws = build(&[("t.rift", &src)]);
     let check = |ws: &rift::store::Workspace, expect: &[&str]| {
-        assert_eq!(normalized_with_repairs(ws), normalized_with_repairs(&cold_rebuild(ws)));
+        assert_eq!(
+            normalized_with_repairs(ws),
+            normalized_with_repairs(&cold_rebuild(ws))
+        );
         let found: Vec<_> = diags_of(ws)
             .iter()
             .map(|d| d.code)

@@ -715,7 +715,10 @@ impl<'a> Resolver<'a> {
                     .map(|(n, _)| format!("`{n}`"))
                     .collect();
                 if !fns.is_empty() {
-                    d = d.note(format!("parameters with a function type: {}", fns.join(", ")));
+                    d = d.note(format!(
+                        "parameters with a function type: {}",
+                        fns.join(", ")
+                    ));
                 }
                 self.err(d);
                 continue;
@@ -1605,10 +1608,9 @@ impl<'a> BodyCk<'a> {
             .map(|i| i.span.end)
             .max();
         let edit = match (f.effects_close, last_item) {
-            (_, Some(end)) => Edit::def(
-                Span::new(end as usize, end as usize),
-                format!(", {names}"),
-            ),
+            (_, Some(end)) => {
+                Edit::def(Span::new(end as usize, end as usize), format!(", {names}"))
+            }
             (Some(close), None) => Edit::def(
                 Span::new(close.start as usize, close.start as usize),
                 format!("{names} "),
