@@ -40,7 +40,7 @@ mod loops;
 mod mem;
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-pub use loops::{Loop, Loops};
+pub use loops::{Loop, Loops, loop_ends};
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
 pub use none::{Loop, Loops};

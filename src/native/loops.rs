@@ -57,25 +57,13 @@ impl Loops {
     /// Finds and compiles the number loops of a chunk. A loop that does not qualify,
     /// or that gets no executable memory, is left to the interpreter.
     pub fn build(code: &[Op], consts: &[Value]) -> Loops {
-        // Each loop start, with the backward jumps to it.
-        let mut ends: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for (j, op) in code.iter().enumerate() {
-            if let Op::Jump(t) = *op
-                && (t as usize) <= j
-            {
-                ends.entry(t as usize).or_default().push(j);
-            }
-        }
         let mut words = Vec::new();
         let mut found = Vec::new();
-        for (start, js) in ends {
-            // The longest range that qualifies.
-            for &end in js.iter().rev() {
-                if let Some((slots, code)) = compile(code, consts, start, end) {
-                    found.push((start, slots, words.len()));
-                    words.extend(code);
-                    break;
-                }
+        for end in loop_ends(code, consts) {
+            let start = backward_target(&code[end], end).expect("a loop ends with a jump back");
+            if let Some((slots, code)) = compile(code, consts, start, end) {
+                found.push((start, slots, words.len()));
+                words.extend(code);
             }
         }
         let Some(mem) = ExecMem::new(&words) else {
@@ -109,6 +97,33 @@ impl Loops {
             .ok()
             .map(|i| &self.loops[i])
     }
+}
+
+/// The target of `op` at position `at` when it is an unconditional backward jump.
+fn backward_target(op: &Op, at: usize) -> Option<usize> {
+    match *op {
+        Op::Jump(t) | Op::JumpNative(t) if (t as usize) <= at => Some(t as usize),
+        _ => None,
+    }
+}
+
+/// The position of the jump that closes each number loop of a chunk: for each loop
+/// start, the furthest backward jump to it whose range qualifies. This needs no
+/// executable memory; the compiler uses it to mark the jumps with `Op::JumpNative`.
+pub fn loop_ends(code: &[Op], consts: &[Value]) -> Vec<usize> {
+    let mut ends: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (j, op) in code.iter().enumerate() {
+        if let Some(t) = backward_target(op, j) {
+            ends.entry(t).or_default().push(j);
+        }
+    }
+    ends.into_iter()
+        .filter_map(|(start, js)| {
+            js.into_iter().rev().find(|&end| {
+                slot_kinds(&code[start..=end], consts).is_some_and(|k| k.len() <= MAX_SLOTS)
+            })
+        })
+        .collect()
 }
 
 fn const_kind(v: &Value) -> Option<Kind> {
@@ -168,7 +183,7 @@ fn slot_kinds(ops: &[Op], consts: &[Value]) -> Option<BTreeMap<u32, Kind>> {
                 moves.push((dst as u32, src));
                 true
             }
-            Op::Jump(_) => true,
+            Op::Jump(_) | Op::JumpNative(_) => true,
             _ => false,
         };
         if !ok {
@@ -302,7 +317,7 @@ fn assign_registers(
     // How many loops inside the range hold each instruction.
     let mut depth = vec![0u32; ops.len()];
     for (j, op) in ops.iter().enumerate() {
-        if let Op::Jump(t) = *op
+        if let Op::Jump(t) | Op::JumpNative(t) = *op
             && (t as usize) >= start
             && (t as usize) - start < j
         {
@@ -591,7 +606,8 @@ impl Gen<'_> {
                 let to = self.target(target as usize);
                 self.a.b_cond(unless_f64(rel), to);
             }
-            Op::Jump(t) => self.jump(k, t as usize),
+            // A nested loop's closing jump is a backward jump like any other here.
+            Op::Jump(t) | Op::JumpNative(t) => self.jump(k, t as usize),
             other => unreachable!("{other:?} is not in a number loop; `slot_kinds` checks"),
         }
     }

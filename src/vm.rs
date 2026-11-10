@@ -51,8 +51,6 @@ impl Default for Limits {
 /// What a run counted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Loop passes and calls, as the step limit counts them.
-    pub steps: u64,
     /// How many times the run entered native code.
     pub native_entries: u64,
 }
@@ -810,8 +808,12 @@ struct NativeRun {
 
 /// Runs the native loop of `chunk` that starts at `pc`, when there is one. `locals` are
 /// the frame's slots, and `budget` is how many more steps the run may count. Returns
-/// where the native code stopped and the steps it counted. Kept out of the interpreter
-/// loop so that loop stays as fast as before.
+/// where the native code stopped and the steps it counted. `None` when the loop has no
+/// native code, for example because there was no executable memory.
+///
+/// Native code never reads or writes a `Value`: the slots are copied into `run.words`
+/// as 64-bit words and the slots the loop can write are copied back. A slot holding
+/// anything but a number of its kind enters as 0.
 #[inline(never)]
 fn enter_native(
     chunk: &Chunk,
@@ -857,7 +859,7 @@ pub fn run(
     host: &mut dyn Host,
     limits: Limits,
 ) -> Result<Value, Trap> {
-    run_with_stats(ws, entry, args, host, limits).0
+    interpret(ws, entry, args, host, limits, &mut NativeRun::default())
 }
 
 /// Like `run`, and also returns what the run counted.
@@ -868,7 +870,12 @@ pub fn run_with_stats(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats) {
-    interpret(ws, entry, args, host, limits)
+    let mut native = NativeRun::default();
+    let result = interpret(ws, entry, args, host, limits, &mut native);
+    let stats = Stats {
+        native_entries: native.entries,
+    };
+    (result, stats)
 }
 
 fn interpret(
@@ -877,24 +884,22 @@ fn interpret(
     args: Vec<Value>,
     host: &mut dyn Host,
     limits: Limits,
-) -> (Result<Value, Trap>, Stats) {
-    let no_frames = |message: String| {
-        let trap = Trap {
-            message,
-            frames: Vec::new(),
-            omitted: 0,
-        };
-        (Err(trap), Stats::default())
+    native: &mut NativeRun,
+) -> Result<Value, Trap> {
+    let no_frames = |message: String| Trap {
+        message,
+        frames: Vec::new(),
+        omitted: 0,
     };
-    let Some(chunk) = ws.chunk_ref(entry) else {
-        return no_frames("the entry is not a function with a body".into());
-    };
+    let chunk = ws
+        .chunk_ref(entry)
+        .ok_or_else(|| no_frames("the entry is not a function with a body".into()))?;
     if args.len() != chunk.nparams as usize {
-        return no_frames(format!(
+        return Err(no_frames(format!(
             "the entry takes {} argument(s), but {} were given",
             chunk.nparams,
             args.len()
-        ));
+        )));
     }
     let mut stack: Vec<Value> = Vec::with_capacity(1024);
     stack.extend(args);
@@ -912,31 +917,28 @@ fn interpret(
     let mut chunks: Vec<Option<&Chunk>> = vec![None; ws.headers.len()];
     // The arguments of a prelude call, reused so a call does not allocate.
     let mut scratch: Vec<Value> = Vec::with_capacity(8);
-    let mut native = NativeRun::default();
     let max_steps = limits.max_steps.unwrap_or(u64::MAX);
+    macro_rules! fail {
+        ($msg:expr) => {
+            return Err(trap($msg, &cur, &frames))
+        };
+    }
     macro_rules! pop {
         () => {
             stack.pop().expect("the compiler keeps the stack balanced")
         };
     }
-    // The run ends at one place, after this loop, which returns what it counted.
-    let result = 'run: loop {
-        // Defined inside the loop so that it can name the loop's label.
-        macro_rules! fail {
-            ($msg:expr) => {
-                break 'run Err(trap($msg, &cur, &frames))
-            };
-        }
-        // Counts one step. A program runs without end only through a backward jump or a
-        // call, so those are the only places that count.
-        macro_rules! count_step {
-            () => {
-                steps += 1;
-                if steps > max_steps {
-                    fail!(format!("the program ran more than {max_steps} steps"));
-                }
-            };
-        }
+    // Counts one step. A program runs without end only through a backward jump or a
+    // call, so those are the only places that count.
+    macro_rules! count_step {
+        () => {
+            steps += 1;
+            if steps > max_steps {
+                fail!(format!("the program ran more than {max_steps} steps"));
+            }
+        };
+    }
+    loop {
         let op = cur.chunk.code[cur.pc];
         cur.pc += 1;
         match op {
@@ -1108,24 +1110,27 @@ fn interpret(
                 // jump to a later instruction.
                 if (t as usize) < cur.pc {
                     count_step!();
-                    cur.pc = t as usize;
-                    // The loop's first pass ran here; the rest run as native code when
-                    // the loop has it. Native code stops before any instruction that
-                    // would stop the program, and this loop then runs that instruction.
-                    if limits.native
-                        && let Some(exit) = enter_native(
-                            cur.chunk,
-                            cur.pc,
-                            &mut stack[cur.base..],
-                            &mut native,
-                            max_steps - steps,
-                        )
-                    {
-                        steps += exit.steps;
-                        cur.pc = exit.pc as usize;
-                    }
-                } else {
-                    cur.pc = t as usize;
+                }
+                cur.pc = t as usize;
+            }
+            // The backward jump that closes a number loop. The loop's first pass ran
+            // here; the rest run as native code when the loop has it. Native code stops
+            // before any instruction that would stop the program, and this loop then
+            // runs that instruction.
+            Op::JumpNative(t) => {
+                count_step!();
+                cur.pc = t as usize;
+                if limits.native
+                    && let Some(exit) = enter_native(
+                        cur.chunk,
+                        cur.pc,
+                        &mut stack[cur.base..],
+                        native,
+                        max_steps - steps,
+                    )
+                {
+                    steps += exit.steps;
+                    cur.pc = exit.pc as usize;
                 }
             }
             Op::JumpIfFalse(t) => {
@@ -1387,7 +1392,7 @@ fn interpret(
                         if let Err(m) = host.finish() {
                             fail!(m);
                         }
-                        break 'run Ok(v);
+                        return Ok(v);
                     }
                 }
             }
@@ -1472,12 +1477,7 @@ fn interpret(
                 stack.push(Value::Int(n as i64));
             }
         }
-    };
-    let stats = Stats {
-        steps,
-        native_entries: native.entries,
-    };
-    (result, stats)
+    }
 }
 
 /// The function to run: `spec` as `module.function`, or the only `main` outside the

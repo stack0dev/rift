@@ -905,7 +905,11 @@ fn the_loop_benchmark_compiles_to_a_jump_and_four_arithmetic_instructions() {
         .iter()
         .position(|op| matches!(op, Op::JumpUnlessI64L { .. }))
         .unwrap();
-    assert!(matches!(typed[test + 5], Op::Jump(_)), "{typed:#?}");
+    // Where native code exists, the jump back is `JumpNative`.
+    assert!(
+        matches!(typed[test + 5], Op::Jump(_) | Op::JumpNative(_)),
+        "{typed:#?}"
+    );
     let stack = code_of(LOOP, "main", false);
     assert_eq!(stack.iter().filter(is_typed).count(), 0);
 }

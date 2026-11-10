@@ -165,6 +165,9 @@ pub enum Op {
     /// Pops two texts and pushes how they order, by Unicode code point.
     CompareText(Rel),
     Jump(u32),
+    /// The backward `Jump` that closes a number loop: the interpreter runs the rest of
+    /// the loop as native code when it can. Emitted only where native code exists.
+    JumpNative(u32),
     JumpIfFalse(u32),
     JumpIfTrue(u32),
     Call {
@@ -561,8 +564,18 @@ impl<'a> Gen<'a> {
     }
 
     fn into_chunk(self, nparams: usize) -> Chunk {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        let mut code = self.code;
+        #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
+        let code = self.code;
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        for end in crate::native::loop_ends(&code, &self.consts) {
+            if let Op::Jump(t) = code[end] {
+                code[end] = Op::JumpNative(t);
+            }
+        }
         Chunk {
-            code: self.code,
+            code,
             spans: self.spans,
             consts: self.consts,
             messages: self.messages,
