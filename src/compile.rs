@@ -147,6 +147,10 @@ pub enum Op {
     Take(u32),
     Store(u32),
     Pop,
+    /// Drops every operand of the current frame and leaves the locals. A `?` that
+    /// returns through the `ensures` checks emits it, so the checks start with no
+    /// operands.
+    DropOperands,
     Dup,
     Add(Num),
     Sub(Num),
@@ -347,6 +351,9 @@ pub struct Chunk {
     /// The chunk's number loops as native code, built the first time a backward jump
     /// runs with native code on.
     pub native: std::sync::OnceLock<crate::native::Loops>,
+    /// How many operands are on the stack before each instruction, and the most at
+    /// any point. Computed when the chunk is built.
+    pub depths: crate::native::depth::Depths,
 }
 
 impl Chunk {
@@ -364,6 +371,7 @@ impl Chunk {
             lambdas: Vec::new(),
             examples: Vec::new(),
             native: std::sync::OnceLock::new(),
+            depths: crate::native::depth::Depths::default(),
         }
     }
 }
@@ -595,7 +603,7 @@ impl<'a> Gen<'a> {
                 code[end] = Op::JumpNative(t);
             }
         }
-        Chunk {
+        let mut chunk = Chunk {
             code,
             spans: self.spans,
             consts: self.consts,
@@ -605,7 +613,18 @@ impl<'a> Gen<'a> {
             nparams: nparams as u16,
             nlocals: self.nlocals,
             ..Chunk::empty(self.symbol)
-        }
+        };
+        // Depths that cannot be computed are a compiler bug, not a program error.
+        let text = self.text;
+        chunk.depths = crate::native::depth::depths(&chunk).unwrap_or_else(|m| {
+            panic!(
+                "the operand depths of symbol {} (`{}`) cannot be computed: {m}\n{:#?}",
+                self.symbol,
+                text.lines().next().unwrap_or(""),
+                chunk.code
+            )
+        });
+        chunk
     }
 
     /// Compiles a function value into its own chunk, then pushes its captures and
@@ -874,9 +893,19 @@ impl<'a> Gen<'a> {
 
     /// Returns the value on top of the stack, running `ensures` checks first.
     fn ret(&mut self, span: Span) {
+        self.ret_from(span, false);
+    }
+
+    /// Like `ret`. With `drop_operands`, the operands below the value are dropped
+    /// before the `ensures` checks, which must start with none. A plain `Return` drops
+    /// them itself.
+    fn ret_from(&mut self, span: Span, drop_operands: bool) {
         match self.result_slot {
             Some(slot) => {
                 self.emit(Op::Store(slot), span);
+                if drop_operands {
+                    self.emit(Op::DropOperands, span);
+                }
                 let j = self.emit(Op::Jump(0), span);
                 self.to_epilogue.push(j);
             }
@@ -1504,7 +1533,8 @@ impl<'a> Gen<'a> {
                 self.emit(Op::Dup, span);
                 self.emit(Op::TagIs(0), span);
                 let ok = self.emit(Op::JumpIfTrue(0), span);
-                self.ret(span);
+                // The operands of the unfinished expression are still on the stack.
+                self.ret_from(span, true);
                 let here = self.here();
                 self.patch(ok, here);
                 self.emit(Op::Payload(0), span);

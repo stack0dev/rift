@@ -958,6 +958,7 @@ fn interpret(
             Op::Pop => {
                 pop!();
             }
+            Op::DropOperands => stack.truncate(cur.base + cur.chunk.nlocals as usize),
             Op::Dup => {
                 let v = stack
                     .last()

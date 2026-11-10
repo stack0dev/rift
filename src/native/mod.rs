@@ -32,6 +32,8 @@ pub struct Exit {
     pub steps: u64,
 }
 
+pub mod depth;
+
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod arm64;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
