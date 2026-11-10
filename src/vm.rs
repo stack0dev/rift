@@ -2107,4 +2107,88 @@ function main() -> Result<I64, Text> {
         assert_eq!(result, Ok(Value::variant(1, vec![Value::text("too big")])));
         assert!(returns >= 5, "only {returns} returns ran");
     }
+
+    /// `main` calls `g`, which calls `f` in a loop until `f` divides by zero.
+    const THREE_DEEP: &str = "module t
+
+function f(x: I64) -> I64 {
+  return 100 / (x - 3)
+}
+
+function g(n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + f(i)
+    i = i + 1
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(g(3)))
+  print(text_of_int(g(5)))
+}
+";
+
+    /// Runs `t.main` of `src` in `native` mode, and returns the result, the output, and
+    /// the steps.
+    fn run_mode(src: &str, native: Native) -> (Result<Value, Trap>, String, u64) {
+        let ws = Workspace::build(vec![("t.rift".to_string(), src.to_string())], 1).0;
+        let entry = ws.lookup("t", "main").expect("the program defines t.main");
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let limits = Limits {
+            max_steps: None,
+            native,
+        };
+        let (result, stats) = run_with_stats(&ws, entry, Vec::new(), &mut host, limits);
+        drop(host);
+        (result, String::from_utf8(out).unwrap(), stats.steps)
+    }
+
+    /// With executable memory for only `n` mappings on this thread, the run gets code
+    /// for the first `n` chunks it enters and continues in the interpreter at the first
+    /// chunk without code. It ends as the interpreter's run does.
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[test]
+    fn a_run_without_executable_memory_continues_in_the_interpreter() {
+        let interpreted = run_mode(THREE_DEEP, Native::Off);
+        assert_eq!(interpreted.1, "-183\n");
+        assert_eq!(
+            interpreted.0.as_ref().unwrap_err().message,
+            "division by zero"
+        );
+        assert_eq!(interpreted.0.as_ref().unwrap_err().frames.len(), 3);
+        // 0: `run` finds no code for `main`. 1: `rt_call` finds none for `g`.
+        // 2: `rt_call` finds none for `f`. 3: every chunk has code.
+        for n in 0..=3 {
+            let _limit = native::limit_mappings(n);
+            assert_eq!(run_mode(THREE_DEEP, Native::Functions), interpreted, "{n}");
+        }
+    }
+
+    /// The same, when a function value inside a prelude function is the first chunk
+    /// without code.
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    #[test]
+    fn a_function_value_without_executable_memory_continues_in_the_interpreter() {
+        let src = "module t
+
+function main() -> Unit
+effects { io }
+{
+  const xs = list_map<I64, I64>([1, 2, 3], fn(x: I64) -> I64 { return x * 2 })
+  print(text_of_int(xs[0] + xs[1] + xs[2]))
+}
+";
+        let interpreted = run_mode(src, Native::Off);
+        assert_eq!(interpreted.1, "12\n");
+        for n in 0..=3 {
+            let _limit = native::limit_mappings(n);
+            assert_eq!(run_mode(src, Native::Functions), interpreted, "{n}");
+        }
+    }
 }

@@ -54,6 +54,8 @@ mod rt;
 pub use func::FuncCode;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use loops::{Loop, Loops, loop_ends};
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+pub(crate) use mem::tests::limit_mappings;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use rt::run_functions;
 

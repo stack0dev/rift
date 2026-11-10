@@ -624,7 +624,6 @@ fn panic_message(src: &str, native: Native) -> String {
 }
 
 #[test]
-#[ignore = "machine code for functions comes in a later commit"]
 fn a_panic_in_an_instruction_reaches_the_caller_of_the_run() {
     let direct = program(
         "function say(n: I64) -> Unit
