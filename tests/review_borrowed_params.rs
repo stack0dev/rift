@@ -331,7 +331,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn each_use_that_reads_a_parameter_borrows_it_and_each_use_that_keeps_or_changes_it_takes_it() {
     let ws = workspace(&[("t.rift", USES)]);
     let expected: [(&str, &[bool]); 31] = [
@@ -490,7 +489,6 @@ effects { io }
 const BOUNDARIES_OUTPUT: &str = "4 3\n3\n12\naaabc\ncaaa\n12\nsome\nb\na\nc\n15\n13\n";
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn borrowing_functions_reached_in_every_way_agree_in_every_mode() {
     let ws = workspace(&[("t.rift", BOUNDARIES)]);
     for name in ["weight", "less", "odd", "named"] {
@@ -520,7 +518,6 @@ fn borrowing_functions_reached_in_every_way_agree_in_every_mode() {
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn every_step_limit_from_1_to_300_agrees_on_borrowing_functions_and_leaks_nothing() {
     let ws = workspace(&[("t.rift", BOUNDARIES)]);
     let main = vm::find_entry(&ws, None).unwrap();
@@ -545,7 +542,6 @@ fn p(n: i64, t: &str) -> Value {
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn a_borrowing_function_as_the_entry_of_a_run_agrees_and_leaves_its_arguments_as_they_were() {
     let ws = workspace(&[("t.rift", BOUNDARIES)]);
     let weight = ws.lookup("t", "weight").unwrap();
@@ -601,7 +597,6 @@ fn checked(files: &[(&str, &str)], native: Native) -> String {
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn examples_and_laws_that_call_borrowing_functions_agree_in_every_mode_and_leak_nothing() {
     let files = [("t.rift", BOUNDARIES)];
     let off = checked(&files, Native::Off);
@@ -663,7 +658,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn one_value_passed_twice_to_one_call_agrees_in_every_combination_of_borrowed_and_taken() {
     let ws = workspace(&[("t.rift", TWICE)]);
     assert_eq!(borrowed(&ws, "both"), [true, true]);
@@ -751,7 +745,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn an_error_or_the_depth_limit_inside_a_borrowing_callee_gives_the_same_trace_and_leaks_nothing() {
     for (src, message) in [(STOPS, "division by zero"), (DEPTH, "stack overflow")] {
         let ws = workspace(&[("t.rift", src)]);
@@ -822,7 +815,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn a_walk_that_passes_parts_on_through_fifty_thousand_calls_agrees_and_leaks_nothing() {
     let ws = workspace(&[("t.rift", CHAIN)]);
     assert_eq!(borrowed(&ws, "sum"), [true]);
@@ -879,7 +871,6 @@ fn many_args() -> (Value, Value) {
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn a_million_calls_of_a_borrowing_function_leave_the_counts_where_they_started() {
     let ws = workspace(&[("t.rift", MANY)]);
     assert_eq!(borrowed(&ws, "calls"), [true]);
@@ -901,7 +892,6 @@ fn a_million_calls_of_a_borrowing_function_leave_the_counts_where_they_started()
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn two_threads_that_call_a_borrowing_function_on_a_shared_value_agree_with_one_thread() {
     let ws = workspace(&[("t.rift", MANY)]);
     let entry = ws.lookup("t", "calls").unwrap();
@@ -957,7 +947,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn an_edit_that_makes_a_callee_store_its_parameter_rebuilds_its_callers() {
     let mut ws = workspace(&[("t.rift", EDITED)]);
     let caller = ws.lookup("t", "caller").unwrap();
@@ -1032,7 +1021,6 @@ function bump(xs: List<I64>, n: I64) -> List<I64> {
 "#;
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn a_list_read_by_a_borrowing_function_and_then_set_changes_in_place() {
     let ws = workspace(&[("t.rift", IN_PLACE)]);
     assert_eq!(borrowed(&ws, "total"), [true]);
@@ -1241,7 +1229,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn generated_programs_whose_helpers_borrow_return_parts_or_store_agree_in_tir_and_typed_mode() {
     let m = Modes {
         base: Native::Tir,
@@ -1279,7 +1266,6 @@ fn generated_programs_whose_helpers_borrow_return_parts_or_store_agree_in_tir_an
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn generated_programs_whose_helpers_borrow_return_parts_or_store_agree_with_bytecode() {
     let mut rng = Rng(SEED ^ 0x68);
     for n in 0..2000 {
@@ -1291,7 +1277,6 @@ fn generated_programs_whose_helpers_borrow_return_parts_or_store_agree_with_byte
 }
 
 #[test]
-#[ignore = "functions borrow their parameters from a later commit"]
 fn generated_programs_whose_helpers_borrow_leak_nothing() {
     let mut rng = Rng(SEED ^ 0x68);
     for n in 0..100 {

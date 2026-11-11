@@ -16,7 +16,10 @@
 //! it drops, and it drops that definition's units and then every unit that names a
 //! dropped function, until none is left (`State::callers`). A unit is only ever generated
 //! against code that is in the store, so after `forget` no unit in the store holds the
-//! address of dropped code. Dropping needs `&mut Workspace`, so no run is in progress
+//! address of dropped code. A typed form also follows which parameters its callees borrow
+//! (`tir::Lending`, plan 068), which an edit of another definition can change: then
+//! `Workspace::drop_code` drops each typed form that read such an answer and calls
+//! `forget` for it, so no unit passes an argument other than as its callee takes it. Dropping needs `&mut Workspace`, so no run is in progress
 //! then. Answers (`tir::Answers`) may be dropped more often than this rule drops code;
 //! that only decides them again.
 //!

@@ -458,11 +458,13 @@ extern "C" fn rt_f64_rem(a: f64, b: f64) -> f64 {
 /// one call name the same slot, except two operands that borrow.
 ///
 /// A borrowed slot (`typed::Frame`) holds the 16 bytes of a value that its holder keeps
-/// alive, with no reference of its own. The code passes one only to an operand that
-/// borrows, after the `Borrow` that wrote it, and the borrow rule that `tir::verify`
-/// checks keeps the holder holding the value until then: so `borrow` reads a valid
-/// `Value` there, and no runtime function takes from it, drops it, or keeps a reference
-/// it did not add. `rt_borrow_index` writes one, after the code writes `Unit` there.
+/// alive, with no reference of its own, or, for a parameter the function borrows, that
+/// its caller keeps (plan 068). The code passes one only to an operand that borrows,
+/// after the `Borrow` or the prologue that wrote it, and the borrow rule that
+/// `tir::verify` checks keeps the holder or the caller holding the value until then: so
+/// `borrow` reads a valid `Value` there, and no runtime function takes from it, drops it,
+/// or keeps a reference it did not add. `rt_borrow_index` writes one, after the code
+/// writes `Unit` there.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug)]
 pub struct SlotPtr(*mut Value);
@@ -1040,6 +1042,25 @@ unsafe extern "C" fn rt_check_borrow(
     done.is_none() as u64
 }
 
+/// Checks, in a debug build, a parameter that the function borrows (plan 068), at `value`,
+/// which holds the 16 bytes of its caller's value with no reference of its own: that the
+/// caller's value is still alive, its count at least 1. Returns 0, or 1 after a panic,
+/// which a failed check is.
+unsafe extern "C" fn rt_check_lent(raw: *mut RawContext, value: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `value` is a borrowed slot (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            if let Some(count) = value.borrow().count() {
+                assert!(
+                    count >= 1,
+                    "a borrowed parameter is read after it was freed"
+                );
+            }
+        })
+    };
+    done.is_none() as u64
+}
+
 /// Stops the process: inline code added a reference to a count above `isize::MAX`, which
 /// `Thin::clone` and `Items::clone` stop the process for too.
 extern "C" fn rt_count_overflow() -> ! {
@@ -1575,6 +1596,10 @@ pub fn check_borrow_address() -> u64 {
     rt_check_borrow as *const () as u64
 }
 
+pub fn check_lent_address() -> u64 {
+    rt_check_lent as *const () as u64
+}
+
 pub fn borrow_index_address() -> u64 {
     rt_borrow_index as *const () as u64
 }
@@ -1699,7 +1724,8 @@ unsafe fn call(enter: TypedEnter, at: *const u8, cx: &mut Context, stack: &mut S
 
 /// Calls the code of `code`, whose form is `f`, with `args`, one value per parameter, on
 /// `stack`, and returns the result. The function takes each owned argument and leaves
-/// `Unit` in its place. The caller has counted the step of this call and checked its
+/// `Unit` in its place, but for those of the parameters it borrows (`Func::borrows`),
+/// which stay in `args` for the caller to drop. The caller has counted the step of this call and checked its
 /// nesting, as for the typed interpreter (`tir::run::Interpreter::call`); the counters
 /// carry in and back out the same way. `entries` grows by the calls that entered a graph
 /// of number functions from a function whose graph holds owned values.

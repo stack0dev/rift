@@ -212,9 +212,38 @@ function keep_captured(ps: List<P>) -> I64 {
   return f(1)
 }
 
-/// Passed to a call, which takes it: the copy is kept.
+/// Passed to a call of a function that borrows it (plan 068): borrowed.
 function keep_called(ps: List<P>) -> I64 {
   return weight(ps[1])
+}
+
+function stored(p: P) -> List<P> {
+  return [p]
+}
+
+function stash(s: S) -> List<S> {
+  return [s]
+}
+
+/// Passed to a call, which takes it: the copy is kept.
+function keep_called_by_a_taker(ps: List<P>) -> I64 {
+  return list_length<P>(stored(ps[1]))
+}
+
+/// The case is passed on to a function that takes it, before the last read of its value.
+function keep_case_after_a_taker(s: S) -> I64 {
+  return match s {
+    S.A => 0
+    S.B(n, q) => list_length<S>(stash(s)) * 100 + q.n
+  }
+}
+
+/// A chain: `ps[0]` is borrowed, but `ps` is taken by a list before the last read of its
+/// field, so the field keeps its copy.
+function keep_chain_after_a_taker(ps: List<P>) -> I64 {
+  const q = ps[0].q
+  const n = list_length<List<P>>([ps])
+  return q.n * 1000 + n
 }
 
 /// The holder is written in place by `list_set` before the last read: the copy is kept,
@@ -332,22 +361,27 @@ fn reads_of(ws: &Workspace, name: &str) -> (usize, usize, String) {
 #[test]
 fn the_printed_form_shows_which_reads_are_borrowed_and_which_keep_their_copy() {
     let ws = workspace(&[("t.rift", READS)]);
-    let expected: [(&str, usize, usize); 16] = [
+    // `weight`, `weigh_case`, and `total` borrow their parameters (plan 068), so a read
+    // passed to them is borrowed too.
+    let expected: [(&str, usize, usize); 19] = [
         ("read_index", 2, 0),
         ("read_for", 2, 0),
         ("read_field", 2, 0),
         ("read_case", 1, 0),
-        ("read_across_a_call", 2, 1),
+        ("read_across_a_call", 3, 0),
         ("keep_returned", 0, 1),
         ("keep_stored", 0, 2),
         ("keep_captured", 0, 1),
-        ("keep_called", 0, 1),
+        ("keep_called", 1, 0),
+        ("keep_called_by_a_taker", 0, 1),
         ("keep_after_set", 1, 2),
         ("keep_after_update", 1, 1),
         ("keep_after_call", 1, 1),
         ("keep_field_after_update", 1, 1),
-        ("keep_case_after_call", 0, 1),
-        ("keep_chain_after_call", 1, 1),
+        ("keep_case_after_call", 1, 0),
+        ("keep_case_after_a_taker", 0, 1),
+        ("keep_chain_after_call", 2, 0),
+        ("keep_chain_after_a_taker", 1, 1),
         ("weight", 1, 0),
     ];
     for (name, borrowed, copied) in expected {

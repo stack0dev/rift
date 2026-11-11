@@ -88,18 +88,44 @@ pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     Ok(func)
 }
 
-/// The typed form of definition `id` from `func`, the form `lower_body` built: the
-/// borrowed reads of the borrow rule and the `Dup` and `Drop` instructions of the
-/// ownership rule, checked by `verify`. No form borrows a parameter yet: the answers of
-/// `Workspace::lent` are decided, but the calls do not follow them.
+/// The typed form of definition `id` from `func`, the form `lower_body` built: each form
+/// gets the parameters it borrows, and each call the positions its callee borrows, from
+/// the workspace's answers (`Workspace::lent`); then the borrowed reads of the borrow
+/// rule and the `Dup` and `Drop` instructions of the ownership rule, checked by `verify`.
 ///
 /// Panics when `verify` rejects a form: that is a bug in this lowering.
-pub fn finish(_ws: &Workspace, _id: SymbolId, mut func: Func) -> Func {
+pub fn finish(ws: &Workspace, id: SymbolId, mut func: Func) -> Func {
+    let own = ws.lent(id, id);
+    let at = |k: usize| own.get(k).copied().unwrap_or(Borrows::NONE);
+    func.borrows = at(0);
+    for (k, l) in func.lambdas.iter_mut().enumerate() {
+        l.borrows = at(k + 1);
+    }
+    let lambdas: Vec<Borrows> = func.lambdas.iter().map(|l| l.borrows).collect();
+    give_calls(ws, id, &mut func, &lambdas);
+    for l in &mut func.lambdas {
+        give_calls(ws, id, l, &lambdas);
+    }
     complete(&mut func);
     for l in func.lambdas.iter_mut().filter(|l| l.has_code()) {
         complete(l);
     }
     func
+}
+
+/// Gives each call of `f` the positions its callee borrows: a function's from the
+/// workspace's answers, which the typed form of `reader` then follows, and function value
+/// `k`'s from `lambdas[k]`.
+fn give_calls(ws: &Workspace, reader: SymbolId, f: &mut Func, lambdas: &[Borrows]) {
+    for inst in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        match &mut inst.op {
+            Op::Call { func, borrows, .. } => {
+                *borrows = ws.lent(*func, reader).first().copied().unwrap_or_default();
+            }
+            Op::CallLambda { index, borrows, .. } => *borrows = lambdas[*index as usize],
+            _ => {}
+        }
+    }
 }
 
 /// Marks the borrowed reads of `func`, inserts the `Dup` and `Drop` instructions of the
@@ -233,9 +259,16 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
     let made = l.made_lambdas(first_line_lambda);
     let (callees, externs) = (l.callees, l.externs);
     let mut owner = owner.clone();
+    // The lines and the function values written in them borrow no parameter: a check runs
+    // a line as an entry, which takes its arguments, and calls their function values
+    // through `CallValue`.
+    let lambdas: Vec<Borrows> = (owner.lambdas.iter().map(|l| l.borrows))
+        .chain(made.iter().map(|_| Borrows::NONE))
+        .collect();
     for mut lambda in made {
         lambda.callees = callees.clone();
         lambda.externs = externs.clone();
+        give_calls(ws, id, &mut lambda, &lambdas);
         if lambda.has_code() {
             complete(&mut lambda);
         }
@@ -246,6 +279,7 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
         for form in std::iter::once(&mut line.test).chain(sides) {
             form.callees = callees.clone();
             form.externs = externs.clone();
+            give_calls(ws, id, form, &lambdas);
             complete(form);
         }
     }

@@ -49,7 +49,12 @@
 //! before `FnGen::list_header`. A borrowed value (`Op::Borrow`) is the 16 bytes of a
 //! field, a case value, or an element of a list of values, copied with no reference to a
 //! slot that the prologue does not write and a stop does not drop (`Frame`); its holder
-//! keeps it alive by the borrow rule of `tir`. Every other instruction on lists,
+//! keeps it alive by the borrow rule of `tir`. A parameter the function borrows (plan 068)
+//! comes as the address of the caller's slot, as an owned argument does, and the
+//! prologue copies its 16 bytes to a borrowed slot and leaves the caller's slot as it is;
+//! the caller still owns the value and gives it up after the call, or as it unwinds after
+//! a stop. A value entry owns the arguments and captures its target borrows and gives
+//! them up after the target returns (`give_up`). Every other instruction on lists,
 //! records, and cases, value comparisons, the `Err` path, function values, and the take
 //! and put instructions of `map_update` call a runtime function.
 //!
@@ -949,11 +954,14 @@ pub(super) fn value_entry_bytes(captures: u32) -> u32 {
 /// It takes the function value and copies its captures into its own slots
 /// (`rt_captures`), then passes each argument and capture as the target's normal code
 /// takes it: a number unboxed into its register, which leaves `Unit` in its slot, and an
-/// owned value as the address of its slot, which the target's prologue empties. So the
-/// caller's area and the entry's slots hold `Unit` when the target starts. After the
-/// call it boxes a number result into the result slot. It counts no step and no call:
-/// the caller did. When the target stops, it drops its slots and returns, and the
-/// caller adds the frame of the call, as for `Op::Call`.
+/// owned value as the address of its slot, which the target's prologue empties, or, for a
+/// parameter the target borrows (`Func::borrows`), leaves as it is. So the caller's area
+/// and the entry's slots hold `Unit` when the target starts, but for the values the
+/// target borrows, which the entry owns for the call. After the call it boxes a number
+/// result into the result slot and drops those values (`rt_drop_slots`), so the area and
+/// its slots hold `Unit` again. It counts no step and no call: the caller did. When the
+/// target stops, it drops its slots and returns, and the caller drops its area with its
+/// frame and adds the frame of the call, as for `Op::Call`.
 fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures: u32) {
     let slot = layout::SIZE as u32;
     let declared = target.params.len() - captures as usize;
@@ -1031,6 +1039,15 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
         // The result slot holds `Unit` already, or the target wrote its result there.
         Kind::Unit | Kind::Value => {}
     }
+    // The values the target borrowed, which the entry owns.
+    for i in (0..target.params.len()).filter(|&i| target.borrows.has(i)) {
+        if i < declared {
+            a.ldr_x(SCRATCH, SP, area_word);
+            give_up(a, SCRATCH, i as u32 * slot);
+        } else {
+            give_up(a, SP, (i - declared) as u32 * slot);
+        }
+    }
     a.b(epilogue);
     a.bind(stopped);
     if captures > 0 {
@@ -1045,6 +1062,55 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
     a.sub_imm(SP, FP, 0);
     a.pop_x(FP, LR);
     a.ret();
+}
+
+/// Gives up the value in the 16-byte slot at `base + at` and leaves `Unit` there, as
+/// `FnGen::count_down` does: inline for a value without a pointer, a case without values,
+/// the empty list, and a count above 1, and through `rt_drop_slots` for the last
+/// reference, a map, and a function value. Uses `T0` to `T3`, and the slow path changes
+/// the registers a call may change, so a `base` other than `SP` is loaded again after.
+fn give_up(a: &mut Asm, base: X, at: u32) {
+    let (unit, sub, other, retry, slow, done) = (
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+    );
+    a.ldrb(T3, base, at + layout::TAG as u32);
+    a.cmp_imm(T3, PLAIN_TAG as u32);
+    a.b_cond(Cond::Ls, unit);
+    a.ldr_x(T2, base, at / 8 + PAYLOAD_WORD);
+    a.cmp_imm(T3, layout::TAG_VARIANT as u32);
+    a.b_cond(Cond::Lo, sub);
+    a.b_cond(Cond::Ne, other);
+    a.cbz(T2, unit);
+    a.b(sub);
+    a.bind(other);
+    a.cmp_imm(T3, layout::TAG_LIST as u32);
+    a.b_cond(Cond::Ne, slow);
+    a.ldrb(T0, T2, layout::LIST_KIND as u32);
+    a.cmp_imm(T0, layout::KIND_EMPTY as u32);
+    a.b_cond(Cond::Eq, unit);
+    a.bind(sub);
+    a.bind(retry);
+    a.ldxr(T0, T2);
+    a.cmp_imm(T0, 1);
+    a.b_cond(Cond::Eq, slow);
+    a.sub_imm(T0, T0, 1);
+    a.stlxr(T1, T0, T2);
+    a.cbnz(T1, retry);
+    a.bind(unit);
+    a.str_x(XZR, base, at / 8 + TAG_WORD);
+    a.b(done);
+    a.bind(slow);
+    a.mov(X(0), CONTEXT);
+    a.add_imm(X(1), base, at);
+    a.mov_imm(X(2), 1);
+    a.mov_imm(TARGET, typed_rt::drop_slots_address());
+    a.blr(TARGET);
+    a.bind(done);
 }
 
 /// Code after the function's blocks, reached rarely.
@@ -1646,12 +1712,24 @@ impl<'g> FnGen<'g> {
                     let to = self.owned(p);
                     self.take_value((X(r), 0), (SP, to));
                 }
+                // A parameter the function borrows: its 16 bytes, which the caller's slot
+                // keeps, with no reference added.
+                (Some(Loc::X(r)), Some(Loc::Borrowed(_))) => {
+                    let to = self.owned(p);
+                    self.copy_value((X(r), 0), (SP, to));
+                }
                 (Some(reg), Some(place)) => moves.push((reg, place)),
                 (None, _) => {}
                 (Some(_), None) => unreachable!("a value that is not Unit has a place"),
             }
         }
         regs::emit_all(self.a, &moves);
+        if cfg!(debug_assertions) {
+            let lent: Vec<Val> = self.f.borrowed_params().collect();
+            for p in lent {
+                self.check_borrowed(p);
+            }
+        }
     }
 
     /// Restores what the prologue saved and returns.
@@ -2350,7 +2428,9 @@ impl<'g> FnGen<'g> {
 
     /// In a debug build, calls `rt_check_borrow` on borrowed value `v` and its holder, and
     /// on each borrowed holder up to the root: the holder still holds the value at the
-    /// same address, and its count is at least 1.
+    /// same address, and its count is at least 1. A root that is a parameter the function
+    /// borrows has no holder in the frame: `rt_check_lent` checks that its count is at
+    /// least 1.
     fn check_borrowed(&mut self, mut v: Val) {
         if !cfg!(debug_assertions) {
             return;
@@ -2369,6 +2449,10 @@ impl<'g> FnGen<'g> {
             ];
             self.debug_check(typed_rt::check_borrow_address(), &args);
             v = holder;
+        }
+        if self.f.borrowed_params().any(|p| p == v) {
+            let args = [Arg::Slot(self.owned(v))];
+            self.debug_check(typed_rt::check_lent_address(), &args);
         }
     }
 
@@ -3354,7 +3438,9 @@ impl<'g> FnGen<'g> {
     /// of this function's definition where it is written, `(symbol, Some(i))`
     /// (`Op::CallLambda`), whose code is an item of the same unit and so of the same
     /// batch. Each owned argument goes as the address of its slot, which the callee
-    /// empties, and an owned result comes back in the slot whose address is in `x8`.
+    /// empties, or, at a position the callee borrows, copies and leaves as it is; a
+    /// borrowed value goes as the address of its borrowed slot. An owned result comes back
+    /// in the slot whose address is in `x8`.
     fn call(&mut self, span: crate::span::Span, dst: Option<Val>, callee: Key, args: &[Val]) {
         let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
         self.a.cbz(CALLS, nesting);
@@ -3372,7 +3458,9 @@ impl<'g> FnGen<'g> {
         let mut addresses = Vec::new();
         for (&v, reg) in args.iter().zip(arg_regs(&kinds)) {
             match (reg, self.loc(v)) {
-                (Some(Loc::X(r)), Some(Loc::Owned(_))) => addresses.push((X(r), self.owned(v))),
+                (Some(Loc::X(r)), Some(Loc::Owned(_) | Loc::Borrowed(_))) => {
+                    addresses.push((X(r), self.owned(v)));
+                }
                 (Some(reg), Some(place)) => moves.push((place, reg)),
                 (None, _) => {}
                 (Some(_), None) => unreachable!("a value that is not Unit has a place"),
@@ -3625,8 +3713,9 @@ function fib(n: I64) -> I64 {
     /// print the same text for the same code.
     fn named_words(words: &[u32]) -> Vec<String> {
         use typed_rt::*;
-        let names: [(u64, &str); 40] = [
+        let names: [(u64, &str); 41] = [
             (check_borrow_address(), "check_borrow"),
+            (check_lent_address(), "check_lent"),
             (borrow_index_address(), "borrow_index"),
             (stop_address(), "stop"),
             (check_part_address(), "check_part"),
@@ -3850,8 +3939,9 @@ function fib(n: I64) -> I64 {
     /// `mov` to `TARGET` is the call of a value entry.
     fn runtime_calls(words: &[u32]) -> Vec<&'static str> {
         use typed_rt::*;
-        let names: [(u64, &str); 40] = [
+        let names: [(u64, &str); 41] = [
             (check_borrow_address(), "check_borrow"),
+            (check_lent_address(), "check_lent"),
             (borrow_index_address(), "borrow_index"),
             (value_target_address(), "value_target"),
             (check_part_address(), "check_part"),
@@ -4139,6 +4229,81 @@ function fib(n: I64) -> I64 {
         assert_eq!(steps.3, 3, "{counts:?}");
     }
 
+    /// `trees.check` borrows its tree (plan 068): it reads each node's tag and parts and
+    /// passes the parts on borrowed, so its code adds no reference and gives none up, and
+    /// copies its parameter's 16 bytes in its prologue. Printed for `clang -c` and
+    /// `otool -tv`: `cargo test --release --lib the_walk_of_trees -- --nocapture`.
+    #[test]
+    fn the_walk_of_trees_changes_no_count() {
+        let path = format!("{}/bench/lang/rift/trees.rift", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (ws, _) = Workspace::build(vec![("trees.rift".into(), text)], 1);
+        let check = ws.lookup("trees", "check").unwrap();
+        let f = ws.typed(check).unwrap();
+        assert!(f.borrows.has(0), "{f}");
+        let g = generate(&[f], &[], false).expect("`check` has machine code");
+        let words = &g.words[g.funcs[&(check, None)].word..];
+        for w in words {
+            println!("  .inst 0x{w:08x}");
+        }
+        assert_eq!(words.iter().filter(|&&w| is_ldadd(w)).count(), 0);
+        assert_eq!(words.iter().filter(|&&w| is_ldxr(w)).count(), 0);
+        let calls = runtime_calls(words);
+        let allowed = ["stop", "frame", "check_part", "check_borrow", "check_lent"];
+        assert!(calls.iter().all(|c| allowed.contains(c)), "{calls:?}");
+    }
+
+    /// A loop that calls functions that borrow their parameter, with the parameter and a
+    /// part of it, adds no reference and gives none up.
+    #[test]
+    fn a_loop_that_calls_borrowing_functions_changes_no_count() {
+        let src = "module t
+
+type Q = record {
+  n: I64
+  t: Text
+}
+
+type P = record {
+  n: I64
+  q: Q
+}
+
+function weight(p: P) -> I64 {
+  return p.n + p.q.n
+}
+
+function name_length(q: Q) -> I64 {
+  if q.t == \"x\" {
+    return 1
+  }
+  return 2
+}
+
+function calls(p: P, n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + weight(p) + name_length(p.q)
+    i = i + 1
+  }
+  return total
+}
+";
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+        let calls = ws.lookup("t", "calls").unwrap();
+        let graph = crate::tir::Qualified::new(&ws).graph(calls);
+        assert!(graph.iter().all(|f| f.borrows.has(0)), "{}", graph[0]);
+        let g = generate(&graph, &[], false).expect("`calls` has machine code");
+        let words = &g.words[g.funcs[&(calls, None)].word..];
+        let found = loops(words);
+        assert_eq!(found.len(), 1);
+        let l = found[0];
+        assert_eq!(l.iter().filter(|&&w| is_bl(w)).count(), 2, "{l:x?}");
+        assert_eq!(l.iter().filter(|&&w| is_ldadd(w)).count(), 0, "{l:x?}");
+        assert_eq!(l.iter().filter(|&&w| is_ldxr(w)).count(), 0, "{l:x?}");
+    }
+
     /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_code_of_fib -- --nocapture`.
     #[test]
@@ -4374,11 +4539,13 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             &mut entries,
             outside,
         );
-        // The function took every owned argument.
-        assert!(args.iter().all(|v| !matches!(
-            v,
-            Value::Text(_) | Value::List(_) | Value::Record(_) | Value::Variant(..)
-        )));
+        // The function took every owned argument but those it borrows, which stay here.
+        let borrows = graph[0].borrows;
+        assert!(args.iter().enumerate().all(|(i, v)| borrows.has(i)
+            || !matches!(
+                v,
+                Value::Text(_) | Value::List(_) | Value::Record(_) | Value::Variant(..)
+            )));
         (r, error_path)
     }
 
@@ -5849,10 +6016,12 @@ function advance(xs: List<F64>, vs: List<F64>) -> List<F64> {
                 !l.iter().any(|&w| is_bl(w)),
                 "a loop calls a function: {l:x?}"
             );
-            // A debug build checks what the inline code found.
+            // A debug build checks what the inline code found, and that a list a function
+            // borrows is still alive.
             let calls = runtime_calls(l);
             if cfg!(debug_assertions) {
-                assert!(calls.iter().all(|&c| c == "check_list"), "{calls:?}");
+                let checks = ["check_list", "check_lent"];
+                assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
             } else {
                 assert_eq!(calls, Vec::<&str>::new());
                 assert!(!l.iter().any(|&w| is_blr(w)), "a loop calls: {l:x?}");
@@ -6269,11 +6438,18 @@ function move(ps: List<P>, steps: I64) -> List<P> {
     #[test]
     fn loops_over_a_list_of_records_read_take_and_put_without_a_runtime_call() {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), LIST_LOOPS.into())], 1);
-        let checks = ["check_list", "check_part", "check_count", "check_borrow"];
-        // The `while` loop and the `for` loop, and the jump back to the return after the
-        // drop of the list, which `loops` counts too.
+        let checks = [
+            "check_list",
+            "check_part",
+            "check_count",
+            "check_borrow",
+            "check_lent",
+        ];
+        // The `while` loop and the `for` loop. `run` borrows its list (plan 068), so it
+        // does not drop it before it returns.
         let (run, reads) = list_loops(&ws, "run", 0);
-        assert_eq!(reads.len(), 3);
+        assert!(run.borrows.has(0), "{run}");
+        assert_eq!(reads.len(), 2);
         for calls in &reads {
             if cfg!(debug_assertions) {
                 assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
