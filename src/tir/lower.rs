@@ -45,7 +45,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{
-    Block, BlockId, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Target, Tests, Val,
+    Block, BlockId, Borrows, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Target,
+    Tests, Val,
 };
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
@@ -558,6 +559,7 @@ impl<'a> Lowerer<'a> {
             symbol: self.symbol,
             name,
             params,
+            borrows: Borrows::NONE,
             ret,
             kinds: self.kinds,
             blocks: self
@@ -686,7 +688,15 @@ impl<'a> Lowerer<'a> {
             vals.push(self.unboxed(a, k, span));
         }
         vals.extend(captures);
-        let v = self.value(Op::CallLambda { index, args: vals }, ret, span);
+        let v = self.value(
+            Op::CallLambda {
+                index,
+                args: vals,
+                borrows: Borrows::NONE,
+            },
+            ret,
+            span,
+        );
         self.boxed(v, span)
     }
 
@@ -733,6 +743,7 @@ impl<'a> Lowerer<'a> {
             symbol: self.symbol,
             name: name.into(),
             params: (0..kinds.len() as u32).map(Val).collect(),
+            borrows: Borrows::NONE,
             ret,
             kinds: kinds.clone(),
             blocks: Vec::new(),
@@ -2101,7 +2112,11 @@ impl<'a> Lowerer<'a> {
             }
             self.emit(Op::Step, None, span);
             self.add_callee(func);
-            let op = Op::Call { func, args: vals };
+            let op = Op::Call {
+                func,
+                args: vals,
+                borrows: Borrows::NONE,
+            };
             return match kind_of(self.ws, &sig.ret) {
                 Some(Kind::Value) => {
                     let v = self.value(op, Kind::Value, span);
@@ -2272,6 +2287,7 @@ impl<'a> Lowerer<'a> {
                 Op::Call {
                     func: get_or,
                     args: vec![map, key, default],
+                    borrows: Borrows::NONE,
                 },
                 Kind::Value,
                 span,

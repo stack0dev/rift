@@ -1208,7 +1208,9 @@ fn translate<'f>(
                         message: code.messages.len() as u32 - 1,
                     }
                 }
-                Op::Call { func: callee, args } => {
+                Op::Call {
+                    func: callee, args, ..
+                } => {
                     code.calls.push(CallSite {
                         callee: index[callee],
                         args: args.iter().map(|a| places[a.0 as usize]).collect(),
@@ -1220,7 +1222,7 @@ fn translate<'f>(
                 // A call of a function value whose code is known runs as a call of a
                 // function: the same nesting check, depth, and frame as `CallValue`. A
                 // function value's graph is its definition's, so the call enters none.
-                Op::CallLambda { index: i, args } => {
+                Op::CallLambda { index: i, args, .. } => {
                     code.calls.push(CallSite {
                         callee: lambdas.codes[(*i - lambdas.first) as usize],
                         args: args.iter().map(|a| places[a.0 as usize]).collect(),

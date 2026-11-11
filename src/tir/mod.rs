@@ -27,13 +27,22 @@
 //! (`bodies[i].q`). A borrowed value is used only by the instructions of
 //! `Op::reads_borrowed`, which read their operands and write none, and never by a block
 //! end. Each use is reached from the `Borrow` only along paths on which its root is not
-//! taken (any take of the ownership table: a `Drop`, a call's argument, a value stored in
-//! a list, record, case, or function value, a jump's argument, a return) and not written
-//! in place (`Use::Write`: `TakeField`, `ListTakeAt`, `MapTakeAt`). Every owned value of
-//! a function, its parameters too, is owned by its frame: a call takes its arguments, so
-//! a root never depends on what a caller keeps. `borrow` marks the reads that follow the
-//! rule before `own` runs, `verify` checks it, and machine code trusts it: a mistake is a
-//! use after free.
+//! taken (any take of the ownership table: a `Drop`, a call's argument at a position the
+//! callee takes, a value stored in a list, record, case, or function value, a jump's
+//! argument, a return) and not written in place (`Use::Write`: `TakeField`, `ListTakeAt`,
+//! `MapTakeAt`). `borrow` marks the reads that follow the rule before `own` runs, `verify`
+//! checks it, and machine code trusts it: a mistake is a use after free.
+//!
+//! Borrowed parameters (plan 068): a function borrows a parameter (`Func::borrows`) when
+//! every use of it in the form is a read of `Op::reads_borrowed` or an argument at a
+//! position its callee borrows (`lend`). A call passes such an argument without giving it
+//! up (`Op::Call::borrows`), and the caller still owns it after the call. In the callee
+//! the parameter is a borrowed value with no root in the frame: it is valid for the whole
+//! call, because the caller does not run until the call returns, and no other argument
+//! of the same call takes the caller's root (`verify`). Every other owned parameter, and
+//! every other owned value, is owned by the frame. A call whose target is not known
+//! (`CallValue`) and the entry of a run pass owned arguments; where they reach a function
+//! that borrows, the place that owns them keeps them for the call and drops them after.
 
 mod borrow;
 mod live;
@@ -86,6 +95,9 @@ pub struct Func {
     pub name: Box<str>,
     /// The values of the parameters, in order. The entry block starts with them.
     pub params: Vec<Val>,
+    /// The parameters the function borrows (see the module notes): each is an owned
+    /// value that its caller keeps, and the frame neither owns nor drops it.
+    pub borrows: Borrows,
     pub ret: Kind,
     /// The kind of every value, by `Val`.
     pub kinds: Vec<Kind>,
@@ -264,10 +276,12 @@ pub enum Op {
         a: Val,
     },
     /// Calls a function with a typed form. A `Step` comes before it. Stops the program
-    /// when the call would nest too deeply.
+    /// when the call would nest too deeply. The arguments at the positions of `borrows`,
+    /// the parameters the callee borrows, are passed without being given up.
     Call {
         func: SymbolId,
         args: Vec<Val>,
+        borrows: Borrows,
     },
     /// Calls a prelude function on numbers that the runtime implements. A `Step` comes
     /// before it.
@@ -457,11 +471,13 @@ pub enum Op {
     /// written: the function value of `list_update` or `map_update` is a literal at the
     /// call, so its code is known and no value is made for it. `args` are its declared
     /// arguments, then its captures, each of the kind its form's parameter has, and it
-    /// defines a value of its form's result kind, as `Call` does. A `Step` comes before
-    /// it. Stops the program when the call would nest too deeply.
+    /// defines a value of its form's result kind, as `Call` does, and passes the
+    /// arguments at the positions of `borrows` without giving them up. A `Step` comes
+    /// before it. Stops the program when the call would nest too deeply.
     CallLambda {
         index: u32,
         args: Vec<Val>,
+        borrows: Borrows,
     },
     /// The start of the body of a function value lowered in place of its call, after the
     /// call's `Step`, with the call's span: stops the program when the call would nest
@@ -523,6 +539,35 @@ pub enum Part {
     Field(u16),
     /// A value of a case, as `Payload` reads it.
     Payload(u16),
+}
+
+/// A set of parameter positions: the parameters a function borrows, or the arguments a
+/// call passes borrowed. Bit `i` is position `i`; a position from 64 on is never in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Borrows(pub u64);
+
+impl Borrows {
+    pub const NONE: Borrows = Borrows(0);
+
+    /// Whether position `i` is in the set.
+    pub fn has(self, i: usize) -> bool {
+        i < 64 && self.0 & (1 << i) != 0
+    }
+
+    /// The set with position `i`, which is below 64, added.
+    pub fn with(self, i: usize) -> Borrows {
+        debug_assert!(i < 64);
+        Borrows(self.0 | 1 << i)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The number of positions in the set.
+    pub fn len(self) -> u32 {
+        self.0.count_ones()
+    }
 }
 
 /// A constant. An integer holds its bits as in `Value::Int`.
@@ -727,9 +772,12 @@ impl Op {
                 f(*value, Take);
             }
             Op::Drop { a } | Op::Unbox { a, .. } => f(*a, Take),
-            Op::Call { args, .. }
-            | Op::CallLambda { args, .. }
-            | Op::CallBuiltin { args, .. }
+            Op::Call { args, borrows, .. } | Op::CallLambda { args, borrows, .. } => {
+                for (i, &a) in args.iter().enumerate() {
+                    f(a, if borrows.has(i) { Borrow } else { Take });
+                }
+            }
+            Op::CallBuiltin { args, .. }
             | Op::CallExtern { args, .. }
             | Op::MakeList { items: args }
             | Op::MakeRecord { fields: args }
@@ -861,14 +909,16 @@ impl Op {
         }
     }
 
-    /// Whether the instruction may read a borrowed value (see the borrow rule): it reads
-    /// each of its owned operands and writes none, and keeps no reference to one. The
-    /// reads of a part of a value, the reads of a list, and the text and value
-    /// comparisons and `Concat`.
+    /// Whether the instruction may read a borrowed value at an operand it borrows (see the
+    /// borrow rule): it reads each such operand and writes none, and keeps no reference to
+    /// one. The reads of a part of a value, the reads of a list, the text and value
+    /// comparisons and `Concat`, and the calls, at the positions their callee borrows.
     pub fn reads_borrowed(&self) -> bool {
         matches!(
             self,
             Op::Borrow { .. }
+                | Op::Call { .. }
+                | Op::CallLambda { .. }
                 | Op::Index { .. }
                 | Op::ListLen { .. }
                 | Op::ListGet { .. }
@@ -976,9 +1026,12 @@ impl Func {
     }
 
     /// The borrowed values of the function (see the borrow rule): those `Op::Borrow`
-    /// defines.
+    /// defines, and the parameters it borrows.
     pub fn borrowed(&self) -> Values {
         let mut out = Values::with_room(self.kinds.len());
+        for p in self.borrowed_params() {
+            out.insert(p);
+        }
         for b in &self.blocks {
             for i in &b.insts {
                 if let (Op::Borrow { .. }, Some(d)) = (&i.op, i.dst) {
@@ -989,9 +1042,18 @@ impl Func {
         out
     }
 
-    /// The root of each borrowed value, by `Val` (see the borrow rule): the owned value it
-    /// is borrowed from, through holders that are borrowed too. `None` for every other
-    /// value.
+    /// The parameters the function borrows (`borrows`), in order.
+    pub fn borrowed_params(&self) -> impl Iterator<Item = Val> + '_ {
+        let b = self.borrows;
+        (self.params.iter().enumerate())
+            .filter(move |&(i, _)| b.has(i))
+            .map(|(_, &p)| p)
+    }
+
+    /// The root of each value that `Op::Borrow` defines, by `Val` (see the borrow rule):
+    /// the value it is borrowed from, through holders that are borrowed too. That is an
+    /// owned value of the frame, or a parameter the function borrows. `None` for every
+    /// other value, the borrowed parameters too.
     pub fn roots(&self) -> Vec<Option<Val>> {
         let mut holder: Vec<Option<Val>> = vec![None; self.kinds.len()];
         for i in self.blocks.iter().flat_map(|b| &b.insts) {

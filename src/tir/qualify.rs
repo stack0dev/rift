@@ -507,7 +507,7 @@ fn check_calls(ws: &Workspace, f: &Func) {
             check_extern(ws, f, *func, args, inst.dst);
             continue;
         }
-        let Op::Call { func, args } = &inst.op else {
+        let Op::Call { func, args, .. } = &inst.op else {
             continue;
         };
         let Ok(callee) = ws.typed(*func) else {

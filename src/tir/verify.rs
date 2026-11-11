@@ -925,6 +925,7 @@ mod tests {
             symbol: 0,
             name: "t.f".into(),
             params: params.iter().map(|&p| Val(p)).collect(),
+            borrows: crate::tir::Borrows::NONE,
             ret,
             kinds,
             blocks,

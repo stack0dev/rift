@@ -1944,8 +1944,8 @@ impl<'g> FnGen<'g> {
                 self.a.eor_one(r, x);
                 self.write_x(out(), r);
             }
-            Op::Call { func, args } => self.call(span, dst, (*func, None), args),
-            Op::CallLambda { index, args } => {
+            Op::Call { func, args, .. } => self.call(span, dst, (*func, None), args),
+            Op::CallLambda { index, args, .. } => {
                 // A function value's own form has its definition's symbol.
                 self.call(span, dst, (self.f.symbol, Some(*index)), args);
             }
@@ -3562,6 +3562,7 @@ fn arg_regs(kinds: &[Kind]) -> Vec<Option<Loc>> {
 pub(in crate::native) mod tests {
     use super::*;
     use crate::store::Workspace;
+    use crate::tir::Borrows;
 
     /// Where an item of a graph's code starts.
     struct At {
@@ -4294,6 +4295,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             symbol,
             name: name(symbol),
             params: (0..params).map(Val).collect(),
+            borrows: Borrows::NONE,
             ret,
             kinds: kinds.to_vec(),
             blocks,
@@ -4559,6 +4561,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
                             Op::Call {
                                 func: 0,
                                 args: vec![Val(0), Val(5)],
+                                borrows: Borrows::NONE,
                             },
                         ),
                     ],
@@ -4642,6 +4645,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
                         Op::Call {
                             func: 1,
                             args: vec![Val(0), Val(1)],
+                            borrows: Borrows::NONE,
                         },
                     ),
                     inst(Some(3), Op::Unbox { a: Val(2), kind: I }),
@@ -5291,6 +5295,7 @@ function run(p: P, steps: I64) -> P {
                         Op::Call {
                             func: 1,
                             args: vec![Val(0)],
+                            borrows: Borrows::NONE,
                         },
                     ),
                     inst(None, Op::Drop { a: Val(2) }),
