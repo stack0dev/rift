@@ -665,8 +665,14 @@ fn cmd_daemon(raw: &[String]) -> Result<ExitCode, String> {
         return Err("--idle-minutes needs a number from 1".into());
     }
     let idle = std::time::Duration::from_secs(minutes.saturating_mul(60));
-    rift::daemon::serve(dir, threads, idle)?;
-    Ok(ExitCode::SUCCESS)
+    match rift::daemon::serve(dir, threads, idle) {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(rift::daemon::ServeError::Another(e)) => {
+            report!("rift: {e}");
+            Ok(ExitCode::from(rift::daemon::ANOTHER_DAEMON))
+        }
+        Err(rift::daemon::ServeError::Failed(e)) => Err(e),
+    }
 }
 
 /// Runs one `rift_run` request from standard input and prints the result as one line.

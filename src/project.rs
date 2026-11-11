@@ -22,7 +22,7 @@ use crate::ast::{DefKind, Shape, is_lower_snake, is_upper_camel};
 use crate::check::Iface;
 use crate::check::SymbolId;
 use crate::format;
-use crate::fsafe::{Dir, Kind, Lock};
+use crate::fsafe::{Dir, Kind, Lock, Taken};
 use crate::json::{self, Json};
 use crate::lexer::Fnv;
 use crate::parser::{parse_def, split_file};
@@ -484,6 +484,20 @@ impl Project {
     /// whose text did not change; anything that changed while Rift was not running gets
     /// a new revision, so an edit based on an old read cannot overwrite it.
     pub fn load(root: &Path, threads: usize) -> Result<Project, String> {
+        Project::load_waiting(root, threads, || false)?.ok_or_else(|| {
+            "another Rift process opened this project at the same time (`.rift/lock`)".into()
+        })
+    }
+
+    /// Opens a project as `load` does. While another process holds `.rift/lock`, `wait`
+    /// is called after each try and returns whether to try again. `Ok(None)` means the
+    /// lock passed to another process after the first try; that process opened the
+    /// project, and this one gave up.
+    pub fn load_waiting(
+        root: &Path,
+        threads: usize,
+        wait: impl FnMut() -> bool,
+    ) -> Result<Option<Project>, String> {
         let root = root
             .canonicalize()
             .map_err(|e| format!("cannot open {}: {e}", root.display()))?;
@@ -499,9 +513,15 @@ impl Project {
             dir.flush()
                 .map_err(|e| format!("cannot flush the project folder: {e}"))?;
         }
-        let lock = Lock::take(&rift, "lock")
+        let lock = match Lock::take(&rift, "lock", wait)
             .map_err(|e| format!("cannot lock the project: {e}"))?
-            .ok_or("another Rift process has this project open (`.rift/lock`)")?;
+        {
+            Taken::Got(lock) => lock,
+            Taken::Held => {
+                return Err("another Rift process has this project open (`.rift/lock`)".into());
+            }
+            Taken::Passed => return Ok(None),
+        };
         let mut p = Project {
             ws: Workspace::build(Vec::new(), threads).0,
             root,
@@ -566,7 +586,17 @@ impl Project {
         }
         p.ready = true;
         p.save()?;
-        Ok(p)
+        Ok(Some(p))
+    }
+
+    /// Saves, then lets `.rift/lock` go, so another process can open the project. The
+    /// project writes nothing after this. The daemon calls it as it stops, and keeps the
+    /// project under its mutex until the process exits.
+    pub fn close(&mut self) -> Result<(), String> {
+        let saved = self.save();
+        self.ready = false;
+        self.lock = None;
+        saved
     }
 
     /// Drops the project without writing anything, the way a crash would. The lock is

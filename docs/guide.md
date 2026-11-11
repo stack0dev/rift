@@ -137,7 +137,9 @@ Rift formats every text it commits, so you do not need to format code. The forma
 - Line breaks stay where you put them, because a line break ends a statement.
 
 `rift fmt` formats files that people edit. One Rift process opens a project at a time;
-the daemon holds `.rift/lock`.
+the daemon holds `.rift/lock`. A daemon that starts while another process holds the
+lock waits up to 30 seconds for it, so a session can start a new daemon while the old
+one stops. `rift daemon` exits with status 3 when another daemon serves the project.
 
 `rift_run` runs the program in its own process. The working directory is the
 project root, so a relative path in `file_read` or `process_run_in` starts
