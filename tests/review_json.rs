@@ -1,6 +1,11 @@
-//! Tests from the JSON review.
+//! Tests from the JSON review, and of plan 066: `json_parse` builds values straight from
+//! the text, and `json_text` writes into the text's own allocation.
+//!
+//! This test binary counts the allocations of each thread (`common/counting.rs`).
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::{LiveHost, Trace, TraceEntry, read_trace, write_trace};
@@ -182,5 +187,62 @@ fn strict_reader_accepts_written_traces() {
         );
         assert_eq!(before.args[1], after.args[1]);
         assert_eq!(before.result, after.result);
+    }
+}
+
+/// The document of `bench/lang/rift/json.rift` with `n` records.
+fn records(n: usize) -> String {
+    let items: Vec<String> = (0..n)
+        .map(|i| {
+            format!(
+                r#"{{"id":{i},"name":"item {i}","price":{:?},"tags":["a",{}]}}"#,
+                (i % 1000) as f64 / 4.0,
+                i % 2 == 0
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+#[test]
+#[ignore = "run when json_parse builds values straight from the text"]
+fn json_parse_keeps_every_allocation_it_makes_but_one_per_object() {
+    let text = records(1000);
+    let live = counting::live();
+    let (value, made) = counting::made_by(|| json_value::parse(&text));
+    let held = (counting::live() - live) as u64;
+    // A map's hash index is made for 3 entries and made again for 7 when the fourth key
+    // goes in. Nothing else is made and freed per object; reading into a `Json` tree
+    // first made and freed about 20 more per record.
+    assert!(made - held <= 1000 + 8, "made {made}, held {held}");
+    drop(value);
+    assert_eq!(counting::live(), live);
+}
+
+#[test]
+#[ignore = "run when json_text writes into the text's own allocation"]
+fn json_text_makes_a_fixed_number_of_allocations() {
+    for n in [10, 1000] {
+        let value = parsed(&records(n));
+        let (text, made) = counting::made_by(|| json_value::to_text(&value));
+        assert_eq!(text.as_text(), records(n));
+        // The text, and the list of what is left to write.
+        assert!(made <= 2, "{n} records: {made} allocations");
+    }
+}
+
+#[test]
+fn parsing_any_prefix_of_a_document_leaves_no_allocation_behind() {
+    let docs = [
+        records(3),
+        r#"{"a":[1,-0,2.5e3,{"b":"é😀\n"},[],{}],"a":null,"é":"😀"}"#.to_string(),
+        format!("{}1{}", "[{\"k\":".repeat(300), "}]".repeat(300)),
+    ];
+    for doc in &docs {
+        for end in (0..=doc.len()).filter(|&i| doc.is_char_boundary(i)) {
+            let live = counting::live();
+            drop(json_value::parse(&doc[..end]));
+            assert_eq!(counting::live(), live, "{:?}", &doc[..end]);
+        }
     }
 }

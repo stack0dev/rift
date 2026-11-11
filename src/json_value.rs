@@ -132,3 +132,6 @@ pub fn to_text(v: &Value) -> Value {
     }
     Value::text_of(out, ascii)
 }
+
+#[cfg(test)]
+mod tests;
