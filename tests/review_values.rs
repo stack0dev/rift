@@ -475,8 +475,9 @@ fn the_printed_form_of_a_list_update_takes_from_a_list_no_other_place_holds() {
 ",
     );
     let ws = workspace(&[("t.rift", &src)]);
-    // The take changes `v3`, a second reference to the argument; the argument is
-    // dropped first, so the list has one reference and changes in place. The function
+    // The take changes the argument itself: it is not used after the call, so the copy
+    // lowering makes for the take moves to the argument and no reference is added or
+    // given up (plan 063), and the list has one reference and changes in place. The function
     // value is written at the call, so its body is lowered in place of the call (plan
     // 062), between `enter` and `leave`, with the element unboxed for its parameter and
     // the capture read where it is; no value is made for it. Its own form has its
@@ -487,21 +488,19 @@ fn the_printed_form_of_a_list_update_takes_from_a_list_no_other_place_holds() {
             .to_string(),
         "func t.bump(v0: Value, v1: I64, v2: I64) -> Value
 b0:
-  v3 = dup v0                   ; 2:10
-  drop v0                       ; 2:10
-  v4 = list_take_at v3, v1      ; 2:10
+  v3 = list_take_at v0, v1      ; 2:10
   step                          ; 2:10
-  v5 = unbox.I64 v4             ; 2:10
+  v4 = unbox.I64 v3             ; 2:10
   enter                         ; 2:10
   jump b1()
 b1: inlined at 2:10
-  v6 = add.I64 v5, v2           ; 2:64
-  jump b2(v6)
-b2(v7: I64):
+  v5 = add.I64 v4, v2           ; 2:64
+  jump b2(v5)
+b2(v6: I64):
   leave                         ; 2:10
-  v8 = box v7                   ; 2:10
-  v9 = list_put_at v3, v1, v8   ; 2:10
-  return v9
+  v7 = box v6                   ; 2:10
+  v8 = list_put_at v0, v1, v7   ; 2:10
+  return v8
 func t.bump/fn0(v0: I64, v1: I64) -> I64 inlined
 "
     );
