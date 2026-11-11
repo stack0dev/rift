@@ -6557,4 +6557,438 @@ function move(ps: List<P>, steps: I64) -> List<P> {
             assert_eq!(stop.count, 1);
         }
     }
+
+    // Plan 072: machine code tests each fact about a list or a record once in a block,
+    // on the path through the fast paths before it. Each function below runs on inputs
+    // where a test that was wrongly left out would read or write the wrong memory: a
+    // list whose kind the runtime path handled, an index outside the list, a list or a
+    // record now shared, an address that a call has overwritten, and a block entered
+    // again from its own end.
+
+    /// `f(l, i, j)`: reads elements `i` and `j` of a list of `I64` and returns their sum.
+    fn two_gets() -> Func {
+        // v3 and v4 the elements, v5 the sum.
+        one_block(
+            &[V, I, I, I, I, I],
+            3,
+            vec![
+                inst(
+                    Some(3),
+                    Op::ListGet {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(
+                    Some(4),
+                    Op::ListGet {
+                        list: Val(0),
+                        index: Val(2),
+                    },
+                ),
+                add(5, 3, 4),
+                inst(None, Op::Drop { a: Val(0) }),
+            ],
+            5,
+        )
+    }
+
+    #[test]
+    fn a_second_read_of_a_list_whose_first_read_took_the_runtime_path_tests_the_kind_again() {
+        let f = two_gets();
+        let run = |l: Value, i: i64, j: i64| {
+            run_graph(&[&f], vec![l, Value::Int(i), Value::Int(j)], 1).map_err(|s| s.message)
+        };
+        assert_eq!(run(list(&[3, 4, 5]), 0, 2), Ok(Value::Int(8)));
+        assert_eq!(run(list(&[3, 4, 5]), 1, 1), Ok(Value::Int(8)));
+        // A list of values that holds numbers: both reads take the runtime path. A second
+        // read that kept the first one's kind would read the tag word of element 1.
+        let mixed = || Value::List(vec![Value::Int(7), Value::text("a"), Value::Int(5)].into());
+        assert_eq!(run(mixed(), 0, 2), Ok(Value::Int(12)));
+        assert_eq!(run(mixed(), 2, 2), Ok(Value::Int(10)));
+        for (i, j, bad) in [(0, 3, 3), (3, 0, 3), (1, -1, -1)] {
+            let stop = run(list(&[3, 4, 5]), i, j).unwrap_err();
+            assert_eq!(stop, format!("index {bad} is outside the list (length 3)"));
+        }
+    }
+
+    /// `f(l, x, j)`: pushes `x` to a list of `I64` and reads element `j` of the result.
+    fn push_then_get() -> Func {
+        // v3 the list after the push, v4 the element.
+        one_block(
+            &[V, I, I, V, I],
+            3,
+            vec![
+                inst(
+                    Some(3),
+                    Op::ListPush {
+                        list: Val(0),
+                        value: Val(1),
+                    },
+                ),
+                inst(
+                    Some(4),
+                    Op::ListGet {
+                        list: Val(3),
+                        index: Val(2),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(3) }),
+            ],
+            4,
+        )
+    }
+
+    #[test]
+    fn a_read_after_a_push_tests_the_index_against_the_new_length() {
+        let f = push_then_get();
+        let run = |l: Value, x: i64, j: i64| {
+            run_graph(&[&f], vec![l, Value::Int(x), Value::Int(j)], 1).map_err(|s| s.message)
+        };
+        assert_eq!(run(list(&[1, 2]), 9, 2), Ok(Value::Int(9)));
+        assert_eq!(run(list(&[1, 2]), 9, 0), Ok(Value::Int(1)));
+        let stop = run(list(&[1, 2]), 9, 3).unwrap_err();
+        assert_eq!(stop, "index 3 is outside the list (length 3)");
+        // The push of a number to a list of values takes the runtime path, and the list
+        // stays a list of values: the read must test its kind.
+        let mixed = || Value::List(vec![Value::Int(7), Value::text("a")].into());
+        assert_eq!(run(mixed(), 9, 2), Ok(Value::Int(9)));
+        assert_eq!(run(mixed(), 9, 0), Ok(Value::Int(7)));
+        // The empty list takes the runtime path too, and has one element after.
+        assert_eq!(
+            run(Value::List(Default::default()), 4, 0),
+            Ok(Value::Int(4))
+        );
+        let stop = run(Value::List(Default::default()), 4, 1).unwrap_err();
+        assert_eq!(stop, "index 1 is outside the list (length 1)");
+    }
+
+    /// `f(l, i)`: borrows element `i` of `l`, tests whether it is case 0, then takes it
+    /// out and puts it back; returns the list and the test, boxed.
+    fn borrow_then_take() -> Func {
+        // v2 the element borrowed, v3 the test, v4 the element taken, v5 the list after
+        // the put, v6 the test boxed, v7 the result.
+        one_block(
+            &[V, I, V, B, V, V, V, V],
+            2,
+            vec![
+                inst(
+                    Some(2),
+                    Op::Borrow {
+                        holder: Val(0),
+                        part: Part::Element(Val(1)),
+                    },
+                ),
+                inst(Some(3), Op::TagIs { a: Val(2), tag: 0 }),
+                inst(
+                    Some(4),
+                    Op::ListTakeAt {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(
+                    Some(5),
+                    Op::ListPutAt {
+                        list: Val(0),
+                        index: Val(1),
+                        value: Val(4),
+                    },
+                ),
+                inst(Some(6), Op::Box { a: Val(3) }),
+                inst(
+                    Some(7),
+                    Op::MakeList {
+                        items: vec![Val(5), Val(6)],
+                    },
+                ),
+            ],
+            7,
+        )
+    }
+
+    #[test]
+    fn a_take_after_a_borrow_that_took_the_runtime_path_tests_the_kind_again() {
+        let f = borrow_then_take();
+        // Lists of numbers take the runtime path of the borrow, and must take that of
+        // the take too: a take that kept the borrow's kind would move 16 bytes out of a
+        // list of 8-byte numbers.
+        for (l, _) in every_element() {
+            for i in 0..2 {
+                let case0 = matches!(l.as_list().get(i), Some(Value::Variant(0, _)));
+                let r = run_graph(&[&f], vec![l.clone(), Value::Int(i as i64)], 1).unwrap();
+                let want = Value::List(vec![l.clone(), Value::Bool(case0)].into());
+                assert_eq!(r, want, "{l:?} at {i}");
+            }
+            let stop = run_graph(&[&f], vec![l.clone(), Value::Int(2)], 1).unwrap_err();
+            assert_eq!(stop.message, "index 2 is outside the list (length 2)");
+        }
+    }
+
+    /// `f(l, i, x)`: takes element `i` out of `l` and puts it back, copies the list,
+    /// then takes element `i` out again and puts `x` in its place; returns the copy and
+    /// the list.
+    fn take_dup_take() -> Func {
+        // v3 the element, v4 the list, v5 its copy, v6 the element again, v7 the list
+        // after the second put, v8 the result.
+        one_block(
+            &[V, I, V, V, V, V, V, V, V],
+            3,
+            vec![
+                inst(
+                    Some(3),
+                    Op::ListTakeAt {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(
+                    Some(4),
+                    Op::ListPutAt {
+                        list: Val(0),
+                        index: Val(1),
+                        value: Val(3),
+                    },
+                ),
+                inst(Some(5), Op::Dup { a: Val(4) }),
+                inst(
+                    Some(6),
+                    Op::ListTakeAt {
+                        list: Val(4),
+                        index: Val(1),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(6) }),
+                inst(
+                    Some(7),
+                    Op::ListPutAt {
+                        list: Val(4),
+                        index: Val(1),
+                        value: Val(2),
+                    },
+                ),
+                inst(
+                    Some(8),
+                    Op::MakeList {
+                        items: vec![Val(5), Val(7)],
+                    },
+                ),
+            ],
+            8,
+        )
+    }
+
+    #[test]
+    fn a_take_after_a_copy_of_the_list_tests_its_count_again() {
+        let f = take_dup_take();
+        let run = |l: Value, i: i64| run_graph(&[&f], vec![l, Value::Int(i), Value::text("z")], 1);
+        // The copy shares the list: the second take must copy it, so the copy keeps
+        // element `i`.
+        let r = run(texts(&["a", "b", "c"]), 1).unwrap();
+        assert_eq!(
+            r,
+            Value::List(vec![texts(&["a", "b", "c"]), texts(&["a", "z", "c"])].into())
+        );
+        let stop = run(texts(&["a", "b", "c"]), 3).unwrap_err();
+        assert_eq!(stop.message, "index 3 is outside the list (length 3)");
+    }
+
+    /// `f(r)`: takes field 1 of record `r` out, then writes 5 to field 0 and the value
+    /// taken back to field 1.
+    fn take_then_update() -> Func {
+        // v1 the field, v2 the number, v3 the record.
+        one_block(
+            &[V, V, I, V],
+            1,
+            vec![
+                inst(
+                    Some(1),
+                    Op::TakeField {
+                        record: Val(0),
+                        index: 1,
+                    },
+                ),
+                inst(Some(2), Op::Const(Const::Int(5))),
+                inst(
+                    Some(3),
+                    Op::UpdateRecord {
+                        base: Val(0),
+                        values: vec![Val(2), Val(1)],
+                        positions: [0, 1].into(),
+                    },
+                ),
+            ],
+            3,
+        )
+    }
+
+    #[test]
+    fn an_update_after_a_take_from_a_shared_record_tests_the_count_again() {
+        let f = take_then_update();
+        let want = record(vec![Value::Int(5), Value::text("t")]);
+        // One reference: both change the record in place.
+        let one = record(vec![Value::Int(1), Value::text("t")]);
+        let at = fields_address(&one);
+        let r = run_graph(&[&f], vec![one], 1).unwrap();
+        assert_eq!(r, want);
+        assert_eq!(fields_address(&r), at);
+        // Two: the take copies the field, and the update must copy the record, which the
+        // other reference keeps as it was.
+        let kept = record(vec![Value::Int(1), Value::text("t")]);
+        let r = run_graph(&[&f], vec![kept.clone()], 1).unwrap();
+        assert_eq!(r, want);
+        assert_eq!(kept, record(vec![Value::Int(1), Value::text("t")]));
+        assert_ne!(fields_address(&r), fields_address(&kept));
+    }
+
+    /// `f0(r)`: reads field 0 of record `r`, calls `f1` with it, and reads field 1. `f1(a)`
+    /// holds twelve integers at once, in the registers a call may change, and returns
+    /// their sum.
+    fn read_call_read() -> [Func; 2] {
+        let mut kinds = vec![I];
+        let mut insts = Vec::new();
+        // v1..v12 = a + k for k in 1..=12, through constants v13..v24; v25..v35 the sum.
+        kinds.extend([I; 24]);
+        for k in 0..12u32 {
+            insts.push(inst(Some(13 + k), Op::Const(Const::Int(k as i64 + 1))));
+        }
+        for k in 0..12u32 {
+            insts.push(add(1 + k, 0, 13 + k));
+        }
+        let mut sum = 1;
+        for k in 1..12u32 {
+            kinds.push(I);
+            insts.push(add(24 + k, sum, 1 + k));
+            sum = 24 + k;
+        }
+        let callee = hand_calling(
+            1,
+            &[],
+            &kinds,
+            1,
+            I,
+            vec![block(&[], insts, End::Return(Val(sum)))],
+        );
+        // v1 field 0, v2 the call, v3 field 1, v4 the sum.
+        let caller = hand_calling(
+            0,
+            &[1],
+            &[V, I, I, I, I],
+            1,
+            I,
+            vec![block(
+                &[],
+                vec![
+                    inst(
+                        Some(1),
+                        Op::FieldNumber {
+                            record: Val(0),
+                            index: 0,
+                        },
+                    ),
+                    inst(
+                        Some(2),
+                        Op::Call {
+                            func: 1,
+                            args: vec![Val(1)],
+                            borrows: Borrows::NONE,
+                        },
+                    ),
+                    inst(
+                        Some(3),
+                        Op::FieldNumber {
+                            record: Val(0),
+                            index: 1,
+                        },
+                    ),
+                    add(4, 2, 3),
+                    inst(None, Op::Drop { a: Val(0) }),
+                ],
+                End::Return(Val(4)),
+            )],
+        );
+        [caller, callee]
+    }
+
+    #[test]
+    fn a_read_after_a_call_loads_the_records_address_again() {
+        let [caller, callee] = read_call_read();
+        let r = record(vec![Value::Int(10), Value::Int(20)]);
+        let got = run_graph(&[&caller, &callee], vec![r], 1).unwrap();
+        // Twelve times 10, plus 1 + 2 + ... + 12, plus 20.
+        assert_eq!(got, Value::Int(120 + 78 + 20));
+    }
+
+    /// `f(l)`: a loop that reads element `i` of `l` twice, for `i` from 0 until the sum
+    /// of the two reads is 198, and returns that sum.
+    fn read_until() -> Func {
+        // b0: v1 = 0. b1(v2): v3 and v4 the reads, v5 their sum, v6 = 198, v7 the test,
+        // v8 = 1, v9 = v2 + 1. b2: the end.
+        let kinds = [V, I, I, I, I, I, I, B, I, I];
+        hand(
+            &kinds,
+            1,
+            I,
+            vec![
+                block(
+                    &[],
+                    vec![inst(Some(1), Op::Const(Const::Int(0)))],
+                    jump(1, &[1]),
+                ),
+                block(
+                    &[2],
+                    vec![
+                        inst(
+                            Some(3),
+                            Op::ListGet {
+                                list: Val(0),
+                                index: Val(2),
+                            },
+                        ),
+                        inst(
+                            Some(4),
+                            Op::ListGet {
+                                list: Val(0),
+                                index: Val(2),
+                            },
+                        ),
+                        add(5, 3, 4),
+                        inst(Some(6), Op::Const(Const::Int(198))),
+                        inst(
+                            Some(7),
+                            Op::Compare {
+                                kind: I,
+                                rel: Rel::Eq,
+                                a: Val(5),
+                                b: Val(6),
+                            },
+                        ),
+                        inst(Some(8), Op::Const(Const::Int(1))),
+                        add(9, 2, 8),
+                    ],
+                    End::Branch {
+                        cond: Val(7),
+                        then: target(2, &[]),
+                        els: target(1, &[9]),
+                    },
+                ),
+                block(
+                    &[],
+                    vec![inst(None, Op::Drop { a: Val(0) })],
+                    End::Return(Val(5)),
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_block_entered_again_from_its_own_end_tests_the_index_at_its_first_read() {
+        let f = read_until();
+        let r = run_graph(&[&f], vec![list(&[1, 2, 99, 4])], 1).unwrap();
+        assert_eq!(r, Value::Int(198));
+        // Every pass reads a new index: a test carried from the pass before would let
+        // the read at the block's start past the end of the list.
+        let stop = run_graph(&[&f], vec![list(&[1, 2, 3])], 1).unwrap_err();
+        assert_eq!(stop.message, "index 3 is outside the list (length 3)");
+    }
 }
