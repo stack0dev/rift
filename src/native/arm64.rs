@@ -227,6 +227,32 @@ impl Asm {
         self.put(0x3820_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
     }
 
+    // ---- Atomics ----
+    //
+    // The arm64 macOS target has the `lse` atomics (`ldadd`), as every Apple arm64 CPU
+    // does; Rust compiles `fetch_add` there to `ldadd` too.
+
+    /// `ldadd rs, rt, [rn]`: adds `rs` to the 64-bit word at `rn` atomically, with no
+    /// ordering, and puts the old word in `rt`.
+    pub fn ldadd(&mut self, rs: X, rt: X, rn: X) {
+        self.put(0xF820_0000 | x(rs) << 16 | x(rn) << 5 | x(rt));
+    }
+
+    /// `ldxr rt, [rn]`: loads the 64-bit word at `rn` and marks it for `stlxr`.
+    pub fn ldxr(&mut self, rt: X, rn: X) {
+        self.put(0xC85F_7C00 | x(rn) << 5 | x(rt));
+    }
+
+    /// `stlxr ws, rt, [rn]`: stores `rt` at `rn` with release ordering if nothing wrote
+    /// the word since the `ldxr` that marked it, and puts 0 in `ws` if it stored, else 1.
+    pub fn stlxr(&mut self, ws: X, rt: X, rn: X) {
+        debug_assert!(
+            ws != rt && ws != rn,
+            "the status register differs from the others"
+        );
+        self.put(0xC800_FC00 | x(ws) << 16 | x(rn) << 5 | x(rt));
+    }
+
     /// `stp r1, r2, [sp, #-16]!`.
     pub fn push_x(&mut self, r1: X, r2: X) {
         self.put(0xA9BF_0000 | x(r2) << 10 | x(SP) << 5 | x(r1));
@@ -542,6 +568,16 @@ mod tests {
         assert_eq!(one(|a| a.ldr_d(D(31), X(0), 4095)), [0xfd7ffc1f]); // ldr d31, [x0, #32760]
         assert_eq!(one(|a| a.str_d(D(2), X(9), 2)), [0xfd000922]); // str d2, [x9, #16]
         assert_eq!(one(|a| a.str_d(D(31), X(0), 4095)), [0xfd3ffc1f]); // str d31, [x0, #32760]
+    }
+
+    #[test]
+    fn atomics_encode() {
+        assert_eq!(one(|a| a.ldadd(X(13), X(14), X(12))), [0xf82d018e]); // ldadd x13, x14, [x12]
+        assert_eq!(one(|a| a.ldadd(X(0), X(28), X(9))), [0xf820013c]); // ldadd x0, x28, [x9]
+        assert_eq!(one(|a| a.ldxr(X(14), X(13))), [0xc85f7dae]); // ldxr x14, [x13]
+        assert_eq!(one(|a| a.ldxr(X(0), X(28))), [0xc85f7f80]); // ldxr x0, [x28]
+        assert_eq!(one(|a| a.stlxr(X(15), X(14), X(13))), [0xc80ffdae]); // stlxr w15, x14, [x13]
+        assert_eq!(one(|a| a.stlxr(X(0), X(28), X(9))), [0xc800fd3c]); // stlxr w0, x28, [x9]
     }
 
     #[test]

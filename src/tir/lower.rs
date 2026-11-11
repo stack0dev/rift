@@ -1512,6 +1512,9 @@ impl<'a> Lowerer<'a> {
             }
             _ => {
                 let record = self.expr(base);
+                if kind != Kind::Value {
+                    return self.value(Op::FieldNumber { record, index }, kind, span);
+                }
                 self.value(Op::Field { record, index }, Kind::Value, span)
             }
         };
@@ -1552,11 +1555,8 @@ impl<'a> Lowerer<'a> {
     ) -> Val {
         let last = crate::liveness::record_base_last(self.f, self.ann, base);
         let first = if last { None } else { Some(self.expr(base)) };
-        let mut values = Vec::with_capacity(fields.len());
-        for (_, e) in fields {
-            let v = self.expr(*e);
-            values.push(self.boxed(v, span));
-        }
+        // A number goes to the update as it is: the update boxes it into its field.
+        let values: Vec<Val> = fields.iter().map(|(_, e)| self.expr(*e)).collect();
         let base = match first {
             Some(b) => b,
             None => self.expr(base),
@@ -1586,8 +1586,7 @@ impl<'a> Lowerer<'a> {
         }
         self.ret(v);
         self.enter(then);
-        let p = self.value(Op::Payload { a: v, index: 0 }, Kind::Value, span);
-        self.unboxed(p, kind, span)
+        self.path_kind(v, &[0], kind, span)
     }
 
     /// A `match` statement or value, as `match_stmt` and `match_expr` in
@@ -1653,6 +1652,22 @@ impl<'a> Lowerer<'a> {
             v = self.value(Op::Payload { a: v, index }, Kind::Value, span);
         }
         v
+    }
+
+    /// The value at `path` inside the scrutinee `s`, of kind `kind`: the last step reads a
+    /// number, `Bool`, or `Unit` as itself (`PayloadNumber`). With an empty path, the
+    /// scrutinee itself, unboxed to `kind`.
+    fn path_kind(&mut self, s: Val, path: &[u16], kind: Kind, span: Span) -> Val {
+        match path.split_last() {
+            Some((&index, outer)) if kind != Kind::Value => {
+                let a = self.path_value(s, outer, span);
+                self.value(Op::PayloadNumber { a, index }, kind, span)
+            }
+            _ => {
+                let v = self.path_value(s, path, span);
+                self.unboxed(v, kind, span)
+            }
+        }
     }
 
     /// The tests of `pat` on the value at `path`, outer cases first, in the order of
@@ -1770,8 +1785,7 @@ impl<'a> Lowerer<'a> {
                     ));
                 };
                 let kind = self.kind_of_type(ty);
-                let v = self.path_value(s, path, n.span);
-                let v = self.unboxed(v, kind, n.span);
+                let v = self.path_kind(s, path, kind, n.span);
                 self.vars.push(Var {
                     name: n.text.to_string(),
                     kind,

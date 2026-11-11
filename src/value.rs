@@ -439,6 +439,17 @@ pub mod layout {
     pub const KIND_F64S: u8 = 2;
     pub const KIND_BOOLS: u8 = 3;
     pub const KIND_EMPTY: u8 = 4;
+
+    // The allocation the pointer of a `Text`, a `Record`, or a `Variant` with values points
+    // at (`crate::thin`): the reference count at `THIN_COUNT`, the length with a flag in
+    // its top bit (`THIN_FLAG`) at `THIN_LEN`, then the elements from `THIN_DATA`: the
+    // bytes of a text, or the 16-byte values of a record's fields or a case's values, in
+    // order. Value `i` is at `THIN_DATA + i * SIZE`. The tests `the_header_*` in
+    // `crate::thin` tie these to its layout.
+    pub const THIN_COUNT: usize = 0;
+    pub const THIN_LEN: usize = 8;
+    pub const THIN_FLAG: u64 = 1 << 63;
+    pub const THIN_DATA: usize = 16;
 }
 
 impl PartialEq for Value {

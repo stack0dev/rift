@@ -155,6 +155,10 @@ impl Func {
             Op::CompareValue { rel, a, b } => format!("{}.Value {a}, {b}", relation(*rel)),
             Op::MakeRecord { fields } => format!("record [{}]", list(fields)),
             Op::Field { record, index } => format!("field {record}, {index}"),
+            Op::FieldNumber { record, index } => {
+                let kind = inst.dst.map_or("?", |d| self.kind(d).name());
+                format!("field.{kind} {record}, {index}")
+            }
             Op::TakeField { record, index } => format!("take_field {record}, {index}"),
             Op::UpdateRecord {
                 base,
@@ -171,6 +175,10 @@ impl Func {
             Op::MakeVariant { tag, values } => format!("variant {tag} [{}]", list(values)),
             Op::TagIs { a, tag } => format!("tag_is {a}, {tag}"),
             Op::Payload { a, index } => format!("payload {a}, {index}"),
+            Op::PayloadNumber { a, index } => {
+                let kind = inst.dst.map_or("?", |d| self.kind(d).name());
+                format!("payload.{kind} {a}, {index}")
+            }
             Op::ErrMade { a } => format!("err_made {a}"),
             Op::ErrPassed { a } => format!("err_passed {a}"),
             Op::FuncRef(func) => format!("func {}", self.callee_name(*func)),

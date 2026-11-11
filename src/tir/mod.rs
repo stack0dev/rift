@@ -334,6 +334,13 @@ pub enum Op {
         record: Val,
         index: u16,
     },
+    /// Defines field `index` of `record`, a field whose type is a number type, `Bool`, or
+    /// `Unit` (a nominal type over one of those too), as the number itself: its kind is
+    /// the result's. `Field` and an `Unbox` in one.
+    FieldNumber {
+        record: Val,
+        index: u16,
+    },
     /// Defines field `index` of `record`, moved out when the record has one reference,
     /// which leaves `Unit` in the field, else a copy: the bytecode's `TakeField`.
     /// Lowering puts it only where the bytecode does, and only when no other variable
@@ -344,7 +351,8 @@ pub enum Op {
         index: u16,
     },
     /// Defines `base` with `values[i]` written at field `positions[i]`: `base` itself,
-    /// changed in place, when it has one reference, else a copy.
+    /// changed in place, when it has one reference, else a copy. A value of a number
+    /// kind, `Bool`, or `Unit` is boxed into its field: it is not boxed before.
     UpdateRecord {
         base: Val,
         values: Vec<Val>,
@@ -362,6 +370,12 @@ pub enum Op {
     },
     /// Defines a copy of value `index` of the case `a`.
     Payload {
+        a: Val,
+        index: u16,
+    },
+    /// Defines value `index` of the case `a`, a value whose type is a number type, `Bool`,
+    /// or `Unit`, as the number itself, as `FieldNumber` does for a field.
+    PayloadNumber {
         a: Val,
         index: u16,
     },
@@ -537,7 +551,6 @@ impl Kind {
     pub fn is_flat(self) -> bool {
         matches!(self, Kind::Int(_) | Kind::F64 | Kind::Bool)
     }
-
     pub fn name(self) -> &'static str {
         match self {
             Kind::Int(k) => k.name(),
@@ -597,9 +610,11 @@ impl Op {
             | Op::Box { a }
             | Op::TagIs { a, .. }
             | Op::Payload { a, .. }
+            | Op::PayloadNumber { a, .. }
             | Op::ErrMade { a }
             | Op::ErrPassed { a }
             | Op::Field { record: a, .. }
+            | Op::FieldNumber { record: a, .. }
             | Op::TakeField { record: a, .. } => f(*a, Borrow),
             Op::Check { cond, .. } => f(*cond, Borrow),
             Op::Index { list, index } => {

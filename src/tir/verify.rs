@@ -626,6 +626,16 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*a, Kind::Value)?;
             Some(Kind::Value)
         }
+        Op::FieldNumber { record: a, .. } | Op::PayloadNumber { a, .. } => {
+            expect(*a, Kind::Value)?;
+            match dst.map(kind) {
+                Some(Kind::Value) => {
+                    return Err("a number read of a field or case defines an owned value".into());
+                }
+                Some(k) => Some(k),
+                None => return Err("a number read of a field or case defines no value".into()),
+            }
+        }
         Op::UpdateRecord {
             base,
             values,
@@ -638,10 +648,8 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
                     positions.len()
                 ));
             }
+            // A value of any kind: a number, `Bool`, or `Unit` is boxed into its field.
             expect(*base, Kind::Value)?;
-            for &v in values {
-                expect(v, Kind::Value)?;
-            }
             Some(Kind::Value)
         }
         Op::TagIs { a, .. } => {

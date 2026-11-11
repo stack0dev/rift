@@ -22,6 +22,15 @@ struct Head {
 
 const FLAG: usize = 1 << (usize::BITS - 1);
 
+// Machine code reads the header at the offsets of `value::layout` (`THIN_*`).
+const _: () = {
+    use crate::value::layout;
+    assert!(std::mem::offset_of!(Head, count) == layout::THIN_COUNT);
+    assert!(std::mem::offset_of!(Head, len_flag) == layout::THIN_LEN);
+    assert!(std::mem::size_of::<Head>() == layout::THIN_DATA);
+    assert!(FLAG as u64 == layout::THIN_FLAG);
+};
+
 pub struct Thin<T> {
     ptr: NonNull<Head>,
     _owns: PhantomData<T>,
@@ -243,6 +252,51 @@ mod tests {
         assert!(empty.as_slice().is_empty());
         assert_eq!(std::mem::size_of::<Thin<u8>>(), 8);
         assert_eq!(std::mem::size_of::<Option<Thin<u8>>>(), 8);
+    }
+
+    /// The length word of `t`'s header, read at `layout::THIN_LEN`.
+    fn len_word<T>(t: &Thin<T>) -> u64 {
+        // SAFETY: the allocation starts with the 16-byte header, aligned to 8, whose word
+        // at `THIN_LEN` is initialized and changes only when the allocation is built.
+        unsafe {
+            t.as_ptr()
+                .add(crate::value::layout::THIN_LEN)
+                .cast::<u64>()
+                .read()
+        }
+    }
+
+    #[test]
+    fn the_header_and_the_elements_are_at_the_offsets_value_layout_names() {
+        use crate::value::{Value, layout};
+        let values: Thin<Value> = Thin::new(false, [Value::Int(1), Value::Unit, Value::Int(3)]);
+        // SAFETY: the count is the first word of the header, an `AtomicUsize`, which lives
+        // as long as `values`.
+        let count = unsafe {
+            &*values
+                .as_ptr()
+                .add(layout::THIN_COUNT)
+                .cast::<AtomicUsize>()
+        };
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        let copy = values.clone();
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert_eq!(values.count(), 2);
+        drop(copy);
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_eq!(len_word(&values), 3);
+        for (i, v) in values.as_slice().iter().enumerate() {
+            let at = values
+                .as_ptr()
+                .wrapping_add(layout::THIN_DATA + i * layout::SIZE);
+            assert_eq!(at, (v as *const Value).cast::<u8>());
+        }
+        let text: Thin<u8> = Thin::new(true, *b"ab");
+        assert_eq!(len_word(&text), 2 | layout::THIN_FLAG);
+        let at = text.as_ptr().wrapping_add(layout::THIN_DATA);
+        assert_eq!(at, text.as_slice().as_ptr());
+        let plain: Thin<u8> = Thin::new(false, *b"abc");
+        assert_eq!(len_word(&plain), 3);
     }
 
     #[test]

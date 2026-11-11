@@ -325,6 +325,11 @@ enum Ins {
         record: u32,
         index: u16,
     },
+    FieldNumber {
+        d: u32,
+        record: u32,
+        index: u16,
+    },
     TakeField {
         d: u32,
         record: u32,
@@ -348,6 +353,11 @@ enum Ins {
         a: u32,
     },
     Payload {
+        index: u16,
+        d: u32,
+        a: u32,
+    },
+    PayloadNumber {
         index: u16,
         d: u32,
         a: u32,
@@ -451,8 +461,8 @@ struct Code {
     /// The owned slots of the items of a list, the fields of a record, or the values of
     /// a case.
     lists: Vec<Vec<u32>>,
-    /// The owned slots of the values of a record update, and their fields.
-    updates: Vec<(Vec<u32>, Box<[u16]>)>,
+    /// The places and kinds of the values of a record update, and their fields.
+    updates: Vec<(Vec<(Place, Kind)>, Box<[u16]>)>,
     /// The messages of `Check` and `Stop`.
     messages: Vec<Box<str>>,
 }
@@ -1209,6 +1219,11 @@ fn translate<'f>(
                     record: owned_of(*record),
                     index: *index,
                 },
+                Op::FieldNumber { record, index } => Ins::FieldNumber {
+                    d: word_of(d()),
+                    record: owned_of(*record),
+                    index: *index,
+                },
                 Op::TakeField { record, index } => Ins::TakeField {
                     d: owned_of(d()),
                     record: owned_of(*record),
@@ -1219,7 +1234,9 @@ fn translate<'f>(
                     values,
                     positions,
                 } => {
-                    let values = values.iter().map(|&v| owned_of(v)).collect();
+                    let values = (values.iter())
+                        .map(|&v| (places[v.0 as usize], func.kind(v)))
+                        .collect();
                     code.updates.push((values, positions.clone()));
                     Ins::UpdateRecord {
                         d: owned_of(d()),
@@ -1244,6 +1261,11 @@ fn translate<'f>(
                 Op::Payload { a, index } => Ins::Payload {
                     index: *index,
                     d: owned_of(d()),
+                    a: owned_of(*a),
+                },
+                Op::PayloadNumber { a, index } => Ins::PayloadNumber {
+                    index: *index,
+                    d: word_of(d()),
                     a: owned_of(*a),
                 },
                 Op::ErrMade { a } => Ins::ErrMade { a: owned_of(*a) },
@@ -1746,6 +1768,10 @@ fn run<'w>(
                 let v = vm::field(borrow(&st.owned, ob + record as usize), index);
                 st.owned[ob + d as usize] = Some(v);
             }
+            Ins::FieldNumber { d, record, index } => {
+                let v = vm::field(borrow(&st.owned, ob + record as usize), index);
+                st.words[wb + d as usize] = word(&v);
+            }
             Ins::TakeField { d, record, index } => {
                 let record = st.owned[ob + record as usize]
                     .as_mut()
@@ -1756,8 +1782,11 @@ fn run<'w>(
             Ins::UpdateRecord { d, base, update } => {
                 let (values, positions) = &code.updates[update as usize];
                 let base = take(&mut st.owned, ob + base as usize);
-                let owned = &mut st.owned;
-                let values = values.iter().map(|&i| take(owned, ob + i as usize));
+                let (owned, words) = (&mut st.owned, &st.words);
+                let values = values.iter().map(|&(p, kind)| match p {
+                    Place::Word(i) => value(kind, words[wb + i as usize]),
+                    Place::Owned(i) => take(owned, ob + i as usize),
+                });
                 let v = vm::update_record(base, values, positions);
                 st.owned[ob + d as usize] = Some(v);
             }
@@ -1775,6 +1804,10 @@ fn run<'w>(
             Ins::Payload { index, d, a } => {
                 let v = vm::payload(borrow(&st.owned, ob + a as usize), index);
                 st.owned[ob + d as usize] = Some(v);
+            }
+            Ins::PayloadNumber { index, d, a } => {
+                let v = vm::payload(borrow(&st.owned, ob + a as usize), index);
+                st.words[wb + d as usize] = word(&v);
             }
             Ins::ErrMade { a } => {
                 let at = (code.symbol, code.spans[pc - 1]);

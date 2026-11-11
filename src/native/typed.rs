@@ -88,6 +88,22 @@ const VARIANT_SHIFT: u32 = 8 * (layout::VARIANT_TAG % 8) as u32;
 /// The highest tag of a value that holds no pointer: `Unit`, `Bool`, `Int`, and `F64` are
 /// copied as 16 bytes and dropped by writing `Unit`.
 const PLAIN_TAG: u8 = layout::TAG_F64;
+const _: () = {
+    // The counts that `count_up` and `count_down` change are at offset 0 of their
+    // allocations, and the tags fall in the order their comparisons assume: the plain
+    // tags, then `Text` and `Record`, `Variant`, `List`, and last `Map` and `Func`.
+    assert!(layout::THIN_COUNT == 0 && layout::LIST_COUNT == 0);
+    assert!(layout::TAG_TEXT == PLAIN_TAG + 1 && layout::TAG_RECORD == PLAIN_TAG + 2);
+    assert!(layout::TAG_VARIANT == layout::TAG_RECORD + 1);
+    assert!(layout::TAG_LIST == layout::TAG_VARIANT + 1);
+    assert!(layout::TAG_MAP > layout::TAG_LIST && layout::TAG_FUNC > layout::TAG_LIST);
+    // The values of fields start aligned for `ldr` and `str`, and a value's tag, its
+    // `bool`, and its payload are within its 16 bytes.
+    assert!(layout::THIN_DATA.is_multiple_of(16) && layout::THIN_DATA < 4096);
+    assert!(layout::BOOL < layout::SIZE && layout::PAYLOAD + 8 <= layout::SIZE);
+    assert!(layout::LIST_KIND < 4096);
+};
+
 /// The words of a list's header (`value::layout`), for the inline list instructions.
 const LIST_COUNT_WORD: u32 = (layout::LIST_COUNT / 8) as u32;
 const LIST_LEN_WORD: u32 = (layout::LIST_LEN / 8) as u32;
@@ -982,12 +998,15 @@ enum Cold {
     Frame { site: u64 },
     /// A runtime function recorded the stop already.
     Stopped,
-    /// Calls the runtime function at `address` with the context and the addresses of the
-    /// 16-byte slots at `slots`, stops when it returns a status other than 0, and else
-    /// goes back to `back`. `Dup` and `Drop` of a value that holds a pointer.
+    /// A reference count went above `isize::MAX`: calls `rt_count_overflow`, which stops
+    /// the process.
+    Overflow,
+    /// Calls the runtime function at `address` with the context and `args`, stops when
+    /// it returns a status other than 0, and else goes back to `back`: what an inline
+    /// instruction does when its inline code does not apply.
     Slow {
         address: u64,
-        slots: Vec<u32>,
+        args: Vec<Arg>,
         back: Label,
     },
     /// A call of a function value at `site` whose target is a prelude function the
@@ -1004,6 +1023,14 @@ enum Cold {
     /// A list instruction whose inline code does not apply: calls its runtime function
     /// and goes back to `back`.
     List { slow: ListSlow, back: Label },
+}
+
+/// An argument of a runtime call after the context: the address of the 16-byte slot at
+/// an offset from `sp`, or a number.
+#[derive(Clone, Copy, Debug)]
+enum Arg {
+    Slot(u32),
+    Imm(u64),
 }
 
 /// The runtime call that does what an inline list instruction does when the list has
@@ -1048,6 +1075,9 @@ struct FnGen<'g> {
     /// The code that drops the frame's owned slots and returns with the stop flag set,
     /// made the first time a runtime function can stop.
     stopped: Option<Label>,
+    /// The code that stops the process when a count would overflow, made the first time
+    /// an instruction adds a reference inline.
+    overflow: Option<Label>,
     cold: Vec<(Label, Cold)>,
     /// The index of the function's first constant in the batch's constants.
     value_base: usize,
@@ -1174,6 +1204,7 @@ impl<'g> FnGen<'g> {
             blocks,
             epilogue,
             stopped: None,
+            overflow: None,
             cold: Vec::new(),
             value_base: 0,
         })
@@ -1264,19 +1295,81 @@ impl<'g> FnGen<'g> {
         l
     }
 
-    /// A call of the runtime function at `address` with the context and the addresses of
-    /// the slots at `slots`, out of line, that comes back to the next instruction.
-    fn slow_call(&mut self, slow: Label, address: u64, slots: Vec<u32>) {
+    /// The code that stops the process when a reference count would go above
+    /// `isize::MAX`.
+    fn overflow(&mut self) -> Label {
+        if let Some(l) = self.overflow {
+            return l;
+        }
+        let l = self.a.label();
+        self.cold.push((l, Cold::Overflow));
+        self.overflow = Some(l);
+        l
+    }
+
+    /// A call of the runtime function at `address` with the context and `args`, out of
+    /// line, that comes back to the next instruction.
+    fn slow_call(&mut self, slow: Label, address: u64, args: Vec<Arg>) {
         let back = self.a.label();
         self.cold.push((
             slow,
             Cold::Slow {
                 address,
-                slots,
+                args,
                 back,
             },
         ));
         self.a.bind(back);
+    }
+
+    /// Puts `args` in `x1` up, the addresses of slots `shift` bytes further from `sp` than
+    /// their offsets say.
+    fn put_args(&mut self, args: &[Arg], shift: u32) {
+        for (i, &arg) in args.iter().enumerate() {
+            match arg {
+                Arg::Slot(at) => self.address(X(1 + i as u8), at + shift),
+                Arg::Imm(v) => self.a.mov_imm(X(1 + i as u8), v),
+            }
+        }
+    }
+
+    /// In a debug build, calls the check at `address` with the context and `args`, and
+    /// stops the run when it returns a status other than 0: a failed check panics in the
+    /// runtime. Every register the code can hold a value or an inline instruction's state
+    /// in (`x0` to `x15`, `d0` to `d7`, and `d16` to `d31`) is saved below the frame and
+    /// restored, so the check changes nothing the code sees: an inline instruction calls
+    /// it wherever it needs to, and it does not count as a call (`regs::calls`).
+    fn debug_check(&mut self, address: u64, args: &[Arg]) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let x_pairs: Vec<(u8, u8)> = (0..16).step_by(2).map(|r| (r, r + 1)).collect();
+        let d_pairs: Vec<(u8, u8)> = (0..8)
+            .chain(16..32)
+            .step_by(2)
+            .map(|r| (r, r + 1))
+            .collect();
+        for &(a, b) in &x_pairs {
+            self.a.push_x(X(a), X(b));
+        }
+        for &(a, b) in &d_pairs {
+            self.a.push_d(D(a), D(b));
+        }
+        let shift = 16 * (x_pairs.len() + d_pairs.len()) as u32;
+        self.put_args(args, shift);
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(TARGET, address);
+        self.a.blr(TARGET);
+        // The status waits in `x16`, which holds no value, while the registers come back.
+        self.a.mov(TARGET, X(0));
+        for &(a, b) in d_pairs.iter().rev() {
+            self.a.pop_d(D(a), D(b));
+        }
+        for &(a, b) in x_pairs.iter().rev() {
+            self.a.pop_x(X(a), X(b));
+        }
+        let stopped = self.stopped();
+        self.a.cbnz(TARGET, stopped);
     }
 
     /// Drops every owned slot of the frame, as a stop leaves it.
@@ -1477,14 +1570,17 @@ impl<'g> FnGen<'g> {
                 self.drop_frame();
                 self.a.movz(STOP, 1, 0);
             }
+            Cold::Overflow => {
+                self.a.mov_imm(TARGET, typed_rt::count_overflow_address());
+                self.a.blr(TARGET);
+                return;
+            }
             Cold::Slow {
                 address,
-                slots,
+                args,
                 back,
             } => {
-                for (i, at) in slots.into_iter().enumerate() {
-                    self.address(X(1 + i as u8), at);
-                }
+                self.put_args(&args, 0);
                 self.a.mov(X(0), CONTEXT);
                 self.a.mov_imm(TARGET, address);
                 self.a.blr(TARGET);
@@ -1663,14 +1759,15 @@ impl<'g> FnGen<'g> {
                 let slow = self.a.label();
                 self.unless_plain(from, slow);
                 self.copy_value((SP, from), (SP, to));
-                self.slow_call(slow, typed_rt::dup_address(), vec![from, to]);
+                let args = vec![Arg::Slot(from), Arg::Slot(to)];
+                self.slow_call(slow, typed_rt::dup_address(), args);
             }
             Op::Drop { a } => {
                 let at = self.owned(*a);
                 let slow = self.a.label();
                 self.unless_plain(at, slow);
                 self.unit(SP, at);
-                self.slow_call(slow, typed_rt::drop_address(), vec![at]);
+                self.slow_call(slow, typed_rt::drop_address(), vec![Arg::Slot(at)]);
             }
             Op::ConstValue(i) => {
                 let to = self.owned(out());
@@ -1748,12 +1845,16 @@ impl<'g> FnGen<'g> {
                 self.build_from_area(None, fields, out(), address);
             }
             Op::Field { record, index } => {
-                let address = typed_rt::field_address();
-                self.read_part(*record, *index, out(), address);
+                let access = typed_rt::PartAccess::Field;
+                self.part_owned(out(), *record, *index, access, typed_rt::field_address());
+            }
+            Op::FieldNumber { record, index } => {
+                self.part_number(out(), *record, *index, typed_rt::PartAccess::Field);
             }
             Op::TakeField { record, index } => {
                 let address = typed_rt::take_field_address();
-                self.read_part(*record, *index, out(), address);
+                let to = self.owned(out());
+                self.read_part(*record, *index, to, address);
             }
             Op::UpdateRecord {
                 base,
@@ -1787,8 +1888,11 @@ impl<'g> FnGen<'g> {
             }
             Op::TagIs { a, tag } => self.tag_is(out(), *a, *tag),
             Op::Payload { a, index } => {
-                let address = typed_rt::payload_address();
-                self.read_part(*a, *index, out(), address);
+                let access = typed_rt::PartAccess::Payload;
+                self.part_owned(out(), *a, *index, access, typed_rt::payload_address());
+            }
+            Op::PayloadNumber { a, index } => {
+                self.part_number(out(), *a, *index, typed_rt::PartAccess::Payload);
             }
             Op::ErrMade { a } => self.err_path(span, *a, typed_rt::err_made_address()),
             Op::ErrPassed { a } => self.err_path(span, *a, typed_rt::err_passed_address()),
@@ -1842,6 +1946,166 @@ impl<'g> FnGen<'g> {
                 self.call_with_slots(&slots, typed_rt::map_put_at_address());
             }
         }
+    }
+
+    // The inline record and case instructions read and write the values of a record or a
+    // case, and the instructions that copy or drop an owned value change its reference
+    // count, inline, with plain loads and stores and with atomic instructions on the
+    // counts, at the offsets in `value::layout`. What they rely on:
+    //
+    // 1. The payload word of a `Record` value, and of a `Variant` value with values, is
+    //    the address of a `Thin<Value>` allocation (`crate::thin`, through
+    //    `value::Fields`): its count at `THIN_COUNT`, then value `i` of the record or case
+    //    at `THIN_DATA + i * SIZE`, each initialized (`Thin::new` writes all of them). A
+    //    `Variant` without values has zero there. A `Text`'s payload word is the address
+    //    of a `Thin<u8>` allocation, whose count is at `THIN_COUNT` too. A `List`'s is an
+    //    `Items` allocation, whose count is at `LIST_COUNT`, or the static empty list,
+    //    whose kind is `KIND_EMPTY` and whose count is never changed. Both counts are an
+    //    `AtomicUsize` at offset 0 of the allocation, the only form `ldadd` and `ldxr`
+    //    take. A `Map` or a `Func` is an `Arc`, whose count this repository does not lay
+    //    out: those go to the runtime.
+    // 2. What the operand holds. `FieldNumber`, `Field`, `TakeField`, and `UpdateRecord`
+    //    read a slot that holds a `Record`: the checker types the operand as a record (a
+    //    nominal type over a record is the record itself), and `tir::verify` checks that
+    //    it is an owned value. Field `index` exists: the checker resolves the field's name
+    //    in the record's type, and every record of the type holds all its fields in
+    //    declaration order (`vm::make_record`, and `vm::update_record` keeps the length).
+    //    `PayloadNumber` and `Payload` read a slot that holds the case whose value they
+    //    read: lowering reads a case's values only on the path where `TagIs` of the same
+    //    value at the same path took the branch for that case (`pattern_tests` before
+    //    `pattern_binds`, and `try_value`), and a case pattern has as many values as the
+    //    case (the checker). A case with values has a pointer (`vm::make_variant` and
+    //    `Value::variant` make one only for values). A field or value whose type is a
+    //    number type, `Bool`, or `Unit` holds `Int`, `F64`, `Bool`, or `Unit`, the one tag
+    //    of that type, so no tag is tested. In a debug build the code calls
+    //    `rt_check_part`, which tests each of these through `Value`'s own interface.
+    // 3. A reference is added (`count_up`) with `ldadd` and no ordering, as `Thin::clone`
+    //    and `Items::clone` add one with `fetch_add(Relaxed)`, which the arm64 macOS
+    //    target, whose CPUs all have the `lse` atomics, compiles to `ldadd` itself. An old
+    //    count above `isize::MAX` calls `rt_count_overflow`, which stops the process, as
+    //    `clone` does after its add.
+    //
+    // Every other case goes to the instruction's runtime function, which calls the
+    // function the typed interpreter calls (`vm::field`, `vm::payload`).
+
+    /// The base register and the byte offset of value `index` of the fields whose address
+    /// is in `base`: `base` itself while the value's 16 bytes are within reach of the
+    /// immediate forms of loads and stores, else `scratch`, after adding the part of the
+    /// offset beyond that reach.
+    fn element_at(&mut self, base: X, index: u16, scratch: X) -> (X, u32) {
+        let offset = (layout::THIN_DATA + index as usize * layout::SIZE) as u32;
+        if offset + layout::SIZE as u32 <= INDEX_LIMIT {
+            return (base, offset);
+        }
+        self.a.add_imm_lsl12(scratch, base, offset >> 12);
+        (scratch, offset & 0xfff)
+    }
+
+    /// `FieldNumber` or `PayloadNumber`, `access`, which defines `v`: the number, `Bool`,
+    /// or `Unit` of field or value `index` of the record or case in `a`'s slot, loaded
+    /// from its fields (rules 1 and 2). No runtime call.
+    fn part_number(&mut self, v: Val, a: Val, index: u16, access: typed_rt::PartAccess) {
+        let at = self.owned(a);
+        let kind = self.f.kind(v);
+        let tag = match kind {
+            Kind::Int(_) => layout::TAG_INT,
+            Kind::F64 => layout::TAG_F64,
+            Kind::Bool => layout::TAG_BOOL,
+            Kind::Unit => layout::TAG_UNIT,
+            Kind::Value => unreachable!("`verify` rejects a number read of an owned value"),
+        };
+        let args = [
+            Arg::Slot(at),
+            Arg::Imm(access as u64),
+            Arg::Imm(index as u64),
+            Arg::Imm(tag as u64),
+        ];
+        self.debug_check(typed_rt::check_part_address(), &args);
+        if kind == Kind::Unit {
+            return;
+        }
+        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+        let (base, offset) = self.element_at(T0, index, T0);
+        match kind {
+            Kind::F64 => {
+                let r = self.dst_d(v, F2);
+                self.a.ldr_d(r, base, offset / 8 + PAYLOAD_WORD);
+                self.write_d(v, r);
+            }
+            Kind::Bool => {
+                let r = self.dst_x(v, T1);
+                self.a.ldrb(r, base, offset + layout::BOOL as u32);
+                self.write_x(v, r);
+            }
+            _ => {
+                let r = self.dst_x(v, T1);
+                self.a.ldr_x(r, base, offset / 8 + PAYLOAD_WORD);
+                self.write_x(v, r);
+            }
+        }
+    }
+
+    /// `Field` or `Payload`, `access`, which defines `v`: a copy of field or value `index`
+    /// of the record or case in `a`'s slot, its 16 bytes copied to `v`'s slot with a
+    /// reference added inline (rule 3); a map or a function value goes to the runtime
+    /// function at `address`.
+    fn part_owned(
+        &mut self,
+        v: Val,
+        a: Val,
+        index: u16,
+        access: typed_rt::PartAccess,
+        address: u64,
+    ) {
+        let (at, to) = (self.owned(a), self.owned(v));
+        let args = [
+            Arg::Slot(at),
+            Arg::Imm(access as u64),
+            Arg::Imm(index as u64),
+            Arg::Imm(typed_rt::ANY_TAG),
+        ];
+        self.debug_check(typed_rt::check_part_address(), &args);
+        let slow = self.a.label();
+        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+        let (base, offset) = self.element_at(T0, index, T0);
+        self.a.ldrb(T3, base, offset + layout::TAG as u32);
+        self.a.ldr_x(T1, base, offset / 8 + TAG_WORD);
+        self.a.ldr_x(T2, base, offset / 8 + PAYLOAD_WORD);
+        self.count_up(slow);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        let args = vec![Arg::Slot(at), Arg::Imm(index as u64), Arg::Slot(to)];
+        self.slow_call(slow, address, args);
+        self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(to)]);
+    }
+
+    /// Adds a reference to the value whose tag byte is in `T3` and whose payload word is
+    /// in `T2`, inline (rule 3): nothing for a value without a pointer, a case without
+    /// values, and the empty list; one more on the count of a text, a record, a case with
+    /// values, or a list. Branches to `slow` for a map or a function value, with nothing
+    /// changed. Uses `T0` and `T3`, and keeps `T1` and `T2`.
+    fn count_up(&mut self, slow: Label) {
+        let (done, add, other) = (self.a.label(), self.a.label(), self.a.label());
+        self.a.cmp_imm(T3, PLAIN_TAG as u32);
+        self.a.b_cond(Cond::Ls, done);
+        self.a.cmp_imm(T3, layout::TAG_VARIANT as u32);
+        self.a.b_cond(Cond::Lo, add);
+        self.a.b_cond(Cond::Ne, other);
+        self.a.cbz(T2, done);
+        self.a.b(add);
+        self.a.bind(other);
+        self.a.cmp_imm(T3, layout::TAG_LIST as u32);
+        self.a.b_cond(Cond::Ne, slow);
+        self.a.ldrb(T0, T2, layout::LIST_KIND as u32);
+        self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
+        self.a.b_cond(Cond::Eq, done);
+        self.a.bind(add);
+        self.a.movz(T0, 1, 0);
+        self.a.ldadd(T0, T3, T2);
+        self.a.cmp_imm(T3, 0);
+        let overflow = self.overflow();
+        self.a.b_cond(Cond::Lt, overflow);
+        self.a.bind(done);
     }
 
     // The inline list instructions: `ListLen`, `ListGet`, `ListSet`, and `ListPush` read
@@ -2209,9 +2473,9 @@ impl<'g> FnGen<'g> {
     }
 
     /// A field or a case's value `index` of owned value `a`, read by the runtime function
-    /// at `address`, which defines `v`.
-    fn read_part(&mut self, a: Val, index: u16, v: Val, address: u64) {
-        let (from, to) = (self.owned(a), self.owned(v));
+    /// at `address` into the 16-byte slot at `sp + to`.
+    fn read_part(&mut self, a: Val, index: u16, to: u32, address: u64) {
+        let from = self.owned(a);
         self.a.mov(X(0), CONTEXT);
         self.address(X(1), from);
         self.a.mov_imm(X(2), index as u64);

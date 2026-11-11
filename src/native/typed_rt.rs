@@ -537,6 +537,24 @@ impl SlotPtr {
         }
     }
 
+    /// The word at `layout::PAYLOAD` of the value in the slot, which machine code loads
+    /// as the pointer of a value that has one.
+    ///
+    /// # Safety
+    ///
+    /// As for `SlotPtr`, and the value is a `Text`, `Record`, `Variant`, `List`, `Map`, or
+    /// `Func`, each of which sets that word (`layout`).
+    unsafe fn payload_word(self) -> u64 {
+        // SAFETY: by the invariant on `SlotPtr` the slot holds an initialized `Value`, 16
+        // bytes aligned to 8, and the caller passes one whose word at `PAYLOAD` is set.
+        unsafe {
+            (self.0 as *const u8)
+                .add(layout::PAYLOAD)
+                .cast::<u64>()
+                .read()
+        }
+    }
+
     /// The slot `n` slots after this one.
     fn at(self, n: usize) -> SlotPtr {
         SlotPtr(self.0.wrapping_add(n))
@@ -786,6 +804,120 @@ unsafe extern "C" fn rt_check_list(
         })
     };
     done.is_none() as u64
+}
+
+/// What the inline code of a record or case instruction (`typed.rs`) relies on before it
+/// reads or writes the fields at the slot, which `rt_check_part` tests in a debug build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub enum PartAccess {
+    /// `FieldNumber` and `Field`: the slot holds a record with the field.
+    Field = 0,
+    /// `PayloadNumber` and `Payload`: the slot holds a case with the value.
+    Payload = 1,
+    /// `TakeField` and `UpdateRecord`: as `Field`, and the record has one reference.
+    Write = 2,
+}
+
+/// The tag `rt_check_part` takes for a field or value of any tag.
+pub const ANY_TAG: u64 = u64::MAX;
+
+/// The tag byte of `v` (`layout::TAG_*`).
+fn tag_byte(v: &Value) -> u8 {
+    match v {
+        Value::Unit => layout::TAG_UNIT,
+        Value::Bool(_) => layout::TAG_BOOL,
+        Value::Int(_) => layout::TAG_INT,
+        Value::F64(_) => layout::TAG_F64,
+        Value::Text(_) => layout::TAG_TEXT,
+        Value::Record(_) => layout::TAG_RECORD,
+        Value::Variant(..) => layout::TAG_VARIANT,
+        Value::List(_) => layout::TAG_LIST,
+        Value::Map(_) => layout::TAG_MAP,
+        Value::Func(_) => layout::TAG_FUNC,
+    }
+}
+
+/// Checks, in a debug build, through `Value` and `Fields`, what the inline code of a
+/// record or case instruction found at `slot`: `access` (`PartAccess`) of field or value
+/// `index`, which has tag byte `tag` unless `tag` is `ANY_TAG`; and that the slot's
+/// payload word, which the code loads, is the address of the fields. Returns 0, or 1
+/// after a panic, which a failed check is.
+unsafe extern "C" fn rt_check_part(
+    raw: *mut RawContext,
+    slot: SlotPtr,
+    access: u64,
+    index: u64,
+    tag: u64,
+) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let v = slot.borrow();
+            let fields = match (v, access) {
+                (Value::Variant(_, Some(f)), 1) => f,
+                (Value::Record(f), 0 | 2) => f,
+                (other, _) => panic!("an inline instruction of access {access} read {other:?}"),
+            };
+            assert_eq!(
+                slot.payload_word(),
+                fields.as_ptr() as u64,
+                "the payload word is the address of the fields"
+            );
+            let Some(item) = fields.get(index as usize) else {
+                panic!("the inline code reads value {index} of {}", fields.len());
+            };
+            if tag != ANY_TAG {
+                assert_eq!(
+                    u64::from(tag_byte(item)),
+                    tag,
+                    "the inline code read {item:?}"
+                );
+            }
+            if access == PartAccess::Write as u64 {
+                assert_eq!(fields.count(), 1, "the inline code writes shared fields");
+            }
+        })
+    };
+    done.is_none() as u64
+}
+
+/// Checks, in a debug build, through `Value`'s own interface, what the inline code that
+/// adds or drops a reference (`count_up`, `count_down` in `typed.rs`) relies on for the
+/// value at `slot`: that its payload word is the address of its counted allocation, and
+/// for a list, that the kind byte there is the list's kind. Another thread can change a
+/// shared count at any time, so the count itself is not compared. Returns 0, or 1 after a
+/// panic, which a failed check is.
+unsafe extern "C" fn rt_check_count(raw: *mut RawContext, slot: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let address = match slot.borrow() {
+                Value::Text(t) => t.as_ptr(),
+                Value::Record(f) | Value::Variant(_, Some(f)) => f.as_ptr(),
+                Value::List(items) => items.as_ptr(),
+                _ => return,
+            };
+            assert_eq!(
+                slot.payload_word(),
+                address as u64,
+                "the payload word is the address of the allocation"
+            );
+            if let Value::List(items) = slot.borrow() {
+                // SAFETY: a list's allocation, or the static empty list, is readable for
+                // its header, whose kind byte is at `LIST_KIND`.
+                let kind = address.add(layout::LIST_KIND).read();
+                assert_eq!(kind, items.kind() as u8, "the kind byte is the list's kind");
+            }
+        })
+    };
+    done.is_none() as u64
+}
+
+/// Stops the process: inline code added a reference to a count above `isize::MAX`, which
+/// `Thin::clone` and `Items::clone` stop the process for too.
+extern "C" fn rt_count_overflow() -> ! {
+    std::process::abort()
 }
 
 /// Writes the text at `a` followed by the text at `b` to `out`. Returns 0, or 1 after a
@@ -1303,6 +1435,18 @@ pub fn list_push_address() -> u64 {
 
 pub fn check_list_address() -> u64 {
     rt_check_list as *const () as u64
+}
+
+pub fn check_part_address() -> u64 {
+    rt_check_part as *const () as u64
+}
+
+pub fn check_count_address() -> u64 {
+    rt_check_count as *const () as u64
+}
+
+pub fn count_overflow_address() -> u64 {
+    rt_count_overflow as *const () as u64
 }
 
 pub fn concat_address() -> u64 {
