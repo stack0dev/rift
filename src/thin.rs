@@ -10,6 +10,7 @@
 
 use std::alloc::{self, Layout};
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::atomic::{self, AtomicUsize, Ordering};
 
@@ -90,7 +91,7 @@ impl<T> Building<T> {
             self.written,
             self.len
         );
-        let this = std::mem::ManuallyDrop::new(self);
+        let this = ManuallyDrop::new(self);
         let head = this.raw.cast::<Head>();
         // SAFETY: offset 0 holds space for a properly aligned `Head`.
         unsafe {
@@ -263,18 +264,49 @@ impl<T> Clone for Thin<T> {
     }
 }
 
-impl<T> Drop for Thin<T> {
-    fn drop(&mut self) {
-        if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
+impl<T> Thin<T> {
+    /// Gives up this handle. When it was the last, returns it again as the only handle,
+    /// so the caller can move elements out before it is freed; else `None`. One atomic
+    /// subtraction decides which, so of two handles given up at once on two threads,
+    /// exactly one comes back.
+    pub fn release(self) -> Option<Thin<T>> {
+        let this = ManuallyDrop::new(self);
+        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+            return None;
+        }
+        // Acquire pairs with the Release of every other handle's drop, so their uses
+        // happen before this handle's.
+        atomic::fence(Ordering::Acquire);
+        // No other handle exists, so no other thread reads the count.
+        this.head().count.store(1, Ordering::Relaxed);
+        Some(ManuallyDrop::into_inner(this))
+    }
+
+    /// Gives up this handle. When it was the last, calls `last` with the elements, which
+    /// it may change (move values out of), then drops them and frees the memory.
+    pub fn release_with(self, last: impl FnOnce(&mut [T])) {
+        let this = ManuallyDrop::new(self);
+        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
             return;
         }
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the memory is freed.
         atomic::fence(Ordering::Acquire);
+        // SAFETY: this was the last handle, and `this` is never used or dropped again.
+        unsafe { this.free(last) };
+    }
+
+    /// Calls `last` with the elements, drops them, and frees the memory, also when `last`
+    /// or an element's destructor panics, as `Arc` does.
+    ///
+    /// # Safety
+    ///
+    /// The caller has given up the last handle, after an Acquire fence, and does not use
+    /// this one after the call.
+    unsafe fn free(&self, last: impl FnOnce(&mut [T])) {
         let len = self.len();
         let (layout, _) = layout::<T>(len);
-        /// Frees the memory when dropped, so it is freed even when an element's
-        /// destructor panics, as `Arc` does.
+        /// Frees the memory when dropped.
         struct Free {
             raw: *mut u8,
             layout: Layout,
@@ -285,15 +317,35 @@ impl<T> Drop for Thin<T> {
                 unsafe { alloc::dealloc(self.raw, self.layout) };
             }
         }
+        /// Drops the elements when dropped, before `Free` frees their memory.
+        struct Elements<T>(*mut [T]);
+        impl<T> Drop for Elements<T> {
+            fn drop(&mut self) {
+                // SAFETY: the elements are initialized and no handle remains; this drops
+                // each once. `Head` needs no drop.
+                unsafe { std::ptr::drop_in_place(self.0) };
+            }
+        }
         let _free = Free {
             raw: self.ptr.as_ptr().cast::<u8>(),
             layout,
         };
-        // SAFETY: this was the last handle, and the elements are initialized; each is
-        // dropped once before `_free` frees the memory. `Head` needs no drop.
-        unsafe {
-            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.data(), len));
+        let elements = Elements(std::ptr::slice_from_raw_parts_mut(self.data(), len));
+        // SAFETY: the elements are initialized, and no other handle exists to read them.
+        last(unsafe { &mut *elements.0 });
+    }
+}
+
+impl<T> Drop for Thin<T> {
+    fn drop(&mut self) {
+        if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
+            return;
         }
+        // Acquire pairs with the Release of every other handle's drop, so their uses
+        // happen before the memory is freed.
+        atomic::fence(Ordering::Acquire);
+        // SAFETY: this was the last handle, and it is not used after `drop`.
+        unsafe { self.free(|_| {}) };
     }
 }
 
@@ -491,5 +543,73 @@ mod tests {
             });
         });
         assert!(made.is_err());
+    }
+
+    #[test]
+    fn release_returns_the_last_handle_only() {
+        let a: Thin<u32> = Thin::new(false, [1, 2]);
+        let b = a.clone();
+        assert!(a.release().is_none());
+        assert_eq!(b.count(), 1);
+        let mut last = b.release().expect("the last handle comes back");
+        assert_eq!(last.count(), 1);
+        assert_eq!(last.as_slice(), &[1, 2]);
+        last.get_mut().expect("it is the only handle")[0] = 7;
+        let copy = last.clone();
+        assert_eq!(copy.as_slice(), &[7, 2]);
+    }
+
+    #[derive(Clone)]
+    struct Count(Arc<AtomicUsize>);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn release_with_sees_the_elements_of_the_last_handle_only_and_drops_them() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let t: Thin<Count> = Thin::new(false, (0..3).map(|_| Count(counter.clone())));
+        let u = t.clone();
+        let mut seen = 0;
+        t.release_with(|_| seen += 1);
+        assert_eq!(seen, 0);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+        let mut taken = None;
+        u.release_with(|items| {
+            seen = items.len();
+            taken = Some(items[0].clone());
+        });
+        assert_eq!(seen, 3);
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
+        drop(taken);
+        assert_eq!(counter.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn release_with_drops_the_elements_and_frees_the_memory_when_it_panics() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let c = counter.clone();
+        let made = std::panic::catch_unwind(move || {
+            let t: Thin<Count> = Thin::new(false, (0..2).map(|_| Count(c.clone())));
+            t.release_with(|_| panic!("stop"));
+        });
+        assert!(made.is_err());
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn of_two_handles_released_at_once_on_two_threads_exactly_one_comes_back() {
+        let rounds = if cfg!(miri) { 20 } else { 2000 };
+        for _ in 0..rounds {
+            let a: Thin<u64> = Thin::new(false, [5]);
+            let b = a.clone();
+            let one = std::thread::spawn(move || a.release().map(|t| t.as_slice()[0]));
+            let two = std::thread::spawn(move || b.release().map(|t| t.as_slice()[0]));
+            let got = [one.join().unwrap(), two.join().unwrap()];
+            assert_eq!(got.iter().flatten().count(), 1);
+            assert!(got.contains(&Some(5)));
+        }
     }
 }

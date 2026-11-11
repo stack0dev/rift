@@ -6,10 +6,12 @@
 //! point back to itself. Mutable heap objects or closures will need a tracing collector;
 //! see docs/plan.md.
 
+use std::mem::ManuallyDrop;
 use std::ops::Deref;
 use std::sync::Arc;
 
 pub use crate::items::Items;
+use crate::items::View;
 use crate::thin::{Fill, Thin};
 
 /// The values inside a record or variant.
@@ -17,8 +19,12 @@ use crate::thin::{Fill, Thin};
 /// Dropping a deeply nested value with the default destructor recurses once per level
 /// and can overflow the Rust stack (a list of 300,000 links, for example). `Fields`
 /// releases nested values with a work list instead, so dropping uses bounded stack.
+///
+/// The handle is in a `ManuallyDrop` because `Fields`' own `drop` gives it up (with
+/// `Thin::release_with`), so that one atomic subtraction decides whether this drop frees
+/// the values. `ManuallyDrop` does not change the layout.
 #[derive(Clone, Debug)]
-pub struct Fields(Thin<Value>);
+pub struct Fields(ManuallyDrop<Thin<Value>>);
 
 impl Deref for Fields {
     type Target = [Value];
@@ -36,7 +42,17 @@ impl Fields {
         I: IntoIterator<Item = Value>,
         I::IntoIter: ExactSizeIterator,
     {
-        Fields(Thin::new(false, values))
+        Fields(ManuallyDrop::new(Thin::new(false, values)))
+    }
+
+    /// Gives up this reference. When it was the last, returns it again as the only one,
+    /// so the caller can move the values out before they are freed; else `None`.
+    fn release(self) -> Option<Fields> {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so `Fields::drop` does not run for it, and its
+        // handle is taken once here and not used again.
+        let thin = unsafe { ManuallyDrop::take(&mut this.0) };
+        thin.release().map(|t| Fields(ManuallyDrop::new(t)))
     }
 
     /// Whether both are the same allocation, so one was cloned from the other.
@@ -62,7 +78,7 @@ impl Fields {
 
 impl From<Vec<Value>> for Fields {
     fn from(values: Vec<Value>) -> Fields {
-        Fields(Thin::new(false, values))
+        Fields::from_exact(values)
     }
 }
 
@@ -305,11 +321,12 @@ impl Drop for Map {
     }
 }
 
-/// Moves the containers among a map's values onto `work`. Keys are never containers.
+/// Gives up the containers among a map's values with `release_child`, leaving `Unit` in
+/// their place. Keys are never containers.
 fn take_map_children(data: &mut MapData, work: &mut Vec<Value>) {
     for (_, v) in data.entries.iter_mut().flatten() {
         if is_container(v) {
-            work.push(std::mem::replace(v, Value::Unit));
+            release_child(std::mem::replace(v, Value::Unit), work);
         }
     }
 }
@@ -362,17 +379,54 @@ impl Drop for Func {
     }
 }
 
-/// Moves the containers in `items` onto `work`, leaving `Unit` in their place.
+/// Gives up the containers in `items` with `release_child`, leaving `Unit` in their
+/// place.
 fn take_children(items: &mut [Value], work: &mut Vec<Value>) {
     for v in items.iter_mut() {
         if is_container(v) {
-            work.push(std::mem::replace(v, Value::Unit));
+            release_child(std::mem::replace(v, Value::Unit), work);
         }
     }
 }
 
+/// Gives up `v`, a container taken out of a value this drop frees, so that no drop runs
+/// inside another drop more than one level deep. A record or a case is given up here:
+/// when this was not its last reference, that only lowers its count; when it was and it
+/// holds no container, dropping it frees no container. So is a list that holds no
+/// values (an empty list, or one of numbers or `Bool`s). A record or a case that holds a
+/// container, a list of values, a map, and a function value go on `work`, which
+/// allocates only then. `Fields::release` decides with one atomic subtraction, so no
+/// other thread can free the record or case between the test and the drop.
+fn release_child(v: Value, work: &mut Vec<Value>) {
+    match v {
+        Value::Record(f) => {
+            if let Some(f) = f.release()
+                && f.iter().any(is_container)
+            {
+                work.push(Value::Record(f));
+            }
+        }
+        Value::Variant(tag, Some(f)) => {
+            if let Some(f) = f.release()
+                && f.iter().any(is_container)
+            {
+                work.push(Value::Variant(tag, Some(f)));
+            }
+        }
+        // An empty list, or one of numbers or `Bool`s, holds no container.
+        Value::List(l) => {
+            if matches!(l.view(), View::Values(v) if !v.is_empty()) {
+                work.push(Value::List(l));
+            }
+        }
+        Value::Map(_) | Value::Func(_) => work.push(v),
+        _ => {}
+    }
+}
+
 /// Releases the containers in `work` one at a time. A container whose last reference
-/// this is gives up its own containers first, so nothing is dropped recursively.
+/// this is gives up its own containers first, so nothing is dropped recursively. Every
+/// record and case on `work` is its last reference (`release_child`).
 fn release(mut work: Vec<Value>) {
     while let Some(v) = work.pop() {
         match v {
@@ -404,16 +458,16 @@ fn release(mut work: Vec<Value>) {
 
 impl Drop for Fields {
     fn drop(&mut self) {
-        if let Some(items) = self.0.get_mut() {
-            let mut work = Vec::new();
-            take_children(items, &mut work);
-            release(work);
-        }
+        // SAFETY: `drop` runs once, and `self.0` is not used after it.
+        let thin = unsafe { ManuallyDrop::take(&mut self.0) };
+        thin.release_with(release_nested);
     }
 }
 
 /// Releases the containers among `items`, which are about to be dropped, one at a time,
-/// leaving `Unit` in their place. `Items` calls it when its last reference goes.
+/// leaving `Unit` in their place. `Items` and `Fields` call it when their last reference
+/// goes. It allocates a work list only when it frees a container that holds one
+/// (`release_child`).
 pub(crate) fn release_nested(items: &mut [Value]) {
     let mut work = Vec::new();
     take_children(items, &mut work);
@@ -756,6 +810,58 @@ mod tests {
         });
         assert_eq!(exact.as_str(), "éab");
         assert!(!exact.ascii());
+    }
+
+    #[test]
+    fn dropping_a_value_gives_up_each_shared_part_once_and_frees_the_rest() {
+        let text = Value::text("kept");
+        let shared = Value::variant(0, [Value::Int(1), text.clone()]);
+        let list = Value::List(Items::from(vec![shared.clone(), Value::Int(2)]));
+        let func = Value::Func(Func::new(Callee::Named(0), vec![shared.clone()]));
+        let mut map = Map::default();
+        map.make_mut()
+            .insert(super::Key(Value::Int(1)), shared.clone());
+        let leaf = Value::Record(Fields::from(vec![text.clone(), Value::Bool(true)]));
+        let tree = Value::Record(Fields::from(vec![
+            shared.clone(),
+            leaf,
+            Value::variant(3, [shared.clone(), list.clone(), Value::Map(map)]),
+            list,
+            func,
+            Value::variant(4, [Value::variant(5, [shared.clone()])]),
+        ]));
+        assert_eq!(shared.count(), Some(7));
+        let copy = tree.clone();
+        drop(tree);
+        assert_eq!(shared.count(), Some(7));
+        drop(copy);
+        assert_eq!(shared.count(), Some(1));
+        assert_eq!(text.count(), Some(2));
+        drop(shared);
+        assert_eq!(text.count(), Some(1));
+    }
+
+    #[test]
+    fn a_deep_chain_of_cases_and_records_drops_without_deep_recursion() {
+        let n = if cfg!(miri) { 1000 } else { 200_000 };
+        let mut v = Value::Unit;
+        for i in 0..n {
+            v = if i % 2 == 0 {
+                Value::variant(1, [Value::Int(i), v])
+            } else {
+                Value::Record(Fields::from(vec![v, Value::text("x")]))
+            };
+        }
+        drop(v);
+        // Every link also held by a second reference, given up after the chain.
+        let mut held = Vec::new();
+        let mut v = Value::Unit;
+        for i in 0..n {
+            v = Value::variant(1, [Value::Int(i), v]);
+            held.push(v.clone());
+        }
+        drop(v);
+        drop(held);
     }
 
     #[test]

@@ -111,6 +111,59 @@ fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
     assert_eq!(per_call(Native::Typed), want);
 }
 
+/// `trees`' node: the case `Node` with two subtrees, or `Leaf`.
+fn node(l: Value, r: Value) -> Value {
+    Value::variant(1, [l, r])
+}
+
+fn tree(depth: u32) -> Value {
+    if depth == 0 {
+        Value::variant(0, [])
+    } else {
+        node(tree(depth - 1), tree(depth - 1))
+    }
+}
+
+#[test]
+fn dropping_a_case_whose_values_are_held_elsewhere_makes_no_allocation() {
+    // `trees`' `check` copies both subtrees out of a node, then drops the node.
+    let (l, r) = (tree(4), tree(4));
+    let n = node(l.clone(), r.clone());
+    let ((), made) = made_by(|| drop(n));
+    assert_eq!(made, 0);
+    assert_eq!((l.count(), r.count()), (Some(1), Some(1)));
+    let record = Value::Record(Fields::from(vec![l.clone(), Value::List(Items::default())]));
+    let ((), made) = made_by(|| drop(record));
+    assert_eq!(made, 0);
+    assert_eq!(l.count(), Some(1));
+}
+
+#[test]
+fn dropping_a_shallow_tree_makes_no_allocation_and_a_deep_one_allocates_one_work_list() {
+    // The bound: a drop allocates its work list, once, only when it frees a record or a
+    // case that holds a record, a case, a list of values, a map, or a function value, or
+    // when what it frees holds a list of values, a map, or a function value.
+    let leaf = || Value::variant(2, [Value::Int(1), Value::text("leaf")]);
+    let shallow = Value::Record(Fields::from(vec![leaf(), leaf(), Value::text("t")]));
+    let ((), made) = made_by(|| drop(shallow));
+    assert_eq!(made, 0);
+    let list = Value::List(Items::from(vec![leaf(), leaf(), leaf()]));
+    let ((), made) = made_by(|| drop(list));
+    assert_eq!(made, 0);
+    let two = tree(2);
+    let ((), made) = made_by(|| drop(two));
+    assert_eq!(made, 0);
+    let three = tree(3);
+    let ((), made) = made_by(|| drop(three));
+    assert_eq!(
+        made, 1,
+        "a tree of nodes three deep needs the work list once"
+    );
+    let twelve = tree(12);
+    let ((), made) = made_by(|| drop(twelve));
+    assert_eq!(made, 1);
+}
+
 /// A chain `n` deep: each value holds the next, built by `link`.
 fn chain(n: usize, mut link: impl FnMut(Value, i64) -> Value) -> Value {
     let mut v = Value::Unit;
