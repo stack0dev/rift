@@ -204,8 +204,9 @@ fn a_large_match_checks_quickly() {
     items.push_str("    _ => {\n    }\n  }\n}\n");
     let (errors, cells, _) = errors_and_work(&items);
     assert!(errors.is_empty(), "{errors:?}");
-    // About 800 cells: the search stops at the first value an arm adds. Trying every
-    // combination of the six fields for each arm visits far more.
+    // About 800 cells: a column whose rows name only some cases is searched once, for
+    // the cases they leave out. Splitting every column into all three cases of
+    // `Option<Bool>` visits over 13,000.
     assert!(cells < 10_000, "{cells} cells");
 }
 

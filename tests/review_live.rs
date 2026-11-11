@@ -282,10 +282,9 @@ fn nested_loops_with_distinct_live_names_compile_quickly() {
     assert_eq!(run(&src, &[]), Value::Int(0));
     let visits = statements_visited(&build(&[("t.rift", &src)]), "t", "main");
     eprintln!("{visits} statements visited");
-    // The analysis visits the 145 statements 4,850 times: each loop takes a few passes,
-    // and each pass visits the loops inside it. Loops that settled from scratch inside
-    // every pass of the loop around them would take a number of passes exponential in
-    // the depth.
+    // The analysis visits the 145 statements 4,850 times. A loop that made a second pass
+    // while the loop around it is still settling would double the visits at each level:
+    // doing that only in the eight deepest loops visits 87,000 times.
     assert!(visits < 20_000, "{visits} statements visited");
 }
 

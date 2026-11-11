@@ -154,7 +154,8 @@ fn deeply_nested_loops_compile_quickly() {
     assert_eq!(run(&src), "13\n");
     let visits = statements_visited(&build(&[("t.rift", &src)]), "t", "main");
     eprintln!("{visits} statements visited");
-    // The analysis visits the 15 statements 93 times. Each loop settling from scratch
-    // inside every pass of the loop around it visits them about 3^12 times.
+    // The analysis visits the 15 statements 93 times. A loop that made a second pass
+    // while the loop around it is still settling would double the visits at each of the
+    // 12 levels, to over 8,000.
     assert!(visits < 1_000, "{visits} statements visited");
 }

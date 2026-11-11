@@ -87,7 +87,10 @@ fn ten_heavy_matches_in_one_function_stop_early() {
     // comparisons together (`DEF_TOTAL_LIMIT` and `DEF_COMPARE_LIMIT` in
     // `src/exhaust.rs`). Ten matches that each use the budget of one `match` visit 200
     // million cells. The count reaching the limit shows that the matches share it.
-    assert!(cells > 40_000_000, "{cells} cells: the matches did not share a budget");
+    assert!(
+        cells > 40_000_000,
+        "{cells} cells: the matches did not share a budget"
+    );
     assert!(cells < 41_000_000, "{cells} cells");
     assert!(compares < 401_000_000, "{compares} comparisons");
 }
