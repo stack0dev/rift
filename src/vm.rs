@@ -563,7 +563,10 @@ pub(crate) fn call_extern(
             let (s, ascii) = args[0].as_text_ascii();
             Ok(text::find(s, ascii, args[1].as_text()))
         }
-        Builtin::TextContains => Ok(Value::Bool(args[0].as_text().contains(args[1].as_text()))),
+        Builtin::TextContains => Ok(Value::Bool(crate::search::contains(
+            args[0].as_text(),
+            args[1].as_text(),
+        ))),
         Builtin::TextStartsWith => Ok(Value::Bool(
             args[0].as_text().starts_with(args[1].as_text()),
         )),
