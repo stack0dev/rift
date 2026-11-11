@@ -163,6 +163,32 @@ fn an_edit_generates_the_edited_function_and_its_callers_again_and_nothing_else(
     assert_eq!(o.result, Ok("Int(11)".into()));
 }
 
+#[test]
+fn the_typed_interpreter_translates_each_function_once_and_again_after_an_edit() {
+    let mut ws = workspace(&[("t.rift", &fifty_callers())]);
+    ws.examples_native = Native::Tir;
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (50, 0));
+    // `helper` and the fifty callers, whose lines call them.
+    assert_eq!(ws.functions_translated(), 51);
+    for k in [3, 30] {
+        let entry = ws.lookup("t", &format!("c{k}")).unwrap();
+        let (o, _) = run_entry(&ws, entry, vec![Value::Int(2)], Native::Tir, None);
+        assert_eq!(o.result, Ok(format!("Int({})", 7 + k)));
+    }
+    assert_eq!(ws.functions_translated(), 51);
+    replace(&mut ws, "helper", "n * 3 + 1", "n * 3 + 2");
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (50, 50));
+    assert_eq!(ws.functions_translated(), 102);
+    replace(&mut ws, "c7", "helper(n) + 7", "helper(n) + 6");
+    ws.run_examples();
+    assert_eq!(ws.example_counts(), (50, 49));
+    assert_eq!(ws.functions_translated(), 103);
+    // Machine code is not made in this mode.
+    assert_eq!(generated(&ws), (0, 0));
+}
+
 /// `left` and `right` share `text_of` and `shared`; `late` calls `right` and `extra`,
 /// which nothing else calls.
 const SHARED: &str = "function shared(n: I64) -> I64 {

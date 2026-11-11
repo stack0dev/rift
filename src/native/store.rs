@@ -56,15 +56,7 @@ pub type BatchId = u32;
 /// Dead mapped bytes the store tolerates before it drops all code (see the module).
 pub const SLACK: usize = 1 << 20;
 
-/// What a function's or a definition's tests' code is: the unit a batch generates.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Unit {
-    /// The normal code of a function and of each function value written in it.
-    Func(SymbolId),
-    /// The lines of a definition's tests (`tir::Tests::parts`) and the function values
-    /// written in them.
-    Tests(SymbolId),
-}
+pub use crate::tir::Unit;
 
 /// One mapping of machine code and the tables its code names by index.
 pub struct Batch {

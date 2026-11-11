@@ -12,19 +12,21 @@
 //! functions (`src/vm.rs`), so the results, the effects, the error messages, and the
 //! reported `Err` path are the same.
 //!
-//! Before a call graph first runs, each function of it is translated into a flat list
-//! of instructions (`Code`), and the workspace keeps the result (`Program`) for every
-//! run until a typed form of the graph changes (`tir::Answer::program`): constants are written once when a frame starts, a compare whose only use is
+//! Before a function first runs, it is translated into a flat list of instructions
+//! (`Code`), and the workspace keeps the result for every run and every entry until a
+//! typed form it was translated from changes (`Programs`): constants are written once
+//! when a frame starts, a compare whose only use is
 //! the branch after it becomes part of the branch, a step before a jump becomes part of
 //! the jump, and the arguments of a jump become moves between slots.
 //!
 //! Calls do not use the Rust stack: the interpreter keeps its own frames, so a run can
 //! nest as deeply as the bytecode interpreter allows.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
-use super::qualify::calls_a_value;
-use super::{Answer, Builtin, Const, End, Func, Kind, Op, Qualified, Start, Target, Val};
+use super::{Builtin, Const, End, Func, Kind, Op, Qualified, Start, Target, Unit, Val};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
@@ -436,6 +438,31 @@ struct Code {
     messages: Vec<Box<str>>,
 }
 
+impl Code {
+    /// What a `View` holds at a free index: no code in the store calls it, and a run of
+    /// it panics at its first instruction.
+    fn dropped() -> Code {
+        Code {
+            symbol: 0,
+            name: "".into(),
+            ret: Kind::Unit,
+            values: Vec::new(),
+            ins: Vec::new(),
+            spans: Vec::new(),
+            template: Vec::new(),
+            owned: 0,
+            params: Vec::new(),
+            moves: Vec::new(),
+            calls: Vec::new(),
+            value_calls: Vec::new(),
+            externs: Vec::new(),
+            lists: Vec::new(),
+            updates: Vec::new(),
+            messages: Vec::new(),
+        }
+    }
+}
+
 /// A caller waiting for a call to return.
 struct Frame {
     code: u32,
@@ -446,16 +473,28 @@ struct Frame {
 }
 
 /// Where the code of each target of a function value is, by symbol, for `CallValue`.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Targets {
-    /// The index in `Program::codes` of each translated function, or `NONE`.
+    /// The index in `View::codes` of each translated function, or `NONE`.
     named: Vec<u32>,
-    /// The index of the code of function value 0 of each translated definition, or
-    /// `NONE`. The definition's other function values follow it.
-    lambdas: Vec<u32>,
+    /// The code of each function value written in each translated definition, in the
+    /// order of `Func::lambdas`.
+    lambdas: Vec<Option<Arc<[u32]>>>,
+    /// The code of each function value written in the lines of a definition's tests: the
+    /// index of the first in `Tests::owner.lambdas`, and theirs in order.
+    lines: Vec<Option<(u32, Arc<[u32]>)>>,
 }
 
 const NONE: u32 = u32::MAX;
+
+/// Puts `value` at `i` of `v`, which grows with `fill` to hold it.
+fn set_at<T: Clone>(v: &mut Vec<T>, i: SymbolId, value: T, fill: T) {
+    let i = i as usize;
+    if v.len() <= i {
+        v.resize(i + 1, fill);
+    }
+    v[i] = value;
+}
 
 impl Targets {
     /// The code a call of `callee` runs. A target without a typed form is a bug in the
@@ -464,8 +503,16 @@ impl Targets {
         let at = match callee {
             Callee::Named(func) => self.named.get(func as usize).copied(),
             Callee::Lambda { owner, index } => {
-                let first = self.lambdas.get(owner as usize).copied();
-                first.filter(|&i| i != NONE).map(|i| i + index)
+                let own = self.lambdas.get(owner as usize).and_then(Option::as_ref);
+                match own.and_then(|own| own.get(index as usize)) {
+                    Some(&i) => Some(i),
+                    None => {
+                        let lines = self.lines.get(owner as usize).and_then(Option::as_ref);
+                        lines.and_then(|(first, l)| {
+                            l.get(index.checked_sub(*first)? as usize).copied()
+                        })
+                    }
+                }
             }
         };
         match at {
@@ -489,78 +536,293 @@ pub fn no_typed_target(ws: &Workspace, callee: Callee) -> ! {
     )
 }
 
-/// A call graph translated for the interpreter: the code of each function of the graph,
-/// the graph's first function at index 0, each followed by the code of its function
-/// values, then the code of the lines of a graph of tests (`tir::Tests::parts`). The
-/// workspace keeps one per graph (`tir::Answer::program`), shared by every run and
-/// thread.
-pub struct Program {
-    codes: Vec<Code>,
-    /// Empty when the graph calls no function value: no `CallValue` looks in it.
+/// What a run of the interpreter reads: every translated function of the store when the
+/// run started, by index, and where the targets of function values are. Never changed
+/// after it is made, so a thread that translates more while the run goes on changes
+/// nothing the run reads.
+pub struct View {
+    codes: Vec<Arc<Code>>,
     targets: Targets,
-    /// The index in `codes` of the first line's code.
-    lines: u32,
 }
 
-impl Program {
-    /// Translates every function of the graph of `answer`, which qualifies, its first
-    /// function first, and the forms of its lines.
-    pub(super) fn new(ws: &Workspace, answer: &Answer) -> Program {
-        let graph = answer.funcs(ws);
-        let lines = answer.lines(ws);
-        let graph_calls_a_value = graph.iter().chain(&lines).any(|f| calls_a_value(f));
-        let first = graph[0].symbol;
-        // Whether a function's own graph holds only numbers. The first function's answer
-        // is `answer`'s: for tests, the graph of the definition's own form.
-        let numbers = |s: SymbolId| {
-            if s == first {
-                answer.holds_only_numbers()
-            } else {
-                ws.typed_answer(s).is_some_and(|a| a.holds_only_numbers())
-            }
+/// The code of the typed interpreter of a workspace: each function and each function
+/// value written in it, and the lines of each definition's tests with their function
+/// values, translated once and shared by every run and thread (`View`). A request
+/// translates the unit it names (`Unit`) and every unit it can reach that is not
+/// translated yet.
+///
+/// A call names its callee's code by index, and counts an entry by whether the callee's
+/// graph holds only numbers, so a unit's code is valid under the rule of machine code
+/// (`native::CodeStore`): while the typed forms it was translated from are unchanged
+/// and the code of each function it names is the code it was translated against.
+/// `forget` drops the units of a definition and every unit that names a dropped
+/// function, and frees their indexes for reuse. It needs `&mut`, so no run is in
+/// progress then; after it, no code in the store names a freed index.
+#[derive(Default)]
+pub struct Programs {
+    state: RwLock<Translated>,
+    translated: AtomicU64,
+}
+
+#[derive(Default)]
+struct Translated {
+    /// The code at each index; `None` at a free index.
+    codes: Vec<Option<Arc<Code>>>,
+    free: Vec<u32>,
+    units: HashMap<Unit, TranslatedUnit>,
+    /// For each function, the units that name it.
+    callers: HashMap<SymbolId, HashSet<Unit>>,
+    targets: Targets,
+    /// The view runs read; `None` after a change, made again on next use.
+    view: Option<Arc<View>>,
+}
+
+/// A translated unit: the index of each of its codes, in the order of its items (the
+/// function, then its function values; or the function values of the lines, then the
+/// lines), and the functions it names.
+struct TranslatedUnit {
+    codes: Box<[u32]>,
+    /// For tests, where the lines start in `codes`.
+    lines: usize,
+    names: Box<[SymbolId]>,
+}
+
+/// The forms of a unit, and the functions it names.
+struct UnitForms<'w> {
+    unit: Unit,
+    /// Each form, and whether it is one of the lines.
+    items: Vec<(&'w Func, bool)>,
+    lines: usize,
+    names: Vec<SymbolId>,
+    /// The functions whose calls count entries for the function's own forms, or for a
+    /// definition's lines and their function values.
+    callees: &'w [super::Callee],
+}
+
+impl Programs {
+    /// How many functions the store translated: each function counts each time.
+    pub fn functions_translated(&self) -> u64 {
+        self.translated.load(Ordering::Relaxed)
+    }
+
+    /// The view and the index of the code where `start` runs, translated now with
+    /// everything it can reach that is not translated yet.
+    pub fn entry(&self, ws: &Workspace, start: &Start) -> (Arc<View>, u32) {
+        // A line's form has its definition's symbol.
+        let symbol = start.func.symbol;
+        let unit = match start.line {
+            Some(_) => Unit::Tests(symbol),
+            None => Unit::Func(symbol),
         };
-        // The functions the first function, its function values, and the lines call.
-        let first_callees = answer.first_callees(ws);
-        let mut index = HashMap::with_capacity(graph.len());
-        let mut targets = Targets::default();
-        if graph_calls_a_value {
-            let symbols = ws.headers.len();
-            targets.named.resize(symbols, NONE);
-            targets.lambdas.resize(symbols, NONE);
+        let index = |st: &Translated| {
+            let u = &st.units[&unit];
+            u.codes[u.lines + start.line.unwrap_or(0) as usize]
+        };
+        {
+            let st = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            if let (true, Some(view)) = (st.units.contains_key(&unit), &st.view) {
+                return (view.clone(), index(&st));
+            }
         }
-        let mut next = 0u32;
-        for f in &graph {
-            let s = f.symbol;
-            index.insert(s, next);
-            if graph_calls_a_value {
-                targets.named[s as usize] = next;
-                if !f.lambdas.is_empty() {
-                    targets.lambdas[s as usize] = next + 1;
+        let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        if !st.units.contains_key(&unit) {
+            self.add(&mut st, ws, &[unit]);
+        }
+        if st.view.is_none() {
+            let dropped = Arc::new(Code::dropped());
+            let codes = (st.codes.iter())
+                .map(|c| c.clone().unwrap_or_else(|| dropped.clone()))
+                .collect();
+            let targets = st.targets.clone();
+            st.view = Some(Arc::new(View { codes, targets }));
+        }
+        let view = st.view.clone().expect("made above");
+        (view, index(&st))
+    }
+
+    /// Drops the units of `id` and every unit that names a function whose code is
+    /// dropped.
+    pub fn forget(&mut self, id: SymbolId) {
+        let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        let mut todo = vec![Unit::Func(id), Unit::Tests(id)];
+        while let Some(u) = todo.pop() {
+            let Some(t) = st.units.remove(&u) else {
+                continue;
+            };
+            st.view = None;
+            for n in t.names.iter() {
+                if let Some(c) = st.callers.get_mut(n) {
+                    c.remove(&u);
+                    if c.is_empty() {
+                        st.callers.remove(n);
+                    }
                 }
             }
-            next += 1 + f.lambdas.len() as u32;
-        }
-        let enters = |callees: &[super::Callee], number_graph: bool| -> HashMap<SymbolId, bool> {
-            (callees.iter())
-                .map(|c| (c.symbol, !number_graph && numbers(c.symbol)))
-                .collect()
-        };
-        let mut codes = Vec::with_capacity(next as usize + lines.len());
-        for (i, f) in graph.iter().enumerate() {
-            let callees = if i == 0 { first_callees } else { &f.callees };
-            let enters = enters(callees, numbers(f.symbol));
-            for g in std::iter::once(*f).chain(&f.lambdas) {
-                codes.push(translate(g, ws, &index, &enters));
+            for &i in t.codes.iter() {
+                st.codes[i as usize] = None;
+                st.free.push(i);
+            }
+            match u {
+                Unit::Func(s) => {
+                    set_at(&mut st.targets.named, s, NONE, NONE);
+                    set_at(&mut st.targets.lambdas, s, None, None);
+                    if let Some(users) = st.callers.remove(&s) {
+                        todo.extend(users);
+                    }
+                }
+                Unit::Tests(s) => set_at(&mut st.targets.lines, s, None, None),
             }
         }
-        let line_enters = enters(first_callees, answer.lines_hold_only_numbers());
-        for g in &lines {
-            codes.push(translate(g, ws, &index, &line_enters));
+    }
+
+    /// Translates every unit of `units`, each of which qualifies, and every unit they
+    /// can reach that is not translated yet, before they run.
+    pub fn prepare(&self, ws: &Workspace, units: &[Unit]) {
+        let mut st = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        self.add(&mut st, ws, units);
+    }
+
+    /// Translates `units` and every unit they can reach that is not translated yet.
+    fn add(&self, st: &mut Translated, ws: &Workspace, units: &[Unit]) {
+        let mut forms: Vec<UnitForms> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut todo = units.to_vec();
+        while let Some(u) = todo.pop() {
+            if st.units.contains_key(&u) || !seen.insert(u) {
+                continue;
+            }
+            let f = unit_forms(ws, u);
+            todo.extend(f.names.iter().map(|&n| Unit::Func(n)));
+            forms.push(f);
         }
-        Program {
-            codes,
-            targets,
-            lines: next,
+        // Every code gets its index first, so a call can name its callee's.
+        let mut indexes: Vec<Vec<u32>> = Vec::with_capacity(forms.len());
+        for f in &forms {
+            let at: Vec<u32> = (0..f.items.len())
+                .map(|_| match st.free.pop() {
+                    Some(i) => i,
+                    None => {
+                        st.codes.push(None);
+                        (st.codes.len() - 1) as u32
+                    }
+                })
+                .collect();
+            indexes.push(at);
+        }
+        if forms.is_empty() {
+            return;
+        }
+        // The code of each function the new units name.
+        let mut main: HashMap<SymbolId, u32> = (forms.iter().zip(&indexes))
+            .filter_map(|(f, at)| match f.unit {
+                Unit::Func(s) => Some((s, at[0])),
+                Unit::Tests(_) => None,
+            })
+            .collect();
+        for &n in forms.iter().flat_map(|f| &f.names) {
+            main.entry(n)
+                .or_insert_with(|| st.units[&Unit::Func(n)].codes[0]);
+        }
+        // Whether a function's own graph holds only numbers, as `qualify` decided it.
+        let numbers = |s: SymbolId| ws.typed_answer(s).is_some_and(|a| a.holds_only_numbers());
+        for (f, at) in forms.into_iter().zip(indexes) {
+            let own = match f.unit {
+                Unit::Func(s) => numbers(s),
+                Unit::Tests(s) => ws
+                    .tests_answer(s)
+                    .is_some_and(|a| a.lines_hold_only_numbers()),
+            };
+            let definition = match f.unit {
+                Unit::Func(s) | Unit::Tests(s) => numbers(s),
+            };
+            let enters = |number_graph: bool| -> HashMap<SymbolId, bool> {
+                (f.callees.iter())
+                    .map(|c| (c.symbol, !number_graph && numbers(c.symbol)))
+                    .collect()
+            };
+            // A line counts as the lines' graph; every other form as its function's or
+            // definition's.
+            let (line_enters, other_enters) = (enters(own), enters(definition));
+            for (&(g, line), &i) in f.items.iter().zip(&at) {
+                let enters = if line { &line_enters } else { &other_enters };
+                st.codes[i as usize] = Some(Arc::new(translate(g, ws, &main, enters)));
+            }
+            match f.unit {
+                Unit::Func(s) => {
+                    self.translated.fetch_add(1, Ordering::Relaxed);
+                    set_at(&mut st.targets.named, s, at[0], NONE);
+                    let lambdas = (at.len() > 1).then(|| Arc::from(&at[1..]));
+                    set_at(&mut st.targets.lambdas, s, lambdas, None);
+                }
+                Unit::Tests(s) => {
+                    let first = typed_tests(ws, s).first_line_lambda as u32;
+                    let lines = (f.lines > 0).then(|| (first, Arc::from(&at[..f.lines])));
+                    set_at(&mut st.targets.lines, s, lines, None);
+                }
+            }
+            for &n in &f.names {
+                st.callers.entry(n).or_default().insert(f.unit);
+            }
+            let unit = TranslatedUnit {
+                codes: at.into_boxed_slice(),
+                lines: f.lines,
+                names: f.names.into_boxed_slice(),
+            };
+            st.units.insert(f.unit, unit);
+        }
+        st.view = None;
+    }
+}
+
+fn typed_tests(ws: &Workspace, id: SymbolId) -> &super::Tests {
+    match ws.tests(id) {
+        Ok(t) => t,
+        Err(reason) => panic!("symbol {id} has no typed forms of its tests: {reason}"),
+    }
+}
+
+/// The forms of `unit`: a function and its function values, or the function values of a
+/// definition's lines and the lines.
+fn unit_forms(ws: &Workspace, unit: Unit) -> UnitForms<'_> {
+    let names = |callees: &[super::Callee]| {
+        let mut out: Vec<SymbolId> = Vec::with_capacity(callees.len());
+        for c in callees {
+            if !out.contains(&c.symbol) {
+                out.push(c.symbol);
+            }
+        }
+        out
+    };
+    match unit {
+        Unit::Func(s) => {
+            let f = match ws.typed(s) {
+                Ok(f) => f,
+                Err(reason) => panic!("symbol {s} has no typed form: {reason}"),
+            };
+            let items = std::iter::once((f, false))
+                .chain(f.lambdas.iter().map(|l| (l, false)))
+                .collect();
+            UnitForms {
+                unit,
+                items,
+                lines: 0,
+                names: names(&f.callees),
+                callees: &f.callees,
+            }
+        }
+        Unit::Tests(s) => {
+            let t = typed_tests(ws, s);
+            let lambdas = t.owner.lambdas[t.first_line_lambda..].iter();
+            let items: Vec<(&Func, bool)> = (lambdas.map(|l| (l, false)))
+                .chain(t.parts().map(|p| (p, true)))
+                .collect();
+            UnitForms {
+                unit,
+                items,
+                lines: t.owner.lambdas.len() - t.first_line_lambda,
+                names: names(&t.callees),
+                callees: &t.callees,
+            }
         }
     }
 }
@@ -600,13 +862,12 @@ impl Interpreter {
         args: Vec<Value>,
         env: &mut Env<'_, 'w>,
     ) -> Result<Value, Stop> {
-        let program = start.answer.program(env.ws);
-        let entry = start.line.map_or(0, |k| program.lines + k);
+        let (view, entry) = env.ws.program(&start);
         let stacks = &mut self.stacks;
         stacks.frames.clear();
         stacks.words.clear();
         stacks.owned.clear();
-        let code = &program.codes[entry as usize];
+        let code = &view.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
         stacks.owned.resize(code.owned as usize, None);
         for (&p, v) in code.params.iter().zip(args) {
@@ -616,7 +877,7 @@ impl Interpreter {
             }
         }
         let ret = start.func.ret;
-        let codes = (&program.codes[..], &program.targets);
+        let codes = (&view.codes[..], &view.targets);
         let (w, owned) = run(codes, stacks, &mut self.entries, entry, env)?;
         Ok(match owned {
             Some(v) => v,
@@ -1109,7 +1370,7 @@ fn borrow(owned: &[Option<Value>], i: usize) -> &Value {
 /// an owned value. `codes` is every translated function, with where the targets of
 /// function values are.
 fn run<'w>(
-    (codes, targets): (&[Code], &Targets),
+    (codes, targets): (&[Arc<Code>], &Targets),
     st: &mut Stacks,
     entries: &mut u64,
     entry: u32,
@@ -1625,7 +1886,7 @@ fn move_parallel(st: &mut Stacks, wb: usize, ob: usize, moves: &[Move]) {
 /// the callers. With `inner`, the error happened in machine code called there: its
 /// message and frames come first.
 fn stop(
-    codes: &[Code],
+    codes: &[Arc<Code>],
     frames: &[Frame],
     ci: u32,
     pc: usize,

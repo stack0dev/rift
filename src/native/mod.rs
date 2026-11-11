@@ -136,12 +136,7 @@ mod none {
         }
     }
 
-    /// What a unit of code would be: no unit has code on this platform.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub enum Unit {
-        Func(crate::check::SymbolId),
-        Tests(crate::check::SymbolId),
-    }
+    pub use crate::tir::Unit;
 
     /// Never built.
     pub struct EntryCode {

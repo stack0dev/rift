@@ -283,10 +283,13 @@ pub struct Workspace {
     /// (`tir::lower_tests`), built the first time its tests run in the `tir` or `typed`
     /// mode and dropped with the typed form.
     tests: Vec<OnceLock<Result<tir::Tests, String>>>,
-    /// What runs decided from the typed forms about each function's call graph, with
-    /// the graph's code for the typed interpreter. `drop_code` drops what depended on a
-    /// typed form it drops.
+    /// What runs decided from the typed forms about each function's call graph.
+    /// `drop_code` drops what depended on a typed form it drops.
     answers: tir::Answers,
+    /// The code of the typed interpreter of every function and every definition's tests
+    /// that a run needed, each translated once. `drop_code` drops the code of a typed
+    /// form it drops and of everything that names it.
+    programs: tir::run::Programs,
     /// The machine code of every function and every definition's tests that a run
     /// needed, each generated once. `drop_code` drops the code of a typed form it drops
     /// and of everything that names it.
@@ -438,6 +441,7 @@ impl Workspace {
             tests: Vec::new(),
             answers: tir::Answers::default(),
             machine: native::CodeStore::default(),
+            programs: tir::run::Programs::default(),
             chunk_builds: AtomicU64::new(0),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
@@ -1035,6 +1039,7 @@ impl Workspace {
         self.tests[id as usize] = OnceLock::new();
         self.answers.forget(id);
         self.machine.forget(id);
+        self.programs.forget(id);
     }
 
     /// The typed form of a function with a body or of a law (`tir::lower`), built on first
@@ -1095,6 +1100,18 @@ impl Workspace {
             None => native::Unit::Func(symbol),
         };
         self.machine.entry(self, unit, start.line)
+    }
+
+    /// The code of the typed interpreter where `start` runs, translated now with
+    /// everything it can reach that is not translated yet, and the index of its code.
+    pub fn program(&self, start: &tir::Start) -> (Arc<tir::run::View>, u32) {
+        self.programs.entry(self, start)
+    }
+
+    /// How many times this workspace translated a function for the typed interpreter:
+    /// each function counts each time.
+    pub fn functions_translated(&self) -> u64 {
+        self.programs.functions_translated()
     }
 
     /// How many batches of machine code this workspace generated.
@@ -1508,7 +1525,7 @@ impl Workspace {
             }
             runs.push((id, key, first, n, law));
         }
-        if self.examples_native == vm::Native::Typed {
+        if matches!(self.examples_native, vm::Native::Typed | vm::Native::Tir) {
             self.prepare_tests_code(&runs);
         }
         let results = {
@@ -1539,9 +1556,11 @@ impl Workspace {
         changed
     }
 
-    /// Generates the machine code of every test of `runs` (`run_examples`) in one batch,
-    /// before they run: the lines of each definition's tests, and each law's body. The
-    /// answers, and with them the typed forms, are decided on the check's threads first.
+    /// Generates the code of every test of `runs` (`run_examples`) before they run, in
+    /// the mode they run in: in one batch of machine code, or translated for the typed
+    /// interpreter. The tests are the lines of each definition's tests, and each law's
+    /// body. The answers, and with them the typed forms, are decided on the check's
+    /// threads first.
     fn prepare_tests_code(&self, runs: &[(SymbolId, u64, usize, usize, bool)]) {
         let units: Vec<Vec<native::Unit>> =
             par_map(runs, self.threads, |_, &(id, _, _, n, law)| {
@@ -1560,7 +1579,11 @@ impl Workspace {
                 }
                 units
             });
-        self.machine.prepare(self, &units.concat());
+        let units = units.concat();
+        match self.examples_native {
+            vm::Native::Typed => self.machine.prepare(self, &units),
+            _ => self.programs.prepare(self, &units),
+        }
     }
 
     /// A hash of the definitions `id` can reach through what they name, `id` included, or

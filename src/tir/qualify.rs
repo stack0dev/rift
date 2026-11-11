@@ -5,9 +5,9 @@
 //! A function's own typed form is kept with its bytecode and dropped under the same
 //! rule. A caller's typed form is not dropped when only a callee's body changes, so the
 //! answer for a whole call graph is not kept on the definition. The workspace keeps it
-//! in `Answers`, with the graph's code for the typed interpreter, and every run and every
-//! thread shares it. Machine code is kept per function, not per graph
-//! (`native::CodeStore`), under a rule of its own. The rule that keeps an answer right: an
+//! in `Answers`, and every run and every thread shares it. The code of the typed
+//! interpreter and machine code are kept per function, not per graph (`run::Programs`,
+//! `native::CodeStore`), under a rule of their own. The rule that keeps an answer right: an
 //! answer is dropped when the typed form of any function it was decided from is dropped.
 //! `Workspace::drop_code` is the one place that drops the typed form of a definition
 //! after the workspace is built, and it calls `Answers::forget`. Dropping a typed form
@@ -28,14 +28,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use super::lower::{kind_of, owned_type};
-use super::run::Program;
 use super::{Callee, Func, Kind, Op, Tests, Val};
 use crate::check::{Iface, SymbolId, Ty};
 use crate::store::Workspace;
 
 /// What the workspace keeps about the call graph of one function, or of the tests of one
 /// definition: whether it runs in the typed form, and, built the first time a run needs
-/// them, the graph and its code for the typed interpreter.
+/// it, the graph.
 ///
 /// The graph of a definition's tests (`Workspace::tests`) starts with the definition's
 /// form that has the function values of the lines (`Tests::owner`), holds every function
@@ -54,8 +53,6 @@ pub struct Answer {
     /// every function they call does too.
     lines_numbers: bool,
     graph: OnceLock<Box<[SymbolId]>>,
-    /// Boxed, as `Answers::cells` are: most answers never get a program.
-    program: OnceLock<Box<Program>>,
 }
 
 impl Answer {
@@ -67,7 +64,6 @@ impl Answer {
             numbers,
             lines_numbers: false,
             graph: OnceLock::new(),
-            program: OnceLock::new(),
         }
     }
 
@@ -133,13 +129,6 @@ impl Answer {
         } else {
             &typed(ws, self.symbol).callees
         }
-    }
-
-    /// The graph's code for the typed interpreter, translated the first time it is asked
-    /// for.
-    pub fn program(&self, ws: &Workspace) -> &Program {
-        self.program
-            .get_or_init(|| Box::new(Program::new(ws, self)))
     }
 
     /// For tests, the forms of the lines (`Tests::parts`), which run in the graph. Empty
@@ -447,13 +436,6 @@ fn numbers_in(graph: &[&Func]) -> Vec<bool> {
         }
     }
     numbers
-}
-
-/// Whether `f` or one of its function values has an `Op::CallValue`.
-pub(super) fn calls_a_value(f: &Func) -> bool {
-    std::iter::once(f).chain(&f.lambdas).any(|f| {
-        (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::CallValue { .. }))
-    })
 }
 
 /// Where a walk of a call graph starts: a function's typed form, or the tests of a

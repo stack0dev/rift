@@ -96,6 +96,18 @@ pub struct Func {
     pub lambdas: Vec<Func>,
 }
 
+/// What code is made for at once, as machine code (`native::CodeStore`) and for the
+/// typed interpreter (`run::Programs`): a function with the function values written in
+/// it, or the lines of a definition's tests with the function values written in them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Unit {
+    /// The code of a function and of each function value written in it.
+    Func(SymbolId),
+    /// The lines of a definition's tests (`Tests::parts`) and the function values written
+    /// in them.
+    Tests(SymbolId),
+}
+
 /// The typed forms of a definition's `example` lines, or of a law's `requires` lines, and
 /// the definition they run with (`lower_tests`). Each line's form is made the way a
 /// function value's is: it has the definition's symbol and text, so a call stack names
