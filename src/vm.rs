@@ -2,6 +2,7 @@
 //! base. Integer arithmetic is checked: overflow and division by zero stop the program
 //! with a stack trace instead of wrapping.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
@@ -373,7 +374,7 @@ fn set_f64(slot: &mut Value, v: f64) {
 }
 
 /// The prelude functions the runtime implements, found once by name so a call
-/// does not compare names.
+/// does not compare names. `BUILTINS` describes each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Builtin {
     TextOfInt,
@@ -434,66 +435,221 @@ pub(crate) enum Builtin {
 }
 
 impl Builtin {
-    fn of(name: &str) -> Option<Builtin> {
-        Some(match name {
-            "text_of_int" => Builtin::TextOfInt,
-            "text_length" => Builtin::TextLength,
-            "text_slice" => Builtin::TextSlice,
-            "text_find" => Builtin::TextFind,
-            "text_contains" => Builtin::TextContains,
-            "text_starts_with" => Builtin::TextStartsWith,
-            "text_ends_with" => Builtin::TextEndsWith,
-            "text_split" => Builtin::TextSplit,
-            "text_join" => Builtin::TextJoin,
-            "text_trim" => Builtin::TextTrim,
-            "text_replace" => Builtin::TextReplace,
-            "text_upper" => Builtin::TextUpper,
-            "text_lower" => Builtin::TextLower,
-            "text_chars" => Builtin::TextChars,
-            "text_codes" => Builtin::TextCodes,
-            "text_of_codes" => Builtin::TextOfCodes,
-            "int_of_text" => Builtin::IntOfText,
-            "f64_of_text" => Builtin::F64OfText,
-            "text_of_f64" => Builtin::TextOfF64,
-            "int_add_checked" => Builtin::IntAddChecked,
-            "int_sub_checked" => Builtin::IntSubChecked,
-            "int_mul_checked" => Builtin::IntMulChecked,
-            "int_div_checked" => Builtin::IntDivChecked,
-            "int_rem_checked" => Builtin::IntRemChecked,
-            "f64_round" => Builtin::F64Round,
-            "f64_floor" => Builtin::F64Floor,
-            "f64_ceil" => Builtin::F64Ceil,
-            "f64_abs" => Builtin::F64Abs,
-            "f64_sqrt" => Builtin::F64Sqrt,
-            "text_of_f64_fixed" => Builtin::TextOfF64Fixed,
-            "f64_of_int" => Builtin::F64OfInt,
-            "int_of_f64" => Builtin::IntOfF64,
-            "list_length" => Builtin::ListLength,
-            "list_push" => Builtin::ListPush,
-            "list_set" => Builtin::ListSet,
-            "list_slice" => Builtin::ListSlice,
-            "list_sort" => Builtin::ListSort,
-            "list_sort_by_keys" => Builtin::ListSortByKeys,
-            "list_contains" => Builtin::ListContains,
-            "list_index_of" => Builtin::ListIndexOf,
-            "list_reverse" => Builtin::ListReverse,
-            "list_insert" => Builtin::ListInsert,
-            "list_remove" => Builtin::ListRemove,
-            "list_range" => Builtin::ListRange,
-            "json_parse" => Builtin::JsonParse,
-            "json_text" => Builtin::JsonText,
-            "map_empty" => Builtin::MapEmpty,
-            "map_size" => Builtin::MapSize,
-            "map_get" => Builtin::MapGet,
-            "map_has" => Builtin::MapHas,
-            "map_set" => Builtin::MapSet,
-            "map_remove" => Builtin::MapRemove,
-            "map_keys" => Builtin::MapKeys,
-            "map_values" => Builtin::MapValues,
-            "list_concat" => Builtin::ListConcat,
-            _ => return None,
-        })
+    /// The built-in that the prelude function `name` is, by its row of `BUILTINS`.
+    pub(crate) fn of(name: &str) -> Option<Builtin> {
+        match row(name)?.runs {
+            Runs::Rust(b) => Some(b),
+            Runs::Host | Runs::Compiler => None,
+        }
     }
+
+    /// The row of `BUILTINS` that describes this built-in.
+    pub(crate) fn row(self) -> &'static Row {
+        BUILTINS
+            .iter()
+            .find(|r| r.runs == Runs::Rust(self))
+            .expect("`BUILTINS` has a row for every built-in")
+    }
+}
+
+/// How the typed form passes a parameter of a prelude function declared `extern`, and
+/// how the function uses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Param {
+    /// An `I64`, as the number itself.
+    I64,
+    /// An `F64`, as the number itself.
+    F64,
+    /// An owned value that the function only reads. The caller keeps it: the function
+    /// takes it by shared reference and keeps no part of it without adding a reference.
+    Read,
+    /// An owned value that the function takes: it stores it, changes it in place, or
+    /// gives it up.
+    Take,
+}
+
+/// What runs a prelude function declared `extern`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Runs {
+    /// The runtime: `run_builtin`, and in machine code the built-in's own entry or
+    /// `rt_extern` (`native::typed_rt`).
+    Rust(Builtin),
+    /// The run's host. The function has effects.
+    Host,
+    /// The compiler writes each call out in other instructions (`CallKind::ListUpdate`
+    /// and `CallKind::MapUpdate`).
+    Compiler,
+}
+
+/// One prelude function declared `extern`. A test checks each row against the prelude's
+/// declaration.
+#[derive(Debug)]
+pub(crate) struct Row {
+    pub(crate) name: &'static str,
+    pub(crate) runs: Runs,
+    pub(crate) params: &'static [Param],
+    /// The kind the typed form gives the result: `Kind::Value` for every owned type and
+    /// for a type parameter.
+    pub(crate) ret: tir::Kind,
+    /// Whether a call can stop the program with an error.
+    pub(crate) fails: bool,
+}
+
+impl Row {
+    /// The positions of the parameters the function only reads (`Param::Read`), which a
+    /// call passes borrowed.
+    pub(crate) fn reads(&self) -> tir::Borrows {
+        (self.params.iter().enumerate())
+            .filter(|&(_, &p)| p == Param::Read)
+            .fold(tir::Borrows::NONE, |b, (i, _)| b.with(i))
+    }
+}
+
+const INT: tir::Kind = tir::Kind::Int(IntKind::I64);
+const F64: tir::Kind = tir::Kind::F64;
+const BOOL: tir::Kind = tir::Kind::Bool;
+const UNIT: tir::Kind = tir::Kind::Unit;
+const VALUE: tir::Kind = tir::Kind::Value;
+const FAILS: bool = true;
+const OK: bool = false;
+
+const fn rust(
+    name: &'static str,
+    b: Builtin,
+    params: &'static [Param],
+    ret: tir::Kind,
+    fails: bool,
+) -> Row {
+    Row {
+        name,
+        runs: Runs::Rust(b),
+        params,
+        ret,
+        fails,
+    }
+}
+
+/// A function with effects. The host can refuse any effect, and a replay can fail.
+const fn host(name: &'static str, params: &'static [Param], ret: tir::Kind) -> Row {
+    Row {
+        name,
+        runs: Runs::Host,
+        params,
+        ret,
+        fails: FAILS,
+    }
+}
+
+const fn compiler(name: &'static str, params: &'static [Param], ret: tir::Kind) -> Row {
+    Row {
+        name,
+        runs: Runs::Compiler,
+        params,
+        ret,
+        fails: FAILS,
+    }
+}
+
+/// Every prelude function declared `extern`, in the prelude's order: what runs it, its
+/// parameters, its result's kind, and whether it can fail. The typed interpreter, machine
+/// code, and `call_extern` read it. A parameter is `Param::Read` only when the built-in's
+/// function below takes it by shared reference.
+pub(crate) const BUILTINS: &[Row] = {
+    use Builtin as B;
+    use Param::{F64 as F, I64 as I, Read as R, Take as T};
+    &[
+        host("print", &[T], UNIT),
+        host("eprint", &[T], UNIT),
+        host("read_line", &[], VALUE),
+        host("set_exit_status", &[I], UNIT),
+        host("program_args", &[], VALUE),
+        host("env_get", &[T], VALUE),
+        host("file_read", &[T], VALUE),
+        host("file_write", &[T, T], VALUE),
+        host("file_append", &[T, T], VALUE),
+        host("file_exists", &[T], BOOL),
+        host("file_remove", &[T], VALUE),
+        host("dir_list", &[T], VALUE),
+        host("dir_create", &[T], VALUE),
+        host("process_run", &[T, T], VALUE),
+        host("process_run_in", &[T, T, T], VALUE),
+        rust("int_add_checked", B::IntAddChecked, &[I, I], VALUE, OK),
+        rust("int_sub_checked", B::IntSubChecked, &[I, I], VALUE, OK),
+        rust("int_mul_checked", B::IntMulChecked, &[I, I], VALUE, OK),
+        rust("int_div_checked", B::IntDivChecked, &[I, I], VALUE, OK),
+        rust("int_rem_checked", B::IntRemChecked, &[I, I], VALUE, OK),
+        rust("text_of_int", B::TextOfInt, &[I], VALUE, OK),
+        rust("text_length", B::TextLength, &[R], INT, OK),
+        rust("text_slice", B::TextSlice, &[R, I, I], VALUE, FAILS),
+        rust("text_find", B::TextFind, &[R, R], VALUE, OK),
+        rust("text_contains", B::TextContains, &[R, R], BOOL, OK),
+        rust("text_starts_with", B::TextStartsWith, &[R, R], BOOL, OK),
+        rust("text_ends_with", B::TextEndsWith, &[R, R], BOOL, OK),
+        rust("text_split", B::TextSplit, &[R, R], VALUE, FAILS),
+        rust("text_join", B::TextJoin, &[R, R], VALUE, OK),
+        rust("text_trim", B::TextTrim, &[R], VALUE, OK),
+        rust("text_replace", B::TextReplace, &[R, R, R], VALUE, FAILS),
+        rust("text_upper", B::TextUpper, &[R], VALUE, OK),
+        rust("text_lower", B::TextLower, &[R], VALUE, OK),
+        rust("text_chars", B::TextChars, &[R], VALUE, OK),
+        rust("text_codes", B::TextCodes, &[R], VALUE, OK),
+        rust("text_of_codes", B::TextOfCodes, &[R], VALUE, FAILS),
+        rust("int_of_text", B::IntOfText, &[R], VALUE, OK),
+        rust("f64_of_text", B::F64OfText, &[R], VALUE, OK),
+        rust("text_of_f64", B::TextOfF64, &[F], VALUE, OK),
+        rust("f64_round", B::F64Round, &[F], F64, OK),
+        rust("f64_floor", B::F64Floor, &[F], F64, OK),
+        rust("f64_ceil", B::F64Ceil, &[F], F64, OK),
+        rust("f64_abs", B::F64Abs, &[F], F64, OK),
+        rust("f64_sqrt", B::F64Sqrt, &[F], F64, OK),
+        rust(
+            "text_of_f64_fixed",
+            B::TextOfF64Fixed,
+            &[F, I],
+            VALUE,
+            FAILS,
+        ),
+        rust("f64_of_int", B::F64OfInt, &[I], F64, OK),
+        rust("int_of_f64", B::IntOfF64, &[F], INT, FAILS),
+        host("now_ms", &[], INT),
+        host("random_below", &[I], INT),
+        rust("list_length", B::ListLength, &[R], INT, OK),
+        rust("list_push", B::ListPush, &[T, T], VALUE, OK),
+        rust("list_set", B::ListSet, &[T, I, T], VALUE, FAILS),
+        compiler("list_update", &[T, I, T], VALUE),
+        rust("list_slice", B::ListSlice, &[R, I, I], VALUE, FAILS),
+        rust("list_concat", B::ListConcat, &[T, R], VALUE, OK),
+        rust("list_sort", B::ListSort, &[T], VALUE, OK),
+        rust(
+            "list_sort_by_keys",
+            B::ListSortByKeys,
+            &[R, R],
+            VALUE,
+            FAILS,
+        ),
+        rust("list_contains", B::ListContains, &[R, R], BOOL, OK),
+        rust("list_index_of", B::ListIndexOf, &[R, R], VALUE, OK),
+        rust("list_reverse", B::ListReverse, &[T], VALUE, OK),
+        rust("list_insert", B::ListInsert, &[T, I, T], VALUE, FAILS),
+        rust("list_remove", B::ListRemove, &[T, I], VALUE, FAILS),
+        rust("list_range", B::ListRange, &[I, I], VALUE, FAILS),
+        rust("map_empty", B::MapEmpty, &[], VALUE, OK),
+        rust("map_size", B::MapSize, &[R], INT, OK),
+        rust("map_get", B::MapGet, &[R, R], VALUE, OK),
+        rust("map_has", B::MapHas, &[R, R], BOOL, OK),
+        rust("map_set", B::MapSet, &[T, T, T], VALUE, OK),
+        compiler("map_update", &[T, T, T, T], VALUE),
+        rust("map_remove", B::MapRemove, &[T, T], VALUE, OK),
+        rust("map_keys", B::MapKeys, &[R], VALUE, OK),
+        rust("map_values", B::MapValues, &[R], VALUE, OK),
+        rust("json_parse", B::JsonParse, &[R], VALUE, OK),
+        rust("json_text", B::JsonText, &[R], VALUE, OK),
+    ]
+};
+
+/// The row of `BUILTINS` for the prelude function `name`.
+pub(crate) fn row(name: &str) -> Option<&'static Row> {
+    BUILTINS.iter().find(|r| r.name == name)
 }
 
 /// Prelude functions without effects run here. Functions with effects go to the host.
@@ -517,7 +673,9 @@ pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
 }
 
 /// `args` holds the arguments; the call may take them, and the caller clears it after.
-/// The bytecode's `CallExtern` and the typed interpreter's both run here.
+/// The bytecode's `CallExtern`, a call of a prelude function as a function value, and
+/// a call of a function with effects in the typed interpreter and in machine code run
+/// here.
 pub(crate) fn call_extern(
     ws: &Workspace,
     func: SymbolId,
@@ -527,9 +685,9 @@ pub(crate) fn call_extern(
     host: &mut dyn Host,
 ) -> Result<Value, String> {
     let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
-    let builtin = match kind {
-        Extern::Builtin(b) => b,
-        Extern::Missing => return Err(format!("the runtime has no function `{}`", name())),
+    match kind {
+        Extern::Builtin(b) => run_builtin(ws, b, &mut args[..], types),
+        Extern::Missing => Err(format!("the runtime has no function `{}`", name())),
         Extern::Effect => {
             let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
                 return Err(format!("`{}` is not a function", name()));
@@ -543,258 +701,423 @@ pub(crate) fn call_extern(
                     name()
                 ));
             }
-            return Ok(v);
-        }
-    };
-    match builtin {
-        Builtin::TextOfInt => {
-            let digits = text::Formatted::new(format_args!("{}", args[0].as_int()));
-            Ok(Value::Text(Text::new(digits.as_str(), true)))
-        }
-        Builtin::TextLength => {
-            let (s, ascii) = args[0].as_text_ascii();
-            Ok(Value::Int(text::length(s, ascii) as i64))
-        }
-        Builtin::TextSlice => {
-            let (s, ascii) = args[0].as_text_ascii();
-            text::slice(s, ascii, args[1].as_int(), args[2].as_int())
-        }
-        Builtin::TextFind => {
-            let (s, ascii) = args[0].as_text_ascii();
-            Ok(text::find(s, ascii, args[1].as_text()))
-        }
-        Builtin::TextContains => Ok(Value::Bool(crate::search::contains(
-            args[0].as_text(),
-            args[1].as_text(),
-        ))),
-        Builtin::TextStartsWith => Ok(Value::Bool(
-            args[0].as_text().starts_with(args[1].as_text()),
-        )),
-        Builtin::TextEndsWith => Ok(Value::Bool(args[0].as_text().ends_with(args[1].as_text()))),
-        Builtin::TextSplit => {
-            let (s, ascii) = args[0].as_text_ascii();
-            text::split(s, ascii, args[1].as_text())
-        }
-        Builtin::TextJoin => Ok(text::join(args[0].as_list().values(), args[1].as_text())),
-        Builtin::TextTrim => {
-            let (s, ascii) = args[0].as_text_ascii();
-            Ok(text::part(s.trim(), ascii))
-        }
-        Builtin::TextReplace => {
-            let (s, ascii) = args[0].as_text_ascii();
-            text::replace(s, ascii, args[1].as_text(), args[2].as_text())
-        }
-        Builtin::TextUpper | Builtin::TextLower => {
-            let (s, ascii) = args[0].as_text_ascii();
-            Ok(text::case(s, ascii, builtin == Builtin::TextUpper))
-        }
-        Builtin::TextChars => Ok(text::chars(args[0].as_text())),
-        Builtin::TextCodes => Ok(text::codes(args[0].as_text())),
-        Builtin::TextOfCodes => text::of_codes(args[0].as_list()),
-        Builtin::IntOfText => Ok(text::parse_int(args[0].as_text())),
-        Builtin::F64OfText => Ok(text::parse_f64(args[0].as_text())),
-        Builtin::TextOfF64 => Ok(text::of_f64(args[0].as_f64())),
-        Builtin::IntAddChecked
-        | Builtin::IntSubChecked
-        | Builtin::IntMulChecked
-        | Builtin::IntDivChecked
-        | Builtin::IntRemChecked => {
-            let (a, b) = (args[0].as_int(), args[1].as_int());
-            let r = match builtin {
-                Builtin::IntAddChecked => a.checked_add(b),
-                Builtin::IntSubChecked => a.checked_sub(b),
-                Builtin::IntMulChecked => a.checked_mul(b),
-                Builtin::IntDivChecked => a.checked_div(b),
-                _ => a.checked_rem(b),
-            };
-            Ok(match r {
-                Some(v) => Value::variant(0, [Value::Int(v)]),
-                None => Value::variant(1, []),
-            })
-        }
-        Builtin::F64Round => number_builtin(tir::Builtin::F64Round, &args[0]),
-        Builtin::F64Floor => number_builtin(tir::Builtin::F64Floor, &args[0]),
-        Builtin::F64Ceil => number_builtin(tir::Builtin::F64Ceil, &args[0]),
-        Builtin::F64Abs => number_builtin(tir::Builtin::F64Abs, &args[0]),
-        Builtin::F64Sqrt => number_builtin(tir::Builtin::F64Sqrt, &args[0]),
-        Builtin::TextOfF64Fixed => {
-            let decimals = args[1].as_int();
-            if !(0..=17).contains(&decimals) {
-                return Err(format!(
-                    "text_of_f64_fixed needs 0 to 17 decimals, but got {decimals}"
-                ));
-            }
-            let text =
-                text::Formatted::new(format_args!("{:.*}", decimals as usize, args[0].as_f64()));
-            let text = text.as_str();
-            // `-0.4` with no decimals is `0`, not `-0`.
-            let all_zero = text.bytes().all(|b| matches!(b, b'-' | b'0' | b'.'));
-            Ok(Value::text(if all_zero {
-                text.trim_start_matches('-')
-            } else {
-                text
-            }))
-        }
-        Builtin::F64OfInt => number_builtin(tir::Builtin::F64OfInt, &args[0]),
-        Builtin::IntOfF64 => number_builtin(tir::Builtin::IntOfF64, &args[0]),
-        Builtin::ListLength => Ok(Value::Int(args[0].as_list().len() as i64)),
-        Builtin::ListPush => {
-            let item = args.pop().expect("list_push takes two values");
-            let list = args.pop().expect("list_push takes two values");
-            Ok(list_push(list, item))
-        }
-        Builtin::ListSet => {
-            let item = args.pop().expect("list_set takes three values");
-            let index = args.pop().expect("list_set takes three values").as_int();
-            let list = args.pop().expect("list_set takes three values");
-            list_set(list, index, item)
-        }
-        Builtin::ListSlice => {
-            let end = args[2].as_int();
-            let start = args[1].as_int();
-            let list = args[0].as_list();
-            let len = list.len() as i64;
-            if start < 0 || end < start || end > len {
-                return Err(format!(
-                    "list_slice from {start} to {end} is outside the list (length {len})"
-                ));
-            }
-            Ok(Value::List(list.slice(start as usize, end as usize)))
-        }
-        Builtin::ListSort => {
-            let elem = types.first().expect("the checker records list_sort's type");
-            let mut list = args.pop().expect("list_sort takes one value").into_list();
-            sort(ws, elem, &mut list);
-            Ok(Value::List(list))
-        }
-        Builtin::ListSortByKeys => {
-            let key_ty = types
-                .get(1)
-                .expect("the checker records list_sort_by_keys's types");
-            let keys = args
-                .pop()
-                .expect("list_sort_by_keys takes two values")
-                .into_list();
-            let items = args
-                .pop()
-                .expect("list_sort_by_keys takes two values")
-                .into_list();
-            if keys.len() != items.len() {
-                return Err(format!(
-                    "list_sort_by_keys needs one key per item, but has {} keys for {} items",
-                    keys.len(),
-                    items.len()
-                ));
-            }
-            let keys: Vec<Value> = keys.iter().collect();
-            let mut order: Vec<usize> = (0..items.len()).collect();
-            // Stable: items with equal keys keep their order.
-            order.sort_by(|&a, &b| self::order(ws, key_ty, &keys[a], &keys[b]));
-            Ok(Value::List(
-                order
-                    .into_iter()
-                    .map(|i| items.get(i).expect("the order holds positions in the list"))
-                    .collect(),
-            ))
-        }
-        Builtin::ListContains => Ok(Value::Bool(position(args[0].as_list(), &args[1]).is_some())),
-        Builtin::ListIndexOf => Ok(match position(args[0].as_list(), &args[1]) {
-            Some(i) => Value::variant(0, [Value::Int(i as i64)]),
-            None => Value::variant(1, []),
-        }),
-        Builtin::ListReverse => {
-            let mut list = args
-                .pop()
-                .expect("list_reverse takes one value")
-                .into_list();
-            list.reverse();
-            Ok(Value::List(list))
-        }
-        Builtin::ListInsert => {
-            let item = args.pop().expect("list_insert takes three values");
-            let index = args.pop().expect("list_insert takes three values").as_int();
-            let mut list = args
-                .pop()
-                .expect("list_insert takes three values")
-                .into_list();
-            // `index` may equal the length: the item goes at the end.
-            let i = in_list(index, list.len() + 1).map_err(|_| {
-                format!(
-                    "list_insert at {index} is outside the list (length {})",
-                    list.len()
-                )
-            })?;
-            list.insert(i, item);
-            Ok(Value::List(list))
-        }
-        Builtin::ListRemove => {
-            let index = args.pop().expect("list_remove takes two values").as_int();
-            let mut list = args
-                .pop()
-                .expect("list_remove takes two values")
-                .into_list();
-            let i = in_list(index, list.len())?;
-            list.remove(i);
-            Ok(Value::List(list))
-        }
-        Builtin::ListRange => {
-            let (start, end) = (args[0].as_int(), args[1].as_int());
-            match Items::try_int_range(start, end) {
-                Some(items) => Ok(Value::List(items)),
-                None => Err(format!(
-                    "list_range from {start} to {end} needs more memory than there is"
-                )),
-            }
-        }
-        Builtin::JsonParse => Ok(json_value::parse(args[0].as_text())),
-        Builtin::JsonText => Ok(json_value::to_text(&args[0])),
-        Builtin::MapEmpty => Ok(Value::Map(Map::default())),
-        Builtin::MapSize => Ok(Value::Int(args[0].as_map().len() as i64)),
-        Builtin::MapGet => {
-            let key = Key(args.pop().expect("map_get takes two values"));
-            Ok(match args[0].as_map().get(&key) {
-                Some(v) => Value::variant(0, [v.clone()]),
-                None => Value::variant(1, []),
-            })
-        }
-        Builtin::MapHas => {
-            let key = Key(args.pop().expect("map_has takes two values"));
-            Ok(Value::Bool(args[0].as_map().get(&key).is_some()))
-        }
-        Builtin::MapSet => {
-            let value = args.pop().expect("map_set takes three values");
-            let key = Key(args.pop().expect("map_set takes three values"));
-            let mut map = args.pop().expect("map_set takes three values").into_map();
-            map.make_mut().insert(key, value);
-            Ok(Value::Map(map))
-        }
-        Builtin::MapRemove => {
-            let key = Key(args.pop().expect("map_remove takes two values"));
-            let mut map = args.pop().expect("map_remove takes two values").into_map();
-            // One lookup when nothing else refers to the map; otherwise a missing key
-            // leaves the map as it is, without a copy.
-            map.remove(&key);
-            Ok(Value::Map(map))
-        }
-        Builtin::MapKeys => Ok(Value::List(
-            args[0].as_map().iter().map(|(k, _)| k.clone()).collect(),
-        )),
-        Builtin::MapValues => Ok(Value::List(
-            args[0].as_map().iter().map(|(_, v)| v.clone()).collect(),
-        )),
-        Builtin::ListConcat => {
-            let second = args
-                .pop()
-                .expect("list_concat takes two values")
-                .into_list();
-            let mut first = args
-                .pop()
-                .expect("list_concat takes two values")
-                .into_list();
-            first.extend(&second);
-            Ok(Value::List(first))
+            Ok(v)
         }
     }
+}
+
+/// The arguments of a built-in call, each at its parameter's position: a value the call
+/// owns, or, at a position whose parameter is `Param::Read`, one it may only read.
+pub(crate) trait Args {
+    /// The argument at `i`, to read.
+    fn read(&self, i: usize) -> &Value;
+    /// The argument at `i`, which the call owns, moved out.
+    fn take(&mut self, i: usize) -> Value;
+}
+
+/// Arguments the call owns, each of them.
+impl Args for [Value] {
+    fn read(&self, i: usize) -> &Value {
+        &self[i]
+    }
+
+    fn take(&mut self, i: usize) -> Value {
+        std::mem::replace(&mut self[i], Value::Unit)
+    }
+}
+
+/// Arguments of the typed interpreter: owned, or borrowed from the caller's frame at
+/// the positions the built-in only reads.
+impl Args for [Cow<'_, Value>] {
+    fn read(&self, i: usize) -> &Value {
+        &self[i]
+    }
+
+    fn take(&mut self, i: usize) -> Value {
+        debug_assert!(
+            matches!(self[i], Cow::Owned(_)),
+            "argument {i} is borrowed, but the built-in takes it"
+        );
+        std::mem::replace(&mut self[i], Cow::Owned(Value::Unit)).into_owned()
+    }
+}
+
+/// Runs `builtin` on `args`, with the call's type arguments `types`, through the function
+/// below that each built-in's entry in machine code calls too.
+pub(crate) fn run_builtin<A: Args + ?Sized>(
+    ws: &Workspace,
+    builtin: Builtin,
+    args: &mut A,
+    types: &[Ty],
+) -> Result<Value, String> {
+    let int = |args: &A, i: usize| args.read(i).as_int();
+    Ok(match builtin {
+        Builtin::TextOfInt => text_of_int(int(args, 0)),
+        Builtin::TextLength => Value::Int(text_length(args.read(0))),
+        Builtin::TextSlice => text_slice(args.read(0), int(args, 1), int(args, 2))?,
+        Builtin::TextFind => text_find(args.read(0), args.read(1)),
+        Builtin::TextContains => Value::Bool(text_contains(args.read(0), args.read(1))),
+        Builtin::TextStartsWith => Value::Bool(text_starts_with(args.read(0), args.read(1))),
+        Builtin::TextEndsWith => Value::Bool(text_ends_with(args.read(0), args.read(1))),
+        Builtin::TextSplit => text_split(args.read(0), args.read(1))?,
+        Builtin::TextJoin => text_join(args.read(0), args.read(1)),
+        Builtin::TextTrim => text_trim(args.read(0)),
+        Builtin::TextReplace => text_replace(args.read(0), args.read(1), args.read(2))?,
+        Builtin::TextUpper => text_upper(args.read(0)),
+        Builtin::TextLower => text_lower(args.read(0)),
+        Builtin::TextChars => text_chars(args.read(0)),
+        Builtin::TextCodes => text_codes(args.read(0)),
+        Builtin::TextOfCodes => text_of_codes(args.read(0))?,
+        Builtin::IntOfText => int_of_text(args.read(0)),
+        Builtin::F64OfText => f64_of_text(args.read(0)),
+        Builtin::TextOfF64 => text_of_f64(args.read(0).as_f64()),
+        Builtin::IntAddChecked => int_add_checked(int(args, 0), int(args, 1)),
+        Builtin::IntSubChecked => int_sub_checked(int(args, 0), int(args, 1)),
+        Builtin::IntMulChecked => int_mul_checked(int(args, 0), int(args, 1)),
+        Builtin::IntDivChecked => int_div_checked(int(args, 0), int(args, 1)),
+        Builtin::IntRemChecked => int_rem_checked(int(args, 0), int(args, 1)),
+        Builtin::F64Round => number_builtin(tir::Builtin::F64Round, args.read(0))?,
+        Builtin::F64Floor => number_builtin(tir::Builtin::F64Floor, args.read(0))?,
+        Builtin::F64Ceil => number_builtin(tir::Builtin::F64Ceil, args.read(0))?,
+        Builtin::F64Abs => number_builtin(tir::Builtin::F64Abs, args.read(0))?,
+        Builtin::F64Sqrt => number_builtin(tir::Builtin::F64Sqrt, args.read(0))?,
+        Builtin::TextOfF64Fixed => text_of_f64_fixed(args.read(0).as_f64(), int(args, 1))?,
+        Builtin::F64OfInt => number_builtin(tir::Builtin::F64OfInt, args.read(0))?,
+        Builtin::IntOfF64 => number_builtin(tir::Builtin::IntOfF64, args.read(0))?,
+        Builtin::ListLength => Value::Int(list_length(args.read(0))),
+        Builtin::ListPush => {
+            let item = args.take(1);
+            list_push(args.take(0), item)
+        }
+        Builtin::ListSet => {
+            let (item, index) = (args.take(2), int(args, 1));
+            list_set(args.take(0), index, item)?
+        }
+        Builtin::ListSlice => list_slice(args.read(0), int(args, 1), int(args, 2))?,
+        Builtin::ListSort => {
+            let elem = types.first().expect("the checker records list_sort's type");
+            list_sort(ws, elem, args.take(0))
+        }
+        Builtin::ListSortByKeys => {
+            let key = types
+                .get(1)
+                .expect("the checker records list_sort_by_keys's types");
+            list_sort_by_keys(ws, key, args.read(0), args.read(1))?
+        }
+        Builtin::ListContains => Value::Bool(list_contains(args.read(0), args.read(1))),
+        Builtin::ListIndexOf => list_index_of(args.read(0), args.read(1)),
+        Builtin::ListReverse => list_reverse(args.take(0)),
+        Builtin::ListInsert => {
+            let (item, index) = (args.take(2), int(args, 1));
+            list_insert(args.take(0), index, item)?
+        }
+        Builtin::ListRemove => {
+            let index = int(args, 1);
+            list_remove(args.take(0), index)?
+        }
+        Builtin::ListRange => list_range(int(args, 0), int(args, 1))?,
+        Builtin::JsonParse => json_parse(args.read(0)),
+        Builtin::JsonText => json_text(args.read(0)),
+        Builtin::MapEmpty => map_empty(),
+        Builtin::MapSize => Value::Int(map_size(args.read(0))),
+        Builtin::MapGet => map_get(args.read(0), args.read(1)),
+        Builtin::MapHas => Value::Bool(map_has(args.read(0), args.read(1))),
+        Builtin::MapSet => {
+            let (value, key) = (args.take(2), args.take(1));
+            map_set(args.take(0), key, value)
+        }
+        Builtin::MapRemove => {
+            let key = args.take(1);
+            map_remove(args.take(0), key)
+        }
+        Builtin::MapKeys => map_keys(args.read(0)),
+        Builtin::MapValues => map_values(args.read(0)),
+        Builtin::ListConcat => list_concat(args.take(0), args.read(1)),
+    })
+}
+
+// The built-ins. `run_builtin` and the entries of machine code (`native::typed_rt`) call
+// these functions, so every mode gets the same results and messages. A parameter the
+// function takes by shared reference is `Param::Read` in `BUILTINS`.
+
+pub(crate) fn text_of_int(n: i64) -> Value {
+    let digits = text::Formatted::new(format_args!("{n}"));
+    Value::Text(Text::new(digits.as_str(), true))
+}
+
+pub(crate) fn text_length(s: &Value) -> i64 {
+    let (s, ascii) = s.as_text_ascii();
+    text::length(s, ascii) as i64
+}
+
+pub(crate) fn text_slice(s: &Value, start: i64, end: i64) -> Result<Value, String> {
+    let (s, ascii) = s.as_text_ascii();
+    text::slice(s, ascii, start, end)
+}
+
+pub(crate) fn text_find(s: &Value, part: &Value) -> Value {
+    let (s, ascii) = s.as_text_ascii();
+    text::find(s, ascii, part.as_text())
+}
+
+pub(crate) fn text_contains(s: &Value, part: &Value) -> bool {
+    crate::search::contains(s.as_text(), part.as_text())
+}
+
+pub(crate) fn text_starts_with(s: &Value, prefix: &Value) -> bool {
+    s.as_text().starts_with(prefix.as_text())
+}
+
+pub(crate) fn text_ends_with(s: &Value, suffix: &Value) -> bool {
+    s.as_text().ends_with(suffix.as_text())
+}
+
+pub(crate) fn text_split(s: &Value, separator: &Value) -> Result<Value, String> {
+    let (s, ascii) = s.as_text_ascii();
+    text::split(s, ascii, separator.as_text())
+}
+
+pub(crate) fn text_join(parts: &Value, separator: &Value) -> Value {
+    text::join(parts.as_list().values(), separator.as_text())
+}
+
+pub(crate) fn text_trim(s: &Value) -> Value {
+    let (s, ascii) = s.as_text_ascii();
+    text::part(s.trim(), ascii)
+}
+
+pub(crate) fn text_replace(s: &Value, from: &Value, to: &Value) -> Result<Value, String> {
+    let (s, ascii) = s.as_text_ascii();
+    text::replace(s, ascii, from.as_text(), to.as_text())
+}
+
+pub(crate) fn text_upper(s: &Value) -> Value {
+    let (s, ascii) = s.as_text_ascii();
+    text::case(s, ascii, true)
+}
+
+pub(crate) fn text_lower(s: &Value) -> Value {
+    let (s, ascii) = s.as_text_ascii();
+    text::case(s, ascii, false)
+}
+
+pub(crate) fn text_chars(s: &Value) -> Value {
+    text::chars(s.as_text())
+}
+
+pub(crate) fn text_codes(s: &Value) -> Value {
+    text::codes(s.as_text())
+}
+
+pub(crate) fn text_of_codes(codes: &Value) -> Result<Value, String> {
+    text::of_codes(codes.as_list())
+}
+
+pub(crate) fn int_of_text(s: &Value) -> Value {
+    text::parse_int(s.as_text())
+}
+
+pub(crate) fn f64_of_text(s: &Value) -> Value {
+    text::parse_f64(s.as_text())
+}
+
+pub(crate) fn text_of_f64(x: f64) -> Value {
+    text::of_f64(x)
+}
+
+/// `Some(n)` of an arithmetic that gave `n`, or `None` of one that did not fit.
+fn checked(r: Option<i64>) -> Value {
+    match r {
+        Some(n) => Value::variant(0, [Value::Int(n)]),
+        None => Value::variant(1, []),
+    }
+}
+
+pub(crate) fn int_add_checked(a: i64, b: i64) -> Value {
+    checked(a.checked_add(b))
+}
+
+pub(crate) fn int_sub_checked(a: i64, b: i64) -> Value {
+    checked(a.checked_sub(b))
+}
+
+pub(crate) fn int_mul_checked(a: i64, b: i64) -> Value {
+    checked(a.checked_mul(b))
+}
+
+pub(crate) fn int_div_checked(a: i64, b: i64) -> Value {
+    checked(a.checked_div(b))
+}
+
+pub(crate) fn int_rem_checked(a: i64, b: i64) -> Value {
+    checked(a.checked_rem(b))
+}
+
+pub(crate) fn text_of_f64_fixed(x: f64, decimals: i64) -> Result<Value, String> {
+    if !(0..=17).contains(&decimals) {
+        return Err(format!(
+            "text_of_f64_fixed needs 0 to 17 decimals, but got {decimals}"
+        ));
+    }
+    let text = text::Formatted::new(format_args!("{:.*}", decimals as usize, x));
+    let text = text.as_str();
+    // `-0.4` with no decimals is `0`, not `-0`.
+    let all_zero = text.bytes().all(|b| matches!(b, b'-' | b'0' | b'.'));
+    Ok(Value::text(if all_zero {
+        text.trim_start_matches('-')
+    } else {
+        text
+    }))
+}
+
+pub(crate) fn list_length(items: &Value) -> i64 {
+    items.as_list().len() as i64
+}
+
+pub(crate) fn list_slice(items: &Value, start: i64, end: i64) -> Result<Value, String> {
+    let list = items.as_list();
+    let len = list.len() as i64;
+    if start < 0 || end < start || end > len {
+        return Err(format!(
+            "list_slice from {start} to {end} is outside the list (length {len})"
+        ));
+    }
+    Ok(Value::List(list.slice(start as usize, end as usize)))
+}
+
+/// `list_sort` of a list whose elements have type `elem`.
+pub(crate) fn list_sort(ws: &Workspace, elem: &Ty, items: Value) -> Value {
+    let mut list = items.into_list();
+    sort(ws, elem, &mut list);
+    Value::List(list)
+}
+
+/// `list_sort_by_keys` with keys of type `key`.
+pub(crate) fn list_sort_by_keys(
+    ws: &Workspace,
+    key: &Ty,
+    items: &Value,
+    keys: &Value,
+) -> Result<Value, String> {
+    let (items, keys) = (items.as_list(), keys.as_list());
+    if keys.len() != items.len() {
+        return Err(format!(
+            "list_sort_by_keys needs one key per item, but has {} keys for {} items",
+            keys.len(),
+            items.len()
+        ));
+    }
+    let keys: Vec<Value> = keys.iter().collect();
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    // Stable: items with equal keys keep their order.
+    order.sort_by(|&a, &b| self::order(ws, key, &keys[a], &keys[b]));
+    Ok(Value::List(
+        order
+            .into_iter()
+            .map(|i| items.get(i).expect("the order holds positions in the list"))
+            .collect(),
+    ))
+}
+
+pub(crate) fn list_contains(items: &Value, item: &Value) -> bool {
+    position(items.as_list(), item).is_some()
+}
+
+pub(crate) fn list_index_of(items: &Value, item: &Value) -> Value {
+    match position(items.as_list(), item) {
+        Some(i) => Value::variant(0, [Value::Int(i as i64)]),
+        None => Value::variant(1, []),
+    }
+}
+
+pub(crate) fn list_reverse(items: Value) -> Value {
+    let mut list = items.into_list();
+    list.reverse();
+    Value::List(list)
+}
+
+pub(crate) fn list_insert(items: Value, index: i64, item: Value) -> Result<Value, String> {
+    let mut list = items.into_list();
+    // `index` may equal the length: the item goes at the end.
+    let i = in_list(index, list.len() + 1).map_err(|_| {
+        format!(
+            "list_insert at {index} is outside the list (length {})",
+            list.len()
+        )
+    })?;
+    list.insert(i, item);
+    Ok(Value::List(list))
+}
+
+pub(crate) fn list_remove(items: Value, index: i64) -> Result<Value, String> {
+    let mut list = items.into_list();
+    let i = in_list(index, list.len())?;
+    list.remove(i);
+    Ok(Value::List(list))
+}
+
+pub(crate) fn list_range(start: i64, end: i64) -> Result<Value, String> {
+    match Items::try_int_range(start, end) {
+        Some(items) => Ok(Value::List(items)),
+        None => Err(format!(
+            "list_range from {start} to {end} needs more memory than there is"
+        )),
+    }
+}
+
+pub(crate) fn list_concat(first: Value, second: &Value) -> Value {
+    let mut first = first.into_list();
+    first.extend(second.as_list());
+    Value::List(first)
+}
+
+pub(crate) fn json_parse(text: &Value) -> Value {
+    json_value::parse(text.as_text())
+}
+
+pub(crate) fn json_text(v: &Value) -> Value {
+    json_value::to_text(v)
+}
+
+pub(crate) fn map_empty() -> Value {
+    Value::Map(Map::default())
+}
+
+pub(crate) fn map_size(map: &Value) -> i64 {
+    map.as_map().len() as i64
+}
+
+pub(crate) fn map_get(map: &Value, key: &Value) -> Value {
+    match map.as_map().value_of(key) {
+        Some(v) => Value::variant(0, [v.clone()]),
+        None => Value::variant(1, []),
+    }
+}
+
+pub(crate) fn map_has(map: &Value, key: &Value) -> bool {
+    map.as_map().value_of(key).is_some()
+}
+
+pub(crate) fn map_set(map: Value, key: Value, value: Value) -> Value {
+    let mut map = map.into_map();
+    map.make_mut().insert(Key(key), value);
+    Value::Map(map)
+}
+
+pub(crate) fn map_remove(map: Value, key: Value) -> Value {
+    let mut map = map.into_map();
+    // One lookup when nothing else refers to the map; otherwise a missing key leaves the
+    // map as it is, without a copy.
+    map.remove(&Key(key));
+    Value::Map(map)
+}
+
+pub(crate) fn map_keys(map: &Value) -> Value {
+    Value::List(map.as_map().iter().map(|(k, _)| k.clone()).collect())
+}
+
+pub(crate) fn map_values(map: &Value) -> Value {
+    Value::List(map.as_map().iter().map(|(_, v)| v.clone()).collect())
 }
 
 /// The prelude functions on numbers without effects. `call_extern` and the typed
@@ -2491,6 +2814,71 @@ mod tests {
     use super::*;
     use crate::host::LiveHost;
     use std::ffi::OsStr;
+
+    /// The kind the typed form gives a value of type `t` of a prelude declaration: a type
+    /// parameter, like every owned type, is an owned value.
+    fn declared_kind(t: &Ty) -> tir::Kind {
+        match t {
+            Ty::Int(k) => tir::Kind::Int(*k),
+            Ty::F64 => tir::Kind::F64,
+            Ty::Bool => tir::Kind::Bool,
+            Ty::Unit => tir::Kind::Unit,
+            _ => tir::Kind::Value,
+        }
+    }
+
+    #[test]
+    fn the_table_of_built_ins_has_one_row_for_each_extern_function_of_the_prelude_as_it_is_declared()
+     {
+        let ws = Workspace::build(Vec::new(), 1).0;
+        let prelude = ws.prelude.expect("the workspace has the prelude");
+        let mut declared = Vec::new();
+        for id in 0..ws.headers.len() {
+            let (Some(h), Some(Iface::Function(sig))) = (&ws.headers[id], &ws.ifaces[id]) else {
+                continue;
+            };
+            if h.module != prelude || !sig.is_extern {
+                continue;
+            }
+            declared.push(h.name.to_string());
+            let row = row(&h.name).unwrap_or_else(|| panic!("`{}` has no row", h.name));
+            assert_eq!(row.params.len(), sig.params.len(), "{}", h.name);
+            for (p, (name, t)) in row.params.iter().zip(&sig.params) {
+                let want = match declared_kind(t) {
+                    tir::Kind::Int(IntKind::I64) => vec![Param::I64],
+                    tir::Kind::F64 => vec![Param::F64],
+                    tir::Kind::Value => vec![Param::Read, Param::Take],
+                    other => panic!("`{}` has a parameter of kind {other}", h.name),
+                };
+                assert!(want.contains(p), "`{}`: `{name}` is {p:?}", h.name);
+            }
+            assert_eq!(row.ret, declared_kind(&sig.ret), "{}", h.name);
+            match row.runs {
+                Runs::Host => assert_ne!(sig.effects.0, 0, "{}", h.name),
+                Runs::Rust(b) => {
+                    assert_eq!(sig.effects.0, 0, "{}", h.name);
+                    assert_eq!(Builtin::of(&h.name), Some(b));
+                    assert!(std::ptr::eq(b.row(), row), "{}", h.name);
+                }
+                Runs::Compiler => assert!(
+                    matches!(
+                        ws.call_kind(id as SymbolId),
+                        crate::compile::CallKind::ListUpdate { .. }
+                            | crate::compile::CallKind::MapUpdate { .. }
+                    ),
+                    "{}",
+                    h.name
+                ),
+            }
+            // A function with effects goes to the host with its arguments, which it keeps
+            // for the trace.
+            if row.runs == Runs::Host {
+                assert!(!row.params.contains(&Param::Read), "{}", h.name);
+            }
+        }
+        let names: Vec<&str> = BUILTINS.iter().map(|r| r.name).collect();
+        assert_eq!(names, declared, "the rows follow the prelude's order");
+    }
 
     #[test]
     fn the_mode_is_typed_when_rift_native_is_not_set_or_names_no_mode() {

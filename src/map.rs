@@ -314,7 +314,12 @@ impl MapData {
     }
 
     pub fn get(&self, key: &Key) -> Option<&Value> {
-        let i = self.find(hash_of(&key.0), &key.0)?;
+        self.value_of(&key.0)
+    }
+
+    /// The value for the key `key`, which the caller keeps: `get` without a `Key`.
+    pub fn value_of(&self, key: &Value) -> Option<&Value> {
+        let i = self.find(hash_of(key), key)?;
         Some(&self.entries[i].value)
     }
 
