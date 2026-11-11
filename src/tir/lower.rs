@@ -450,8 +450,7 @@ pub(super) fn kind_of(ws: &Workspace, t: &Ty) -> Option<Kind> {
 
 /// The built-in a call of the prelude function `func` runs, or `None` for a function
 /// with effects, and the arguments the call passes borrowed: the parameters the built-in
-/// only reads (`vm::Row::reads`). A function with effects takes each of its arguments, as
-/// the host keeps them for the trace.
+/// only reads (`vm::Row::reads`). A function with effects takes each of its arguments.
 pub(super) fn extern_call(ws: &Workspace, func: SymbolId) -> (Option<vm::Builtin>, Borrows) {
     match vm::resolve_extern(ws, func) {
         vm::Extern::Builtin(b) => (Some(b), b.row().reads()),

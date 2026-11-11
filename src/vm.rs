@@ -682,13 +682,13 @@ pub(crate) fn call_extern(
     ws: &Workspace,
     func: SymbolId,
     kind: Extern,
-    args: &mut Vec<Value>,
+    args: &mut [Value],
     types: &[Ty],
     host: &mut dyn Host,
 ) -> Result<Value, String> {
     let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match kind {
-        Extern::Builtin(b) => run_builtin(ws, b, &mut args[..], types),
+        Extern::Builtin(b) => run_builtin(ws, b, args, types),
         Extern::Missing => Err(format!("the runtime has no function `{}`", name())),
         Extern::Effect => {
             let Some(Iface::Function(sig)) = &ws.ifaces[func as usize] else {
@@ -2884,8 +2884,8 @@ mod tests {
                     h.name
                 ),
             }
-            // A function with effects goes to the host with its arguments, which it keeps
-            // for the trace.
+            // A function with effects takes its arguments in every mode, as before the
+            // table.
             if row.runs == Runs::Host {
                 assert!(!row.params.contains(&Param::Read), "{}", h.name);
             }
