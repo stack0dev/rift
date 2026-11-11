@@ -173,7 +173,7 @@ uses `extern function`; `extern` is an error anywhere else (`EXT001`).
 ## Types
 
 Built-in types: `Unit`, `Bool`, `Text`, `F64`, `I32`, `I64`, `U8`, `U32`, `U64`,
-`Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`.
+`Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`, `Task<T>` (see "Tasks").
 
 A map key type is `Bool`, `Text`, an integer type, or a nominal type over one of
 those. A type parameter can be a key type in a signature, but `map_empty` needs a
@@ -970,6 +970,24 @@ A call stack deeper than 40 frames is shortened to the 32 innermost and the 8
 outermost frames. `trace_omitted` is then the number of frames left out between
 them. `rift_run` returns the same `trace` and `trace_omitted`.
 
+A run-time error in a task stops the program at the `wait` for the task, not at the
+`spawn`. The call stack is the task's frames, then a line that names the function and
+the position of the `spawn`, then the frames of the function that waited, from the
+`wait`:
+
+```
+rift: run-time error: division by zero
+  at app.divide (app.rift:2:10)
+  at app.half (app.rift:6:10)
+  task spawned at app.main (app.rift:12:13)
+  at app.main (app.rift:14:21)
+```
+
+With `--json` and in `rift_run`, the line of the spawn is a frame of `trace` with
+`"spawn":true`. When a task waits for a task that failed, each `spawn` has its line. The
+step limit is not held in a task: when the steps run out inside a task, the program
+stops there.
+
 ### The last `Err`
 
 The run remembers the last `Err` that the program made and each `?` that returned it.
@@ -1159,7 +1177,7 @@ a trace of a program that read a secret.
 
 These do not exist yet. Do not write them:
 
-- Tasks
+- Channels; tasks do not yet run in parallel
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers

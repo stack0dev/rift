@@ -1,0 +1,59 @@
+module linecount
+
+/// Counts the lines of each file named on the command line, one task for each file, and
+/// prints each count and the total: `rift run examples/linecount -- FILE...`.
+function main() -> Unit
+effects { io, fs, env }
+{
+  const files = program_args()
+  if list_length<Text>(files) == 0 {
+    eprint("usage: linecount FILE...")
+    set_exit_status(2)
+    return
+  }
+  var tasks: List<Task<Result<I64, Text>>> = []
+  for path in files {
+    tasks = list_push<Task<Result<I64, Text>>>(tasks, spawn count_file(path))
+  }
+  var total = 0
+  var i = 0
+  for t in tasks {
+    match wait<Result<I64, Text>>(t) {
+      Ok(n) => {
+        print(text_of_int(n) + " " + files[i])
+        total = total + n
+      }
+      Err(message) => {
+        eprint(message)
+        set_exit_status(1)
+      }
+    }
+    i = i + 1
+  }
+  print(text_of_int(total) + " total")
+}
+
+/// The number of lines in the file at `path`.
+function count_file(path: Text) -> Result<I64, Text>
+effects { fs }
+{
+  const text = file_read(path)?
+  return Ok(count_lines(text))
+}
+
+/// The number of lines in `text`. A last line without a line break counts.
+function count_lines(text: Text) -> I64
+example count_lines("") == 0
+example count_lines("a\nb\n") == 2
+example count_lines("a\nb") == 2
+{
+  if text == "" {
+    return 0
+  }
+  const parts = text_split(text, "\n")
+  const n = list_length<Text>(parts)
+  if parts[n - 1] == "" {
+    return n - 1
+  }
+  return n
+}

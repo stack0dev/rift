@@ -43,7 +43,7 @@ fn run(dir: &str, args: &[&str], input: &str) -> (String, String, Option<i32>) {
 
 #[test]
 fn every_example_checks_clean_and_is_formatted() {
-    for dir in ["wordcount", "orders", "calc", "todo"] {
+    for dir in ["wordcount", "orders", "calc", "todo", "linecount"] {
         let out = rift().arg("check").arg(example(dir)).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -85,6 +85,27 @@ fn wordcount_counts_words_in_files() {
     let (_, err, status) = run("wordcount", &[], "");
     assert_eq!(status, Some(2));
     assert_eq!(err, "usage: wordcount FILE... [--top N]\n");
+}
+
+#[test]
+fn linecount_counts_the_lines_of_each_file_in_a_task_of_its_own() {
+    let dir = TestDir::new("rift-linecount");
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&a, "one\ntwo\n").unwrap();
+    std::fs::write(&b, "three").unwrap();
+    let missing = dir.join("missing.txt");
+    let names = [a, missing.clone(), b].map(|p| p.to_str().unwrap().to_string());
+    let args: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (out, err, status) = run("linecount", &args, "");
+    assert_eq!(status, Some(1));
+    assert_eq!(out, format!("2 {}\n1 {}\n3 total\n", names[0], names[2]));
+    assert_eq!(
+        err,
+        format!("cannot read `{}`: No such file or directory\n", names[1])
+    );
+    let (_, err, status) = run("linecount", &[], "");
+    assert_eq!(status, Some(2));
+    assert_eq!(err, "usage: linecount FILE...\n");
 }
 
 #[test]
