@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::ast::{Def, DefKind, Ident, Shape};
@@ -279,9 +279,20 @@ pub struct Workspace {
     /// Bytecode per definition, compiled on first use and dropped when the body is
     /// checked again.
     code: Vec<OnceLock<Arc<Chunk>>>,
-    /// The typed form per definition (`tir::lower`), built on first use and dropped with
-    /// the bytecode. `Err` for a definition that is not a checked function with a body.
+    /// The typed form per definition (`tir::finish`), built on first use and dropped with
+    /// the bytecode, or when an answer of `lending` it follows is dropped. `Err` for a
+    /// definition that is not a checked function with a body.
     typed: Vec<OnceLock<Result<tir::Func, String>>>,
+    /// How each definition's forms use their parameters (`tir::param_uses`), found the
+    /// first time an answer of `lending` needs it, and dropped with the bytecode.
+    uses: Vec<OnceLock<Result<tir::Uses, String>>>,
+    /// The form `tir::lower_body` built for `uses`, until `typed` takes it, so a
+    /// definition is lowered once.
+    bodies: Vec<Mutex<Option<Box<tir::Func>>>>,
+    /// Which parameters each definition's forms borrow, decided from `uses` (plan 068).
+    /// `drop_code` drops what depended on the uses it drops, and the typed forms that
+    /// followed those answers.
+    lending: tir::Lending,
     /// The typed forms of each definition's `example` lines or law's `requires` lines
     /// (`tir::lower_tests`), built the first time its tests run in the `tir` or `typed`
     /// mode and dropped with the typed form.
@@ -443,6 +454,9 @@ impl Workspace {
             name_sets_body: HashMap::new(),
             code: Vec::new(),
             typed: Vec::new(),
+            uses: Vec::new(),
+            bodies: Vec::new(),
+            lending: tir::Lending::default(),
             tests: Vec::new(),
             answers: tir::Answers::default(),
             machine: native::CodeStore::default(),
@@ -486,6 +500,9 @@ impl Workspace {
         ws.body_dependents = vec![BTreeSet::new(); n];
         ws.code = (0..n).map(|_| OnceLock::new()).collect();
         ws.typed = (0..n).map(|_| OnceLock::new()).collect();
+        ws.uses = (0..n).map(|_| OnceLock::new()).collect();
+        ws.bodies = (0..n).map(|_| Mutex::new(None)).collect();
+        ws.lending = tir::Lending::new(n);
         ws.tests = (0..n).map(|_| OnceLock::new()).collect();
         ws.answers = tir::Answers::new(n);
         // Ids follow program order here, so the first claim of a name wins.
@@ -967,6 +984,9 @@ impl Workspace {
         self.body_dependents.push(BTreeSet::new());
         self.code.push(OnceLock::new());
         self.typed.push(OnceLock::new());
+        self.uses.push(OnceLock::new());
+        self.bodies.push(Mutex::new(None));
+        self.lending.push();
         self.tests.push(OnceLock::new());
         self.answers.push();
         (id, self.place(id, file, at, text))
@@ -1037,11 +1057,32 @@ impl Workspace {
     }
 
     /// Drops the bytecode, the typed form, and the typed forms of the tests of a
-    /// definition, to be built again on next use, every answer about a call graph
+    /// definition, to be built again on next use, how its forms use their parameters and
+    /// every answer of `lending` decided from that, every answer about a call graph
     /// decided from that typed form, and the machine code generated from it and from
-    /// what calls it (`native::CodeStore::forget`).
+    /// what calls it (`native::CodeStore::forget`). The typed forms that followed a
+    /// dropped answer of `lending` are dropped too (`drop_typed`): their calls pass
+    /// arguments as the callee's answer said.
     fn drop_code(&mut self, id: SymbolId) {
         self.code[id as usize] = OnceLock::new();
+        self.uses[id as usize] = OnceLock::new();
+        *self.bodies[id as usize]
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        let readers = self.lending.forget(id);
+        self.drop_typed(id);
+        for r in readers {
+            if r != id {
+                self.drop_typed(r);
+            }
+        }
+    }
+
+    /// Drops the typed form and the typed forms of the tests of a definition, every
+    /// answer about a call graph decided from them, and the code made from them and from
+    /// what calls it. Its bytecode and the uses of its parameters stay: its source did
+    /// not change.
+    fn drop_typed(&mut self, id: SymbolId) {
         self.typed[id as usize] = OnceLock::new();
         self.tests[id as usize] = OnceLock::new();
         self.answers.forget(id);
@@ -1049,17 +1090,57 @@ impl Workspace {
         self.programs.forget(id);
     }
 
-    /// The typed form of a function with a body or of a law (`tir::lower`), built on first
-    /// use from the checked source; it needs no bytecode. `Err` when `id` is not a checked
-    /// function with a body or a checked law. Whether its call graph runs in the typed form is decided separately
-    /// (`typed_answer`). The workspace must have no errors.
+    /// The typed form of a function with a body or of a law (`tir::finish`), built on
+    /// first use from the checked source; it needs no bytecode. `Err` when `id` is not a
+    /// checked function with a body or a checked law. Whether its call graph runs in the
+    /// typed form is decided separately (`typed_answer`). The workspace must have no
+    /// errors.
     pub fn typed(&self, id: SymbolId) -> Result<&tir::Func, &str> {
         let Some(cell) = self.typed.get(id as usize) else {
             return Err("it is not a definition");
         };
-        cell.get_or_init(|| tir::lower(self, id))
-            .as_ref()
-            .map_err(String::as_str)
+        cell.get_or_init(|| {
+            let kept = self.bodies[id as usize]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let body = match kept {
+                Some(f) => *f,
+                None => tir::lower_body(self, id)?,
+            };
+            self.uses[id as usize].get_or_init(|| Ok(tir::param_uses(&body)));
+            Ok(tir::finish(self, id, body))
+        })
+        .as_ref()
+        .map_err(String::as_str)
+    }
+
+    /// How the forms of definition `id` use their parameters (`tir::param_uses`), found
+    /// on first use from the form `tir::lower_body` builds, which `typed` then takes.
+    /// `Err` when `id` has no typed form. The workspace must have no errors.
+    pub fn param_uses(&self, id: SymbolId) -> Result<&tir::Uses, &str> {
+        let Some(cell) = self.uses.get(id as usize) else {
+            return Err("it is not a definition");
+        };
+        cell.get_or_init(|| {
+            let body = tir::lower_body(self, id)?;
+            let uses = tir::param_uses(&body);
+            if self.typed[id as usize].get().is_none() {
+                *self.bodies[id as usize]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(body));
+            }
+            Ok(uses)
+        })
+        .as_ref()
+        .map_err(String::as_str)
+    }
+
+    /// The parameters each form of definition `id` borrows: the function's, then each of
+    /// its function values' (`tir::Lending`). The typed form of `reader` follows the
+    /// answer, and is dropped when the answer is. Empty when `id` has no typed form.
+    pub fn lent(&self, id: SymbolId, reader: SymbolId) -> &[tir::Borrows] {
+        self.lending.get(self, id, reader)
     }
 
     /// The typed forms of the `example` lines of function `id`, or of the `requires` lines

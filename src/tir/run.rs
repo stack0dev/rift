@@ -15,6 +15,17 @@
 //! address, so a holder changed in place fails loudly too. A stop drops the frame's
 //! owned slots, and a view is in none.
 //!
+//! A parameter the function borrows (`Func::borrows`) is a view too (`ViewPart::Lent`),
+//! of where the caller's argument is (`Lent`): an owned slot of a frame below, and the
+//! parts read from the value there. A call finds that place for each argument it passes
+//! borrowed, from the argument's own place in the caller's frame, so a read in the callee
+//! goes through the owned slot of the frame that owns the value, with no reference and no
+//! copy. A place reads at most `PATH` parts: past that, the call keeps a copy of the
+//! argument in a slot of its own below the callee's frame (a pin) for the call. Where
+//! owned arguments meet a function that borrows (the entry of a run, `CallValue`), the
+//! arguments go to pins, which the call drops when it returns. The slots of pins are
+//! outside every frame, so a stop drops them with the stack, as it drops the frames.
+//!
 //! Arithmetic, comparisons, records, cases, built-ins, effects, the last `Err` path,
 //! step counting, and the nested-call limit call the bytecode interpreter's own
 //! functions (`src/vm.rs`), so the results, the effects, the error messages, and the
@@ -176,12 +187,60 @@ struct Borrowed {
 }
 
 /// What a view reads of its holder: the element at the index in a word slot, a field, or
-/// a value of a case.
+/// a value of a case; or, for a parameter the function borrows, which one it is, counted
+/// among those parameters (`Lent`), which has no holder in the frame.
 #[derive(Clone, Copy, Debug)]
 enum ViewPart {
     Element(u32),
     Field(u16),
     Payload(u16),
+    Lent(u32),
+}
+
+/// The most parts a borrowed argument's place reads (`Lent`).
+const PATH: usize = 8;
+
+/// One part a borrowed argument's place reads: the element at an index, a field, or a
+/// value of a case.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Element(u64),
+    Field(u16),
+    Payload(u16),
+}
+
+/// Where the value of a borrowed parameter is: the value in owned slot `slot` of the
+/// stack (`Stacks::owned`), in a frame below the callee's or a pin, and the first `len`
+/// parts of `steps` read from it in turn. `at` is the address the value had when the call
+/// started, or 0 for an element built as a value, for the check of a debug build.
+#[derive(Clone, Copy, Debug)]
+struct Lent {
+    slot: usize,
+    len: u8,
+    steps: [Step; PATH],
+    at: u64,
+}
+
+impl Lent {
+    /// The value in owned slot `slot` of the stack itself.
+    fn slot(slot: usize) -> Lent {
+        Lent {
+            slot,
+            len: 0,
+            steps: [Step::Field(0); PATH],
+            at: 0,
+        }
+    }
+}
+
+/// What a read in a frame sees: every owned slot of the stack, where the frame's start,
+/// and the frame's words and borrowed arguments.
+#[derive(Clone, Copy)]
+struct Here<'a> {
+    owned: &'a [Option<Value>],
+    ob: usize,
+    words: &'a [u64],
+    lent: &'a [Lent],
 }
 
 /// A value of a record update: its place, and its kind, by which a number is boxed.
@@ -200,6 +259,8 @@ struct CallSite {
     /// The callee's index in `Program::codes`.
     callee: u32,
     args: Vec<Place>,
+    /// The arguments passed borrowed (`Op::Call::borrows`).
+    lent: super::Borrows,
     dst: Place,
     /// The call enters a graph of number functions from a function whose graph holds
     /// owned values: machine code can run it.
@@ -554,6 +615,11 @@ struct Frame {
     pc: u32,
     words: usize,
     owned: usize,
+    /// Where the caller's borrowed parameters start in `Stacks::lent`.
+    lent: usize,
+    /// The owned slots of the stack before the call: the call's pins, and then the
+    /// callee's frame, start there.
+    top: usize,
 }
 
 /// Where the code of each target of a function value is, by symbol, for `CallValue`.
@@ -945,8 +1011,11 @@ struct Stacks {
     frames: Vec<Frame>,
     /// Every frame's word slots, the outermost first.
     words: Vec<u64>,
-    /// Every frame's owned slots, the outermost first.
+    /// Every frame's owned slots, the outermost first, with the pins of each call below
+    /// its callee's frame.
     owned: Vec<Option<Value>>,
+    /// Every frame's borrowed parameters, the outermost first.
+    lent: Vec<Lent>,
     /// The sources of a parallel move, and the arguments of a built-in call.
     move_words: Vec<u64>,
     move_owned: Vec<Option<Value>>,
@@ -971,18 +1040,35 @@ impl Interpreter {
         stacks.frames.clear();
         stacks.words.clear();
         stacks.owned.clear();
+        stacks.lent.clear();
         let code = &view.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
-        stacks.owned.resize(code.owned as usize, None);
+        // An argument for a parameter the entry borrows goes to a pin, which the run
+        // keeps and drops after the entry returns.
+        let mut args: Vec<Option<Value>> = args.into_iter().map(Some).collect();
+        for (&p, v) in code.params.iter().zip(&mut args) {
+            if let Place::Owned(i) = p
+                && i & VIEW != 0
+            {
+                let slot = stacks.owned.len();
+                stacks.owned.push(v.take());
+                stacks.lent.push(Lent::slot(slot));
+            }
+        }
+        let base = stacks.owned.len();
+        stacks.owned.resize(base + code.owned as usize, None);
         for (&p, v) in code.params.iter().zip(args) {
+            let Some(v) = v else { continue };
             match p {
                 Place::Word(i) => stacks.words[i as usize] = word(&v),
-                Place::Owned(i) => stacks.owned[i as usize] = Some(v),
+                Place::Owned(i) => stacks.owned[base + i as usize] = Some(v),
             }
         }
         let ret = start.func.ret;
         let codes = (&view.codes[..], &view.targets);
-        let (w, owned) = run(codes, stacks, &mut self.entries, entry, env)?;
+        let (w, owned) = run(codes, stacks, &mut self.entries, entry, base, env)?;
+        stacks.owned.clear();
+        stacks.lent.clear();
         Ok(match owned {
             Some(v) => v,
             None => value(ret, w),
@@ -1090,6 +1176,15 @@ fn translate<'f>(
         updates: Vec::new(),
         messages: Vec::new(),
     };
+    // Each parameter the function borrows is a view of the place its caller gave.
+    for (j, p) in func.borrowed_params().enumerate() {
+        let view = owned_of(p) & !VIEW;
+        code.views[view as usize] = Borrowed {
+            holder: VIEW,
+            part: ViewPart::Lent(j as u32),
+            word: words + view,
+        };
+    }
     let mut starts = Vec::with_capacity(func.blocks.len());
     // Jumps with arguments out of a branch, made after the blocks.
     let mut stubs: Vec<(&Target, Span)> = Vec::new();
@@ -1208,10 +1303,15 @@ fn translate<'f>(
                         message: code.messages.len() as u32 - 1,
                     }
                 }
-                Op::Call { func: callee, args } => {
+                Op::Call {
+                    func: callee,
+                    args,
+                    borrows,
+                } => {
                     code.calls.push(CallSite {
                         callee: index[callee],
                         args: args.iter().map(|a| places[a.0 as usize]).collect(),
+                        lent: *borrows,
                         dst: places[d().0 as usize],
                         enters_numbers: enters[callee],
                     });
@@ -1220,10 +1320,15 @@ fn translate<'f>(
                 // A call of a function value whose code is known runs as a call of a
                 // function: the same nesting check, depth, and frame as `CallValue`. A
                 // function value's graph is its definition's, so the call enters none.
-                Op::CallLambda { index: i, args } => {
+                Op::CallLambda {
+                    index: i,
+                    args,
+                    borrows,
+                } => {
                     code.calls.push(CallSite {
                         callee: lambdas.codes[(*i - lambdas.first) as usize],
                         args: args.iter().map(|a| places[a.0 as usize]).collect(),
+                        lent: *borrows,
                         dst: places[d().0 as usize],
                         enters_numbers: false,
                     });
@@ -1571,61 +1676,171 @@ fn borrow(owned: &[Option<Value>], i: usize) -> &Value {
         .expect("an owned value is read after it is given up")
 }
 
-/// The value that an operand that borrows reads at owned slot `i` of a frame, whose owned
-/// slots are `owned` and whose words are `words`: the owned value in the slot, or, for a
-/// borrowed value (`VIEW`), the part of its holder that it names, read through the holder
-/// again. A flat list's element is built as a value.
+/// The value that an operand that borrows reads at owned slot `i` of the frame `here`:
+/// the owned value in the slot, or, for a borrowed value (`VIEW`), the part of its holder
+/// that it names, read through the holder again, or the value of a borrowed parameter,
+/// read through the place its caller gave. A flat list's element is built as a value.
 #[inline(always)]
-fn read<'a>(code: &Code, owned: &'a [Option<Value>], words: &[u64], i: u32) -> Cow<'a, Value> {
+fn read<'a>(code: &Code, here: Here<'a>, i: u32) -> Cow<'a, Value> {
     if i & VIEW == 0 {
-        return Cow::Borrowed(borrow(owned, i as usize));
+        return Cow::Borrowed(borrow(here.owned, here.ob + i as usize));
     }
-    read_view(code, owned, words, i & !VIEW)
+    read_view(code, here, i & !VIEW)
 }
 
-/// The value of view `k` of `code`, read through its holder. In a debug build, checks that
-/// the part is at the address the `Borrow` found: the borrow rule keeps the holder
-/// unchanged while the view is read.
-fn read_view<'a>(code: &Code, owned: &'a [Option<Value>], words: &[u64], k: u32) -> Cow<'a, Value> {
+/// The value of view `k` of `code`, read through its holder, or, for a borrowed parameter,
+/// through its place (`walk`). In a debug build, checks that the part is at the address
+/// the `Borrow`, or the call, found: the borrow rule keeps the holder unchanged while the
+/// view is read.
+fn read_view<'a>(code: &Code, here: Here<'a>, k: u32) -> Cow<'a, Value> {
     let view = &code.views[k as usize];
-    let Cow::Borrowed(holder) = read(code, owned, words, view.holder) else {
+    if let ViewPart::Lent(j) = view.part {
+        let lent = &here.lent[j as usize];
+        let (v, at) = with_address(walk(here.owned, lent));
+        debug_assert!(
+            lent.at == 0 || lent.at == at,
+            "a borrowed parameter of `{}` is read after its caller's value changed",
+            code.name
+        );
+        return v;
+    }
+    let Cow::Borrowed(holder) = read(code, here, view.holder) else {
         unreachable!("a number has no parts");
     };
-    let (v, at) = part_of(holder, view.part, words);
+    let (v, at) = part_of(holder, view.part, here.words);
     debug_assert_eq!(
-        at, words[view.word as usize],
+        at, here.words[view.word as usize],
         "a borrowed value of `{}` is read after its holder changed",
         code.name
     );
     v
 }
 
-/// The part `part` of `holder`, whose index, for an element, is in `words`, and where it
-/// is: the address of the value read in place, or 0 for an element built as a value.
-fn part_of<'a>(holder: &'a Value, part: ViewPart, words: &[u64]) -> (Cow<'a, Value>, u64) {
-    let v = match part {
-        ViewPart::Element(w) => {
-            let i = words[w as usize] as usize;
-            let items = holder.as_list();
-            match items.as_values() {
-                Some(values) => Cow::Borrowed(&values[i]),
-                None => Cow::Owned(items.get(i).expect("the `Borrow` checked the index")),
-            }
-        }
-        ViewPart::Field(n) => match holder {
-            Value::Record(fields) => Cow::Borrowed(&fields[n as usize]),
-            other => panic!("field of {other:?}; the checker should prevent this"),
-        },
-        ViewPart::Payload(n) => match holder {
-            Value::Variant(_, Some(values)) => Cow::Borrowed(&values[n as usize]),
-            other => panic!("payload of {other:?}; the checker should prevent this"),
-        },
-    };
-    let at = match v {
+/// The value at the place `lent` of the stack `owned`.
+fn walk<'a>(owned: &'a [Option<Value>], lent: &Lent) -> Cow<'a, Value> {
+    let root = owned[lent.slot]
+        .as_ref()
+        .expect("a borrowed argument is read after its owner gave it up");
+    let mut v = Cow::Borrowed(root);
+    for &s in &lent.steps[..lent.len as usize] {
+        let Cow::Borrowed(holder) = v else {
+            unreachable!("a number has no parts");
+        };
+        v = step_of(holder, s);
+    }
+    v
+}
+
+/// `v`, and its address when it is read in place, or 0 for a value built.
+fn with_address(v: Cow<'_, Value>) -> (Cow<'_, Value>, u64) {
+    let at = match &v {
         Cow::Borrowed(v) => std::ptr::from_ref::<Value>(v) as usize as u64,
         Cow::Owned(_) => 0,
     };
     (v, at)
+}
+
+/// The part `part` of `holder`, whose index, for an element, is in `words`, and where it
+/// is: the address of the value read in place, or 0 for an element built as a value.
+fn part_of<'a>(holder: &'a Value, part: ViewPart, words: &[u64]) -> (Cow<'a, Value>, u64) {
+    let v = match part {
+        ViewPart::Element(w) => step_of(holder, Step::Element(words[w as usize])),
+        ViewPart::Field(n) => step_of(holder, Step::Field(n)),
+        ViewPart::Payload(n) => step_of(holder, Step::Payload(n)),
+        ViewPart::Lent(_) => unreachable!("a borrowed parameter has no holder"),
+    };
+    with_address(v)
+}
+
+/// The part `step` of `holder`.
+fn step_of(holder: &Value, step: Step) -> Cow<'_, Value> {
+    match step {
+        Step::Element(i) => {
+            let items = holder.as_list();
+            match items.as_values() {
+                Some(values) => Cow::Borrowed(&values[i as usize]),
+                None => Cow::Owned(
+                    items
+                        .get(i as usize)
+                        .expect("the `Borrow` checked the index"),
+                ),
+            }
+        }
+        Step::Field(n) => match holder {
+            Value::Record(fields) => Cow::Borrowed(&fields[n as usize]),
+            other => panic!("field of {other:?}; the checker should prevent this"),
+        },
+        Step::Payload(n) => match holder {
+            Value::Variant(_, Some(values)) => Cow::Borrowed(&values[n as usize]),
+            other => panic!("payload of {other:?}; the checker should prevent this"),
+        },
+    }
+}
+
+/// The place of the value at owned slot `i` of the frame `here`, for a call that passes it
+/// borrowed: the frame's own slot, the place a view of it reads through, or the place its
+/// caller gave a borrowed parameter. `None` when the place would read more than `PATH`
+/// parts.
+fn locate(code: &Code, here: Here, i: u32) -> Option<Lent> {
+    if i & VIEW == 0 {
+        return Some(Lent::slot(here.ob + i as usize));
+    }
+    let view = &code.views[(i & !VIEW) as usize];
+    let step = match view.part {
+        ViewPart::Lent(j) => return Some(here.lent[j as usize]),
+        ViewPart::Element(w) => Step::Element(here.words[w as usize]),
+        ViewPart::Field(n) => Step::Field(n),
+        ViewPart::Payload(n) => Step::Payload(n),
+    };
+    let mut lent = locate(code, here, view.holder)?;
+    let at = lent.len as usize;
+    if at == PATH {
+        return None;
+    }
+    lent.steps[at] = step;
+    lent.len += 1;
+    Some(lent)
+}
+
+/// Gives the callee of a call the arguments of `args` at the positions of `lent`, read in
+/// the caller's frame at `ob`, `wb`, and `lb`: their places go to `Stacks::lent`, and an
+/// argument whose place would read more than `PATH` parts is copied to a pin first, which
+/// goes below the callee's frame.
+fn lend_args(
+    code: &Code,
+    st: &mut Stacks,
+    (ob, wb, lb): (usize, usize, usize),
+    args: &[Place],
+    lent: super::Borrows,
+) {
+    for (i, &a) in args.iter().enumerate() {
+        if !lent.has(i) {
+            continue;
+        }
+        let Place::Owned(a) = a else {
+            unreachable!("an argument passed borrowed is an owned value")
+        };
+        let here = Here {
+            owned: &st.owned,
+            ob,
+            words: &st.words[wb..],
+            lent: &st.lent[lb..],
+        };
+        let place = match locate(code, here, a) {
+            Some(mut place) => {
+                if cfg!(debug_assertions) && place.len > 0 {
+                    place.at = with_address(walk(here.owned, &place)).1;
+                }
+                place
+            }
+            None => {
+                let pin = read(code, here, a).into_owned();
+                st.owned.push(Some(pin));
+                Lent::slot(st.owned.len() - 1)
+            }
+        };
+        st.lent.push(place);
+    }
 }
 
 /// Runs code `entry` on the frame the caller set up, and returns its result: a word, or
@@ -1636,12 +1851,13 @@ fn run<'w>(
     st: &mut Stacks,
     entries: &mut u64,
     entry: u32,
+    base: usize,
     env: &mut Env<'_, 'w>,
 ) -> Result<(u64, Option<Value>), Stop> {
     let mut ci = entry;
     let mut code = &codes[ci as usize];
     let mut pc: usize = 0;
-    let (mut wb, mut ob) = (0usize, 0usize);
+    let (mut wb, mut ob, mut lb) = (0usize, base, 0usize);
     let max_steps = env.counters.max_steps;
     // The error at the instruction before `pc`, with the frames of the callers.
     macro_rules! stop {
@@ -1658,10 +1874,21 @@ fn run<'w>(
             }
         };
     }
+    // The frame as a read sees it.
+    macro_rules! here {
+        () => {
+            Here {
+                owned: &st.owned,
+                ob,
+                words: &st.words[wb..],
+                lent: &st.lent[lb..],
+            }
+        };
+    }
     // The value an operand that borrows reads at owned slot `$i` of the frame.
     macro_rules! read {
         ($i:expr) => {
-            read(code, &st.owned[ob..], &st.words[wb..], $i)
+            read(code, here!(), $i)
         };
     }
     loop {
@@ -1800,14 +2027,19 @@ fn run<'w>(
                         }
                     }
                 }
+                let (top, nlb) = (st.owned.len(), st.lent.len());
+                if !site.lent.is_empty() {
+                    lend_args(code, st, (ob, wb, lb), &site.args, site.lent);
+                }
                 let (nwb, nob) = (st.words.len(), st.owned.len());
                 st.words.extend_from_slice(&callee.template);
                 st.owned.resize(nob + callee.owned as usize, None);
-                for (&from, &to) in site.args.iter().zip(&callee.params) {
+                for (i, (&from, &to)) in site.args.iter().zip(&callee.params).enumerate() {
                     match (from, to) {
                         (Place::Word(a), Place::Word(p)) => {
                             st.words[nwb + p as usize] = st.words[wb + a as usize];
                         }
+                        _ if site.lent.has(i) => {}
                         (Place::Owned(a), Place::Owned(p)) => {
                             st.owned[nob + p as usize] = Some(take(&mut st.owned, ob + a as usize));
                         }
@@ -1819,8 +2051,10 @@ fn run<'w>(
                     pc: pc as u32,
                     words: wb,
                     owned: ob,
+                    lent: lb,
+                    top,
                 });
-                (ci, wb, ob, pc) = (site.callee, nwb, nob, 0);
+                (ci, wb, ob, lb, pc) = (site.callee, nwb, nob, nlb, 0);
                 code = callee;
             }
             Ins::Return(place) => {
@@ -1835,12 +2069,21 @@ fn run<'w>(
                 );
                 st.words.truncate(wb);
                 st.owned.truncate(ob);
+                st.lent.truncate(lb);
                 let Some(caller) = st.frames.pop() else {
                     return Ok((result, owned));
                 };
+                // The pins of the call.
+                st.owned.truncate(caller.top);
                 env.counters.depth -= 1;
                 let ret = code.ret;
-                (ci, wb, ob, pc) = (caller.code, caller.words, caller.owned, caller.pc as usize);
+                (ci, wb, ob, lb, pc) = (
+                    caller.code,
+                    caller.words,
+                    caller.owned,
+                    caller.lent,
+                    caller.pc as usize,
+                );
                 code = &codes[ci as usize];
                 match code.ins[pc - 1] {
                     Ins::Call(site) => match (code.calls[site as usize].dst, owned) {
@@ -2005,8 +2248,9 @@ fn run<'w>(
             }
             Ins::Borrow { view } => {
                 let v = &code.views[view as usize];
-                let (o, words) = (&st.owned[ob..], &st.words[wb..]);
-                let holder = read(code, o, words, v.holder);
+                let here = here!();
+                let words = here.words;
+                let holder = read(code, here, v.holder);
                 if let ViewPart::Element(index) = v.part {
                     let i = words[index as usize] as i64;
                     if !(0..holder.as_list().len() as i64).contains(&i) {
@@ -2086,17 +2330,31 @@ fn run<'w>(
                 let ti = targets.code(env.ws, callee);
                 let target = &codes[ti as usize];
                 env.counters.depth += 1;
-                let (nwb, nob) = (st.words.len(), st.owned.len());
-                st.words.extend_from_slice(&target.template);
-                st.owned.resize(nob + target.owned as usize, None);
                 // The arguments, unboxed to the target's kinds, then a copy of each
-                // capture.
+                // capture. One for a parameter the target borrows goes to a pin, which
+                // the call drops when it returns.
                 let n = site.args.len();
+                let (top, nlb) = (st.owned.len(), st.lent.len());
+                let values = &mut st.move_owned;
+                values.clear();
                 for (i, &p) in target.params.iter().enumerate() {
                     let v = match site.args.get(i) {
                         Some(&a) => take(&mut st.owned, ob + a as usize),
                         None => f.0.captures[i - n].clone(),
                     };
+                    if matches!(p, Place::Owned(o) if o & VIEW != 0) {
+                        st.owned.push(Some(v));
+                        st.lent.push(Lent::slot(st.owned.len() - 1));
+                        values.push(None);
+                    } else {
+                        values.push(Some(v));
+                    }
+                }
+                let (nwb, nob) = (st.words.len(), st.owned.len());
+                st.words.extend_from_slice(&target.template);
+                st.owned.resize(nob + target.owned as usize, None);
+                for (&p, v) in target.params.iter().zip(st.move_owned.drain(..)) {
+                    let Some(v) = v else { continue };
                     match p {
                         Place::Word(w) => st.words[nwb + w as usize] = word(&v),
                         Place::Owned(o) => st.owned[nob + o as usize] = Some(v),
@@ -2108,8 +2366,10 @@ fn run<'w>(
                     pc: pc as u32,
                     words: wb,
                     owned: ob,
+                    lent: lb,
+                    top,
                 });
-                (ci, wb, ob, pc) = (ti, nwb, nob, 0);
+                (ci, wb, ob, lb, pc) = (ti, nwb, nob, nlb, 0);
                 code = target;
             }
             Ins::ListTakeAt { d, list, index } => {

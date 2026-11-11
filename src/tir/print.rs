@@ -11,7 +11,7 @@
 
 use std::fmt::{self, Display, Formatter, Write};
 
-use super::{Const, End, Func, Inst, Kind, Op, Part, Target, Tests, Val};
+use super::{Borrows, Const, End, Func, Inst, Kind, Op, Part, Target, Tests, Val};
 use crate::check::Ty;
 use crate::compile::{Arith, Rel};
 use crate::span::line_col;
@@ -34,10 +34,12 @@ impl Display for Kind {
 
 impl Display for Func {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        let params: Vec<String> = self
-            .params
-            .iter()
-            .map(|&p| format!("{p}: {}", self.kind(p)))
+        // A parameter the function borrows has `&` before its kind.
+        let params: Vec<String> = (self.params.iter().enumerate())
+            .map(|(i, &p)| {
+                let lent = if self.borrows.has(i) { "&" } else { "" };
+                format!("{p}: {lent}{}", self.kind(p))
+            })
             .collect();
         // The form of a function value lowered in place of its call has no blocks.
         let inlined = if self.has_code() { "" } else { " inlined" };
@@ -120,7 +122,15 @@ impl Func {
             Op::F64Neg { a } => format!("neg.F64 {a}"),
             Op::Compare { kind, rel, a, b } => format!("{}.{kind} {a}, {b}", relation(*rel)),
             Op::Not { a } => format!("not {a}"),
-            Op::Call { func, args } => format!("call {}({})", self.callee_name(*func), list(args)),
+            Op::Call {
+                func,
+                args,
+                borrows,
+            } => format!(
+                "call {}({})",
+                self.callee_name(*func),
+                lent_list(args, *borrows)
+            ),
             Op::CallBuiltin { builtin, args } => {
                 format!("builtin {}({})", builtin.name(), list(args))
             }
@@ -202,7 +212,11 @@ impl Func {
             Op::FuncRef(func) => format!("func {}", self.callee_name(*func)),
             Op::MakeClosure { index, captures } => format!("closure {index} [{}]", list(captures)),
             Op::CallValue { f, args } => format!("call_value {f}({})", list(args)),
-            Op::CallLambda { index, args } => format!("call_lambda {index}({})", list(args)),
+            Op::CallLambda {
+                index,
+                args,
+                borrows,
+            } => format!("call_lambda {index}({})", lent_list(args, *borrows)),
             Op::ListTakeAt { list, index } => format!("list_take_at {list}, {index}"),
             Op::ListPutAt { list, index, value } => {
                 format!("list_put_at {list}, {index}, {value}")
@@ -263,6 +277,20 @@ fn relation(rel: Rel) -> &'static str {
 
 fn list(vals: &[Val]) -> String {
     let parts: Vec<String> = vals.iter().map(Val::to_string).collect();
+    parts.join(", ")
+}
+
+/// The arguments of a call, each one passed borrowed (`borrows`) after `&`.
+fn lent_list(vals: &[Val], borrows: Borrows) -> String {
+    let parts: Vec<String> = (vals.iter().enumerate())
+        .map(|(i, v)| {
+            if borrows.has(i) {
+                format!("&{v}")
+            } else {
+                v.to_string()
+            }
+        })
+        .collect();
     parts.join(", ")
 }
 

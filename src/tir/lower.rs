@@ -15,9 +15,10 @@
 //! owned values (`Kind::Value`). A number, `Bool`, or `Unit` read from a record or a case
 //! is unboxed, and boxed before it is written into one, before it is passed for a type
 //! parameter, and before it is passed to or captured by a function value. Lowering
-//! treats owned values like numbers, then `borrow::mark` turns the reads that follow the
-//! borrow rule into `Op::Borrow`, and `own::insert` adds the `Dup` and `Drop`
-//! instructions of the ownership rule.
+//! treats owned values like numbers (`lower_body`). Then each form gets the parameters it
+//! borrows and each call the positions its callee borrows (`lend`), `borrow::mark` turns
+//! the reads that follow the borrow rule into `Op::Borrow`, and `own::insert` adds the
+//! `Dup` and `Drop` instructions of the ownership rule (`finish`).
 //!
 //! A function value written in the definition gets a typed form of its own, kept in
 //! `Func::lambdas` by the index its bytecode has (`lambda_indexes`). One written as the
@@ -45,7 +46,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{
-    Block, BlockId, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Target, Tests, Val,
+    Block, BlockId, Borrows, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Target,
+    Tests, Val,
 };
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
@@ -54,14 +56,17 @@ use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
 
-/// Builds the typed form of function or law `id` and checks it with `verify`. `Err` when
-/// `id` is not a checked function with a body or a checked law. The workspace must have
-/// no errors. A law's `requires` lines do not stop it: they are lines of its tests
-/// (`lower_tests`), and its form is the body alone.
+/// Builds the form of function or law `id`, with the forms of its function values, as
+/// lowering makes it before the parameters it borrows are known: no call passes an
+/// argument borrowed, and no `Borrow`, `Dup`, or `Drop` is in it but the `Dup` that
+/// `list_update` and `map_update` write. `lend::param_uses` reads this form, and
+/// `finish` makes the typed form from it. `Err` when `id` is not a checked function with
+/// a body or a checked law. The workspace must have no errors. A law's `requires` lines
+/// do not stop it: they are lines of its tests (`lower_tests`), and its form is the body
+/// alone.
 ///
-/// Panics when `verify` rejects the result, or when the source is one the checker
-/// rejects: either is a compiler bug.
-pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
+/// Panics when the source is one the checker rejects: that is a compiler bug.
+pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     let def = Checked::of(ws, id)?;
     let (f, ann, sig, law) = (def.f, def.ann, def.sig, def.law);
     let body = f.body.as_ref().ok_or_else(not_a_body)?;
@@ -81,6 +86,61 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
         func.lambdas.push(lambda);
     }
     Ok(func)
+}
+
+/// The typed form of definition `id` from `func`, the form `lower_body` built: each form
+/// gets the parameters it borrows, and each call the positions its callee borrows, from
+/// the workspace's answers (`Workspace::lent`); then the borrowed reads of the borrow
+/// rule and the `Dup` and `Drop` instructions of the ownership rule, checked by `verify`.
+///
+/// Panics when `verify` rejects a form: that is a bug in this lowering.
+pub fn finish(ws: &Workspace, id: SymbolId, mut func: Func) -> Func {
+    let own = ws.lent(id, id);
+    let at = |k: usize| own.get(k).copied().unwrap_or(Borrows::NONE);
+    func.borrows = at(0);
+    for (k, l) in func.lambdas.iter_mut().enumerate() {
+        l.borrows = at(k + 1);
+    }
+    let lambdas: Vec<Borrows> = func.lambdas.iter().map(|l| l.borrows).collect();
+    give_calls(ws, id, &mut func, &lambdas);
+    for l in &mut func.lambdas {
+        give_calls(ws, id, l, &lambdas);
+    }
+    complete(&mut func);
+    for l in func.lambdas.iter_mut().filter(|l| l.has_code()) {
+        complete(l);
+    }
+    func
+}
+
+/// Gives each call of `f` the positions its callee borrows: a function's from the
+/// workspace's answers, which the typed form of `reader` then follows, and function value
+/// `k`'s from `lambdas[k]`.
+fn give_calls(ws: &Workspace, reader: SymbolId, f: &mut Func, lambdas: &[Borrows]) {
+    for inst in f.blocks.iter_mut().flat_map(|b| &mut b.insts) {
+        match &mut inst.op {
+            Op::Call { func, borrows, .. } => {
+                *borrows = ws.lent(*func, reader).first().copied().unwrap_or_default();
+            }
+            Op::CallLambda { index, borrows, .. } => *borrows = lambdas[*index as usize],
+            _ => {}
+        }
+    }
+}
+
+/// Marks the borrowed reads of `func`, inserts the `Dup` and `Drop` instructions of the
+/// ownership rule, and checks the result with `verify`.
+///
+/// Panics when `verify` rejects it: that is a bug in this lowering.
+fn complete(func: &mut Func) {
+    super::borrow::mark(func);
+    super::own::insert(func);
+    if let Err(e) = super::verify(func) {
+        panic!(
+            "the typed form of `{}` is not well formed: {e}\n{func}",
+            func.name
+        );
+    }
 }
 
 fn not_a_body() -> String {
@@ -199,9 +259,19 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
     let made = l.made_lambdas(first_line_lambda);
     let (callees, externs) = (l.callees, l.externs);
     let mut owner = owner.clone();
+    // The lines and the function values written in them borrow no parameter: a check runs
+    // a line as an entry, which takes its arguments, and calls their function values
+    // through `CallValue`.
+    let lambdas: Vec<Borrows> = (owner.lambdas.iter().map(|l| l.borrows))
+        .chain(made.iter().map(|_| Borrows::NONE))
+        .collect();
     for mut lambda in made {
         lambda.callees = callees.clone();
         lambda.externs = externs.clone();
+        give_calls(ws, id, &mut lambda, &lambdas);
+        if lambda.has_code() {
+            complete(&mut lambda);
+        }
         owner.lambdas.push(lambda);
     }
     for line in &mut lines {
@@ -209,6 +279,8 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
         for form in std::iter::once(&mut line.test).chain(sides) {
             form.callees = callees.clone();
             form.externs = externs.clone();
+            give_calls(ws, id, form, &lambdas);
+            complete(form);
         }
     }
     Ok(Tests {
@@ -549,15 +621,14 @@ impl<'a> Lowerer<'a> {
         )
     }
 
-    /// The typed form of what was lowered, with the borrowed reads of the borrow rule and
-    /// the `Dup` and `Drop` instructions of the ownership rule, checked by `verify`.
-    ///
-    /// Panics when `verify` rejects it: that is a bug in this lowering.
+    /// The form of what was lowered, which borrows no parameter, before the borrowed reads
+    /// of the borrow rule and the instructions of the ownership rule (`finish`).
     fn finish_func(self, params: Vec<Val>, ret: Kind, name: Box<str>) -> Func {
-        let mut func = Func {
+        Func {
             symbol: self.symbol,
             name,
             params,
+            borrows: Borrows::NONE,
             ret,
             kinds: self.kinds,
             blocks: self
@@ -576,16 +647,7 @@ impl<'a> Lowerer<'a> {
             text: self.text.into(),
             lambdas: Vec::new(),
             inlined: self.inlined,
-        };
-        super::borrow::mark(&mut func);
-        super::own::insert(&mut func);
-        if let Err(e) = super::verify(&func) {
-            panic!(
-                "the typed form of `{}` is not well formed: {e}\n{func}",
-                func.name
-            );
         }
-        func
     }
 
     /// `fn(params) -> T { body }`: the typed form of the function value, kept by its
@@ -686,7 +748,15 @@ impl<'a> Lowerer<'a> {
             vals.push(self.unboxed(a, k, span));
         }
         vals.extend(captures);
-        let v = self.value(Op::CallLambda { index, args: vals }, ret, span);
+        let v = self.value(
+            Op::CallLambda {
+                index,
+                args: vals,
+                borrows: Borrows::NONE,
+            },
+            ret,
+            span,
+        );
         self.boxed(v, span)
     }
 
@@ -733,6 +803,7 @@ impl<'a> Lowerer<'a> {
             symbol: self.symbol,
             name: name.into(),
             params: (0..kinds.len() as u32).map(Val).collect(),
+            borrows: Borrows::NONE,
             ret,
             kinds: kinds.clone(),
             blocks: Vec::new(),
@@ -2101,7 +2172,11 @@ impl<'a> Lowerer<'a> {
             }
             self.emit(Op::Step, None, span);
             self.add_callee(func);
-            let op = Op::Call { func, args: vals };
+            let op = Op::Call {
+                func,
+                args: vals,
+                borrows: Borrows::NONE,
+            };
             return match kind_of(self.ws, &sig.ret) {
                 Some(Kind::Value) => {
                     let v = self.value(op, Kind::Value, span);
@@ -2272,6 +2347,7 @@ impl<'a> Lowerer<'a> {
                 Op::Call {
                     func: get_or,
                     args: vec![map, key, default],
+                    borrows: Borrows::NONE,
                 },
                 Kind::Value,
                 span,

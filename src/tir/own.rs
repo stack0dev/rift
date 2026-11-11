@@ -22,6 +22,10 @@
 //!   reference to it. Each use of it counts as a borrow of its root, in the live values
 //!   too (`liveness_with_roots`), so the rules above give up the root only after the
 //!   borrowed value's last use. `borrow` made it only where that adds no `Dup`.
+//! - A parameter the function borrows (`Func::borrows`) is neither copied nor dropped
+//!   either: its caller owns it. A value borrowed from it has no root the frame owns.
+//! - An argument at a position a call borrows (`Op::Call::borrows`) is a borrow of the
+//!   value, so the caller still owns it after the call and gives it up later.
 
 use super::live::liveness_with_roots;
 use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, Values};
@@ -34,6 +38,7 @@ pub fn insert(func: &mut Func) {
     }
     let roots = func.roots();
     let live = liveness_with_roots(func, &roots);
+    let lent = lent_params(func);
     let original = func.blocks.len();
     for b in 0..original {
         let live_out = &live.live_out[b];
@@ -51,11 +56,26 @@ pub fn insert(func: &mut Func) {
                 inlined: 0,
             },
         );
-        let rebuilt = rewrite_block(func, block, &entry_params, live_out, &roots);
+        let rebuilt = rewrite_block(func, block, &entry_params, live_out, &roots, &lent);
         func.blocks[b] = rebuilt;
-        rewrite_edges(func, b, &live, &roots);
+        rewrite_edges(func, b, &live, &roots, &lent);
     }
     moves(func);
+}
+
+/// The parameters `func` borrows, by `Val`.
+fn lent_params(func: &Func) -> Vec<bool> {
+    let mut lent = vec![false; func.kinds.len()];
+    for p in func.borrowed_params() {
+        lent[p.0 as usize] = true;
+    }
+    lent
+}
+
+/// Whether `v` is a value the frame owns: an owned value that is neither borrowed from
+/// another (`roots`) nor a parameter the function borrows (`lent`).
+fn owned(func: &Func, v: Val, roots: &[Option<Val>], lent: &[bool]) -> bool {
+    func.kind(v) == Kind::Value && roots[v.0 as usize].is_none() && !lent[v.0 as usize]
 }
 
 /// Removes each `d = dup a` that is followed at once by `drop a`: `a` is not used after
@@ -143,8 +163,9 @@ fn rewrite_block(
     entry_params: &[Val],
     live_out: &Values,
     roots: &[Option<Val>],
+    lent: &[bool],
 ) -> Block {
-    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value && roots[v.0 as usize].is_none();
+    let owned = |func: &Func, v: Val| owned(func, v, roots, lent);
     // The values read after the current point, starting with the end's. Only owned
     // values are asked for.
     let mut after = live_out.clone();
@@ -164,7 +185,7 @@ fn rewrite_block(
         inst.op.each_operand(|v, how| {
             if owned(func, v) {
                 operands.push((v, how));
-            } else if let Some(r) = roots[v.0 as usize] {
+            } else if let Some(r) = roots[v.0 as usize].filter(|&r| owned(func, r)) {
                 operands.push((r, Use::Borrow));
             }
         });
@@ -225,8 +246,14 @@ fn rewrite_block(
 
 /// Puts the copies and drops of each jump out of block `b` on that jump: at the end of
 /// the block for a `Jump`, and in a new block for a side of a `Branch`.
-fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness, roots: &[Option<Val>]) {
-    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value && roots[v.0 as usize].is_none();
+fn rewrite_edges(
+    func: &mut Func,
+    b: usize,
+    live: &super::Liveness,
+    roots: &[Option<Val>],
+    lent: &[bool],
+) {
+    let owned = |func: &Func, v: Val| owned(func, v, roots, lent);
     // The owned values live out of the block or read by its end, in order.
     let held: Vec<Val> = {
         let block = &func.blocks[b];
@@ -329,9 +356,13 @@ fn new_val(func: &mut Func) -> Val {
 fn replace_take(op: &mut Op, v: Val, copy: Val) {
     let slot = match op {
         Op::Drop { a } | Op::Unbox { a, .. } => Some(a),
-        Op::Call { args, .. }
-        | Op::CallLambda { args, .. }
-        | Op::CallBuiltin { args, .. }
+        Op::Call { args, borrows, .. } | Op::CallLambda { args, borrows, .. } => {
+            let b = *borrows;
+            (args.iter_mut().enumerate())
+                .find(|(i, a)| **a == v && !b.has(*i))
+                .map(|(_, a)| a)
+        }
+        Op::CallBuiltin { args, .. }
         | Op::CallExtern { args, .. }
         | Op::MakeList { items: args }
         | Op::MakeRecord { fields: args }
