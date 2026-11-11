@@ -220,9 +220,11 @@ pub fn cold_rebuild(ws: &Workspace) -> Workspace {
     Workspace::build(files, 1).0
 }
 
-/// Checks that function `id`, which has a body, has a typed form that numbers its
-/// function values as its bytecode does. Lowering numbers them from the source alone
-/// (`lambda_indexes` in `src/tir/lower.rs`). For each index, the bytecode is of the
+/// Checks that function or law `id`, which has a body, has a typed form that numbers its
+/// function values as its bytecode does, and that the typed forms of its `example` or
+/// `requires` lines (`Workspace::tests`) number theirs after those as its bytecode does.
+/// Lowering numbers them from the source alone (`lambda_indexes` and
+/// `line_lambda_indexes` in `src/tir/lower.rs`). For each index, the bytecode is of the
 /// innermost function value around every position its instructions report; it takes that
 /// value's parameters, and the typed form takes them and the value's captures. When the
 /// typed form has instructions, they are of the same function value.
@@ -231,8 +233,10 @@ pub fn assert_lambdas_numbered_as_bytecode(ws: &Workspace, id: rift::check::Symb
     use rift::span::Span;
     let name = ws.qualified_name(id);
     let entry = ws.defs[id as usize].as_ref().expect("a definition");
-    let Some(DefKind::Function(f)) = entry.parsed.as_ref().map(|d| &d.kind) else {
-        panic!("`{name}` is not a function");
+    let (Some(DefKind::Function(f)) | Some(DefKind::Law(f))) =
+        entry.parsed.as_ref().map(|d| &d.kind)
+    else {
+        panic!("`{name}` is not a function or a law");
     };
     let ann = entry.ann.as_ref().expect("a checked body");
     let typed = ws
@@ -255,13 +259,19 @@ pub fn assert_lambdas_numbered_as_bytecode(ws: &Workspace, id: rift::check::Symb
             .min_by_key(|(_, (v, _, _))| v.end - v.start)
             .map(|(i, _)| i)
     };
-    // The bytecode numbers the function values of `example` lines after the others; they
-    // have no typed form.
-    assert!(typed.lambdas.len() <= chunk.lambdas.len(), "`{name}`");
-    if f.examples.is_empty() {
-        assert_eq!(typed.lambdas.len(), chunk.lambdas.len(), "`{name}`");
-    }
-    for (i, form) in typed.lambdas.iter().enumerate() {
+    // The bytecode numbers the function values of the lines after the others: the typed
+    // form of the definition has the others, and the forms of its lines all of them.
+    let tests = ws
+        .tests(id)
+        .unwrap_or_else(|e| panic!("`{name}` has no typed forms of its lines: {e}"));
+    assert_eq!(tests.first_line_lambda, typed.lambdas.len(), "`{name}`");
+    assert_eq!(
+        tests.owner.lambdas[..typed.lambdas.len()],
+        typed.lambdas,
+        "`{name}`"
+    );
+    assert_eq!(tests.owner.lambdas.len(), chunk.lambdas.len(), "`{name}`");
+    for (i, form) in tests.owner.lambdas.iter().enumerate() {
         let code = &chunk.lambdas[i];
         let at = innermost(code.spans.clone())
             .unwrap_or_else(|| panic!("`{name}`: function value {i} is not in the source"));
@@ -1350,7 +1360,7 @@ effects { io }
         total
     }
 
-    pub fn holding_back_and_editing_a_callee_keeps_the_next_run_right(m: Modes) {
+    pub fn editing_a_callee_keeps_the_next_run_right(m: Modes) {
         let src = program(
             "function helper(n: I64) -> I64 {
   return n + 1
@@ -1372,9 +1382,7 @@ effects { io }
         assert_eq!(o.output, "84\n");
         assert_eq!(stats.typed_entries, 1);
         let helper = ws.lookup("t", "helper").unwrap();
-        // The signature stays, so the caller's bytecode stays. Every function has a
-        // typed form, so the test holds `helper` back to make it run as bytecode.
-        ws.hold_back(helper);
+        // The signature stays, so the caller's bytecode and typed form stay.
         let body = "return n - 39";
         let text = ws.def_text(helper).replace("return n + 1", body);
         ws.replace_def(helper, text);
@@ -1385,17 +1393,12 @@ effects { io }
         assert!(errors.is_empty(), "{errors:#?}");
         let (o, stats) = agree_main(m, &ws, None, "after the edit");
         assert_eq!(o.output, "4\n");
-        // `caller` calls a function that is held back, so it runs as bytecode.
-        assert_eq!(stats.typed_entries, 0);
-        let caller = ws.lookup("t", "caller").unwrap();
-        let reason = rift::tir::qualifies(&ws, caller).unwrap_err();
-        assert!(reason.contains("t.helper"), "{reason}");
+        assert_eq!(stats.typed_entries, 1);
         let text = ws.def_text(helper).replace(body, "return n - 1");
         ws.replace_def(helper, text);
         let (o, stats) = agree_main(m, &ws, None, "after the second edit");
         assert_eq!(o.output, "80\n");
-        // `helper` is still held back.
-        assert_eq!(stats.typed_entries, 0);
+        assert_eq!(stats.typed_entries, 1);
     }
 
     pub fn an_overflow_in_x_equals_x_plus_a_negative_literal_reports_x(m: Modes) {
@@ -3942,8 +3945,8 @@ function hold(n: I64, how: I64) -> I64 {
 }
 "#;
 
-    /// A function whose typed form only makes a function value, and one whose graph
-    /// calls a function value, for a `main` that has no typed form.
+    /// A function that only makes a function value, and one whose graph calls a function
+    /// value.
     const MIXED_FUNCTIONS: &str = r#"function make_adder(n: I64) -> fn(I64) -> I64 {
   return fn(x: I64) -> I64 {
     return x + n
@@ -3958,8 +3961,7 @@ function sum_with(xs: List<I64>, f: fn(I64) -> I64) -> I64 {
 
 "#;
 
-    /// A `main` that calls the functions of `MIXED_FUNCTIONS`. A test holds it back
-    /// (`Workspace::hold_back`), so that it runs as bytecode.
+    /// A `main` that calls the functions of `MIXED_FUNCTIONS`.
     pub fn mixed() -> String {
         format!(
             "{MIXED_FUNCTIONS}function main() -> Unit

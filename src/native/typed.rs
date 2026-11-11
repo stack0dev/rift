@@ -129,10 +129,15 @@ pub struct TypedCode {
     /// The value entry of each target of a function value.
     targets: Targets,
     stack_size: usize,
+    /// The key of the code of the first line of a graph of tests, `(symbol, Some(n))`:
+    /// line `k` has `(symbol, Some(n + k))`.
+    lines: Key,
 }
 
 /// The code of a function of the graph, `(symbol, None)`, or of function value `i`
-/// written in it (`Func::lambdas`), `(symbol, Some(i))`.
+/// written in it (`Func::lambdas`), `(symbol, Some(i))`. In a graph of tests, the forms
+/// of the lines (`tir::Tests::parts`) follow the function values of the graph's first
+/// function: line `k` has `(symbol, Some(lambdas + k))`.
 type Key = (SymbolId, Option<u32>);
 
 /// What the code of the functions of a graph refers to by index: the sites and the
@@ -162,13 +167,15 @@ struct Generated {
 }
 
 impl TypedCode {
-    /// The code of the functions in `graph`, which holds every function they call, and
-    /// of their function values. `None` when one of them has a value of another kind or
-    /// more than eight arguments of a kind, when the code could need a stack over 1 GB,
-    /// or when it cannot be built, for example because the system gives no executable
-    /// memory.
-    pub fn build(graph: &[&Func]) -> Option<TypedCode> {
-        let g = generate(graph)?;
+    /// The code of the functions in `graph`, which holds every function they call, of
+    /// their function values, and of `lines`, the forms of the lines of a graph of tests,
+    /// which are entries of the graph with the symbol of its first function.
+    /// `lines_numbers` says whether the lines and what they call hold only numbers,
+    /// `Bool`, and `Unit`. `None` when one of them has a value of another kind or more
+    /// than eight arguments of a kind, when the code could need a stack over 1 GB, or when
+    /// it cannot be built, for example because the system gives no executable memory.
+    pub fn build(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<TypedCode> {
+        let g = generate(graph, lines, lines_numbers)?;
         let mem = ExecMem::new(&g.words)?;
         let address = |key: &Key| g.entries.get(key).map_or(0, |&w| mem.address(w) as u64);
         let mut targets = Targets::default();
@@ -190,6 +197,7 @@ impl TypedCode {
             positions: g.tables.positions,
             targets,
             stack_size: g.stack_size,
+            lines: line_key(graph, 0),
         })
     }
 
@@ -218,17 +226,29 @@ impl TypedCode {
         &self.targets
     }
 
-    /// The signature of function `symbol` of the graph, and the address of its code.
-    pub(super) fn func(&self, symbol: SymbolId) -> (&Sig, *const u8) {
-        let sig = &self.funcs[&(symbol, None)];
+    /// The signature of function `symbol` of the graph, or of line `k` for `Some(k)`, and
+    /// the address of its code.
+    pub(super) fn func(&self, symbol: SymbolId, line: Option<u32>) -> (&Sig, *const u8) {
+        let key = match (line, self.lines) {
+            (None, _) => (symbol, None),
+            (Some(k), (first, Some(n))) if first == symbol => (symbol, Some(n + k)),
+            _ => panic!("symbol {symbol} has no lines in this graph"),
+        };
+        let sig = &self.funcs[&key];
         (sig, self.mem.address(sig.word))
     }
 }
 
-/// The words of the code of `graph`: the entry stub, then each function and each of its
-/// function values, then the value entries.
-fn generate(graph: &[&Func]) -> Option<Generated> {
-    let all: Vec<(Key, &Func)> = graph
+/// The key of line `k` of a graph of tests whose first function is `graph[0]`.
+fn line_key(graph: &[&Func], k: usize) -> Key {
+    (graph[0].symbol, Some((graph[0].lambdas.len() + k) as u32))
+}
+
+/// The words of the code of `graph` and `lines` (`TypedCode::build`): the entry stub,
+/// then each function and each of its function values, then the lines, then the value
+/// entries.
+fn generate(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<Generated> {
+    let mut all: Vec<(Key, &Func)> = graph
         .iter()
         .flat_map(|f| {
             let lambdas =
@@ -236,6 +256,8 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
             std::iter::once(((f.symbol, None), *f)).chain(lambdas)
         })
         .collect();
+    let functions = all.len();
+    all.extend((lines.iter().enumerate()).map(|(k, l)| (line_key(graph, k), *l)));
     if !all.iter().all(|(_, f)| fits(f)) {
         return None;
     }
@@ -272,7 +294,13 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
     let mut tables = Tables::default();
     let mut values = Vec::new();
     let mut funcs = HashMap::new();
-    for (((key, f), asg), frame) in all.iter().zip(assignments).zip(frames) {
+    for (i, (((key, f), asg), frame)) in all.iter().zip(assignments).zip(frames).enumerate() {
+        // Whether the code's own graph holds only numbers, for the entries it counts.
+        let own_numbers = if i < functions {
+            numbers.contains(&f.symbol)
+        } else {
+            lines_numbers
+        };
         let sig = Sig {
             word: a.position(),
             params: f.params.iter().map(|&p| f.kind(p)).collect(),
@@ -283,6 +311,7 @@ fn generate(graph: &[&Func]) -> Option<Generated> {
         let value_base = values.len() as u64;
         values.extend(f.values.iter().cloned());
         let mut g = FnGen::new(&mut a, f, &labels, &numbers, &mut tables, asg, frame)?;
+        g.own_numbers = own_numbers;
         g.value_base = value_base;
         g.emit();
     }
@@ -690,6 +719,9 @@ struct FnGen<'g> {
     labels: &'g HashMap<Key, Label>,
     /// The functions of the graph whose own graph holds no owned value.
     numbers: &'g HashSet<SymbolId>,
+    /// Whether the graph of the function, or of the lines a line is one of, holds no
+    /// owned value.
+    own_numbers: bool,
     tables: &'g mut Tables,
     asg: Assignment,
     frame: Frame,
@@ -817,6 +849,7 @@ impl<'g> FnGen<'g> {
             f,
             labels,
             numbers,
+            own_numbers: numbers.contains(&f.symbol),
             tables,
             asg,
             frame,
@@ -831,7 +864,7 @@ impl<'g> FnGen<'g> {
     /// Whether a call of `func` enters a graph of number functions from a function whose
     /// graph holds owned values.
     fn counts_entry(&self, func: SymbolId) -> bool {
-        !self.numbers.contains(&self.f.symbol) && self.numbers.contains(&func)
+        !self.own_numbers && self.numbers.contains(&func)
     }
 
     /// The offset from `sp` of owned value `v`'s slot.
@@ -2093,18 +2126,10 @@ function fib(n: I64) -> I64 {
         for (name, files) in programs {
             let (ws, _) = Workspace::build(files, 1);
             println!("== {}", &name[root.len() + 1..]);
-            for id in 0..ws.headers.len() as crate::check::SymbolId {
-                let Ok(f) = ws.typed(id) else { continue };
-                println!("{f}");
-                if crate::tir::qualifies(&ws, id).is_err() {
-                    continue;
-                }
-                let mut numbers = crate::tir::NumberFunctions::new(&ws);
-                numbers.entry(id);
-                let graph = numbers.graph(id);
-                let Some(g) = generate(&graph) else {
+            let print_code = |g: Option<Generated>| {
+                let Some(g) = g else {
                     println!("// no machine code");
-                    continue;
+                    return;
                 };
                 let mut funcs: Vec<_> = g.funcs.iter().map(|(k, s)| (*k, s.word)).collect();
                 funcs.sort();
@@ -2122,6 +2147,35 @@ function fib(n: I64) -> I64 {
                 for line in named_words(&g.words).chunks(8) {
                     println!("{}", line.join(" "));
                 }
+            };
+            for id in 0..ws.headers.len() as crate::check::SymbolId {
+                let Ok(f) = ws.typed(id) else { continue };
+                println!("{f}");
+                if crate::tir::qualifies(&ws, id).is_ok() {
+                    let numbers = crate::tir::Qualified::new(&ws);
+                    print_code(generate(&numbers.graph(id), &[], false));
+                }
+                // The forms of the definition's lines, and the code of the graph they run
+                // in, which a check builds.
+                let tests = ws
+                    .tests(id)
+                    .expect("a definition with a typed form has tests");
+                let law = matches!(
+                    ws.defs[id as usize]
+                        .as_ref()
+                        .and_then(|d| d.parsed.as_ref())
+                        .map(|d| &d.kind),
+                    Some(crate::ast::DefKind::Law(_))
+                );
+                if tests.lines.is_empty() && !law {
+                    continue;
+                }
+                println!("{tests}");
+                let answer = ws.tests_answer(id).expect("a definition has an answer");
+                if answer.qualifies() {
+                    let (funcs, lines) = (answer.funcs(&ws), answer.lines(&ws));
+                    print_code(generate(&funcs, &lines, answer.lines_hold_only_numbers()));
+                }
             }
         }
     }
@@ -2137,7 +2191,7 @@ function fib(n: I64) -> I64 {
             let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
             let main = ws.typed(ws.lookup(name, "main").unwrap()).unwrap();
             println!("{main}");
-            let g = generate(&[main]).expect("`main` has machine code");
+            let g = generate(&[main], &[], false).expect("`main` has machine code");
             println!("// {name}.main");
             for w in &g.words[g.funcs[&(main.symbol, None)].word..] {
                 println!("  .inst 0x{w:08x}");
@@ -2160,7 +2214,7 @@ function fib(n: I64) -> I64 {
             let (ws, _) = Workspace::build(vec![(format!("{file}.rift"), text)], 1);
             let f = ws.typed(ws.lookup(file, name).unwrap()).unwrap();
             println!("{f}");
-            let g = generate(&[f]).expect("the function has machine code");
+            let g = generate(&[f], &[], false).expect("the function has machine code");
             println!("// {file}.{name}");
             let words = &g.words[g.funcs[&(f.symbol, None)].word..];
             for w in words {
@@ -2245,7 +2299,7 @@ function fib(n: I64) -> I64 {
     fn a_call_of_a_function_value_makes_two_runtime_calls() {
         let symbol = body_symbol();
         let (caller, target) = (call_four_kinds(symbol, I), four_kinds(symbol, I));
-        let g = generate(&[&caller, &target]).unwrap();
+        let g = generate(&[&caller, &target], &[], false).unwrap();
         let caller_words = &g.words[g.funcs[&(0, None)].word..g.funcs[&(symbol, None)].word];
         let entry = &g.words[g.entries[&(symbol, None)]..];
         let (caller_calls, entry_calls) = (runtime_calls(caller_words), runtime_calls(entry));
@@ -2272,10 +2326,10 @@ function fib(n: I64) -> I64 {
             let text = std::fs::read_to_string(&path).unwrap();
             let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
             let main = ws.lookup(name, "main").unwrap();
-            let mut numbers = crate::tir::NumberFunctions::new(&ws);
+            let numbers = crate::tir::Qualified::new(&ws);
             numbers.entry(main).expect("`main` qualifies");
             let graph = numbers.graph(main);
-            let g = generate(&graph).expect("the graph has machine code");
+            let g = generate(&graph, &[], false).expect("the graph has machine code");
             // Each function's code runs to the next one's, in the order `generate` lays
             // them out; the value entries follow the last.
             let mut starts: Vec<(usize, String)> = g
@@ -2339,7 +2393,7 @@ function fib(n: I64) -> I64 {
     fn the_code_of_fib_calls_itself_twice_and_keeps_every_value_in_a_register() {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), FIB.into())], 1);
         let id = ws.lookup("t", "fib").unwrap();
-        let g = generate(&[ws.typed(id).unwrap()]).unwrap();
+        let g = generate(&[ws.typed(id).unwrap()], &[], false).unwrap();
         let words = &g.words[g.funcs[&(id, None)].word..];
         for w in words {
             println!("  .inst 0x{w:08x}");
@@ -2374,7 +2428,7 @@ function fib(n: I64) -> I64 {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), src)], 1);
         for (k, ops) in [("I32", 7), ("U8", 6), ("U32", 6), ("U64", 6)] {
             let id = ws.lookup("t", &format!("f_{k}")).unwrap();
-            let g = generate(&[ws.typed(id).unwrap()]).unwrap();
+            let g = generate(&[ws.typed(id).unwrap()], &[], false).unwrap();
             let words = &g.words[g.funcs[&(id, None)].word..];
             // One stop for each operator, out of line, and nothing else.
             assert_eq!(runtime_calls(words), vec!["stop"; ops], "{k}");
@@ -2421,12 +2475,12 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         let f = |name| ws.typed(ws.lookup("t", name).unwrap()).unwrap();
         for name in ["size", "clock", "small", "unsigned"] {
             assert!(fits(f(name)), "{name}");
-            assert!(generate(&[f(name)]).is_some(), "{name}");
+            assert!(generate(&[f(name)], &[], false).is_some(), "{name}");
         }
         // Nine arguments for the integer registers, one of them the address of an owned
         // value.
         assert!(!fits(f("nine")));
-        assert!(generate(&[f("nine")]).is_none());
+        assert!(generate(&[f("nine")], &[], false).is_none());
         let fib = Workspace::build(vec![("t.rift".into(), FIB.into())], 1).0;
         assert!(fits(fib.typed(fib.lookup("t", "fib").unwrap()).unwrap()));
     }
@@ -2538,7 +2592,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         Result<Value, typed_rt::Stopped>,
         Option<crate::vm::ErrorPath>,
     ) {
-        let code = TypedCode::build(graph).expect("the graph has machine code");
+        let code = TypedCode::build(graph, &[], false).expect("the graph has machine code");
         let mut stack = super::super::mem::Stack::new(code.stack_size()).unwrap();
         let mut counters = crate::tir::run::Counters {
             steps: 0,
@@ -2558,7 +2612,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         };
         let r = typed_rt::run(
             &code,
-            entry,
+            (entry, None),
             &mut args,
             &mut stack,
             &mut counters,
@@ -2613,7 +2667,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         assert_eq!(run_hand(&round_trip(Kind::Unit), &[]), 0);
         // The calls are the stub's, the out-of-line `Dup` and `Drop` of a value with a
         // pointer, and the drop of the frame's slots when one of those stops.
-        let words = generate(&[&round_trip(I)]).unwrap().words;
+        let words = generate(&[&round_trip(I)], &[], false).unwrap().words;
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 4);
     }
 
@@ -3042,7 +3096,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             run_graph(&[&bare], Vec::new(), 1).unwrap(),
             Value::Variant(5, None)
         );
-        let words = generate(&[&bare]).unwrap().words;
+        let words = generate(&[&bare], &[], false).unwrap().words;
         // The stub's call, the `Drop`, and the drop of the frame's slots after it stops.
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 3);
         let tag_is = one_block(
@@ -3071,7 +3125,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             assert_eq!(r, Value::Bool(want), "{v:?}");
         }
         // `TagIs` calls nothing: the stub's call, the `Drop`, and the frame's drop.
-        let words = generate(&[&tag_is]).unwrap().words;
+        let words = generate(&[&tag_is], &[], false).unwrap().words;
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 3);
         let payload = one_block(
             &[V, V],

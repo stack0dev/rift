@@ -35,7 +35,7 @@ fn check_moves(chunk: &Chunk, src: &str) {
         }
         let successors = match chunk.code[pc] {
             Op::Return | Op::Trap(_) => vec![],
-            Op::Jump(to) | Op::JumpNative(to) => vec![to as usize],
+            Op::Jump(to) => vec![to as usize],
             Op::JumpIfFalse(to) | Op::JumpIfTrue(to) => vec![pc + 1, to as usize],
             _ => vec![pc + 1],
         };

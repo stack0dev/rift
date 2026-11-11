@@ -92,8 +92,8 @@ fn generated_number_functions_agree() {
 }
 
 #[test]
-fn holding_back_and_editing_a_callee_keeps_the_next_run_right() {
-    modes::holding_back_and_editing_a_callee_keeps_the_next_run_right(M);
+fn editing_a_callee_keeps_the_next_run_right() {
+    modes::editing_a_callee_keeps_the_next_run_right(M);
 }
 
 #[test]
@@ -233,10 +233,11 @@ fn sources(path: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Lowers every function of `ws` with a body; lowering checks each result with
-/// `verify`, and each must number its function values as its bytecode does. Returns the
-/// qualified names of the functions that run in the typed interpreter, and how many
-/// functions there are, for the modules `keep` accepts.
+/// Lowers every function of `ws` with a body, and every law; lowering checks each result
+/// with `verify`, and each must number its function values, and those of its `example`
+/// or `requires` lines, as its bytecode does. Returns the qualified names of the
+/// functions and laws that run in the typed interpreter, and how many there are, for the
+/// modules `keep` accepts.
 fn lower_all(ws: &Workspace, keep: &dyn Fn(&str) -> bool) -> (Vec<String>, usize) {
     let mut qualify = Vec::new();
     let mut total = 0;
@@ -246,6 +247,12 @@ fn lower_all(ws: &Workspace, keep: &dyn Fn(&str) -> bool) -> (Vec<String>, usize
         let has_body = matches!(
             ws.defs[id as usize].as_ref().and_then(|d| d.parsed.as_ref()).map(|d| &d.kind),
             Some(rift::ast::DefKind::Function(f)) if !f.is_extern
+        ) || matches!(
+            ws.defs[id as usize]
+                .as_ref()
+                .and_then(|d| d.parsed.as_ref())
+                .map(|d| &d.kind),
+            Some(rift::ast::DefKind::Law(_))
         );
         if !has_body || !keep(module) {
             continue;

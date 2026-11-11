@@ -21,6 +21,10 @@
 //! A function value written in the definition gets a typed form of its own, kept in
 //! `Func::lambdas` by the index its bytecode has (`lambda_indexes`).
 //!
+//! A law's form is its body; its `requires` lines do not stop it. The `example` lines of
+//! a function and the `requires` lines of a law get forms of their own (`lower_tests`),
+//! which only `rift check` builds.
+//!
 //! Every checked function with a body has a typed form. Lowering reads the checked
 //! source and its annotations, never the bytecode. Where it finds source that the
 //! checker rejects, it panics (`Lowerer::bug`): that is a bug in the checker or here.
@@ -36,84 +40,215 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use super::{Block, BlockId, Builtin, Callee, Const, End, Func, Inst, Kind, Op, Target, Val};
+use super::{
+    Block, BlockId, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Target, Tests, Val,
+};
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
-use crate::check::{Annotations, FnTy, Iface, IntKind, Res, SymbolId, Ty};
+use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
 use crate::compile::{Arith, CallKind, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
 
-/// Builds the typed form of function `id` and checks it with `verify`. `Err` when `id`
-/// is not a checked function with a body. The workspace must have no errors.
+/// Builds the typed form of function or law `id` and checks it with `verify`. `Err` when
+/// `id` is not a checked function with a body or a checked law. The workspace must have
+/// no errors. A law's `requires` lines do not stop it: they are lines of its tests
+/// (`lower_tests`), and its form is the body alone.
 ///
 /// Panics when `verify` rejects the result, or when the source is one the checker
 /// rejects: either is a compiler bug.
 pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
-    let not_a_body = || "it is not a checked function with a body".to_string();
-    let entry = ws
-        .defs
-        .get(id as usize)
-        .and_then(Option::as_ref)
-        .ok_or_else(not_a_body)?;
-    let (f, body) = match entry.parsed.as_ref().map(|d| &d.kind) {
-        Some(ast::DefKind::Function(f))
-            if !f.is_extern
-                && let Some(body) = &f.body =>
-        {
-            (f, body)
-        }
-        _ => return Err(not_a_body()),
-    };
-    let (Some(ann), Some(Iface::Function(sig))) = (entry.ann.as_ref(), &ws.ifaces[id as usize])
-    else {
-        return Err(not_a_body());
-    };
+    let def = Checked::of(ws, id)?;
+    let (f, ann, sig, law) = (def.f, def.ann, def.sig, def.law);
+    let body = f.body.as_ref().ok_or_else(not_a_body)?;
     let last_reads = crate::liveness::last_reads(f, ann);
     let field_takes = crate::liveness::field_takes(f, ann, &last_reads);
-    let order = Rc::new(lambda_indexes(f));
-    let mut l = Lowerer::new(ws, id, f, ann, &entry.text, order, field_takes);
+    let order = Rc::new(lambda_indexes(f, law));
+    let mut l = Lowerer::new(ws, id, f, ann, def.text, order, field_takes);
     l.lambdas = (0..l.order.len()).map(|_| None).collect();
     let ret = l.kind_of_type(&sig.ret);
-    let mut params = Vec::with_capacity(sig.params.len());
-    for (name, ty) in &sig.params {
-        let kind = l.kind_of_type(ty);
-        let v = l.new_val(kind);
-        params.push(v);
-        l.vars.push(Var {
-            name: name.to_string(),
-            kind,
-            value: v,
-        });
-    }
-    l.body(body, ret);
-    // The checker rejects code that follows a `return`, `break`, or `continue`
-    // (`RET002`) and an arm that follows one matching every value (`MAT003`), so every
-    // function value is in code that lowering reaches.
-    let lambdas = std::mem::take(&mut l.lambdas);
-    let mut lambdas: Vec<Func> = (lambdas.into_iter().enumerate())
-        .map(|(i, form)| {
-            form.unwrap_or_else(|| {
-                l.bug(format!("function value {i} is in code that does not run"))
-            })
-        })
-        .collect();
+    let params = l.params(sig);
+    l.body(body, ret, law);
+    let lambdas = l.made_lambdas(0);
     let mut func = l.finish_func(params, ret, ws.qualified_name(id).into());
-    for lambda in &mut lambdas {
+    for mut lambda in lambdas {
         lambda.callees = func.callees.clone();
         lambda.externs = func.externs.clone();
+        func.lambdas.push(lambda);
     }
-    func.lambdas = lambdas;
     Ok(func)
 }
 
-/// The index of each function value of `f`, the same index its bytecode has.
-/// The bytecode compiler numbers them in the order it compiles them: the `requires`
-/// lines, the body, then the `ensures` lines, each in written order, a function value
-/// before the ones written inside it. The function values of `example` lines come after
-/// those and have no typed form. `assert_lambdas_numbered_as_bytecode` in
+fn not_a_body() -> String {
+    "it is not a checked function with a body or a checked law".to_string()
+}
+
+/// A checked function with a body, or a checked law, as lowering reads it.
+struct Checked<'w> {
+    f: &'w FnDef,
+    ann: &'w Annotations,
+    sig: &'w FnSig,
+    text: &'w str,
+    law: bool,
+}
+
+impl<'w> Checked<'w> {
+    fn of(ws: &'w Workspace, id: SymbolId) -> Result<Checked<'w>, String> {
+        let entry = (ws.defs.get(id as usize))
+            .and_then(Option::as_ref)
+            .ok_or_else(not_a_body)?;
+        let (f, law) = match entry.parsed.as_ref().map(|d| &d.kind) {
+            Some(ast::DefKind::Function(f)) if !f.is_extern && f.body.is_some() => (&**f, false),
+            Some(ast::DefKind::Law(f)) if f.body.is_some() => (&**f, true),
+            _ => return Err(not_a_body()),
+        };
+        let (Some(ann), Some(Iface::Function(sig) | Iface::Law(sig))) =
+            (entry.ann.as_ref(), &ws.ifaces[id as usize])
+        else {
+            return Err(not_a_body());
+        };
+        Ok(Checked {
+            f,
+            ann,
+            sig,
+            text: &entry.text,
+            law,
+        })
+    }
+}
+
+/// Builds the typed forms of the `example` lines of function `id`, or of the `requires`
+/// lines of law `id`, with the definition's own form (`Tests`). The lines are lowered as
+/// the bytecode compiles them (`example`, `condition`, and `standalone` in
+/// `src/compile.rs`): an example's test and each side by itself, with no parameters; a
+/// law's `requires` line with the law's parameters. `Err` when `id` has no typed form.
+pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
+    let def = Checked::of(ws, id)?;
+    let owner = ws.typed(id).map_err(str::to_string)?;
+    let (f, ann) = (def.f, def.ann);
+    let name = ws.qualified_name(id);
+    // Each line's parts, in the order the bytecode compiles them, with their names, and
+    // the type of the sides of each line that shows them.
+    let mut parts: Vec<(ExprId, String)> = Vec::new();
+    let mut side_types = Vec::new();
+    if def.law {
+        for (i, &e) in f.requires.iter().enumerate() {
+            parts.push((e, format!("{name}/requires{}", i + 1)));
+            side_types.push(None);
+        }
+    } else {
+        for (i, &e) in f.examples.iter().enumerate() {
+            let line = format!("{name}/example{}", i + 1);
+            parts.push((e, line.clone()));
+            let sides = match &f.exprs[e.0 as usize].kind {
+                ExprKind::Binary(op, l, r)
+                    if rel_of(*op).is_some() && shows_sides(&ann.tys[l.0 as usize]) =>
+                {
+                    parts.push((*l, format!("{line}/left")));
+                    parts.push((*r, format!("{line}/right")));
+                    Some(ann.tys[l.0 as usize].clone())
+                }
+                _ => None,
+            };
+            side_types.push(sides);
+        }
+    }
+    let first_line_lambda = owner.lambdas.len();
+    let orders = line_lambda_indexes(f, parts.iter().map(|(e, _)| *e), first_line_lambda);
+    let total = orders
+        .last()
+        .map_or(first_line_lambda, |(_, next)| *next as usize);
+    let mut shared = Shared {
+        callees: owner.callees.clone(),
+        callee_symbols: owner.callees.iter().map(|c| c.symbol).collect(),
+        externs: owner.externs.clone(),
+        lambdas: (0..total).map(|_| None).collect(),
+    };
+    let mut forms = Vec::with_capacity(parts.len());
+    for ((e, part_name), (order, _)) in parts.into_iter().zip(orders) {
+        let mut l = Lowerer::new(ws, id, f, ann, def.text, Rc::new(order), HashSet::new());
+        shared.lend(&mut l);
+        let params = if def.law {
+            l.params(def.sig)
+        } else {
+            Vec::new()
+        };
+        let ret = l.kind(e);
+        let v = l.expr(e);
+        l.end(End::Return(v));
+        shared.take_back(&mut l);
+        forms.push(l.finish_func(params, ret, part_name.into()));
+    }
+    let mut forms = forms.into_iter();
+    let mut lines = Vec::with_capacity(side_types.len());
+    for sides in side_types {
+        let test = forms.next().expect("a test for each line");
+        let sides = sides.map(|t| {
+            let left = forms.next().expect("a left side");
+            let right = forms.next().expect("a right side");
+            (left, right, t)
+        });
+        lines.push(Line { test, sides });
+    }
+    let mut l = Lowerer::new(ws, id, f, ann, def.text, Rc::default(), HashSet::new());
+    shared.lend(&mut l);
+    let made = l.made_lambdas(first_line_lambda);
+    let (callees, externs) = (l.callees, l.externs);
+    let mut owner = owner.clone();
+    for mut lambda in made {
+        lambda.callees = callees.clone();
+        lambda.externs = externs.clone();
+        owner.lambdas.push(lambda);
+    }
+    for line in &mut lines {
+        let sides = line.sides.iter_mut().flat_map(|(a, b, _)| [a, b]);
+        for form in std::iter::once(&mut line.test).chain(sides) {
+            form.callees = callees.clone();
+            form.externs = externs.clone();
+        }
+    }
+    Ok(Tests {
+        owner,
+        first_line_lambda,
+        callees,
+        lines,
+    })
+}
+
+/// The lists that the forms of a definition's lines share while they are lowered, as a
+/// definition and its function values share them.
+struct Shared {
+    callees: Vec<Callee>,
+    callee_symbols: HashSet<SymbolId>,
+    externs: Vec<Callee>,
+    lambdas: Vec<Option<Func>>,
+}
+
+impl Shared {
+    /// Gives the lists to `l` while it lowers a line.
+    fn lend(&mut self, l: &mut Lowerer) {
+        l.callees = std::mem::take(&mut self.callees);
+        l.callee_symbols = std::mem::take(&mut self.callee_symbols);
+        l.externs = std::mem::take(&mut self.externs);
+        l.lambdas = std::mem::take(&mut self.lambdas);
+    }
+
+    fn take_back(&mut self, l: &mut Lowerer) {
+        self.callees = std::mem::take(&mut l.callees);
+        self.callee_symbols = std::mem::take(&mut l.callee_symbols);
+        self.externs = std::mem::take(&mut l.externs);
+        self.lambdas = std::mem::take(&mut l.lambdas);
+    }
+}
+
+/// The index of each function value of `f`'s body and contracts, the same index its
+/// bytecode has. The bytecode compiler numbers them in the order it compiles them: the
+/// `requires` lines of a function, the body, then the `ensures` lines, each in written
+/// order, a function value before the ones written inside it. The function values of
+/// `example` lines, and of a law's `requires` lines, come after those
+/// (`line_lambda_indexes`). `assert_lambdas_numbered_as_bytecode` in
 /// `tests/common/mod.rs` checks the two numberings against each other.
-fn lambda_indexes(f: &FnDef) -> HashMap<ExprId, u32> {
+fn lambda_indexes(f: &FnDef, law: bool) -> HashMap<ExprId, u32> {
     let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
     let span_of = |e: ExprId| f.exprs[e.0 as usize].span;
     let mut found: Vec<(u32, u32, ExprId)> = Vec::new();
@@ -121,7 +256,7 @@ fn lambda_indexes(f: &FnDef) -> HashMap<ExprId, u32> {
         if !matches!(e.kind, ExprKind::Lambda(_)) {
             continue;
         }
-        let section = if f.requires.iter().any(|&r| within(e.span, span_of(r))) {
+        let section = if !law && f.requires.iter().any(|&r| within(e.span, span_of(r))) {
             0
         } else if f.body.as_ref().is_some_and(|b| within(e.span, b.span)) {
             1
@@ -138,6 +273,57 @@ fn lambda_indexes(f: &FnDef) -> HashMap<ExprId, u32> {
         .enumerate()
         .map(|(i, (_, _, id))| (id, i as u32))
         .collect()
+}
+
+/// The index of each function value written in each of `parts`, the expressions of a
+/// definition's lines in the order the bytecode compiles them, numbered from `first`, a
+/// function value before the ones written inside it. Each part is compiled by itself, so
+/// a function value in an example that shows its sides is compiled, and numbered, once
+/// in the test and once in its side. Returns each part's indexes and the index after its
+/// last.
+fn line_lambda_indexes(
+    f: &FnDef,
+    parts: impl Iterator<Item = ExprId>,
+    first: usize,
+) -> Vec<(HashMap<ExprId, u32>, u32)> {
+    let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
+    let mut next = first as u32;
+    parts
+        .map(|part| {
+            let outer = f.exprs[part.0 as usize].span;
+            let mut found: Vec<(u32, ExprId)> = (f.exprs.iter().enumerate())
+                .filter(|(_, e)| matches!(e.kind, ExprKind::Lambda(_)) && within(e.span, outer))
+                .map(|(i, e)| (e.span.start, ExprId(i as u32)))
+                .collect();
+            found.sort_by_key(|&(start, _)| start);
+            let order = (found.into_iter())
+                .map(|(_, id)| {
+                    next += 1;
+                    (id, next - 1)
+                })
+                .collect();
+            (order, next)
+        })
+        .collect()
+}
+
+/// The relation of a comparison operator, as `rel_of` in `src/compile.rs` gives it.
+fn rel_of(op: BinOp) -> Option<Rel> {
+    match op {
+        BinOp::Lt => Some(Rel::Lt),
+        BinOp::Le => Some(Rel::Le),
+        BinOp::Gt => Some(Rel::Gt),
+        BinOp::Ge => Some(Rel::Ge),
+        BinOp::Eq => Some(Rel::Eq),
+        BinOp::Ne => Some(Rel::Ne),
+        _ => None,
+    }
+}
+
+/// Whether an example that compares values of type `t` shows the two values, as
+/// `shows_sides` in `src/compile.rs` decides it.
+fn shows_sides(t: &Ty) -> bool {
+    matches!(t, Ty::Int(_) | Ty::F64 | Ty::Bool | Ty::Text)
 }
 
 /// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
@@ -725,11 +911,45 @@ impl<'a> Lowerer<'a> {
         extra
     }
 
+    /// The values of the parameters of `sig`, each a variable in scope.
+    fn params(&mut self, sig: &FnSig) -> Vec<Val> {
+        let mut params = Vec::with_capacity(sig.params.len());
+        for (name, ty) in &sig.params {
+            let kind = self.kind_of_type(ty);
+            let v = self.new_val(kind);
+            params.push(v);
+            self.vars.push(Var {
+                name: name.to_string(),
+                kind,
+                value: v,
+            });
+        }
+        params
+    }
+
+    /// The typed forms of the function values from index `from`, which lowering has made
+    /// by now. The checker rejects code that follows a `return`, `break`, or `continue`
+    /// (`RET002`) and an arm that follows one matching every value (`MAT003`), so every
+    /// function value is in code that lowering reaches.
+    fn made_lambdas(&mut self, from: usize) -> Vec<Func> {
+        let lambdas = std::mem::take(&mut self.lambdas);
+        (lambdas.into_iter().enumerate().skip(from))
+            .map(|(i, form)| {
+                form.unwrap_or_else(|| {
+                    self.bug(format!("function value {i} is in code that does not run"))
+                })
+            })
+            .collect()
+    }
+
     /// The function body: `requires` checks, the statements, the implicit return of a
-    /// `Unit` function, and the `ensures` checks.
-    fn body(&mut self, body: &'a ast::Block, ret: Kind) {
-        for &r in &self.f.requires {
-            self.contract(r, "requires");
+    /// `Unit` function, and the `ensures` checks. A law's `requires` lines are not
+    /// checks: they are lines of its tests (`lower_tests`).
+    fn body(&mut self, body: &'a ast::Block, ret: Kind, law: bool) {
+        if !law {
+            for &r in &self.f.requires {
+                self.contract(r, "requires");
+            }
         }
         if !self.f.ensures.is_empty() {
             self.epilogue = Some(Join {

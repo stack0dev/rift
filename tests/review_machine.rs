@@ -237,7 +237,6 @@ fn drive(ws: &Workspace) -> (Result<Value, Trap>, Vec<Op>) {
         m.set_pc(m.pc() + 1);
         let done = match op {
             Op::Jump(t) => m.jump(t),
-            Op::JumpNative(t) => m.jump_native(t),
             Op::JumpIfFalse(t)
             | Op::JumpIfTrue(t)
             | Op::JumpUnlessI64 { target: t, .. }
@@ -323,8 +322,7 @@ fn a_program_driven_one_instruction_at_a_time_matches_run() {
         ),
         (
             "a backward jump",
-            ran.iter()
-                .any(|o| matches!(o, Op::Jump(_) | Op::JumpNative(_))),
+            ran.iter().any(|o| matches!(o, Op::Jump(_))),
         ),
     ] {
         assert!(seen, "the program ran no instruction for {what}");

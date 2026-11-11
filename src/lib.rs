@@ -10,6 +10,7 @@ pub mod bench;
 pub mod check;
 pub mod compile;
 pub mod daemon;
+pub mod depth;
 pub mod diag;
 pub mod exhaust;
 pub mod format;

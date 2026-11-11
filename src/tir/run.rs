@@ -23,7 +23,8 @@
 
 use std::collections::HashMap;
 
-use super::{Builtin, Const, End, Func, Kind, NumberFunctions, Op, Target, Val};
+use super::qualify::calls_a_value;
+use super::{Answer, Builtin, Const, End, Func, Kind, Op, Qualified, Start, Target, Val};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
@@ -83,7 +84,7 @@ pub struct Env<'a, 'w> {
     pub host: &'a mut dyn Host,
     /// The typed forms of this run. The function called and everything it can call are
     /// decided already.
-    pub numbers: &'a NumberFunctions<'w>,
+    pub numbers: &'a Qualified<'w>,
     pub counters: Counters,
     /// Runs calls that enter a graph of number functions, in `typed` mode.
     pub machine: Option<&'a mut MachineCall<'a, 'w>>,
@@ -490,32 +491,48 @@ pub fn no_typed_target(ws: &Workspace, callee: Callee) -> ! {
 
 /// A call graph translated for the interpreter: the code of each function of the graph,
 /// the graph's first function at index 0, each followed by the code of its function
-/// values. The workspace keeps one per graph (`tir::Answer::program`), shared by every
-/// run and thread.
+/// values, then the code of the lines of a graph of tests (`tir::Tests::parts`). The
+/// workspace keeps one per graph (`tir::Answer::program`), shared by every run and
+/// thread.
 pub struct Program {
     codes: Vec<Code>,
     /// Empty when the graph calls no function value: no `CallValue` looks in it.
     targets: Targets,
+    /// The index in `codes` of the first line's code.
+    lines: u32,
 }
 
 impl Program {
-    /// Translates every function of `graph`, a call graph whose functions qualify, its
-    /// first function first. `calls_values` says whether the graph calls a function value.
-    pub(super) fn new(ws: &Workspace, graph: &[SymbolId], calls_values: bool) -> Program {
-        let typed = |s: SymbolId| ws.typed(s).expect("a graph that qualifies has typed forms");
-        let numbers = |s: SymbolId| ws.typed_answer(s).is_some_and(|a| a.holds_only_numbers());
+    /// Translates every function of the graph of `answer`, which qualifies, its first
+    /// function first, and the forms of its lines.
+    pub(super) fn new(ws: &Workspace, answer: &Answer) -> Program {
+        let graph = answer.funcs(ws);
+        let lines = answer.lines(ws);
+        let graph_calls_a_value = graph.iter().chain(&lines).any(|f| calls_a_value(f));
+        let first = graph[0].symbol;
+        // Whether a function's own graph holds only numbers. The first function's answer
+        // is `answer`'s: for tests, the graph of the definition's own form.
+        let numbers = |s: SymbolId| {
+            if s == first {
+                answer.holds_only_numbers()
+            } else {
+                ws.typed_answer(s).is_some_and(|a| a.holds_only_numbers())
+            }
+        };
+        // The functions the first function, its function values, and the lines call.
+        let first_callees = answer.first_callees(ws);
         let mut index = HashMap::with_capacity(graph.len());
         let mut targets = Targets::default();
-        if calls_values {
+        if graph_calls_a_value {
             let symbols = ws.headers.len();
             targets.named.resize(symbols, NONE);
             targets.lambdas.resize(symbols, NONE);
         }
         let mut next = 0u32;
-        for &s in graph {
-            let f = typed(s);
+        for f in &graph {
+            let s = f.symbol;
             index.insert(s, next);
-            if calls_values {
+            if graph_calls_a_value {
                 targets.named[s as usize] = next;
                 if !f.lambdas.is_empty() {
                     targets.lambdas[s as usize] = next + 1;
@@ -523,18 +540,28 @@ impl Program {
             }
             next += 1 + f.lambdas.len() as u32;
         }
-        let mut codes = Vec::with_capacity(next as usize);
-        for &s in graph {
-            let f = typed(s);
-            let number_graph = numbers(s);
-            let enters: HashMap<SymbolId, bool> = (f.callees.iter())
+        let enters = |callees: &[super::Callee], number_graph: bool| -> HashMap<SymbolId, bool> {
+            (callees.iter())
                 .map(|c| (c.symbol, !number_graph && numbers(c.symbol)))
-                .collect();
-            for g in std::iter::once(f).chain(&f.lambdas) {
+                .collect()
+        };
+        let mut codes = Vec::with_capacity(next as usize + lines.len());
+        for (i, f) in graph.iter().enumerate() {
+            let callees = if i == 0 { first_callees } else { &f.callees };
+            let enters = enters(callees, numbers(f.symbol));
+            for g in std::iter::once(*f).chain(&f.lambdas) {
                 codes.push(translate(g, ws, &index, &enters));
             }
         }
-        Program { codes, targets }
+        let line_enters = enters(first_callees, answer.lines_hold_only_numbers());
+        for g in &lines {
+            codes.push(translate(g, ws, &index, &line_enters));
+        }
+        Program {
+            codes,
+            targets,
+            lines: next,
+        }
     }
 }
 
@@ -565,20 +592,21 @@ struct Stacks {
 }
 
 impl Interpreter {
-    /// Calls `entry` with `args`, one value per parameter, and returns the result. The
+    /// Calls `start` with `args`, one value per parameter, and returns the result. The
     /// caller has counted the step of this call and checked its nesting.
     pub fn call<'w>(
         &mut self,
-        entry: &'w Func,
+        start: Start<'w>,
         args: Vec<Value>,
         env: &mut Env<'_, 'w>,
     ) -> Result<Value, Stop> {
-        let program = env.numbers.answer(entry.symbol).program(env.ws);
+        let program = start.answer.program(env.ws);
+        let entry = start.line.map_or(0, |k| program.lines + k);
         let stacks = &mut self.stacks;
         stacks.frames.clear();
         stacks.words.clear();
         stacks.owned.clear();
-        let code = &program.codes[0];
+        let code = &program.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
         stacks.owned.resize(code.owned as usize, None);
         for (&p, v) in code.params.iter().zip(args) {
@@ -587,9 +615,9 @@ impl Interpreter {
                 Place::Owned(i) => stacks.owned[i as usize] = Some(v),
             }
         }
-        let ret = entry.ret;
+        let ret = start.func.ret;
         let codes = (&program.codes[..], &program.targets);
-        let (w, owned) = run(codes, stacks, &mut self.entries, 0, env)?;
+        let (w, owned) = run(codes, stacks, &mut self.entries, entry, env)?;
         Ok(match owned {
             Some(v) => v,
             None => value(ret, w),

@@ -28,8 +28,8 @@ pub mod run;
 mod verify;
 
 pub use live::{Liveness, Values, liveness};
-pub use lower::lower;
-pub use qualify::{Answer, Answers, NumberFunctions, calls_values, qualifies};
+pub use lower::{lower, lower_tests};
+pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
 pub use verify::verify;
 
 use crate::check::{IntKind, SymbolId, Ty};
@@ -94,6 +94,60 @@ pub struct Func {
     /// bytecode. Its parameters are its declared parameters, then its captures. Empty in
     /// a function value's own form.
     pub lambdas: Vec<Func>,
+}
+
+/// The typed forms of a definition's `example` lines, or of a law's `requires` lines, and
+/// the definition they run with (`lower_tests`). Each line's form is made the way a
+/// function value's is: it has the definition's symbol and text, so a call stack names
+/// the definition as bytecode does, and the lines share one list of callees and externs.
+/// A run of the definition never builds these; `rift check` does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tests {
+    /// The definition's typed form, with the function values written in the lines after
+    /// its own in `lambdas`, by the index their bytecode has in `Chunk::lambdas`.
+    pub owner: Func,
+    /// The index in `owner.lambdas` of the first function value written in a line.
+    pub first_line_lambda: usize,
+    /// The functions with a body that the definition, its function values, and the lines
+    /// call or name: the owner's `callees` first, then the ones only the lines name. The
+    /// lines and their function values have this list.
+    pub callees: Vec<Callee>,
+    /// Each line, in written order.
+    pub lines: Vec<Line>,
+}
+
+/// One `example` line, or one `requires` line of a law.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// Returns the condition. An example's takes no parameters; a law's takes the law's.
+    pub test: Func,
+    /// For an example that compares numbers, `Bool`s, or `Text`: each side by itself, with
+    /// no parameters, and the type of both, so a failed example can show the two values.
+    pub sides: Option<(Func, Func, Ty)>,
+}
+
+impl Tests {
+    /// The forms of the lines, one after another: each line's test, then its two sides
+    /// when it has them. A run names a part by its place in this order (`part`).
+    pub fn parts(&self) -> impl Iterator<Item = &Func> {
+        self.lines.iter().flat_map(|l| {
+            let sides = l.sides.iter().flat_map(|(a, b, _)| [a, b]);
+            std::iter::once(&l.test).chain(sides)
+        })
+    }
+
+    /// The place in `parts` of part `part` of line `line`: 0 the test, 1 and 2 the
+    /// sides. `None` when the line or the part does not exist.
+    pub fn part(&self, line: usize, part: usize) -> Option<u32> {
+        let l = self.lines.get(line)?;
+        if part > 0 && (l.sides.is_none() || part > 2) {
+            return None;
+        }
+        let before: usize = (self.lines[..line].iter())
+            .map(|l| if l.sides.is_some() { 3 } else { 1 })
+            .sum();
+        Some((before + part) as u32)
+    }
 }
 
 /// A function that `Op::Call` or `Op::CallExtern` names.

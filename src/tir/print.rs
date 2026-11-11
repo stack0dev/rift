@@ -11,7 +11,7 @@
 
 use std::fmt::{self, Display, Formatter, Write};
 
-use super::{Const, End, Func, Inst, Kind, Op, Target, Val};
+use super::{Const, End, Func, Inst, Kind, Op, Target, Tests, Val};
 use crate::check::Ty;
 use crate::compile::{Arith, Rel};
 use crate::span::line_col;
@@ -68,6 +68,20 @@ impl Display for Func {
             }
         }
         for l in &self.lambdas {
+            write!(f, "{l}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The forms of the lines, in the order of `Tests::parts`, then the function values
+/// written in them. The definition's own form is printed by itself.
+impl Display for Tests {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        for part in self.parts() {
+            write!(f, "{part}")?;
+        }
+        for l in &self.owner.lambdas[self.first_line_lambda..] {
             write!(f, "{l}")?;
         }
         Ok(())
