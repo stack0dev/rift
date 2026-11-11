@@ -213,6 +213,12 @@ impl MapData {
         Some(&mut self.entries[i].value)
     }
 
+    /// The key with `hash` for which `eq` is true. `eq` must be false for `Unit`.
+    pub(crate) fn key_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Option<&Value> {
+        let i = self.find_by(hash, eq)?;
+        Some(&self.entries[i].key.0)
+    }
+
     /// Sets the value for `key`. A new key goes at the end; an existing key keeps its place.
     pub fn insert(&mut self, key: Key, value: Value) {
         self.insert_hashed(hash_of(&key.0), key, value);

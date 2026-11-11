@@ -205,15 +205,15 @@ fn records(n: usize) -> String {
 }
 
 #[test]
-fn json_parse_keeps_every_allocation_it_makes_but_one_per_object() {
+fn json_parse_keeps_every_allocation_it_makes_but_a_few_per_document() {
     let text = records(1000);
     let live = counting::live();
     let (value, made) = counting::made_by(|| json_value::parse(&text));
     let held = (counting::live() - live) as u64;
-    // A map's hash index is made for 3 entries and made again for 7 when the fourth key
-    // goes in. Nothing else is made and freed per object; reading into a `Json` tree
-    // first made and freed 17 more per record.
-    assert!(made - held <= 1000 + 8, "made {made}, held {held}");
+    // The reader's stack of items and its table of keys are made and freed once. A map
+    // has no hash index (plan 069), which made 1 more per object, and reading into a
+    // `Json` tree first made and freed 17 more per record.
+    assert!(made - held <= 8, "made {made}, held {held}");
     drop(value);
     assert_eq!(counting::live(), live);
 }

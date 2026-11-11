@@ -272,7 +272,6 @@ fn objects(n: usize) -> String {
 }
 
 #[test]
-#[ignore = "plan 069: the JSON reader makes a text for each key"]
 fn a_document_of_a_thousand_objects_makes_four_key_texts() {
     let text = objects(1000);
     let (value, made) = made_by(|| json_value::parse(&text));
@@ -297,14 +296,15 @@ fn a_document_of_a_thousand_objects_makes_four_key_texts() {
             assert_eq!(k.as_text().as_ptr(), first.as_text().as_ptr(), "{k:?}");
         }
     }
-    // Per object: the map, its entries, and the cases of its four values (the text
-    // "x" and its case); then the four key texts, the list and its case, and the
-    // result's case. The reader's table of keys is made and freed once.
-    let per_object = 2 + 5;
+    // Per object: the map, its entries, the cases of its four values and the text "x",
+    // and the object's case. Then the four key texts, the list and its case, and the
+    // result's case; the reader's table of keys and its stack of items are made and
+    // freed once.
+    let per_object = 2 + 5 + 1;
     assert!(
         made <= 1000 * per_object + 4 + 3 + 2,
-        "made {made}, expected about {}",
-        1000 * per_object + 4 + 3
+        "made {made}, expected {}",
+        1000 * per_object + 4 + 3 + 2
     );
 }
 
@@ -334,4 +334,28 @@ fn a_million_get_or_calls_take_linear_time() {
         let out = run(&body);
         assert!(!out.is_empty());
     });
+}
+
+#[test]
+fn a_document_with_more_distinct_keys_than_the_table_holds_reads_each_one() {
+    // 600 distinct keys in one object, with a repeat of the last, then the same keys
+    // again in a second object: keys past the table's 256 make their own texts.
+    let first: Vec<String> = (0..600).map(|i| format!(r#""k{i}":{i}"#)).collect();
+    let second: Vec<String> = (0..600).rev().map(|i| format!(r#""k{i}":{i}"#)).collect();
+    let doc = format!(
+        r#"[{{{},"k599":-1}},{{{}}}]"#,
+        first.join(","),
+        second.join(",")
+    );
+    let text = match json_value::parse(&doc) {
+        Value::Variant(0, Some(f)) => json_value::to_text(&f[0]),
+        other => panic!("{other:?}"),
+    };
+    let first: Vec<String> = (0..600)
+        .map(|i| format!(r#""k{i}":{}"#, if i == 599 { -1 } else { i }))
+        .collect();
+    assert_eq!(
+        text.as_text(),
+        format!("[{{{}}},{{{}}}]", first.join(","), second.join(","))
+    );
 }
