@@ -3,6 +3,8 @@
 //! variable again on a path the analysis must see.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::LiveHost;
@@ -113,16 +115,18 @@ fn short_circuit_operands_and_reused_names() {
 
 #[test]
 fn a_moved_parameter_changes_in_place() {
-    // `fill` holds the only reference after main moves `items` into it, so each push
+    // `add` holds the only reference after main moves `items` into it, so each push
     // is in place: a million pushes through a helper stay linear.
-    let src = "module t\n\nfunction add(items: List<I64>, n: I64) -> List<I64> {\n  return list_push<I64>(items, n + list_length<I64>(items) - list_length<I64>(items))\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  var items: List<I64> = []\n  var i = 0\n  while i < 1000000 {\n    items = add(items, i)\n    i = i + 1\n  }\n  print(text_of_int(list_length<I64>(items)))\n}\n";
-    let start = std::time::Instant::now();
-    assert_eq!(run(src), "1000000\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
-        "took {:?}",
-        start.elapsed()
-    );
+    // A copy on each push allocates the list again: the bytes grow with the square of the
+    // pushes.
+    assert_linear("bytes allocated", 250_000, |n| {
+        let src = format!(
+            "module t\n\nfunction add(items: List<I64>, n: I64) -> List<I64> {{\n  return list_push<I64>(items, n + list_length<I64>(items) - list_length<I64>(items))\n}}\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n  var items: List<I64> = []\n  var i = 0\n  while i < {n} {{\n    items = add(items, i)\n    i = i + 1\n  }}\n  print(text_of_int(list_length<I64>(items)))\n}}\n"
+        );
+        let (out, bytes) = counting::allocated_by(|| run(&src));
+        assert_eq!(out, format!("{n}\n"));
+        bytes
+    });
 }
 
 #[test]
@@ -146,11 +150,11 @@ fn deeply_nested_loops_compile_quickly() {
         body.push_str(&format!("{}}}\n", "  ".repeat(d + 1)));
     }
     body.push_str("  print(text_of_int(list_length<I64>(x)))");
-    let start = std::time::Instant::now();
-    assert_eq!(run(&main_body(&body)), "13\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "took {:?}",
-        start.elapsed()
-    );
+    let src = main_body(&body);
+    assert_eq!(run(&src), "13\n");
+    let visits = statements_visited(&build(&[("t.rift", &src)]), "t", "main");
+    eprintln!("{visits} statements visited");
+    // The analysis visits the 15 statements 93 times. Each loop settling from scratch
+    // inside every pass of the loop around it visits them about 3^12 times.
+    assert!(visits < 1_000, "{visits} statements visited");
 }

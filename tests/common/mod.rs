@@ -103,6 +103,19 @@ pub fn build(files: &[(&str, &str)]) -> Workspace {
 // where the work has no unit to count, the CPU time of the test's own thread. A busy
 // machine changes none of these by much.
 
+/// How many statements the analysis of last reads (`rift::liveness`) visits in the body
+/// of `module.name`.
+pub fn statements_visited(ws: &Workspace, module: &str, name: &str) -> u64 {
+    let id = ws.lookup(module, name).expect("the function exists");
+    let entry = ws.defs[id as usize].as_ref().expect("the function exists");
+    let def = entry.parsed.as_ref().expect("the function parses");
+    let rift::ast::DefKind::Function(f) = &def.kind else {
+        panic!("{module}.{name} is not a function");
+    };
+    let ann = entry.ann.as_ref().expect("the body was checked");
+    rift::liveness::statements_visited(f, ann)
+}
+
 /// Asserts that `work` at size `4 * n` is under five times `work` at size `n`, so the
 /// work grows in proportion to the size and not with its square, which would make it 16
 /// times.

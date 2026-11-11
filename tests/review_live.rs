@@ -278,9 +278,15 @@ fn nested_loops_with_distinct_live_names_compile_quickly() {
         body.push_str(&format!("const _ = x{n}[0]\n}}\n"));
     }
     body.push_str("return x0[0]");
-    let start = std::time::Instant::now();
-    assert_eq!(run(&main_body(&body), &[]), Value::Int(0));
-    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    let src = main_body(&body);
+    assert_eq!(run(&src, &[]), Value::Int(0));
+    let visits = statements_visited(&build(&[("t.rift", &src)]), "t", "main");
+    eprintln!("{visits} statements visited");
+    // The analysis visits the 145 statements 4,850 times: each loop takes a few passes,
+    // and each pass visits the loops inside it. Loops that settled from scratch inside
+    // every pass of the loop around them would take a number of passes exponential in
+    // the depth.
+    assert!(visits < 20_000, "{visits} statements visited");
 }
 
 #[test]

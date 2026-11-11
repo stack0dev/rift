@@ -30,10 +30,23 @@ pub fn last_captures(f: &FnDef, ann: &Annotations) -> HashSet<(ExprId, Box<str>)
 }
 
 fn last_uses(f: &FnDef, ann: &Annotations) -> (HashSet<ExprId>, HashSet<(ExprId, Box<str>)>) {
-    let Some(body) = &f.body else {
-        return (HashSet::new(), HashSet::new());
-    };
+    let a = analyze(f, ann);
+    (a.last, a.last_captures)
+}
+
+/// How many statements the analysis of `f` visits, each visit of a statement in a loop
+/// that settles again counted. `tests/liveness.rs` and `tests/review_live.rs` read it to
+/// check that nested loops settle in a few passes each.
+#[doc(hidden)]
+pub fn statements_visited(f: &FnDef, ann: &Annotations) -> u64 {
+    analyze(f, ann).visits
+}
+
+fn analyze<'a>(f: &'a FnDef, ann: &'a Annotations) -> Analysis<'a> {
     let mut a = Analysis::new(f, ann);
+    let Some(body) = &f.body else {
+        return a;
+    };
     // `ensures` reads the parameters after `return`, so they stay live there.
     let mut ensured = Live::new();
     for &e in &f.ensures {
@@ -47,7 +60,7 @@ fn last_uses(f: &FnDef, ann: &Annotations) -> (HashSet<ExprId>, HashSet<(ExprId,
     for &r in f.requires.iter().rev() {
         live = a.expr(r, live);
     }
-    (a.last, a.last_captures)
+    a
 }
 
 /// Whether the record a record update copies is evaluated after its written fields
@@ -104,6 +117,8 @@ struct Analysis<'a> {
     /// previous result instead of from scratch; nested loops then cost no more than
     /// a few passes each.
     heads: HashMap<u32, Live<'a>>,
+    /// How many statements the analysis visited (`statements_visited`).
+    visits: u64,
 }
 
 impl<'a> Analysis<'a> {
@@ -117,6 +132,7 @@ impl<'a> Analysis<'a> {
             last: HashSet::new(),
             last_captures: HashSet::new(),
             heads: HashMap::new(),
+            visits: 0,
         }
     }
 
@@ -132,6 +148,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn stmt(&mut self, s: &'a Stmt, out: Live<'a>) -> Live<'a> {
+        self.visits += 1;
         match s {
             Stmt::Let { name, value, .. } => {
                 let mut live = out;
