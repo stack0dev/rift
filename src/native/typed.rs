@@ -86,7 +86,7 @@ use std::sync::Arc;
 
 use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Label, SP, X, XZR};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
-use super::regs::{self, Assignment, Loc};
+use super::regs::{self, Assignment, Held, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
@@ -1143,9 +1143,14 @@ enum Cold {
         out: u32,
         back: Label,
     },
-    /// A list instruction whose inline code does not apply: calls its runtime function
-    /// and goes back to `back`.
-    List { slow: ListSlow, back: Label },
+    /// A list instruction whose inline code does not apply: writes the slot of `held`, a
+    /// list the code keeps in registers, calls its runtime function, and goes back to
+    /// `back`.
+    List {
+        slow: ListSlow,
+        back: Label,
+        held: Option<Val>,
+    },
     /// A record update whose record has another reference: moves the values to the
     /// argument area, calls `rt_update_record` with update `update`'s positions, the
     /// record at `base`, and the result's slot at `out`, and goes back to `back`.
@@ -1159,11 +1164,12 @@ enum Cold {
 }
 
 /// An argument of a runtime call after the context: the address of the 16-byte slot at
-/// an offset from `sp`, or a number.
+/// an offset from `sp`, a number, or the context's first operand word.
 #[derive(Clone, Copy, Debug)]
 enum Arg {
     Slot(u32),
     Imm(u64),
+    Operand,
 }
 
 /// The runtime call that does what an inline list instruction does when the list has
@@ -1197,13 +1203,15 @@ enum ListSlow {
         out: u32,
     },
     /// `rt_borrow_index` at `site` on the list in the slot at `list`, which writes the
-    /// element of a list of numbers to the borrowed slot at `out`, after `Unit` is written
-    /// there, or stops.
+    /// element of a list of numbers to the borrowed slot at `out` of `dst`, after `Unit`
+    /// is written there, or stops. A `dst` the code keeps in registers is loaded from the
+    /// slot after.
     Borrow {
         site: u64,
         list: u32,
         index: Val,
         out: u32,
+        dst: Val,
     },
     /// `rt_list_take_at` at `site`, as `Index`; the list stays in its slot.
     TakeAt {
@@ -1306,6 +1314,16 @@ fn rel_code(rel: Rel) -> u64 {
     code.expect("every relation has a code") as u64
 }
 
+/// The bits of a `Value`'s tag word that hold its tag byte and a case's tag; `tag_is`
+/// masks a tag word in a register with `and w, #TAG_CASE_MASK`, whose fields are
+/// `immr` 16 and `imms` 23: a run of 24 ones in a 32-bit element, rotated right by 16.
+const TAG_CASE_MASK: u32 = 0xFFFF_00FF;
+const _: () = {
+    assert!(layout::TAG.is_multiple_of(8) && VARIANT_SHIFT == 16);
+    assert!(TAG_CASE_MASK == (0xFF | 0xFFFF << VARIANT_SHIFT));
+    assert!(TAG_CASE_MASK == 0x00FF_FFFFu32.rotate_right(16));
+};
+
 /// The word at a `Value`'s tag word that the case `tag` without values has: the tag
 /// byte of `Variant` and the case tag. The other bytes of the word are padding.
 fn variant_word(tag: u16) -> u64 {
@@ -1406,6 +1424,86 @@ impl<'g> FnGen<'g> {
         }
     }
 
+    /// The registers of borrowed value `v` when the code keeps it in registers
+    /// (`regs::Held`).
+    fn held(&self, v: Val) -> Option<Held> {
+        self.asg.held[v.0 as usize]
+    }
+
+    /// The register that holds the payload word of owned or borrowed value `v`, the
+    /// address of its list, record, or case: a borrowed value kept in registers has its
+    /// own, and any other is loaded from its slot into `scratch`.
+    fn payload(&mut self, v: Val, scratch: X) -> X {
+        if let Some(h) = self.held(v) {
+            return X(h.payload);
+        }
+        let at = self.owned(v);
+        self.a.ldr_x(scratch, SP, at / 8 + PAYLOAD_WORD);
+        scratch
+    }
+
+    /// Defines borrowed value `v` as the 16 bytes at `base + offset`, a field, a case
+    /// value, or a list's element: in its registers when the code keeps it there, and in
+    /// its slot when not, or in a debug build, where the checks read the slot. Uses `T1`
+    /// and `T2`.
+    fn define_borrowed(&mut self, v: Val, base: X, offset: u32) {
+        let held = self.held(v);
+        if held.is_none() || cfg!(debug_assertions) {
+            let to = self.owned(v);
+            self.a.ldr_x(T1, base, offset / 8 + TAG_WORD);
+            self.a.ldr_x(T2, base, offset / 8 + PAYLOAD_WORD);
+            self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+            self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+            if let Some(h) = held {
+                self.a.mov(X(h.payload), T2);
+                if let Some(t) = h.tag {
+                    self.a.mov(X(t), T1);
+                }
+            }
+            return;
+        }
+        let h = held.expect("tested above");
+        // The register that is `base`, when one is, is written last.
+        let mut words = vec![(h.payload, PAYLOAD_WORD)];
+        words.extend(h.tag.map(|t| (t, TAG_WORD)));
+        words.sort_by_key(|&(r, _)| r == base.0);
+        for (r, word) in words {
+            self.a.ldr_x(X(r), base, offset / 8 + word);
+        }
+    }
+
+    /// Loads the registers of borrowed value `v`, which the code keeps in registers, from
+    /// its slot, which a runtime function wrote.
+    fn held_from_slot(&mut self, v: Val) {
+        let Some(h) = self.held(v) else {
+            return;
+        };
+        let at = self.owned(v);
+        self.a.ldr_x(X(h.payload), SP, at / 8 + PAYLOAD_WORD);
+        if let Some(t) = h.tag {
+            self.a.ldr_x(X(t), SP, at / 8 + TAG_WORD);
+        }
+    }
+
+    /// Writes the slot of list `v`, a borrowed value the code keeps in registers, from
+    /// them, for a runtime function that reads the slot: the tag word of a `List`, or its
+    /// own when a register holds it, and the payload word. Uses `T1`.
+    fn held_to_slot(&mut self, v: Val) {
+        let Some(h) = self.held(v) else {
+            return;
+        };
+        let at = self.owned(v);
+        let tag = match h.tag {
+            Some(t) => X(t),
+            None => {
+                self.a.movz(T1, layout::TAG_LIST as u16, 0);
+                T1
+            }
+        };
+        self.a.str_x(tag, SP, at / 8 + TAG_WORD);
+        self.a.str_x(X(h.payload), SP, at / 8 + PAYLOAD_WORD);
+    }
+
     /// Puts `sp + offset` in `rd`.
     fn address(&mut self, rd: X, offset: u32) {
         if offset >= INDEX_LIMIT {
@@ -1503,6 +1601,7 @@ impl<'g> FnGen<'g> {
             match arg {
                 Arg::Slot(at) => self.address(X(1 + i as u8), at + shift),
                 Arg::Imm(v) => self.a.mov_imm(X(1 + i as u8), v),
+                Arg::Operand => self.a.ldr_x(X(1 + i as u8), CONTEXT, OPERANDS),
             }
         }
     }
@@ -1705,12 +1804,20 @@ impl<'g> FnGen<'g> {
         }
         let kinds: Vec<Kind> = self.f.params.iter().map(|&p| self.f.kind(p)).collect();
         let mut moves = Vec::new();
+        // The parameters the function borrows and keeps in registers, with the register
+        // that holds the address of the caller's slot.
+        let mut lent = Vec::new();
         for (&p, reg) in self.f.params.iter().zip(arg_regs(&kinds)) {
             match (reg, self.loc(p)) {
                 // The caller's slot gives up the value: ownership moves to this frame.
                 (Some(Loc::X(r)), Some(Loc::Owned(_))) => {
                     let to = self.owned(p);
                     self.take_value((X(r), 0), (SP, to));
+                }
+                (Some(Loc::X(r)), Some(Loc::Borrowed(_)))
+                    if self.held(p).is_some() && !cfg!(debug_assertions) =>
+                {
+                    lent.push((X(r), p));
                 }
                 // A parameter the function borrows: its 16 bytes, which the caller's slot
                 // keeps, with no reference added.
@@ -1723,7 +1830,33 @@ impl<'g> FnGen<'g> {
                 (Some(_), None) => unreachable!("a value that is not Unit has a place"),
             }
         }
+        // A borrowed parameter kept in registers is loaded from the caller's slot before
+        // the moves, while every argument register holds its argument, when none of its
+        // registers is the register of another argument (`define_borrowed` writes the
+        // register of its own address last); else it goes through its own slot.
+        let arguments: Vec<Loc> = arg_regs(&kinds).into_iter().flatten().collect();
+        let direct = lent.iter().all(|&(address, p)| {
+            let h = self.held(p).expect("a parameter kept in registers");
+            let words = std::iter::once(h.payload).chain(h.tag);
+            words
+                .into_iter()
+                .all(|r| r == address.0 || !arguments.contains(&Loc::X(r)))
+        });
+        for &(r, p) in &lent {
+            if direct {
+                self.define_borrowed(p, r, 0);
+            } else {
+                let to = self.owned(p);
+                self.copy_value((r, 0), (SP, to));
+            }
+        }
         regs::emit_all(self.a, &moves);
+        let from_slots: Vec<Val> = (self.f.borrowed_params())
+            .filter(|&p| !direct || cfg!(debug_assertions) && self.held(p).is_some())
+            .collect();
+        for p in from_slots {
+            self.held_from_slot(p);
+        }
         if cfg!(debug_assertions) {
             let lent: Vec<Val> = self.f.borrowed_params().collect();
             for p in lent {
@@ -1801,7 +1934,10 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
-            Cold::List { slow, back } => {
+            Cold::List { slow, back, held } => {
+                if let Some(list) = held {
+                    self.held_to_slot(list);
+                }
                 self.list_slow(slow);
                 self.a.b(back);
                 return;
@@ -1901,6 +2037,7 @@ impl<'g> FnGen<'g> {
                 list,
                 index,
                 out,
+                dst,
             } => {
                 // The slot holds the bytes of an earlier pass; the runtime writes a slot
                 // that holds `Unit`.
@@ -1912,6 +2049,7 @@ impl<'g> FnGen<'g> {
                 self.a.mov(X(3), i);
                 self.address(X(4), out);
                 self.call_status(typed_rt::borrow_index_address());
+                self.held_from_slot(dst);
             }
             ListSlow::TakeAt {
                 site,
@@ -2282,8 +2420,8 @@ impl<'g> FnGen<'g> {
     }
 
     /// `FieldNumber` or `PayloadNumber`, `access`, which defines `v`: the number, `Bool`,
-    /// or `Unit` of field or value `index` of the record or case in `a`'s slot, loaded
-    /// from its fields (rules 1 and 2). No runtime call.
+    /// or `Unit` of field or value `index` of the record or case `a`, loaded from its
+    /// fields (rules 1 and 2). No runtime call.
     fn part_number(&mut self, v: Val, a: Val, index: u16, access: typed_rt::PartAccess) {
         let at = self.owned(a);
         let kind = self.f.kind(v);
@@ -2304,8 +2442,8 @@ impl<'g> FnGen<'g> {
         if kind == Kind::Unit {
             return;
         }
-        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
-        let (base, offset) = self.element_at(T0, index, T0);
+        let fields = self.payload(a, T0);
+        let (base, offset) = self.element_at(fields, index, T0);
         match kind {
             Kind::F64 => {
                 let r = self.dst_d(v, F2);
@@ -2346,8 +2484,8 @@ impl<'g> FnGen<'g> {
         ];
         self.debug_check(typed_rt::check_part_address(), &args);
         let slow = self.a.label();
-        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
-        let (base, offset) = self.element_at(T0, index, T0);
+        let fields = self.payload(a, T0);
+        let (base, offset) = self.element_at(fields, index, T0);
         self.a.ldrb(T3, base, offset + layout::TAG as u32);
         self.a.ldr_x(T1, base, offset / 8 + TAG_WORD);
         self.a.ldr_x(T2, base, offset / 8 + PAYLOAD_WORD);
@@ -2360,11 +2498,11 @@ impl<'g> FnGen<'g> {
     }
 
     /// `Borrow` of a field or a case value, which defines `v`: the 16 bytes of field or
-    /// value `index` of the record or case in `holder`'s slot copied to `v`'s borrowed
-    /// slot, with no reference added (rules 1 and 2, and the borrow rule of `tir`): the
-    /// holder keeps the value while `v` is read. No runtime call, for every tag.
+    /// value `index` of the record or case `holder`, with no reference added (rules 1 and
+    /// 2, and the borrow rule of `tir`): the holder keeps the value while `v` is read. No
+    /// runtime call, for every tag.
     fn borrow_part(&mut self, v: Val, holder: Val, index: u16, access: typed_rt::PartAccess) {
-        let (at, to) = (self.owned(holder), self.owned(v));
+        let at = self.owned(holder);
         let args = [
             Arg::Slot(at),
             Arg::Imm(access as u64),
@@ -2372,21 +2510,18 @@ impl<'g> FnGen<'g> {
             Arg::Imm(typed_rt::ANY_TAG),
         ];
         self.debug_check(typed_rt::check_part_address(), &args);
-        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
-        let (base, offset) = self.element_at(T0, index, T0);
-        self.a.ldr_x(T1, base, offset / 8 + TAG_WORD);
-        self.a.ldr_x(T2, base, offset / 8 + PAYLOAD_WORD);
-        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
-        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        let fields = self.payload(holder, T0);
+        let (base, offset) = self.element_at(fields, index, T0);
+        self.define_borrowed(v, base, offset);
         self.check_borrowed(v);
     }
 
     /// `Borrow` at `span`, which defines borrowed value `v`: the part `part` of `holder`,
     /// with no reference added (the borrow rule of `tir`). A field or a case value is
     /// `borrow_part`. An element of a list of kind `KIND_VALUES` inside it is its 16 bytes
-    /// copied to `v`'s slot (rule 6 of the lists, without the `count_up`); any other list
-    /// goes to `rt_borrow_index`, which stops the program for an index outside it and
-    /// writes the element of a list of numbers as a value without a pointer.
+    /// (rule 6 of the lists, without the `count_up`); any other list goes to
+    /// `rt_borrow_index`, which stops the program for an index outside it and writes the
+    /// element of a list of numbers as a value without a pointer.
     fn borrow(&mut self, span: crate::span::Span, v: Val, holder: Val, part: Part) {
         let index = match part {
             Part::Field(n) => return self.borrow_part(v, holder, n, typed_rt::PartAccess::Field),
@@ -2396,36 +2531,26 @@ impl<'g> FnGen<'g> {
             Part::Element(index) => index,
         };
         let (at, to) = (self.owned(holder), self.owned(v));
-        let (slow, back) = (self.a.label(), self.a.label());
         let site = self.site(span, SiteKind::Index);
-        self.cold.push((
-            slow,
-            Cold::List {
-                slow: ListSlow::Borrow {
-                    site,
-                    list: at,
-                    index,
-                    out: to,
-                },
-                back,
-            },
-        ));
-        self.list_header(at);
-        self.unless_list_kind(layout::KIND_VALUES, slow);
+        let slow = ListSlow::Borrow {
+            site,
+            list: at,
+            index,
+            out: to,
+            dst: v,
+        };
+        let (slow, back) = self.list_cold(slow, holder);
+        let head = self.payload(holder, T0);
+        self.unless_list_kind(head, layout::KIND_VALUES, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(i, slow);
+        self.unless_list_index(head, i, slow);
         let access = typed_rt::ListAccess::Get;
-        let (i, _) = self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
-        let i = i.expect("the index comes back");
-        self.a.add_lsl(T0, T0, i, LIST_VALUE_SHIFT);
-        self.a.ldr_x(T1, T0, LIST_VALUE_TAG_WORD);
-        self.a.ldr_x(T2, T0, LIST_VALUE_PAYLOAD_WORD);
-        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
-        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        self.check_list(holder, access, layout::KIND_VALUES, Some(i));
+        self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
+        self.define_borrowed(v, T0, layout::LIST_DATA as u32);
         self.a.bind(back);
         self.check_borrowed(v);
     }
-
     /// In a debug build, calls `rt_check_borrow` on borrowed value `v` and its holder, and
     /// on each borrowed holder up to the root: the holder still holds the value at the
     /// same address, and its count is at least 1. A root that is a parameter the function
@@ -2716,48 +2841,43 @@ impl<'g> FnGen<'g> {
     // calls `rt_check_list`, which tests what the inline code found through `Items`'
     // own interface.
 
-    /// Loads the address of the header of the list in the owned slot at `at` into `T0`.
-    fn list_header(&mut self, at: u32) {
-        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+    /// The labels of the runtime call of a list instruction on `list` and of the code
+    /// after it: `slow`, out of line, writes the slot of a list the code keeps in
+    /// registers (`held_to_slot`) and makes the call; the runtime call comes back to the
+    /// second label.
+    fn list_cold(&mut self, slow: ListSlow, list: Val) -> (Label, Label) {
+        let (label, back) = (self.a.label(), self.a.label());
+        let held = self.held(list).map(|_| list);
+        self.cold.push((label, Cold::List { slow, back, held }));
+        (label, back)
     }
 
-    /// Branches to `slow` unless the list at `T0` has element kind `kind`. Uses `T1`.
-    fn unless_list_kind(&mut self, kind: u8, slow: Label) {
-        self.a.ldrb(T1, T0, layout::LIST_KIND as u32);
+    /// Branches to `slow` unless the list at `head` has element kind `kind`. Uses `T1`.
+    fn unless_list_kind(&mut self, head: X, kind: u8, slow: Label) {
+        self.a.ldrb(T1, head, layout::LIST_KIND as u32);
         self.a.cmp_imm(T1, kind as u32);
         self.a.b_cond(Cond::Ne, slow);
     }
 
-    /// Branches to `slow` unless the list at `T0` has one reference. Uses `T1`.
-    fn unless_list_unique(&mut self, slow: Label) {
-        self.a.ldr_x(T1, T0, LIST_COUNT_WORD);
+    /// Branches to `slow` unless the list at `head` has one reference. Uses `T1`.
+    fn unless_list_unique(&mut self, head: X, slow: Label) {
+        self.a.ldr_x(T1, head, LIST_COUNT_WORD);
         self.a.cmp_imm(T1, 1);
         self.a.b_cond(Cond::Ne, slow);
     }
 
     /// Branches to `slow` unless the index in `i` is below the length of the list at
-    /// `T0`, compared unsigned. Uses `T1`.
-    fn unless_list_index(&mut self, i: X, slow: Label) {
-        self.a.ldr_x(T1, T0, LIST_LEN_WORD);
+    /// `head`, compared unsigned. Uses `T1`.
+    fn unless_list_index(&mut self, head: X, i: X, slow: Label) {
+        self.a.ldr_x(T1, head, LIST_LEN_WORD);
         self.a.cmp(i, T1);
         self.a.b_cond(Cond::Hs, slow);
     }
 
-    /// In a debug build, calls `rt_check_list` on the list in the owned slot at `at` for
-    /// `access` with element kind `kind`, at the index in `index`, with number `value`
-    /// still to be written; a failed check stops the run. The call changes the
-    /// caller-saved registers, so the index and the number go through the context's
-    /// operand words, and come back in `T2` and in `T3` or `F0`, with the list's header
-    /// in `T0` again. Returns where the index and the number are after it.
-    fn check_list(
-        &mut self,
-        at: u32,
-        access: typed_rt::ListAccess,
-        kind: u8,
-        index: Option<X>,
-        value: Option<Val>,
-    ) -> (Option<X>, Option<Loc>) {
-        let value_loc = value.map(|v| match self.loc(v) {
+    /// The register that holds number `v`: its own, or `T3` or `F0` after loading it from
+    /// its frame slot.
+    fn number_loc(&mut self, v: Val) -> Loc {
+        match self.loc(v) {
             Some(l @ (Loc::X(_) | Loc::D(_))) => l,
             Some(Loc::Slot(s)) if self.f.kind(v) == Kind::F64 => {
                 self.a.ldr_d(F0, SP, s);
@@ -2768,52 +2888,39 @@ impl<'g> FnGen<'g> {
                 Loc::X(T3.0)
             }
             other => unreachable!("a number in {other:?}"),
-        });
+        }
+    }
+
+    /// In a debug build, calls `rt_check_list` on `list` for `access` with element kind
+    /// `kind`, at the index in `index`; a failed check stops the run. The call keeps every
+    /// register (`debug_check`).
+    fn check_list(&mut self, list: Val, access: typed_rt::ListAccess, kind: u8, index: Option<X>) {
         if !cfg!(debug_assertions) {
-            return (index, value_loc);
+            return;
         }
-        if let Some(i) = index {
-            self.a.str_x(i, CONTEXT, OPERANDS);
-        }
-        match value_loc {
-            Some(Loc::X(r)) => self.a.str_x(X(r), CONTEXT, OPERANDS + 1),
-            Some(Loc::D(r)) => self.a.str_d(D(r), CONTEXT, OPERANDS + 1),
-            _ => {}
-        }
-        self.a.mov(X(0), CONTEXT);
-        self.address(X(1), at);
-        self.a.mov_imm(X(2), access as u64);
-        self.a.mov_imm(X(3), kind as u64);
-        match index {
-            Some(_) => self.a.ldr_x(X(4), CONTEXT, OPERANDS),
-            None => self.a.movz(X(4), 0, 0),
-        }
-        self.call_status(typed_rt::check_list_address());
-        self.list_header(at);
-        let index = index.map(|_| {
-            self.a.ldr_x(T2, CONTEXT, OPERANDS);
-            T2
-        });
-        let value_loc = value_loc.map(|l| match l {
-            Loc::D(_) => {
-                self.a.ldr_d(F0, CONTEXT, OPERANDS + 1);
-                Loc::D(F0.0)
+        let at = self.owned(list);
+        let index = match index {
+            Some(i) => {
+                self.a.str_x(i, CONTEXT, OPERANDS);
+                Arg::Operand
             }
-            _ => {
-                self.a.ldr_x(T3, CONTEXT, OPERANDS + 1);
-                Loc::X(T3.0)
-            }
-        });
-        (index, value_loc)
+            None => Arg::Imm(0),
+        };
+        let args = [
+            Arg::Slot(at),
+            Arg::Imm(access as u64),
+            Arg::Imm(kind as u64),
+            index,
+        ];
+        self.debug_check(typed_rt::check_list_address(), &args);
     }
 
     /// `ListLen`: the length word of the header, for a list of any kind (rule 2).
     fn list_len(&mut self, v: Val, list: Val) {
-        let at = self.owned(list);
-        self.check_list(at, typed_rt::ListAccess::Len, 0, None, None);
-        self.list_header(at);
+        self.check_list(list, typed_rt::ListAccess::Len, 0, None);
+        let head = self.payload(list, T0);
         let r = self.dst_x(v, T1);
-        self.a.ldr_x(r, T0, LIST_LEN_WORD);
+        self.a.ldr_x(r, head, LIST_LEN_WORD);
         self.write_x(v, r);
     }
 
@@ -2822,28 +2929,20 @@ impl<'g> FnGen<'g> {
     fn list_get(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
         let at = self.owned(list);
         let kind = self.f.kind(v);
-        let (slow, back) = (self.a.label(), self.a.label());
         let site = self.site(span, SiteKind::Index);
-        self.cold.push((
-            slow,
-            Cold::List {
-                slow: ListSlow::Get {
-                    site,
-                    list: at,
-                    index,
-                    dst: v,
-                },
-                back,
-            },
-        ));
-        self.list_header(at);
-        self.unless_list_kind(flat_kind(kind), slow);
+        let slow = ListSlow::Get {
+            site,
+            list: at,
+            index,
+            dst: v,
+        };
+        let (slow, back) = self.list_cold(slow, list);
+        let head = self.payload(list, T0);
+        self.unless_list_kind(head, flat_kind(kind), slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(i, slow);
-        let access = typed_rt::ListAccess::Get;
-        let (i, _) = self.check_list(at, access, flat_kind(kind), Some(i), None);
-        let i = i.expect("the index comes back");
-        self.a.add_imm(T0, T0, layout::LIST_DATA as u32);
+        self.unless_list_index(head, i, slow);
+        self.check_list(list, typed_rt::ListAccess::Get, flat_kind(kind), Some(i));
+        self.a.add_imm(T0, head, layout::LIST_DATA as u32);
         match kind {
             Kind::F64 => {
                 let r = self.dst_d(v, F2);
@@ -2870,25 +2969,25 @@ impl<'g> FnGen<'g> {
     /// function value.
     fn list_index(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
-        let (slow, back) = (self.a.label(), self.a.label());
         let site = self.site(span, SiteKind::Index);
-        self.cold.push((
-            slow,
-            Cold::List {
-                slow: ListSlow::Index {
-                    site,
-                    list: at,
-                    index,
-                    out: to,
-                },
-                back,
-            },
-        ));
-        self.list_header(at);
-        self.unless_list_kind(layout::KIND_VALUES, slow);
+        let slow = ListSlow::Index {
+            site,
+            list: at,
+            index,
+            out: to,
+        };
+        let (slow, back) = self.list_cold(slow, list);
+        let head = self.payload(list, T0);
+        self.unless_list_kind(head, layout::KIND_VALUES, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(i, slow);
-        self.a.add_lsl(T0, T0, i, LIST_VALUE_SHIFT);
+        self.unless_list_index(head, i, slow);
+        self.check_list(
+            list,
+            typed_rt::ListAccess::Get,
+            layout::KIND_VALUES,
+            Some(i),
+        );
+        self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
         self.a
             .ldrb(T3, T0, (layout::LIST_DATA + layout::TAG) as u32);
         self.a.ldr_x(T1, T0, LIST_VALUE_TAG_WORD);
@@ -2896,11 +2995,6 @@ impl<'g> FnGen<'g> {
         self.count_up(slow);
         self.a.str_x(T1, SP, to / 8 + TAG_WORD);
         self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
-        // The check comes after the copy: a branch to the runtime after the check's call
-        // would find the index's register changed.
-        let i = self.read_x(index, T2);
-        let access = typed_rt::ListAccess::Get;
-        self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
         self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(to)]);
         self.a.bind(back);
     }
@@ -2911,29 +3005,26 @@ impl<'g> FnGen<'g> {
     /// which copies a shared list first.
     fn list_take_at(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
-        let (slow, back) = (self.a.label(), self.a.label());
         let site = self.site(span, SiteKind::ListTakeAt);
-        self.cold.push((
-            slow,
-            Cold::List {
-                slow: ListSlow::TakeAt {
-                    site,
-                    list: at,
-                    index,
-                    out: to,
-                },
-                back,
-            },
-        ));
-        self.list_header(at);
-        self.unless_list_kind(layout::KIND_VALUES, slow);
-        self.unless_list_unique(slow);
+        let slow = ListSlow::TakeAt {
+            site,
+            list: at,
+            index,
+            out: to,
+        };
+        let (slow, back) = self.list_cold(slow, list);
+        let head = self.payload(list, T0);
+        self.unless_list_kind(head, layout::KIND_VALUES, slow);
+        self.unless_list_unique(head, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(i, slow);
-        let access = typed_rt::ListAccess::Take;
-        let (i, _) = self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
-        let i = i.expect("the index comes back");
-        self.a.add_lsl(T0, T0, i, LIST_VALUE_SHIFT);
+        self.unless_list_index(head, i, slow);
+        self.check_list(
+            list,
+            typed_rt::ListAccess::Take,
+            layout::KIND_VALUES,
+            Some(i),
+        );
+        self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
         self.a.ldr_x(T1, T0, LIST_VALUE_TAG_WORD);
         self.a.ldr_x(T2, T0, LIST_VALUE_PAYLOAD_WORD);
         self.unit(T0, layout::LIST_DATA as u32);
@@ -2947,39 +3038,36 @@ impl<'g> FnGen<'g> {
     /// list moves to `v`'s slot, and the element's old value, `Unit` after a take, is
     /// given up (rule 7). Else `rt_list_put_at`.
     fn list_put_at(&mut self, v: Val, list: Val, index: Val, value: Val) {
-        let (at, to, value) = (self.owned(list), self.owned(v), self.owned(value));
-        let (slow, back) = (self.a.label(), self.a.label());
-        self.cold.push((
-            slow,
-            Cold::List {
-                slow: ListSlow::PutAt {
-                    list: at,
-                    index,
-                    value,
-                    out: to,
-                },
-                back,
-            },
-        ));
-        self.list_header(at);
-        self.unless_list_kind(layout::KIND_VALUES, slow);
-        self.unless_list_unique(slow);
+        let (at, to, slot) = (self.owned(list), self.owned(v), self.owned(value));
+        let slow = ListSlow::PutAt {
+            list: at,
+            index,
+            value: slot,
+            out: to,
+        };
+        let (slow, back) = self.list_cold(slow, list);
+        let head = self.payload(list, T0);
+        self.unless_list_kind(head, layout::KIND_VALUES, slow);
+        self.unless_list_unique(head, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(i, slow);
-        let access = typed_rt::ListAccess::Put;
-        let (i, _) = self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
-        let i = i.expect("the index comes back");
-        self.put_value(at, to, value, i);
+        self.unless_list_index(head, i, slow);
+        self.check_list(
+            list,
+            typed_rt::ListAccess::Put,
+            layout::KIND_VALUES,
+            Some(i),
+        );
+        self.put_value(head, at, to, slot, i);
         self.a.bind(back);
     }
 
     /// Changes the owned value in the slot at `value` with element `i` of the list in the
-    /// owned slot at `at`, whose header's address is in `T0` and which has kind
+    /// owned slot at `at`, whose header's address is in `head` and which has kind
     /// `KIND_VALUES` and one reference, then moves the list to the owned slot at `to` and
     /// gives up the element's old value, which is then in the slot at `value`, as `Drop`
     /// gives it up (rule 7).
-    fn put_value(&mut self, at: u32, to: u32, value: u32, i: X) {
-        self.a.add_lsl(T1, T0, i, LIST_VALUE_SHIFT);
+    fn put_value(&mut self, head: X, at: u32, to: u32, value: u32, i: X) {
+        self.a.add_lsl(T1, head, i, LIST_VALUE_SHIFT);
         self.a.ldr_x(T2, T1, LIST_VALUE_TAG_WORD);
         self.a.ldr_x(T3, T1, LIST_VALUE_PAYLOAD_WORD);
         self.a.ldr_x(TARGET, SP, value / 8 + TAG_WORD);
@@ -2988,7 +3076,7 @@ impl<'g> FnGen<'g> {
         self.a.str_x(X(17), T1, LIST_VALUE_PAYLOAD_WORD);
         self.a.str_x(T2, SP, value / 8 + TAG_WORD);
         self.a.str_x(T3, SP, value / 8 + PAYLOAD_WORD);
-        self.move_list(at, to);
+        self.move_list(head, at, to);
         self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(value)]);
         let drop = self.a.label();
         self.count_down(value, drop);
@@ -3018,50 +3106,41 @@ impl<'g> FnGen<'g> {
         } else {
             flat_kind(self.f.kind(value))
         };
-        let (slow, back) = (self.a.label(), self.a.label());
         let site = self.site(span, SiteKind::ListSet);
-        self.cold.push((
-            slow,
-            Cold::List {
-                slow: ListSlow::Set {
-                    site,
-                    list: at,
-                    index,
-                    value,
-                    out: to,
-                },
-                back,
-            },
-        ));
-        self.list_header(at);
-        self.unless_list_kind(kind, slow);
-        self.unless_list_unique(slow);
+        let slow = ListSlow::Set {
+            site,
+            list: at,
+            index,
+            value,
+            out: to,
+        };
+        let (slow, back) = self.list_cold(slow, list);
+        let head = self.payload(list, T0);
+        self.unless_list_kind(head, kind, slow);
+        self.unless_list_unique(head, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(i, slow);
-        let access = typed_rt::ListAccess::Set;
+        self.unless_list_index(head, i, slow);
+        self.check_list(list, typed_rt::ListAccess::Set, kind, Some(i));
         if owned {
-            let (i, _) = self.check_list(at, access, kind, Some(i), None);
-            let i = i.expect("the index comes back");
             let slot = self.owned(value);
-            self.put_value(at, to, slot, i);
+            self.put_value(head, at, to, slot, i);
             self.a.bind(back);
             return;
         }
-        let (i, loc) = self.check_list(at, access, kind, Some(i), Some(value));
-        let (i, loc) = (i.expect("the index comes back"), loc.expect("a number"));
-        self.a.add_imm(T1, T0, layout::LIST_DATA as u32);
+        let loc = self.number_loc(value);
+        self.a.add_imm(T1, head, layout::LIST_DATA as u32);
         self.store_element(value, loc, T1, i);
-        self.move_list(at, to);
+        self.move_list(head, at, to);
         self.a.bind(back);
     }
 
-    /// Moves the list in the owned slot at `at`, whose header's address is in `T0`, to
+    /// Moves the list in the owned slot at `at`, whose header's address is in `head`, to
     /// the owned slot at `to`, which holds `Unit`, and leaves `Unit` at `at`: the tag word
     /// of a `List` and the address are all of the value (`value::layout`). Uses `T1`.
-    fn move_list(&mut self, at: u32, to: u32) {
+    fn move_list(&mut self, head: X, at: u32, to: u32) {
         self.a.movz(T1, layout::TAG_LIST as u16, 0);
         self.a.str_x(T1, SP, to / 8 + TAG_WORD);
-        self.a.str_x(T0, SP, to / 8 + PAYLOAD_WORD);
+        self.a.str_x(head, SP, to / 8 + PAYLOAD_WORD);
         self.unit(SP, at);
     }
 
@@ -3077,51 +3156,38 @@ impl<'g> FnGen<'g> {
         } else {
             flat_kind(self.f.kind(value))
         };
-        let (slow, back) = (self.a.label(), self.a.label());
-        self.cold.push((
-            slow,
-            Cold::List {
-                slow: ListSlow::Push {
-                    list: at,
-                    value,
-                    out: to,
-                },
-                back,
-            },
-        ));
-        self.list_header(at);
-        self.unless_list_kind(kind, slow);
-        self.unless_list_unique(slow);
-        self.a.ldr_x(T1, T0, LIST_LEN_WORD);
-        self.a.ldr_x(T2, T0, LIST_CAP_WORD);
+        let slow = ListSlow::Push {
+            list: at,
+            value,
+            out: to,
+        };
+        let (slow, back) = self.list_cold(slow, list);
+        let head = self.payload(list, T0);
+        self.unless_list_kind(head, kind, slow);
+        self.unless_list_unique(head, slow);
+        self.a.ldr_x(T1, head, LIST_LEN_WORD);
+        self.a.ldr_x(T2, head, LIST_CAP_WORD);
         self.a.cmp(T1, T2);
         self.a.b_cond(Cond::Hs, slow);
-        let access = typed_rt::ListAccess::Push;
-        let value_loc = if owned { None } else { Some(value) };
-        let (_, loc) = self.check_list(at, access, kind, None, value_loc);
-        if cfg!(debug_assertions) {
-            // The check's call changed `T1`.
-            self.a.ldr_x(T1, T0, LIST_LEN_WORD);
-        }
+        self.check_list(list, typed_rt::ListAccess::Push, kind, None);
         if owned {
             let slot = self.owned(value);
-            self.a.add_lsl(T2, T0, T1, LIST_VALUE_SHIFT);
+            self.a.add_lsl(T2, head, T1, LIST_VALUE_SHIFT);
             self.a.ldr_x(TARGET, SP, slot / 8 + TAG_WORD);
             self.a.ldr_x(X(17), SP, slot / 8 + PAYLOAD_WORD);
             self.a.str_x(TARGET, T2, LIST_VALUE_TAG_WORD);
             self.a.str_x(X(17), T2, LIST_VALUE_PAYLOAD_WORD);
             self.unit(SP, slot);
         } else {
-            let loc = loc.expect("a number");
-            self.a.add_imm(T2, T0, layout::LIST_DATA as u32);
+            let loc = self.number_loc(value);
+            self.a.add_imm(T2, head, layout::LIST_DATA as u32);
             self.store_element(value, loc, T2, T1);
         }
         self.a.add_imm(T1, T1, 1);
-        self.a.str_x(T1, T0, LIST_LEN_WORD);
-        self.move_list(at, to);
+        self.a.str_x(T1, head, LIST_LEN_WORD);
+        self.move_list(head, at, to);
         self.a.bind(back);
     }
-
     /// Puts integer value `index` in `T0`, which the argument registers of a runtime
     /// call do not overwrite.
     fn index_in_t0(&mut self, index: Val) -> X {
@@ -3208,9 +3274,18 @@ impl<'g> FnGen<'g> {
     fn tag_is(&mut self, v: Val, a: Val, tag: u16) {
         let at = self.owned(a);
         let r = self.dst_x(v, T2);
-        self.load_byte(T0, at + layout::TAG as u32);
-        self.load_half(T1, at + layout::VARIANT_TAG as u32);
-        self.a.orr_lsl(T0, T0, T1, VARIANT_SHIFT);
+        if let Some(Held {
+            tag: Some(word), ..
+        }) = self.held(a)
+        {
+            // The tag byte and the case tag of the tag word in a register: the bits of
+            // `TAG_CASE_MASK`, a 32-bit logical immediate (`and_w_mask`).
+            self.a.and_w_mask(T0, X(word), 16, 23);
+        } else {
+            self.load_byte(T0, at + layout::TAG as u32);
+            self.load_half(T1, at + layout::VARIANT_TAG as u32);
+            self.a.orr_lsl(T0, T0, T1, VARIANT_SHIFT);
+        }
         self.a.mov_imm(T1, variant_word(tag));
         self.a.cmp(T0, T1);
         self.a.cset(r, Cond::Eq);
