@@ -771,10 +771,9 @@ pub(crate) fn call_extern(
         Builtin::MapRemove => {
             let key = Key(args.pop().expect("map_remove takes two values"));
             let mut map = args.pop().expect("map_remove takes two values").into_map();
-            // Removing a missing key leaves the map as it is, without a copy.
-            if map.get(&key).is_some() {
-                map.make_mut().remove(&key);
-            }
+            // One lookup when nothing else refers to the map; otherwise a missing key
+            // leaves the map as it is, without a copy.
+            map.remove(&key);
             Ok(Value::Map(map))
         }
         Builtin::MapKeys => Ok(Value::List(
@@ -1012,7 +1011,7 @@ pub(crate) fn list_put_at(list: &mut Value, index: i64, value: Value) {
 
 /// `Op::MapTakeAt`: the value of `map` for `key`, moved out, which leaves `Unit` in its
 /// place, or `default` when the key is new. The map is copied first when something else
-/// refers to it. The typed interpreter uses it too.
+/// refers to it. The typed interpreter uses it too. One hash and one probe sequence.
 pub(crate) fn map_take_at(map: &mut Value, key: &Key, default: Value) -> Value {
     let Value::Map(map) = map else {
         panic!("map_update of a value that is not a map; the checker should prevent this");
@@ -1023,7 +1022,8 @@ pub(crate) fn map_take_at(map: &mut Value, key: &Key, default: Value) -> Value {
     }
 }
 
-/// `Op::MapPutAt`: stores `value` for `key`; a new key goes last.
+/// `Op::MapPutAt`: stores `value` for `key`; a new key goes last. One hash and one
+/// probe sequence finds the key or the slot for it (`MapData::insert`).
 pub(crate) fn map_put_at(map: &mut Value, key: Key, value: Value) {
     let Value::Map(map) = map else {
         panic!("map_update of a value that is not a map; the checker should prevent this");
@@ -2673,6 +2673,113 @@ effects { io }
         for n in 0..=1 {
             let _limit = native::limit_mappings(n);
             assert_eq!(run_mode(src, Native::Typed), interpreted, "{n}");
+        }
+    }
+
+    /// A program that uses maps of every key type, across the size where an index
+    /// starts, with removals, `map_update`, equality, and JSON objects.
+    const MAPS: &str = r#"module t
+
+function show(m: Map<I64, I64>) -> Text {
+  var parts: List<Text> = []
+  for k in map_keys<I64, I64>(m) {
+    parts = list_push<Text>(parts, text_of_int(k) + "=" + text_of_int(map_get_or<I64, I64>(m, k, 0)))
+  }
+  return text_join(parts, ",")
+}
+
+function main() -> Unit
+effects { io }
+{
+  var n = 0
+  while n < 40 {
+    var m = map_empty<I64, I64>()
+    var i = 0
+    while i < n {
+      m = map_set<I64, I64>(m, i * i - 50, i)
+      if i % 4 == 1 {
+        m = map_remove<I64, I64>(m, (i - 1) * (i - 1) - 50)
+      }
+      i = i + 1
+    }
+    m = map_update<I64, I64>(m, 7, 100, fn(x: I64) -> I64 { return x + 1 })
+    print(text_of_int(n) + ": " + show(m))
+    n = n + 1
+  }
+  var t = map_empty<Text, I64>()
+  var j = 0
+  while j < 3000 {
+    t = map_set<Text, I64>(t, text_of_int(j * 7919 % 3001), j)
+    if j % 3 == 0 {
+      t = map_remove<Text, I64>(t, text_of_int(j * 13 % 3001))
+    }
+    j = j + 1
+  }
+  print(text_join(map_keys<Text, I64>(t), ","))
+  var vs: List<Text> = []
+  for v in map_values<Text, I64>(t) {
+    vs = list_push<Text>(vs, text_of_int(v))
+  }
+  print(text_join(vs, ","))
+  var a = map_empty<Text, Bool>()
+  var b = map_empty<Text, Bool>()
+  var k = 0
+  while k < 20 {
+    a = map_set<Text, Bool>(a, text_of_int(k), k % 2 == 0)
+    b = map_set<Text, Bool>(b, text_of_int(19 - k), (19 - k) % 2 == 0)
+    k = k + 1
+  }
+  if a == b {
+    print("equal")
+  } else {
+    print("different")
+  }
+  var flags = map_empty<Bool, Text>()
+  flags = map_set<Bool, Text>(flags, true, "yes")
+  flags = map_set<Bool, Text>(flags, false, "no")
+  print(text_join(map_values<Bool, Text>(flags), " "))
+  match json_parse("[{\"b\":1,\"a\":2,\"c\":{\"z\":[],\"y\":null}},{\"a\":1,\"a\":3}]") {
+    Ok(v) => print(json_text(v))
+    Err(e) => print(e)
+  }
+}
+"#;
+
+    /// The output and result of `MAPS` in `native` mode, stopped after `steps` if set.
+    fn run_maps(native: Native, steps: Option<u64>) -> (String, String) {
+        let ws = Workspace::build(vec![("t.rift".to_string(), MAPS.to_string())], 1).0;
+        let entry = ws.lookup("t", "main").expect("the program defines t.main");
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let limits = Limits {
+            max_steps: steps,
+            native,
+        };
+        let r = run(&ws, entry, Vec::new(), &mut host, limits);
+        drop(host);
+        let r = match r {
+            Ok(v) => format!("{v:?}"),
+            Err(t) => t.message,
+        };
+        (String::from_utf8(out).unwrap(), r)
+    }
+
+    #[test]
+    fn a_program_gives_the_same_output_under_two_hash_secrets() {
+        use crate::hash::with_secret;
+        let one = [0x0123_4567_89ab_cdef, 0x1111, 0xfedc_ba98_7654_3210, 0x2222];
+        let two = [0x9e37_79b9_7f4a_7c15, 0xdead_beef, 0x0bad_f00d, 0xc0ff_ee00];
+        let full = with_secret(one, || run_maps(Native::Off, None));
+        assert!(full.0.contains("equal\nyes no\n"), "{}", full.0);
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            for steps in [None, Some(1_000), Some(50_000), Some(400_000)] {
+                let a = with_secret(one, || run_maps(native, steps));
+                let b = with_secret(two, || run_maps(native, steps));
+                assert!(a == b, "{native:?} at {steps:?} steps");
+                if steps.is_none() {
+                    assert!(a == full, "{native:?}");
+                }
+            }
         }
     }
 }

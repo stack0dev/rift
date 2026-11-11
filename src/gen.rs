@@ -266,7 +266,7 @@ impl<'w> Generator<'w> {
                     return self.smallest(ty);
                 }
                 let len = pick(rng, size as u64 + 1);
-                let mut map = Map::default();
+                let mut map = Map::with_capacity(len as usize);
                 let data = map.make_mut();
                 for _ in 0..len {
                     let key = self.make(k, size / 2, below, rng);

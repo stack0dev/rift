@@ -4,8 +4,9 @@
 
 use std::fmt::Write as _;
 
+use crate::hash;
 use crate::json;
-use crate::value::{Key, Map, Text, TextGrow, Value};
+use crate::value::{Key, Map, MapData, Text, TextGrow, Value};
 
 const NULL: u16 = 0;
 const BOOL: u16 = 1;
@@ -17,23 +18,40 @@ const OBJECT: u16 = 6;
 
 /// `Ok(json)` or `Err(message)`, as a `Result<Json, Text>` value.
 pub fn parse(text: &str) -> Value {
-    let mut build = ValueBuild { items: Vec::new() };
+    let mut build = ValueBuild {
+        items: Vec::new(),
+        keys: MapData::default(),
+    };
     match json::read(text, &mut build) {
         Ok(v) => Value::variant(0, [v]),
         Err(m) => Value::variant(1, [Value::text(&format!("invalid JSON: {m}"))]),
     }
 }
 
+/// How many distinct object keys of one document `ValueBuild::keys` keeps.
+const KEYS: usize = 256;
+
 /// Builds the prelude's `Json` values as the reader reads the text. The items of the
 /// arrays still being read wait in `items`, the innermost last, so each list is made
 /// once with its length known.
 struct ValueBuild {
     items: Vec<Value>,
+    /// The first `KEYS` distinct object keys of the document, each with the text made
+    /// for it, which a repeat of the key shares (a reference, not a copy). A document of
+    /// distinct keys pays one failed lookup for each key past them.
+    keys: MapData,
+}
+
+/// An object key and its hash (`map::hash_of`), which the lookup in `keys` computed, so
+/// that the object's map does not hash it again.
+pub(crate) struct HashedKey {
+    hash: u64,
+    key: Key,
 }
 
 impl json::Build for ValueBuild {
     type Value = Value;
-    type Key = Key;
+    type Key = HashedKey;
     /// Where the array's items start in `items`.
     type Array = usize;
     type Object = Map;
@@ -59,8 +77,18 @@ impl json::Build for ValueBuild {
         Value::variant(TEXT, [Value::Text(Text::new(s, ascii))])
     }
 
-    fn key(&mut self, s: &str, ascii: bool) -> Key {
-        Key(Value::Text(Text::new(s, ascii)))
+    fn key(&mut self, s: &str, ascii: bool) -> HashedKey {
+        let hash = hash::bytes(s.as_bytes());
+        let same = |k: &Value| matches!(k, Value::Text(t) if t.as_str() == s);
+        if let Some(k) = self.keys.key_by(hash, same) {
+            let key = Key(k.clone());
+            return HashedKey { hash, key };
+        }
+        let key = Key(Value::Text(Text::new(s, ascii)));
+        if self.keys.len() < KEYS {
+            self.keys.insert_hashed(hash, key.clone(), Value::Unit);
+        }
+        HashedKey { hash, key }
     }
 
     fn array(&mut self) -> usize {
@@ -80,9 +108,9 @@ impl json::Build for ValueBuild {
         Map::default()
     }
 
-    fn insert(&mut self, object: &mut Map, key: Key, value: Value) {
+    fn insert(&mut self, object: &mut Map, key: HashedKey, value: Value) {
         // A repeated key keeps its first position and its last value.
-        object.make_mut().insert(key, value);
+        object.make_mut().insert_hashed(key.hash, key.key, value);
     }
 
     fn end_object(&mut self, object: Map) -> Value {
