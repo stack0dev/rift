@@ -45,6 +45,7 @@
 //! that borrows, the place that owns them keeps them for the call and drops them after.
 
 mod borrow;
+mod lend;
 mod live;
 mod lower;
 mod own;
@@ -53,8 +54,9 @@ mod qualify;
 pub mod run;
 mod verify;
 
+pub use lend::{Lending, ParamUse, Taken, To, Uses, param_uses};
 pub use live::{Liveness, Values, liveness};
-pub use lower::{lower, lower_tests};
+pub use lower::{finish, lower_body, lower_tests};
 pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
 pub use verify::verify;
 

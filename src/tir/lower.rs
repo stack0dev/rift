@@ -15,9 +15,10 @@
 //! owned values (`Kind::Value`). A number, `Bool`, or `Unit` read from a record or a case
 //! is unboxed, and boxed before it is written into one, before it is passed for a type
 //! parameter, and before it is passed to or captured by a function value. Lowering
-//! treats owned values like numbers, then `borrow::mark` turns the reads that follow the
-//! borrow rule into `Op::Borrow`, and `own::insert` adds the `Dup` and `Drop`
-//! instructions of the ownership rule.
+//! treats owned values like numbers (`lower_body`). Then each form gets the parameters it
+//! borrows and each call the positions its callee borrows (`lend`), `borrow::mark` turns
+//! the reads that follow the borrow rule into `Op::Borrow`, and `own::insert` adds the
+//! `Dup` and `Drop` instructions of the ownership rule (`finish`).
 //!
 //! A function value written in the definition gets a typed form of its own, kept in
 //! `Func::lambdas` by the index its bytecode has (`lambda_indexes`). One written as the
@@ -55,14 +56,17 @@ use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
 
-/// Builds the typed form of function or law `id` and checks it with `verify`. `Err` when
-/// `id` is not a checked function with a body or a checked law. The workspace must have
-/// no errors. A law's `requires` lines do not stop it: they are lines of its tests
-/// (`lower_tests`), and its form is the body alone.
+/// Builds the form of function or law `id`, with the forms of its function values, as
+/// lowering makes it before the parameters it borrows are known: no call passes an
+/// argument borrowed, and no `Borrow`, `Dup`, or `Drop` is in it but the `Dup` that
+/// `list_update` and `map_update` write. `lend::param_uses` reads this form, and
+/// `finish` makes the typed form from it. `Err` when `id` is not a checked function with
+/// a body or a checked law. The workspace must have no errors. A law's `requires` lines
+/// do not stop it: they are lines of its tests (`lower_tests`), and its form is the body
+/// alone.
 ///
-/// Panics when `verify` rejects the result, or when the source is one the checker
-/// rejects: either is a compiler bug.
-pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
+/// Panics when the source is one the checker rejects: that is a compiler bug.
+pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
     let def = Checked::of(ws, id)?;
     let (f, ann, sig, law) = (def.f, def.ann, def.sig, def.law);
     let body = f.body.as_ref().ok_or_else(not_a_body)?;
@@ -82,6 +86,35 @@ pub fn lower(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
         func.lambdas.push(lambda);
     }
     Ok(func)
+}
+
+/// The typed form of definition `id` from `func`, the form `lower_body` built: the
+/// borrowed reads of the borrow rule and the `Dup` and `Drop` instructions of the
+/// ownership rule, checked by `verify`. No form borrows a parameter yet: the answers of
+/// `Workspace::lent` are decided, but the calls do not follow them.
+///
+/// Panics when `verify` rejects a form: that is a bug in this lowering.
+pub fn finish(_ws: &Workspace, _id: SymbolId, mut func: Func) -> Func {
+    complete(&mut func);
+    for l in func.lambdas.iter_mut().filter(|l| l.has_code()) {
+        complete(l);
+    }
+    func
+}
+
+/// Marks the borrowed reads of `func`, inserts the `Dup` and `Drop` instructions of the
+/// ownership rule, and checks the result with `verify`.
+///
+/// Panics when `verify` rejects it: that is a bug in this lowering.
+fn complete(func: &mut Func) {
+    super::borrow::mark(func);
+    super::own::insert(func);
+    if let Err(e) = super::verify(func) {
+        panic!(
+            "the typed form of `{}` is not well formed: {e}\n{func}",
+            func.name
+        );
+    }
 }
 
 fn not_a_body() -> String {
@@ -203,6 +236,9 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
     for mut lambda in made {
         lambda.callees = callees.clone();
         lambda.externs = externs.clone();
+        if lambda.has_code() {
+            complete(&mut lambda);
+        }
         owner.lambdas.push(lambda);
     }
     for line in &mut lines {
@@ -210,6 +246,7 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
         for form in std::iter::once(&mut line.test).chain(sides) {
             form.callees = callees.clone();
             form.externs = externs.clone();
+            complete(form);
         }
     }
     Ok(Tests {
@@ -550,12 +587,10 @@ impl<'a> Lowerer<'a> {
         )
     }
 
-    /// The typed form of what was lowered, with the borrowed reads of the borrow rule and
-    /// the `Dup` and `Drop` instructions of the ownership rule, checked by `verify`.
-    ///
-    /// Panics when `verify` rejects it: that is a bug in this lowering.
+    /// The form of what was lowered, which borrows no parameter, before the borrowed reads
+    /// of the borrow rule and the instructions of the ownership rule (`finish`).
     fn finish_func(self, params: Vec<Val>, ret: Kind, name: Box<str>) -> Func {
-        let mut func = Func {
+        Func {
             symbol: self.symbol,
             name,
             params,
@@ -578,16 +613,7 @@ impl<'a> Lowerer<'a> {
             text: self.text.into(),
             lambdas: Vec::new(),
             inlined: self.inlined,
-        };
-        super::borrow::mark(&mut func);
-        super::own::insert(&mut func);
-        if let Err(e) = super::verify(&func) {
-            panic!(
-                "the typed form of `{}` is not well formed: {e}\n{func}",
-                func.name
-            );
         }
-        func
     }
 
     /// `fn(params) -> T { body }`: the typed form of the function value, kept by its
