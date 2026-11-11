@@ -14,10 +14,26 @@
 //!
 //! The ownership rule: every owned value is owned by exactly one place, and on every
 //! path from its definition it is given up exactly once. `Op::operands` and
-//! `End::operands` say which operands take an owned value (the instruction now owns it)
-//! and which borrow it (it is still owned after). Lowering inserts `Dup` and `Drop` to
-//! follow the rule, `verify` checks it, and the interpreter moves a taken value out of
-//! its slot. Machine code will trust it: a wrong count is a leak or a use after free.
+//! `End::operands` say which operands take an owned value (the instruction now owns it),
+//! which borrow it (it is still owned after), and which borrow it and may write it in
+//! place (`Use::Write`). Lowering inserts `Dup` and `Drop` to follow the rule, `verify`
+//! checks it, and the interpreter moves a taken value out of its slot. Machine code
+//! trusts it: a wrong count is a leak or a use after free.
+//!
+//! The borrow rule: a value that `Op::Borrow` defines is borrowed. It names an owned
+//! value that another value, its holder, keeps alive: an element of a list, a field of a
+//! record, or a value of a case. The frame owns no reference to it, and it is never given
+//! up. Its root is its holder, or the root of its holder when the holder is borrowed too
+//! (`bodies[i].q`). A borrowed value is used only by the instructions of
+//! `Op::reads_borrowed`, which read their operands and write none, and never by a block
+//! end. Each use is reached from the `Borrow` only along paths on which its root is not
+//! taken (any take of the ownership table: a `Drop`, a call's argument, a value stored in
+//! a list, record, case, or function value, a jump's argument, a return) and not written
+//! in place (`Use::Write`: `TakeField`, `ListTakeAt`, `MapTakeAt`). Every owned value of
+//! a function, its parameters too, is owned by its frame: a call takes its arguments, so
+//! a root never depends on what a caller keeps. `borrow` marks the reads that follow the
+//! rule before `own` runs, `verify` checks it, and machine code trusts it: a mistake is a
+//! use after free.
 
 mod live;
 mod lower;
@@ -394,6 +410,14 @@ pub enum Op {
         a: Val,
         index: u16,
     },
+    /// Defines a borrowed value (see the borrow rule): the part `part` of `holder`, read
+    /// without a reference of its own. `Part::Element` stops the program when the index
+    /// is outside the list, as `Index` does. `borrow` puts it in place of an `Index`,
+    /// `Field`, or `Payload` whose result follows the rule.
+    Borrow {
+        holder: Val,
+        part: Part,
+    },
     /// Defines value `index` of the case `a`, a value whose type is a number type, `Bool`,
     /// or `Unit`, as the number itself, as `FieldNumber` does for a field.
     PayloadNumber {
@@ -487,6 +511,17 @@ pub enum Op {
         cond: Val,
         message: Box<str>,
     },
+}
+
+/// What `Op::Borrow` reads of its holder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The element of a list at the index, an `I64`, as `Index` reads it.
+    Element(Val),
+    /// A field of a record, as `Field` reads it.
+    Field(u16),
+    /// A value of a case, as `Payload` reads it.
+    Payload(u16),
 }
 
 /// A constant. An integer holds its bits as in `Value::Int`.
@@ -608,6 +643,11 @@ pub enum Use {
     Take,
     /// The value is still owned by the same place after the instruction.
     Borrow,
+    /// The value is still owned by the same place after the instruction, which may change
+    /// it in place: `TakeField` moves a field out, and `ListTakeAt` and `MapTakeAt` move an
+    /// element out, when the value has one reference. For the ownership rule it is a
+    /// borrow; for the borrow rule it ends every value borrowed from it.
+    Write,
 }
 
 impl Op {
@@ -619,7 +659,8 @@ impl Op {
     }
 
     /// The ownership table: each operand the instruction reads, in order, and whether it
-    /// takes or borrows it. Lowering, `verify`, and the interpreter all read it.
+    /// takes it, borrows it, or borrows it and may write it in place. Lowering, `borrow`,
+    /// `verify`, and the interpreter all read it.
     pub fn operands(&self) -> Vec<(Val, Use)> {
         let mut out = Vec::new();
         self.each_operand(|v, how| out.push((v, how)));
@@ -629,7 +670,7 @@ impl Op {
     /// Calls `f` with each entry of the ownership table (`operands`), in order, without
     /// allocating.
     pub fn each_operand(&self, mut f: impl FnMut(Val, Use)) {
-        use Use::{Borrow, Take};
+        use Use::{Borrow, Take, Write};
         match self {
             Op::Const(_)
             | Op::ConstValue(_)
@@ -657,8 +698,14 @@ impl Op {
             | Op::ErrMade { a }
             | Op::ErrPassed { a }
             | Op::Field { record: a, .. }
-            | Op::FieldNumber { record: a, .. }
-            | Op::TakeField { record: a, .. } => f(*a, Borrow),
+            | Op::FieldNumber { record: a, .. } => f(*a, Borrow),
+            Op::TakeField { record, .. } => f(*record, Write),
+            Op::Borrow { holder, part } => {
+                f(*holder, Borrow);
+                if let Part::Element(index) = part {
+                    f(*index, Borrow);
+                }
+            }
             Op::Check { cond, .. } => f(*cond, Borrow),
             Op::Index { list, index } => {
                 f(*list, Borrow);
@@ -704,7 +751,7 @@ impl Op {
                 }
             }
             Op::ListTakeAt { list, index } => {
-                f(*list, Borrow);
+                f(*list, Write);
                 f(*index, Borrow);
             }
             Op::ListPutAt { list, index, value } => {
@@ -713,7 +760,7 @@ impl Op {
                 f(*value, Take);
             }
             Op::MapTakeAt { map, key, default } => {
-                f(*map, Borrow);
+                f(*map, Write);
                 f(*key, Borrow);
                 f(*default, Take);
             }
@@ -723,6 +770,30 @@ impl Op {
                 f(*value, Take);
             }
         }
+    }
+}
+
+impl Op {
+    /// Whether the instruction may read a borrowed value (see the borrow rule): it reads
+    /// each of its owned operands and writes none, and keeps no reference to one. The
+    /// reads of a part of a value, the reads of a list, and the text and value
+    /// comparisons and `Concat`.
+    pub fn reads_borrowed(&self) -> bool {
+        matches!(
+            self,
+            Op::Borrow { .. }
+                | Op::Index { .. }
+                | Op::ListLen { .. }
+                | Op::ListGet { .. }
+                | Op::Field { .. }
+                | Op::FieldNumber { .. }
+                | Op::Payload { .. }
+                | Op::PayloadNumber { .. }
+                | Op::TagIs { .. }
+                | Op::Concat { .. }
+                | Op::CompareText { .. }
+                | Op::CompareValue { .. }
+        )
     }
 }
 
@@ -797,6 +868,20 @@ impl Func {
     /// Whether any value of the function is an owned value.
     pub fn holds_owned(&self) -> bool {
         self.kinds.contains(&Kind::Value)
+    }
+
+    /// The borrowed values of the function (see the borrow rule): those `Op::Borrow`
+    /// defines.
+    pub fn borrowed(&self) -> Values {
+        let mut out = Values::with_room(self.kinds.len());
+        for b in &self.blocks {
+            for i in &b.insts {
+                if let (Op::Borrow { .. }, Some(d)) = (&i.op, i.dst) {
+                    out.insert(d);
+                }
+            }
+        }
+        out
     }
 
     /// The spans of the calls that a block with `Block::inlined` `at` stands in, the

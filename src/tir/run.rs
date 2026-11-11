@@ -1325,6 +1325,7 @@ fn translate<'f>(
                     d: word_of(d()),
                     a: owned_of(*a),
                 },
+                Op::Borrow { .. } => unreachable!("no pass makes a borrowed read yet"),
                 Op::ErrMade { a } => Ins::ErrMade { a: owned_of(*a) },
                 Op::ErrPassed { a } => Ins::ErrPassed { a: owned_of(*a) },
                 Op::FuncRef(func) => Ins::FuncRef {

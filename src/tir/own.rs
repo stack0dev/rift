@@ -14,6 +14,9 @@
 //!   `Dup`. When a branch's side needs either, the side gets a new block for them.
 //! - Nothing is dropped on the way to a block that only stops the program
 //!   (`End::Stop`): the stop drops the frame's owned values.
+//! - A borrowed value (`Op::Borrow`) is neither copied nor dropped: the frame owns no
+//!   reference to it. `borrow` made it only where its root is used after each of its
+//!   uses, so the rules above give up the root after the borrowed value's last use.
 
 use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, Values, liveness};
 use crate::span::Span;
@@ -24,6 +27,7 @@ pub fn insert(func: &mut Func) {
         return;
     }
     let live = liveness(func);
+    let borrowed = func.borrowed();
     let original = func.blocks.len();
     for b in 0..original {
         let live_out = &live.live_out[b];
@@ -41,16 +45,22 @@ pub fn insert(func: &mut Func) {
                 inlined: 0,
             },
         );
-        let rebuilt = rewrite_block(func, block, &entry_params, live_out);
+        let rebuilt = rewrite_block(func, block, &entry_params, live_out, &borrowed);
         func.blocks[b] = rebuilt;
-        rewrite_edges(func, b, &live);
+        rewrite_edges(func, b, &live, &borrowed);
     }
 }
 
 /// Rewrites the instructions of one block: copies before taking uses of values used
 /// again, and drops after last borrows and unused definitions.
-fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: &Values) -> Block {
-    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
+fn rewrite_block(
+    func: &mut Func,
+    block: Block,
+    entry_params: &[Val],
+    live_out: &Values,
+    borrowed: &Values,
+) -> Block {
+    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value && !borrowed.contains(v);
     // The values read after the current point, starting with the end's. Only owned
     // values are asked for.
     let mut after = live_out.clone();
@@ -79,7 +89,8 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
         distinct.dedup();
         for &v in &distinct {
             let count = |how: Use| operands.iter().filter(|&&o| o == (v, how)).count();
-            let (takes, borrows) = (count(Use::Take), count(Use::Borrow));
+            let takes = count(Use::Take);
+            let borrows = count(Use::Borrow) + count(Use::Write);
             let later = after.contains(v);
             if takes == 0 {
                 if !later {
@@ -128,8 +139,8 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
 
 /// Puts the copies and drops of each jump out of block `b` on that jump: at the end of
 /// the block for a `Jump`, and in a new block for a side of a `Branch`.
-fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness) {
-    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
+fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness, borrowed: &Values) {
+    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value && !borrowed.contains(v);
     // The owned values live out of the block or read by its end, in order.
     let held: Vec<Val> = {
         let block = &func.blocks[b];

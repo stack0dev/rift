@@ -2020,6 +2020,7 @@ impl<'g> FnGen<'g> {
             Op::PayloadNumber { a, index } => {
                 self.part_number(out(), *a, *index, typed_rt::PartAccess::Payload);
             }
+            Op::Borrow { .. } => unreachable!("no pass makes a borrowed read yet"),
             Op::ErrMade { a } => self.err_path(span, *a, typed_rt::err_made_address()),
             Op::ErrPassed { a } => self.err_path(span, *a, typed_rt::err_passed_address()),
             Op::FuncRef(func) => {
