@@ -707,11 +707,12 @@ fn a_list_update_and_a_map_update_100_000_times_change_in_place_in_machine_code(
 
 /// Checks the bytes a run of `values::IN_PLACE` allocated. Its 200,000 updates allocate
 /// about 17 MB when each changes its list or map in place. A copy of the list of 100,000
-/// numbers on each pass would allocate 800 KB a pass, 80 GB in all.
+/// numbers on each pass would allocate 800 KB a pass, 80 GB in all, and a copy of the map
+/// of four lists on each pass about 50 MB more.
 fn in_place_bytes(bytes: u64, native: Native) {
     eprintln!("{native:?}: {bytes} bytes allocated");
     assert!(
-        bytes < 100_000_000,
+        bytes < 30_000_000,
         "100,000 updates in {native:?} mode allocated {bytes} bytes"
     );
 }
