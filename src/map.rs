@@ -5,24 +5,36 @@
 //! lookup compares hashes before keys.
 //!
 //! Up to `SMALL` entries the map has no index, and a lookup scans the entries. Past it
-//! the map keeps an index: a power-of-two array of entry numbers (`u32`, `EMPTY` for a
-//! free slot), filled by linear probing from the low bits of the hash, and never more
-//! than half full, so a lookup probes about two slots. The index holds no keys.
+//! the map keeps an index of a power-of-two number of slots, at least 32, never more
+//! than half full. Each slot has a tag byte and an entry number (`u32`). The tag of a
+//! slot in use is the top 7 bits of its entry's hash; `EMPTY` (0x80) marks a free slot
+//! and `GAP` (0xFF) the slot of a removed entry. The slots are in groups of 8, and the 8
+//! tags of a group are one `u64`, so a lookup compares a key's tag with 8 slots, and
+//! finds whether one is `EMPTY`, with a few operations on one word (the bit tricks are
+//! at `matches` and `empties`). A lookup starts at the group the low bits of the hash
+//! name, reads the entry of each slot whose tag matches, and ends at the first group
+//! with an `EMPTY` slot. With the index at most half full, that is the first group for
+//! most keys, and a key that is not in the map is found missing without reading an
+//! entry 127 times in 128. The index holds no keys.
 //!
-//! Removing a key leaves a gap: the entry's key and value become `Unit`, and the slot of
-//! the index that points to it stays, so the probes that pass over it still reach the
-//! keys after it. A gap's slot is used again by the next new key that probes past it.
-//! When gaps outnumber the entries by more than 8, the entries are compacted and the
-//! index is built again from the stored hashes, or dropped when the entries fit in
-//! `SMALL`.
+//! The index is one allocation of `u64` words: first the tags of every group, then the
+//! entry numbers, two to a word.
 //!
-//! The bound when hashes collide: the index is never full, so a lookup ends at a free
-//! slot after at most the index's size of probes, which is at most four times the number
-//! of entries plus 64. A build of the index places each entry with at most that many
-//! probes too, and happens only when the entries double or are compacted, so even if
-//! every key had the same hash, each operation costs work in proportion to the map's
-//! size, and results stay right. `every_key_with_the_same_hash_still_finds_each_value`
-//! tests it.
+//! Removing a key leaves a gap: the entry's key and value become `Unit`, and its slot's
+//! tag becomes `GAP`, which lookups pass over, so they still reach the keys after it.
+//! A new key takes the first `GAP` or `EMPTY` slot of the groups it read. When gaps
+//! outnumber the entries by more than 8, the entries are compacted and the index is
+//! built again from the stored hashes, or dropped when the entries fit in `SMALL`.
+//!
+//! The bound when hashes collide: the slots that are not `EMPTY` are never more than the
+//! entries, gaps included, and the index has at least twice as many slots, so a lookup
+//! reaches a group with an `EMPTY` slot after reading each group at most once: at most
+//! the index's size, which is under four times the entries, gaps included, and the gaps
+//! are at most the live entries plus 8. A build of the index places each entry with at
+//! most that many probes too, and happens only when the entries double or are
+//! compacted. So even if every key had the same hash, the operations on a map cost work
+//! in proportion to its size each, on average over a run of them, and results stay
+//! right. `every_key_with_the_same_hash_still_finds_each_value` tests it.
 //!
 //! No `unsafe`.
 
@@ -33,8 +45,50 @@ use crate::value::{Key, Value};
 /// map of this many entries scans them, comparing hashes first.
 pub const SMALL: usize = 8;
 
-/// A free slot of the index.
-const EMPTY: u32 = u32::MAX;
+/// The tag of a free slot.
+const EMPTY: u8 = 0x80;
+
+/// The tag of the slot of a removed entry.
+const GAP: u8 = 0xFF;
+
+/// The slots of a group, whose tags are one `u64`.
+const GROUP: usize = 8;
+
+/// The low bit of each byte of a group's tags.
+const LOW: u64 = 0x0101_0101_0101_0101;
+
+/// The high bit of each byte of a group's tags.
+const HIGH: u64 = 0x8080_8080_8080_8080;
+
+/// The tag of a slot in use: the top 7 bits of the hash. The low bits name the group.
+#[inline(always)]
+fn tag_of(hash: u64) -> u8 {
+    (hash >> 57) as u8
+}
+
+/// The high bit of each byte of `tags` that may equal `tag`, which is below 0x80.
+/// Every byte equal to `tag` has its bit set; a byte just above an equal one may too
+/// (the subtraction borrows into it), so the caller checks the byte. (A byte of
+/// `tags ^ tag * LOW` is zero where the tag is equal, and subtracting 1 from each byte
+/// sets the high bit of a zero byte; `& !x` drops the bytes that had it set already.)
+#[inline(always)]
+fn matches(tags: u64, tag: u8) -> u64 {
+    let x = tags ^ (tag as u64 * LOW);
+    x.wrapping_sub(LOW) & !x & HIGH
+}
+
+/// The high bit of each byte of `tags` that is `EMPTY`: its high bit set and its next
+/// bit clear. Exact: `GAP` has both set, and a tag in use has its high bit clear.
+#[inline(always)]
+fn empties(tags: u64) -> u64 {
+    tags & !(tags << 1) & HIGH
+}
+
+/// The slot number in a group of the lowest byte that `mask` marks.
+#[inline(always)]
+fn first(mask: u64) -> usize {
+    mask.trailing_zeros() as usize / 8
+}
 
 #[derive(Clone)]
 struct Entry {
@@ -56,9 +110,10 @@ impl Entry {
 #[derive(Clone, Default)]
 pub struct MapData {
     entries: Vec<Entry>,
-    /// Empty when the map has no index. When not empty, it holds every entry that is
-    /// not a gap.
-    index: Box<[u32]>,
+    /// Empty when the map has no index. Otherwise the tags of each group, one word a
+    /// group, then the entry numbers of the slots, two to a word, the lower slot in the
+    /// low half. It holds every entry that is not a gap.
+    index: Box<[u64]>,
     /// Entries that are not gaps.
     len: usize,
 }
@@ -95,7 +150,7 @@ enum Place {
 
 #[cfg(test)]
 thread_local! {
-    /// Probes on this thread: entries a scan compares and slots of an index read.
+    /// Probes on this thread: entries a scan compares and groups of an index read.
     static PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -113,9 +168,18 @@ pub(crate) fn probes_of(f: impl FnOnce()) -> u64 {
     PROBES.with(|p| p.get()) - before
 }
 
-/// The index size for `n` entries: a power of two of at least twice `n`.
+/// An index of `slots` slots, all `EMPTY`.
+fn new_index(slots: usize) -> Box<[u64]> {
+    debug_assert!(slots.is_power_of_two() && slots >= 4 * GROUP);
+    let groups = slots / GROUP;
+    let mut index = vec![0u64; groups + slots / 2];
+    index[..groups].fill(EMPTY as u64 * LOW);
+    index.into_boxed_slice()
+}
+
+/// The index size, in slots, for `n` entries: a power of two of at least twice `n`.
 fn index_size(n: usize) -> usize {
-    (2 * n).next_power_of_two()
+    (2 * n).next_power_of_two().max(4 * GROUP)
 }
 
 impl MapData {
@@ -128,7 +192,7 @@ impl MapData {
             len: 0,
         };
         if n > SMALL {
-            m.index = vec![EMPTY; index_size(n)].into_boxed_slice();
+            m.index = new_index(index_size(n));
         }
         m
     }
@@ -141,35 +205,71 @@ impl MapData {
         self.len == 0
     }
 
-    /// The entry number of the key with `hash` for which `eq` is true. `eq` must be
-    /// false for `Unit`, the key of a gap.
+    /// The groups of the index (0 without one).
+    #[inline(always)]
+    fn groups(&self) -> usize {
+        // The index is `groups` words of tags and `groups * GROUP / 2` of entry numbers.
+        self.index.len() / (1 + GROUP / 2)
+    }
+
+    /// The number of slots of the index (0 without one).
+    fn slots(&self) -> usize {
+        self.groups() * GROUP
+    }
+
+    /// The entry number in slot `at`.
+    #[inline(always)]
+    fn entry_at(&self, at: usize) -> usize {
+        let w = self.index[self.groups() + at / 2];
+        (w >> (32 * (at & 1))) as u32 as usize
+    }
+
+    /// Puts entry `i`, with `tag`, in slot `at`.
+    #[inline(always)]
+    fn set_slot(&mut self, at: usize, tag: u8, i: usize) {
+        let groups = self.groups();
+        set_slot(&mut self.index, groups, at, tag, i);
+    }
+
+    /// The entry number of the key with `hash` for which `eq` is true, and its slot in
+    /// the index (0 without one). `eq` must be false for `Unit`, the key of a gap.
     #[inline]
-    fn find_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Option<usize> {
+    fn find_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Option<(usize, usize)> {
         if self.index.is_empty() {
-            return self.entries.iter().position(|e| {
+            let i = self.entries.iter().position(|e| {
                 probe();
                 e.hash == hash && eq(&e.key.0)
-            });
+            })?;
+            return Some((i, 0));
         }
-        let mask = self.index.len() - 1;
-        let mut at = hash as usize & mask;
+        let mask = self.groups() - 1;
+        let tag = tag_of(hash);
+        let mut g = hash as usize & mask;
         loop {
             probe();
-            let i = self.index[at];
-            if i == EMPTY {
+            let tags = self.index[g];
+            let mut m = matches(tags, tag);
+            while m != 0 {
+                let k = first(m);
+                if (tags >> (8 * k)) as u8 == tag {
+                    let i = self.entry_at(g * GROUP + k);
+                    let e = &self.entries[i];
+                    if e.hash == hash && eq(&e.key.0) {
+                        return Some((i, g * GROUP + k));
+                    }
+                }
+                m &= m - 1;
+            }
+            if empties(tags) != 0 {
                 return None;
             }
-            let e = &self.entries[i as usize];
-            if e.hash == hash && eq(&e.key.0) {
-                return Some(i as usize);
-            }
-            at = (at + 1) & mask;
+            g = (g + 1) & mask;
         }
     }
 
     #[inline]
     fn find(&self, hash: u64, key: &Value) -> Option<usize> {
-        self.find_by(hash, |k| same_key(k, key))
+        Some(self.find_by(hash, |k| same_key(k, key))?.0)
     }
 
     /// The entry of `key`, or where it goes. One probe sequence for both.
@@ -181,24 +281,35 @@ impl MapData {
                 None => Place::New(0),
             };
         }
-        let mask = self.index.len() - 1;
-        let mut at = hash as usize & mask;
-        // The first slot that points to a gap, which the new key can take.
+        let mask = self.groups() - 1;
+        let tag = tag_of(hash);
+        let mut g = hash as usize & mask;
+        // The first `GAP` or `EMPTY` slot, which the new key takes.
         let mut free = None;
         loop {
             probe();
-            let i = self.index[at];
-            if i == EMPTY {
-                return Place::New(free.unwrap_or(at));
+            let tags = self.index[g];
+            let mut m = matches(tags, tag);
+            while m != 0 {
+                let k = first(m);
+                if (tags >> (8 * k)) as u8 == tag {
+                    let i = self.entry_at(g * GROUP + k);
+                    let e = &self.entries[i];
+                    if e.hash == hash && same_key(&e.key.0, key) {
+                        return Place::Found(i);
+                    }
+                }
+                m &= m - 1;
             }
-            let e = &self.entries[i as usize];
-            if e.hash == hash && same_key(&e.key.0, key) {
-                return Place::Found(i as usize);
+            // `EMPTY` and `GAP` are the tags with the high bit set.
+            let open = tags & HIGH;
+            if free.is_none() && open != 0 {
+                free = Some(g * GROUP + first(open));
             }
-            if free.is_none() && e.is_gap() {
-                free = Some(at);
+            if empties(tags) != 0 {
+                return Place::New(free.expect("a group with an EMPTY slot has a free slot"));
             }
-            at = (at + 1) & mask;
+            g = (g + 1) & mask;
         }
     }
 
@@ -215,7 +326,7 @@ impl MapData {
 
     /// The key with `hash` for which `eq` is true. `eq` must be false for `Unit`.
     pub(crate) fn key_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Option<&Value> {
-        let i = self.find_by(hash, eq)?;
+        let (i, _) = self.find_by(hash, eq)?;
         Some(&self.entries[i].key.0)
     }
 
@@ -237,11 +348,11 @@ impl MapData {
     /// Adds a new key at the end. `slot` is the free slot of the index for it.
     fn push(&mut self, hash: u64, key: Key, value: Value, slot: usize) {
         let i = self.entries.len();
-        // Entry numbers are `u32`, and `EMPTY` is not one. A map of 4 billion entries of
-        // 40 bytes would need 160 GB.
+        // Entry numbers are `u32`. A map of 4 billion entries of 40 bytes would need
+        // 160 GB.
         assert!(
-            i < EMPTY as usize,
-            "a map has more than 4,294,967,294 entries"
+            i <= u32::MAX as usize,
+            "a map has more than 4,294,967,296 entries"
         );
         self.entries.push(Entry { hash, key, value });
         self.len += 1;
@@ -249,10 +360,10 @@ impl MapData {
             if self.entries.len() > SMALL {
                 self.build_index();
             }
-        } else if 2 * self.entries.len() > self.index.len() {
+        } else if 2 * self.entries.len() > self.slots() {
             self.build_index();
         } else {
-            self.index[slot] = i as u32;
+            self.set_slot(slot, tag_of(hash), i);
         }
     }
 
@@ -263,29 +374,36 @@ impl MapData {
             self.index = Box::default();
             return;
         }
-        let mut index = vec![EMPTY; index_size(self.entries.len())].into_boxed_slice();
-        let mask = index.len() - 1;
+        let slots = index_size(self.entries.len());
+        let mut index = new_index(slots);
+        let groups = slots / GROUP;
+        let mask = groups - 1;
         for (i, e) in self.entries.iter().enumerate() {
             if e.is_gap() {
                 continue;
             }
-            let mut at = e.hash as usize & mask;
-            loop {
+            let mut g = e.hash as usize & mask;
+            let at = loop {
                 probe();
-                if index[at] == EMPTY {
-                    break;
+                let open = empties(index[g]);
+                if open != 0 {
+                    break g * GROUP + first(open);
                 }
-                at = (at + 1) & mask;
-            }
-            index[at] = i as u32;
+                g = (g + 1) & mask;
+            };
+            set_slot(&mut index, groups, at, tag_of(e.hash), i);
         }
         self.index = index;
     }
 
     pub fn remove(&mut self, key: &Key) {
-        let Some(i) = self.find(hash_of(&key.0), &key.0) else {
+        let Some((i, at)) = self.find_by(hash_of(&key.0), |k| same_key(k, &key.0)) else {
             return;
         };
+        if !self.index.is_empty() {
+            let w = &mut self.index[at / GROUP];
+            *w |= (GAP as u64) << (8 * (at % GROUP));
+        }
         let e = &mut self.entries[i];
         let old = (
             std::mem::replace(&mut e.key, Key(Value::Unit)),
@@ -312,6 +430,17 @@ impl MapData {
     pub(crate) fn into_values(self) -> impl Iterator<Item = Value> {
         self.entries.into_iter().map(|e| e.value)
     }
+}
+
+/// Puts entry `i`, with `tag`, in slot `at` of `index`, which has `groups` groups.
+#[inline(always)]
+fn set_slot(index: &mut [u64], groups: usize, at: usize, tag: u8, i: usize) {
+    let shift = 8 * (at % GROUP);
+    let w = &mut index[at / GROUP];
+    *w = *w & !(0xFF << shift) | (tag as u64) << shift;
+    let shift = 32 * (at & 1);
+    let w = &mut index[groups + at / 2];
+    *w = *w & !(0xFFFF_FFFF << shift) | (i as u64) << shift;
 }
 
 impl PartialEq for MapData {
@@ -350,21 +479,35 @@ mod tests {
     }
 
     /// Checks the invariants: the live count, that a map without an index has at most
-    /// `SMALL` entries, and that an index holds every live entry once and is at most half
-    /// full.
+    /// `SMALL` entries, and that an index holds every live entry once, with its tag, and
+    /// is at most half full.
     fn check(m: &MapData) {
         assert_eq!(m.len, m.entries.iter().filter(|e| !e.is_gap()).count());
         if m.index.is_empty() {
             assert!(m.entries.len() <= SMALL);
             return;
         }
-        assert!(m.index.len().is_power_of_two());
-        assert!(2 * m.entries.len() <= m.index.len());
+        assert!(m.slots().is_power_of_two());
+        assert_eq!(m.index.len(), m.groups() * 5);
+        assert!(2 * m.entries.len() <= m.slots());
         let mut seen = vec![false; m.entries.len()];
-        for &i in m.index.iter().filter(|&&i| i != EMPTY) {
-            assert!(!seen[i as usize], "entry {i} is in the index twice");
-            seen[i as usize] = true;
+        let mut used = 0;
+        for at in 0..m.slots() {
+            let tag = (m.index[at / GROUP] >> (8 * (at % GROUP))) as u8;
+            if tag == EMPTY {
+                continue;
+            }
+            used += 1;
+            if tag == GAP {
+                continue;
+            }
+            let i = m.entry_at(at);
+            assert!(!seen[i], "entry {i} is in the index twice");
+            assert!(!m.entries[i].is_gap(), "the slot of a gap is not GAP");
+            assert_eq!(tag, tag_of(m.entries[i].hash));
+            seen[i] = true;
         }
+        assert!(used <= m.entries.len());
         for (i, e) in m.entries.iter().enumerate() {
             assert!(e.is_gap() || seen[i], "entry {i} is not in the index");
             assert!(e.is_gap() || e.hash == hash_of(&e.key.0));
@@ -423,13 +566,13 @@ mod tests {
     #[test]
     fn a_map_with_a_known_size_allocates_its_index_once() {
         let mut m = MapData::with_capacity(1000);
-        let size = m.index.len();
+        let size = m.slots();
         let cap = m.entries.capacity();
         for i in 0..1000 {
             m.insert(text(i), Value::Int(i));
         }
         check(&m);
-        assert_eq!(m.index.len(), size);
+        assert_eq!(m.slots(), size);
         assert_eq!(m.entries.capacity(), cap);
     }
 
@@ -460,7 +603,10 @@ mod tests {
                 });
                 most = most.max(p);
             }
-            assert!(most <= m.index.len() as u64, "{most} probes for one lookup");
+            assert!(
+                most <= m.groups() as u64,
+                "{most} groups read for one lookup"
+            );
             for i in (0..n).step_by(3) {
                 m.remove(&text(i));
             }
