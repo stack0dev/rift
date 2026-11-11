@@ -289,6 +289,8 @@ pub struct Workspace {
     answers: tir::Answers,
     /// How many times `typed_code` built a graph's code.
     typed_code_builds: AtomicU64,
+    /// How many functions those builds generated (`functions_compiled`).
+    functions_compiled: AtomicU64,
     /// How many times a definition's bytecode was compiled (`shared_chunk`).
     chunk_builds: AtomicU64,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
@@ -436,6 +438,7 @@ impl Workspace {
             tests: Vec::new(),
             answers: tir::Answers::default(),
             typed_code_builds: AtomicU64::new(0),
+            functions_compiled: AtomicU64::new(0),
             chunk_builds: AtomicU64::new(0),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
@@ -1093,6 +1096,9 @@ impl Workspace {
         }
         answer.code(|| {
             self.typed_code_builds.fetch_add(1, Ordering::Relaxed);
+            let functions = answer.graph(self).len() as u64;
+            self.functions_compiled
+                .fetch_add(functions, Ordering::Relaxed);
             let lines = answer.lines(self);
             let lines_numbers = answer.lines_hold_only_numbers();
             native::TypedCode::build(&answer.funcs(self), &lines, lines_numbers)
@@ -1102,6 +1108,17 @@ impl Workspace {
     /// How many times this workspace built the machine code of a call graph.
     pub fn typed_code_builds(&self) -> u64 {
         self.typed_code_builds.load(Ordering::Relaxed)
+    }
+
+    /// How many batches of machine code this workspace generated.
+    pub fn code_batches(&self) -> u64 {
+        self.typed_code_builds()
+    }
+
+    /// How many times this workspace generated the machine code of a function: each
+    /// function counts each time its code is generated.
+    pub fn functions_compiled(&self) -> u64 {
+        self.functions_compiled.load(Ordering::Relaxed)
     }
 
     /// How many times this workspace compiled the bytecode of a definition.
