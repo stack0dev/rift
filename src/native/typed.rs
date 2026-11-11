@@ -1706,11 +1706,10 @@ impl<'g> FnGen<'g> {
                 value,
                 out,
             } => {
-                // The element goes boxed to the argument area's first slot, which holds
-                // `Unit` between instructions. Boxing uses `T0` and `T1`, so the index
-                // goes to `T0` after it.
-                let item = self.frame.slot(0);
-                self.box_value(value, item);
+                // An owned element goes from its own slot; a number goes boxed to the
+                // argument area's first slot, which holds `Unit` between instructions.
+                // Boxing uses `T0` and `T1`, so the index goes to `T0` after it.
+                let item = self.element_slot(value);
                 let i = self.index_in_t0(index);
                 self.a.mov(X(0), CONTEXT);
                 self.a.mov_imm(X(1), site);
@@ -1721,8 +1720,7 @@ impl<'g> FnGen<'g> {
                 self.call_status(typed_rt::list_set_address());
             }
             ListSlow::Push { list, value, out } => {
-                let item = self.frame.slot(0);
-                self.box_value(value, item);
+                let item = self.element_slot(value);
                 self.a.mov(X(0), CONTEXT);
                 self.address(X(1), list);
                 self.address(X(2), item);
@@ -1772,6 +1770,17 @@ impl<'g> FnGen<'g> {
                 self.call_status(typed_rt::list_put_at_address());
             }
         }
+    }
+
+    /// The owned slot that holds the element `value` of a `ListSet` or `ListPush` for its
+    /// runtime function: its own, or the argument area's first, where a number is boxed.
+    fn element_slot(&mut self, value: Val) -> u32 {
+        if self.f.kind(value) == Kind::Value {
+            return self.owned(value);
+        }
+        let item = self.frame.slot(0);
+        self.box_value(value, item);
+        item
     }
 
     /// Calls the runtime function at `address` with the context and `site`.
@@ -2399,18 +2408,22 @@ impl<'g> FnGen<'g> {
     //    runtime call before anything is written. A list of owned values has kind
     //    `KIND_VALUES` or `KIND_EMPTY` (`Kind::of`); a list of numbers, which a generic
     //    function reads through `Index` too, has another kind and takes the runtime call.
-    // 7. `ListTakeAt` and `ListPutAt` write a list of kind `KIND_VALUES` in place only
-    //    when its count is 1 (rule 4); a shared list takes the runtime call, which copies
-    //    it. A take moves element `i` to the result and writes `Unit` in its place, as
-    //    `Items::take` does, and the list stays in its slot. Nothing reads that `Unit`
-    //    before the put: lowering gives the take a list that no other place holds (`Dup`
-    //    gives it its own reference). A put changes the new value with the element and
-    //    gives up the element's old value, `Unit` after a take, with `count_down`, as
-    //    `Items::set` drops it; the value's slot holds `Unit` after it.
+    // 7. `ListTakeAt`, `ListPutAt`, and `ListSet` and `ListPush` of an owned value write
+    //    a list of kind `KIND_VALUES` in place only when its count is 1 (rule 4); a
+    //    shared list takes the runtime call, which copies it. A take moves element `i` to
+    //    the result and writes `Unit` in its place, as `Items::take` does, and the list
+    //    stays in its slot. Nothing reads that `Unit` before the put: lowering gives the
+    //    take a list that no other place holds (`Dup` gives it its own reference). A put
+    //    and a set change the new value with the element and give up the element's old
+    //    value, `Unit` after a take, with `count_down`, as `Items::set` drops it. A push
+    //    moves the value to slot `len`, which `len < cap` puts inside the allocation, and
+    //    then adds one to the length, as `Items::push` does. The value's slot holds `Unit`
+    //    after each of them.
     //
     // Every other case goes to the instruction's runtime function (`ListSlow`), which
     // calls the function the typed interpreter calls (`vm::list_item`, `vm::list_set`,
-    // `vm::list_push`) and is right for every kind. In a debug build the inline code
+    // `vm::list_push`, `vm::list_take_at`, `vm::list_put_at`) and is right for every
+    // kind. In a debug build the inline code
     // calls `rt_check_list`, which tests what the inline code found through `Items`'
     // own interface.
 
@@ -2706,10 +2719,16 @@ impl<'g> FnGen<'g> {
 
     /// `ListSet` at `span`, which defines `v`: when the list has the kind of `value`, one
     /// reference, and the index inside it, the element is stored in place and the list
-    /// moves to `v`'s slot; else `rt_list_set`.
+    /// moves to `v`'s slot; else `rt_list_set`. An owned value goes to a list of
+    /// `KIND_VALUES` as `ListPutAt` puts it (rule 7).
     fn list_set(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val, value: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
-        let kind = flat_kind(self.f.kind(value));
+        let owned = self.f.kind(value) == Kind::Value;
+        let kind = if owned {
+            layout::KIND_VALUES
+        } else {
+            flat_kind(self.f.kind(value))
+        };
         let (slow, back) = (self.a.label(), self.a.label());
         let site = self.site(span, SiteKind::ListSet);
         self.cold.push((
@@ -2731,6 +2750,14 @@ impl<'g> FnGen<'g> {
         let i = self.read_x(index, T2);
         self.unless_list_index(i, slow);
         let access = typed_rt::ListAccess::Set;
+        if owned {
+            let (i, _) = self.check_list(at, access, kind, Some(i), None);
+            let i = i.expect("the index comes back");
+            let slot = self.owned(value);
+            self.put_value(at, to, slot, i);
+            self.a.bind(back);
+            return;
+        }
         let (i, loc) = self.check_list(at, access, kind, Some(i), Some(value));
         let (i, loc) = (i.expect("the index comes back"), loc.expect("a number"));
         self.a.add_imm(T1, T0, layout::LIST_DATA as u32);
@@ -2752,10 +2779,15 @@ impl<'g> FnGen<'g> {
     /// `ListPush`, which defines `v`: when the list has the kind of `value`, one
     /// reference, and room for one more element, the element is stored at the length,
     /// the length goes up by one, and the list moves to `v`'s slot; else
-    /// `rt_list_push`.
+    /// `rt_list_push`. An owned value moves from its slot to the element (rule 7).
     fn list_push(&mut self, v: Val, list: Val, value: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
-        let kind = flat_kind(self.f.kind(value));
+        let owned = self.f.kind(value) == Kind::Value;
+        let kind = if owned {
+            layout::KIND_VALUES
+        } else {
+            flat_kind(self.f.kind(value))
+        };
         let (slow, back) = (self.a.label(), self.a.label());
         self.cold.push((
             slow,
@@ -2776,14 +2808,25 @@ impl<'g> FnGen<'g> {
         self.a.cmp(T1, T2);
         self.a.b_cond(Cond::Hs, slow);
         let access = typed_rt::ListAccess::Push;
-        let (_, loc) = self.check_list(at, access, kind, None, Some(value));
-        let loc = loc.expect("a number");
+        let value_loc = if owned { None } else { Some(value) };
+        let (_, loc) = self.check_list(at, access, kind, None, value_loc);
         if cfg!(debug_assertions) {
             // The check's call changed `T1`.
             self.a.ldr_x(T1, T0, LIST_LEN_WORD);
         }
-        self.a.add_imm(T2, T0, layout::LIST_DATA as u32);
-        self.store_element(value, loc, T2, T1);
+        if owned {
+            let slot = self.owned(value);
+            self.a.add_lsl(T2, T0, T1, LIST_VALUE_SHIFT);
+            self.a.ldr_x(TARGET, SP, slot / 8 + TAG_WORD);
+            self.a.ldr_x(X(17), SP, slot / 8 + PAYLOAD_WORD);
+            self.a.str_x(TARGET, T2, LIST_VALUE_TAG_WORD);
+            self.a.str_x(X(17), T2, LIST_VALUE_PAYLOAD_WORD);
+            self.unit(SP, slot);
+        } else {
+            let loc = loc.expect("a number");
+            self.a.add_imm(T2, T0, layout::LIST_DATA as u32);
+            self.store_element(value, loc, T2, T1);
+        }
         self.a.add_imm(T1, T1, 1);
         self.a.str_x(T1, T0, LIST_LEN_WORD);
         self.move_list(at, to);
@@ -5895,5 +5938,90 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         let r = run_graph(&[&moving], vec![one, Value::Int(4)], 1).unwrap();
         assert_eq!(r.as_list().as_ptr(), at);
         assert_eq!(r, Value::List(vec![p(1.0, 0.5), p(3.0, 0.25)].into()));
+    }
+
+    /// `f(l, i, x, y)`: sets element `i` of `l` to the owned value `x`, then pushes the
+    /// owned value `y`; returns the list.
+    fn set_push_owned() -> Func {
+        // v4 the list after the set, v5 after the push.
+        one_block(
+            &[V, I, V, V, V, V],
+            4,
+            vec![
+                inst(
+                    Some(4),
+                    Op::ListSet {
+                        list: Val(0),
+                        index: Val(1),
+                        value: Val(2),
+                    },
+                ),
+                inst(
+                    Some(5),
+                    Op::ListPush {
+                        list: Val(4),
+                        value: Val(3),
+                    },
+                ),
+            ],
+            5,
+        )
+    }
+
+    #[test]
+    fn set_and_push_of_an_owned_value_write_in_place_only_a_list_with_one_reference_and_room() {
+        let f = set_push_owned();
+        let run = |l: Value, i: i64, x: Value, y: Value| {
+            run_graph(&[&f], vec![l, Value::Int(i), x, y], 1)
+        };
+        // One reference, full: the set is in place, and the push grows the list.
+        let r = run(texts(&["a", "b"]), 0, Value::text("x"), Value::text("y")).unwrap();
+        assert_eq!(r, texts(&["x", "b", "y"]));
+        // The result has room after its growth: a second run changes it in place.
+        let at = r.as_list().as_ptr();
+        let again = run(r, 2, Value::text("z"), Value::text("w")).unwrap();
+        assert_eq!(again.as_list().as_ptr(), at);
+        assert_eq!(again, texts(&["x", "b", "z", "w"]));
+        // Two references: the set copies, and the other keeps its elements.
+        let kept = texts(&["a", "b"]);
+        let r = run(kept.clone(), 1, Value::text("x"), Value::text("y")).unwrap();
+        assert_eq!(r, texts(&["a", "x", "y"]));
+        assert_ne!(r.as_list().as_ptr(), kept.as_list().as_ptr());
+        assert_eq!(kept, texts(&["a", "b"]));
+        for (l, x) in every_element() {
+            let (old, kept) = (l.as_list().get(0).unwrap(), l.as_list().get(1).unwrap());
+            let want = Value::List(vec![x.clone(), kept, x.clone()].into());
+            let held = [old.clone(), x.clone()];
+            let counts: Vec<Option<usize>> = held.iter().map(Value::count).collect();
+            let kind = l.as_list().kind();
+            let r = run(l.clone(), 0, x.clone(), x.clone()).unwrap();
+            assert_eq!(r, want, "{l:?}");
+            assert_eq!(r.as_list().kind(), kind, "{l:?}");
+            // In place, with room, through the same instructions again.
+            let at = r.as_list().as_ptr();
+            let again = run(r, 1, x.clone(), x.clone()).unwrap();
+            assert_eq!(again.as_list().len(), 4, "{l:?}");
+            assert_eq!(again.as_list().get(1), Some(x.clone()), "{l:?}");
+            assert_eq!(again.as_list().as_ptr(), at, "{l:?}");
+            drop(again);
+            let after: Vec<Option<usize>> = held.iter().map(Value::count).collect();
+            assert_eq!(after, counts, "{l:?}");
+        }
+        // Outside the list, and the empty list: the set stops, and the list and both
+        // values are dropped.
+        for (l, i) in [
+            (texts(&["a", "b"]), -1),
+            (texts(&["a", "b"]), 2),
+            (texts(&["a", "b"]), i64::MAX),
+            (Value::List(Default::default()), 0),
+        ] {
+            let len = l.as_list().len();
+            let stop = run(l, i, Value::text("x"), Value::text("y")).unwrap_err();
+            assert_eq!(
+                stop.message,
+                format!("index {i} is outside the list (length {len})")
+            );
+            assert_eq!(stop.count, 1);
+        }
     }
 }

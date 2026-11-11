@@ -1941,10 +1941,12 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// `list_length` of any list, and `list_set` and `list_push` of a list stored flat,
-    /// as their typed instructions: the arguments in order, a step, then the instruction,
-    /// as for the call they stand for. `None` for any other prelude function, which is
-    /// called through `CallExtern`.
+    /// `list_length`, `list_set`, and `list_push` of any list, as their typed
+    /// instructions: the arguments in order, a step, then the instruction, as for the
+    /// call they stand for. The element of a list stored flat is the number itself; any
+    /// other is an owned value, boxed as `CallExtern` boxes an argument of a type
+    /// parameter. `None` for any other prelude function, which is called through
+    /// `CallExtern`.
     fn list_op(&mut self, name: Option<&str>, args: &[ExprId], span: Span) -> Option<Val> {
         let flat = || match args.first().map(|&a| self.ty(a)) {
             Some(Ty::List(t)) => self.kind_of_type(t).is_flat(),
@@ -1957,17 +1959,21 @@ impl<'a> Lowerer<'a> {
                 self.emit(Op::Step, None, span);
                 Some(self.value(Op::ListLen { list }, i64, span))
             }
-            ("list_set", [items, index, item]) if flat() => {
+            ("list_set", [items, index, item]) => {
+                let flat = flat();
                 let list = self.expr(*items);
                 let index = self.expr(*index);
                 let value = self.expr(*item);
+                let value = if flat { value } else { self.boxed(value, span) };
                 self.emit(Op::Step, None, span);
                 let op = Op::ListSet { list, index, value };
                 Some(self.value(op, Kind::Value, span))
             }
-            ("list_push", [items, item]) if flat() => {
+            ("list_push", [items, item]) => {
+                let flat = flat();
                 let list = self.expr(*items);
                 let value = self.expr(*item);
+                let value = if flat { value } else { self.boxed(value, span) };
                 self.emit(Op::Step, None, span);
                 Some(self.value(Op::ListPush { list, value }, Kind::Value, span))
             }

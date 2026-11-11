@@ -8,8 +8,9 @@
 //! raises it again after the code has returned.
 //!
 //! Built-ins, constants, lists (except the inline paths of `ListLen`, `ListGet`,
-//! `ListSet`, and `ListPush`), text, records, cases, the `Err` path, function values,
-//! and the take and put instructions of `list_update` and `map_update` run through
+//! `ListSet`, `ListPush`, `Index`, `ListTakeAt`, and `ListPutAt`), text, records, cases,
+//! the `Err` path, function values, and the take and put instructions of `map_update`
+//! run through
 //! runtime functions that call the same functions the typed interpreter calls
 //! (`vm::call_extern`, `vm::list_item`, `vm::list_set`, `vm::list_push`, `vm::concat`,
 //! `vm::compare_text`, `tir::run::make_list`, `vm::make_record`, `vm::take_field`,
@@ -705,9 +706,9 @@ unsafe extern "C" fn rt_list_get(
 }
 
 /// `ListSet` at `site` when the inline write does not apply: takes the list at `list` and
-/// the boxed element at `item`, and writes the list with the element at `index` to
-/// `out`. Returns 0, or 1 when the program stops, after recording the error, or after a
-/// panic.
+/// the element at `item`, boxed when it is a number, and writes the list with the
+/// element at `index` to `out`. Returns 0, or 1 when the program stops, after recording
+/// the error, or after a panic.
 unsafe extern "C" fn rt_list_set(
     raw: *mut RawContext,
     site: u64,
@@ -736,8 +737,8 @@ unsafe extern "C" fn rt_list_set(
 }
 
 /// `ListPush` when the inline push does not apply: takes the list at `list` and the
-/// boxed element at `item`, and writes the list with the element at the end to `out`.
-/// Returns 0, or 1 after a panic.
+/// element at `item`, boxed when it is a number, and writes the list with the element
+/// at the end to `out`. Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_list_push(
     raw: *mut RawContext,
     list: SlotPtr,

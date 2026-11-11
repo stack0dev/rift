@@ -288,7 +288,7 @@ enum Ins {
         index: u32,
     },
     ListSet {
-        /// The kind of `value`.
+        /// The kind of `value`: an owned value is in its owned slot, a number in its word.
         kind: Kind,
         d: u32,
         list: u32,
@@ -967,6 +967,10 @@ fn translate<'f>(
         Place::Owned(i) => i,
         Place::Word(_) => unreachable!("{v} is not an owned value"),
     };
+    // The place of an element `ListSet` or `ListPush` stores: its word or its owned slot.
+    let element_of = |v: Val| match places[v.0 as usize] {
+        Place::Word(i) | Place::Owned(i) => i,
+    };
     let mut uses = vec![0u32; func.kinds.len()];
     for b in &func.blocks {
         for i in &b.insts {
@@ -1184,13 +1188,13 @@ fn translate<'f>(
                     d: owned_of(d()),
                     list: owned_of(*list),
                     index: word_of(*index),
-                    value: word_of(*value),
+                    value: element_of(*value),
                 },
                 Op::ListPush { list, value } => Ins::ListPush {
                     kind: func.kind(*value),
                     d: owned_of(d()),
                     list: owned_of(*list),
-                    value: word_of(*value),
+                    value: element_of(*value),
                 },
                 Op::Concat { a, b } => Ins::Concat {
                     d: owned_of(d()),
@@ -1426,6 +1430,16 @@ fn take(owned: &mut [Option<Value>], i: usize) -> Value {
     owned[i]
         .take()
         .expect("an owned value is taken once; a `Dup` is missing")
+}
+
+/// The element `ListSet` or `ListPush` stores, of kind `kind` at place `at`: the owned
+/// value taken out of its slot, or the value of a word.
+#[inline(always)]
+fn element(owned: &mut [Option<Value>], ob: usize, w: &[u64], kind: Kind, at: u32) -> Value {
+    match kind {
+        Kind::Value => take(owned, ob + at as usize),
+        _ => value(kind, w[at as usize]),
+    }
 }
 
 /// The owned value in slot `i`, still owned there.
@@ -1728,7 +1742,8 @@ fn run<'w>(
                 index,
                 value: v,
             } => {
-                let (i, item) = (w[index as usize] as i64, value(kind, w[v as usize]));
+                let i = w[index as usize] as i64;
+                let item = element(&mut st.owned, ob, w, kind, v);
                 let list = take(&mut st.owned, ob + list as usize);
                 st.owned[ob + d as usize] = Some(check!(vm::list_set(list, i, item)));
             }
@@ -1738,7 +1753,7 @@ fn run<'w>(
                 list,
                 value: v,
             } => {
-                let item = value(kind, w[v as usize]);
+                let item = element(&mut st.owned, ob, w, kind, v);
                 let list = take(&mut st.owned, ob + list as usize);
                 st.owned[ob + d as usize] = Some(vm::list_push(list, item));
             }

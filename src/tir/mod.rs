@@ -291,18 +291,19 @@ pub enum Op {
         list: Val,
         index: Val,
     },
-    /// `list_set` of a list whose element type `ListGet` reads: defines `list` with the
-    /// number or `Bool` `value` at `index`, changed in place when `list` has one
-    /// reference, else a copy. Stops the program when the index is outside the list. A
-    /// `Step` comes before it, as before the call it stands for.
+    /// `list_set`: defines `list` with `value` at `index`, changed in place when `list`
+    /// has one reference, else a copy. `value` is the number or `Bool` itself for a list
+    /// whose element type `ListGet` reads, else an owned value, which the instruction
+    /// takes. Stops the program when the index is outside the list. A `Step` comes
+    /// before it, as before the call it stands for.
     ListSet {
         list: Val,
         index: Val,
         value: Val,
     },
-    /// `list_push` of a list whose element type `ListGet` reads: defines `list` with the
-    /// number or `Bool` `value` added at the end, in place when `list` has one reference
-    /// and room for it. A `Step` comes before it.
+    /// `list_push`: defines `list` with `value` added at the end, in place when `list`
+    /// has one reference and room for it. `value` is as for `ListSet`. A `Step` comes
+    /// before it.
     ListPush {
         list: Val,
         value: Val,
@@ -546,8 +547,8 @@ impl Builtin {
 
 impl Kind {
     /// Whether a list of values of this kind is stored flat (`items::Items`), so that
-    /// `ListGet`, `ListSet`, and `ListPush` read and write it: an integer, `F64`, or
-    /// `Bool`.
+    /// `ListGet` reads it and `ListSet` and `ListPush` write the number itself: an
+    /// integer, `F64`, or `Bool`.
     pub fn is_flat(self) -> bool {
         matches!(self, Kind::Int(_) | Kind::F64 | Kind::Bool)
     }
@@ -629,11 +630,11 @@ impl Op {
             Op::ListSet { list, index, value } => {
                 f(*list, Take);
                 f(*index, Borrow);
-                f(*value, Borrow);
+                f(*value, Take);
             }
             Op::ListPush { list, value } => {
                 f(*list, Take);
-                f(*value, Borrow);
+                f(*value, Take);
             }
             Op::Drop { a } | Op::Unbox { a, .. } => f(*a, Take),
             Op::Call { args, .. }
