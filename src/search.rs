@@ -2,14 +2,16 @@
 //! `text_replace`).
 //!
 //! Each function gives the result of the standard library function it is named after,
-//! for every text and pattern: `find` is `str::find`, `matches` gives the positions of
-//! `str::match_indices`, `split` is `str::split`, and `replace` is `str::replace`.
+//! for every text and pattern: `find` is `str::find`, `contains` is `str::contains`,
+//! `matches` gives the positions of `str::match_indices`, `split` is `str::split`, and
+//! `replace` is `str::replace`.
 //!
 //! On arm64 the search takes the two bytes of the pattern that `RANK` ranks rarest,
 //! compares them with 16 positions of the text at once with NEON instructions, and
-//! compares the whole pattern only at the positions where both are equal. A text of
-//! fewer than 16 positions left is compared one position at a time. On other
-//! architectures the search is `str::find`.
+//! compares the whole pattern only at the positions where both are equal. It takes 64
+//! positions per step, then 16, and ends with the 16 positions that end at the last
+//! one, some of them compared again. A text of fewer than 16 positions is compared one
+//! position at a time. On other architectures the search is `str::find`.
 //!
 //! The search compares bytes, and still finds what `str::find` finds: a match can only
 //! start at a character boundary of the text. The pattern is valid UTF-8, so its first
@@ -57,9 +59,51 @@ const CHARGE_PER_BYTE: u64 = 8;
 /// that a few early comparisons of a long pattern do not end the scan.
 const CHARGE_AT_START: u64 = 4;
 
+/// Texts shorter than this many bytes are searched by `contains` with
+/// `str::contains`. See `contains`.
+const CONTAINS_CUTOFF: usize = 4096;
+
+/// Whether `needle` is in `haystack`, as `str::contains`.
+///
+/// On arm64, `str::contains` has a NEON scan of its own for a pattern of up to 32
+/// bytes, which compares the pattern's first byte and one of its last bytes. Measured
+/// on an M3 against `find`, it is faster on texts of less than a few thousand bytes,
+/// where the fixed cost of a search counts more than the scan, and slower on longer
+/// texts and where those two bytes are common. So the short case keeps
+/// `str::contains`; the results are the same either way.
+pub fn contains(haystack: &str, needle: &str) -> bool {
+    if haystack.len() < CONTAINS_CUTOFF && needle.len() <= 32 {
+        return haystack.contains(needle);
+    }
+    find(haystack, needle).is_some()
+}
+
 /// The byte offset of the first match of `needle` in `haystack`, as `str::find`.
 pub fn find(haystack: &str, needle: &str) -> Option<usize> {
+    // Answered before the pattern's two bytes are chosen, which costs more.
+    if let Some(found) = without_scan(haystack, needle, 0) {
+        return found;
+    }
     Finder::new(needle).find_from(haystack, 0, &mut Work::default())
+}
+
+/// The result of `find_from` when it needs no scan: an empty pattern, a pattern as long
+/// as the rest of the text or longer, or a pattern of one byte and a text of fewer than
+/// 16 positions. `None` otherwise.
+#[inline]
+fn without_scan(haystack: &str, needle: &str, start: usize) -> Option<Option<usize>> {
+    let rest = haystack.len() - start;
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        Some(Some(start))
+    } else if rest <= n.len() {
+        Some((&haystack[start..] == needle).then_some(start))
+    } else if n.len() == 1 && rest < 16 {
+        let h = &haystack.as_bytes()[start..];
+        Some(h.iter().position(|&b| b == n[0]).map(|at| start + at))
+    } else {
+        None
+    }
 }
 
 /// The work of one search, for tests of its bound.
@@ -134,43 +178,43 @@ struct Finder<'n> {
     needle: &'n str,
     /// The position of the rarest byte, the first if several are as rare.
     first: usize,
-    /// The position of the rarest byte at another position, preferring a byte that is
-    /// not equal to the first one. Equal to `first` only for a pattern of one byte.
+    /// The position of the rarest byte that is not equal to the byte at `first`, the
+    /// first if several are as rare. When every byte is the same, the last position.
+    /// Equal to `first` only for a pattern of one byte.
     second: usize,
 }
 
 impl<'n> Finder<'n> {
+    #[inline]
     fn new(needle: &'n str) -> Finder<'n> {
         let bytes = needle.as_bytes();
         let rank = |i: usize| RANK[bytes[i] as usize];
+        // One pass: `first` is the rarest so far, and `second` the rarest so far whose
+        // byte is not `first`'s, or `None`. A rarer byte is a different byte, so the old
+        // `first` becomes `second`.
         let mut first = 0;
+        let mut second: Option<usize> = None;
         for i in 1..bytes.len() {
             if rank(i) < rank(first) {
+                second = Some(first);
                 first = i;
-            }
-        }
-        let mut second = first;
-        let key = |i: usize| (bytes[i] == bytes[first], rank(i));
-        for i in (0..bytes.len()).filter(|&i| i != first) {
-            if second == first || key(i) < key(second) {
-                second = i;
+            } else if bytes[i] != bytes[first] && second.is_none_or(|s| rank(i) < rank(s)) {
+                second = Some(i);
             }
         }
         Finder {
             needle,
             first,
-            second,
+            second: second.unwrap_or(bytes.len().saturating_sub(1)),
         }
     }
 
     /// The first match at or after `start`, a character boundary of `haystack`. Adds
     /// its work to `work`.
+    #[inline]
     fn find_from(&self, haystack: &str, start: usize, work: &mut Work) -> Option<usize> {
-        if self.needle.is_empty() {
-            return Some(start);
-        }
-        if haystack.len() - start < self.needle.len() {
-            return None;
+        if let Some(found) = without_scan(haystack, self.needle, start) {
+            return found;
         }
         #[cfg(target_arch = "aarch64")]
         {
@@ -183,33 +227,45 @@ impl<'n> Finder<'n> {
         }
     }
 
-    /// `find_from` for a pattern of one byte or more that fits in the text after
-    /// `start`.
+    /// `find_from` for a pattern of one byte or more that is shorter than the text
+    /// after `start`.
     #[cfg(target_arch = "aarch64")]
     fn scan(&self, haystack: &str, start: usize, work: &mut Work) -> Option<usize> {
         let h = haystack.as_bytes();
         let n = self.needle.as_bytes();
         let (first, second) = (self.first, self.second);
         let (x, y) = (n[first], n[second]);
-        // The last position where the pattern fits. A block is the 16 positions from
-        // `i`, all at or before `last`; for those it reads `h[i + k..i + k + 16]` with `k`
-        // below `n.len()`, which ends at or before `last + n.len()`, the text's length.
+        // The last position where the pattern fits. A step covers the `16 B` positions
+        // from `i` (`B` is 4 or 1; `i` is `j` for the last step), all at or before
+        // `last`, and reads `h[i + k..i + k + 16 B]` for `k` below `n.len()`, which ends
+        // at or before `last + n.len()`, the text's length. `blocks` slices with a
+        // check, so a mistake here panics and reads nothing.
         let last = h.len() - n.len();
         let mut i = start;
+        while i + 64 <= last + 1 {
+            if equal_lanes::<4>(blocks(h, i + first), blocks(h, i + second), x, y) != 0
+                && let Some(found) = self.hits_in_64(haystack, start, i, work)
+            {
+                return found;
+            }
+            i += 64;
+        }
         while i + 16 <= last + 1 {
-            let a = block(h, i + first);
-            let b = block(h, i + second);
-            // One bit per position: bit 3 of each lane's four.
-            let mut lanes = equal_lanes(a, b, x, y) & 0x8888_8888_8888_8888;
-            while lanes != 0 {
-                let at = i + (lanes.trailing_zeros() / 4) as usize;
-                if let Some(found) = self.check(haystack, start, at, work) {
-                    return found;
-                }
-                lanes &= lanes - 1;
+            let lanes = equal_lanes::<1>(blocks(h, i + first), blocks(h, i + second), x, y);
+            if let Some(found) = self.lanes(haystack, start, i, lanes, work) {
+                return found;
             }
             i += 16;
         }
+        if i <= last && last + 1 - start >= 16 {
+            // Fewer than 16 positions are left. Compare the 16 positions that end at
+            // `last`, and clear the lanes of those before `i`, which are done.
+            let j = last + 1 - 16;
+            let lanes = equal_lanes::<1>(blocks(h, j + first), blocks(h, j + second), x, y);
+            let left = lanes & (u64::MAX << (4 * (i - j)));
+            return self.lanes(haystack, start, j, left, work).flatten();
+        }
+        // The text has fewer than 16 positions from `start`.
         while i <= last {
             if h[i + first] == x
                 && h[i + second] == y
@@ -218,6 +274,59 @@ impl<'n> Finder<'n> {
                 return found;
             }
             i += 1;
+        }
+        None
+    }
+
+    /// `lanes` for each of the four blocks of 16 positions from `i`, where a step of 64
+    /// found a position whose two bytes are equal. Out of line, so that the loop of
+    /// `scan` keeps its values in registers.
+    #[cfg(target_arch = "aarch64")]
+    #[inline(never)]
+    fn hits_in_64(
+        &self,
+        haystack: &str,
+        start: usize,
+        i: usize,
+        work: &mut Work,
+    ) -> Option<Option<usize>> {
+        let h = haystack.as_bytes();
+        let n = self.needle.as_bytes();
+        let (first, second) = (self.first, self.second);
+        for at in (i..i + 64).step_by(16) {
+            let lanes = equal_lanes::<1>(
+                blocks(h, at + first),
+                blocks(h, at + second),
+                n[first],
+                n[second],
+            );
+            if let Some(found) = self.lanes(haystack, start, at, lanes, work) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// `check` at each of the 16 positions from `i` whose four bits in `lanes` (as
+    /// `equal_lanes` gives them) are set, in order.
+    #[cfg(target_arch = "aarch64")]
+    #[inline(always)]
+    fn lanes(
+        &self,
+        haystack: &str,
+        start: usize,
+        i: usize,
+        lanes: u64,
+        work: &mut Work,
+    ) -> Option<Option<usize>> {
+        // One bit per position: bit 3 of each lane's four.
+        let mut lanes = lanes & 0x8888_8888_8888_8888;
+        while lanes != 0 {
+            let at = i + (lanes.trailing_zeros() / 4) as usize;
+            if let Some(found) = self.check(haystack, start, at, work) {
+                return Some(found);
+            }
+            lanes &= lanes - 1;
         }
         None
     }
@@ -239,47 +348,71 @@ impl<'n> Finder<'n> {
         let m = n.len() as u64;
         work.charged += m;
         if work.charged > CHARGE_PER_BYTE * (at - start + 1) as u64 + CHARGE_AT_START * m {
-            work.changed = true;
-            // A match starts at a character boundary, so none is skipped.
-            let from = (at..=haystack.len())
-                .find(|&b| haystack.is_char_boundary(b))
-                .unwrap_or(haystack.len());
-            return Some(haystack[from..].find(self.needle).map(|p| from + p));
+            return Some(self.finish(haystack, at, work));
         }
-        (&haystack.as_bytes()[at..at + n.len()] == n).then_some(Some(at))
+        let here = &haystack.as_bytes()[at..at + n.len()];
+        // A loop for a short pattern, because a call of `memcmp` costs more than the
+        // comparison.
+        let equal = if n.len() < 16 {
+            here.iter().zip(n).all(|(a, b)| a == b)
+        } else {
+            here == n
+        };
+        equal.then_some(Some(at))
+    }
+
+    /// The first match at or after `at` by `str::find`, after every earlier position
+    /// failed.
+    #[cfg(target_arch = "aarch64")]
+    #[cold]
+    fn finish(&self, haystack: &str, at: usize, work: &mut Work) -> Option<usize> {
+        work.changed = true;
+        // A match starts at a character boundary, so none is skipped.
+        let from = (at..=haystack.len())
+            .find(|&b| haystack.is_char_boundary(b))
+            .unwrap_or(haystack.len());
+        haystack[from..].find(self.needle).map(|p| from + p)
     }
 }
 
-/// The 16 bytes of `h` from `at`. Panics when they are not all in `h`, which the
-/// callers rule out.
+/// The `B` blocks of 16 bytes of `h` from `at`. Panics when they are not all in `h`.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-fn block(h: &[u8], at: usize) -> &[u8; 16] {
-    h[at..at + 16].try_into().unwrap()
+fn blocks<const B: usize>(h: &[u8], at: usize) -> &[[u8; 16]; B] {
+    h[at..at + 16 * B].as_chunks::<16>().0.try_into().unwrap()
 }
 
 /// A mask with the four bits of lane `k` (bits `4 k` to `4 k + 3`) set when
-/// `a[k] == x` and `b[k] == y`, and clear otherwise, for `k` from 0 to 15.
+/// `a[j][k] == x` and `b[j][k] == y` for some block `j` of the `B`, and clear
+/// otherwise. For one block it gives the positions; for more it tells only whether
+/// there is one.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-fn equal_lanes(a: &[u8; 16], b: &[u8; 16], x: u8, y: u8) -> u64 {
+fn equal_lanes<const B: usize>(a: &[[u8; 16]; B], b: &[[u8; 16]; B], x: u8, y: u8) -> u64 {
     use std::arch::aarch64::{
-        vandq_u8, vceqq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vreinterpret_u64_u8,
+        vandq_u8, vceqq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vorrq_u8, vreinterpret_u64_u8,
         vreinterpretq_u16_u8, vshrn_n_u16,
     };
-    // SAFETY: `vld1q_u8` reads the 16 bytes at its pointer. Each pointer here is the
-    // start of a `[u8; 16]` borrowed for the call, so both reads are inside those arrays,
-    // which `block` takes from inside the text with a checked slice. The other
-    // intrinsics read and write registers only. NEON is part of the arm64 baseline: every
-    // `aarch64` target enables the `neon` feature, so the instructions exist on every
-    // machine this code runs on and need no check at run time.
+    // SAFETY: `vld1q_u8` reads the 16 bytes at its pointer, with no alignment
+    // requirement. Each pointer here is the start of one `[u8; 16]` of `a` or `b`,
+    // which are borrowed for the call, so each read is inside that array. The other
+    // intrinsics read and write registers only. Each intrinsic needs the `neon`
+    // feature, which is part of the arm64 baseline: every `aarch64` target enables it,
+    // so the instructions exist on every machine this code runs on and need no check at
+    // run time.
     unsafe {
-        let ea = vceqq_u8(vld1q_u8(a.as_ptr()), vdupq_n_u8(x));
-        let eb = vceqq_u8(vld1q_u8(b.as_ptr()), vdupq_n_u8(y));
-        // Each lane is 0xFF or 0. Shifting each 16-bit pair right by 4 and keeping the
-        // low byte gives 4 bits per lane in a 64-bit value.
-        let pairs = vreinterpretq_u16_u8(vandq_u8(ea, eb));
-        vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(pairs)))
+        let (vx, vy) = (vdupq_n_u8(x), vdupq_n_u8(y));
+        let mut any = vdupq_n_u8(0);
+        for j in 0..B {
+            let ea = vceqq_u8(vld1q_u8(a[j].as_ptr()), vx);
+            let eb = vceqq_u8(vld1q_u8(b[j].as_ptr()), vy);
+            any = vorrq_u8(any, vandq_u8(ea, eb));
+        }
+        // Each lane is 0xFF or 0. Shifting each 16-bit pair of lanes right by 4 and
+        // keeping the low byte keeps four bits of each lane in 64 bits.
+        vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(
+            any,
+        ))))
     }
 }
 
@@ -318,6 +451,7 @@ mod tests {
             return;
         }
         assert_eq!(find(h, n).is_some(), h.contains(n));
+        assert_eq!(contains(h, n), h.contains(n));
         assert_eq!(
             matches(h, n).collect::<Vec<_>>(),
             h.match_indices(n).map(|(at, _)| at).collect::<Vec<_>>(),

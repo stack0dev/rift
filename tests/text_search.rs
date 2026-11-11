@@ -50,6 +50,7 @@ fn builtins_agree(s: &str, part: &str) {
         "text_find {part:?} in {s:?}"
     );
     assert_eq!(search::find(s, part).is_some(), s.contains(part));
+    assert_eq!(search::contains(s, part), s.contains(part));
     if part.is_empty() {
         return;
     }
