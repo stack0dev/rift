@@ -725,7 +725,8 @@ impl Programs {
         }
         // Whether a function's own graph holds only numbers, as `qualify` decided it.
         let numbers = |s: SymbolId| ws.typed_answer(s).is_some_and(|a| a.holds_only_numbers());
-        for (f, at) in forms.into_iter().zip(indexes) {
+        // Each unit's codes, translated on the workspace's threads.
+        let translated: Vec<Vec<Code>> = crate::par::par_map(&forms, ws.threads, |_, f| {
             let own = match f.unit {
                 Unit::Func(s) => numbers(s),
                 Unit::Tests(s) => ws
@@ -743,9 +744,16 @@ impl Programs {
             // A line counts as the lines' graph; every other form as its function's or
             // definition's.
             let (line_enters, other_enters) = (enters(own), enters(definition));
-            for (&(g, line), &i) in f.items.iter().zip(&at) {
-                let enters = if line { &line_enters } else { &other_enters };
-                st.codes[i as usize] = Some(Arc::new(translate(g, ws, &main, enters)));
+            (f.items.iter())
+                .map(|&(g, line)| {
+                    let enters = if line { &line_enters } else { &other_enters };
+                    translate(g, ws, &main, enters)
+                })
+                .collect()
+        });
+        for ((f, at), codes) in forms.into_iter().zip(indexes).zip(translated) {
+            for (code, &i) in codes.into_iter().zip(&at) {
+                st.codes[i as usize] = Some(Arc::new(code));
             }
             match f.unit {
                 Unit::Func(s) => {

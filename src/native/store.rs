@@ -45,6 +45,7 @@ use super::mem::{ExecMem, TypedEnter};
 use super::typed::{self, Item, Prepared};
 use super::typed_rt::Site;
 use crate::check::SymbolId;
+use crate::par::par_map;
 use crate::store::Workspace;
 use crate::tir::Func;
 use crate::value::{Callee, Value};
@@ -440,11 +441,11 @@ impl CodeStore {
         }
         let index: HashMap<Unit, usize> =
             forms.iter().enumerate().map(|(i, f)| (f.unit, i)).collect();
-        // Each unit's own checks, its registers, and its frames.
-        let mut prepared: Vec<Option<Prepared>> = forms
-            .iter_mut()
-            .map(|f| typed::prepare(std::mem::take(&mut f.items), &f.names))
-            .collect();
+        // Each unit's own checks, its registers, and its frames, on the workspace's
+        // threads.
+        let mut prepared: Vec<Option<Prepared>> = par_map(&forms, ws.threads, |_, f| {
+            typed::prepare(f.items.clone(), &f.names)
+        });
         // What each unit needs from the functions it names, in the batch or in the
         // store: repeat until nothing changes, as cycles of calls need.
         let n = forms.len();

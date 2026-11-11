@@ -144,6 +144,7 @@ enum ItemKind {
 }
 
 /// A function, a function value, or a line of a unit (`store::Unit`).
+#[derive(Clone, Copy)]
 pub(super) struct Item<'f> {
     key: Key,
     func: &'f Func,
