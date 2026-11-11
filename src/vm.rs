@@ -771,10 +771,9 @@ pub(crate) fn call_extern(
         Builtin::MapRemove => {
             let key = Key(args.pop().expect("map_remove takes two values"));
             let mut map = args.pop().expect("map_remove takes two values").into_map();
-            // Removing a missing key leaves the map as it is, without a copy.
-            if map.get(&key).is_some() {
-                map.make_mut().remove(&key);
-            }
+            // One lookup when nothing else refers to the map; otherwise a missing key
+            // leaves the map as it is, without a copy.
+            map.remove(&key);
             Ok(Value::Map(map))
         }
         Builtin::MapKeys => Ok(Value::List(
@@ -1012,7 +1011,7 @@ pub(crate) fn list_put_at(list: &mut Value, index: i64, value: Value) {
 
 /// `Op::MapTakeAt`: the value of `map` for `key`, moved out, which leaves `Unit` in its
 /// place, or `default` when the key is new. The map is copied first when something else
-/// refers to it. The typed interpreter uses it too.
+/// refers to it. The typed interpreter uses it too. One hash and one probe sequence.
 pub(crate) fn map_take_at(map: &mut Value, key: &Key, default: Value) -> Value {
     let Value::Map(map) = map else {
         panic!("map_update of a value that is not a map; the checker should prevent this");
@@ -1023,7 +1022,8 @@ pub(crate) fn map_take_at(map: &mut Value, key: &Key, default: Value) -> Value {
     }
 }
 
-/// `Op::MapPutAt`: stores `value` for `key`; a new key goes last.
+/// `Op::MapPutAt`: stores `value` for `key`; a new key goes last. One hash and one
+/// probe sequence finds the key or the slot for it (`MapData::insert`).
 pub(crate) fn map_put_at(map: &mut Value, key: Key, value: Value) {
     let Value::Map(map) = map else {
         panic!("map_update of a value that is not a map; the checker should prevent this");
