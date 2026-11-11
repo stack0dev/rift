@@ -1088,6 +1088,21 @@ enum ListSlow {
         index: Val,
         out: u32,
     },
+    /// `rt_list_take_at` at `site`, as `Index`; the list stays in its slot.
+    TakeAt {
+        site: u64,
+        list: u32,
+        index: Val,
+        out: u32,
+    },
+    /// `rt_list_put_at`, which takes the list at `list` and the value at `value` and
+    /// writes the list to the slot at `out`.
+    PutAt {
+        list: u32,
+        index: Val,
+        value: u32,
+        out: u32,
+    },
 }
 
 /// The code generator of one function.
@@ -1728,6 +1743,34 @@ impl<'g> FnGen<'g> {
                 self.address(X(4), out);
                 self.call_status(typed_rt::index_address());
             }
+            ListSlow::TakeAt {
+                site,
+                list,
+                index,
+                out,
+            } => {
+                let i = self.index_in_t0(index);
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), list);
+                self.a.mov(X(3), i);
+                self.address(X(4), out);
+                self.call_status(typed_rt::list_take_at_address());
+            }
+            ListSlow::PutAt {
+                list,
+                index,
+                value,
+                out,
+            } => {
+                let i = self.index_in_t0(index);
+                self.a.mov(X(0), CONTEXT);
+                self.address(X(1), list);
+                self.a.mov(X(2), i);
+                self.address(X(3), value);
+                self.address(X(4), out);
+                self.call_status(typed_rt::list_put_at_address());
+            }
         }
     }
 
@@ -1948,26 +1991,9 @@ impl<'g> FnGen<'g> {
                 self.call_status(typed_rt::make_closure_address());
             }
             Op::CallValue { f, args } => self.call_value(span, out(), *f, args),
-            Op::ListTakeAt { list, index } => {
-                let i = self.index_in_t0(*index);
-                let site = self.site(span, SiteKind::ListTakeAt);
-                let (from, to) = (self.owned(*list), self.owned(out()));
-                self.a.mov(X(0), CONTEXT);
-                self.a.mov_imm(X(1), site);
-                self.address(X(2), from);
-                self.a.mov(X(3), i);
-                self.address(X(4), to);
-                self.call_status(typed_rt::list_take_at_address());
-            }
+            Op::ListTakeAt { list, index } => self.list_take_at(span, out(), *list, *index),
             Op::ListPutAt { list, index, value } => {
-                let i = self.index_in_t0(*index);
-                let (from, value, to) = (self.owned(*list), self.owned(*value), self.owned(out()));
-                self.a.mov(X(0), CONTEXT);
-                self.address(X(1), from);
-                self.a.mov(X(2), i);
-                self.address(X(3), value);
-                self.address(X(4), to);
-                self.call_status(typed_rt::list_put_at_address());
+                self.list_put_at(out(), *list, *index, *value);
             }
             Op::MapTakeAt { map, key, default } => {
                 let slots = [*map, *key, *default, out()].map(|v| self.owned(v));
@@ -2331,10 +2357,10 @@ impl<'g> FnGen<'g> {
         self.a.bind(done);
     }
 
-    // The inline list instructions: `ListLen`, `ListGet`, `ListSet`, `ListPush`, and
-    // `Index` read and write a list's allocation (`crate::items`) with plain loads and
-    // stores, at the offsets in `value::layout`. What they rely on, all of it from
-    // `src/items.rs`:
+    // The inline list instructions: `ListLen`, `ListGet`, `ListSet`, `ListPush`, `Index`,
+    // `ListTakeAt`, and `ListPutAt` read and write a list's allocation (`crate::items`)
+    // with plain loads and stores, at the offsets in `value::layout`. What they rely on,
+    // all of it from `src/items.rs`:
     //
     // 1. The payload word of a `List` value is the address of its header: an allocation
     //    or the static `EMPTY`, both aligned to 8 and readable for `LIST_DATA` bytes. The
@@ -2373,6 +2399,14 @@ impl<'g> FnGen<'g> {
     //    runtime call before anything is written. A list of owned values has kind
     //    `KIND_VALUES` or `KIND_EMPTY` (`Kind::of`); a list of numbers, which a generic
     //    function reads through `Index` too, has another kind and takes the runtime call.
+    // 7. `ListTakeAt` and `ListPutAt` write a list of kind `KIND_VALUES` in place only
+    //    when its count is 1 (rule 4); a shared list takes the runtime call, which copies
+    //    it. A take moves element `i` to the result and writes `Unit` in its place, as
+    //    `Items::take` does, and the list stays in its slot. Nothing reads that `Unit`
+    //    before the put: lowering gives the take a list that no other place holds (`Dup`
+    //    gives it its own reference). A put changes the new value with the element and
+    //    gives up the element's old value, `Unit` after a take, with `count_down`, as
+    //    `Items::set` drops it; the value's slot holds `Unit` after it.
     //
     // Every other case goes to the instruction's runtime function (`ListSlow`), which
     // calls the function the typed interpreter calls (`vm::list_item`, `vm::list_set`,
@@ -2567,6 +2601,96 @@ impl<'g> FnGen<'g> {
         self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
         self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(to)]);
         self.a.bind(back);
+    }
+
+    /// `ListTakeAt` at `span`, which defines `v`: when the list has kind `KIND_VALUES`, one
+    /// reference, and the index inside it, the element moves to `v`'s slot and `Unit`
+    /// takes its place (rule 7); the list stays in its slot. Else `rt_list_take_at`,
+    /// which copies a shared list first.
+    fn list_take_at(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
+        let (at, to) = (self.owned(list), self.owned(v));
+        let (slow, back) = (self.a.label(), self.a.label());
+        let site = self.site(span, SiteKind::ListTakeAt);
+        self.cold.push((
+            slow,
+            Cold::List {
+                slow: ListSlow::TakeAt {
+                    site,
+                    list: at,
+                    index,
+                    out: to,
+                },
+                back,
+            },
+        ));
+        self.list_header(at);
+        self.unless_list_kind(layout::KIND_VALUES, slow);
+        self.unless_list_unique(slow);
+        let i = self.read_x(index, T2);
+        self.unless_list_index(i, slow);
+        let access = typed_rt::ListAccess::Take;
+        let (i, _) = self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
+        let i = i.expect("the index comes back");
+        self.a.add_lsl(T0, T0, i, LIST_VALUE_SHIFT);
+        self.a.ldr_x(T1, T0, LIST_VALUE_TAG_WORD);
+        self.a.ldr_x(T2, T0, LIST_VALUE_PAYLOAD_WORD);
+        self.unit(T0, layout::LIST_DATA as u32);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        self.a.bind(back);
+    }
+
+    /// `ListPutAt`, which defines `v`: when the list has kind `KIND_VALUES`, one
+    /// reference, and the index inside it, the value goes to the element in place, the
+    /// list moves to `v`'s slot, and the element's old value, `Unit` after a take, is
+    /// given up (rule 7). Else `rt_list_put_at`.
+    fn list_put_at(&mut self, v: Val, list: Val, index: Val, value: Val) {
+        let (at, to, value) = (self.owned(list), self.owned(v), self.owned(value));
+        let (slow, back) = (self.a.label(), self.a.label());
+        self.cold.push((
+            slow,
+            Cold::List {
+                slow: ListSlow::PutAt {
+                    list: at,
+                    index,
+                    value,
+                    out: to,
+                },
+                back,
+            },
+        ));
+        self.list_header(at);
+        self.unless_list_kind(layout::KIND_VALUES, slow);
+        self.unless_list_unique(slow);
+        let i = self.read_x(index, T2);
+        self.unless_list_index(i, slow);
+        let access = typed_rt::ListAccess::Put;
+        let (i, _) = self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
+        let i = i.expect("the index comes back");
+        self.put_value(at, to, value, i);
+        self.a.bind(back);
+    }
+
+    /// Changes the owned value in the slot at `value` with element `i` of the list in the
+    /// owned slot at `at`, whose header's address is in `T0` and which has kind
+    /// `KIND_VALUES` and one reference, then moves the list to the owned slot at `to` and
+    /// gives up the element's old value, which is then in the slot at `value`, as `Drop`
+    /// gives it up (rule 7).
+    fn put_value(&mut self, at: u32, to: u32, value: u32, i: X) {
+        self.a.add_lsl(T1, T0, i, LIST_VALUE_SHIFT);
+        self.a.ldr_x(T2, T1, LIST_VALUE_TAG_WORD);
+        self.a.ldr_x(T3, T1, LIST_VALUE_PAYLOAD_WORD);
+        self.a.ldr_x(TARGET, SP, value / 8 + TAG_WORD);
+        self.a.ldr_x(X(17), SP, value / 8 + PAYLOAD_WORD);
+        self.a.str_x(TARGET, T1, LIST_VALUE_TAG_WORD);
+        self.a.str_x(X(17), T1, LIST_VALUE_PAYLOAD_WORD);
+        self.a.str_x(T2, SP, value / 8 + TAG_WORD);
+        self.a.str_x(T3, SP, value / 8 + PAYLOAD_WORD);
+        self.move_list(at, to);
+        self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(value)]);
+        let drop = self.a.label();
+        self.count_down(value, drop);
+        self.slow_call(drop, typed_rt::drop_address(), vec![Arg::Slot(value)]);
     }
 
     /// Stores the number `value`, which `loc` holds, at element `i` of the elements that
@@ -5743,7 +5867,6 @@ function move(ps: List<P>, steps: I64) -> List<P> {
     /// in place. Printed for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib loops_over_a_list_of_records -- --nocapture`.
     #[test]
-    #[ignore = "plan 061: the inline paths come in the next commits"]
     fn loops_over_a_list_of_records_read_take_and_put_without_a_runtime_call() {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), LIST_LOOPS.into())], 1);
         let checks = ["check_list", "check_part", "check_count"];

@@ -763,6 +763,10 @@ pub enum ListAccess {
     /// `ListPush`: the list has the kind, the handle is the only one, and the length is
     /// below the capacity.
     Push = 3,
+    /// `ListTakeAt`: as `Set`.
+    Take = 4,
+    /// `ListPutAt`: as `Set`.
+    Put = 5,
 }
 
 /// Checks, in a debug build, through `Items`' own interface, what the inline code of a
