@@ -116,6 +116,14 @@ pub struct Liveness {
 /// without `defines`. The sets grow until no block's set changes, which takes one pass
 /// more than the deepest loop nesting.
 pub fn liveness(func: &Func) -> Liveness {
+    liveness_with_roots(func, &[])
+}
+
+/// The live values of `func`'s blocks, where a use of a borrowed value is also a use of
+/// its root (`roots`, by `Val`, from `Func::roots`): a root stays live while a value
+/// borrowed from it can be read, so `own` gives the root up after that value's last use.
+pub(super) fn liveness_with_roots(func: &Func, roots: &[Option<Val>]) -> Liveness {
+    let root = |v: Val| roots.get(v.0 as usize).copied().flatten();
     let n = func.kinds.len();
     let blocks = func.blocks.len();
     let mut reads = Vec::with_capacity(blocks);
@@ -129,7 +137,12 @@ pub fn liveness(func: &Func) -> Liveness {
                 r.remove(v);
                 d.insert(v);
             }
-            inst.op.each_operand(|v, _| r.insert(v));
+            inst.op.each_operand(|v, _| {
+                r.insert(v);
+                if let Some(h) = root(v) {
+                    r.insert(h);
+                }
+            });
         }
         for &p in &b.params {
             r.remove(p);

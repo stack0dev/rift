@@ -14,8 +14,17 @@
 //!   `Dup`. When a branch's side needs either, the side gets a new block for them.
 //! - Nothing is dropped on the way to a block that only stops the program
 //!   (`End::Stop`): the stop drops the frame's owned values.
+//! - A `Dup` of a value that is not used after it, which the rules above follow with a
+//!   `Drop` of the value, is no copy: the value moves to the uses of the copy, and both
+//!   go (`moves`). Lowering writes such a `Dup` for `list_update` and `map_update`, so
+//!   the list or map their take writes in place has no other name.
+//! - A borrowed value (`Op::Borrow`) is neither copied nor dropped: the frame owns no
+//!   reference to it. Each use of it counts as a borrow of its root, in the live values
+//!   too (`liveness_with_roots`), so the rules above give up the root only after the
+//!   borrowed value's last use. `borrow` made it only where that adds no `Dup`.
 
-use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, Values, liveness};
+use super::live::liveness_with_roots;
+use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, Values};
 use crate::span::Span;
 
 /// Inserts `Dup` and `Drop` into `func`.
@@ -23,7 +32,8 @@ pub fn insert(func: &mut Func) {
     if !func.holds_owned() {
         return;
     }
-    let live = liveness(func);
+    let roots = func.roots();
+    let live = liveness_with_roots(func, &roots);
     let original = func.blocks.len();
     for b in 0..original {
         let live_out = &live.live_out[b];
@@ -41,16 +51,100 @@ pub fn insert(func: &mut Func) {
                 inlined: 0,
             },
         );
-        let rebuilt = rewrite_block(func, block, &entry_params, live_out);
+        let rebuilt = rewrite_block(func, block, &entry_params, live_out, &roots);
         func.blocks[b] = rebuilt;
-        rewrite_edges(func, b, &live);
+        rewrite_edges(func, b, &live, &roots);
+    }
+    moves(func);
+}
+
+/// Removes each `d = dup a` that is followed at once by `drop a`: `a` is not used after
+/// the copy, so the uses of `d` use `a` itself, and the reference the pair adds and gives
+/// up is never made. Then numbers the values again without the ones removed (`compact`).
+fn moves(func: &mut Func) {
+    let mut moved: Vec<Option<Val>> = vec![None; func.kinds.len()];
+    let mut any = false;
+    for b in &mut func.blocks {
+        let mut i = 0;
+        while i + 1 < b.insts.len() {
+            match (&b.insts[i].op, b.insts[i].dst, &b.insts[i + 1].op) {
+                (Op::Dup { a }, Some(d), Op::Drop { a: dropped }) if a == dropped => {
+                    moved[d.0 as usize] = Some(*a);
+                    b.insts.drain(i..i + 2);
+                    any = true;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    // A copy of a copy that moved moves to the first value.
+    let to = |mut v: Val| {
+        while let Some(a) = moved[v.0 as usize] {
+            v = a;
+        }
+        v
+    };
+    for b in &mut func.blocks {
+        for inst in &mut b.insts {
+            inst.op.each_operand_mut(|v| *v = to(*v));
+        }
+        b.end.each_operand_mut(|v| *v = to(*v));
+    }
+    compact(func);
+}
+
+/// Numbers the values of `func` again, in their order, without the values that nothing
+/// defines.
+fn compact(func: &mut Func) {
+    let n = func.kinds.len();
+    let mut defined = vec![false; n];
+    for &p in &func.params {
+        defined[p.0 as usize] = true;
+    }
+    for b in &func.blocks {
+        for &p in &b.params {
+            defined[p.0 as usize] = true;
+        }
+        for d in b.insts.iter().filter_map(|i| i.dst) {
+            defined[d.0 as usize] = true;
+        }
+    }
+    let mut number = vec![Val(u32::MAX); n];
+    let mut kinds = Vec::with_capacity(n);
+    for (i, &k) in func.kinds.iter().enumerate() {
+        if defined[i] {
+            number[i] = Val(kinds.len() as u32);
+            kinds.push(k);
+        }
+    }
+    func.kinds = kinds;
+    let new = |v: &mut Val| *v = number[v.0 as usize];
+    func.params.iter_mut().for_each(new);
+    for b in &mut func.blocks {
+        b.params.iter_mut().for_each(new);
+        for inst in &mut b.insts {
+            if let Some(d) = &mut inst.dst {
+                new(d);
+            }
+            inst.op.each_operand_mut(new);
+        }
+        b.end.each_operand_mut(new);
     }
 }
 
 /// Rewrites the instructions of one block: copies before taking uses of values used
 /// again, and drops after last borrows and unused definitions.
-fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: &Values) -> Block {
-    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
+fn rewrite_block(
+    func: &mut Func,
+    block: Block,
+    entry_params: &[Val],
+    live_out: &Values,
+    roots: &[Option<Val>],
+) -> Block {
+    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value && roots[v.0 as usize].is_none();
     // The values read after the current point, starting with the end's. Only owned
     // values are asked for.
     let mut after = live_out.clone();
@@ -70,6 +164,8 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
         inst.op.each_operand(|v, how| {
             if owned(func, v) {
                 operands.push((v, how));
+            } else if let Some(r) = roots[v.0 as usize] {
+                operands.push((r, Use::Borrow));
             }
         });
         let mut pre = Vec::new();
@@ -79,7 +175,8 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
         distinct.dedup();
         for &v in &distinct {
             let count = |how: Use| operands.iter().filter(|&&o| o == (v, how)).count();
-            let (takes, borrows) = (count(Use::Take), count(Use::Borrow));
+            let takes = count(Use::Take);
+            let borrows = count(Use::Borrow) + count(Use::Write);
             let later = after.contains(v);
             if takes == 0 {
                 if !later {
@@ -128,8 +225,8 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
 
 /// Puts the copies and drops of each jump out of block `b` on that jump: at the end of
 /// the block for a `Jump`, and in a new block for a side of a `Branch`.
-fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness) {
-    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value;
+fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness, roots: &[Option<Val>]) {
+    let owned = |func: &Func, v: Val| func.kind(v) == Kind::Value && roots[v.0 as usize].is_none();
     // The owned values live out of the block or read by its end, in order.
     let held: Vec<Val> = {
         let block = &func.blocks[b];

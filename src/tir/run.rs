@@ -7,6 +7,14 @@
 //! leaves the slot empty; reading an empty slot panics, so a missing `Dup` or a value
 //! taken twice fails loudly in tests.
 //!
+//! A borrowed value (`Op::Borrow`) has no slot and no reference: it is a view
+//! (`Code::views`) that names its holder and the part it reads, and each operand that
+//! reads it reads it through its holder again (`read`). So it is valid only under the
+//! borrow rule, as in machine code: a holder given up before the read panics, and in a
+//! debug build a read checks that the part is the one the `Borrow` found, at the same
+//! address, so a holder changed in place fails loudly too. A stop drops the frame's
+//! owned slots, and a view is in none.
+//!
 //! Arithmetic, comparisons, records, cases, built-ins, effects, the last `Err` path,
 //! step counting, and the nested-call limit call the bytecode interpreter's own
 //! functions (`src/vm.rs`), so the results, the effects, the error messages, and the
@@ -22,11 +30,12 @@
 //! Calls do not use the Rust stack: the interpreter keeps its own frames, so a run can
 //! nest as deeply as the bytecode interpreter allows.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use super::{Builtin, Const, End, Func, Kind, Op, Qualified, Start, Target, Unit, Val};
+use super::{Builtin, Const, End, Func, Kind, Op, Part, Qualified, Start, Target, Unit, Val};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
@@ -149,6 +158,30 @@ fn holds(kind: Kind, rel: Rel, a: u64, b: u64) -> bool {
 enum Place {
     Word(u32),
     Owned(u32),
+}
+
+/// The owned slot that operands give a borrowed value: `VIEW | k` names view `k` of
+/// `Code::views`, which has no slot of its own. An operand that reads one goes through
+/// `read`; any other use of it is outside every frame's slots and panics.
+const VIEW: u32 = 1 << 31;
+
+/// A borrowed value of a frame: the owned slot of its holder (`VIEW` for a borrowed
+/// holder), what it reads of it, and the word that keeps the address of the part as the
+/// `Borrow` found it, for the check of a debug build.
+#[derive(Clone, Copy, Debug)]
+struct Borrowed {
+    holder: u32,
+    part: ViewPart,
+    word: u32,
+}
+
+/// What a view reads of its holder: the element at the index in a word slot, a field, or
+/// a value of a case.
+#[derive(Clone, Copy, Debug)]
+enum ViewPart {
+    Element(u32),
+    Field(u16),
+    Payload(u16),
 }
 
 /// A value of a record update: its place, and its kind, by which a number is boxed.
@@ -360,6 +393,11 @@ enum Ins {
         d: u32,
         a: u32,
     },
+    /// `Op::Borrow` of view `Code::views[view]`: checks the index of an element, and keeps
+    /// the address of the part.
+    Borrow {
+        view: u32,
+    },
     PayloadNumber {
         index: u16,
         d: u32,
@@ -465,6 +503,8 @@ struct Code {
     /// A frame's word slots when it starts: the constants in place, zero elsewhere.
     template: Vec<u64>,
     owned: u32,
+    /// The borrowed values, by the `k` of `VIEW | k`.
+    views: Vec<Borrowed>,
     params: Vec<Place>,
     moves: Vec<Move>,
     calls: Vec<CallSite>,
@@ -494,6 +534,7 @@ impl Code {
             around: Vec::new(),
             template: Vec::new(),
             owned: 0,
+            views: Vec::new(),
             params: Vec::new(),
             moves: Vec::new(),
             calls: Vec::new(),
@@ -951,13 +992,18 @@ impl Interpreter {
 
 /// The places of a function's values: a word slot for each number, `Bool`, and `Unit`,
 /// and an owned slot for each owned value.
-fn places(func: &Func) -> (Vec<Place>, u32, u32) {
-    let (mut words, mut owned) = (0u32, 0u32);
-    let places = func
-        .kinds
-        .iter()
-        .map(|&k| {
-            if k == Kind::Value {
+/// The place of each value of `func`, the number of word slots and of owned slots, and
+/// the number of borrowed values, each a view `VIEW | k`. The word of view `k` comes
+/// after the word slots of the values, at `words + k`.
+fn places(func: &Func) -> (Vec<Place>, u32, u32, u32) {
+    let borrowed = func.borrowed();
+    let (mut words, mut owned, mut views) = (0u32, 0u32, 0u32);
+    let places = (func.kinds.iter().enumerate())
+        .map(|(i, &k)| {
+            if k == Kind::Value && borrowed.contains(Val(i as u32)) {
+                views += 1;
+                Place::Owned(VIEW | (views - 1))
+            } else if k == Kind::Value {
                 owned += 1;
                 Place::Owned(owned - 1)
             } else {
@@ -966,7 +1012,7 @@ fn places(func: &Func) -> (Vec<Place>, u32, u32) {
             }
         })
         .collect();
-    (places, words, owned)
+    (places, words, owned, views)
 }
 
 /// The codes of the function values of a unit, which `Op::CallLambda` calls: function
@@ -990,7 +1036,7 @@ fn translate<'f>(
     enters: &HashMap<SymbolId, bool>,
     lambdas: &Lambdas,
 ) -> Code {
-    let (places, words, owned) = places(func);
+    let (places, words, owned, views) = places(func);
     let word_of = |v: Val| match places[v.0 as usize] {
         Place::Word(i) => i,
         Place::Owned(_) => unreachable!("{v} is an owned value"),
@@ -1025,8 +1071,16 @@ fn translate<'f>(
         around: (0..=func.inlined.len() as u32)
             .map(|k| func.calls_around(k).into())
             .collect(),
-        template: vec![0; words as usize],
+        template: vec![0; (words + views) as usize],
         owned,
+        views: vec![
+            Borrowed {
+                holder: 0,
+                part: ViewPart::Field(0),
+                word: 0,
+            };
+            views as usize
+        ],
         params: func.params.iter().map(|p| places[p.0 as usize]).collect(),
         moves: Vec::new(),
         calls: Vec::new(),
@@ -1325,6 +1379,19 @@ fn translate<'f>(
                     d: word_of(d()),
                     a: owned_of(*a),
                 },
+                Op::Borrow { holder, part } => {
+                    let view = owned_of(d()) & !VIEW;
+                    code.views[view as usize] = Borrowed {
+                        holder: owned_of(*holder),
+                        part: match *part {
+                            Part::Element(i) => ViewPart::Element(word_of(i)),
+                            Part::Field(n) => ViewPart::Field(n),
+                            Part::Payload(n) => ViewPart::Payload(n),
+                        },
+                        word: words + view,
+                    };
+                    Ins::Borrow { view }
+                }
                 Op::ErrMade { a } => Ins::ErrMade { a: owned_of(*a) },
                 Op::ErrPassed { a } => Ins::ErrPassed { a: owned_of(*a) },
                 Op::FuncRef(func) => Ins::FuncRef {
@@ -1504,6 +1571,63 @@ fn borrow(owned: &[Option<Value>], i: usize) -> &Value {
         .expect("an owned value is read after it is given up")
 }
 
+/// The value that an operand that borrows reads at owned slot `i` of a frame, whose owned
+/// slots are `owned` and whose words are `words`: the owned value in the slot, or, for a
+/// borrowed value (`VIEW`), the part of its holder that it names, read through the holder
+/// again. A flat list's element is built as a value.
+#[inline(always)]
+fn read<'a>(code: &Code, owned: &'a [Option<Value>], words: &[u64], i: u32) -> Cow<'a, Value> {
+    if i & VIEW == 0 {
+        return Cow::Borrowed(borrow(owned, i as usize));
+    }
+    read_view(code, owned, words, i & !VIEW)
+}
+
+/// The value of view `k` of `code`, read through its holder. In a debug build, checks that
+/// the part is at the address the `Borrow` found: the borrow rule keeps the holder
+/// unchanged while the view is read.
+fn read_view<'a>(code: &Code, owned: &'a [Option<Value>], words: &[u64], k: u32) -> Cow<'a, Value> {
+    let view = &code.views[k as usize];
+    let Cow::Borrowed(holder) = read(code, owned, words, view.holder) else {
+        unreachable!("a number has no parts");
+    };
+    let (v, at) = part_of(holder, view.part, words);
+    debug_assert_eq!(
+        at, words[view.word as usize],
+        "a borrowed value of `{}` is read after its holder changed",
+        code.name
+    );
+    v
+}
+
+/// The part `part` of `holder`, whose index, for an element, is in `words`, and where it
+/// is: the address of the value read in place, or 0 for an element built as a value.
+fn part_of<'a>(holder: &'a Value, part: ViewPart, words: &[u64]) -> (Cow<'a, Value>, u64) {
+    let v = match part {
+        ViewPart::Element(w) => {
+            let i = words[w as usize] as usize;
+            let items = holder.as_list();
+            match items.as_values() {
+                Some(values) => Cow::Borrowed(&values[i]),
+                None => Cow::Owned(items.get(i).expect("the `Borrow` checked the index")),
+            }
+        }
+        ViewPart::Field(n) => match holder {
+            Value::Record(fields) => Cow::Borrowed(&fields[n as usize]),
+            other => panic!("field of {other:?}; the checker should prevent this"),
+        },
+        ViewPart::Payload(n) => match holder {
+            Value::Variant(_, Some(values)) => Cow::Borrowed(&values[n as usize]),
+            other => panic!("payload of {other:?}; the checker should prevent this"),
+        },
+    };
+    let at = match v {
+        Cow::Borrowed(v) => std::ptr::from_ref::<Value>(v) as usize as u64,
+        Cow::Owned(_) => 0,
+    };
+    (v, at)
+}
+
 /// Runs code `entry` on the frame the caller set up, and returns its result: a word, or
 /// an owned value. `codes` is every translated function, with where the targets of
 /// function values are.
@@ -1532,6 +1656,12 @@ fn run<'w>(
                 Ok(v) => v,
                 Err(m) => stop!(m.to_string()),
             }
+        };
+    }
+    // The value an operand that borrows reads at owned slot `$i` of the frame.
+    macro_rules! read {
+        ($i:expr) => {
+            read(code, &st.owned[ob..], &st.words[wb..], $i)
         };
     }
     loop {
@@ -1777,16 +1907,16 @@ fn run<'w>(
             }
             Ins::Index { d, list, index } => {
                 let i = w[index as usize] as i64;
-                let item = check!(vm::list_item(borrow(&st.owned, ob + list as usize), i));
+                let item = check!(vm::list_item(&read!(list), i));
                 st.owned[ob + d as usize] = Some(item);
             }
             Ins::ListLen { d, list } => {
-                let n = borrow(&st.owned, ob + list as usize).as_list().len();
+                let n = read!(list).as_list().len();
                 st.words[wb + d as usize] = n as u64;
             }
             Ins::ListGet { d, list, index } => {
                 let i = w[index as usize] as i64;
-                let item = check!(vm::list_item(borrow(&st.owned, ob + list as usize), i));
+                let item = check!(vm::list_item(&read!(list), i));
                 st.words[wb + d as usize] = word(&item);
             }
             Ins::ListSet {
@@ -1812,20 +1942,15 @@ fn run<'w>(
                 st.owned[ob + d as usize] = Some(vm::list_push(list, item));
             }
             Ins::Concat { d, a, b } => {
-                let o = &st.owned;
-                let v = vm::concat(borrow(o, ob + a as usize), borrow(o, ob + b as usize));
+                let v = vm::concat(&read!(a), &read!(b));
                 st.owned[ob + d as usize] = Some(v);
             }
             Ins::CompareText { rel, d, a, b } => {
-                let o = &st.owned;
-                let yes =
-                    vm::compare_text(rel, borrow(o, ob + a as usize), borrow(o, ob + b as usize));
+                let yes = vm::compare_text(rel, &read!(a), &read!(b));
                 st.words[wb + d as usize] = yes as u64;
             }
             Ins::CompareValue { rel, d, a, b } => {
-                let o = &st.owned;
-                let yes =
-                    vm::values_hold(rel, borrow(o, ob + a as usize), borrow(o, ob + b as usize));
+                let yes = vm::values_hold(rel, &read!(a), &read!(b));
                 st.words[wb + d as usize] = yes as u64;
             }
             Ins::MakeRecord { d, fields } => {
@@ -1837,11 +1962,11 @@ fn run<'w>(
                 st.owned[ob + d as usize] = Some(v);
             }
             Ins::Field { d, record, index } => {
-                let v = vm::field(borrow(&st.owned, ob + record as usize), index);
+                let v = vm::field(&read!(record), index);
                 st.owned[ob + d as usize] = Some(v);
             }
             Ins::FieldNumber { d, record, index } => {
-                let v = vm::field(borrow(&st.owned, ob + record as usize), index);
+                let v = vm::field(&read!(record), index);
                 st.words[wb + d as usize] = word(&v);
             }
             Ins::TakeField { d, record, index } => {
@@ -1871,14 +1996,29 @@ fn run<'w>(
                 st.owned[ob + d as usize] = Some(v);
             }
             Ins::TagIs { tag, d, a } => {
-                w[d as usize] = vm::tag_is(borrow(&st.owned, ob + a as usize), tag) as u64;
+                let yes = vm::tag_is(&read!(a), tag);
+                st.words[wb + d as usize] = yes as u64;
             }
             Ins::Payload { index, d, a } => {
-                let v = vm::payload(borrow(&st.owned, ob + a as usize), index);
+                let v = vm::payload(&read!(a), index);
                 st.owned[ob + d as usize] = Some(v);
             }
+            Ins::Borrow { view } => {
+                let v = &code.views[view as usize];
+                let (o, words) = (&st.owned[ob..], &st.words[wb..]);
+                let holder = read(code, o, words, v.holder);
+                if let ViewPart::Element(index) = v.part {
+                    let i = words[index as usize] as i64;
+                    if !(0..holder.as_list().len() as i64).contains(&i) {
+                        let e = vm::list_item(&holder, i).expect_err("the index is outside");
+                        stop!(e);
+                    }
+                }
+                let (_, at) = part_of(&holder, v.part, words);
+                st.words[wb + v.word as usize] = at;
+            }
             Ins::PayloadNumber { index, d, a } => {
-                let v = vm::payload(borrow(&st.owned, ob + a as usize), index);
+                let v = vm::payload(&read!(a), index);
                 st.words[wb + d as usize] = word(&v);
             }
             Ins::ErrMade { a } => {

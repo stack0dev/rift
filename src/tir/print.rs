@@ -11,7 +11,7 @@
 
 use std::fmt::{self, Display, Formatter, Write};
 
-use super::{Const, End, Func, Inst, Kind, Op, Target, Tests, Val};
+use super::{Const, End, Func, Inst, Kind, Op, Part, Target, Tests, Val};
 use crate::check::Ty;
 use crate::compile::{Arith, Rel};
 use crate::span::line_col;
@@ -188,6 +188,11 @@ impl Func {
             Op::MakeVariant { tag, values } => format!("variant {tag} [{}]", list(values)),
             Op::TagIs { a, tag } => format!("tag_is {a}, {tag}"),
             Op::Payload { a, index } => format!("payload {a}, {index}"),
+            Op::Borrow { holder, part } => match part {
+                Part::Element(index) => format!("borrow index {holder}, {index}"),
+                Part::Field(index) => format!("borrow field {holder}, {index}"),
+                Part::Payload(index) => format!("borrow payload {holder}, {index}"),
+            },
             Op::PayloadNumber { a, index } => {
                 let kind = inst.dst.map_or("?", |d| self.kind(d).name());
                 format!("payload.{kind} {a}, {index}")
