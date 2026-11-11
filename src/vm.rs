@@ -2354,6 +2354,14 @@ impl<'w, 'h> Machine<'w, 'h> {
         );
     }
 
+    /// `Op::MakeList`: the list of the top `n` values. Not inlined into `do_op`, whose
+    /// code for the other instructions is faster without it.
+    #[inline(never)]
+    fn make_list(&mut self, n: usize) {
+        let items: Items = self.take_top(n).collect();
+        self.push(Value::List(items));
+    }
+
     #[inline(always)]
     pub(crate) fn index(&mut self) -> Result<(), String> {
         let index = self.pop().as_int();
@@ -2581,10 +2589,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 self.push(payload(&v, i));
             }
             Op::Trap(i) => return Err(self.cur.chunk.messages[i as usize].clone()),
-            Op::MakeList(n) => {
-                let items: Items = self.take_top(n as usize).collect();
-                self.push(Value::List(items));
-            }
+            Op::MakeList(n) => self.make_list(n as usize),
             Op::Index => self.index()?,
             Op::ErrMade => self.err_made(),
             Op::ErrPassed => self.err_passed(),

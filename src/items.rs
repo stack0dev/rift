@@ -808,6 +808,10 @@ impl FromIterator<Value> for Items {
 }
 
 impl Clone for Items {
+    /// Not inlined, nor is `drop`: inlined into every clone and drop of a `Value`, they
+    /// made the bytecode interpreter's loop up to 14% slower (`bench/lang` `loop` in the
+    /// `off` mode), with no gain for lists.
+    #[inline(never)]
     fn clone(&self) -> Items {
         if self.kind() == Kind::Empty {
             return Items::new();
@@ -823,14 +827,24 @@ impl Clone for Items {
 }
 
 impl Drop for Items {
+    #[inline(never)]
     fn drop(&mut self) {
-        let kind = self.kind();
-        if kind == Kind::Empty {
+        if self.kind() == Kind::Empty {
             return;
         }
         if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
             return;
         }
+        self.free();
+    }
+}
+
+impl Items {
+    /// Drops the elements and frees the allocation, after `drop` gave up the last count.
+    /// Kept out of line, as `Arc` keeps its `drop_slow`.
+    #[inline(never)]
+    fn free(&mut self) {
+        let kind = self.kind();
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the memory is freed.
         atomic::fence(Ordering::Acquire);
