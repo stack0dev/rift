@@ -1,7 +1,6 @@
 //! Tests for the exhaustiveness budget that all matches of one definition share.
 mod common;
 use common::*;
-use std::time::{Duration, Instant};
 
 const FIELDS: usize = 12;
 
@@ -73,12 +72,23 @@ fn ten_heavy_matches_in_one_function_stop_early() {
         heavy_type(),
         heavy_function("f", 10, 2000)
     );
-    let start = Instant::now();
-    let errors = errors_of(&src);
-    let took = start.elapsed();
+    let ws = build(&[("t.rift", &src)]);
+    let errors: Vec<_> = diags_of(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .map(|d| (d.code, d.message))
+        .collect();
     assert!(!errors.is_empty());
     assert!(errors.iter().all(|(c, _)| *c == "MAT006"), "{errors:#?}");
-    assert!(took < Duration::from_secs(3), "took {took:?}");
+    let work = ws.match_work(ws.lookup("t", "f").unwrap());
+    let (cells, compares) = (work.cells(), work.compares());
+    eprintln!("{cells} cells, {compares} comparisons");
+    // The matches of one definition may visit 40 million cells and make 400 million
+    // comparisons together (`DEF_TOTAL_LIMIT` and `DEF_COMPARE_LIMIT` in
+    // `src/exhaust.rs`). Ten matches that each use the budget of one `match` visit 200
+    // million cells.
+    assert!(cells < 41_000_000, "{cells} cells");
+    assert!(compares < 401_000_000, "{compares} comparisons");
 }
 
 #[test]

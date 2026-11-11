@@ -93,10 +93,10 @@ fn or_disjoint_alternatives_obey_work_budget() {
         "module t\nfunction f(n: I64) -> I64 {{\n  match n {{\n    {first} => return 1\n    {second} => return 2\n    _ => return 3\n  }}\n}}\n"
     );
     // Comparing these two disjoint alternatives visits 25 million literal pairs,
-    // within the comparison limit, and checks quickly.
-    let start = std::time::Instant::now();
-    assert!(!codes(&src).contains(&"MAT006"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    // within the comparison limit of 200 million (`COMPARE_LIMIT` in `src/exhaust.rs`).
+    let (codes, compares) = codes_and_compares(&src);
+    assert!(!codes.contains(&"MAT006"), "{codes:?}");
+    assert!(compares < 26_000_000, "{compares} comparisons");
     // Twelve times as many alternatives per arm pass the limit.
     let first = (0..60000)
         .map(|i| i.to_string())
@@ -109,9 +109,19 @@ fn or_disjoint_alternatives_obey_work_budget() {
     let src = format!(
         "module t\nfunction f(n: I64) -> I64 {{\n  match n {{\n    {first} => return 1\n    {second} => return 2\n    _ => return 3\n  }}\n}}\n"
     );
-    let start = std::time::Instant::now();
-    assert!(codes(&src).contains(&"MAT006"));
-    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    // The limit stops the comparisons; without it they would be 3.6 billion.
+    let (codes, compares) = codes_and_compares(&src);
+    assert!(codes.contains(&"MAT006"), "{codes:?}");
+    assert!(compares < 201_000_000, "{compares} comparisons");
+}
+
+/// The error codes for `src`, and the pattern comparisons the check of `t.f` made.
+fn codes_and_compares(src: &str) -> (Vec<&'static str>, u64) {
+    let ws = build(&[("t.rift", src)]);
+    let codes = diags_of(&ws).iter().map(|d| d.code).collect();
+    let compares = ws.match_work(ws.lookup("t", "f").unwrap()).compares();
+    eprintln!("{compares} comparisons");
+    (codes, compares)
 }
 
 #[test]

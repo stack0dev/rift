@@ -968,6 +968,8 @@ pub struct BodyOut {
     pub refs: Refs,
     /// Modules the body names as qualifiers.
     pub modules: Vec<Box<str>>,
+    /// The exhaustiveness work the body's matches did.
+    pub match_work: DefBudget,
 }
 
 /// Resolves one definition's signature.
@@ -1466,6 +1468,7 @@ pub fn check_body<'a>(
         ann: ck.ann,
         refs: ck.r.refs,
         modules: ck.r.modules,
+        match_work: ck.match_budget,
     }
 }
 

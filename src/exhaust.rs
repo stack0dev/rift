@@ -115,7 +115,7 @@ const DEF_TOTAL_LIMIT: u64 = 2 * TOTAL_LIMIT;
 const DEF_COMPARE_LIMIT: u64 = 2 * COMPARE_LIMIT;
 
 /// The work all the matches of one definition have done so far.
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DefBudget {
     total: u64,
     compares: u64,
@@ -125,6 +125,19 @@ impl DefBudget {
     /// Whether the definition has used up its work.
     pub fn spent(&self) -> bool {
         self.total > DEF_TOTAL_LIMIT || self.compares > DEF_COMPARE_LIMIT
+    }
+
+    /// The pattern cells the matches visited, as `STEP_LIMIT` and `TOTAL_LIMIT` count
+    /// them. The tests of the checker's speed read it.
+    #[doc(hidden)]
+    pub fn cells(&self) -> u64 {
+        self.total
+    }
+
+    /// The pattern comparisons the matches made, as `COMPARE_LIMIT` counts them.
+    #[doc(hidden)]
+    pub fn compares(&self) -> u64 {
+        self.compares
     }
 }
 

@@ -16,6 +16,7 @@ use crate::check::{
 };
 use crate::compile::{CallKind, Chunk, Options, compile, compile_law};
 use crate::diag::{Diag, Edit, Repair, is_error, is_lint};
+use crate::exhaust::DefBudget;
 use crate::r#gen::Generator;
 use crate::host::Host;
 use crate::lexer::Fnv;
@@ -91,6 +92,8 @@ pub struct DefEntry {
     /// The results before those, so that undoing a change does not run the examples or
     /// the law again.
     results_before: Option<TestResults>,
+    /// The exhaustiveness work the last check of the body did; see `Workspace::match_work`.
+    match_work: DefBudget,
 }
 
 /// Entry ids from this one up run a part of an example, or a `requires` line of a law,
@@ -296,6 +299,8 @@ pub struct Workspace {
     machine: native::CodeStore,
     /// How many times a definition's bytecode was compiled (`shared_chunk`).
     chunk_builds: AtomicU64,
+    /// The steps the cases of every law run so far took (`run_law`).
+    law_steps: AtomicU64,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
     /// every definition.
     with_diags: std::collections::BTreeSet<SymbolId>,
@@ -443,6 +448,7 @@ impl Workspace {
             machine: native::CodeStore::default(),
             programs: tir::run::Programs::default(),
             chunk_builds: AtomicU64::new(0),
+            law_steps: AtomicU64::new(0),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
@@ -851,6 +857,7 @@ impl Workspace {
             e.body_diags = body.diags;
             e.body_refs = body.refs;
             e.body_modules = body.modules;
+            e.match_work = body.match_work;
             e.ann = has_body.then(|| Arc::new(body.ann));
         }
     }
@@ -1136,9 +1143,27 @@ impl Workspace {
         self.machine.code_bytes()
     }
 
+    /// The exhaustiveness work the last check of `id`'s body did: the pattern cells its
+    /// matches visited and the comparisons they made, as the budget of `src/exhaust.rs`
+    /// counts them. The tests of the checker's speed in `tests/patterns.rs`,
+    /// `tests/review_budget.rs`, and `tests/review_or.rs` read it.
+    #[doc(hidden)]
+    pub fn match_work(&self, id: SymbolId) -> DefBudget {
+        self.defs[id as usize]
+            .as_ref()
+            .map_or_else(DefBudget::default, |e| e.match_work)
+    }
+
     /// How many times this workspace compiled the bytecode of a definition.
     pub fn chunk_builds(&self) -> u64 {
         self.chunk_builds.load(Ordering::Relaxed)
+    }
+
+    /// The steps the cases of every law this workspace ran took, `requires` lines
+    /// included. `tests/review_laws.rs` reads it to check that `LAW_STEPS` stops a law.
+    #[doc(hidden)]
+    pub fn law_steps(&self) -> u64 {
+        self.law_steps.load(Ordering::Relaxed)
     }
 
     /// Bytecode for a function with a body, compiled on first use. The workspace must
@@ -1724,6 +1749,7 @@ impl Workspace {
                 };
                 let (result, stats) =
                     vm::run_with_stats(self, entry, args.clone(), &mut host, limits);
+                self.law_steps.fetch_add(stats.steps, Ordering::Relaxed);
                 steps_left = steps_left.saturating_sub(stats.steps);
                 match result {
                     Ok(Value::Bool(true)) => {}

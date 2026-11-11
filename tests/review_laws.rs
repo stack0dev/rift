@@ -4,7 +4,6 @@
 mod common;
 
 use std::process::Command;
-use std::time::{Duration, Instant};
 
 use common::{TestDir, build, diags_of};
 use rift::json::{self, Json};
@@ -252,10 +251,17 @@ fn a_law_that_never_ends_stops_at_the_step_limit_of_a_case() {
 #[test]
 fn a_law_whose_cases_are_slow_ends_at_the_total_step_limit_without_a_failure() {
     let src = "module m\n\nlaw slow(n: I64)\n{\n  var i = 0\n  while i < 30000 {\n    i = i + 1\n  }\n  return i == 30000\n}\n";
-    let start = Instant::now();
-    let d = found(src);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    let ws = checked(src);
+    let d = diags_of(&ws);
     assert!(d.is_empty(), "{d:#?}");
+    // The 200 cases would take six million steps; the law stops when its cases have
+    // taken `LAW_STEPS`, and the case that passes it stops one step after its limit.
+    let steps = ws.law_steps();
+    eprintln!("{steps} steps");
+    assert!(
+        steps <= rift::store::LAW_STEPS + 1,
+        "the law ran {steps} steps"
+    );
 }
 
 #[test]

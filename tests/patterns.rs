@@ -35,6 +35,20 @@ fn errors(items: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The error codes and messages for `items`, and the exhaustiveness work the check of
+/// `t.f` did: the pattern cells visited and the comparisons made.
+fn errors_and_work(items: &str) -> (Vec<(String, String)>, u64, u64) {
+    let ws = build(&[("t.rift", &module(items))]);
+    let errors = diags_of(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .map(|d| (d.code.to_string(), d.message.clone()))
+        .collect();
+    let work = ws.match_work(ws.lookup("t", "f").unwrap());
+    eprintln!("{} cells, {} comparisons", work.cells(), work.compares());
+    (errors, work.cells(), work.compares())
+}
+
 const SHAPE: &str = "type Shape = union {\n  Dot\n  Circle(I64)\n  Pair(Shape, Shape)\n}\n\n";
 
 #[test]
@@ -188,13 +202,11 @@ fn a_large_match_checks_quickly() {
         items.push_str(&format!("    P.P({}) => {{\n    }}\n", args.join(", ")));
     }
     items.push_str("    _ => {\n    }\n  }\n}\n");
-    let start = std::time::Instant::now();
-    assert!(errors(&items).is_empty());
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(1),
-        "took {:?}",
-        start.elapsed()
-    );
+    let (errors, cells, _) = errors_and_work(&items);
+    assert!(errors.is_empty(), "{errors:?}");
+    // About 800 cells: the search stops at the first value an arm adds. Trying every
+    // combination of the six fields for each arm visits far more.
+    assert!(cells < 10_000, "{cells} cells");
 }
 
 #[test]
@@ -204,13 +216,13 @@ fn a_long_literal_dispatch_checks_quickly() {
         items.push_str(&format!("    \"cmd{i}\" => return {i}\n"));
     }
     items.push_str("    _ => return -1\n  }\n}\n");
-    let start = std::time::Instant::now();
-    assert!(errors(&items).is_empty());
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "took {:?}",
-        start.elapsed()
-    );
+    let (errors, cells, compares) = errors_and_work(&items);
+    assert!(errors.is_empty(), "{errors:?}");
+    // Each arm is compared with every earlier one, 12.5 million comparisons, and only the
+    // rows that can overlap are copied, about 230,000 cells. Copying every earlier row
+    // for each arm visits 25 million cells.
+    assert!(cells < 1_000_000, "{cells} cells");
+    assert!(compares < 13_000_000, "{compares} comparisons");
 }
 
 #[test]
@@ -239,14 +251,14 @@ fn a_match_too_complex_to_check_is_reported_not_hung() {
         items.push_str(&format!("    P.P({}) => {{\n    }}\n", args.join(", ")));
     }
     items.push_str("    _ => {\n    }\n  }\n}\n");
-    let start = std::time::Instant::now();
-    let codes: Vec<String> = errors(&items).into_iter().map(|(c, _)| c).collect();
+    let (errors, cells, compares) = errors_and_work(&items);
+    let codes: Vec<String> = errors.into_iter().map(|(c, _)| c).collect();
     assert_eq!(codes, ["MAT006"]);
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "took {:?}",
-        start.elapsed()
-    );
+    // The budget stops the search: one `match` may visit 20 million cells and make 200
+    // million comparisons (`TOTAL_LIMIT` and `COMPARE_LIMIT` in `src/exhaust.rs`), and
+    // this one passes the limit of one question at about 8.5 million cells.
+    assert!(cells < 21_000_000, "{cells} cells");
+    assert!(compares < 201_000_000, "{compares} comparisons");
 }
 
 #[test]
