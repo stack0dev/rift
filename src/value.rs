@@ -409,20 +409,26 @@ impl Drop for Fields {
 ///
 /// The bound: each level below the first is at most `DROP_FRAME` bytes of stack (the
 /// test `a_drop_at_the_depth_limit_uses_at_most_drop_frame_bytes_a_level` measures it),
-/// so a drop uses at most 40 KB more than a drop of one container. The smallest stack a
-/// drop runs on is 256 KB, the threads of the tests that drop chains five million deep:
-/// machine code leaves 8 MB on its stack for the runtime functions (`RUNTIME_ROOM` in
-/// `native::typed`), both interpreters keep their frames on the heap and drop on the
-/// caller's thread, the daemon's and the checker's threads have 16 MB
-/// (`par::STACK_BYTES`), a main thread has 8 MB, and a test thread 2 MB. 40 KB is less
-/// than a sixth of 256 KB. A balanced tree 64 deep has more nodes than memory can hold,
-/// so only a chain or a lopsided tree reaches the work list.
-pub const DROP_DEPTH: u32 = 64;
+/// so a drop uses at most `DROP_DEPTH * DROP_FRAME` bytes more than a drop of one
+/// container: 40 KB in a release build and 60 KB in a debug build, whose frames are
+/// larger. The smallest stack a drop runs on is 128 KB, the thread of
+/// `review_deep_shared_values_drop_on_small_stack` in `tests/review_thin.rs`; the tests
+/// that drop chains five million deep use 256 KB. Machine code leaves 8 MB on its stack
+/// for the runtime functions (`RUNTIME_ROOM` in `native::typed`), both interpreters keep
+/// their frames on the heap and drop on the caller's thread, the daemon's and the
+/// checker's threads have 16 MB (`par::STACK_BYTES`), a main thread has 8 MB, and a test
+/// thread 2 MB. Both bounds are less than half of 128 KB. A balanced tree 64 deep has
+/// more nodes than memory can hold, and one 20 deep has a million, so in either build
+/// only a chain, a lopsided tree, or (in a debug build) a balanced tree of more than a
+/// million nodes reaches the work list.
+pub const DROP_DEPTH: u32 = if cfg!(debug_assertions) { 20 } else { 64 };
 
 /// The most stack, in bytes, that one level of a drop's recursion uses (`DROP_DEPTH`).
-/// A level of records and cases takes 256 bytes, and of maps, the largest, 576, in a
-/// test build on arm64.
-pub const DROP_FRAME: usize = 640;
+/// Measured in test builds on arm64 on 2026-11-11 at 4cb10d7: in a release build a
+/// level of records and cases takes 256 bytes, and of maps, the largest, 480; in a debug
+/// build a level of records and cases, the largest, takes 2,528, of lists 976, and of
+/// maps 816.
+pub const DROP_FRAME: usize = if cfg!(debug_assertions) { 3072 } else { 640 };
 
 /// The values of a container a drop frees, at `depth` (`DROP_DEPTH`), go to `drop`.
 /// Containers past the limit `L` go on `work`. `L` is `DROP_DEPTH` except in a unit test
