@@ -715,7 +715,7 @@ effects { io }
 /// the live allocations after the first two runs are those after the last two.
 fn no_leak(ws: &Workspace, mode: Native, max_steps: Option<u64>) {
     let main = vm::find_entry(ws, None).unwrap();
-    let mut run = || {
+    let run = || {
         run_entry(ws, main, Vec::new(), mode, max_steps);
     };
     run();

@@ -36,10 +36,13 @@
 //! epilogue calls `rt_drop_slots` on the frame's owned slots. A value of `Unit`, `Bool`,
 //! `Int`, or `F64` holds no pointer, so the code copies and drops it inline, at the
 //! offsets in `value::layout`; any other value goes through the runtime. `TagIs` reads
-//! the tag byte and the case tag inline, and a case with no values is written inline;
-//! every other instruction on records and cases, value comparisons, the `Err` path,
-//! function values, and the take and put instructions of `list_update` and
-//! `map_update` call a runtime function.
+//! the tag byte and the case tag inline, and a case with no values is written inline.
+//! `ListLen` reads a list's length inline, and `ListGet`, `ListSet`, and `ListPush` read
+//! and write a list stored flat inline when its kind byte, reference count, and length
+//! allow, and call a runtime function otherwise; the rules that code relies on are in
+//! the comment before `FnGen::list_header`. Every other instruction on lists, records,
+//! and cases, value comparisons, the `Err` path, function values, and the take and put
+//! instructions of `list_update` and `map_update` call a runtime function.
 //!
 //! Each function value written in a definition (`Func::lambdas`) has code of its own, as
 //! a function does. A call of a function value (`Op::CallValue`) passes and returns

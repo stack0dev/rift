@@ -7,14 +7,15 @@
 //! panic unwinds through machine code: each runtime function catches it, and `run`
 //! raises it again after the code has returned.
 //!
-//! Built-ins, constants, lists, text, records, cases, the `Err` path, function values,
+//! Built-ins, constants, lists (except the inline paths of `ListLen`, `ListGet`,
+//! `ListSet`, and `ListPush`), text, records, cases, the `Err` path, function values,
 //! and the take and put instructions of `list_update` and `map_update` run through
 //! runtime functions that call the same functions the typed interpreter calls
-//! (`vm::call_extern`, `vm::list_item`, `vm::concat`, `vm::compare_text`,
-//! `tir::run::make_list`, `vm::make_record`, `vm::take_field`, `vm::err_made`,
-//! `vm::value_target`, `vm::list_take_at`, and the rest), with the run's workspace,
-//! host, and `Err` path, which the context holds for the length of the call. Owned
-//! values pass to them as the addresses of their slots (`SlotPtr`).
+//! (`vm::call_extern`, `vm::list_item`, `vm::list_set`, `vm::list_push`, `vm::concat`,
+//! `vm::compare_text`, `tir::run::make_list`, `vm::make_record`, `vm::take_field`,
+//! `vm::err_made`, `vm::value_target`, `vm::list_take_at`, and the rest), with the run's
+//! workspace, host, and `Err` path, which the context holds for the length of the call.
+//! Owned values pass to them as the addresses of their slots (`SlotPtr`).
 //!
 //! A call of a function value goes through two of them: `rt_value_target` finds the
 //! value entry of the value's target in `Targets` (or answers zero for a prelude
