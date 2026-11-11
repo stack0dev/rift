@@ -32,14 +32,14 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
 use super::mem::{Stack, TypedEnter};
-use super::typed::TypedCode;
+use super::store::{EntryCode, Tables};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
-use crate::tir::{Builtin, Kind};
+use crate::tir::{Builtin, Func, Kind};
 use crate::value::{Callee, Func as FuncValue, Key, Value, layout};
 use crate::vm::{
     self, ErrorPath, Extern, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES, ValueTarget,
@@ -55,6 +55,16 @@ use crate::vm::{
 /// between runtime calls, when no reference to the context is live, and each runtime
 /// function makes a reference that ends when it returns. The context holds no reference
 /// to the `Machine`; it holds the run's workspace and host, borrowed for the call.
+///
+/// What the code and the runtime functions read beyond the context lives as long as the
+/// call, and no other thread changes it: `run` holds the `EntryCode`, whose `Tables`
+/// hold every batch of the store when the run started (`store.rs`). Tables never change
+/// after they are made; a thread that adds a batch makes new ones. The entry's batch
+/// holds the mapping of the stub and the entry, and every batch its code calls into, at
+/// any depth (`Batch::calls_into`); every value entry in the tables' targets is in one of
+/// the tables' batches. So every instruction the code runs and every site, constant, and
+/// update it names (`batch << 32 | index`, read through `Tables`, which checks the index)
+/// stays mapped and in place until `run` returns.
 pub enum RawContext {}
 
 /// What the code and the runtime functions share during one call.
@@ -85,20 +95,16 @@ pub struct Context<'c> {
 
 /// The part of a `Context` that only the runtime functions and `run` use.
 pub struct Rust<'c> {
-    /// The places where the code can stop or add a frame (`TypedCode::sites`).
-    sites: &'c [Site],
-    /// The constants of `Op::ConstValue` (`TypedCode::values`).
-    values: &'c [Value],
-    /// The field positions of each `Op::UpdateRecord` (`TypedCode::positions`).
-    positions: &'c [Box<[u16]>],
-    /// The value entry of each target of a function value (`TypedCode::targets`).
-    targets: &'c Targets,
+    /// The sites, constants, and record update positions of every batch, and the value
+    /// entry of each target of a function value (see `RawContext`).
+    tables: &'c Tables,
     /// The run's workspace and host, for built-in calls.
     ws: &'c Workspace,
     host: &'c mut dyn Host,
     /// The run's last `Err` path, which `ErrMade` and `ErrPassed` change.
     error_path: &'c mut Option<ErrorPath>,
-    /// How each built-in site runs, found the first time it is called, by site.
+    /// How each prelude function called by name runs, by symbol, found on its first
+    /// call.
     externs: Vec<Option<Extern>>,
     /// How each prelude function called as a function value runs, by symbol, found on
     /// its first call.
@@ -136,70 +142,15 @@ pub struct Outside<'c> {
     pub error_path: &'c mut Option<ErrorPath>,
 }
 
-/// What a context takes from `TypedCode`: the sites, the constants, the field positions
-/// of the record updates, and the value entries of the targets of function values.
-pub type CodeTables<'c> = (&'c [Site], &'c [Value], &'c [Box<[u16]>], &'c Targets);
-
-/// Where the value entry of each target of a function value starts (`typed.rs`): the
-/// code a call of a function value runs, by `Callee`.
-#[derive(Debug, Default)]
-pub struct Targets {
-    /// The address of the value entry of each named function that is a target, by
-    /// symbol, or 0.
-    named: Vec<u64>,
-    /// The index in `lambdas` of function value 0 of each definition that has function
-    /// values, by symbol, or `u32::MAX`. The definition's other function values follow.
-    first: Vec<u32>,
-    lambdas: Vec<u64>,
-}
-
-impl Targets {
-    /// Adds the value entry at `address` of named function `symbol`.
-    pub fn add_named(&mut self, symbol: SymbolId, address: u64) {
-        let i = symbol as usize;
-        if self.named.len() <= i {
-            self.named.resize(i + 1, 0);
-        }
-        self.named[i] = address;
-    }
-
-    /// Adds the value entries of the function values of definition `owner`, in the order
-    /// of `Func::lambdas`. A function value without one has address 0.
-    pub fn add_lambdas(&mut self, owner: SymbolId, addresses: impl IntoIterator<Item = u64>) {
-        let i = owner as usize;
-        if self.first.len() <= i {
-            self.first.resize(i + 1, u32::MAX);
-        }
-        self.first[i] = self.lambdas.len() as u32;
-        self.lambdas.extend(addresses);
-    }
-
-    /// The address of the value entry of `callee`, when it has one.
-    fn address(&self, callee: Callee) -> Option<u64> {
-        let at = match callee {
-            Callee::Named(func) => self.named.get(func as usize).copied(),
-            Callee::Lambda { owner, index } => {
-                let first = *self.first.get(owner as usize)?;
-                if first == u32::MAX {
-                    return None;
-                }
-                self.lambdas.get(first as usize + index as usize).copied()
-            }
-        };
-        at.filter(|&a| a != 0)
-    }
-}
-
 impl<'c> Context<'c> {
     pub fn new(
         args: [u64; 16],
         steps_left: u64,
         calls_left: u64,
-        code: CodeTables<'c>,
+        tables: &'c Tables,
         max_steps: u64,
         outside: Outside<'c>,
     ) -> Context<'c> {
-        let (sites, values, positions, targets) = code;
         Context {
             args,
             result_address: 0,
@@ -211,10 +162,7 @@ impl<'c> Context<'c> {
             operands: [0; 2],
             entries: 0,
             rust: Rust {
-                sites,
-                values,
-                positions,
-                targets,
+                tables,
                 ws: outside.ws,
                 host: outside.host,
                 error_path: outside.error_path,
@@ -350,7 +298,7 @@ unsafe fn with_context<R>(raw: *mut RawContext, f: impl FnOnce(&mut Context) -> 
 impl Context<'_> {
     /// Records `message` as the error of the instruction at `site`, with its frame.
     fn stop_at(&mut self, site: u64, message: String) {
-        let s = &self.rust.sites[site as usize];
+        let s = self.rust.tables.site(site);
         let mut stop = Stopped::new(message, false);
         stop.push((s.func, s.span));
         self.rust.stop = Some(stop);
@@ -363,7 +311,7 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
     // SAFETY: the code passes the pointer it was entered with (see `RawContext`).
     unsafe {
         with_context(raw, |cx| {
-            let s = &cx.rust.sites[site as usize];
+            let s = cx.rust.tables.site(site);
             let [a, b] = cx.operands.map(|w| w as i64);
             let (message, past_limit) = match &s.kind {
                 SiteKind::Steps => {
@@ -428,7 +376,7 @@ unsafe extern "C" fn rt_frame(raw: *mut RawContext, site: u64) {
     // SAFETY: as in `rt_stop`.
     unsafe {
         with_context(raw, |cx| {
-            let s = &cx.rust.sites[site as usize];
+            let s = cx.rust.tables.site(site);
             // After a panic there is no stop; the code returns all the same.
             if let Some(stop) = &mut cx.rust.stop {
                 stop.push((s.func, s.span));
@@ -607,11 +555,11 @@ unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
     done.is_none() as u64
 }
 
-/// Writes a copy of constant `index` (`TypedCode::values`) to `out`. Returns 0, or 1
+/// Writes a copy of constant `index` (`Tables::value`) to `out`. Returns 0, or 1
 /// after a panic.
 unsafe extern "C" fn rt_const(raw: *mut RawContext, index: u64, out: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`.
-    let done = unsafe { with_context(raw, |cx| out.put(cx.rust.values[index as usize].clone())) };
+    let done = unsafe { with_context(raw, |cx| out.put(cx.rust.tables.value(index).clone())) };
     done.is_none() as u64
 }
 
@@ -630,16 +578,17 @@ unsafe extern "C" fn rt_extern(
     // a slot apart from them or the first of them, which is `Unit` once they are taken.
     let r = unsafe {
         with_context(raw, |cx| {
-            let sites = cx.rust.sites;
-            let SiteKind::Extern { func, types } = &sites[site as usize].kind else {
+            let tables = cx.rust.tables;
+            let SiteKind::Extern { func, types } = &tables.site(site).kind else {
                 unreachable!("site {site} is a built-in call");
             };
-            if cx.rust.externs.is_empty() {
-                cx.rust.externs.resize(sites.len(), None);
+            let externs = &mut cx.rust.externs;
+            if externs.len() <= *func as usize {
+                externs.resize(*func as usize + 1, None);
             }
             let ws = cx.rust.ws;
-            let kind = *cx.rust.externs[site as usize]
-                .get_or_insert_with(|| vm::resolve_extern(ws, *func));
+            let kind =
+                *externs[*func as usize].get_or_insert_with(|| vm::resolve_extern(ws, *func));
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
             let r = vm::call_extern(ws, *func, kind, values, types, &mut *cx.rust.host);
@@ -831,7 +780,7 @@ unsafe extern "C" fn rt_take_field(
 }
 
 /// Takes the record at `base` and the `count` values from `values`, writes each value at
-/// its field in update `update`'s positions (`TypedCode::positions`), and writes the
+/// its field in update `update`'s positions (`Tables::positions`), and writes the
 /// record to `out` (`vm::update_record`). Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_update_record(
     raw: *mut RawContext,
@@ -845,7 +794,7 @@ unsafe extern "C" fn rt_update_record(
     // slots from `values`, and `out` is apart from both.
     let done = unsafe {
         with_context(raw, |cx| {
-            let positions = &cx.rust.positions[update as usize];
+            let positions = cx.rust.tables.positions(update);
             let base = base.take();
             let values = (0..count as usize).map(|i| values.at(i).take());
             out.put(vm::update_record(base, values, positions));
@@ -887,7 +836,7 @@ unsafe extern "C" fn rt_err_made(raw: *mut RawContext, site: u64, err: SlotPtr) 
     // SAFETY: as in `rt_dup`.
     let done = unsafe {
         with_context(raw, |cx| {
-            let s = &cx.rust.sites[site as usize];
+            let s = cx.rust.tables.site(site);
             vm::err_made(cx.rust.error_path, err.borrow(), (s.func, s.span));
         })
     };
@@ -900,7 +849,7 @@ unsafe extern "C" fn rt_err_passed(raw: *mut RawContext, site: u64, err: SlotPtr
     // SAFETY: as in `rt_dup`.
     let done = unsafe {
         with_context(raw, |cx| {
-            let s = &cx.rust.sites[site as usize];
+            let s = cx.rust.tables.site(site);
             vm::err_passed(cx.rust.error_path, err.borrow(), (s.func, s.span));
         })
     };
@@ -970,9 +919,7 @@ unsafe extern "C" fn rt_value_target(raw: *mut RawContext, f: SlotPtr) -> Out {
             let f = func_value(f.borrow());
             match vm::value_target(cx.rust.ws, f) {
                 ValueTarget::Extern(_) => 0,
-                ValueTarget::Body(callee) => cx
-                    .rust
-                    .targets
+                ValueTarget::Body(callee) => (cx.rust.tables.targets)
                     .address(callee)
                     .unwrap_or_else(|| no_typed_target(cx.rust.ws, callee)),
             }
@@ -1339,16 +1286,15 @@ unsafe fn call(enter: TypedEnter, at: *const u8, cx: &mut Context, stack: &mut S
     unsafe { enter(raw, at, stack.top()) }
 }
 
-/// Calls function `entry.0` of `code`, or for `entry.1` `Some(k)` line `k` of the graph
-/// of tests whose first function `entry.0` is, with `args`, one value per parameter, on
+/// Calls the code of `code`, whose form is `f`, with `args`, one value per parameter, on
 /// `stack`, and returns the result. The function takes each owned argument and leaves
 /// `Unit` in its place. The caller has counted the step of this call and checked its
 /// nesting, as for the typed interpreter (`tir::run::Interpreter::call`); the counters
 /// carry in and back out the same way. `entries` grows by the calls that entered a graph
 /// of number functions from a function whose graph holds owned values.
 pub fn run<'c>(
-    code: &'c TypedCode,
-    (entry, line): (SymbolId, Option<u32>),
+    code: &'c EntryCode,
+    f: &Func,
     args: &mut [Value],
     stack: &mut Stack,
     counters: &mut Counters,
@@ -1359,14 +1305,13 @@ pub fn run<'c>(
         stack.size() >= code.stack_size(),
         "the stack is smaller than the code needs"
     );
-    let (f, address) = code.func(entry, line);
     assert_eq!(f.params.len(), args.len(), "one argument per parameter");
     let mut regs = [0u64; 16];
     let (mut x, mut d) = (0, 8);
     // The code takes an owned argument through its address (see `SlotPtr`).
     let first = args.as_mut_ptr();
-    for (i, (&kind, v)) in f.params.iter().zip(args.iter()).enumerate() {
-        match kind {
+    for (i, (&p, v)) in f.params.iter().zip(args.iter()).enumerate() {
+        match f.kind(p) {
             Kind::Unit => {}
             Kind::F64 => {
                 regs[d] = word(v);
@@ -1387,22 +1332,19 @@ pub fn run<'c>(
         regs,
         counters.max_steps - counters.steps,
         MAX_FRAMES.saturating_sub(counters.depth) as u64,
-        (
-            code.sites(),
-            code.values(),
-            code.positions(),
-            code.targets(),
-        ),
+        &code.tables,
         counters.max_steps,
         outside,
     );
     cx.result_address = &mut result as *mut Value as u64;
-    // SAFETY: `TypedCode::build` generated the stub and the function, `code` keeps their
-    // mapping alive for the call, and the stack holds at least `code.stack_size()`
-    // bytes, checked above. The addresses of owned arguments and of the result are of
-    // `Value`s this function holds and does not use until the call returns, as
-    // `SlotPtr` requires: `result` is `Unit`, and each argument is the caller's.
-    let stopped = unsafe { call(code.enter(), address, &mut cx, stack) };
+    // SAFETY: `typed.rs` generated the stub and the function, `code` keeps their mapping
+    // and every mapping the code can reach alive for the call (see `RawContext`), and
+    // the stack holds at least `code.stack_size()` bytes, checked above. The addresses
+    // of owned arguments and of the result are of `Value`s this function holds and does
+    // not use until the call returns, as `SlotPtr` requires: `result` is `Unit`, and each
+    // argument is the caller's.
+    let at = code.address as *const u8;
+    let stopped = unsafe { call(code.batch.enter(), at, &mut cx, stack) };
     *entries += cx.entries;
     if let Some(payload) = cx.rust.panic.take() {
         resume_unwind(payload);
@@ -1443,12 +1385,6 @@ mod tests {
         (ws, crate::host::LiveHost::new(std::io::sink(), false), None)
     }
 
-    static NO_TARGETS: Targets = Targets {
-        named: Vec::new(),
-        first: Vec::new(),
-        lambdas: Vec::new(),
-    };
-
     /// A context with no sites, no constants, no record updates, and no value entries.
     fn context<'c>(
         args: [u64; 16],
@@ -1458,11 +1394,12 @@ mod tests {
         host: &'c mut dyn Host,
         error_path: &'c mut Option<ErrorPath>,
     ) -> Context<'c> {
+        static NO_TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();
         Context::new(
             args,
             steps_left,
             calls_left,
-            (&[], &[], &[], &NO_TARGETS),
+            NO_TABLES.get_or_init(Tables::default),
             0,
             Outside {
                 ws,
@@ -1598,7 +1535,8 @@ mod tests {
     #[test]
     fn a_stop_drops_the_owned_slots_of_a_frame_on_a_stack_full_of_old_bytes() {
         let f = holds_four_over_a_step();
-        let code = TypedCode::build(&[&f], &[], false).unwrap();
+        let code = super::super::typed::TypedCode::build(&[&f], &[], false).unwrap();
+        let entry = code.entry(0, None);
         let mut stack = Stack::new(code.stack_size()).unwrap();
         // Writes all ones over the 64 KB below `sp`, as old frames leave bytes behind.
         let (mem, start) = with_stub(|a| {
@@ -1631,8 +1569,8 @@ mod tests {
                 error_path: &mut path,
             };
             let r = super::run(
-                &code,
-                (0, None),
+                &entry,
+                &f,
                 &mut args,
                 &mut stack,
                 &mut counters,
@@ -1657,8 +1595,8 @@ mod tests {
             error_path: &mut path,
         };
         let r = super::run(
-            &code,
-            (0, None),
+            &entry,
+            &f,
             &mut args,
             &mut stack,
             &mut counters,

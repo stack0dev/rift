@@ -52,16 +52,53 @@ fn page_size() -> usize {
 impl ExecMem {
     /// Copies `words` into new executable memory. `None` when there is no code or the
     /// system gives no executable memory.
+    #[cfg(test)]
     pub fn new(words: &[u32]) -> Option<ExecMem> {
+        ExecMem::linked(words, &[])
+    }
+
+    /// Copies `words` into new executable memory, then writes a `bl` to the target at
+    /// each word of `far` that holds a `bl` to a veneer, when the target is within the
+    /// reach of `bl` (128 MB) from that word. Each target is the address of code in
+    /// another mapping. A call left to its veneer reaches the same code.
+    pub fn linked(words: &[u32], far: &[(usize, u64)]) -> Option<ExecMem> {
         #[cfg(test)]
         if tests::refuse_mapping() {
             return None;
         }
-        ExecMem::with_method(words, Method::Protect)
-            .or_else(|| ExecMem::with_method(words, Method::MapJit))
+        ExecMem::with_method(words, far, Method::Protect)
+            .or_else(|| ExecMem::with_method(words, far, Method::MapJit))
     }
 
-    fn with_method(words: &[u32], method: Method) -> Option<ExecMem> {
+    /// The direct `bl` from word `at` of code mapped at `base` to `target`, when it is in
+    /// reach.
+    fn direct_bl(base: usize, at: usize, target: u64) -> Option<u32> {
+        #[cfg(test)]
+        if tests::keeps_veneers() {
+            return None;
+        }
+        let from = (base + 4 * at) as i64;
+        let delta = (target as i64).checked_sub(from)?;
+        let words = delta / 4;
+        let limit = 1i64 << 25;
+        (delta % 4 == 0 && (-limit..limit).contains(&words))
+            .then_some(0x9400_0000 | (words as u32 & 0x03FF_FFFF))
+    }
+
+    /// The words to copy into a mapping at `base`: `words`, with the calls of `far` in
+    /// reach written as direct calls.
+    fn patched(words: &[u32], far: &[(usize, u64)], base: usize) -> Vec<u32> {
+        let mut out = words.to_vec();
+        for &(at, target) in far {
+            debug_assert_eq!(out[at] & 0xFC00_0000, 0x9400_0000, "word {at} is a `bl`");
+            if let Some(w) = ExecMem::direct_bl(base, at, target) {
+                out[at] = w;
+            }
+        }
+        out
+    }
+
+    fn with_method(words: &[u32], far: &[(usize, u64)], method: Method) -> Option<ExecMem> {
         if words.is_empty() {
             return None;
         }
@@ -92,6 +129,13 @@ impl ExecMem {
             len,
             words: words.len(),
         };
+        let patched;
+        let words = if far.is_empty() {
+            words
+        } else {
+            patched = ExecMem::patched(words, far, ptr as usize);
+            &patched[..]
+        };
         match method {
             Method::Protect => {
                 // SAFETY: the mapping is `len >= bytes` bytes, read-write, and owned by
@@ -121,6 +165,11 @@ impl ExecMem {
         // SAFETY: the range is inside the mapping, which holds the new code.
         unsafe { sys_icache_invalidate(ptr, bytes) };
         Some(mem)
+    }
+
+    /// The bytes the mapping takes.
+    pub fn len(&self) -> usize {
+        self.len
     }
 
     /// The address of word `word` of the code.
@@ -239,6 +288,29 @@ pub(crate) mod tests {
         Reset
     }
 
+    thread_local! {
+        /// Whether `ExecMem::linked` leaves every call between mappings to its veneer.
+        static KEEP_VENEERS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Makes `ExecMem::linked` leave every call between mappings to its veneer on this
+    /// thread, as for a target out of the reach of `bl`, until the returned value is
+    /// dropped.
+    pub(crate) fn keep_veneers() -> impl Drop {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                KEEP_VENEERS.set(false);
+            }
+        }
+        KEEP_VENEERS.set(true);
+        Reset
+    }
+
+    pub(super) fn keeps_veneers() -> bool {
+        KEEP_VENEERS.get()
+    }
+
     /// Whether `ExecMem::new` refuses this mapping, and counts it when it does not.
     pub(super) fn refuse_mapping() -> bool {
         match MAPPINGS_LEFT.get() {
@@ -289,7 +361,7 @@ pub(crate) mod tests {
     #[test]
     fn a_function_that_returns_a_constant_runs_with_each_method() {
         for method in [Method::Protect, Method::MapJit] {
-            let mem = ExecMem::with_method(&forty_two(), method)
+            let mem = ExecMem::with_method(&forty_two(), &[], method)
                 .unwrap_or_else(|| panic!("no executable memory with {method:?}"));
             let exit = call(&mem, 0, &mut [], 7);
             assert_eq!(exit, Exit { pc: 42, steps: 7 });
@@ -299,7 +371,30 @@ pub(crate) mod tests {
     /// `new` tries `mprotect` first, so this is the method it uses here.
     #[test]
     fn mprotect_gives_executable_memory() {
-        assert!(ExecMem::with_method(&forty_two(), Method::Protect).is_some());
+        assert!(ExecMem::with_method(&forty_two(), &[], Method::Protect).is_some());
+    }
+
+    // `bl .+8`, `bl .-0x8000000`, and `bl .+0x7fffffc` from `clang -c` and `otool -t`.
+    #[test]
+    fn a_call_in_reach_becomes_a_direct_bl_and_one_out_of_reach_stays() {
+        let base = 0x1_0000_0000;
+        assert_eq!(
+            ExecMem::direct_bl(base, 2, base as u64 + 16),
+            Some(0x94000002)
+        );
+        let at = base + 4 * 3;
+        assert_eq!(
+            ExecMem::direct_bl(base, 3, at as u64 - 0x800_0000),
+            Some(0x96000000)
+        );
+        assert_eq!(
+            ExecMem::direct_bl(base, 3, at as u64 + 0x7FF_FFFC),
+            Some(0x95ffffff)
+        );
+        assert_eq!(ExecMem::direct_bl(base, 3, at as u64 + 0x800_0000), None);
+        assert_eq!(ExecMem::direct_bl(base, 3, at as u64 - 0x800_0004), None);
+        let _keep = keep_veneers();
+        assert_eq!(ExecMem::direct_bl(base, 2, base as u64 + 16), None);
     }
 
     #[test]

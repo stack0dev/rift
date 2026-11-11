@@ -256,7 +256,7 @@ fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
         assert_eq!(run(&ws, wide, 10), "Int(35)");
         // One more for `wide`; `caller` and `step` were decided with `probe`.
         assert_eq!(ws.typed_decisions(), 2, "{mode:?}");
-        let builds = ws.typed_code_builds();
+        let builds = ws.code_batches();
         // In `typed` mode: the code of the graphs of `probe` and `wide`.
         assert_eq!(builds, 2 * u64::from(mode == Native::Typed), "{mode:?}");
         for n in 0..1000 {
@@ -266,7 +266,7 @@ fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
             assert_eq!(run(&ws, wide, n), format!("Int({})", 3 * n + 5));
         }
         assert_eq!(ws.typed_decisions(), 2, "{mode:?}");
-        assert_eq!(ws.typed_code_builds(), builds, "{mode:?}");
+        assert_eq!(ws.code_batches(), builds, "{mode:?}");
 
         // An edit of `helper` drops every answer decided from it, once.
         replace(&mut ws, "helper", "return n + 1", "return n + 2");
@@ -277,6 +277,6 @@ fn a_thousand_runs_of_one_entry_decide_its_graph_once() {
         }
         // `probe` and `wide` are each decided again, once.
         assert_eq!(ws.typed_decisions(), 4, "{mode:?}");
-        assert_eq!(ws.typed_code_builds(), 2 * builds, "{mode:?}");
+        assert_eq!(ws.code_batches(), 2 * builds, "{mode:?}");
     }
 }

@@ -639,16 +639,16 @@ fn two_runs_of_the_same_program_build_its_code_once() {
         "{FIB}\nfunction probe(n: I64) -> I64 {{\n  return fib(n)\n}}\n"
     ));
     let ws = workspace(&[("t.rift", &src)]);
-    assert_eq!(ws.typed_code_builds(), 0);
+    assert_eq!(ws.code_batches(), 0);
     typed_run(&ws, "probe", vec![Value::Int(10)]);
-    assert_eq!(ws.typed_code_builds(), 1);
+    assert_eq!(ws.code_batches(), 1);
     typed_run(&ws, "probe", vec![Value::Int(12)]);
-    assert_eq!(ws.typed_code_builds(), 1);
+    assert_eq!(ws.code_batches(), 1);
     // Many short runs, as examples make, build nothing more.
     for n in 0..200 {
         typed_run(&ws, "probe", vec![Value::Int(n % 20)]);
     }
-    assert_eq!(ws.typed_code_builds(), 1);
+    assert_eq!(ws.code_batches(), 1);
 }
 
 #[test]
@@ -670,17 +670,17 @@ function probe(n: I64) -> I64 {
     let mut ws = workspace(&[("t.rift", &src)]);
     let o = agree_entry(M, &ws, "probe", &[Value::Int(41)], None);
     assert_eq!(o.result, Ok("Int(84)".into()));
-    assert_eq!(ws.typed_code_builds(), 1);
+    assert_eq!(ws.code_batches(), 1);
     let helper = ws.lookup("t", "helper").unwrap();
     // The signature stays, so the caller's typed form stays; only the callee changes.
     let text = ws.def_text(helper).replace("return n + 1", "return n + 2");
     ws.replace_def(helper, text);
     let o = agree_entry(M, &ws, "probe", &[Value::Int(41)], None);
     assert_eq!(o.result, Ok("Int(86)".into()));
-    assert_eq!(ws.typed_code_builds(), 2);
+    assert_eq!(ws.code_batches(), 2);
     let o = agree_entry(M, &ws, "probe", &[Value::Int(1)], None);
     assert_eq!(o.result, Ok("Int(6)".into()));
-    assert_eq!(ws.typed_code_builds(), 2);
+    assert_eq!(ws.code_batches(), 2);
 }
 
 #[test]
@@ -717,7 +717,7 @@ requires low <= high
     } else {
         0
     };
-    assert_eq!(ws.typed_code_builds(), builds);
+    assert_eq!(ws.code_batches(), builds);
 }
 
 // Machine code for `I32`, `U8`, `U32`, and `U64` (plan 050).

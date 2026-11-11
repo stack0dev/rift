@@ -81,7 +81,7 @@ pub enum Native {
     /// The typed interpreter (`tir::run`) runs the whole program in the typed form. It
     /// is the reference for machine code built from the typed form.
     Tir,
-    /// As `Tir`, with every call graph that has machine code (`native::TypedCode`) run
+    /// As `Tir`, with every call graph that has machine code (`native::CodeStore`) run
     /// as machine code. Where the platform has no native code, this is `Tir`.
     Typed,
 }
@@ -1210,20 +1210,21 @@ fn machine_stop(s: native::Stopped) -> tir::run::Stop {
     }
 }
 
-/// The machine code for a call in the graph of `answer`, with a stack large enough for
-/// it, or `None` when the call runs in the typed interpreter: the mode is not `typed`, or
-/// the graph has no machine code. The workspace keeps the code.
-fn machine_code<'w, 's>(
-    ws: &'w Workspace,
+/// The machine code for a call that starts at `start`, with a stack large enough for it,
+/// or `None` when the call runs in the typed interpreter: the mode is not `typed`, or the
+/// graph has no machine code. The workspace keeps the code.
+fn machine_code<'s>(
+    ws: &Workspace,
     machine: bool,
     stack: &'s mut native::RunStack,
-    answer: &'w tir::Answer,
-) -> Option<(&'w native::TypedCode, &'s mut native::Stack)> {
+    start: &tir::Start,
+) -> Option<(native::EntryCode, &'s mut native::Stack)> {
     if !machine {
         return None;
     }
-    let code = ws.graph_code(answer)?;
-    Some((code, stack.get(code.stack_size())?))
+    let code = ws.machine_code(start)?;
+    let stack = stack.get(code.stack_size())?;
+    Some((code, stack))
 }
 
 /// Runs `entry` with `args`. The workspace must have no errors.
@@ -1830,7 +1831,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         } else {
             *owned_entries += 1;
         }
-        let outcome = match machine_code(ws, *machine, stack, start.answer) {
+        let outcome = match machine_code(ws, *machine, stack, &start) {
             Some((code, stack)) => {
                 if number_graph {
                     *machine_entries += 1;
@@ -1845,8 +1846,8 @@ impl<'w, 'h> Machine<'w, 'h> {
                     error_path: &mut self.error_path,
                 };
                 let r = native::run_typed(
-                    code,
-                    (start.func.symbol, start.line),
+                    &code,
+                    start.func,
                     &mut args,
                     stack,
                     &mut counters,
@@ -1867,8 +1868,8 @@ impl<'w, 'h> Machine<'w, 'h> {
                                 words: &[u64],
                                 counters: &mut tir::run::Counters,
                                 host: &mut dyn Host| {
-                    let (code, stack) =
-                        machine_code(ws, *machine, stack, numbers.answer(g.symbol))?;
+                    let start = tir::Start::of(numbers.answer(g.symbol), g);
+                    let (code, stack) = machine_code(ws, *machine, stack, &start)?;
                     *machine_entries += 1;
                     values.clear();
                     let kinds = g.params.iter().map(|&p| g.kind(p));
@@ -1883,8 +1884,8 @@ impl<'w, 'h> Machine<'w, 'h> {
                         error_path: &mut no_path,
                     };
                     let r = native::run_typed(
-                        code,
-                        (g.symbol, None),
+                        &code,
+                        g,
                         &mut values,
                         stack,
                         counters,

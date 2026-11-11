@@ -426,7 +426,7 @@ fn tested(ws: &Workspace) -> u64 {
 }
 
 #[test]
-fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_each_graph_once() {
+fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_one_batch_of_code() {
     let mut programs = example_programs();
     programs.push(("EXAMPLES".into(), one(EXAMPLES)));
     programs.push(("LAWS".into(), one(LAWS)));
@@ -436,17 +436,32 @@ fn a_check_of_each_example_program_in_typed_mode_builds_no_bytecode_and_each_gra
             assert_eq!(ws.chunk_builds(), 0, "{name} in {native:?}");
             let machine =
                 native == Native::Typed && cfg!(all(target_arch = "aarch64", target_os = "macos"));
-            let builds = if machine { tested(&ws) } else { 0 };
-            assert_eq!(ws.typed_code_builds(), builds, "{name} in {native:?}");
+            // The check generates the code of every test it runs in one batch.
+            let builds = u64::from(machine && tested(&ws) > 0);
+            assert_eq!(ws.code_batches(), builds, "{name} in {native:?}");
             if machine {
-                // Each graph of tests has machine code, which the check built once.
+                // Each line of each definition's tests, and each law's body, has machine
+                // code, which the check generated.
+                let numbers = rift::tir::Qualified::new(&ws);
                 for id in 0..ws.headers.len() as rift::check::SymbolId {
-                    if has_tests(&ws, id) {
-                        let answer = ws.tests_answer(id).unwrap();
-                        assert!(ws.graph_code(answer).is_some(), "{name}");
+                    if !has_tests(&ws, id) {
+                        continue;
+                    }
+                    let parts = ws.tests(id).unwrap().parts().count() as u32;
+                    let law = !matches!(
+                        ws.defs[id as usize]
+                            .as_ref()
+                            .and_then(|d| d.parsed.as_ref())
+                            .map(|d| &d.kind),
+                        Some(rift::ast::DefKind::Function(_))
+                    );
+                    let lines = (0..parts).map(Some).chain(law.then_some(None));
+                    for line in lines {
+                        let start = numbers.tests_entry(id, line).unwrap();
+                        assert!(ws.machine_code(&start).is_some(), "{name}");
                     }
                 }
-                assert_eq!(ws.typed_code_builds(), builds, "{name}");
+                assert_eq!(ws.code_batches(), builds, "{name}");
             }
         }
     }

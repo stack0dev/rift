@@ -284,13 +284,13 @@ pub struct Workspace {
     /// mode and dropped with the typed form.
     tests: Vec<OnceLock<Result<tir::Tests, String>>>,
     /// What runs decided from the typed forms about each function's call graph, with
-    /// the graph's machine code and its code for the typed interpreter. `drop_code`
-    /// drops what depended on a typed form it drops.
+    /// the graph's code for the typed interpreter. `drop_code` drops what depended on a
+    /// typed form it drops.
     answers: tir::Answers,
-    /// How many times `typed_code` built a graph's code.
-    typed_code_builds: AtomicU64,
-    /// How many functions those builds generated (`functions_compiled`).
-    functions_compiled: AtomicU64,
+    /// The machine code of every function and every definition's tests that a run
+    /// needed, each generated once. `drop_code` drops the code of a typed form it drops
+    /// and of everything that names it.
+    machine: native::CodeStore,
     /// How many times a definition's bytecode was compiled (`shared_chunk`).
     chunk_builds: AtomicU64,
     /// Definitions that have at least one diagnostic, so finding errors does not scan
@@ -437,8 +437,7 @@ impl Workspace {
             typed: Vec::new(),
             tests: Vec::new(),
             answers: tir::Answers::default(),
-            typed_code_builds: AtomicU64::new(0),
-            functions_compiled: AtomicU64::new(0),
+            machine: native::CodeStore::default(),
             chunk_builds: AtomicU64::new(0),
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
@@ -1027,13 +1026,15 @@ impl Workspace {
     }
 
     /// Drops the bytecode, the typed form, and the typed forms of the tests of a
-    /// definition, to be built again on next use, and every answer about a call graph
-    /// decided from that typed form.
+    /// definition, to be built again on next use, every answer about a call graph
+    /// decided from that typed form, and the machine code generated from it and from
+    /// what calls it (`native::CodeStore::forget`).
     fn drop_code(&mut self, id: SymbolId) {
         self.code[id as usize] = OnceLock::new();
         self.typed[id as usize] = OnceLock::new();
         self.tests[id as usize] = OnceLock::new();
         self.answers.forget(id);
+        self.machine.forget(id);
     }
 
     /// The typed form of a function with a body or of a law (`tir::lower`), built on first
@@ -1080,45 +1081,42 @@ impl Workspace {
         self.answers.get_tests(self, id)
     }
 
-    /// The machine code of the call graph of number function `entry`, built the first
-    /// time a run asks and kept with its answer (`typed_answer`). `None` when `entry`
-    /// does not qualify or its graph has no machine code (`native::TypedCode::build`).
-    pub fn typed_code(&self, entry: SymbolId) -> Option<&native::TypedCode> {
-        self.graph_code(self.typed_answer(entry)?)
-    }
-
-    /// The machine code of the graph of `answer`, a function's or a definition's tests',
-    /// built the first time a run asks and kept with the answer. `None` when the graph
-    /// does not qualify or has no machine code.
-    pub fn graph_code<'w>(&'w self, answer: &'w tir::Answer) -> Option<&'w native::TypedCode> {
-        if !answer.qualifies() {
+    /// The machine code where `start` runs, generated now with everything it can reach
+    /// that has none yet, when it has none. `None` when the graph does not qualify or
+    /// has no machine code.
+    pub fn machine_code(&self, start: &tir::Start) -> Option<native::EntryCode> {
+        if !start.answer.qualifies() {
             return None;
         }
-        answer.code(|| {
-            self.typed_code_builds.fetch_add(1, Ordering::Relaxed);
-            let functions = answer.graph(self).len() as u64;
-            self.functions_compiled
-                .fetch_add(functions, Ordering::Relaxed);
-            let lines = answer.lines(self);
-            let lines_numbers = answer.lines_hold_only_numbers();
-            native::TypedCode::build(&answer.funcs(self), &lines, lines_numbers)
-        })
-    }
-
-    /// How many times this workspace built the machine code of a call graph.
-    pub fn typed_code_builds(&self) -> u64 {
-        self.typed_code_builds.load(Ordering::Relaxed)
+        // A line's form has its definition's symbol.
+        let symbol = start.func.symbol;
+        let unit = match start.line {
+            Some(_) => native::Unit::Tests(symbol),
+            None => native::Unit::Func(symbol),
+        };
+        self.machine.entry(self, unit, start.line)
     }
 
     /// How many batches of machine code this workspace generated.
     pub fn code_batches(&self) -> u64 {
-        self.typed_code_builds()
+        self.machine.code_batches()
     }
 
     /// How many times this workspace generated the machine code of a function: each
     /// function counts each time its code is generated.
     pub fn functions_compiled(&self) -> u64 {
-        self.functions_compiled.load(Ordering::Relaxed)
+        self.machine.functions_compiled()
+    }
+
+    /// How many times the bound on mapped code dropped all machine code
+    /// (`native::CodeStore::forget`).
+    pub fn code_drops(&self) -> u64 {
+        self.machine.code_drops()
+    }
+
+    /// The bytes of machine code mapped, and the bytes of the code still valid.
+    pub fn code_bytes(&self) -> (usize, usize) {
+        self.machine.code_bytes()
     }
 
     /// How many times this workspace compiled the bytecode of a definition.
@@ -1510,6 +1508,9 @@ impl Workspace {
             }
             runs.push((id, key, first, n, law));
         }
+        if self.examples_native == vm::Native::Typed {
+            self.prepare_tests_code(&runs);
+        }
         let results = {
             let ws = &*self;
             par_map(&runs, self.threads, |_, &(id, key, first, n, law)| {
@@ -1536,6 +1537,30 @@ impl Workspace {
             self.index_diags(id);
         }
         changed
+    }
+
+    /// Generates the machine code of every test of `runs` (`run_examples`) in one batch,
+    /// before they run: the lines of each definition's tests, and each law's body. The
+    /// answers, and with them the typed forms, are decided on the check's threads first.
+    fn prepare_tests_code(&self, runs: &[(SymbolId, u64, usize, usize, bool)]) {
+        let units: Vec<Vec<native::Unit>> =
+            par_map(runs, self.threads, |_, &(id, _, _, n, law)| {
+                let Some(answer) = self.tests_answer(id) else {
+                    return Vec::new();
+                };
+                if !answer.qualifies() {
+                    return Vec::new();
+                }
+                let mut units = Vec::with_capacity(2);
+                if n > 0 {
+                    units.push(native::Unit::Tests(id));
+                }
+                if law {
+                    units.push(native::Unit::Func(id));
+                }
+                units
+            });
+        self.machine.prepare(self, &units.concat());
     }
 
     /// A hash of the definitions `id` can reach through what they name, `id` included, or

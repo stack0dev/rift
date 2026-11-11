@@ -59,6 +59,8 @@ mod num;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod regs;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod store;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod typed;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod typed_rt;
@@ -68,12 +70,14 @@ pub use mem::Stack;
 #[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
 pub(crate) use mem::tests::limit_mappings;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub use store::{CodeStore, EntryCode, Unit};
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use typed::TypedCode;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub use typed_rt::{Outside, Stopped, run as run_typed};
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-pub use none::{Outside, Stack, Stopped, TypedCode, run_typed};
+pub use none::{CodeStore, EntryCode, Outside, Stack, Stopped, TypedCode, Unit, run_typed};
 
 /// No native code on this platform: the typed interpreter runs every typed function.
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
@@ -132,9 +136,62 @@ mod none {
         }
     }
 
+    /// What a unit of code would be: no unit has code on this platform.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Unit {
+        Func(crate::check::SymbolId),
+        Tests(crate::check::SymbolId),
+    }
+
+    /// Never built.
+    pub struct EntryCode {
+        never: std::convert::Infallible,
+    }
+
+    impl EntryCode {
+        pub fn stack_size(&self) -> usize {
+            match self.never {}
+        }
+    }
+
+    /// The machine code of a workspace, which is always empty here.
+    #[derive(Default)]
+    pub struct CodeStore;
+
+    impl CodeStore {
+        pub fn functions_compiled(&self) -> u64 {
+            0
+        }
+
+        pub fn code_batches(&self) -> u64 {
+            0
+        }
+
+        pub fn code_drops(&self) -> u64 {
+            0
+        }
+
+        pub fn code_bytes(&self) -> (usize, usize) {
+            (0, 0)
+        }
+
+        pub fn entry(
+            &self,
+            _ws: &crate::store::Workspace,
+            _unit: Unit,
+            _line: Option<u32>,
+        ) -> Option<EntryCode> {
+            None
+        }
+
+        pub fn prepare(&self, _ws: &crate::store::Workspace, _units: &[Unit]) {}
+
+        pub fn forget(&mut self, _id: crate::check::SymbolId) {}
+    }
+
     pub fn run_typed(
-        code: &TypedCode,
-        _entry: (crate::check::SymbolId, Option<u32>),
+        code: &EntryCode,
+        _func: &crate::tir::Func,
         _args: &mut [Value],
         _stack: &mut Stack,
         _counters: &mut crate::tir::run::Counters,

@@ -53,7 +53,6 @@ fn generated(ws: &Workspace) -> (u64, u64) {
 }
 
 #[test]
-#[ignore = "plan 056 step 2: code is compiled per graph until the store exists"]
 fn a_check_where_fifty_tested_functions_call_one_helper_generates_it_once_in_one_batch() {
     let ws = checked(&fifty_callers());
     assert_eq!(ws.example_counts(), (50, 0));
@@ -66,7 +65,6 @@ fn a_check_where_fifty_tested_functions_call_one_helper_generates_it_once_in_one
 }
 
 #[test]
-#[ignore = "plan 056 step 2: code is compiled per graph until the store exists"]
 fn a_second_check_and_runs_of_the_tested_functions_generate_nothing() {
     let mut ws = checked(&fifty_callers());
     let before = generated(&ws);
@@ -83,7 +81,6 @@ fn a_second_check_and_runs_of_the_tested_functions_generate_nothing() {
 }
 
 #[test]
-#[ignore = "plan 056 step 3: an edit drops the code of every graph until the store exists"]
 fn an_edit_generates_the_edited_function_and_its_callers_again_and_nothing_else() {
     let mut ws = checked(&fifty_callers());
     let first = generated(&ws);
@@ -154,7 +151,6 @@ fn results_of(ws: &Workspace, name: &str, count: i64, mode: Native) -> Vec<Strin
 }
 
 #[test]
-#[ignore = "plan 056 step 2: code is compiled per graph until the store exists"]
 fn runs_on_two_threads_share_code_while_a_third_adds_a_batch() {
     let src = program(SHARED);
     // On one thread, and in the bytecode interpreter.
@@ -206,7 +202,6 @@ fn runs_on_two_threads_share_code_while_a_third_adds_a_batch() {
 }
 
 #[test]
-#[ignore = "plan 056 step 2: code is compiled per graph until the store exists"]
 fn two_hundred_rounds_of_runs_on_two_threads_agree_with_one_thread() {
     let src = program(SHARED);
     let one = workspace(&[("t.rift", &src)]);
@@ -290,7 +285,6 @@ fn warmed() -> Workspace {
 }
 
 #[test]
-#[ignore = "plan 056 step 2: code is compiled per graph until the store exists"]
 fn new_code_calls_old_code_and_its_function_values_and_a_stop_in_it_has_every_frame() {
     let ws = warmed();
     let fresh = ws.lookup("t", "fresh").unwrap();
@@ -315,7 +309,6 @@ fn new_code_calls_old_code_and_its_function_values_and_a_stop_in_it_has_every_fr
 }
 
 #[test]
-#[ignore = "plan 056 step 2: code is compiled per graph until the store exists"]
 fn every_step_limit_from_1_to_300_agrees_on_new_code_that_calls_old_code() {
     for limit in 1..=300 {
         let ws = warmed();

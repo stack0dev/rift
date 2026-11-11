@@ -478,6 +478,11 @@ impl Asm {
         self.put(0xD63F_0000 | x(rn) << 5);
     }
 
+    /// `br rn`: branches to the address in `rn`, leaving `x30` as it is.
+    pub fn br(&mut self, rn: X) {
+        self.put(0xD61F_0000 | x(rn) << 5);
+    }
+
     pub fn ret(&mut self) {
         self.put(0xD65F_03C0);
     }
@@ -717,6 +722,12 @@ mod tests {
     /// fwd:
     ///   ret
     /// ```
+    #[test]
+    fn br_encodes() {
+        assert_eq!(one(|a| a.br(X(16))), [0xd61f0200]); // br x16
+        assert_eq!(one(|a| a.br(X(0))), [0xd61f0000]); // br x0
+    }
+
     #[test]
     fn indirect_calls_and_cbnz_encode() {
         let mut a = Asm::new();

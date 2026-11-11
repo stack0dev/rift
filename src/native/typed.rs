@@ -1,8 +1,15 @@
 //! Machine code built from the typed form (`src/tir/`), for a call graph of functions
 //! whose values are all integers, `F64`, `Bool`, `Unit`, or owned values.
 //!
-//! All functions of one graph are compiled together into one mapping, so a call is a
-//! `bl` to a known place. A function follows the arm64 calling convention: integer and
+//! Code is generated in batches (`store.rs`): each unit, a function with its function
+//! values or a definition's lines, is generated once, into the batch of the first
+//! request that reaches it. A call of a function of the same batch is a `bl` to its
+//! label. A call of a function of an earlier batch is a `bl` to a veneer at the end of
+//! the batch, which puts the function's address in `x16` and branches there with `br`;
+//! when the batch is mapped, a call whose target is within the 128 MB of `bl` becomes a
+//! `bl` to the target (`ExecMem::linked`). So a call between batches keeps the calling
+//! convention of a call in one batch. Code names a site, a constant, or the positions of
+//! a record update as `batch << 32 | index` (`store::table_index`). A function follows the arm64 calling convention: integer and
 //! `Bool` arguments in `x0` to `x7` and `F64` arguments in `d0` to `d7`, each in order,
 //! `Unit` in none; the result in `x0` or `d0`. A `Bool` is 0 or 1 in a 64-bit register.
 //!
@@ -16,7 +23,7 @@
 //! stops the program when `x20` is zero and else subtracts one; a call stops it when
 //! `x21` is zero, else subtracts one, calls, and adds one back, then tests `x22`. A
 //! check that fails branches to an out-of-line block that calls `rt_stop` with its
-//! place in `TypedCode::sites`, sets `x22`, and returns through the epilogue. After a
+//! place in its batch's sites, sets `x22`, and returns through the epilogue. After a
 //! call that returns with `x22` set, the caller calls `rt_frame` to add its own frame,
 //! and returns too. So a stop builds the same call stack as the typed interpreter.
 //!
@@ -48,14 +55,15 @@
 //! function the runtime implements has none: `rt_value_extern` runs it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Label, SP, X, XZR};
-use super::mem::{ExecMem, TypedEnter};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Loc};
+use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
-    STEPS_LEFT, Site, SiteKind, Targets,
+    STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
@@ -116,88 +124,432 @@ const RUNTIME_ROOM: usize = 8 << 20;
 /// A graph whose code could need a larger stack runs in the typed interpreter.
 const STACK_LIMIT: usize = 1 << 30;
 
-/// The machine code of one call graph of functions in the typed form.
-pub struct TypedCode {
-    mem: ExecMem,
-    /// Each function of the graph and each function value written in one.
-    funcs: HashMap<Key, Sig>,
-    sites: Vec<Site>,
-    /// The constants of every function's `Op::ConstValue`, one after another.
-    values: Vec<Value>,
-    /// The field positions of every `Op::UpdateRecord`, by the index its code passes.
-    positions: Vec<Box<[u16]>>,
-    /// The value entry of each target of a function value.
-    targets: Targets,
-    stack_size: usize,
-    /// The key of the code of the first line of a graph of tests, `(symbol, Some(n))`:
-    /// line `k` has `(symbol, Some(n + k))`.
-    lines: Key,
+/// The code of a function, `(symbol, None)`, or of function value `i` written in it
+/// (`Func::lambdas`), `(symbol, Some(i))`. The lines of a definition's tests
+/// (`tir::Tests::parts`) follow the function values of `Tests::owner`: line `k` has
+/// `(symbol, Some(lambdas + k))`.
+pub(super) type Key = (SymbolId, Option<u32>);
+
+/// What an item of a unit is, which decides how its calls count entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemKind {
+    /// The function itself.
+    Main,
+    /// A function value written in the function.
+    Lambda,
+    /// A line of a definition's tests.
+    Line,
+    /// A function value written in a line.
+    LineLambda,
 }
 
-/// The code of a function of the graph, `(symbol, None)`, or of function value `i`
-/// written in it (`Func::lambdas`), `(symbol, Some(i))`. In a graph of tests, the forms
-/// of the lines (`tir::Tests::parts`) follow the function values of the graph's first
-/// function: line `k` has `(symbol, Some(lambdas + k))`.
-type Key = (SymbolId, Option<u32>);
+/// A function, a function value, or a line of a unit (`store::Unit`).
+pub(super) struct Item<'f> {
+    key: Key,
+    func: &'f Func,
+    kind: ItemKind,
+}
 
-/// What the code of the functions of a graph refers to by index: the sites and the
+/// The items of the unit of function `f`: `f` and its function values.
+pub(super) fn function_items(f: &Func) -> Vec<Item<'_>> {
+    let lambdas = (f.lambdas.iter().enumerate()).map(|(i, l)| Item {
+        key: (f.symbol, Some(i as u32)),
+        func: l,
+        kind: ItemKind::Lambda,
+    });
+    let main = Item {
+        key: (f.symbol, None),
+        func: f,
+        kind: ItemKind::Main,
+    };
+    std::iter::once(main).chain(lambdas).collect()
+}
+
+/// The items of the unit of a definition's tests: the function values of `owner` from
+/// `first` on, which the lines make, and the lines.
+pub(super) fn tests_items<'f>(owner: &'f Func, first: usize, lines: &[&'f Func]) -> Vec<Item<'f>> {
+    let s = owner.symbol;
+    let lambdas = (owner.lambdas.iter().enumerate().skip(first)).map(|(i, l)| Item {
+        key: (s, Some(i as u32)),
+        func: l,
+        kind: ItemKind::LineLambda,
+    });
+    let base = owner.lambdas.len();
+    let lines = lines.iter().enumerate().map(|(k, l)| Item {
+        key: (s, Some((base + k) as u32)),
+        func: l,
+        kind: ItemKind::Line,
+    });
+    lambdas.chain(lines).collect()
+}
+
+/// An item with its registers and frame, and whether its own graph holds only numbers.
+struct Prep<'f> {
+    item: Item<'f>,
+    asg: Assignment,
+    frame: Frame,
+    numbers: bool,
+}
+
+/// A unit whose items all fit, with registers assigned: ready to generate.
+pub(super) struct Prepared<'f> {
+    items: Vec<Prep<'f>>,
+    /// The function values the unit makes, each with the captures it gives: each gets a
+    /// value entry.
+    lambda_targets: Vec<(Key, u32)>,
+    /// The functions the unit names in `FuncRef`, each once.
+    named: Vec<SymbolId>,
+    /// The largest frame of the unit's items and of the value entries of its function
+    /// values with their targets'.
+    deepest: u32,
+    /// The bytes of the frame of the function's own code, for a function's unit.
+    frame: u32,
+    /// For a function's unit: the function holds no owned value. For tests: no line
+    /// does.
+    holds_no_owned: bool,
+}
+
+impl Prepared<'_> {
+    pub(super) fn named(&self) -> &[SymbolId] {
+        &self.named
+    }
+
+    pub(super) fn deepest(&self) -> u32 {
+        self.deepest
+    }
+
+    pub(super) fn frame(&self) -> u32 {
+        self.frame
+    }
+
+    pub(super) fn holds_no_owned(&self) -> bool {
+        self.holds_no_owned
+    }
+
+    /// Sets whether each item's own graph holds only numbers: `lines` for a line, and
+    /// for any other item its function's or definition's (`function`), as the typed
+    /// interpreter counts them.
+    pub(super) fn set_numbers(&mut self, lines: bool, function: &dyn Fn(SymbolId) -> bool) {
+        for p in &mut self.items {
+            p.numbers = match p.item.kind {
+                ItemKind::Line => lines,
+                ItemKind::Main | ItemKind::Lambda | ItemKind::LineLambda => {
+                    function(p.item.func.symbol)
+                }
+            };
+        }
+    }
+
+    /// The bytes of the frame of item `key`.
+    fn frame_of(&self, key: Key) -> u32 {
+        let p = self.items.iter().find(|p| p.item.key == key);
+        p.expect("the item is in the unit").frame.bytes()
+    }
+
+    /// For a function's unit, the number of its function values; for tests, of the
+    /// function values the lines make.
+    pub(super) fn lambdas(&self) -> u32 {
+        (self.items.iter())
+            .filter(|p| matches!(p.item.kind, ItemKind::Lambda | ItemKind::LineLambda))
+            .count() as u32
+    }
+
+    /// For tests: the index of the first function value written in a line.
+    pub(super) fn first_line_lambda(&self) -> u32 {
+        (self.items.iter())
+            .find(|p| p.item.kind == ItemKind::LineLambda)
+            .and_then(|p| p.item.key.1)
+            .unwrap_or(0)
+    }
+
+    /// For tests: the key of line `k`.
+    pub(super) fn line_key(&self, k: usize) -> Key {
+        let first = self.items.iter().find(|p| p.item.kind == ItemKind::Line);
+        let (s, base) = first.expect("the tests have lines").item.key;
+        (s, Some(base.expect("a line's key has an index") + k as u32))
+    }
+}
+
+/// The unit of `items` with its registers and frames, or `None` when an item does not
+/// fit (`fits`, `Frame::new`), or the function values it makes are not its own or get
+/// different numbers of captures. `names` are the functions with a body the unit can
+/// name.
+pub(super) fn prepare<'f>(items: Vec<Item<'f>>, names: &[SymbolId]) -> Option<Prepared<'f>> {
+    if !items.iter().all(|i| fits(i.func)) {
+        return None;
+    }
+    let mut lambda_targets: Vec<(Key, u32)> = Vec::new();
+    let mut named = Vec::new();
+    for i in &items {
+        for inst in i.func.blocks.iter().flat_map(|b| &b.insts) {
+            match &inst.op {
+                Op::FuncRef(s) if names.contains(s) && !named.contains(s) => named.push(*s),
+                Op::MakeClosure { index, captures } => {
+                    let n = u32::try_from(captures.len()).ok()?;
+                    // A function value's own form has its owner's symbol.
+                    let key = (i.func.symbol, Some(*index));
+                    match lambda_targets.iter().find(|(k, _)| *k == key) {
+                        Some(&(_, m)) if m != n => return None,
+                        Some(_) => {}
+                        None => lambda_targets.push((key, n)),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut prepped = Vec::with_capacity(items.len());
+    for item in items {
+        let asg = regs::assign(item.func);
+        let frame = Frame::new(item.func, &asg)?;
+        prepped.push(Prep {
+            item,
+            asg,
+            frame,
+            numbers: false,
+        });
+    }
+    let mut deepest = prepped.iter().map(|p| p.frame.bytes()).max().unwrap_or(0);
+    for &(key, captures) in &lambda_targets {
+        // A function value made here is written in this unit.
+        let p = prepped.iter().find(|p| p.item.key == key)?;
+        if captures as usize > p.item.func.params.len() {
+            return None;
+        }
+        // A call of a function value runs two frames: the value entry's, then the
+        // target's.
+        deepest = deepest.max(p.frame.bytes() + value_entry_bytes(captures));
+    }
+    let main = prepped.iter().find(|p| p.item.kind == ItemKind::Main);
+    let frame = main.map_or(0, |p| p.frame.bytes());
+    let holds_no_owned = match main {
+        Some(p) => !p.item.func.holds_owned(),
+        None => (prepped.iter())
+            .filter(|p| p.item.kind == ItemKind::Line)
+            .all(|p| !p.item.func.holds_owned()),
+    };
+    Some(Prepared {
+        items: prepped,
+        lambda_targets,
+        named,
+        deepest,
+        frame,
+        holds_no_owned,
+    })
+}
+
+/// The bytes of stack that code whose largest frame, with all it can reach, is
+/// `deepest` needs: `MAX_FRAMES` of them and room for the runtime functions. `None` over
+/// `STACK_LIMIT`: such code runs in the typed interpreter.
+pub(super) fn stack_size(deepest: u32) -> Option<usize> {
+    let size = (deepest as usize)
+        .checked_mul(MAX_FRAMES)?
+        .checked_add(RUNTIME_ROOM)?;
+    (size <= STACK_LIMIT).then_some(size)
+}
+
+/// What a batch's code refers to by index (`store::table_index`): the sites and the
 /// field positions of the record updates.
-#[derive(Default)]
-struct Tables {
+struct CodeTables {
+    batch: BatchId,
     sites: Vec<Site>,
     positions: Vec<Box<[u16]>>,
 }
 
-/// Where a function of the graph starts, and its signature.
-pub struct Sig {
-    word: usize,
-    pub params: Vec<Kind>,
-    pub ret: Kind,
+/// Where the calls of a batch's code go: a function of the batch by its label, and a
+/// function of an earlier batch through a veneer at the end of the batch, which loads
+/// its address and branches there. `ExecMem::linked` writes a direct `bl` over each call
+/// whose target is in its reach once the batch's address is known (`far`).
+struct Linker {
+    labels: HashMap<Key, Label>,
+    outside: HashMap<SymbolId, u64>,
+    veneers: Vec<(SymbolId, Label)>,
+    far: Vec<(usize, u64)>,
 }
 
-/// The code of a graph before it is mapped.
-struct Generated {
-    words: Vec<u32>,
-    funcs: HashMap<Key, Sig>,
-    /// Where the value entry of each target of a function value starts.
-    entries: HashMap<Key, usize>,
-    tables: Tables,
-    values: Vec<Value>,
+impl Linker {
+    /// Whether code can call function `func`.
+    fn knows(&self, func: SymbolId) -> bool {
+        self.labels.contains_key(&(func, None)) || self.outside.contains_key(&func)
+    }
+
+    /// `bl` to the normal code of function `func`.
+    fn call(&mut self, a: &mut Asm, func: SymbolId) {
+        if let Some(&l) = self.labels.get(&(func, None)) {
+            a.bl(l);
+            return;
+        }
+        let address = self.outside[&func];
+        let l = match self.veneers.iter().find(|(s, _)| *s == func) {
+            Some(&(_, l)) => l,
+            None => {
+                let l = a.label();
+                self.veneers.push((func, l));
+                l
+            }
+        };
+        self.far.push((a.position(), address));
+        a.bl(l);
+    }
+
+    /// The veneers, after the rest of the batch.
+    fn emit_veneers(&self, a: &mut Asm) {
+        for &(func, l) in &self.veneers {
+            a.bind(l);
+            a.mov_imm(TARGET, self.outside[&func]);
+            a.br(TARGET);
+        }
+    }
+}
+
+/// The code of a unit in a batch.
+pub(super) struct UnitWords {
+    /// Where each item starts.
+    pub starts: HashMap<Key, usize>,
+    /// Where the value entry of each function value it makes starts.
+    pub entries: HashMap<Key, usize>,
+    /// The words of its items and value entries.
+    pub words: usize,
+}
+
+/// The code of a batch before it is mapped.
+pub(super) struct Generated {
+    pub words: Vec<u32>,
+    /// The calls of functions of earlier batches: the word of the `bl` and the target's
+    /// address.
+    pub far: Vec<(usize, u64)>,
+    pub units: Vec<UnitWords>,
+    /// The value entry of each named function the batch makes one for, in the order
+    /// asked: where it starts and its words.
+    pub named: Vec<(usize, usize)>,
+    pub sites: Vec<Site>,
+    pub positions: Vec<Box<[u16]>>,
+    pub values: Vec<Value>,
+}
+
+/// The words of batch `batch`: the entry stub, then each unit's items and the value
+/// entries of the function values it makes, then the value entries of the functions of
+/// `named`, then the veneers. `numbers` holds every function the batch's code calls whose
+/// own graph holds only numbers; `outside` the address of each function of an earlier
+/// batch it calls. `None` when a branch is too far for its instruction.
+pub(super) fn generate(
+    batch: BatchId,
+    units: &[Prepared],
+    numbers: &HashSet<SymbolId>,
+    outside: &HashMap<SymbolId, u64>,
+    named: &[(SymbolId, &Func)],
+) -> Option<Generated> {
+    // Room for the code at once, so that the buffer is not copied as it grows: about 13
+    // words per instruction in the benchmarks, and twice that as a margin. Pages of the
+    // room that the code does not reach are never touched.
+    let insts: usize = (units.iter().flat_map(|u| &u.items))
+        .map(|p| {
+            p.item
+                .func
+                .blocks
+                .iter()
+                .map(|b| b.insts.len() + 1)
+                .sum::<usize>()
+        })
+        .sum();
+    let mut a = Asm::with_capacity(32 * insts + 1024);
+    stub(&mut a);
+    let mut link = Linker {
+        labels: HashMap::new(),
+        outside: outside.clone(),
+        veneers: Vec::new(),
+        far: Vec::new(),
+    };
+    for p in units.iter().flat_map(|u| &u.items) {
+        link.labels.insert(p.item.key, a.label());
+    }
+    let mut tables = CodeTables {
+        batch,
+        sites: Vec::new(),
+        positions: Vec::new(),
+    };
+    let mut values = Vec::new();
+    let mut out = Vec::with_capacity(units.len());
+    for u in units {
+        let begin = a.position();
+        let mut starts = HashMap::with_capacity(u.items.len());
+        for p in &u.items {
+            starts.insert(p.item.key, a.position());
+            a.bind(link.labels[&p.item.key]);
+            let value_base = values.len();
+            values.extend(p.item.func.values.iter().cloned());
+            let mut g = FnGen::new(
+                &mut a,
+                p.item.func,
+                &mut link,
+                numbers,
+                &mut tables,
+                &p.asg,
+                &p.frame,
+            )?;
+            g.own_numbers = p.numbers;
+            g.value_base = value_base;
+            g.emit();
+        }
+        let mut entries = HashMap::with_capacity(u.lambda_targets.len());
+        for &(key, captures) in &u.lambda_targets {
+            entries.insert(key, a.position());
+            let target = (u.items.iter().find(|p| p.item.key == key))
+                .expect("a function value made in a unit is one of its items");
+            value_entry(&mut a, target.item.func, &mut link, key, captures);
+        }
+        out.push(UnitWords {
+            starts,
+            entries,
+            words: a.position() - begin,
+        });
+    }
+    let mut named_out = Vec::with_capacity(named.len());
+    for &(s, f) in named {
+        let begin = a.position();
+        value_entry(&mut a, f, &mut link, (s, None), 0);
+        named_out.push((begin, a.position() - begin));
+    }
+    link.emit_veneers(&mut a);
+    Some(Generated {
+        words: a.finish()?,
+        far: link.far,
+        units: out,
+        named: named_out,
+        sites: tables.sites,
+        positions: tables.positions,
+        values,
+    })
+}
+
+/// The machine code of one call graph in a batch of its own, for tests and for checks
+/// that a graph has machine code: every function of `graph` (which holds every function
+/// they call) and its function values, and `lines`, the forms of the lines of a graph of
+/// tests, which are entries with the symbol of the graph's first function.
+/// `lines_numbers` says whether the lines and what they call hold only numbers, `Bool`,
+/// and `Unit`.
+pub struct TypedCode {
+    tables: Arc<Tables>,
+    batch: Arc<Batch>,
+    starts: HashMap<Key, usize>,
+    /// The key of the first line.
+    lines: Key,
     stack_size: usize,
 }
 
 impl TypedCode {
-    /// The code of the functions in `graph`, which holds every function they call, of
-    /// their function values, and of `lines`, the forms of the lines of a graph of tests,
-    /// which are entries of the graph with the symbol of its first function.
-    /// `lines_numbers` says whether the lines and what they call hold only numbers,
-    /// `Bool`, and `Unit`. `None` when one of them has a value of another kind or more
-    /// than eight arguments of a kind, when the code could need a stack over 1 GB, or when
-    /// it cannot be built, for example because the system gives no executable memory.
+    /// The code of `graph` and `lines` (see `TypedCode`). `None` when one of them does not
+    /// fit, when the code could need a stack over 1 GB, or when it cannot be built, for
+    /// example because the system gives no executable memory.
     pub fn build(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<TypedCode> {
-        let g = generate(graph, lines, lines_numbers)?;
-        let mem = ExecMem::new(&g.words)?;
-        let address = |key: &Key| g.entries.get(key).map_or(0, |&w| mem.address(w) as u64);
-        let mut targets = Targets::default();
-        for f in graph {
-            let named = (f.symbol, None);
-            if g.entries.contains_key(&named) {
-                targets.add_named(f.symbol, address(&named));
-            }
-            if !f.lambdas.is_empty() {
-                let lambdas = 0..f.lambdas.len() as u32;
-                targets.add_lambdas(f.symbol, lambdas.map(|i| address(&(f.symbol, Some(i)))));
-            }
-        }
+        let g = generate_graph(graph, lines, lines_numbers)?;
+        let (tables, batch) = super::store::single_batch(g.generated, &g.lambdas, &g.named)?;
         Some(TypedCode {
-            mem,
-            funcs: g.funcs,
-            sites: g.tables.sites,
-            values: g.values,
-            positions: g.tables.positions,
-            targets,
-            stack_size: g.stack_size,
+            tables,
+            batch,
+            starts: g.starts,
             lines: line_key(graph, 0),
+            stack_size: g.stack_size,
         })
     }
 
@@ -206,36 +558,20 @@ impl TypedCode {
         self.stack_size
     }
 
-    pub(super) fn enter(&self) -> TypedEnter {
-        self.mem.typed_enter(0)
-    }
-
-    pub(super) fn sites(&self) -> &[Site] {
-        &self.sites
-    }
-
-    pub(super) fn values(&self) -> &[Value] {
-        &self.values
-    }
-
-    pub(super) fn positions(&self) -> &[Box<[u16]>] {
-        &self.positions
-    }
-
-    pub(super) fn targets(&self) -> &Targets {
-        &self.targets
-    }
-
-    /// The signature of function `symbol` of the graph, or of line `k` for `Some(k)`, and
-    /// the address of its code.
-    pub(super) fn func(&self, symbol: SymbolId, line: Option<u32>) -> (&Sig, *const u8) {
+    /// The code of function `symbol` of the graph, or of line `k` for `Some(k)`.
+    pub fn entry(&self, symbol: SymbolId, line: Option<u32>) -> EntryCode {
         let key = match (line, self.lines) {
             (None, _) => (symbol, None),
             (Some(k), (first, Some(n))) if first == symbol => (symbol, Some(n + k)),
             _ => panic!("symbol {symbol} has no lines in this graph"),
         };
-        let sig = &self.funcs[&key];
-        (sig, self.mem.address(sig.word))
+        let address = self.batch.address(self.starts[&key]);
+        EntryCode::new(
+            self.tables.clone(),
+            self.batch.clone(),
+            address,
+            self.stack_size,
+        )
     }
 }
 
@@ -244,143 +580,65 @@ fn line_key(graph: &[&Func], k: usize) -> Key {
     (graph[0].symbol, Some((graph[0].lambdas.len() + k) as u32))
 }
 
-/// The words of the code of `graph` and `lines` (`TypedCode::build`): the entry stub,
-/// then each function and each of its function values, then the lines, then the value
-/// entries.
-fn generate(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<Generated> {
-    let mut all: Vec<(Key, &Func)> = graph
-        .iter()
-        .flat_map(|f| {
-            let lambdas =
-                (f.lambdas.iter().enumerate()).map(|(i, l)| ((f.symbol, Some(i as u32)), l));
-            std::iter::once(((f.symbol, None), *f)).chain(lambdas)
+/// A graph's code generated as one batch (`TypedCode`).
+pub(super) struct GraphCode {
+    pub generated: Generated,
+    /// Where each item starts.
+    pub starts: HashMap<Key, usize>,
+    /// The value entries of the function values of each function, in order, by word.
+    pub lambdas: Vec<(SymbolId, Vec<Option<usize>>)>,
+    /// The value entries of the named functions, by word.
+    pub named: Vec<(SymbolId, usize)>,
+    pub stack_size: usize,
+}
+
+/// The code of `graph` and `lines` in one batch, as `TypedCode::build` makes it: one
+/// unit of every function, function value, and line, as a graph was compiled before
+/// the store.
+pub(super) fn generate_graph(
+    graph: &[&Func],
+    lines: &[&Func],
+    lines_numbers: bool,
+) -> Option<GraphCode> {
+    let names: Vec<SymbolId> = graph.iter().map(|f| f.symbol).collect();
+    let mut items: Vec<Item> = graph.iter().flat_map(|f| function_items(f)).collect();
+    if !lines.is_empty() {
+        let owner = graph[0];
+        items.extend(tests_items(owner, owner.lambdas.len(), lines));
+    }
+    let mut unit = prepare(items, &names)?;
+    let numbers = number_graphs(graph);
+    unit.set_numbers(lines_numbers, &|s| numbers.contains(&s));
+    // Every function a `FuncRef` names has a value entry, below its target's frame.
+    let named = unit.named().to_vec();
+    let deepest = (named.iter())
+        .map(|&s| unit.frame_of((s, None)) + value_entry_bytes(0))
+        .fold(unit.deepest(), u32::max);
+    let stack_size = stack_size(deepest)?;
+    let by_symbol: HashMap<SymbolId, &Func> = graph.iter().map(|f| (f.symbol, *f)).collect();
+    let named_funcs: Vec<(SymbolId, &Func)> = named.iter().map(|&s| (s, by_symbol[&s])).collect();
+    let units = std::slice::from_ref(&unit);
+    let generated = generate(0, units, &numbers, &HashMap::new(), &named_funcs)?;
+    let words = &generated.units[0];
+    let starts = words.starts.clone();
+    let lambdas = (graph.iter())
+        .filter(|f| !f.lambdas.is_empty())
+        .map(|f| {
+            let all = (0..f.lambdas.len() as u32)
+                .map(|k| words.entries.get(&(f.symbol, Some(k))).copied());
+            (f.symbol, all.collect())
         })
         .collect();
-    let functions = all.len();
-    all.extend((lines.iter().enumerate()).map(|(k, l)| (line_key(graph, k), *l)));
-    if !all.iter().all(|(_, f)| fits(f)) {
-        return None;
-    }
-    let assignments: Vec<Assignment> = all.iter().map(|(_, f)| regs::assign(f)).collect();
-    let frames: Vec<Frame> = all
-        .iter()
-        .zip(&assignments)
-        .map(|((_, f), asg)| Frame::new(f, asg))
-        .collect::<Option<_>>()?;
-    let index: HashMap<Key, usize> = all.iter().enumerate().map(|(i, (k, _))| (*k, i)).collect();
-    let targets = call_targets(graph, &all)?;
-    // A call of a function value runs two frames: the value entry's, then the target's.
-    let frame = frames.iter().map(Frame::bytes).max().unwrap_or(0);
-    let value_call = targets
-        .iter()
-        .map(|t| frames[index[&t.key]].bytes() + value_entry_bytes(t.captures))
-        .max()
-        .unwrap_or(0);
-    let deepest = frame.max(value_call) as usize;
-    let stack_size = deepest.checked_mul(MAX_FRAMES)?.checked_add(RUNTIME_ROOM)?;
-    if stack_size > STACK_LIMIT {
-        return None;
-    }
-    // Room for the code at once, so that the buffer is not copied as it grows: about 13
-    // words per instruction in the benchmarks, and twice that as a margin. Pages of the
-    // room that the code does not reach are never touched.
-    let insts: usize = (all.iter())
-        .map(|(_, f)| f.blocks.iter().map(|b| b.insts.len() + 1).sum::<usize>())
-        .sum();
-    let mut a = Asm::with_capacity(32 * insts + 1024);
-    stub(&mut a);
-    let labels: HashMap<Key, Label> = all.iter().map(|(k, _)| (*k, a.label())).collect();
-    let numbers = number_graphs(graph);
-    let mut tables = Tables::default();
-    let mut values = Vec::new();
-    let mut funcs = HashMap::new();
-    for (i, (((key, f), asg), frame)) in all.iter().zip(assignments).zip(frames).enumerate() {
-        // Whether the code's own graph holds only numbers, for the entries it counts.
-        let own_numbers = if i < functions {
-            numbers.contains(&f.symbol)
-        } else {
-            lines_numbers
-        };
-        let sig = Sig {
-            word: a.position(),
-            params: f.params.iter().map(|&p| f.kind(p)).collect(),
-            ret: f.ret,
-        };
-        funcs.insert(*key, sig);
-        a.bind(labels[key]);
-        let value_base = values.len() as u64;
-        values.extend(f.values.iter().cloned());
-        let mut g = FnGen::new(&mut a, f, &labels, &numbers, &mut tables, asg, frame)?;
-        g.own_numbers = own_numbers;
-        g.value_base = value_base;
-        g.emit();
-    }
-    let mut entries = HashMap::new();
-    for t in &targets {
-        entries.insert(t.key, a.position());
-        value_entry(&mut a, all[index[&t.key]].1, labels[&t.key], t.captures);
-    }
-    Some(Generated {
-        words: a.finish()?,
-        funcs,
-        entries,
-        tables,
-        values,
+    let named = (named.iter().zip(&generated.named))
+        .map(|(&s, &(w, _))| (s, w))
+        .collect();
+    Some(GraphCode {
+        generated,
+        starts,
+        lambdas,
+        named,
         stack_size,
     })
-}
-
-/// A target of a function value: a function of the graph that an `Op::FuncRef` names,
-/// or a function value written in one, whose last `captures` parameters are its
-/// captures.
-struct CallTarget {
-    key: Key,
-    captures: u32,
-}
-
-/// The targets of the function values `all` can make: each function of `graph` that a
-/// `FuncRef` names, which holds no captures, and each function value that an
-/// `Op::MakeClosure` makes, with the captures it gives. `None` when two of them give one
-/// function value different counts, or more captures than it has parameters. A function
-/// value that no instruction makes is never called and needs no value entry.
-fn call_targets(graph: &[&Func], all: &[(Key, &Func)]) -> Option<Vec<CallTarget>> {
-    let in_graph: HashSet<SymbolId> = graph.iter().map(|f| f.symbol).collect();
-    let mut named = Vec::new();
-    let mut captures: HashMap<Key, u32> = HashMap::new();
-    for (_, f) in all {
-        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-            match &inst.op {
-                Op::FuncRef(s) if in_graph.contains(s) && !named.contains(s) => named.push(*s),
-                Op::MakeClosure { index, captures: c } => {
-                    let n = u32::try_from(c.len()).ok()?;
-                    // A function value's own form has its owner's symbol.
-                    if *captures.entry((f.symbol, Some(*index))).or_insert(n) != n {
-                        return None;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut out: Vec<CallTarget> = named
-        .into_iter()
-        .map(|s| CallTarget {
-            key: (s, None),
-            captures: 0,
-        })
-        .collect();
-    for (key, f) in all {
-        if let Some(&n) = captures.get(key) {
-            if n as usize > f.params.len() {
-                return None;
-            }
-            out.push(CallTarget {
-                key: *key,
-                captures: n,
-            });
-        }
-    }
-    Some(out)
 }
 
 /// The functions of `graph` whose own call graph holds only numbers, `Bool`, and `Unit`.
@@ -575,12 +833,12 @@ fn value_entry_room(captures: u32) -> u32 {
 }
 
 /// The bytes a value entry's frame takes.
-fn value_entry_bytes(captures: u32) -> u32 {
+pub(super) fn value_entry_bytes(captures: u32) -> u32 {
     16 + value_entry_room(captures)
 }
 
-/// The value entry of `target`, whose normal code is at `label` and whose last
-/// `captures` parameters are its captures: what a call of a function value calls. `x0`
+/// The value entry of `target`, item `key` of the batch or a function of an earlier
+/// batch (`Linker`), whose last `captures` parameters are its captures: what a call of a function value calls. `x0`
 /// holds the address of the caller's argument area, one boxed value for each declared
 /// parameter; `x1` the address of the caller's slot that holds the function value; `x8`
 /// the address of the caller's slot for the boxed result, which holds `Unit`.
@@ -593,7 +851,7 @@ fn value_entry_bytes(captures: u32) -> u32 {
 /// call it boxes a number result into the result slot. It counts no step and no call:
 /// the caller did. When the target stops, it drops its slots and returns, and the
 /// caller adds the frame of the call, as for `Op::Call`.
-fn value_entry(a: &mut Asm, target: &Func, label: Label, captures: u32) {
+fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures: u32) {
     let slot = layout::SIZE as u32;
     let declared = target.params.len() - captures as usize;
     let area_word = captures * slot / 8;
@@ -643,7 +901,10 @@ fn value_entry(a: &mut Asm, target: &Func, label: Label, captures: u32) {
     if target.ret == Kind::Value {
         a.ldr_x(RESULT, SP, result_word);
     }
-    a.bl(label);
+    match key {
+        (s, None) => link.call(a, s),
+        key => a.bl(link.labels[&key]),
+    }
     a.cbnz(STOP, stopped);
     match target.ret {
         Kind::Int(_) => {
@@ -716,23 +977,23 @@ enum Cold {
 struct FnGen<'g> {
     a: &'g mut Asm,
     f: &'g Func,
-    labels: &'g HashMap<Key, Label>,
-    /// The functions of the graph whose own graph holds no owned value.
+    link: &'g mut Linker,
+    /// The functions the code calls whose own graph holds no owned value.
     numbers: &'g HashSet<SymbolId>,
     /// Whether the graph of the function, or of the lines a line is one of, holds no
     /// owned value.
     own_numbers: bool,
-    tables: &'g mut Tables,
-    asg: Assignment,
-    frame: Frame,
+    tables: &'g mut CodeTables,
+    asg: &'g Assignment,
+    frame: &'g Frame,
     blocks: Vec<Label>,
     epilogue: Label,
     /// The code that drops the frame's owned slots and returns with the stop flag set,
     /// made the first time a runtime function can stop.
     stopped: Option<Label>,
     cold: Vec<(Label, Cold)>,
-    /// The index of the function's first constant in `TypedCode::values`.
-    value_base: u64,
+    /// The index of the function's first constant in the batch's constants.
+    value_base: usize,
 }
 
 impl Operands for FnGen<'_> {
@@ -834,20 +1095,20 @@ impl<'g> FnGen<'g> {
     fn new(
         a: &'g mut Asm,
         f: &'g Func,
-        labels: &'g HashMap<Key, Label>,
+        link: &'g mut Linker,
         numbers: &'g HashSet<SymbolId>,
-        tables: &'g mut Tables,
-        asg: Assignment,
-        frame: Frame,
+        tables: &'g mut CodeTables,
+        asg: &'g Assignment,
+        frame: &'g Frame,
     ) -> Option<FnGen<'g>> {
         let blocks = f.blocks.iter().map(|_| a.label()).collect();
         let epilogue = a.label();
-        // Every function a call or a `FuncRef` names is in the graph.
-        let calls_known = (f.callees.iter()).all(|c| labels.contains_key(&(c.symbol, None)));
+        // Every function a call or a `FuncRef` names has code in the batch or before it.
+        let calls_known = (f.callees.iter()).all(|c| link.knows(c.symbol));
         calls_known.then_some(FnGen {
             a,
             f,
-            labels,
+            link,
             numbers,
             own_numbers: numbers.contains(&f.symbol),
             tables,
@@ -1048,7 +1309,7 @@ impl<'g> FnGen<'g> {
             span,
             kind,
         });
-        sites.len() as u64 - 1
+        table_index(self.tables.batch, sites.len() - 1)
     }
 
     /// A label for a block after the function's blocks that stops the program at
@@ -1293,7 +1554,8 @@ impl<'g> FnGen<'g> {
             Op::ConstValue(i) => {
                 let to = self.owned(out());
                 self.a.mov(X(0), CONTEXT);
-                self.a.mov_imm(X(1), self.value_base + *i as u64);
+                let index = table_index(self.tables.batch, self.value_base + *i as usize);
+                self.a.mov_imm(X(1), index);
                 self.address(X(2), to);
                 self.call_status(typed_rt::const_address());
             }
@@ -1380,7 +1642,7 @@ impl<'g> FnGen<'g> {
             } => {
                 let positions_table = &mut self.tables.positions;
                 positions_table.push(positions.clone());
-                let update = positions_table.len() as u64 - 1;
+                let update = table_index(self.tables.batch, positions_table.len() - 1);
                 self.fill_area(values);
                 let (from, to) = (self.owned(*base), self.owned(out()));
                 self.a.mov(X(0), CONTEXT);
@@ -1818,7 +2080,7 @@ impl<'g> FnGen<'g> {
             let to = self.owned(v);
             self.address(RESULT, to);
         }
-        self.a.bl(self.labels[&(func, None)]);
+        self.link.call(self.a, func);
         self.a.add_imm(CALLS, CALLS, 1);
         let site = self.site(span, SiteKind::Frame);
         let unwind = self.a.label();
@@ -1990,6 +2252,42 @@ pub(in crate::native) mod tests {
     use super::*;
     use crate::store::Workspace;
 
+    /// Where an item of a graph's code starts.
+    struct At {
+        word: usize,
+    }
+
+    /// What tests look at in a graph's code (`generate_graph`).
+    struct Code {
+        words: Vec<u32>,
+        funcs: HashMap<Key, At>,
+        /// The value entry of each target of a function value.
+        entries: HashMap<Key, usize>,
+        values: Vec<Value>,
+        sites: Vec<Site>,
+        stack_size: usize,
+    }
+
+    /// The code of `graph` and `lines` as `TypedCode::build` generates it.
+    fn generate(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<Code> {
+        let g = generate_graph(graph, lines, lines_numbers)?;
+        let unit = &g.generated.units[0];
+        let mut entries: HashMap<Key, usize> = unit.entries.clone();
+        entries.extend(g.named.iter().map(|&(s, w)| ((s, None), w)));
+        Some(Code {
+            funcs: g
+                .starts
+                .iter()
+                .map(|(&k, &word)| (k, At { word }))
+                .collect(),
+            entries,
+            words: g.generated.words,
+            values: g.generated.values,
+            sites: g.generated.sites,
+            stack_size: g.stack_size,
+        })
+    }
+
     /// `bench/lang/rift/fib.rift`'s `fib`.
     const FIB: &str = "module t
 
@@ -2126,7 +2424,7 @@ function fib(n: I64) -> I64 {
         for (name, files) in programs {
             let (ws, _) = Workspace::build(files, 1);
             println!("== {}", &name[root.len() + 1..]);
-            let print_code = |g: Option<Generated>| {
+            let print_code = |g: Option<Code>| {
                 let Some(g) = g else {
                     println!("// no machine code");
                     return;
@@ -2139,11 +2437,7 @@ function fib(n: I64) -> I64 {
                     "// stack {} funcs {funcs:?} entries {entries:?}",
                     g.stack_size
                 );
-                println!(
-                    "// values {} sites {}",
-                    g.values.len(),
-                    g.tables.sites.len()
-                );
+                println!("// values {} sites {}", g.values.len(), g.sites.len());
                 for line in named_words(&g.words).chunks(8) {
                     println!("{}", line.join(" "));
                 }
@@ -2432,7 +2726,7 @@ function fib(n: I64) -> I64 {
             let words = &g.words[g.funcs[&(id, None)].word..];
             // One stop for each operator, out of line, and nothing else.
             assert_eq!(runtime_calls(words), vec!["stop"; ops], "{k}");
-            let sites: Vec<_> = g.tables.sites.iter().map(|s| &s.kind).collect();
+            let sites: Vec<_> = g.sites.iter().map(|s| &s.kind).collect();
             assert!(
                 sites
                     .iter()
@@ -2611,8 +2905,8 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             error_path: &mut error_path,
         };
         let r = typed_rt::run(
-            &code,
-            (entry, None),
+            &code.entry(entry, None),
+            graph[0],
             &mut args,
             &mut stack,
             &mut counters,

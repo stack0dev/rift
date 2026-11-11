@@ -5,8 +5,9 @@
 //! A function's own typed form is kept with its bytecode and dropped under the same
 //! rule. A caller's typed form is not dropped when only a callee's body changes, so the
 //! answer for a whole call graph is not kept on the definition. The workspace keeps it
-//! in `Answers`, with the graph's machine code and its code for the typed interpreter,
-//! and every run and every thread shares it. The rule that keeps an answer right: an
+//! in `Answers`, with the graph's code for the typed interpreter, and every run and every
+//! thread shares it. Machine code is kept per function, not per graph
+//! (`native::CodeStore`), under a rule of its own. The rule that keeps an answer right: an
 //! answer is dropped when the typed form of any function it was decided from is dropped.
 //! `Workspace::drop_code` is the one place that drops the typed form of a definition
 //! after the workspace is built, and it calls `Answers::forget`. Dropping a typed form
@@ -14,8 +15,7 @@
 //!
 //! The tests of a definition (its `example` lines, or a law's `requires` lines and body)
 //! have an answer of their own (`Answers::get_tests`), for the graph that runs them: the
-//! definition, what it and its lines can call, and the lines as entries. A check builds
-//! that graph's code once for all the lines, and a run of the definition never builds it.
+//! definition, what it and its lines can call, and the lines as entries.
 //!
 //! A call of a function value (`Op::CallValue`) can reach any function value, so its
 //! target is not known where the call is written. `Func::callees` lists every function a
@@ -31,12 +31,11 @@ use super::lower::{kind_of, owned_type};
 use super::run::Program;
 use super::{Callee, Func, Kind, Op, Tests, Val};
 use crate::check::{Iface, SymbolId, Ty};
-use crate::native::TypedCode;
 use crate::store::Workspace;
 
 /// What the workspace keeps about the call graph of one function, or of the tests of one
 /// definition: whether it runs in the typed form, and, built the first time a run needs
-/// them, the graph, its machine code, and its code for the typed interpreter.
+/// them, the graph and its code for the typed interpreter.
 ///
 /// The graph of a definition's tests (`Workspace::tests`) starts with the definition's
 /// form that has the function values of the lines (`Tests::owner`), holds every function
@@ -55,8 +54,7 @@ pub struct Answer {
     /// every function they call does too.
     lines_numbers: bool,
     graph: OnceLock<Box<[SymbolId]>>,
-    /// Boxed, as `Answers::cells` are: most answers never get code or a program.
-    code: OnceLock<Option<Box<TypedCode>>>,
+    /// Boxed, as `Answers::cells` are: most answers never get a program.
     program: OnceLock<Box<Program>>,
 }
 
@@ -69,7 +67,6 @@ impl Answer {
             numbers,
             lines_numbers: false,
             graph: OnceLock::new(),
-            code: OnceLock::new(),
             program: OnceLock::new(),
         }
     }
@@ -138,6 +135,13 @@ impl Answer {
         }
     }
 
+    /// The graph's code for the typed interpreter, translated the first time it is asked
+    /// for.
+    pub fn program(&self, ws: &Workspace) -> &Program {
+        self.program
+            .get_or_init(|| Box::new(Program::new(ws, self)))
+    }
+
     /// For tests, the forms of the lines (`Tests::parts`), which run in the graph. Empty
     /// for a function.
     pub fn lines<'w>(&self, ws: &'w Workspace) -> Vec<&'w Func> {
@@ -146,19 +150,6 @@ impl Answer {
         } else {
             Vec::new()
         }
-    }
-
-    /// The machine code of the graph, built by `build` the first time it is asked for.
-    /// `None` when the graph has none.
-    pub fn code(&self, build: impl FnOnce() -> Option<TypedCode>) -> Option<&TypedCode> {
-        self.code.get_or_init(|| build().map(Box::new)).as_deref()
-    }
-
-    /// The graph's code for the typed interpreter, translated the first time it is asked
-    /// for.
-    pub fn program(&self, ws: &Workspace) -> &Program {
-        self.program
-            .get_or_init(|| Box::new(Program::new(ws, self)))
     }
 }
 
