@@ -39,23 +39,34 @@ impl Display for Func {
             .iter()
             .map(|&p| format!("{p}: {}", self.kind(p)))
             .collect();
+        // The form of a function value lowered in place of its call has no blocks.
+        let inlined = if self.has_code() { "" } else { " inlined" };
         writeln!(
             f,
-            "func {}({}) -> {}",
+            "func {}({}) -> {}{inlined}",
             self.name,
             params.join(", "),
             self.ret
         )?;
         for (i, b) in self.blocks.iter().enumerate() {
+            // A block of a function value's body lowered in place of its call names the
+            // line and column of the call.
+            let at = match self.calls_around(b.inlined).first() {
+                Some(call) => {
+                    let (l, c) = line_col(&self.text, call.start);
+                    format!(" inlined at {l}:{c}")
+                }
+                None => String::new(),
+            };
             if b.params.is_empty() {
-                writeln!(f, "b{i}:")?;
+                writeln!(f, "b{i}:{at}")?;
             } else {
                 let params: Vec<String> = b
                     .params
                     .iter()
                     .map(|&p| format!("{p}: {}", self.kind(p)))
                     .collect();
-                writeln!(f, "b{i}({}):", params.join(", "))?;
+                writeln!(f, "b{i}({}):{at}", params.join(", "))?;
             }
             for inst in &b.insts {
                 writeln!(f, "{}", self.positioned(self.inst(inst), inst.span))?;
@@ -124,6 +135,8 @@ impl Func {
                 }
             }
             Op::Step => "step".to_string(),
+            Op::Enter => "enter".to_string(),
+            Op::Leave => "leave".to_string(),
             Op::Check { cond, message } => format!("check {cond}, {message:?}"),
             Op::ConstValue(i) => match self.values.get(*i as usize) {
                 Some(Value::Text(_)) => {

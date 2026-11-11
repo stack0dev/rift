@@ -382,6 +382,10 @@ enum Ins {
         captures: u32,
     },
     CallValue(u32),
+    /// `Op::Enter`: checks the nesting and counts one call more.
+    Enter,
+    /// `Op::Leave`: counts one call fewer.
+    Leave,
     ListTakeAt {
         d: u32,
         list: u32,
@@ -453,6 +457,11 @@ struct Code {
     ins: Vec<Ins>,
     /// The span of each instruction, for errors.
     spans: Vec<Span>,
+    /// The `Block::inlined` of each instruction's block, which names its `around`.
+    inlined: Vec<u32>,
+    /// The spans of the calls around the blocks of each `Block::inlined`, innermost
+    /// first (`Func::calls_around`): the frames a stop there reports below its own.
+    around: Vec<Box<[Span]>>,
     /// A frame's word slots when it starts: the constants in place, zero elsewhere.
     template: Vec<u64>,
     owned: u32,
@@ -481,6 +490,8 @@ impl Code {
             values: Vec::new(),
             ins: Vec::new(),
             spans: Vec::new(),
+            inlined: Vec::new(),
+            around: Vec::new(),
             template: Vec::new(),
             owned: 0,
             params: Vec::new(),
@@ -1010,6 +1021,10 @@ fn translate<'f>(
         values: func.values.clone(),
         ins: Vec::new(),
         spans: Vec::new(),
+        inlined: Vec::new(),
+        around: (0..=func.inlined.len() as u32)
+            .map(|k| func.calls_around(k).into())
+            .collect(),
         template: vec![0; words as usize],
         owned,
         params: func.params.iter().map(|p| places[p.0 as usize]).collect(),
@@ -1130,6 +1145,8 @@ fn translate<'f>(
                     a: word_of(args[0]),
                 },
                 Op::Step => Ins::Step,
+                Op::Enter => Ins::Enter,
+                Op::Leave => Ins::Leave,
                 Op::Check { cond, message } => {
                     code.messages.push(message.clone());
                     Ins::Check {
@@ -1357,6 +1374,7 @@ fn translate<'f>(
             };
             code.ins.push(ins);
             code.spans.push(span);
+            code.inlined.push(b.inlined);
         }
         let end_span = b.insts.last().map_or(Span::default(), |i| i.span);
         let mut target = |t: &'f Target| -> u32 {
@@ -1421,6 +1439,7 @@ fn translate<'f>(
             End::Stop { span, .. } => *span,
             _ => fused_step.unwrap_or(end_span),
         });
+        code.inlined.push(b.inlined);
     }
     let mut stub_starts = Vec::with_capacity(stubs.len());
     for (t, span) in stubs {
@@ -1434,6 +1453,8 @@ fn translate<'f>(
             parallel,
         });
         code.spans.push(span);
+        // A jump of a stub stops nothing.
+        code.inlined.push(0);
     }
     let at = |t: u32| {
         if t & STUB != 0 {
@@ -1884,6 +1905,13 @@ fn run<'w>(
                 };
                 st.owned[ob + d as usize] = Some(Value::Func(FuncValue::new(callee, held)));
             }
+            Ins::Enter => {
+                if let Err(m) = vm::check_nesting(env.counters.depth) {
+                    stop!(m);
+                }
+                env.counters.depth += 1;
+            }
+            Ins::Leave => env.counters.depth -= 1,
             Ins::CallValue(site) => {
                 let site = &code.value_calls[site as usize];
                 if let Err(m) = vm::check_nesting(env.counters.depth) {
@@ -2048,17 +2076,22 @@ fn stop(
     message: String,
     inner: Option<Stop>,
 ) -> Stop {
-    let at = |ci: u32, pc: usize| {
+    // The frame of the instruction, then those of the calls of function values it is
+    // lowered in place of.
+    let at = |frames: &mut Vec<(SymbolId, Span)>, ci: u32, pc: usize| {
         let c = &codes[ci as usize];
-        (c.symbol, c.spans[pc - 1])
+        frames.push((c.symbol, c.spans[pc - 1]));
+        let around = &c.around[c.inlined[pc - 1] as usize];
+        frames.extend(around.iter().map(|&s| (c.symbol, s)));
     };
     let mut out = inner.unwrap_or(Stop {
         message,
         frames: Vec::new(),
         hidden: 0,
     });
-    out.frames.push(at(ci, pc));
-    out.frames
-        .extend(frames.iter().rev().map(|f| at(f.code, f.pc as usize)));
+    at(&mut out.frames, ci, pc);
+    for f in frames.iter().rev() {
+        at(&mut out.frames, f.code, f.pc as usize);
+    }
     out
 }

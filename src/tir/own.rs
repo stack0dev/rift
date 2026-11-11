@@ -38,6 +38,7 @@ pub fn insert(func: &mut Func) {
                 params: Vec::new(),
                 insts: Vec::new(),
                 end: End::Return(Val(0)),
+                inlined: 0,
             },
         );
         let rebuilt = rewrite_block(func, block, &entry_params, live_out);
@@ -121,6 +122,7 @@ fn rewrite_block(func: &mut Func, block: Block, entry_params: &[Val], live_out: 
         params: block.params,
         insts: out,
         end: block.end,
+        inlined: block.inlined,
     }
 }
 
@@ -192,10 +194,14 @@ fn rewrite_edges(func: &mut Func, b: usize, live: &super::Liveness) {
             func.blocks[b].end = End::Jump(target);
             continue;
         }
+        // The drops on an edge stop nothing; they keep the context of the block the
+        // edge leaves.
+        let inlined = func.blocks[b].inlined;
         func.blocks.push(Block {
             params: Vec::new(),
             insts: actions,
             end: End::Jump(target),
+            inlined,
         });
         let edge = Target {
             block: BlockId(func.blocks.len() as u32 - 1),

@@ -477,9 +477,10 @@ fn the_printed_form_of_a_list_update_takes_from_a_list_no_other_place_holds() {
     let ws = workspace(&[("t.rift", &src)]);
     // The take changes `v3`, a second reference to the argument; the argument is
     // dropped first, so the list has one reference and changes in place. The function
-    // value is written at the call, so it is called as a function (plan 062), with the
-    // element unboxed and its capture, and no value is made for it. Its own form
-    // follows its owner's, with its parameter, then its capture.
+    // value is written at the call, so its body is lowered in place of the call (plan
+    // 062), between `enter` and `leave`, with the element unboxed for its parameter and
+    // the capture read where it is; no value is made for it. Its own form has its
+    // parameter, then its capture, and no code.
     assert_eq!(
         ws.typed(ws.lookup("t", "bump").unwrap())
             .unwrap()
@@ -491,14 +492,17 @@ b0:
   v4 = list_take_at v3, v1      ; 2:10
   step                          ; 2:10
   v5 = unbox.I64 v4             ; 2:10
-  v6 = call_lambda 0(v5, v2)    ; 2:10
-  v7 = box v6                   ; 2:10
-  v8 = list_put_at v3, v1, v7   ; 2:10
-  return v8
-func t.bump/fn0(v0: I64, v1: I64) -> I64
-b0:
-  v2 = add.I64 v0, v1           ; 2:64
-  return v2
+  enter                         ; 2:10
+  jump b1()
+b1: inlined at 2:10
+  v6 = add.I64 v5, v2           ; 2:64
+  jump b2(v6)
+b2(v7: I64):
+  leave                         ; 2:10
+  v8 = box v7                   ; 2:10
+  v9 = list_put_at v3, v1, v8   ; 2:10
+  return v9
+func t.bump/fn0(v0: I64, v1: I64) -> I64 inlined
 "
     );
 }

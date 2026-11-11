@@ -19,7 +19,10 @@
 //! instructions of the ownership rule.
 //!
 //! A function value written in the definition gets a typed form of its own, kept in
-//! `Func::lambdas` by the index its bytecode has (`lambda_indexes`).
+//! `Func::lambdas` by the index its bytecode has (`lambda_indexes`). One written as the
+//! argument of `list_update` or `map_update` is not made: its body is lowered in place of
+//! the call (`Lowerer::inline`), and its form keeps only its parameters; inside
+//! `MAX_INLINED` such bodies it is called with `Op::CallLambda` instead.
 //!
 //! A law's form is its body; its `requires` lines do not stop it. The `example` lines of
 //! a function and the `requires` lines of a law get forms of their own (`lower_tests`),
@@ -398,6 +401,8 @@ struct Building {
     params: Vec<Val>,
     insts: Vec<Inst>,
     end: Option<End>,
+    /// The block's `Block::inlined`.
+    inlined: u32,
 }
 
 /// A jump to a joining block that is made when every jump to it is known. `side` is 0
@@ -462,16 +467,29 @@ struct Lowerer<'a> {
     /// The typed forms of the definition's function values made so far, by index. The
     /// definition and its function values share this list and `callees` and `externs`.
     lambdas: Vec<Option<Func>>,
+    /// The bodies of function values lowered in place of their calls (`Func::inlined`).
+    inlined: Vec<super::Inlined>,
+    /// The `Block::inlined` of the blocks being made.
+    context: u32,
 }
 
 /// The function that `list_update` or `map_update` calls (`Lowerer::callable`).
-enum Callable {
+enum Callable<'a> {
     /// A function value.
     Value(Val),
-    /// Function value `index` of the definition, written at the call, and the values of
-    /// its captures, each of its own kind.
-    Written { index: u32, captures: Vec<Val> },
+    /// Function value `index` of the definition, `l`, written at the call as expression
+    /// `id`, and the values of its captures, each of its own kind.
+    Written {
+        id: ExprId,
+        l: &'a ast::Lambda,
+        index: u32,
+        captures: Vec<Val>,
+    },
 }
+
+/// How many bodies of function values written at their calls lowering puts one inside
+/// another: a function value written inside that many is called with `Op::CallLambda`.
+const MAX_INLINED: usize = 4;
 
 /// The body of an arm of a `match`: a block for a statement, a value for an
 /// expression.
@@ -501,6 +519,7 @@ impl<'a> Lowerer<'a> {
                 params: Vec::new(),
                 insts: Vec::new(),
                 end: None,
+                inlined: 0,
             }],
             cur: Some(0),
             vars: Vec::new(),
@@ -513,6 +532,8 @@ impl<'a> Lowerer<'a> {
             field_takes,
             order,
             lambdas: Vec::new(),
+            inlined: Vec::new(),
+            context: 0,
         }
     }
 
@@ -545,6 +566,7 @@ impl<'a> Lowerer<'a> {
                     params: b.params,
                     insts: b.insts,
                     end: b.end.expect("every block lowering creates ends"),
+                    inlined: b.inlined,
                 })
                 .collect(),
             callees: self.callees,
@@ -552,6 +574,7 @@ impl<'a> Lowerer<'a> {
             values: self.values,
             text: self.text.into(),
             lambdas: Vec::new(),
+            inlined: self.inlined,
         };
         super::own::insert(&mut func);
         if let Err(e) = super::verify(&func) {
@@ -566,65 +589,91 @@ impl<'a> Lowerer<'a> {
     /// `fn(params) -> T { body }`: the typed form of the function value, kept by its
     /// index, and the value made from its captures, each boxed.
     fn lambda(&mut self, id: ExprId, l: &'a ast::Lambda, span: Span) -> Val {
-        let (index, captures) = self.lambda_written(id, l);
+        let (index, captures) = self.lambda_captures(id);
+        self.lambda_form_at(id, l, index, &captures);
         let captures = (captures.into_iter())
             .map(|v| self.boxed(v, span))
             .collect();
         self.value(Op::MakeClosure { index, captures }, Kind::Value, span)
     }
 
-    /// The function value written at `id`, `l`: its index, after its typed form is made
-    /// and kept by that index, and the values of its captures, each of its own kind. The
-    /// captures are read in the order the bytecode pushes them; the value's own form
-    /// takes them after its parameters.
-    fn lambda_written(&mut self, id: ExprId, l: &'a ast::Lambda) -> (u32, Vec<Val>) {
-        let Ty::Fn(fty) = self.ty(id) else {
-            self.bug("a function value whose type is not a function type");
-        };
+    /// The index of the function value written at `id`, and the values of its captures,
+    /// each of its own kind, in the order the bytecode pushes them.
+    fn lambda_captures(&mut self, id: ExprId) -> (u32, Vec<Val>) {
         let names: &'a [Box<str>] = self.ann.captures.get(&id.0).map_or(&[], Vec::as_slice);
-        let mut captures = Vec::with_capacity(names.len());
-        let mut kinds = Vec::with_capacity(names.len());
-        for c in names {
-            let i = self.local(c);
-            kinds.push(self.vars[i].kind);
-            captures.push(self.vars[i].value);
-        }
+        let captures = names
+            .iter()
+            .map(|c| self.vars[self.local(c)].value)
+            .collect();
         // `lambda_indexes` numbers every function value of the `requires` lines, the
         // body, and the `ensures` lines.
         let Some(&index) = self.order.get(&id) else {
             self.bug("a function value outside the body and the contracts");
         };
+        (index, captures)
+    }
+
+    /// The type of the function value written at `id`.
+    fn lambda_type(&self, id: ExprId) -> &'a FnTy {
+        match self.ty(id) {
+            Ty::Fn(fty) => fty,
+            _ => self.bug("a function value whose type is not a function type"),
+        }
+    }
+
+    /// Makes the typed form of function value `index`, `l`, written at `id` with
+    /// `captures`, and keeps it by its index. The form takes the captures after its
+    /// parameters.
+    fn lambda_form_at(&mut self, id: ExprId, l: &'a ast::Lambda, index: u32, captures: &[Val]) {
+        let fty = self.lambda_type(id);
+        let names: &'a [Box<str>] = self.ann.captures.get(&id.0).map_or(&[], Vec::as_slice);
+        let kinds: Vec<Kind> = captures.iter().map(|c| self.kinds[c.0 as usize]).collect();
         let func = self.lambda_form(index, l, fty, names, &kinds);
         self.lambdas[index as usize] = Some(func);
-        (index, captures)
     }
 
     /// The function argument `e` of `list_update` or `map_update`, which the built-in
     /// calls once: a function value written there is not made (`Callable::Written`).
-    fn callable(&mut self, e: ExprId) -> Callable {
+    /// Its captures are read here, where the bytecode makes the value.
+    fn callable(&mut self, e: ExprId) -> Callable<'a> {
         match &self.ex(e).kind {
             ExprKind::Lambda(l) => {
-                let (index, captures) = self.lambda_written(e, l);
-                Callable::Written { index, captures }
+                let (index, captures) = self.lambda_captures(e);
+                Callable::Written {
+                    id: e,
+                    l,
+                    index,
+                    captures,
+                }
             }
             _ => Callable::Value(self.expr(e)),
         }
     }
 
     /// The call of `f` with the owned values `args`, after its step, which defines the
-    /// owned result. A function value written at the call is called as a function
-    /// (`Op::CallLambda`): each argument is unboxed to its parameter's kind, the captures
-    /// follow, and a number result is boxed.
-    fn call_callable(&mut self, f: Callable, args: Vec<Val>, span: Span) -> Val {
-        let (index, captures) = match f {
+    /// owned result. A function value written at the call has its body lowered in place
+    /// of the call (`inline`), or, inside `MAX_INLINED` such bodies, is called as a
+    /// function (`Op::CallLambda`): each argument is unboxed to its parameter's kind,
+    /// the captures follow, and a number result is boxed.
+    fn call_callable(&mut self, f: Callable<'a>, args: Vec<Val>, span: Span) -> Val {
+        let (id, l, index, captures) = match f {
             Callable::Value(f) => {
                 return self.value(Op::CallValue { f, args }, Kind::Value, span);
             }
-            Callable::Written { index, captures } => (index, captures),
+            Callable::Written {
+                id,
+                l,
+                index,
+                captures,
+            } => (id, l, index, captures),
         };
+        if self.calls_around(self.context) < MAX_INLINED {
+            return self.inline(id, l, index, captures, args, span);
+        }
+        self.lambda_form_at(id, l, index, &captures);
         let form = self.lambdas[index as usize]
             .as_ref()
-            .expect("`callable` made the form");
+            .expect("the form is made above");
         let kinds: Vec<Kind> = form.params.iter().map(|&p| form.kind(p)).collect();
         let ret = form.ret;
         if kinds.len() != args.len() + captures.len() {
@@ -634,14 +683,130 @@ impl<'a> Lowerer<'a> {
         for (a, &k) in args.into_iter().zip(&kinds) {
             vals.push(self.unboxed(a, k, span));
         }
-        for (c, &k) in captures.into_iter().zip(&kinds[vals.len()..]) {
-            if self.kinds[c.0 as usize] != k {
-                self.bug("a capture of another kind than its parameter");
-            }
-            vals.push(c);
-        }
+        vals.extend(captures);
         let v = self.value(Op::CallLambda { index, args: vals }, ret, span);
         self.boxed(v, span)
+    }
+
+    /// How many bodies of function values the blocks of context `at` are lowered in.
+    fn calls_around(&self, mut at: u32) -> usize {
+        let mut n = 0;
+        while at != 0 {
+            at = self.inlined[at as usize - 1].outer;
+            n += 1;
+        }
+        n
+    }
+
+    /// The body of function value `index`, `l`, written at `id`, lowered in place of its
+    /// call at `span` with the owned values `args` and its `captures`, after the call's
+    /// step. `Op::Enter` checks the nesting and counts the call; the body's blocks have
+    /// a context of their own (`Func::inlined`), so a stop in them reports the function
+    /// value's frame above this one, as the call would. The parameters are the
+    /// arguments, unboxed to their kinds, and the captured names are the values read
+    /// where the bytecode makes the function value, without a copy: the ownership rule
+    /// adds one only where the body takes a value that is used again. `return` and `?`
+    /// in the body jump to a block after it that defines the result, boxed, where
+    /// `Op::Leave` counts the call's end. The form kept by `index` has the function
+    /// value's parameters and no blocks.
+    fn inline(
+        &mut self,
+        id: ExprId,
+        l: &'a ast::Lambda,
+        index: u32,
+        captures: Vec<Val>,
+        args: Vec<Val>,
+        span: Span,
+    ) -> Val {
+        let fty = self.lambda_type(id);
+        let names: &'a [Box<str>] = self.ann.captures.get(&id.0).map_or(&[], Vec::as_slice);
+        if args.len() != l.params.len() || names.len() != captures.len() {
+            self.bug("a call of a function value with other than its parameters");
+        }
+        let mut kinds: Vec<Kind> = fty.params.iter().map(|t| self.kind_of_type(t)).collect();
+        kinds.extend(captures.iter().map(|c| self.kinds[c.0 as usize]));
+        let ret = self.kind_of_type(&fty.ret);
+        let name = format!("{}/fn{index}", self.ws.qualified_name(self.symbol));
+        self.lambdas[index as usize] = Some(Func {
+            symbol: self.symbol,
+            name: name.into(),
+            params: (0..kinds.len() as u32).map(Val).collect(),
+            ret,
+            kinds: kinds.clone(),
+            blocks: Vec::new(),
+            callees: Vec::new(),
+            externs: Vec::new(),
+            values: Vec::new(),
+            text: self.text.into(),
+            lambdas: Vec::new(),
+            inlined: Vec::new(),
+        });
+        let params: Vec<Val> = (args.into_iter().zip(&kinds))
+            .map(|(a, &k)| self.unboxed(a, k, span))
+            .collect();
+        self.emit(Op::Enter, None, span);
+        let outer = self.context;
+        self.inlined.push(super::Inlined { call: span, outer });
+        self.context = self.inlined.len() as u32;
+        let body = self.new_block();
+        self.end(End::Jump(Target {
+            block: BlockId(body as u32),
+            args: Vec::new(),
+        }));
+        self.enter(body);
+        let base = self.vars.len();
+        for ((name, _), (v, &kind)) in l.params.iter().zip(params.into_iter().zip(&kinds)) {
+            self.vars.push(Var {
+                name: name.text.to_string(),
+                kind,
+                value: v,
+            });
+        }
+        for (name, &c) in names.iter().zip(&captures) {
+            let kind = self.kinds[c.0 as usize];
+            self.vars.push(Var {
+                name: name.to_string(),
+                kind,
+                value: c,
+            });
+        }
+        // The body moves fields out of its records where the bytecode of the function
+        // value does. A capture is held by two variables here, so `field` copies its
+        // fields.
+        let last_reads = crate::liveness::last_reads_in(self.f, self.ann, &l.body);
+        let takes = crate::liveness::field_takes_in(self.f, self.ann, &l.body, &last_reads);
+        self.field_takes.extend(takes);
+        // `return` in the body returns from the function value, and no loop around the
+        // call is the body's.
+        let returns = Join {
+            vars: base,
+            extra: vec![ret],
+            edges: Vec::new(),
+        };
+        let epilogue = self.epilogue.replace(returns);
+        let loops = std::mem::take(&mut self.loops);
+        self.block(&l.body);
+        if self.cur.is_some() {
+            if ret != Kind::Unit {
+                // `RET001`.
+                self.bug("the end of a function value's body that does not return `Unit`");
+            }
+            let end = Span::new(l.body.span.end as usize - 1, l.body.span.end as usize);
+            let unit = self.value(Op::Const(Const::Unit), Kind::Unit, end);
+            self.ret(unit);
+        }
+        self.loops = loops;
+        let returns = std::mem::replace(&mut self.epilogue, epilogue).expect("set above");
+        self.vars.truncate(base);
+        self.context = outer;
+        let result = self.finish(returns);
+        if self.cur.is_none() {
+            // Every path through a body ends in a return or at its end: a loop's exit
+            // and a `match`'s arms are never folded away.
+            self.bug("a function value whose body never returns");
+        }
+        self.emit(Op::Leave, None, span);
+        self.boxed(result[0], span)
     }
 
     /// The typed form of function value `index`, `l`, whose captures `names` have
@@ -772,6 +937,7 @@ impl<'a> Lowerer<'a> {
             params: Vec::new(),
             insts: Vec::new(),
             end: None,
+            inlined: self.context,
         });
         self.blocks.len() - 1
     }

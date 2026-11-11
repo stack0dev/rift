@@ -492,3 +492,67 @@ fn a_function_value_that_returns_in_a_loop_in_a_match_and_early_agrees() {
         }
     }
 }
+
+/// A program whose function value at `list_update` holds another, `depth` deep, on lists
+/// of lists; the innermost calls a function that divides by `d`. Lowering puts four
+/// bodies one inside another and calls the ones inside those (`MAX_INLINED` in
+/// `src/tir/lower.rs`).
+fn nested(depth: usize) -> String {
+    let ty = |n: usize| (0..n).fold("I64".to_string(), |t, _| format!("List<{t}>"));
+    // The function value of level `k`, the innermost first, takes `a{k}`.
+    let mut body = "return a1 + divide(a1, d)".to_string();
+    for k in 1..=depth {
+        let inner = ty(k - 1);
+        body = format!(
+            "return list_update<{inner}>(a{}, 0, fn(a{k}: {inner}) -> {inner} {{\n  {body}\n}})",
+            k + 1
+        );
+    }
+    let outer = ty(depth);
+    let value = (0..depth).fold("5".to_string(), |v, _| format!("[{v}, {v}]"));
+    let first = (0..depth).fold("ys".to_string(), |v, _| format!("{v}[0]"));
+    format!(
+        "module t
+
+function divide(a: I64, b: I64) -> I64 {{
+  return a / b
+}}
+
+function nest(a{top}: {outer}, d: I64) -> {outer} {{
+  {body}
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const ys = nest({value}, 5)
+  print(text_of_int({first}))
+  const zs = nest(ys, 0)
+  print(text_of_int(list_length<{inner}>(zs)))
+}}
+",
+        inner = ty(depth - 1),
+        top = depth + 1,
+    )
+}
+
+#[test]
+fn function_values_inside_function_values_report_every_frame_at_every_depth() {
+    for depth in 1..=7 {
+        let src = nested(depth);
+        let ws = workspace_of(&src);
+        let o = agree_in_every_mode(&ws, None, &src);
+        assert_eq!(o.output, "6\n", "{src}");
+        let frames = frame_names(&o);
+        // `divide`, then `nest` for each function value and for itself, then `main`.
+        assert_eq!(frames.len(), depth + 3, "{frames:?}");
+        for limit in 1..=120 {
+            agree_in_every_mode(&ws, Some(limit), &src);
+        }
+        for mode in MODES {
+            for limit in [5, 30, 60, 100_000] {
+                no_leak(&ws, mode, Some(limit), &src);
+            }
+        }
+    }
+}

@@ -187,6 +187,10 @@ pub struct Site {
     pub func: SymbolId,
     pub span: Span,
     pub kind: SiteKind,
+    /// The spans of the calls of function values whose bodies the site's code is
+    /// lowered in place of, innermost first (`tir::Func::calls_around`): a stop there
+    /// reports a frame of `func` at each, below the site's own.
+    pub around: Box<[Span]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -251,6 +255,15 @@ impl Stopped {
         }
     }
 
+    /// Adds the frames of `site` outside the ones so far: its own, then one at each
+    /// call it is lowered in place of.
+    fn push_site(&mut self, site: &Site) {
+        self.push((site.func, site.span));
+        for &call in site.around.iter() {
+            self.push((site.func, call));
+        }
+    }
+
     /// Adds the frame outside the ones so far.
     fn push(&mut self, frame: (SymbolId, Span)) {
         self.count += 1;
@@ -304,7 +317,7 @@ impl Context<'_> {
     fn stop_at(&mut self, site: u64, message: String) {
         let s = self.rust.tables.site(site);
         let mut stop = Stopped::new(message, false);
-        stop.push((s.func, s.span));
+        stop.push_site(s);
         self.rust.stop = Some(stop);
     }
 }
@@ -358,7 +371,7 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 }
             };
             let mut stop = Stopped::new(message, past_limit);
-            stop.push((s.func, s.span));
+            stop.push_site(s);
             cx.rust.stop = Some(stop);
         });
     }
@@ -384,7 +397,7 @@ unsafe extern "C" fn rt_frame(raw: *mut RawContext, site: u64) {
             let s = cx.rust.tables.site(site);
             // After a panic there is no stop; the code returns all the same.
             if let Some(stop) = &mut cx.rust.stop {
-                stop.push((s.func, s.span));
+                stop.push_site(s);
             }
         });
     }

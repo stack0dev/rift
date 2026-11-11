@@ -25,6 +25,9 @@ struct Def {
 ///   value exactly when it has a result;
 /// - every jump names a block and passes the right number and kinds of arguments;
 /// - every `Return` returns the function's kind;
+/// - every `Block::inlined` names a body of `Func::inlined`, each body is inside an
+///   earlier one or the function itself, and no block of a body returns: its `return`s
+///   jump to the block after it (`check_inlined`);
 /// - the ownership rule (`ownership`).
 ///
 /// Every block ends by construction: `Block::end` is not optional.
@@ -32,6 +35,7 @@ pub fn verify(func: &Func) -> Result<(), String> {
     if func.blocks.is_empty() {
         return Err("the function has no blocks".into());
     }
+    check_inlined(func)?;
     let defs = definitions(func)?;
     if !func.blocks[0].params.is_empty() {
         return Err("the entry block has parameters".into());
@@ -355,6 +359,32 @@ fn predecessors(func: &Func) -> Result<Vec<Vec<usize>>, String> {
 }
 
 /// The immediate dominator of each block, by the method of Cooper, Harvey, and Kennedy.
+/// Fails when a block names a body of a function value that `Func::inlined` does not
+/// hold, when a body is inside one that is not earlier, or when a block of a body
+/// returns.
+fn check_inlined(func: &Func) -> Result<(), String> {
+    for (k, i) in func.inlined.iter().enumerate() {
+        if i.outer as usize > k {
+            return Err(format!("inlined body {} is inside body {}", k + 1, i.outer));
+        }
+    }
+    for (bi, b) in func.blocks.iter().enumerate() {
+        if b.inlined as usize > func.inlined.len() {
+            return Err(format!(
+                "b{bi} is in inlined body {}, which is not there",
+                b.inlined
+            ));
+        }
+        if b.inlined != 0 && matches!(b.end, End::Return(_)) {
+            return Err(format!(
+                "b{bi} returns from inside inlined body {}",
+                b.inlined
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Fails when a block is not reached from the entry.
 fn dominators(func: &Func, preds: &[Vec<usize>], order: &[usize]) -> Result<Vec<usize>, String> {
     let n = func.blocks.len();
@@ -707,7 +737,7 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             }
             Some(Kind::Value)
         }
-        Op::Step => None,
+        Op::Step | Op::Enter | Op::Leave => None,
         Op::Check { cond, .. } => {
             expect(*cond, Kind::Bool)?;
             None
@@ -759,6 +789,7 @@ mod tests {
             params: params.iter().map(|&p| Val(p)).collect(),
             insts,
             end,
+            inlined: 0,
         }
     }
 
@@ -775,6 +806,7 @@ mod tests {
             values: Vec::new(),
             text: "function f() -> I64 {}".into(),
             lambdas: Vec::new(),
+            inlined: Vec::new(),
         }
     }
 
@@ -997,6 +1029,26 @@ mod tests {
         let mut f = good();
         f.blocks.push(block(&[], vec![], End::Return(Val(0))));
         fails(&f, "b4 is not reached from the entry");
+    }
+
+    #[test]
+    fn a_block_of_an_inlined_body_that_returns_or_is_not_there_fails() {
+        let mut f = good();
+        let last = f.blocks.len() - 1;
+        assert!(matches!(f.blocks[last].end, End::Return(_)));
+        f.blocks[last].inlined = 1;
+        fails(
+            &f,
+            &format!("b{last} is in inlined body 1, which is not there"),
+        );
+        f.inlined.push(crate::tir::Inlined {
+            call: Span::default(),
+            outer: 0,
+        });
+        fails(&f, &format!("b{last} returns from inside inlined body 1"));
+        f.blocks[last].inlined = 0;
+        f.inlined[0].outer = 1;
+        fails(&f, "inlined body 1 is inside body 1");
     }
 
     #[test]

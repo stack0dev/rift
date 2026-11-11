@@ -60,8 +60,18 @@
 //! it calls `rt_captures` to take the function value and copy its captures there, then
 //! passes each argument and capture to the target as its normal code expects, unboxing
 //! the numbers, calls it, and boxes a number result. Every function of the graph that
-//! an `Op::FuncRef` names, and every function value, has a value entry. A prelude
-//! function the runtime implements has none: `rt_value_extern` runs it.
+//! an `Op::FuncRef` names, and every function value that `Op::MakeClosure` makes, has a
+//! value entry. A prelude function the runtime implements has none: `rt_value_extern`
+//! runs it.
+//!
+//! A function value written at `list_update` or `map_update` is not made (plan 062).
+//! Lowering puts its body in place of the call, between `Op::Enter` and `Op::Leave`,
+//! which check and change `x21` as a call does; its form has no blocks and gets no code.
+//! A site made in one of the body's blocks holds the spans of the calls around it
+//! (`Site::around`), so a stop there reports the frames the calls would have. Inside
+//! four such bodies the function value is called with `Op::CallLambda`: a `bl` to its
+//! code, which takes the arguments and then the captures as its normal code takes its
+//! parameters, so no value entry runs and the runtime is not asked for the target.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -267,6 +277,12 @@ pub(super) struct Prepared<'f> {
     /// For a function's unit: the function holds no owned value. For tests: no line
     /// does.
     holds_no_owned: bool,
+    /// For a function's unit, the number of its function values; for tests, of the
+    /// function values the lines make. A function value lowered in place of its call has
+    /// no item, and counts.
+    lambdas: u32,
+    /// For tests: the index of the first function value written in a line.
+    first_line_lambda: u32,
 }
 
 impl Prepared<'_> {
@@ -309,17 +325,12 @@ impl Prepared<'_> {
     /// For a function's unit, the number of its function values; for tests, of the
     /// function values the lines make.
     pub(super) fn lambdas(&self) -> u32 {
-        (self.items.iter())
-            .filter(|p| matches!(p.item.kind, ItemKind::Lambda | ItemKind::LineLambda))
-            .count() as u32
+        self.lambdas
     }
 
     /// For tests: the index of the first function value written in a line.
     pub(super) fn first_line_lambda(&self) -> u32 {
-        (self.items.iter())
-            .find(|p| p.item.kind == ItemKind::LineLambda)
-            .and_then(|p| p.item.key.1)
-            .unwrap_or(0)
+        self.first_line_lambda
     }
 
     /// For tests: the key of line `k`.
@@ -333,8 +344,16 @@ impl Prepared<'_> {
 /// The unit of `items` with its registers and frames, or `None` when an item does not
 /// fit (`fits`, `Frame::new`), or the function values it makes are not its own or get
 /// different numbers of captures. `names` are the functions with a body the unit can
-/// name.
-pub(super) fn prepare<'f>(items: Vec<Item<'f>>, names: &[SymbolId]) -> Option<Prepared<'f>> {
+/// name. The form of a function value lowered in place of its call has no code and no
+/// item.
+pub(super) fn prepare<'f>(mut items: Vec<Item<'f>>, names: &[SymbolId]) -> Option<Prepared<'f>> {
+    let is_lambda = |i: &Item| matches!(i.kind, ItemKind::Lambda | ItemKind::LineLambda);
+    let lambdas = items.iter().filter(|i| is_lambda(i)).count() as u32;
+    let first_line_lambda = (items.iter())
+        .find(|i| i.kind == ItemKind::LineLambda)
+        .and_then(|i| i.key.1)
+        .unwrap_or(0);
+    items.retain(|i| i.func.has_code());
     if !items.iter().all(|i| fits(i.func)) {
         return None;
     }
@@ -395,6 +414,8 @@ pub(super) fn prepare<'f>(items: Vec<Item<'f>>, names: &[SymbolId]) -> Option<Pr
         deepest,
         frame,
         holds_no_owned,
+        lambdas,
+        first_line_lambda,
     })
 }
 
@@ -1130,6 +1151,10 @@ struct FnGen<'g> {
     cold: Vec<(Label, Cold)>,
     /// The index of the function's first constant in the batch's constants.
     value_base: usize,
+    /// The spans of the calls of function values that the block being emitted is
+    /// lowered in place of, innermost first (`Func::calls_around`): each site made there
+    /// reports their frames below its own.
+    around: Box<[crate::span::Span]>,
 }
 
 impl Operands for FnGen<'_> {
@@ -1256,6 +1281,7 @@ impl<'g> FnGen<'g> {
             overflow: None,
             cold: Vec::new(),
             value_base: 0,
+            around: Box::new([]),
         })
     }
 
@@ -1499,6 +1525,7 @@ impl<'g> FnGen<'g> {
             func: self.f.symbol,
             span,
             kind,
+            around: self.around.clone(),
         });
         table_index(self.tables.batch, sites.len() - 1)
     }
@@ -1517,6 +1544,8 @@ impl<'g> FnGen<'g> {
         for bi in 0..self.f.blocks.len() {
             self.a.bind(self.blocks[bi]);
             let block = &self.f.blocks[bi];
+            // Every site is made while its block is emitted, cold code's too.
+            self.around = self.f.calls_around(block.inlined).into();
             for inst in &block.insts {
                 self.inst(inst);
             }
@@ -1849,6 +1878,14 @@ impl<'g> FnGen<'g> {
                 // A function value's own form has its definition's symbol.
                 self.call(span, dst, (self.f.symbol, Some(*index)), args);
             }
+            // The start and the end of a function value's body lowered in place of its
+            // call: the nesting check and the count of `call`, without the call.
+            Op::Enter => {
+                let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
+                self.a.cbz(CALLS, nesting);
+                self.a.sub_imm(CALLS, CALLS, 1);
+            }
+            Op::Leave => self.a.add_imm(CALLS, CALLS, 1),
             Op::CallBuiltin { builtin, args } => self.builtin(span, out(), *builtin, args[0]),
             Op::Step => {
                 let l = self.stop_at(span, SiteKind::Steps, Vec::new());
@@ -3736,9 +3773,9 @@ function fib(n: I64) -> I64 {
     /// `bench/lang/rift/nbody.rift`, `records.rift`, and `wordfreq.rift`, as assembler
     /// lines, for `clang -c` and `otool -tv`, with the runtime functions each calls:
     /// `cargo test --release --lib the_code_of_nbody -- --nocapture`. A function value
-    /// written at `list_update` or `map_update` is called as a function (plan 062): it
-    /// is not made, and its call asks the runtime for nothing. Every other function
-    /// value is called through its value entry.
+    /// written at `list_update` or `map_update` has its body lowered in place of the
+    /// call (plan 062): it is not made, and its call asks the runtime for nothing. Every
+    /// other function value is called through its value entry.
     #[test]
     fn the_code_of_nbody_records_and_wordfreq_calls_each_function_value_through_its_value_entry() {
         for name in ["nbody", "records", "wordfreq"] {
@@ -3787,7 +3824,7 @@ function fib(n: I64) -> I64 {
                     .count()
             };
             let value_calls = count(|op| matches!(op, Op::CallValue { .. }));
-            let written = count(|op| matches!(op, Op::CallLambda { .. }));
+            let written = count(|op| matches!(op, Op::CallLambda { .. } | Op::Enter));
             println!(
                 "{name}.main: {value_calls} calls of function values, {written} of function values written at the call"
             );
@@ -3826,6 +3863,58 @@ function fib(n: I64) -> I64 {
                 }
             );
         }
+    }
+
+    /// The loops of `bench/lang/rift/nbody.rift`'s `main`, printed for `clang -c` and
+    /// `otool -tv`: `cargo test --release --lib the_pair_loop_of_nbody -- --nocapture`.
+    /// The pair loop takes, updates, and puts back two bodies with `list_update`, whose
+    /// function values are lowered in place of their calls (plan 062): it calls no
+    /// function and no runtime function on its fast path, nor does the inner loop of
+    /// the energy, and the function values have no code of their own, so `main` is the
+    /// only item of its unit.
+    #[test]
+    fn the_pair_loop_of_nbody_calls_nothing_on_the_fast_path() {
+        let path = format!("{}/bench/lang/rift/nbody.rift", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (ws, _) = Workspace::build(vec![("nbody.rift".into(), text)], 1);
+        let main = ws.lookup("nbody", "main").unwrap();
+        let f = ws.typed(main).unwrap();
+        assert_eq!(f.lambdas.len(), 3);
+        assert!(f.lambdas.iter().all(|l| !l.has_code()), "{f}");
+        let g = generate(&[f], &[], false).expect("`main` has machine code");
+        assert_eq!(g.funcs.keys().collect::<Vec<_>>(), [&(main, None)]);
+        assert!(g.entries.is_empty());
+        let words = &g.words[g.funcs[&(main, None)].word..];
+        let found = loops(words);
+        // `fsqrt`: the pair loop computes the distance of two bodies, and so does the
+        // inner loop of the energy.
+        let is_fsqrt = |w: u32| w & 0xFFFF_FC00 == 0x1E61_C000;
+        let mut with_sqrt = 0;
+        for l in &found {
+            let calls = runtime_calls(l);
+            println!(
+                "// a loop of nbody.main: {} words, calls {calls:?}",
+                l.len()
+            );
+            for w in *l {
+                println!("  .inst 0x{w:08x}");
+            }
+            if !l.iter().any(|&w| is_fsqrt(w)) {
+                continue;
+            }
+            with_sqrt += 1;
+            assert!(!l.iter().any(|&w| is_bl(w)), "the loop calls a function");
+            if cfg!(debug_assertions) {
+                let checks = ["check_list", "check_part", "check_count"];
+                assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
+            } else {
+                assert_eq!(calls, Vec::<&str>::new());
+                assert!(!l.iter().any(|&w| is_blr(w)), "the loop calls the runtime");
+            }
+        }
+        // `loops` keeps a loop and the loops around it: the pair loop, the loop over
+        // `i`, the loop over the steps, and the two loops of the energy.
+        assert_eq!(with_sqrt, 5);
     }
 
     /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
@@ -3955,6 +4044,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             params: params.iter().map(|&p| Val(p)).collect(),
             insts,
             end,
+            inlined: 0,
         }
     }
 
@@ -3997,6 +4087,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             values: Vec::new(),
             text: "".into(),
             lambdas: Vec::new(),
+            inlined: Vec::new(),
         };
         assert_eq!(crate::tir::verify(&f), Ok(()), "{f}");
         f
@@ -5945,8 +6036,9 @@ function move(ps: List<P>, steps: I64) -> List<P> {
 
     /// A loop that reads a record from a list, by index and in a `for` loop, calls
     /// nothing; a loop that takes one out with `list_update`, updates it, and puts it
-    /// back calls only the code of its function value, written at the call (plan 062),
-    /// with a `bl`, and changes the list in place. Printed for `clang -c` and `otool -tv`:
+    /// back calls nothing either: the body of its function value, written at the call, is
+    /// lowered in place of the call (plan 062); and it changes the list in place.
+    /// Printed for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib loops_over_a_list_of_records -- --nocapture`.
     #[test]
     fn loops_over_a_list_of_records_read_take_and_put_without_a_runtime_call() {
@@ -5963,7 +6055,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
                 assert_eq!(*calls, Vec::<&str>::new());
             }
         }
-        let (moving, moves) = list_loops(&ws, "move", 1);
+        let (moving, moves) = list_loops(&ws, "move", 0);
         let calls: Vec<&str> = (moves.iter().flatten().copied())
             .filter(|c| !checks.contains(c))
             .collect();

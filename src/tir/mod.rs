@@ -92,8 +92,13 @@ pub struct Func {
     /// `Op::MakeClosure` names, as `Chunk::lambdas` holds their bytecode. Each has the
     /// definition's `symbol` and `text`, so a call stack names the definition, as in
     /// bytecode. Its parameters are its declared parameters, then its captures. Empty in
-    /// a function value's own form.
+    /// a function value's own form. A function value whose body is lowered in place of
+    /// its one call (`Op::Enter`) has a form with its parameters, its result kind, and no
+    /// blocks: no code is made for it.
     pub lambdas: Vec<Func>,
+    /// The bodies of function values lowered in place of their calls, which
+    /// `Block::inlined` names.
+    pub inlined: Vec<Inlined>,
 }
 
 /// What code is made for at once, as machine code (`native::CodeStore`) and for the
@@ -177,6 +182,21 @@ pub struct Block {
     pub params: Vec<Val>,
     pub insts: Vec<Inst>,
     pub end: End,
+    /// The body of the function value this block is lowered from, when it is put in
+    /// place of its call (`Func::inlined`): `k + 1` for `Func::inlined[k]`, or 0 for a
+    /// block of the function itself.
+    pub inlined: u32,
+}
+
+/// The body of a function value written at a call of `list_update` or `map_update`,
+/// lowered in place of the call (`Op::Enter`). A stop inside it reports the function
+/// value's frame above the caller's, as a call would.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Inlined {
+    /// The span of the call the body stands for: the frame of the caller.
+    pub call: Span,
+    /// The body the call is in, as `Block::inlined` names it: 0 for the function itself.
+    pub outer: u32,
 }
 
 /// One instruction: the value it defines, if any, what it does, and the source it came
@@ -418,6 +438,13 @@ pub enum Op {
         index: u32,
         args: Vec<Val>,
     },
+    /// The start of the body of a function value lowered in place of its call, after the
+    /// call's `Step`, with the call's span: stops the program when the call would nest
+    /// too deeply, as `CallLambda` does, and else counts one call more toward the depth.
+    /// The body's blocks follow, with their `Block::inlined`.
+    Enter,
+    /// The end of such a body, where its `return`s join: counts one call fewer.
+    Leave,
     /// The first half of `list_update`: defines the element of `list` at `index`, moved
     /// out, which leaves `Unit` in its place, as the bytecode's `ListTakeAt` does. Stops
     /// the program when the index is outside the list. `list` changes in place when it
@@ -604,7 +631,12 @@ impl Op {
     pub fn each_operand(&self, mut f: impl FnMut(Val, Use)) {
         use Use::{Borrow, Take};
         match self {
-            Op::Const(_) | Op::ConstValue(_) | Op::FuncRef(_) | Op::Step => {}
+            Op::Const(_)
+            | Op::ConstValue(_)
+            | Op::FuncRef(_)
+            | Op::Step
+            | Op::Enter
+            | Op::Leave => {}
             Op::IntArith { a, b, .. }
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
@@ -765,5 +797,23 @@ impl Func {
     /// Whether any value of the function is an owned value.
     pub fn holds_owned(&self) -> bool {
         self.kinds.contains(&Kind::Value)
+    }
+
+    /// The spans of the calls that a block with `Block::inlined` `at` stands in, the
+    /// innermost first: the frames a stop there reports below its own.
+    pub fn calls_around(&self, mut at: u32) -> Vec<Span> {
+        let mut out = Vec::new();
+        while at != 0 {
+            let i = self.inlined[at as usize - 1];
+            out.push(i.call);
+            at = i.outer;
+        }
+        out
+    }
+
+    /// Whether the function's code is made: false for the form of a function value
+    /// lowered in place of its one call, which has no blocks.
+    pub fn has_code(&self) -> bool {
+        !self.blocks.is_empty()
     }
 }
