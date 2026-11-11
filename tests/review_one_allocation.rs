@@ -91,7 +91,7 @@ fn a_case_or_a_record_with_values_makes_one_allocation_and_one_without_none() {
 
 #[test]
 fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
-    // `map_get_or` calls `map_get`, which makes `Some(v)`. `lower` gets text that is not
+    // `map_get` makes `Some(v)`; `map_get_or` makes nothing (plan 073). `lower` gets text that is not
     // ASCII, which goes through a `String`, and `replace` builds a `String`.
     let want = [
         ("concat", 1.0),
@@ -108,6 +108,7 @@ fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
         ("of_f64", 1.0),
         ("of_f64_fixed", 1.0),
         ("some_case", 1.0),
+        ("get_or", 0.0),
     ];
     assert_eq!(per_call(Native::Typed), want);
 }
@@ -541,7 +542,22 @@ function some_case(n: I64, a: Text, b: Text) -> I64 {
   var i = 0
   var k = 0
   while i < n {
-    k = k + map_get_or<Text, I64>(m, a, 0)
+    match map_get<Text, I64>(m, a) {
+      Some(v) => k = k + v
+      None => {
+      }
+    }
+    i = i + 1
+  }
+  return k
+}
+
+function get_or(n: I64, a: Text, b: Text) -> I64 {
+  const m = map_set<Text, I64>(map_empty<Text, I64>(), a, 1)
+  var i = 0
+  var k = 0
+  while i < n {
+    k = k + map_get_or<Text, I64>(m, a, 0) + map_get_or<Text, I64>(m, b, 0)
     i = i + 1
   }
   return k
@@ -567,6 +583,7 @@ fn per_call(native: Native) -> Vec<(&'static str, f64)> {
         "of_f64",
         "of_f64_fixed",
         "some_case",
+        "get_or",
     ];
     names
         .into_iter()

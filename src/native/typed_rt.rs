@@ -926,6 +926,8 @@ entries! {
         vm::map_set(map, key, value);
     MapRemove => rt_map_remove(|_, _| map: take, key: take) -> value ok =
         vm::map_remove(map, key);
+    MapGetOr => rt_map_get_or(|_, _| map: read, key: read, default: take) -> value ok =
+        vm::map_get_or(map, key, default);
     MapKeys => rt_map_keys(|_, _| map: read) -> value ok = vm::map_keys(map);
     MapValues => rt_map_values(|_, _| map: read) -> value ok = vm::map_values(map);
 }

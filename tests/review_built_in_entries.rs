@@ -264,7 +264,6 @@ const FAMILIES_OUTPUT: &str = concat!(
 );
 
 #[test]
-#[ignore]
 fn every_built_in_of_the_families_agrees_on_empty_shared_and_unique_arguments() {
     let ws = workspace(&[("t.rift", FAMILIES)]);
     let main = vm::find_entry(&ws, None).unwrap();
@@ -301,7 +300,6 @@ fn family_runs() -> Vec<(&'static str, Vec<Value>)> {
 }
 
 #[test]
-#[ignore]
 fn each_family_agrees_at_every_step_limit_from_1_to_300_and_leaks_nothing() {
     let ws = workspace(&[("t.rift", FAMILIES)]);
     for (name, args) in family_runs() {
@@ -404,7 +402,6 @@ function run(which: I64) -> I64 {
 "#;
 
 #[test]
-#[ignore]
 fn each_failing_built_in_stops_at_the_same_site_with_the_same_message_and_frames() {
     let ws = workspace(&[("t.rift", ERRORS)]);
     let run = ws.lookup("t", "run").unwrap();
@@ -451,7 +448,6 @@ function reads(s: Text, words: List<Text>, m: Map<Text, I64>, n: I64) -> I64 {
 "#;
 
 #[test]
-#[ignore]
 fn a_million_calls_of_reading_built_ins_borrow_their_arguments_and_leave_the_counts_as_they_were() {
     let ws = workspace(&[("t.rift", READS)]);
     assert_eq!(borrowed(&ws, "reads"), [true, true, true]);
@@ -492,7 +488,6 @@ function lookups(m: Map<Text, I64>, tm: Map<Text, Text>, hit: Text, miss: Text, 
 "#;
 
 #[test]
-#[ignore]
 fn map_get_or_makes_no_allocation_on_a_hit_or_a_miss_in_every_mode() {
     let ws = workspace(&[("t.rift", LOOKUPS)]);
     let lookups = form(&ws, "lookups");
@@ -519,8 +514,8 @@ fn map_get_or_makes_no_allocation_on_a_hit_or_a_miss_in_every_mode() {
         let (few, few_made) = counting::made_by(|| run_entry(&ws, entry, args(10), mode, None).0);
         let (many, many_made) =
             counting::made_by(|| run_entry(&ws, entry, args(100_000), mode, None).0);
-        assert_eq!(few.result, Ok("Int(100)".into()), "{mode:?}");
-        assert_eq!(many.result, Ok("Int(1000000)".into()), "{mode:?}");
+        assert_eq!(few.result, Ok("Int(120)".into()), "{mode:?}");
+        assert_eq!(many.result, Ok("Int(1200000)".into()), "{mode:?}");
         assert_eq!(few_made, many_made, "{mode:?}");
     }
 }
@@ -559,7 +554,6 @@ fn record_traced(mode: Native) -> (String, String) {
 }
 
 #[test]
-#[ignore]
 fn a_trace_of_built_ins_between_effects_records_and_replays_the_same_in_every_mode() {
     let ws = workspace(&[("t.rift", TRACED)]);
     let (base, base_out) = record_traced(Native::Off);
@@ -581,7 +575,6 @@ fn a_trace_of_built_ins_between_effects_records_and_replays_the_same_in_every_mo
 }
 
 #[test]
-#[ignore]
 fn an_effect_the_host_refuses_stops_at_the_same_site_in_every_mode() {
     let ws = workspace(&[("t.rift", TRACED)]);
     let main = vm::find_entry(&ws, None).unwrap();

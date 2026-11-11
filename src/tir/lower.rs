@@ -2356,17 +2356,7 @@ impl<'a> Lowerer<'a> {
         let f = self.callable(*f);
         if !self.ws.compile_options.update_ops {
             // `map_set(map, key, f(map_get_or(map, key, default)))`.
-            self.emit(Op::Step, None, span);
-            self.add_callee(get_or);
-            let old = self.value(
-                Op::Call {
-                    func: get_or,
-                    args: vec![map, key, default],
-                    borrows: Borrows::NONE,
-                },
-                Kind::Value,
-                span,
-            );
+            let old = self.call_extern_plain(get_or, vec![map, key, default], span);
             self.emit(Op::Step, None, span);
             let new = self.call_callable(f, vec![old], span);
             return self.call_extern_plain(set, vec![map, key, new], span);
@@ -2387,8 +2377,8 @@ impl<'a> Lowerer<'a> {
     }
 
     /// A step and a call of the prelude function `func` without type arguments, which
-    /// returns an owned value: `list_set` or `map_set` in the plain forms of
-    /// `list_update` and `map_update`.
+    /// returns an owned value: `list_set`, `map_get_or`, or `map_set` in the plain
+    /// forms of `list_update` and `map_update`.
     fn call_extern_plain(&mut self, func: SymbolId, args: Vec<Val>, span: Span) -> Val {
         self.emit(Op::Step, None, span);
         if !self.externs.iter().any(|c| c.symbol == func) {

@@ -4516,6 +4516,35 @@ function reads(s: Text, words: List<Text>, m: Map<Text, I64>, n: I64) -> I64 {
         assert_eq!(l.iter().filter(|&&w| is_ldxr(w)).count(), 0, "{l:x?}");
     }
 
+    /// The counting loop of `bench/lang/rift/wordfreq.rift` calls the entries of
+    /// `map_get_or` and `map_set` and nothing else on its fast path: no `rt_extern`, and
+    /// no `Option` is made (plan 073). `main` prints through `rt_extern` after the loop.
+    #[test]
+    fn the_counting_loop_of_wordfreq_calls_the_entries_of_map_get_or_and_map_set() {
+        let path = format!(
+            "{}/bench/lang/rift/wordfreq.rift",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (ws, _) = Workspace::build(vec![("wordfreq.rift".into(), text)], 1);
+        let main = ws.lookup("wordfreq", "main").unwrap();
+        let graph = crate::tir::Qualified::new(&ws).graph(main);
+        let f = graph[0];
+        let g = generate(&graph, &[], false).expect("`main` has machine code");
+        let words = &g.words[g.funcs[&(main, None)].word..];
+        // The shortest region that calls `map_set` is the counting loop; the others hold
+        // it.
+        let counting = (loops(words).into_iter())
+            .map(|l| {
+                (runtime_calls(l).into_iter())
+                    .filter(|c| !c.starts_with("check_"))
+                    .collect::<Vec<_>>()
+            })
+            .filter(|calls| calls.contains(&"map_set"))
+            .min_by_key(Vec::len);
+        assert_eq!(counting, Some(vec!["map_get_or", "map_set"]), "{f}");
+    }
+
     /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_code_of_fib -- --nocapture`.
     #[test]

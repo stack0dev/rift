@@ -786,7 +786,7 @@ extern function map_update<K, V>(map: Map<K, V>, key: K, default: V, f: fn(V) ->
 effects { ..f }
 extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>
 extern function map_keys<K, V>(map: Map<K, V>) -> List<K>
-function map_get_or<K, V>(map: Map<K, V>, key: K, default: V) -> V
+extern function map_get_or<K, V>(map: Map<K, V>, key: K, default: V) -> V
 extern function map_values<K, V>(map: Map<K, V>) -> List<V>
 ```
 

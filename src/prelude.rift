@@ -279,12 +279,7 @@ effects { ..f }
 extern function map_remove<K, V>(map: Map<K, V>, key: K) -> Map<K, V>
 
 /// The value for `key`, or `default` when the map has no entry for it.
-function map_get_or<K, V>(map: Map<K, V>, key: K, default: V) -> V {
-  match map_get<K, V>(map, key) {
-    Some(value) => return value
-    None => return default
-  }
-}
+extern function map_get_or<K, V>(map: Map<K, V>, key: K, default: V) -> V
 
 /// The keys, in the order they were first set.
 extern function map_keys<K, V>(map: Map<K, V>) -> List<K>

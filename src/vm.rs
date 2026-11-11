@@ -429,6 +429,7 @@ pub enum Builtin {
     MapHas,
     MapSet,
     MapRemove,
+    MapGetOr,
     MapKeys,
     MapValues,
     ListConcat,
@@ -640,6 +641,7 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("map_set", B::MapSet, &[T, T, T], VALUE, OK),
         compiler("map_update", &[T, T, T, T], VALUE),
         rust("map_remove", B::MapRemove, &[T, T], VALUE, OK),
+        rust("map_get_or", B::MapGetOr, &[R, R, T], VALUE, OK),
         rust("map_keys", B::MapKeys, &[R], VALUE, OK),
         rust("map_values", B::MapValues, &[R], VALUE, OK),
         rust("json_parse", B::JsonParse, &[R], VALUE, OK),
@@ -829,6 +831,10 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
         Builtin::MapRemove => {
             let key = args.take(1);
             map_remove(args.take(0), key)
+        }
+        Builtin::MapGetOr => {
+            let default = args.take(2);
+            map_get_or(args.read(0), args.read(1), default)
         }
         Builtin::MapKeys => map_keys(args.read(0)),
         Builtin::MapValues => map_values(args.read(0)),
@@ -1110,6 +1116,14 @@ pub(crate) fn map_remove(map: Value, key: Value) -> Value {
     // map as it is, without a copy.
     map.remove(&Key(key));
     Value::Map(map)
+}
+
+/// The value for `key`, a copy with a reference added, or `default`. No `Option` is made.
+pub(crate) fn map_get_or(map: &Value, key: &Value, default: Value) -> Value {
+    match map.as_map().value_of(key) {
+        Some(v) => v.clone(),
+        None => default,
+    }
 }
 
 pub(crate) fn map_keys(map: &Value) -> Value {

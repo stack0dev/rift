@@ -1228,9 +1228,10 @@ impl<'a> Gen<'a> {
         self.emit(Op::Load(key), span);
         self.emit(Op::Take(default), span);
         self.emit(
-            Op::Call {
+            Op::CallExtern {
                 func: get_or,
                 argc: 3,
+                types: NO_TYPES,
             },
             span,
         );
