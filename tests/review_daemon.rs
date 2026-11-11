@@ -6,9 +6,11 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use common::TestDir;
 use rift::json::{self, Json};
+use rift::project::Project;
 
 const UTIL: &str = "module util\n\nfunction double(n: I64) -> I64\n{\n  return n * 2\n}\n";
 
@@ -192,5 +194,45 @@ fn a_reconnect_after_the_daemon_stopped_still_works() {
     assert!(stopped.status.success());
     let (is_error, text) = s.tool_text("rift_status", "{}");
     assert!(!is_error, "{text}");
+    drop(s);
+}
+
+/// Waits until `.rift/daemon.log` in `dir` has a whole line, and returns the log.
+fn wait_for_log(dir: &Path) -> String {
+    let start = Instant::now();
+    loop {
+        let log = fs::read_to_string(dir.join(".rift/daemon.log")).unwrap_or_default();
+        if log.contains('\n') {
+            return log;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the daemon wrote nothing to its log"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A daemon that stops removes its socket and lets `.rift/lock` go after that. A
+/// session that finds no socket in between starts a new daemon, which finds the lock
+/// held. Here the test holds the lock to make that state last.
+#[test]
+#[ignore = "fails until a new daemon waits for the lock"]
+fn a_daemon_started_while_the_old_one_still_holds_the_lock_starts_when_it_lets_go() {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    let holder = Project::load(&dir, 1).unwrap();
+    let root = dir.to_path_buf();
+    let call = std::thread::spawn(move || {
+        let mut s = Session::start(&root, "agent");
+        let answer = s.tool_text("rift_status", "{}");
+        (s, answer)
+    });
+    let log = wait_for_log(&dir);
+    drop(holder);
+    let (s, (is_error, text)) = call.join().unwrap();
+    assert!(
+        !is_error,
+        "{text}\nthe daemon log when the lock was let go:\n{log}"
+    );
     drop(s);
 }
