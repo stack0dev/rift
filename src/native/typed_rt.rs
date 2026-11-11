@@ -207,8 +207,10 @@ pub enum SiteKind {
     /// A call of a prelude function through `vm::call_extern`, with the call's type
     /// arguments. Its runtime function records the stop.
     Extern { func: SymbolId, types: Box<[Ty]> },
-    /// `Index`, which stops when the index is outside the list.
+    /// `Index` or `ListGet`, which stop when the index is outside the list.
     Index,
+    /// `ListSet`, which stops when the index is outside the list.
+    ListSet,
     /// `End::Stop`, which stops the program with this message: no arm of a `match`
     /// matched.
     Stop(Box<str>),
@@ -346,6 +348,7 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 | SiteKind::IntOfF64
                 | SiteKind::Extern { .. }
                 | SiteKind::Index
+                | SiteKind::ListSet
                 | SiteKind::ErrPath
                 | SiteKind::CallValue
                 | SiteKind::ListTakeAt => {
@@ -651,20 +654,129 @@ unsafe extern "C" fn rt_index(
     r.unwrap_or(1)
 }
 
-/// The length of the list at `list`, with status 0, or status 1 after a panic.
-unsafe extern "C" fn rt_list_len(raw: *mut RawContext, list: SlotPtr) -> Out {
+/// `ListGet` at `site` when the inline read does not apply (`typed.rs`): the number or
+/// `Bool` at `index` of the list at `list` as its word, with status 0, or status 1 when
+/// the program stops, after recording the error, or after a panic.
+unsafe extern "C" fn rt_list_get(raw: *mut RawContext, site: u64, list: SlotPtr, index: i64) -> Out {
     // SAFETY: as in `rt_dup`.
-    let n = unsafe { with_context(raw, |_| list.borrow().as_list().len()) };
-    match n {
-        Some(n) => Out {
-            status: 0,
-            value: n as u64,
-        },
-        None => Out {
-            status: 1,
-            value: 0,
-        },
-    }
+    let r = unsafe {
+        with_context(raw, |cx| match vm::list_item(list.borrow(), index) {
+            Ok(item) => Out {
+                status: 0,
+                value: word(&item),
+            },
+            Err(message) => {
+                cx.stop_at(site, message);
+                Out {
+                    status: 1,
+                    value: 0,
+                }
+            }
+        })
+    };
+    r.unwrap_or(Out {
+        status: 1,
+        value: 0,
+    })
+}
+
+/// `ListSet` at `site` when the inline write does not apply: takes the list at `list` and
+/// the boxed element at `item`, and writes the list with the element at `index` to
+/// `out`. Returns 0, or 1 when the program stops, after recording the error, or after a
+/// panic.
+unsafe extern "C" fn rt_list_set(
+    raw: *mut RawContext,
+    site: u64,
+    list: SlotPtr,
+    index: i64,
+    item: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_dup`; the three slots are different slots of the frame.
+    let r = unsafe {
+        with_context(raw, |cx| {
+            let (l, v) = (list.take(), item.take());
+            match vm::list_set(l, index, v) {
+                Ok(l) => {
+                    out.put(l);
+                    0
+                }
+                Err(message) => {
+                    cx.stop_at(site, message);
+                    1
+                }
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+/// `ListPush` when the inline push does not apply: takes the list at `list` and the
+/// boxed element at `item`, and writes the list with the element at the end to `out`.
+/// Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_list_push(
+    raw: *mut RawContext,
+    list: SlotPtr,
+    item: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_list_set`.
+    let done = unsafe { with_context(raw, |_| out.put(vm::list_push(list.take(), item.take()))) };
+    done.is_none() as u64
+}
+
+/// What the inline code of a list instruction (`typed.rs`) tested before it read or
+/// wrote the list, which `rt_check_list` tests again in a debug build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub enum ListAccess {
+    /// `ListLen`: the slot holds a list.
+    Len = 0,
+    /// `ListGet`: the list has the kind, and the index is below the length.
+    Get = 1,
+    /// `ListSet`: as `Get`, and the handle is the only one.
+    Set = 2,
+    /// `ListPush`: the list has the kind, the handle is the only one, and the length is
+    /// below the capacity.
+    Push = 3,
+}
+
+/// Checks, in a debug build, through `Items`' own interface, what the inline code of a
+/// list instruction found in the list at `list`: `access` with element kind `kind`
+/// (`layout::KIND_*`) at `index`. Returns 0, or 1 after a panic, which a failed check is.
+unsafe extern "C" fn rt_check_list(
+    raw: *mut RawContext,
+    list: SlotPtr,
+    access: u64,
+    kind: u64,
+    index: i64,
+) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let Value::List(items) = list.borrow() else {
+                panic!("an inline list instruction read {:?}", list.borrow());
+            };
+            if access == ListAccess::Len as u64 {
+                return;
+            }
+            assert_eq!(items.kind() as u64, kind, "the inline code read the kind");
+            if access != ListAccess::Push as u64 {
+                assert!(
+                    usize::try_from(index).is_ok_and(|i| i < items.len()),
+                    "the inline code read index {index} as inside a list of length {}",
+                    items.len()
+                );
+            }
+            if access != ListAccess::Get as u64 {
+                assert!(items.is_unique(), "the inline code writes a shared list");
+            }
+            if access == ListAccess::Push as u64 {
+                assert!(items.len() < items.cap(), "the inline code pushes to a full list");
+            }
+        })
+    };
+    done.is_none() as u64
 }
 
 /// Writes the text at `a` followed by the text at `b` to `out`. Returns 0, or 1 after a
@@ -1168,8 +1280,20 @@ pub fn index_address() -> u64 {
     rt_index as *const () as u64
 }
 
-pub fn list_len_address() -> u64 {
-    rt_list_len as *const () as u64
+pub fn list_get_address() -> u64 {
+    rt_list_get as *const () as u64
+}
+
+pub fn list_set_address() -> u64 {
+    rt_list_set as *const () as u64
+}
+
+pub fn list_push_address() -> u64 {
+    rt_list_push as *const () as u64
+}
+
+pub fn check_list_address() -> u64 {
+    rt_check_list as *const () as u64
 }
 
 pub fn concat_address() -> u64 {

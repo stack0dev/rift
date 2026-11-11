@@ -279,6 +279,25 @@ enum Ins {
         d: u32,
         list: u32,
     },
+    ListGet {
+        d: u32,
+        list: u32,
+        index: u32,
+    },
+    ListSet {
+        /// The kind of `value`.
+        kind: Kind,
+        d: u32,
+        list: u32,
+        index: u32,
+        value: u32,
+    },
+    ListPush {
+        kind: Kind,
+        d: u32,
+        list: u32,
+        value: u32,
+    },
     Concat {
         d: u32,
         a: u32,
@@ -1142,6 +1161,24 @@ fn translate<'f>(
                     d: word_of(d()),
                     list: owned_of(*list),
                 },
+                Op::ListGet { list, index } => Ins::ListGet {
+                    d: word_of(d()),
+                    list: owned_of(*list),
+                    index: word_of(*index),
+                },
+                Op::ListSet { list, index, value } => Ins::ListSet {
+                    kind: func.kind(*value),
+                    d: owned_of(d()),
+                    list: owned_of(*list),
+                    index: word_of(*index),
+                    value: word_of(*value),
+                },
+                Op::ListPush { list, value } => Ins::ListPush {
+                    kind: func.kind(*value),
+                    d: owned_of(d()),
+                    list: owned_of(*list),
+                    value: word_of(*value),
+                },
                 Op::Concat { a, b } => Ins::Concat {
                     d: owned_of(d()),
                     a: owned_of(*a),
@@ -1653,6 +1690,32 @@ fn run<'w>(
             Ins::ListLen { d, list } => {
                 let n = borrow(&st.owned, ob + list as usize).as_list().len();
                 st.words[wb + d as usize] = n as u64;
+            }
+            Ins::ListGet { d, list, index } => {
+                let i = w[index as usize] as i64;
+                let item = check!(vm::list_item(borrow(&st.owned, ob + list as usize), i));
+                st.words[wb + d as usize] = word(&item);
+            }
+            Ins::ListSet {
+                kind,
+                d,
+                list,
+                index,
+                value: v,
+            } => {
+                let (i, item) = (w[index as usize] as i64, value(kind, w[v as usize]));
+                let list = take(&mut st.owned, ob + list as usize);
+                st.owned[ob + d as usize] = Some(check!(vm::list_set(list, i, item)));
+            }
+            Ins::ListPush {
+                kind,
+                d,
+                list,
+                value: v,
+            } => {
+                let item = value(kind, w[v as usize]);
+                let list = take(&mut st.owned, ob + list as usize);
+                st.owned[ob + d as usize] = Some(vm::list_push(list, item));
             }
             Ins::Concat { d, a, b } => {
                 let o = &st.owned;

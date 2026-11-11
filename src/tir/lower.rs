@@ -761,6 +761,16 @@ impl<'a> Lowerer<'a> {
         self.value(Op::Unbox { a: v, kind }, kind, span)
     }
 
+    /// The element of `list` at `index`, of kind `kind`: read as the number itself from a
+    /// list that is stored flat, else as an owned value, unboxed.
+    fn list_item(&mut self, list: Val, index: Val, kind: Kind, span: Span) -> Val {
+        if kind.is_flat() {
+            return self.value(Op::ListGet { list, index }, kind, span);
+        }
+        let element = self.value(Op::Index { list, index }, Kind::Value, span);
+        self.unboxed(element, kind, span)
+    }
+
     /// Adds an instruction to the current block and returns the value it defines.
     fn emit(&mut self, op: Op, kind: Option<Kind>, span: Span) -> Option<Val> {
         let dst = kind.map(|k| self.new_val(k));
@@ -1255,8 +1265,7 @@ impl<'a> Lowerer<'a> {
         };
         let at_header = self.snapshot(self.vars.len());
         self.branch_to(more, &mut exit, 1, Vec::new());
-        let element = self.value(Op::Index { list, index }, Kind::Value, name.span);
-        let element = self.unboxed(element, item, name.span);
+        let element = self.list_item(list, index, item, name.span);
         let next = Join {
             vars: self.vars.len(),
             extra: Vec::new(),
@@ -1446,8 +1455,7 @@ impl<'a> Lowerer<'a> {
             ExprKind::Index(base, index) => {
                 let list = self.expr(*base);
                 let index = self.expr(*index);
-                let element = self.value(Op::Index { list, index }, Kind::Value, span);
-                self.unboxed(element, kind, span)
+                self.list_item(list, index, kind, span)
             }
             ExprKind::Field(base, name) => match &self.ann.res[id.0 as usize] {
                 Res::Variant(tag) => self.make_variant(id, *tag, Vec::new(), span),
@@ -1881,6 +1889,9 @@ impl<'a> Lowerer<'a> {
                 span,
             );
         }
+        if let Some(v) = self.list_op(header.map(|h| &*h.name), args, span) {
+            return v;
+        }
         // The type arguments the bytecode passes: only those of a function whose type
         // parameter has a bound, such as `list_sort`. The argument and result kinds come
         // from the types of the expressions, which `expr` checks.
@@ -1913,6 +1924,40 @@ impl<'a> Lowerer<'a> {
                 self.unboxed(v, kind, span)
             }
             _ => self.value(op, kind, span),
+        }
+    }
+
+    /// `list_length` of any list, and `list_set` and `list_push` of a list stored flat,
+    /// as their typed instructions: the arguments in order, a step, then the instruction,
+    /// as for the call they stand for. `None` for any other prelude function, which is
+    /// called through `CallExtern`.
+    fn list_op(&mut self, name: Option<&str>, args: &[ExprId], span: Span) -> Option<Val> {
+        let flat = || match args.first().map(|&a| self.ty(a)) {
+            Some(Ty::List(t)) => self.kind_of_type(t).is_flat(),
+            _ => false,
+        };
+        let i64 = Kind::Int(IntKind::I64);
+        match (name?, args) {
+            ("list_length", [items]) => {
+                let list = self.expr(*items);
+                self.emit(Op::Step, None, span);
+                Some(self.value(Op::ListLen { list }, i64, span))
+            }
+            ("list_set", [items, index, item]) if flat() => {
+                let list = self.expr(*items);
+                let index = self.expr(*index);
+                let value = self.expr(*item);
+                self.emit(Op::Step, None, span);
+                let op = Op::ListSet { list, index, value };
+                Some(self.value(op, Kind::Value, span))
+            }
+            ("list_push", [items, item]) if flat() => {
+                let list = self.expr(*items);
+                let value = self.expr(*item);
+                self.emit(Op::Step, None, span);
+                Some(self.value(Op::ListPush { list, value }, Kind::Value, span))
+            }
+            _ => None,
         }
     }
 

@@ -85,6 +85,30 @@ const VARIANT_SHIFT: u32 = 8 * (layout::VARIANT_TAG % 8) as u32;
 /// The highest tag of a value that holds no pointer: `Unit`, `Bool`, `Int`, and `F64` are
 /// copied as 16 bytes and dropped by writing `Unit`.
 const PLAIN_TAG: u8 = layout::TAG_F64;
+/// The words of a list's header (`value::layout`), for the inline list instructions.
+const LIST_COUNT_WORD: u32 = (layout::LIST_COUNT / 8) as u32;
+const LIST_LEN_WORD: u32 = (layout::LIST_LEN / 8) as u32;
+const LIST_CAP_WORD: u32 = (layout::LIST_CAP / 8) as u32;
+
+/// The kind byte of a list stored flat whose elements are values of kind `k`.
+fn flat_kind(k: Kind) -> u8 {
+    match k {
+        Kind::Int(_) => layout::KIND_INTS,
+        Kind::F64 => layout::KIND_F64S,
+        Kind::Bool => layout::KIND_BOOLS,
+        _ => unreachable!("`verify` checks that a flat list holds numbers, not {k:?}"),
+    }
+}
+
+const _: () = {
+    // The header's words are aligned for `ldr` and `str`, and the kind byte and the
+    // elements are within reach of the immediate forms.
+    assert!(layout::LIST_COUNT.is_multiple_of(8) && layout::LIST_LEN.is_multiple_of(8));
+    assert!(layout::LIST_CAP.is_multiple_of(8) && layout::LIST_DATA.is_multiple_of(8));
+    assert!(layout::LIST_KIND < 4096 && layout::LIST_DATA < 4096);
+    // Elements of `KIND_INTS` and `KIND_F64S` are 8 bytes (`lsl #3`), of `KIND_BOOLS` 1.
+    assert!(layout::LIST_WORD_SIZE == 8 && layout::LIST_BOOL_SIZE == 1);
+};
 
 const _: () = {
     assert!(layout::SIZE == 16);
@@ -737,6 +761,8 @@ impl Frame {
             .flat_map(|b| &b.insts)
             .map(|i| match &i.op {
                 Op::CallExtern { args, .. } => args.len().max(1),
+                // The slow path boxes the element there.
+                Op::ListSet { .. } | Op::ListPush { .. } => 1,
                 Op::MakeList { items: values }
                 | Op::MakeRecord { fields: values }
                 | Op::MakeVariant { values, .. }
@@ -972,6 +998,33 @@ enum Cold {
         out: u32,
         back: Label,
     },
+    /// A list instruction whose inline code does not apply: calls its runtime function
+    /// and goes back to `back`.
+    List { slow: ListSlow, back: Label },
+}
+
+/// The runtime call that does what an inline list instruction does when the list has
+/// another kind, another reference, no room, or the index is outside it.
+enum ListSlow {
+    /// `rt_list_get` at `site` on the list in the owned slot at `list`, which defines
+    /// `dst`.
+    Get {
+        site: u64,
+        list: u32,
+        index: Val,
+        dst: Val,
+    },
+    /// `rt_list_set` at `site`, which takes the list at `list` and writes the result to
+    /// the slot at `out`.
+    Set {
+        site: u64,
+        list: u32,
+        index: Val,
+        value: Val,
+        out: u32,
+    },
+    /// `rt_list_push`, as `Set`.
+    Push { list: u32, value: Val, out: u32 },
 }
 
 /// The code generator of one function.
@@ -1454,8 +1507,72 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
+            Cold::List { slow, back } => {
+                self.list_slow(slow);
+                self.a.b(back);
+                return;
+            }
         }
         self.a.b(self.epilogue);
+    }
+
+    /// The runtime call of a list instruction whose inline code does not apply. The
+    /// operands are where the instruction found them: the inline code branched here
+    /// before it wrote anything.
+    fn list_slow(&mut self, slow: ListSlow) {
+        match slow {
+            ListSlow::Get {
+                site,
+                list,
+                index,
+                dst,
+            } => {
+                let i = self.index_in_t0(index);
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), list);
+                self.a.mov(X(3), i);
+                self.call_status(typed_rt::list_get_address());
+                match self.f.kind(dst) {
+                    Kind::F64 => {
+                        let r = self.dst_d(dst, F2);
+                        self.a.fmov_from_x(r, X(1));
+                        self.write_d(dst, r);
+                    }
+                    _ => self.write_x(dst, X(1)),
+                }
+            }
+            ListSlow::Set {
+                site,
+                list,
+                index,
+                value,
+                out,
+            } => {
+                // The element goes boxed to the argument area's first slot, which holds
+                // `Unit` between instructions. Boxing uses `T0` and `T1`, so the index
+                // goes to `T0` after it.
+                let item = self.frame.slot(0);
+                self.box_value(value, item);
+                let i = self.index_in_t0(index);
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), list);
+                self.a.mov(X(3), i);
+                self.address(X(4), item);
+                self.address(X(5), out);
+                self.call_status(typed_rt::list_set_address());
+            }
+            ListSlow::Push { list, value, out } => {
+                let item = self.frame.slot(0);
+                self.box_value(value, item);
+                self.a.mov(X(0), CONTEXT);
+                self.address(X(1), list);
+                self.address(X(2), item);
+                self.address(X(3), out);
+                self.call_status(typed_rt::list_push_address());
+            }
+        }
     }
 
     /// Calls the runtime function at `address` with the context and `site`.
@@ -1591,13 +1708,12 @@ impl<'g> FnGen<'g> {
                 self.address(X(4), to);
                 self.call_status(typed_rt::index_address());
             }
-            Op::ListLen { list } => {
-                let from = self.owned(*list);
-                self.a.mov(X(0), CONTEXT);
-                self.address(X(1), from);
-                self.call_status(typed_rt::list_len_address());
-                self.write_x(out(), X(1));
+            Op::ListLen { list } => self.list_len(out(), *list),
+            Op::ListGet { list, index } => self.list_get(span, out(), *list, *index),
+            Op::ListSet { list, index, value } => {
+                self.list_set(span, out(), *list, *index, *value);
             }
+            Op::ListPush { list, value } => self.list_push(out(), *list, *value),
             Op::Concat { a, b } => {
                 let (x, y, to) = (self.owned(*a), self.owned(*b), self.owned(out()));
                 self.a.mov(X(0), CONTEXT);
@@ -1723,6 +1839,281 @@ impl<'g> FnGen<'g> {
                 self.call_with_slots(&slots, typed_rt::map_put_at_address());
             }
         }
+    }
+
+    // The inline list instructions: `ListLen`, `ListGet`, `ListSet`, and `ListPush` read
+    // and write a list's allocation (`crate::items`) with plain loads and stores, at the
+    // offsets in `value::layout`. What they rely on, all of it from `src/items.rs`:
+    //
+    // 1. The payload word of a `List` value is the address of its header: an allocation
+    //    or the static `EMPTY`, both aligned to 8 and readable for `LIST_DATA` bytes. The
+    //    owned slot the instruction reads holds a `List` value: the checker types the
+    //    operand as a list and `tir::verify` checks that it is an owned value.
+    // 2. The header holds the count at `LIST_COUNT`, the length at `LIST_LEN`, the
+    //    capacity at `LIST_CAP`, and the kind byte at `LIST_KIND` (`Head`), for every
+    //    kind. `EMPTY` has kind `KIND_EMPTY`, length 0, capacity 0, and a count of 1 that
+    //    is never read or changed; it is never written. So the length is read inline for
+    //    every list, and every other instruction tests the kind first: no flat kind is
+    //    `KIND_EMPTY`, so the empty list always takes the runtime call, which allocates.
+    // 3. A list of kind `KIND_INTS` or `KIND_F64S` holds its elements as 8-byte words
+    //    from `LIST_DATA`, and one of kind `KIND_BOOLS` as bytes of 0 or 1; the first
+    //    `len` elements are initialized and `len <= cap` (`Items::set_len`). So an index
+    //    below the length, compared unsigned so that a negative index is above it, names
+    //    an initialized element inside the allocation, and with `len < cap` slot `len`
+    //    is inside it too.
+    // 4. Only the one handle of an allocation whose count is 1 writes it (`is_unique`,
+    //    the `Send` and `Sync` impls of `Items`). The count is read with a plain load,
+    //    not the `Acquire` load `is_unique` uses. That is sound: a count of 1 means the
+    //    slot holds the only handle, so no other thread holds one, and no other thread
+    //    can make one, because a handle is made only by cloning an existing one. A
+    //    handle that another thread dropped did so with a `Release` decrement after its
+    //    last read of the elements, and the stores here depend through a conditional
+    //    branch on the load that read that decrement's result, which arm64 orders after
+    //    the load; so that thread's reads come before these stores. A count above 1
+    //    takes the runtime call, whatever happens to the count after the load.
+    // 5. A write in place keeps the kind and changes no element's type: the instruction
+    //    writes a number of the kind the kind byte names (`verify` checks the operand's
+    //    kind; the kind byte was tested), so `Items::write`'s match is not needed.
+    //
+    // Every other case goes to the instruction's runtime function (`ListSlow`), which
+    // calls the function the typed interpreter calls (`vm::list_item`, `vm::list_set`,
+    // `vm::list_push`) and is right for every kind. In a debug build the inline code
+    // calls `rt_check_list`, which tests what the inline code found through `Items`'
+    // own interface.
+
+    /// Loads the address of the header of the list in the owned slot at `at` into `T0`.
+    fn list_header(&mut self, at: u32) {
+        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+    }
+
+    /// Branches to `slow` unless the list at `T0` has element kind `kind`. Uses `T1`.
+    fn unless_list_kind(&mut self, kind: u8, slow: Label) {
+        self.a.ldrb(T1, T0, layout::LIST_KIND as u32);
+        self.a.cmp_imm(T1, kind as u32);
+        self.a.b_cond(Cond::Ne, slow);
+    }
+
+    /// Branches to `slow` unless the list at `T0` has one reference. Uses `T1`.
+    fn unless_list_unique(&mut self, slow: Label) {
+        self.a.ldr_x(T1, T0, LIST_COUNT_WORD);
+        self.a.cmp_imm(T1, 1);
+        self.a.b_cond(Cond::Ne, slow);
+    }
+
+    /// Branches to `slow` unless the index in `i` is below the length of the list at
+    /// `T0`, compared unsigned. Uses `T1`.
+    fn unless_list_index(&mut self, i: X, slow: Label) {
+        self.a.ldr_x(T1, T0, LIST_LEN_WORD);
+        self.a.cmp(i, T1);
+        self.a.b_cond(Cond::Hs, slow);
+    }
+
+    /// In a debug build, calls `rt_check_list` on the list in the owned slot at `at` for
+    /// `access` with element kind `kind`, at the index in `index`, with number `value`
+    /// still to be written; a failed check stops the run. The call changes the
+    /// caller-saved registers, so the index and the number go through the context's
+    /// operand words, and come back in `T2` and in `T3` or `F0`, with the list's header
+    /// in `T0` again. Returns where the index and the number are after it.
+    fn check_list(
+        &mut self,
+        at: u32,
+        access: typed_rt::ListAccess,
+        kind: u8,
+        index: Option<X>,
+        value: Option<Val>,
+    ) -> (Option<X>, Option<Loc>) {
+        let value_loc = value.map(|v| match self.loc(v) {
+            Some(l @ (Loc::X(_) | Loc::D(_))) => l,
+            Some(Loc::Slot(s)) if self.f.kind(v) == Kind::F64 => {
+                self.a.ldr_d(F0, SP, s);
+                Loc::D(F0.0)
+            }
+            Some(Loc::Slot(s)) => {
+                self.a.ldr_x(T3, SP, s);
+                Loc::X(T3.0)
+            }
+            other => unreachable!("a number in {other:?}"),
+        });
+        if !cfg!(debug_assertions) {
+            return (index, value_loc);
+        }
+        if let Some(i) = index {
+            self.a.str_x(i, CONTEXT, OPERANDS);
+        }
+        match value_loc {
+            Some(Loc::X(r)) => self.a.str_x(X(r), CONTEXT, OPERANDS + 1),
+            Some(Loc::D(r)) => self.a.str_d(D(r), CONTEXT, OPERANDS + 1),
+            _ => {}
+        }
+        self.a.mov(X(0), CONTEXT);
+        self.address(X(1), at);
+        self.a.mov_imm(X(2), access as u64);
+        self.a.mov_imm(X(3), kind as u64);
+        match index {
+            Some(_) => self.a.ldr_x(X(4), CONTEXT, OPERANDS),
+            None => self.a.movz(X(4), 0, 0),
+        }
+        self.call_status(typed_rt::check_list_address());
+        self.list_header(at);
+        let index = index.map(|_| {
+            self.a.ldr_x(T2, CONTEXT, OPERANDS);
+            T2
+        });
+        let value_loc = value_loc.map(|l| match l {
+            Loc::D(_) => {
+                self.a.ldr_d(F0, CONTEXT, OPERANDS + 1);
+                Loc::D(F0.0)
+            }
+            _ => {
+                self.a.ldr_x(T3, CONTEXT, OPERANDS + 1);
+                Loc::X(T3.0)
+            }
+        });
+        (index, value_loc)
+    }
+
+    /// `ListLen`: the length word of the header, for a list of any kind (rule 2).
+    fn list_len(&mut self, v: Val, list: Val) {
+        let at = self.owned(list);
+        self.check_list(at, typed_rt::ListAccess::Len, 0, None, None);
+        self.list_header(at);
+        let r = self.dst_x(v, T1);
+        self.a.ldr_x(r, T0, LIST_LEN_WORD);
+        self.write_x(v, r);
+    }
+
+    /// `ListGet` at `span`, which defines `v`: when the list has the kind of `v`'s values
+    /// and the index is inside it, the element, loaded; else `rt_list_get`.
+    fn list_get(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
+        let at = self.owned(list);
+        let kind = self.f.kind(v);
+        let (slow, back) = (self.a.label(), self.a.label());
+        let site = self.site(span, SiteKind::Index);
+        self.cold.push((
+            slow,
+            Cold::List {
+                slow: ListSlow::Get {
+                    site,
+                    list: at,
+                    index,
+                    dst: v,
+                },
+                back,
+            },
+        ));
+        self.list_header(at);
+        self.unless_list_kind(flat_kind(kind), slow);
+        let i = self.read_x(index, T2);
+        self.unless_list_index(i, slow);
+        let access = typed_rt::ListAccess::Get;
+        let (i, _) = self.check_list(at, access, flat_kind(kind), Some(i), None);
+        let i = i.expect("the index comes back");
+        self.a.add_imm(T0, T0, layout::LIST_DATA as u32);
+        match kind {
+            Kind::F64 => {
+                let r = self.dst_d(v, F2);
+                self.a.ldr_d_scaled(r, T0, i);
+                self.write_d(v, r);
+            }
+            Kind::Bool => {
+                let r = self.dst_x(v, T1);
+                self.a.ldrb_indexed(r, T0, i);
+                self.write_x(v, r);
+            }
+            _ => {
+                let r = self.dst_x(v, T1);
+                self.a.ldr_x_scaled(r, T0, i);
+                self.write_x(v, r);
+            }
+        }
+        self.a.bind(back);
+    }
+
+    /// Stores the number `value`, which `loc` holds, at element `i` of the elements that
+    /// start at `base`, as a list of `value`'s kind holds it (rule 3).
+    fn store_element(&mut self, value: Val, loc: Loc, base: X, i: X) {
+        match (self.f.kind(value), loc) {
+            (Kind::F64, Loc::D(r)) => self.a.str_d_scaled(D(r), base, i),
+            (Kind::Bool, Loc::X(r)) => self.a.strb_indexed(X(r), base, i),
+            (Kind::Int(_), Loc::X(r)) => self.a.str_x_scaled(X(r), base, i),
+            (kind, loc) => unreachable!("a {kind:?} element in {loc:?}"),
+        }
+    }
+
+    /// `ListSet` at `span`, which defines `v`: when the list has the kind of `value`, one
+    /// reference, and the index inside it, the element is stored in place and the list
+    /// moves to `v`'s slot; else `rt_list_set`.
+    fn list_set(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val, value: Val) {
+        let (at, to) = (self.owned(list), self.owned(v));
+        let kind = flat_kind(self.f.kind(value));
+        let (slow, back) = (self.a.label(), self.a.label());
+        let site = self.site(span, SiteKind::ListSet);
+        self.cold.push((
+            slow,
+            Cold::List {
+                slow: ListSlow::Set {
+                    site,
+                    list: at,
+                    index,
+                    value,
+                    out: to,
+                },
+                back,
+            },
+        ));
+        self.list_header(at);
+        self.unless_list_kind(kind, slow);
+        self.unless_list_unique(slow);
+        let i = self.read_x(index, T2);
+        self.unless_list_index(i, slow);
+        let access = typed_rt::ListAccess::Set;
+        let (i, loc) = self.check_list(at, access, kind, Some(i), Some(value));
+        let (i, loc) = (i.expect("the index comes back"), loc.expect("a number"));
+        self.a.add_imm(T0, T0, layout::LIST_DATA as u32);
+        self.store_element(value, loc, T0, i);
+        self.take_value((SP, at), (SP, to));
+        self.a.bind(back);
+    }
+
+    /// `ListPush`, which defines `v`: when the list has the kind of `value`, one
+    /// reference, and room for one more element, the element is stored at the length,
+    /// the length goes up by one, and the list moves to `v`'s slot; else
+    /// `rt_list_push`.
+    fn list_push(&mut self, v: Val, list: Val, value: Val) {
+        let (at, to) = (self.owned(list), self.owned(v));
+        let kind = flat_kind(self.f.kind(value));
+        let (slow, back) = (self.a.label(), self.a.label());
+        self.cold.push((
+            slow,
+            Cold::List {
+                slow: ListSlow::Push {
+                    list: at,
+                    value,
+                    out: to,
+                },
+                back,
+            },
+        ));
+        self.list_header(at);
+        self.unless_list_kind(kind, slow);
+        self.unless_list_unique(slow);
+        self.a.ldr_x(T1, T0, LIST_LEN_WORD);
+        self.a.ldr_x(T2, T0, LIST_CAP_WORD);
+        self.a.cmp(T1, T2);
+        self.a.b_cond(Cond::Hs, slow);
+        let access = typed_rt::ListAccess::Push;
+        let (_, loc) = self.check_list(at, access, kind, None, Some(value));
+        let loc = loc.expect("a number");
+        if cfg!(debug_assertions) {
+            // The check's call changed `T1`.
+            self.a.ldr_x(T1, T0, LIST_LEN_WORD);
+        }
+        self.a.add_imm(T2, T0, layout::LIST_DATA as u32);
+        self.store_element(value, loc, T2, T1);
+        self.a.add_imm(T1, T1, 1);
+        self.a.str_x(T1, T0, LIST_LEN_WORD);
+        self.take_value((SP, at), (SP, to));
+        self.a.bind(back);
     }
 
     /// Puts integer value `index` in `T0`, which the argument registers of a runtime
@@ -2314,7 +2705,7 @@ function fib(n: I64) -> I64 {
     /// print the same text for the same code.
     fn named_words(words: &[u32]) -> Vec<String> {
         use typed_rt::*;
-        let names: [(u64, &str); 32] = [
+        let names: [(u64, &str); 35] = [
             (stop_address(), "stop"),
             (frame_address(), "frame"),
             (int_of_f64_address(), "int_of_f64"),
@@ -2323,7 +2714,10 @@ function fib(n: I64) -> I64 {
             (extern_address(), "extern"),
             (make_list_address(), "make_list"),
             (index_address(), "index"),
-            (list_len_address(), "list_len"),
+            (list_get_address(), "list_get"),
+            (list_set_address(), "list_set"),
+            (list_push_address(), "list_push"),
+            (check_list_address(), "check_list"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (dup_address(), "dup"),
@@ -2531,7 +2925,7 @@ function fib(n: I64) -> I64 {
     /// `mov` to `TARGET` is the call of a value entry.
     fn runtime_calls(words: &[u32]) -> Vec<&'static str> {
         use typed_rt::*;
-        let names: [(u64, &str); 32] = [
+        let names: [(u64, &str); 35] = [
             (value_target_address(), "value_target"),
             (captures_address(), "captures"),
             (value_extern_address(), "value_extern"),
@@ -2552,7 +2946,10 @@ function fib(n: I64) -> I64 {
             (extern_address(), "extern"),
             (make_list_address(), "make_list"),
             (index_address(), "index"),
-            (list_len_address(), "list_len"),
+            (list_get_address(), "list_get"),
+            (list_set_address(), "list_set"),
+            (list_push_address(), "list_push"),
+            (check_list_address(), "check_list"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (compare_value_address(), "compare_value"),

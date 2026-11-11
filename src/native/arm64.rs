@@ -197,6 +197,36 @@ impl Asm {
         self.put(0x7940_0000 | (offset / 2) << 10 | x(rn) << 5 | x(rt));
     }
 
+    /// `ldr rt, [rn, rm, lsl #3]`: the 64-bit word at `rn + 8 * rm`.
+    pub fn ldr_x_scaled(&mut self, rt: X, rn: X, rm: X) {
+        self.put(0xF860_7800 | x(rm) << 16 | x(rn) << 5 | x(rt));
+    }
+
+    /// `str rt, [rn, rm, lsl #3]`.
+    pub fn str_x_scaled(&mut self, rt: X, rn: X, rm: X) {
+        self.put(0xF820_7800 | x(rm) << 16 | x(rn) << 5 | x(rt));
+    }
+
+    /// `ldr dt, [rn, rm, lsl #3]`.
+    pub fn ldr_d_scaled(&mut self, dt: D, rn: X, rm: X) {
+        self.put(0xFC60_7800 | x(rm) << 16 | x(rn) << 5 | d(dt));
+    }
+
+    /// `str dt, [rn, rm, lsl #3]`.
+    pub fn str_d_scaled(&mut self, dt: D, rn: X, rm: X) {
+        self.put(0xFC20_7800 | x(rm) << 16 | x(rn) << 5 | d(dt));
+    }
+
+    /// `ldrb wt, [rn, rm]`: the byte at `rn + rm`, zero-extended into `rt`.
+    pub fn ldrb_indexed(&mut self, rt: X, rn: X, rm: X) {
+        self.put(0x3860_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
+    }
+
+    /// `strb wt, [rn, rm]`: the low byte of `rt` at `rn + rm`.
+    pub fn strb_indexed(&mut self, rt: X, rn: X, rm: X) {
+        self.put(0x3820_6800 | x(rm) << 16 | x(rn) << 5 | x(rt));
+    }
+
     /// `stp r1, r2, [sp, #-16]!`.
     pub fn push_x(&mut self, r1: X, r2: X) {
         self.put(0xA9BF_0000 | x(r2) << 10 | x(SP) << 5 | x(r1));
@@ -899,6 +929,47 @@ mod tests {
         assert_eq!(
             a.finish().unwrap(),
             [0x794003ec, 0x797fffed, 0x79400520, 0x794025bc]
+        );
+    }
+
+    /// The loads and stores of a list's elements, as this assembly, whose words the
+    /// assembler gave:
+    ///
+    /// ```text
+    ///   ldr x3, [x12, x9, lsl #3]
+    ///   ldr x28, [x0, x28, lsl #3]
+    ///   str x3, [x12, x9, lsl #3]
+    ///   str x28, [x0, x15, lsl #3]
+    ///   ldr d2, [x12, x9, lsl #3]
+    ///   ldr d31, [x0, x28, lsl #3]
+    ///   str d2, [x12, x9, lsl #3]
+    ///   str d31, [x0, x15, lsl #3]
+    ///   ldrb w3, [x12, x9]
+    ///   ldrb w28, [x0, x28]
+    ///   strb w3, [x12, x9]
+    ///   strb w28, [x0, x15]
+    /// ```
+    #[test]
+    fn register_offset_loads_and_stores_encode() {
+        let mut a = Asm::new();
+        a.ldr_x_scaled(X(3), X(12), X(9));
+        a.ldr_x_scaled(X(28), X(0), X(28));
+        a.str_x_scaled(X(3), X(12), X(9));
+        a.str_x_scaled(X(28), X(0), X(15));
+        a.ldr_d_scaled(D(2), X(12), X(9));
+        a.ldr_d_scaled(D(31), X(0), X(28));
+        a.str_d_scaled(D(2), X(12), X(9));
+        a.str_d_scaled(D(31), X(0), X(15));
+        a.ldrb_indexed(X(3), X(12), X(9));
+        a.ldrb_indexed(X(28), X(0), X(28));
+        a.strb_indexed(X(3), X(12), X(9));
+        a.strb_indexed(X(28), X(0), X(15));
+        assert_eq!(
+            a.finish().unwrap(),
+            [
+                0xf8697983, 0xf87c781c, 0xf8297983, 0xf82f781c, 0xfc697982, 0xfc7c781f, 0xfc297982,
+                0xfc2f781f, 0x38696983, 0x387c681c, 0x38296983, 0x382f681c,
+            ]
         );
     }
 

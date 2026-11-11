@@ -13,6 +13,13 @@
 //! The empty list without an allocation is `EMPTY`, a static header of kind `Empty`
 //! whose count is never read or changed. Every operation that writes finds a fresh
 //! allocation first when the list is `Empty` or shared.
+//!
+//! Machine code reads and writes these allocations itself (`native::typed`, the inline
+//! list instructions, whose comment lists what they rely on): the header's fields at the
+//! offsets of `value::layout`, the element sizes, that the first `len` elements are
+//! initialized and `len <= cap`, that only a handle whose count is 1 writes, and that
+//! `EMPTY` has kind `Empty`, length 0, and capacity 0 and is never written. A change to
+//! any of these changes that code in the same commit.
 
 use std::alloc::{self, Layout};
 use std::ptr::{self, NonNull};
@@ -202,7 +209,7 @@ impl Items {
         self.head().kind
     }
 
-    fn cap(&self) -> usize {
+    pub(crate) fn cap(&self) -> usize {
         self.head().cap
     }
 
@@ -217,7 +224,7 @@ impl Items {
     }
 
     /// Whether this handle is the only one of an allocation.
-    fn is_unique(&self) -> bool {
+    pub(crate) fn is_unique(&self) -> bool {
         // Acquire pairs with the Release in `drop`, so writes made through other handles
         // before they were dropped are visible here.
         self.kind() != Kind::Empty && self.head().count.load(Ordering::Acquire) == 1
@@ -1177,6 +1184,13 @@ pub(crate) mod tests {
         assert_eq!(std::mem::offset_of!(super::Head, len), layout::LIST_LEN);
         assert_eq!(std::mem::offset_of!(super::Head, cap), layout::LIST_CAP);
         assert_eq!(std::mem::offset_of!(super::Head, kind), layout::LIST_KIND);
+        // The element sizes machine code scales an index by.
+        assert_eq!(Kind::Ints.size(), layout::LIST_WORD_SIZE);
+        assert_eq!(Kind::F64s.size(), layout::LIST_WORD_SIZE);
+        assert_eq!(Kind::Bools.size(), layout::LIST_BOOL_SIZE);
+        assert_eq!(Kind::Values.size(), layout::SIZE);
+        assert_eq!(super::EMPTY.kind as u8, layout::KIND_EMPTY);
+        assert_eq!((super::EMPTY.len, super::EMPTY.cap), (0, 0));
     }
 
     #[test]

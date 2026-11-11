@@ -278,9 +278,34 @@ pub enum Op {
         list: Val,
         index: Val,
     },
-    /// Defines the length of `list`, an `I64`.
+    /// Defines the length of `list`, an `I64`: `list_length` of a list of any element
+    /// type, and the bound of a `for` loop.
     ListLen {
         list: Val,
+    },
+    /// Defines the element of `list` at `index`, of a list whose element type is an
+    /// integer type, `F64`, or `Bool` (a nominal type over one of those too), as the
+    /// number or `Bool` itself: its kind is the result's. `items::Items` stores such a
+    /// list flat. Stops the program when the index is outside the list, as `Index` does.
+    ListGet {
+        list: Val,
+        index: Val,
+    },
+    /// `list_set` of a list whose element type `ListGet` reads: defines `list` with the
+    /// number or `Bool` `value` at `index`, changed in place when `list` has one
+    /// reference, else a copy. Stops the program when the index is outside the list. A
+    /// `Step` comes before it, as before the call it stands for.
+    ListSet {
+        list: Val,
+        index: Val,
+        value: Val,
+    },
+    /// `list_push` of a list whose element type `ListGet` reads: defines `list` with the
+    /// number or `Bool` `value` added at the end, in place when `list` has one reference
+    /// and room for it. A `Step` comes before it.
+    ListPush {
+        list: Val,
+        value: Val,
     },
     /// Defines the text `a` followed by `b`.
     Concat {
@@ -506,6 +531,13 @@ impl Builtin {
 }
 
 impl Kind {
+    /// Whether a list of values of this kind is stored flat (`items::Items`), so that
+    /// `ListGet`, `ListSet`, and `ListPush` read and write it: an integer, `F64`, or
+    /// `Bool`.
+    pub fn is_flat(self) -> bool {
+        matches!(self, Kind::Int(_) | Kind::F64 | Kind::Bool)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Kind::Int(k) => k.name(),
@@ -575,6 +607,19 @@ impl Op {
                 f(*index, Borrow);
             }
             Op::ListLen { list } => f(*list, Borrow),
+            Op::ListGet { list, index } => {
+                f(*list, Borrow);
+                f(*index, Borrow);
+            }
+            Op::ListSet { list, index, value } => {
+                f(*list, Take);
+                f(*index, Borrow);
+                f(*value, Borrow);
+            }
+            Op::ListPush { list, value } => {
+                f(*list, Take);
+                f(*value, Borrow);
+            }
             Op::Drop { a } | Op::Unbox { a, .. } => f(*a, Take),
             Op::Call { args, .. }
             | Op::CallBuiltin { args, .. }

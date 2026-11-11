@@ -410,6 +410,10 @@ pub mod layout {
     pub const LIST_CAP: usize = 16;
     pub const LIST_KIND: usize = 24;
     pub const LIST_DATA: usize = 32;
+    /// The size of an element of `KIND_INTS` and `KIND_F64S`.
+    pub const LIST_WORD_SIZE: usize = 8;
+    /// The size of an element of `KIND_BOOLS`.
+    pub const LIST_BOOL_SIZE: usize = 1;
     pub const KIND_VALUES: u8 = 0;
     pub const KIND_INTS: u8 = 1;
     pub const KIND_F64S: u8 = 2;

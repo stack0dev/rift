@@ -54,10 +54,15 @@ const CALLER_D: [u8; 21] = [
 const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Whether `op` calls another function, which may change every caller-saved register.
-/// `Dup` and `Drop` call the runtime for a value that holds a pointer. `TagIs` and a
-/// case with no values are inline. Every instruction on function values, and the take
-/// and put instructions of `list_update` and `map_update`, call the runtime.
+/// `Dup` and `Drop` call the runtime for a value that holds a pointer, and `ListGet`,
+/// `ListSet`, and `ListPush` for a list their inline code does not apply to. `TagIs`, a
+/// case with no values, and `ListLen` are inline; in a debug build `ListLen` calls a
+/// check. Every instruction on function values, and the take and put instructions of
+/// `list_update` and `map_update`, call the runtime.
 fn calls(op: &Op) -> bool {
+    if let Op::ListLen { .. } = op {
+        return cfg!(debug_assertions);
+    }
     if let Op::MakeVariant { values, .. } = op {
         return !values.is_empty();
     }
@@ -78,7 +83,9 @@ fn calls(op: &Op) -> bool {
             | Op::Drop { .. }
             | Op::MakeList { .. }
             | Op::Index { .. }
-            | Op::ListLen { .. }
+            | Op::ListGet { .. }
+            | Op::ListSet { .. }
+            | Op::ListPush { .. }
             | Op::Concat { .. }
             | Op::CompareText { .. }
             | Op::CompareValue { .. }

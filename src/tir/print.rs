@@ -139,6 +139,15 @@ impl Func {
             Op::MakeList { items } => format!("list [{}]", list(items)),
             Op::Index { list, index } => format!("index {list}, {index}"),
             Op::ListLen { list } => format!("len {list}"),
+            // The element's kind, as `unbox` shows it.
+            Op::ListGet { list, index } => {
+                let kind = inst.dst.map_or("?", |d| self.kind(d).name());
+                format!("list_get.{kind} {list}, {index}")
+            }
+            Op::ListSet { list, index, value } => {
+                format!("list_set.{} {list}, {index}, {value}", self.kind(*value))
+            }
+            Op::ListPush { list, value } => format!("list_push.{} {list}, {value}", self.kind(*value)),
             Op::Concat { a, b } => format!("concat {a}, {b}"),
             Op::CompareText { rel, a, b } => format!("{}.Text {a}, {b}", relation(*rel)),
             Op::CompareValue { rel, a, b } => format!("{}.Value {a}, {b}", relation(*rel)),

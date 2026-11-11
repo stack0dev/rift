@@ -632,17 +632,14 @@ pub(crate) fn call_extern(
         Builtin::ListLength => Ok(Value::Int(args[0].as_list().len() as i64)),
         Builtin::ListPush => {
             let item = args.pop().expect("list_push takes two values");
-            let mut list = args.pop().expect("list_push takes two values").into_list();
-            list.push(item);
-            Ok(Value::List(list))
+            let list = args.pop().expect("list_push takes two values");
+            Ok(list_push(list, item))
         }
         Builtin::ListSet => {
             let item = args.pop().expect("list_set takes three values");
             let index = args.pop().expect("list_set takes three values").as_int();
-            let mut list = args.pop().expect("list_set takes three values").into_list();
-            let i = in_list(index, list.len())?;
-            list.set(i, item);
-            Ok(Value::List(list))
+            let list = args.pop().expect("list_set takes three values");
+            list_set(list, index, item)
         }
         Builtin::ListSlice => {
             let end = args[2].as_int();
@@ -966,6 +963,24 @@ pub(crate) fn value_target(ws: &Workspace, f: &Func) -> ValueTarget {
         Callee::Named(func) if is_extern(ws, func) => ValueTarget::Extern(func),
         callee => ValueTarget::Body(callee),
     }
+}
+
+/// `list_push`, and `Op::ListPush`: `list` with `item` at the end, changed in place when
+/// nothing else refers to it. The typed interpreter and machine code use it too.
+pub(crate) fn list_push(list: Value, item: Value) -> Value {
+    let mut list = list.into_list();
+    list.push(item);
+    Value::List(list)
+}
+
+/// `list_set`, and `Op::ListSet`: `list` with `item` at `index`, changed in place when
+/// nothing else refers to it, or the error that stops the program. The typed interpreter
+/// and machine code use it too.
+pub(crate) fn list_set(list: Value, index: i64, item: Value) -> Result<Value, String> {
+    let mut list = list.into_list();
+    let i = in_list(index, list.len())?;
+    list.set(i, item);
+    Ok(Value::List(list))
 }
 
 /// `Op::ListTakeAt`: the element of `list` at `index`, moved out, which leaves `Unit` in

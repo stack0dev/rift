@@ -574,6 +574,30 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*list, Kind::Value)?;
             Some(Kind::Int(IntKind::I64))
         }
+        Op::ListGet { list, index } => {
+            expect(*list, Kind::Value)?;
+            expect(*index, Kind::Int(IntKind::I64))?;
+            match dst.map(kind) {
+                Some(k) if k.is_flat() => Some(k),
+                Some(k) => return Err(format!("a flat list holds no {k}")),
+                None => return Err("a list read defines no value".into()),
+            }
+        }
+        Op::ListSet { list, index, value } => {
+            expect(*list, Kind::Value)?;
+            expect(*index, Kind::Int(IntKind::I64))?;
+            if !kind(*value).is_flat() {
+                return Err(format!("a flat list holds no {}", kind(*value)));
+            }
+            Some(Kind::Value)
+        }
+        Op::ListPush { list, value } => {
+            expect(*list, Kind::Value)?;
+            if !kind(*value).is_flat() {
+                return Err(format!("a flat list holds no {}", kind(*value)));
+            }
+            Some(Kind::Value)
+        }
         Op::Concat { a, b } => {
             expect(*a, Kind::Value)?;
             expect(*b, Kind::Value)?;
