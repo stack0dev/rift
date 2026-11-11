@@ -219,31 +219,31 @@ fn ordering_needs_two_texts_or_two_numbers() {
 
 #[test]
 fn scanning_ascii_text_by_position_is_fast() {
-    // 200,000 one-character slices of a 200,000-character text. Without the ASCII flag
-    // each slice would scan from the start.
-    let body = r#"  var parts: List<Text> = []
+    // `n` one-character slices of an `n`-character text. Without the ASCII flag each
+    // slice would scan from the start, so four times the length would take 16 times as
+    // long. The scan is in the standard library, where nothing counts it, so the test
+    // reads the CPU time of this thread.
+    assert_cpu_linear("CPU time", 50_000, 8, |n| {
+        let body = format!(
+            r#"  var parts: List<Text> = []
   var i = 0
-  while i < 200000 {
+  while i < {n} {{
     parts = list_push<Text>(parts, "x")
     i = i + 1
-  }
+  }}
   const big = text_join(parts, "")
   var count = 0
   var j = 0
-  while j < text_length(big) {
-    if text_slice(big, j, j + 1) == "x" {
+  while j < text_length(big) {{
+    if text_slice(big, j, j + 1) == "x" {{
       count = count + 1
-    }
+    }}
     j = j + 1
-  }
-  print(text_of_int(count))"#;
-    let start = std::time::Instant::now();
-    assert_eq!(run(body).unwrap(), "200000\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
-        "took {:?}",
-        start.elapsed()
-    );
+  }}
+  print(text_of_int(count))"#
+        );
+        assert_eq!(run(&body).unwrap(), format!("{n}\n"));
+    });
 }
 
 #[test]

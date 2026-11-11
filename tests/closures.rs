@@ -2,6 +2,8 @@
 //! named functions as values, and the higher-order list functions in the prelude.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::LiveHost;
@@ -221,16 +223,16 @@ fn editing_a_function_used_as_a_value_rechecks_its_users() {
 
 #[test]
 fn mapping_a_million_elements_is_fast() {
-    let src = main_body(
-        "  const xs = list_range(0, 1000000)\n  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 { return x * 2 })\n  print(text_of_int(list_fold<I64, I64>(ys, 0, fn(a: I64, b: I64) -> I64 { return a + b })))",
-    );
-    let start = std::time::Instant::now();
-    assert_eq!(run(&src).unwrap(), "999999000000\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
-        "took {:?}",
-        start.elapsed()
-    );
+    // `list_map` pushes each result onto the list it builds. A copy of that list on each
+    // push allocates it again: the bytes grow with the square of the length.
+    assert_linear("bytes allocated", 250_000, |n| {
+        let src = main_body(&format!(
+            "  const xs = list_range(0, {n})\n  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 {{ return x * 2 }})\n  print(text_of_int(list_fold<I64, I64>(ys, 0, fn(a: I64, b: I64) -> I64 {{ return a + b }})))"
+        ));
+        let (out, bytes) = counting::allocated_by(|| run(&src).unwrap());
+        assert_eq!(out, format!("{}\n", n * (n - 1)));
+        bytes
+    });
 }
 
 #[test]

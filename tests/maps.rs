@@ -1,6 +1,8 @@
 //! Maps: the `Map<K, V>` type and the map functions in the prelude.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::{LiveHost, decode_value, encode_value};
@@ -168,20 +170,16 @@ fn key_types_are_checked() {
 
 #[test]
 fn a_million_sets_take_linear_time() {
-    let start = std::time::Instant::now();
-    let out = run(r#"  var m = map_empty<I64, I64>()
-  var i = 0
-  while i < 1000000 {
-    m = map_set<I64, I64>(m, i, i)
-    i = i + 1
-  }
-  print(text_of_int(map_size<I64, I64>(m)))"#);
-    assert_eq!(out, "1000000\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
-        "took {:?}",
-        start.elapsed()
-    );
+    // A copy of the map on each set allocates it again: the bytes grow with the square
+    // of the sets.
+    assert_linear("bytes allocated", 250_000, |n| {
+        let body = format!(
+            "  var m = map_empty<I64, I64>()\n  var i = 0\n  while i < {n} {{\n    m = map_set<I64, I64>(m, i, i)\n    i = i + 1\n  }}\n  print(text_of_int(map_size<I64, I64>(m)))"
+        );
+        let (out, bytes) = counting::allocated_by(|| run(&body));
+        assert_eq!(out, format!("{n}\n"));
+        bytes
+    });
 }
 
 #[test]

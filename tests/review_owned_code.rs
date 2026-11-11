@@ -6,12 +6,12 @@
 //! value, or frees one twice, fails here.
 
 mod common;
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::modes::*;
 use common::owned;
+use counting::live;
 use rift::store::Workspace;
 use rift::value::Value;
 use rift::vm::{Native, Stats};
@@ -20,61 +20,6 @@ const M: Modes = Modes {
     base: Native::Tir,
     new: Native::Typed,
 };
-
-thread_local! {
-    /// Allocations made on this thread and not freed yet. Memory freed on another thread
-    /// counts there.
-    static LIVE: Cell<i64> = const { Cell::new(0) };
-}
-
-fn count(change: i64) {
-    // During the thread's teardown the counter is gone; nothing is measured then.
-    let _ = LIVE.try_with(|live| live.set(live.get() + change));
-}
-
-/// The system allocator, with a count of live allocations per thread.
-struct Counting;
-
-// SAFETY: every method passes its arguments to `System` unchanged and returns its result,
-// so `System`'s guarantees hold; the count is a thread-local `Cell` that needs no
-// allocation.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
-        let p = unsafe { System.alloc(layout) };
-        if !p.is_null() {
-            count(1);
-        }
-        p
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: as in `alloc`.
-        let p = unsafe { System.alloc_zeroed(layout) };
-        if !p.is_null() {
-            count(1);
-        }
-        p
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the caller passes memory this allocator gave, which `System` gave.
-        unsafe { System.dealloc(ptr, layout) };
-        count(-1);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: as in `dealloc`; a reallocation keeps the count.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-fn live() -> i64 {
-    LIVE.with(Cell::get)
-}
 
 #[test]
 fn text_literals_concatenation_compares_and_built_ins_agree() {
@@ -108,7 +53,7 @@ fn every_ownership_shape_agrees() {
 
 #[test]
 fn one_million_pushes_change_the_list_in_place() {
-    owned::one_million_pushes_change_the_list_in_place(Native::Typed);
+    owned::one_million_pushes_change_the_list_in_place(Native::Typed, counting::allocated);
 }
 
 #[test]
@@ -190,7 +135,8 @@ fn the_owned_programs_run_as_machine_code() {
     for (what, check) in checks {
         ran_as_machine_code(&check(M), what);
     }
-    let million = owned::one_million_pushes_change_the_list_in_place(Native::Typed);
+    let million =
+        owned::one_million_pushes_change_the_list_in_place(Native::Typed, counting::allocated);
     ran_as_machine_code(&million, "one million pushes");
 }
 

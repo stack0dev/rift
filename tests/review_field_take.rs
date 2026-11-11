@@ -1,13 +1,15 @@
 //! Moving a list or map out of a record field when the statement replaces the record.
-//! The speed tests loop long enough that a copy on every pass takes minutes. The other
-//! tests are cases where a wrong rule would print a different answer.
+//! The speed tests count the bytes a run allocates, which a copy on every pass makes grow
+//! with the square of the passes. The other tests are cases where a wrong rule would
+//! print a different answer.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::LiveHost;
 use rift::vm::{self, Limits};
-use std::time::{Duration, Instant};
 
 const HOLDER: &str = "type Holder = record {\n  items: List<I64>\n  count: I64\n}\n\n";
 
@@ -34,84 +36,93 @@ fn program(extra: &str, body: &str) -> String {
     )
 }
 
-/// Runs the program and checks the output and that it finished within 10 seconds.
-fn fast(src: &str, expected: &str) {
-    let start = Instant::now();
-    let out = run(src).unwrap();
-    assert_eq!(out, expected);
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "the run took {:?}",
-        start.elapsed()
-    );
+/// Runs the program `make` writes for `n` passes, with the output it expects, at two
+/// sizes, and checks that the bytes the run allocates grow in proportion to the passes.
+/// A copy on each pass allocates the whole list or map again, so the bytes would grow
+/// with the square of the passes.
+fn in_place(make: impl Fn(u64) -> (String, String)) {
+    assert_linear("bytes allocated", 50_000, |n| {
+        let (src, expected) = make(n);
+        let (out, bytes) = counting::allocated_by(|| run(&src).unwrap());
+        assert_eq!(out, expected);
+        bytes
+    });
 }
 
 #[test]
 fn a_list_field_changes_in_place_when_the_update_copies_the_rest() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             "",
-            r#"  var h = Holder { items: [], count: 0 }
+            &format!(
+                r#"  var h = Holder {{ items: [], count: 0 }}
   var i = 0
-  while i < 300000 {
-    h = Holder { ..h, items: list_push<I64>(h.items, i) }
+  while i < {n} {{
+    h = Holder {{ ..h, items: list_push<I64>(h.items, i) }}
     i = i + 1
-  }
-  print(text_of_int(list_length<I64>(h.items)))"#,
-        ),
-        "300000\n",
-    );
+  }}
+  print(text_of_int(list_length<I64>(h.items)))"#
+            ),
+        );
+        (src, format!("{n}\n"))
+    });
 }
 
 #[test]
 fn a_list_field_changes_in_place_when_every_field_is_written() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             "",
-            r#"  var h = Holder { items: [], count: 0 }
+            &format!(
+                r#"  var h = Holder {{ items: [], count: 0 }}
   var i = 0
-  while i < 300000 {
-    h = Holder { items: list_push<I64>(h.items, i), count: h.count + 1 }
+  while i < {n} {{
+    h = Holder {{ items: list_push<I64>(h.items, i), count: h.count + 1 }}
     i = i + 1
-  }
-  print(text_of_int(list_length<I64>(h.items)) + " " + text_of_int(h.count))"#,
-        ),
-        "300000 300000\n",
-    );
+  }}
+  print(text_of_int(list_length<I64>(h.items)) + " " + text_of_int(h.count))"#
+            ),
+        );
+        (src, format!("{n} {n}\n"))
+    });
 }
 
 #[test]
 fn a_list_field_changes_in_place_through_a_helper_function() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             "function add(h: Holder, i: I64) -> Holder {\n  return Holder { ..h, items: list_push<I64>(h.items, i) }\n}\n\n",
-            r#"  var h = Holder { items: [], count: 0 }
+            &format!(
+                r#"  var h = Holder {{ items: [], count: 0 }}
   var i = 0
-  while i < 300000 {
+  while i < {n} {{
     h = add(h, i)
     i = i + 1
-  }
-  print(text_of_int(list_length<I64>(h.items)))"#,
-        ),
-        "300000\n",
-    );
+  }}
+  print(text_of_int(list_length<I64>(h.items)))"#
+            ),
+        );
+        (src, format!("{n}\n"))
+    });
 }
 
 #[test]
 fn a_map_field_changes_in_place_when_the_update_copies_the_rest() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             "type Book = record {\n  entries: Map<I64, I64>\n  count: I64\n}\n\n",
-            r#"  var b = Book { entries: map_empty<I64, I64>(), count: 0 }
+            &format!(
+                r#"  var b = Book {{ entries: map_empty<I64, I64>(), count: 0 }}
   var i = 0
-  while i < 300000 {
-    b = Book { ..b, entries: map_set<I64, I64>(b.entries, i, i) }
+  while i < {n} {{
+    b = Book {{ ..b, entries: map_set<I64, I64>(b.entries, i, i) }}
     i = i + 1
-  }
-  print(text_of_int(map_size<I64, I64>(b.entries)))"#,
-        ),
-        "300000\n",
-    );
+  }}
+  print(text_of_int(map_size<I64, I64>(b.entries)))"#
+            ),
+        );
+        (src, format!("{n}\n"))
+    });
 }
 
 #[test]
@@ -246,23 +257,29 @@ fn a_record_shared_through_a_list_keeps_its_list() {
 
 #[test]
 fn the_last_read_of_a_record_still_releases_its_other_fields() {
-    let src = "module t\n\ntype Pair = record {\n  items: List<I64>\n  other: List<I64>\n}\n\nfunction main() -> Unit\neffects { io }\n{\n  var o = list_range(0, 0)\n  var total = 0\n  for i in list_range(0, 300000) {\n    const h = Pair { items: [1], other: o }\n    var p = h.other\n    const xs = list_push<I64>(h.items, 2)\n    p = list_push<I64>(p, i)\n    total = total + list_length<I64>(xs)\n    o = p\n  }\n  print(text_of_int(list_length<I64>(o) + total))\n}\n";
-    fast(src, "900000\n");
+    in_place(|n| {
+        let src = format!(
+            "module t\n\ntype Pair = record {{\n  items: List<I64>\n  other: List<I64>\n}}\n\nfunction main() -> Unit\neffects {{ io }}\n{{\n  var o = list_range(0, 0)\n  var total = 0\n  for i in list_range(0, {n}) {{\n    const h = Pair {{ items: [1], other: o }}\n    var p = h.other\n    const xs = list_push<I64>(h.items, 2)\n    p = list_push<I64>(p, i)\n    total = total + list_length<I64>(xs)\n    o = p\n  }}\n  print(text_of_int(list_length<I64>(o) + total))\n}}\n"
+        );
+        (src, format!("{}\n", 3 * n))
+    });
 }
 
 #[test]
 fn a_record_with_one_list_field_changes_in_place() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             "type Bag = record {\n  items: List<I64>\n}\n\n",
-            r#"  var b = Bag { items: [] }
+            &format!(
+                r#"  var b = Bag {{ items: [] }}
   var i = 0
-  while i < 300000 {
-    b = Bag { items: list_push<I64>(b.items, i) }
+  while i < {n} {{
+    b = Bag {{ items: list_push<I64>(b.items, i) }}
     i = i + 1
-  }
-  print(text_of_int(list_length<I64>(b.items)))"#,
-        ),
-        "300000\n",
-    );
+  }}
+  print(text_of_int(list_length<I64>(b.items)))"#
+            ),
+        );
+        (src, format!("{n}\n"))
+    });
 }

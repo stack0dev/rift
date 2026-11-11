@@ -3,11 +3,12 @@
 //! on a path the analysis must see.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::LiveHost;
 use rift::vm::{self, Limits};
-use std::time::{Duration, Instant};
 
 fn run(src: &str) -> String {
     let ws = build(&[("t.rift", src)]);
@@ -28,62 +29,67 @@ fn program(extra: &str, body: &str) -> String {
     format!("module t\n\n{extra}function main() -> Unit\neffects {{ io }}\n{{\n{body}\n}}\n")
 }
 
-/// Runs the program and checks the output and that it finished within 10 seconds.
-fn fast(src: &str, expected: &str) {
-    let start = Instant::now();
-    let out = run(src);
-    assert_eq!(out, expected);
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "the run took {:?}",
-        start.elapsed()
-    );
+/// Runs the program `make` writes for `n` passes, with the output it expects, at two
+/// sizes, and checks that the bytes the run allocates grow in proportion to the passes.
+/// A copy on each pass allocates the whole list or map again, so the bytes would grow
+/// with the square of the passes.
+fn in_place(make: impl Fn(u64) -> (String, String)) {
+    assert_linear("bytes allocated", 50_000, |n| {
+        let (src, expected) = make(n);
+        let (out, bytes) = counting::allocated_by(|| run(&src));
+        assert_eq!(out, expected);
+        bytes
+    });
 }
 
 #[test]
 fn a_list_changes_in_place_when_its_last_read_is_a_capture() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             "",
-            r#"  var items: List<I64> = []
+            &format!(
+                r#"  var items: List<I64> = []
   var total = 0
   var i = 0
-  while i < 300000 {
+  while i < {n} {{
     const held = items
-    const f = fn(x: I64) -> I64 {
+    const f = fn(x: I64) -> I64 {{
       return x + list_length<I64>(held)
-    }
+    }}
     total = total + f(i)
     items = list_push<I64>(items, i)
     i = i + 1
-  }
-  print(text_of_int(total))"#,
-        ),
-        "89999700000\n",
-    );
+  }}
+  print(text_of_int(total))"#
+            ),
+        );
+        (src, format!("{}\n", n * (n - 1)))
+    });
 }
 
 #[test]
 fn a_map_changes_in_place_when_its_last_read_is_a_capture() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             "",
-            r#"  var m: Map<I64, I64> = map_empty<I64, I64>()
+            &format!(
+                r#"  var m: Map<I64, I64> = map_empty<I64, I64>()
   var total = 0
   var i = 0
-  while i < 300000 {
+  while i < {n} {{
     const held = m
-    const f = fn(x: I64) -> I64 {
+    const f = fn(x: I64) -> I64 {{
       return x + map_size<I64, I64>(held)
-    }
+    }}
     total = total + f(i)
     m = map_set<I64, I64>(m, i, i)
     i = i + 1
-  }
-  print(text_of_int(total))"#,
-        ),
-        "89999700000\n",
-    );
+  }}
+  print(text_of_int(total))"#
+            ),
+        );
+        (src, format!("{}\n", n * (n - 1)))
+    });
 }
 
 #[test]

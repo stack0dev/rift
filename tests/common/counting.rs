@@ -1,0 +1,108 @@
+//! An allocator that counts, per thread, the allocations not freed yet, the bytes
+//! allocated, and the allocations of `BIG` bytes or more. A test binary that uses it
+//! declares it with `#[path = "common/counting.rs"] mod counting;`; it cannot be part of
+//! `common`, because a binary has one global allocator and some binaries declare their
+//! own.
+//!
+//! Tests that a list, a map, or a record changes in place read `allocated`: a copy on
+//! each pass allocates the whole value again, so the bytes grow with the square of the
+//! passes, or by the size of the value on every pass, on every machine.
+
+#![allow(dead_code)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+thread_local! {
+    /// Allocations made on this thread and not freed yet. Memory freed on another thread
+    /// counts there.
+    static LIVE: Cell<i64> = const { Cell::new(0) };
+    /// Bytes allocated on this thread: the size of each allocation, and the new size of
+    /// each reallocation.
+    static BYTES: Cell<u64> = const { Cell::new(0) };
+    /// Allocations and reallocations of at least `BIG` bytes made on this thread.
+    static BIGS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The size from which an allocation counts in `bigs`.
+pub const BIG: usize = 1 << 20;
+
+fn count(change: i64) {
+    // During the thread's teardown the counters are gone; nothing is measured then.
+    let _ = LIVE.try_with(|live| live.set(live.get() + change));
+}
+
+fn count_size(size: usize) {
+    let _ = BYTES.try_with(|bytes| bytes.set(bytes.get() + size as u64));
+    if size >= BIG {
+        let _ = BIGS.try_with(|big| big.set(big.get() + 1));
+    }
+}
+
+/// The system allocator, with the counts of this module.
+pub struct Counting;
+
+// SAFETY: every method passes its arguments to `System` unchanged and returns its result,
+// so `System`'s guarantees hold; the counts are thread-local `Cell`s that need no
+// allocation.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
+        let p = unsafe { System.alloc(layout) };
+        if !p.is_null() {
+            count(1);
+            count_size(layout.size());
+        }
+        p
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: as in `alloc`.
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if !p.is_null() {
+            count(1);
+            count_size(layout.size());
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller passes memory this allocator gave, which `System` gave.
+        unsafe { System.dealloc(ptr, layout) };
+        count(-1);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: as in `dealloc`; a reallocation keeps the count of live allocations.
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            count_size(new_size);
+        }
+        p
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// Allocations made on this thread and not freed yet.
+pub fn live() -> i64 {
+    LIVE.with(Cell::get)
+}
+
+/// Bytes allocated on this thread so far.
+pub fn allocated() -> u64 {
+    BYTES.with(Cell::get)
+}
+
+/// Allocations of at least `BIG` bytes made on this thread so far.
+pub fn bigs() -> u64 {
+    BIGS.with(Cell::get)
+}
+
+/// Runs `f` and returns its result and the bytes it allocated on this thread.
+pub fn allocated_by<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    let before = allocated();
+    let r = f();
+    (r, allocated() - before)
+}

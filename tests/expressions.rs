@@ -1,6 +1,8 @@
 //! `if` expressions and record updates (`Item { ..item, name: n }`).
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::LiveHost;
@@ -105,16 +107,16 @@ fn the_record_to_copy_is_evaluated_before_the_fields() {
 /// Taking the list out, emptying the field, and putting the pushed list back leaves
 /// one reference at each push, so the list grows in place.
 fn a_record_update_in_a_loop_changes_lists_in_place() {
-    let src = module(&format!(
-        "{TASK}function main() -> Unit\neffects {{ io }}\n{{\n  var t = Task {{ text: \"\", done: false, tags: [] }}\n  var i = 0\n  while i < 200000 {{\n    const tags = t.tags\n    t = Task {{ ..t, tags: [] }}\n    t = Task {{ ..t, tags: list_push<Text>(tags, \"x\") }}\n    i = i + 1\n  }}\n  print(text_of_int(list_length<Text>(t.tags)))\n}}\n"
-    ));
-    let start = std::time::Instant::now();
-    assert_eq!(run(&src).unwrap(), "200000\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
-        "took {:?}",
-        start.elapsed()
-    );
+    // A copy of the list on each push allocates it again: the bytes grow with the square
+    // of the passes.
+    assert_linear("bytes allocated", 50_000, |n| {
+        let src = module(&format!(
+            "{TASK}function main() -> Unit\neffects {{ io }}\n{{\n  var t = Task {{ text: \"\", done: false, tags: [] }}\n  var i = 0\n  while i < {n} {{\n    const tags = t.tags\n    t = Task {{ ..t, tags: [] }}\n    t = Task {{ ..t, tags: list_push<Text>(tags, \"x\") }}\n    i = i + 1\n  }}\n  print(text_of_int(list_length<Text>(t.tags)))\n}}\n"
+        ));
+        let (out, bytes) = counting::allocated_by(|| run(&src).unwrap());
+        assert_eq!(out, format!("{n}\n"));
+        bytes
+    });
 }
 
 #[test]
@@ -215,12 +217,10 @@ fn updating_a_wide_record_in_a_loop_does_not_copy_it() {
         fields.join("\n"),
         values.join(", ")
     ));
-    let start = std::time::Instant::now();
-    assert_eq!(run(&src).unwrap(), "3000000\n");
-    // Copying 64 fields a million times takes far longer than this on any machine.
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(3),
-        "took {:?}",
-        start.elapsed()
-    );
+    let (out, bytes) = counting::allocated_by(|| run(&src).unwrap());
+    assert_eq!(out, "3000000\n");
+    // Checking, compiling, and running the program allocate under a megabyte. A copy of
+    // the record on each pass allocates its 64 fields, over a kilobyte, a million times.
+    eprintln!("bytes allocated: {bytes}");
+    assert!(bytes < 10_000_000, "the run allocated {bytes} bytes");
 }

@@ -2,6 +2,8 @@
 //! and list_range.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::LiveHost;
@@ -140,16 +142,16 @@ fn type_arguments_are_checked() {
 
 #[test]
 fn sorting_a_million_elements_is_fast() {
-    let start = std::time::Instant::now();
-    let out = run(
-        "  var xs: List<I64> = []\n  var i = 0\n  while i < 1000000 {\n    xs = list_push<I64>(xs, (i * 7919) % 1000003)\n    i = i + 1\n  }\n  const sorted = list_sort<I64>(xs)\n  print(text_of_int(sorted[0]) + \" \" + text_of_int(sorted[999999]))",
-    );
-    assert_eq!(out, "0 1000002\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
-        "took {:?}",
-        start.elapsed()
-    );
+    // The sort runs in the standard library, where nothing counts its comparisons, so
+    // the test reads the CPU time of this thread. A quadratic sort takes 16 times as long
+    // at four times the size; this one takes about 4.5 times.
+    assert_cpu_linear("CPU time", 250_000, 8, |n| {
+        let out = run(&format!(
+            "  var xs: List<I64> = []\n  var i = 0\n  while i < {n} {{\n    xs = list_push<I64>(xs, (i * 7919) % 1000003)\n    i = i + 1\n  }}\n  const sorted = list_sort<I64>(xs)\n  print(text_of_int(sorted[0]) + \" \" + text_of_int(sorted[{n} - 1]))"
+        ));
+        let largest = (0..n).map(|i| i * 7919 % 1000003).max().unwrap();
+        assert_eq!(out, format!("0 {largest}\n"));
+    });
 }
 
 #[test]
@@ -232,19 +234,32 @@ fn list_sort_by_agrees_with_list_sort() {
 
 #[test]
 fn list_sort_by_is_not_quadratic() {
-    let start = std::time::Instant::now();
-    let out = run(r#"  var xs: List<I64> = []
-  for i in list_range(0, 200000) {
+    // `list_sort_by` is Rift code, so its steps count its loops and its calls of `less`,
+    // and the bytes count the lists it builds. A merge sort's steps grow by about 4.5
+    // times at four times the size; a quadratic sort's by 16 times.
+    let sort = |n: u64| {
+        let src = main_src(&format!(
+            r#"  var xs: List<I64> = []
+  for i in list_range(0, {n}) {{
     xs = list_push<I64>(xs, (i * 7919) % 1009)
-  }
-  const sorted = list_sort_by<I64>(xs, fn(a: I64, b: I64) -> Bool { return a < b })
-  print(text_of_int(sorted[0]) + " " + text_of_int(sorted[199999]))"#);
-    assert_eq!(out, "0 1008\n");
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(20),
-        "took {:?}",
-        start.elapsed()
-    );
+  }}
+  const sorted = list_sort_by<I64>(xs, fn(a: I64, b: I64) -> Bool {{ return a < b }})
+  print(text_of_int(sorted[0]) + " " + text_of_int(sorted[{n} - 1]))"#
+        ));
+        let ws = build(&[("t.rift", &src)]);
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let main = ws.lookup("t", "main").unwrap();
+        let ((r, stats), bytes) = counting::allocated_by(|| {
+            vm::run_with_stats(&ws, main, Vec::new(), &mut host, Limits::default())
+        });
+        r.unwrap();
+        drop(host);
+        assert_eq!(String::from_utf8(out).unwrap(), "0 1008\n");
+        (stats.steps, bytes)
+    };
+    assert_linear("steps", 50_000, |n| sort(n).0);
+    assert_linear("bytes allocated", 50_000, |n| sort(n).1);
 }
 
 #[test]

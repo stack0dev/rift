@@ -98,6 +98,65 @@ pub fn build(files: &[(&str, &str)]) -> Workspace {
     Workspace::build(inputs, 1).0
 }
 
+// Tests of speed measure work, not time: a count the code keeps (steps, the
+// exhaustiveness budget), the bytes a run allocates (`tests/common/counting.rs`), or,
+// where the work has no unit to count, the CPU time of the test's own thread. A busy
+// machine changes none of these by much.
+
+/// Asserts that `work` at size `4 * n` is under five times `work` at size `n`, so the
+/// work grows in proportion to the size and not with its square, which would make it 16
+/// times.
+pub fn assert_linear(what: &str, n: u64, mut work: impl FnMut(u64) -> u64) {
+    let small = work(n);
+    let large = work(4 * n);
+    eprintln!("{what}: {small} at {n}, {large} at {}", 4 * n);
+    assert!(
+        large < 5 * small,
+        "{what}: {small} at {n} and {large} at {}, more than five times",
+        4 * n
+    );
+}
+
+/// The CPU time this thread has used. Time the thread waits for a CPU does not count,
+/// so other programs that keep the machine busy change it little.
+pub fn thread_cpu_time() -> std::time::Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid `timespec` to write, and `CLOCK_THREAD_CPUTIME_ID` is a
+    // clock every supported platform has.
+    let r = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(r, 0, "clock_gettime failed");
+    std::time::Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// The least CPU time of this thread that `f` takes over three runs.
+pub fn least_cpu_time(mut f: impl FnMut()) -> std::time::Duration {
+    (0..3)
+        .map(|_| {
+            let start = thread_cpu_time();
+            f();
+            thread_cpu_time() - start
+        })
+        .min()
+        .unwrap()
+}
+
+/// Asserts that `f` at size `4 * n` takes under `bound` times the CPU time of this
+/// thread that it takes at size `n`. For work with no unit to count, such as time
+/// inside the standard library. Linear work gives about 4 and quadratic work 16.
+pub fn assert_cpu_linear(what: &str, n: u64, bound: u32, f: impl Fn(u64)) {
+    let small = least_cpu_time(|| f(n));
+    let large = least_cpu_time(|| f(4 * n));
+    eprintln!("{what}: {small:?} at {n}, {large:?} at {}", 4 * n);
+    assert!(
+        large < small * bound,
+        "{what}: {small:?} at {n} and {large:?} at {}, more than {bound} times",
+        4 * n
+    );
+}
+
 pub fn diags_of(ws: &Workspace) -> Vec<Located> {
     ws.diagnostics()
         .into_iter()
@@ -1842,9 +1901,9 @@ pub mod numbers {
 /// compares `tir` with `typed`. A check of a program whose `main` has a typed form returns
 /// what the run in the new mode counted.
 pub mod owned {
-    use super::TestDir;
     use super::modes::*;
     use super::numbers;
+    use super::{TestDir, assert_linear};
     use rift::check::SymbolId;
     use rift::host::{Host, LiveHost, ReplayHost, Trace, write_trace};
     use rift::store::Workspace;
@@ -2224,41 +2283,50 @@ effects { io }
         stats
     }
 
-    pub const MILLION: &str = "function main() -> Unit
-effects { io }
-{
+    /// `n` pushes onto a list.
+    fn pushes(n: u64) -> String {
+        format!(
+            "function main() -> Unit
+effects {{ io }}
+{{
   var items: List<I64> = []
   var i = 0
-  while i < 1000000 {
+  while i < {n} {{
     items = list_push<I64>(items, i)
     i = i + 1
-  }
-  print(text_of_int(list_length<I64>(items)) + \" \" + text_of_int(items[999999]))
-}
-";
+  }}
+  print(text_of_int(list_length<I64>(items)) + \" \" + text_of_int(items[{n} - 1]))
+}}
+"
+        )
+    }
 
-    /// Runs one million pushes in `native` mode alone, and checks the time.
-    pub fn one_million_pushes_change_the_list_in_place(native: Native) -> Stats {
-        let ws = workspace(&[("t.rift", &program(MILLION))]);
-        let start = std::time::Instant::now();
-        let (o, stats) = run_entry(
-            &ws,
-            vm::find_entry(&ws, None).unwrap(),
-            Vec::new(),
-            native,
-            None,
-        );
-        let took = start.elapsed();
-        assert!(stats.entry_typed);
-        assert_eq!(o.output, "1000000 999999\n");
-        // A copy on each push would take hours. A debug build runs the interpreter about
-        // twenty times slower.
-        let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
-        assert!(
-            took.as_secs_f64() < limit,
-            "one million pushes took {took:?}"
-        );
-        stats
+    /// Runs 250,000 and one million pushes in `native` mode alone, and checks that the
+    /// bytes allocated on this thread, which `allocated` reads, grow in proportion: a
+    /// copy on each push would allocate the list again. Returns what the run of one
+    /// million pushes counted.
+    pub fn one_million_pushes_change_the_list_in_place(
+        native: Native,
+        allocated: fn() -> u64,
+    ) -> Stats {
+        let mut last = Stats::default();
+        assert_linear("bytes allocated", 250_000, |n| {
+            let ws = workspace(&[("t.rift", &program(&pushes(n)))]);
+            let before = allocated();
+            let (o, stats) = run_entry(
+                &ws,
+                vm::find_entry(&ws, None).unwrap(),
+                Vec::new(),
+                native,
+                None,
+            );
+            let bytes = allocated() - before;
+            assert!(stats.entry_typed);
+            assert_eq!(o.output, format!("{n} {}\n", n - 1));
+            last = stats;
+            bytes
+        });
+        last
     }
 
     pub fn sieve_at_its_real_size_counts_the_primes(m: Modes) -> Stats {

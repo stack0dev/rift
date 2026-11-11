@@ -8,16 +8,17 @@
 //!
 //! This test binary counts the live allocations of each thread, as
 //! `tests/review_owned_code.rs` does, so a run in `tir` or `typed` mode that leaks a
-//! value fails here.
+//! value fails here, and the bytes allocated, so a list copied where it should change in
+//! place shows.
 
 mod common;
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::modes::*;
 use common::owned::{agree_owned, agree_typed, qualifies};
 use common::{numbers, shapes};
+use counting::{allocated, live};
 use rift::check::{Iface, SymbolId};
 use rift::host::{LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use rift::store::Workspace;
@@ -28,61 +29,6 @@ const M: Modes = Modes {
     base: Native::Off,
     new: Native::Tir,
 };
-
-thread_local! {
-    /// Allocations made on this thread and not freed yet. Memory freed on another thread
-    /// counts there.
-    static LIVE: Cell<i64> = const { Cell::new(0) };
-}
-
-fn count(change: i64) {
-    // During the thread's teardown the counter is gone; nothing is measured then.
-    let _ = LIVE.try_with(|live| live.set(live.get() + change));
-}
-
-/// The system allocator, with a count of live allocations per thread.
-struct Counting;
-
-// SAFETY: every method passes its arguments to `System` unchanged and returns its result,
-// so `System`'s guarantees hold; the count is a thread-local `Cell` that needs no
-// allocation.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
-        let p = unsafe { System.alloc(layout) };
-        if !p.is_null() {
-            count(1);
-        }
-        p
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: as in `alloc`.
-        let p = unsafe { System.alloc_zeroed(layout) };
-        if !p.is_null() {
-            count(1);
-        }
-        p
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the caller passes memory this allocator gave, which `System` gave.
-        unsafe { System.dealloc(ptr, layout) };
-        count(-1);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: as in `dealloc`; a reallocation keeps the count.
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-fn live() -> i64 {
-    LIVE.with(Cell::get)
-}
 
 #[test]
 fn each_program_agrees_and_runs_in_the_typed_form() {
@@ -137,7 +83,7 @@ fn each_program_agrees_in_tir_and_typed_mode() {
 fn a_list_field_written_back_100_000_times_changes_in_place() {
     let ws = workspace(&[("t.rift", &program(shapes::FIELD_TAKE))]);
     assert_eq!(qualifies(&ws, "main"), Ok(()));
-    let start = std::time::Instant::now();
+    let before = allocated();
     let (o, stats) = run_entry(
         &ws,
         vm::find_entry(&ws, None).unwrap(),
@@ -145,13 +91,21 @@ fn a_list_field_written_back_100_000_times_changes_in_place() {
         Native::Tir,
         None,
     );
-    let took = start.elapsed();
+    let bytes = allocated() - before;
     assert!(stats.entry_typed);
     assert_eq!(o.output, "100000 99999\n");
-    // A copy on each pass copies five billion elements. A debug build runs the
-    // interpreter about twenty times slower.
-    let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
-    assert!(took.as_secs_f64() < limit, "100,000 passes took {took:?}");
+    field_take_bytes(bytes, Native::Tir);
+}
+
+/// Checks the bytes a run of `shapes::FIELD_TAKE` allocated. Its 100,000 pushes allocate
+/// about 2 MB when each changes the list in place. A copy of the list on each pass
+/// would allocate 40 GB in all.
+fn field_take_bytes(bytes: u64, native: Native) {
+    eprintln!("{native:?}: {bytes} bytes allocated");
+    assert!(
+        bytes < 20_000_000,
+        "100,000 passes in {native:?} mode allocated {bytes} bytes"
+    );
 }
 
 #[test]
@@ -896,7 +850,7 @@ fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways
 #[test]
 fn a_list_field_written_back_100_000_times_changes_in_place_in_machine_code() {
     let ws = workspace(&[("t.rift", &program(shapes::FIELD_TAKE))]);
-    let start = std::time::Instant::now();
+    let before = allocated();
     let (o, stats) = run_entry(
         &ws,
         vm::find_entry(&ws, None).unwrap(),
@@ -904,12 +858,10 @@ fn a_list_field_written_back_100_000_times_changes_in_place_in_machine_code() {
         Native::Typed,
         None,
     );
-    let took = start.elapsed();
+    let bytes = allocated() - before;
     ran_as_machine_code(&stats, "field take");
     assert_eq!(o.output, "100000 99999\n");
-    // A copy on each pass copies five billion elements.
-    let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
-    assert!(took.as_secs_f64() < limit, "100,000 passes took {took:?}");
+    field_take_bytes(bytes, Native::Typed);
 }
 
 // Records and lists that hold `I32`, `U8`, `U32`, and `U64` (plan 050).

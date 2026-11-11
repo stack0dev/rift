@@ -7,17 +7,17 @@
 //!
 //! This test binary counts the live allocations of each thread, as
 //! `tests/review_shapes.rs` does, so a run in `tir` or `typed` mode that leaks a value
-//! fails here, and the allocations of 1 MB or more, so a list copied where it should
-//! change in place shows.
+//! fails here, and the bytes allocated and the allocations of 1 MB or more, so a list
+//! copied where it should change in place shows.
 
 mod common;
-
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::modes::*;
 use common::owned::{agree_owned, agree_typed, qualifies};
 use common::{numbers, values};
+use counting::{allocated, bigs, live};
 use rift::check::{Iface, SymbolId};
 use rift::host::{LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use rift::store::Workspace;
@@ -34,83 +34,6 @@ const T: Modes = Modes {
     base: Native::Tir,
     new: Native::Typed,
 };
-
-thread_local! {
-    /// Allocations made on this thread and not freed yet. Memory freed on another thread
-    /// counts there.
-    static LIVE: Cell<i64> = const { Cell::new(0) };
-    /// Allocations and reallocations of at least `BIG` bytes made on this thread.
-    static BIGS: Cell<u64> = const { Cell::new(0) };
-}
-
-/// The size from which an allocation counts in `BIGS`: larger than anything a run
-/// allocates for itself, smaller than the lists of `CAPTURED_UPDATE`.
-const BIG: usize = 1 << 20;
-
-fn count(change: i64) {
-    // During the thread's teardown the counter is gone; nothing is measured then.
-    let _ = LIVE.try_with(|live| live.set(live.get() + change));
-}
-
-fn count_size(size: usize) {
-    if size >= BIG {
-        let _ = BIGS.try_with(|big| big.set(big.get() + 1));
-    }
-}
-
-/// The system allocator, with a count of live allocations per thread.
-struct Counting;
-
-// SAFETY: every method passes its arguments to `System` unchanged and returns its result,
-// so `System`'s guarantees hold; the count is a thread-local `Cell` that needs no
-// allocation.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
-        let p = unsafe { System.alloc(layout) };
-        if !p.is_null() {
-            count(1);
-            count_size(layout.size());
-        }
-        p
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: as in `alloc`.
-        let p = unsafe { System.alloc_zeroed(layout) };
-        if !p.is_null() {
-            count(1);
-            count_size(layout.size());
-        }
-        p
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: the caller passes memory this allocator gave, which `System` gave.
-        unsafe { System.dealloc(ptr, layout) };
-        count(-1);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: as in `dealloc`; a reallocation keeps the count of live allocations.
-        let p = unsafe { System.realloc(ptr, layout, new_size) };
-        if !p.is_null() {
-            count_size(new_size);
-        }
-        p
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-fn live() -> i64 {
-    LIVE.with(Cell::get)
-}
-
-fn bigs() -> u64 {
-    BIGS.with(Cell::get)
-}
 
 /// Each program with a `main` that ends the same way on every run, by name, with its
 /// output and the start of the message it stops with, if it stops.
@@ -233,7 +156,7 @@ fn a_list_update_and_a_map_update_100_000_times_change_in_place() {
     let ws = workspace(&[("t.rift", &program(values::IN_PLACE))]);
     assert_eq!(qualifies(&ws, "main"), Ok(()));
     for native in [Native::Tir, Native::Typed] {
-        let start = std::time::Instant::now();
+        let before = allocated();
         let (o, stats) = run_entry(
             &ws,
             vm::find_entry(&ws, None).unwrap(),
@@ -241,16 +164,9 @@ fn a_list_update_and_a_map_update_100_000_times_change_in_place() {
             native,
             None,
         );
-        let took = start.elapsed();
         assert!(stats.entry_typed);
         assert_eq!(o.output, values::IN_PLACE_OUTPUT);
-        // A copy on each pass copies five billion elements. A debug build runs the
-        // interpreter about twenty times slower.
-        let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
-        assert!(
-            took.as_secs_f64() < limit,
-            "100,000 updates in {native:?} mode took {took:?}"
-        );
+        in_place_bytes(allocated() - before, native);
     }
     agree_typed(M, &ws, None, "in place");
 }
@@ -781,14 +697,23 @@ fn a_recording_in_off_mode_is_the_same_bytes_in_typed_mode_and_replays_both_ways
 fn a_list_update_and_a_map_update_100_000_times_change_in_place_in_machine_code() {
     let ws = workspace(&[("t.rift", &program(values::IN_PLACE))]);
     let main = vm::find_entry(&ws, None).unwrap();
-    let start = std::time::Instant::now();
+    let before = allocated();
     let (o, stats) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
-    let took = start.elapsed();
+    let bytes = allocated() - before;
     ran_as_machine_code(&stats, "in place");
     assert_eq!(o.output, values::IN_PLACE_OUTPUT);
-    // The bound of the `tir` test: a copy on each pass copies five billion elements.
-    let limit = if cfg!(debug_assertions) { 30.0 } else { 1.0 };
-    assert!(took.as_secs_f64() < limit, "100,000 updates took {took:?}");
+    in_place_bytes(bytes, Native::Typed);
+}
+
+/// Checks the bytes a run of `values::IN_PLACE` allocated. Its 200,000 updates allocate
+/// about 17 MB when each changes its list or map in place. A copy of the list of 100,000
+/// numbers on each pass would allocate 800 KB a pass, 80 GB in all.
+fn in_place_bytes(bytes: u64, native: Native) {
+    eprintln!("{native:?}: {bytes} bytes allocated");
+    assert!(
+        bytes < 100_000_000,
+        "100,000 updates in {native:?} mode allocated {bytes} bytes"
+    );
 }
 
 /// A function value that captures a list of 200,000 numbers, about 3 MB, is called

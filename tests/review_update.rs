@@ -1,15 +1,16 @@
 //! `list_update` and `map_update`: they change one element without copying it. The meaning
 //! tests compare with the definitions `list_set(items, i, f(items[i]))` and
-//! `map_set(m, k, f(map_get_or(m, k, d)))`. The speed tests loop long enough that a copy
-//! on every pass takes minutes.
+//! `map_set(m, k, f(map_get_or(m, k, d)))`. The speed tests count the bytes a run
+//! allocates, which a copy on every pass makes grow.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::LiveHost;
 use rift::store::Workspace;
 use rift::vm::{self, Limits};
-use std::time::{Duration, Instant};
 
 /// Where a run stopped: the message and each frame's function, line, and column.
 #[derive(Debug, PartialEq)]
@@ -649,18 +650,28 @@ fn the_instructions_and_the_plain_form_agree_on_generated_cases() {
     }
 }
 
-// Tests 13 to 15: speed. A copy of the element on every pass takes minutes.
+// Tests 13 to 15: speed, counted in the bytes a run allocates.
 
-/// Runs the program and checks the output and that it finished within 10 seconds.
-fn fast(src: &str, expected: &str) {
-    let start = Instant::now();
-    let out = output(src);
-    assert_eq!(out, expected);
-    assert!(
-        start.elapsed() < Duration::from_secs(10),
-        "the run took {:?}",
-        start.elapsed()
-    );
+/// The most bytes a pass of the speed tests may allocate. A pass allocates under 200
+/// bytes when nothing is copied; a copy of the list of 1,000 records or of the map of 100
+/// keys allocates over a kilobyte.
+const PER_PASS: u64 = 1000;
+
+/// Runs the program `make` writes for `n` passes, with the output it expects, at two
+/// sizes. A copy of the changed element on each pass allocates its list again, so the
+/// bytes would grow with the square of the passes; a copy of the list or map that holds
+/// the elements allocates more than `PER_PASS` bytes a pass.
+fn in_place(make: impl Fn(u64) -> (String, String)) {
+    assert_linear("bytes allocated", 75_000, |n| {
+        let (src, expected) = make(n);
+        let (out, bytes) = counting::allocated_by(|| output(&src));
+        assert_eq!(out, expected);
+        assert!(
+            bytes < PER_PASS * n,
+            "{n} passes allocated {bytes} bytes, more than {PER_PASS} a pass"
+        );
+        bytes
+    });
 }
 
 const REC: &str = "type Rec = record {
@@ -682,99 +693,107 @@ type Book = record {
 
 #[test]
 fn list_update_appends_to_a_record_in_a_list_without_copying_it() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             REC,
-            r#"  var recs: List<Rec> = []
+            &format!(
+                r#"  var recs: List<Rec> = []
   var i = 0
-  while i < 1000 {
-    recs = list_push<Rec>(recs, Rec { id: i, hist: [] })
+  while i < 1000 {{
+    recs = list_push<Rec>(recs, Rec {{ id: i, hist: [] }})
     i = i + 1
-  }
+  }}
   var n = 0
-  while n < 300000 {
+  while n < {n} {{
     const at = n % 1000
     const v = n
-    recs = list_update<Rec>(recs, at, fn(r: Rec) -> Rec {
-      return Rec { ..r, hist: list_push<I64>(r.hist, v) }
-    })
+    recs = list_update<Rec>(recs, at, fn(r: Rec) -> Rec {{
+      return Rec {{ ..r, hist: list_push<I64>(r.hist, v) }}
+    }})
     n = n + 1
-  }
-  print(text_of_int(list_fold<Rec, I64>(recs, 0, fn(acc: I64, r2: Rec) -> I64 { return acc + list_length<I64>(r2.hist) })))"#,
-        ),
-        "300000\n",
-    );
+  }}
+  print(text_of_int(list_fold<Rec, I64>(recs, 0, fn(acc: I64, r2: Rec) -> I64 {{ return acc + list_length<I64>(r2.hist) }})))"#
+            ),
+        );
+        (src, format!("{n}\n"))
+    });
 }
 
 #[test]
 fn map_update_appends_to_the_list_of_a_key_without_copying_it() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             REC,
-            r#"  var m = map_empty<Text, List<I64>>()
+            &format!(
+                r#"  var m = map_empty<Text, List<I64>>()
   var n = 0
-  while n < 300000 {
+  while n < {n} {{
     const key = "k" + text_of_int(n % 100)
     const v = n
-    m = map_update<Text, List<I64>>(m, key, [], fn(l: List<I64>) -> List<I64> { return list_push<I64>(l, v) })
+    m = map_update<Text, List<I64>>(m, key, [], fn(l: List<I64>) -> List<I64> {{ return list_push<I64>(l, v) }})
     n = n + 1
-  }
+  }}
   var total = 0
-  for k in map_keys<Text, List<I64>>(m) {
+  for k in map_keys<Text, List<I64>>(m) {{
     total = total + list_length<I64>(map_get_or<Text, List<I64>>(m, k, []))
-  }
-  print(text_of_int(map_size<Text, List<I64>>(m)) + " " + text_of_int(total))"#,
-        ),
-        "100 300000\n",
-    );
+  }}
+  print(text_of_int(map_size<Text, List<I64>>(m)) + " " + text_of_int(total))"#
+            ),
+        );
+        (src, format!("100 {n}\n"))
+    });
 }
 
 #[test]
 fn list_update_on_a_list_in_a_record_field_does_not_copy_it() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             REC,
-            r#"  var recs: List<Rec> = []
+            &format!(
+                r#"  var recs: List<Rec> = []
   var i = 0
-  while i < 1000 {
-    recs = list_push<Rec>(recs, Rec { id: i, hist: [] })
+  while i < 1000 {{
+    recs = list_push<Rec>(recs, Rec {{ id: i, hist: [] }})
     i = i + 1
-  }
-  var h = Shelf { recs: recs, count: 0 }
+  }}
+  var h = Shelf {{ recs: recs, count: 0 }}
   var n = 0
-  while n < 300000 {
+  while n < {n} {{
     const at = n % 1000
     const v = n
-    h = Shelf { ..h, recs: list_update<Rec>(h.recs, at, fn(r: Rec) -> Rec {
-      return Rec { ..r, hist: list_push<I64>(r.hist, v) }
-    }) }
+    h = Shelf {{ ..h, recs: list_update<Rec>(h.recs, at, fn(r: Rec) -> Rec {{
+      return Rec {{ ..r, hist: list_push<I64>(r.hist, v) }}
+    }}) }}
     n = n + 1
-  }
-  print(text_of_int(list_fold<Rec, I64>(h.recs, 0, fn(acc: I64, r2: Rec) -> I64 { return acc + list_length<I64>(r2.hist) })))"#,
-        ),
-        "300000\n",
-    );
+  }}
+  print(text_of_int(list_fold<Rec, I64>(h.recs, 0, fn(acc: I64, r2: Rec) -> I64 {{ return acc + list_length<I64>(r2.hist) }})))"#
+            ),
+        );
+        (src, format!("{n}\n"))
+    });
 }
 
 #[test]
 fn map_update_on_a_map_in_a_record_field_does_not_copy_it() {
-    fast(
-        &program(
+    in_place(|n| {
+        let src = program(
             REC,
-            r#"  var b = Book { entries: map_empty<Text, List<I64>>(), count: 0 }
+            &format!(
+                r#"  var b = Book {{ entries: map_empty<Text, List<I64>>(), count: 0 }}
   var n = 0
-  while n < 300000 {
+  while n < {n} {{
     const key = "k" + text_of_int(n % 100)
     const v = n
-    b = Book { ..b, entries: map_update<Text, List<I64>>(b.entries, key, [], fn(l: List<I64>) -> List<I64> { return list_push<I64>(l, v) }) }
+    b = Book {{ ..b, entries: map_update<Text, List<I64>>(b.entries, key, [], fn(l: List<I64>) -> List<I64> {{ return list_push<I64>(l, v) }}) }}
     n = n + 1
-  }
+  }}
   var total = 0
-  for k in map_keys<Text, List<I64>>(b.entries) {
+  for k in map_keys<Text, List<I64>>(b.entries) {{
     total = total + list_length<I64>(map_get_or<Text, List<I64>>(b.entries, k, []))
-  }
-  print(text_of_int(map_size<Text, List<I64>>(b.entries)) + " " + text_of_int(total))"#,
-        ),
-        "100 300000\n",
-    );
+  }}
+  print(text_of_int(map_size<Text, List<I64>>(b.entries)) + " " + text_of_int(total))"#
+            ),
+        );
+        (src, format!("100 {n}\n"))
+    });
 }

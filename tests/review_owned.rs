@@ -6,6 +6,8 @@
 //! `typed` mode.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::modes::*;
 use common::owned;
@@ -48,7 +50,7 @@ fn every_ownership_shape_agrees() {
 
 #[test]
 fn one_million_pushes_change_the_list_in_place() {
-    owned::one_million_pushes_change_the_list_in_place(Native::Tir);
+    owned::one_million_pushes_change_the_list_in_place(Native::Tir, counting::allocated);
 }
 
 #[test]

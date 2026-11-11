@@ -2,6 +2,8 @@
 //! prelude.
 
 mod common;
+#[path = "common/counting.rs"]
+mod counting;
 
 use common::*;
 use rift::host::{LiveHost, decode_value, encode_value};
@@ -128,13 +130,16 @@ fn out_of_range_access_stops_the_program() {
 
 #[test]
 fn a_million_pushes_take_linear_time() {
-    let src = main_body(
-        "  var items: List<I64> = []\n  var i = 0\n  while i < 1_000_000 {\n    items = list_push<I64>(items, i)\n    i = i + 1\n  }\n  print(text_of_int(list_length<I64>(items)))",
-    );
-    let t = std::time::Instant::now();
-    assert_eq!(run(&src).unwrap(), "1000000\n");
-    // Copying the list on each push would take minutes.
-    assert!(t.elapsed().as_secs() < 20, "{:?}", t.elapsed());
+    // Copying the list on each push allocates it again: the bytes grow with the square
+    // of the pushes.
+    assert_linear("bytes allocated", 250_000, |n| {
+        let src = main_body(&format!(
+            "  var items: List<I64> = []\n  var i = 0\n  while i < {n} {{\n    items = list_push<I64>(items, i)\n    i = i + 1\n  }}\n  print(text_of_int(list_length<I64>(items)))"
+        ));
+        let (out, bytes) = counting::allocated_by(|| run(&src).unwrap());
+        assert_eq!(out, format!("{n}\n"));
+        bytes
+    });
 }
 
 #[test]
