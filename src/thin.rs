@@ -41,6 +41,9 @@ fn layout<T>(len: usize) -> (Layout, usize) {
 
 impl<T> Thin<T> {
     /// An array of the items, which must number exactly `iter.len()`, with a flag.
+    // Without this, the runtime's case constructor (`rt_make_variant`) calls this once per
+    // case: `trees` measured 3.4 to 4.8% slower (plan 057).
+    #[inline]
     pub fn new<I>(flag: bool, iter: I) -> Thin<T>
     where
         I: IntoIterator<Item = T>,
