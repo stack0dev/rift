@@ -436,13 +436,10 @@ fn two_thousand_edits_and_checks_keep_mapped_code_under_the_bound_and_allocation
     const N: usize = 900;
     let mut ws = checked(&many_functions(N));
     assert_eq!(ws.example_counts(), (N, 0));
-    let (mapped, live_bytes) = ws.code_bytes();
-    println!("after the first check: {mapped} bytes mapped, {live_bytes} live");
+    let (mapped, all_code) = ws.code_bytes();
+    println!("after the first check: {mapped} bytes mapped, {all_code} live");
     if MACHINE {
-        assert!(
-            live_bytes > 1 << 20,
-            "{live_bytes}: the test needs more code"
-        );
+        assert!(all_code > 1 << 20, "{all_code}: the test needs more code");
     }
     // Each edit changes one function's text back and forth, so its examples run again
     // and its code is generated again.
@@ -482,8 +479,14 @@ fn two_thousand_edits_and_checks_keep_mapped_code_under_the_bound_and_allocation
     );
     if MACHINE {
         assert!(ws.code_drops() > 0, "the bound never dropped the code");
-        // A check adds one small batch: never much over the bound.
-        assert!(most_mapped < 4 << 20, "{most_mapped} bytes mapped");
+        // A check adds one small batch: never much over the bound for the code of every
+        // function. Measured on 2026-11-11 at 4cb10d7: the code of every function is
+        // 1,489,780 bytes and at most 2,998,272 are mapped in a release build, and
+        // 2,262,328 and 4,538,368 in a debug build, whose code has the debug checks.
+        assert!(
+            most_mapped <= 2 * all_code + (1 << 20),
+            "{most_mapped} bytes mapped, {all_code} for every function"
+        );
     }
     assert!(peak[1] <= peak[0], "checks leak: {peak:?}");
 }
