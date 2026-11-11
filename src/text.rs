@@ -224,9 +224,9 @@ pub fn case(s: &str, ascii: bool, upper: bool) -> Value {
 }
 
 fn some(v: Value) -> Value {
-    Value::variant(0, vec![v])
+    Value::variant(0, [v])
 }
 
 fn none() -> Value {
-    Value::variant(1, Vec::new())
+    Value::variant(1, [])
 }

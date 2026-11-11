@@ -315,7 +315,7 @@ impl<'w> Generator<'w> {
                     let values = payload
                         .iter()
                         .map(|t| self.make(t, size / 2, below, rng))
-                        .collect();
+                        .collect::<Vec<_>>();
                     Value::variant(*tag as u16, values)
                 }
                 _ => panic!("{ty:?} is not a type with values; the checker should prevent this"),

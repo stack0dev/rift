@@ -65,6 +65,52 @@ fn text_join_makes_one_allocation() {
     }
 }
 
+#[test]
+fn a_case_or_a_record_with_values_makes_one_allocation_and_one_without_none() {
+    let t = Value::text("held");
+    let (v, made) = made_by(|| Value::variant(0, [Value::Int(1), t.clone()]));
+    assert_eq!(
+        v,
+        Value::Variant(0, Some(Fields::from(vec![Value::Int(1), t.clone()])))
+    );
+    assert_eq!(made, 1);
+    let (v, made) = made_by(|| Value::variant(3, []));
+    assert_eq!(v, Value::Variant(3, None));
+    assert_eq!(made, 0);
+    let (v, made) = made_by(|| rift::vm::make_variant(2, [t.clone()]));
+    assert_eq!(v, Value::Variant(2, Some(Fields::from(vec![t.clone()]))));
+    assert_eq!(made, 1);
+    let (v, made) = made_by(|| rift::vm::make_record([Value::Int(1), Value::Bool(true)]));
+    assert_eq!(
+        v,
+        Value::Record(Fields::from(vec![Value::Int(1), Value::Bool(true)]))
+    );
+    assert_eq!(made, 1);
+}
+
+#[test]
+fn each_text_built_in_and_map_get_make_one_allocation_per_text_or_case() {
+    // `map_get_or` calls `map_get`, which makes `Some(v)`. `lower` gets text that is not
+    // ASCII, which goes through a `String`, and `replace` builds a `String`.
+    let want = [
+        ("concat", 1.0),
+        ("of_int", 1.0),
+        ("slice", 1.0),
+        ("split", 5.0),
+        ("join", 1.0),
+        ("trim", 1.0),
+        ("replace", 2.0),
+        ("upper", 1.0),
+        ("lower", 2.0),
+        ("chars", 8.0),
+        ("of_codes", 1.0),
+        ("of_f64", 1.0),
+        ("of_f64_fixed", 1.0),
+        ("some_case", 1.0),
+    ];
+    assert_eq!(per_call(Native::Typed), want);
+}
+
 /// A chain `n` deep: each value holds the next, built by `link`.
 fn chain(n: usize, mut link: impl FnMut(Value, i64) -> Value) -> Value {
     let mut v = Value::Unit;

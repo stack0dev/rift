@@ -536,11 +536,20 @@ impl Value {
         Value::Text(Text::new(&s, ascii))
     }
 
-    pub fn variant(tag: u16, values: Vec<Value>) -> Value {
-        if values.is_empty() {
+    /// The case `tag` with `values`, written straight into its one allocation; a case
+    /// without values allocates nothing. Pass an array, such as `[v]`: a `Vec` is a
+    /// second allocation.
+    #[inline(always)]
+    pub fn variant<I>(tag: u16, values: I) -> Value
+    where
+        I: IntoIterator<Item = Value>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let values = values.into_iter();
+        if values.len() == 0 {
             Value::Variant(tag, None)
         } else {
-            Value::Variant(tag, Some(values.into()))
+            Value::Variant(tag, Some(Fields::from_exact(values)))
         }
     }
 

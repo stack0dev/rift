@@ -605,8 +605,8 @@ pub(crate) fn call_extern(
                 _ => a.checked_rem(b),
             };
             Ok(match r {
-                Some(v) => Value::variant(0, vec![Value::Int(v)]),
-                None => Value::variant(1, Vec::new()),
+                Some(v) => Value::variant(0, [Value::Int(v)]),
+                None => Value::variant(1, []),
             })
         }
         Builtin::F64Round => number_builtin(tir::Builtin::F64Round, &args[0]),
@@ -696,8 +696,8 @@ pub(crate) fn call_extern(
         }
         Builtin::ListContains => Ok(Value::Bool(position(args[0].as_list(), &args[1]).is_some())),
         Builtin::ListIndexOf => Ok(match position(args[0].as_list(), &args[1]) {
-            Some(i) => Value::variant(0, vec![Value::Int(i as i64)]),
-            None => Value::variant(1, Vec::new()),
+            Some(i) => Value::variant(0, [Value::Int(i as i64)]),
+            None => Value::variant(1, []),
         }),
         Builtin::ListReverse => {
             let mut list = args
@@ -750,8 +750,8 @@ pub(crate) fn call_extern(
         Builtin::MapGet => {
             let key = Key(args.pop().expect("map_get takes two values"));
             Ok(match args[0].as_map().get(&key) {
-                Some(v) => Value::variant(0, vec![v.clone()]),
-                None => Value::variant(1, Vec::new()),
+                Some(v) => Value::variant(0, [v.clone()]),
+                None => Value::variant(1, []),
             })
         }
         Builtin::MapHas => {
@@ -1168,12 +1168,7 @@ where
     I: IntoIterator<Item = Value>,
     I::IntoIter: ExactSizeIterator,
 {
-    let values = values.into_iter();
-    if values.len() == 0 {
-        Value::Variant(tag, None)
-    } else {
-        Value::Variant(tag, Some(Fields::from_exact(values)))
-    }
+    Value::variant(tag, values)
 }
 
 /// `TagIs`, `TagIsLocal`, and `JumpUnlessTag`: whether `v` is the case `tag`.
