@@ -260,7 +260,10 @@ impl<'a> P<'a> {
     fn push(&mut self, kind: ExprKind, span: Span) -> PResult<ExprId> {
         let h = |e: &ExprId| self.heights[e.0 as usize];
         let tallest = match &kind {
-            ExprKind::Field(e, _) | ExprKind::Unary(_, e) | ExprKind::Try(e) => h(e),
+            ExprKind::Field(e, _)
+            | ExprKind::Unary(_, e)
+            | ExprKind::Try(e)
+            | ExprKind::Spawn(e) => h(e),
             ExprKind::Binary(_, l, r) => h(l).max(h(r)),
             ExprKind::Call { callee, args, .. } => args.iter().map(h).fold(h(callee), u16::max),
             ExprKind::Record { fields, base, .. } => fields
@@ -1137,12 +1140,29 @@ impl<'a> P<'a> {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
+            Tok::Kw(Kw::Spawn) => return self.spawn(nr),
             _ => return self.postfix(nr),
         };
         let start = self.bump().span;
         let x = self.nested(|p| p.unary(nr))?;
         let span = start.to(self.span_of(x));
         self.push(ExprKind::Unary(op, x), span)
+    }
+
+    /// `spawn f(args)`: the operand is a call.
+    fn spawn(&mut self, nr: bool) -> PResult<ExprId> {
+        let start = self.bump().span;
+        let next = self.tok();
+        let call = self.nested(|p| p.postfix(nr))?;
+        if !matches!(self.exprs[call.0 as usize].kind, ExprKind::Call { .. }) {
+            return Err(Diag::error(
+                "SYN001",
+                "expected a call of a function after `spawn`, such as `spawn total(items)`",
+                next.span.to(self.span_of(call)),
+            ));
+        }
+        let span = start.to(self.span_of(call));
+        self.push(ExprKind::Spawn(call), span)
     }
 
     /// The type that a record literal names, when `e` is `T` or `module.T`.

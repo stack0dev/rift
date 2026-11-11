@@ -307,6 +307,10 @@ extern function json_parse(text: Text) -> Result<Json, Text>
 /// Compact JSON text for a value. NaN and infinity become `null`.
 extern function json_text(value: Json) -> Text
 
+/// The result of the function that `spawn` ran for `task`. When that function stopped
+/// with a run-time error, the program stops here with that error.
+extern function wait<T>(task: Task<T>) -> T
+
 /// The result of `f` for each element, in order.
 function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U>
 effects { ..f }

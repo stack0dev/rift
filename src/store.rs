@@ -1309,7 +1309,8 @@ impl Workspace {
     }
 
     /// How a call of `id` compiles. `list_update` and `map_update` are prelude functions
-    /// that the compiler expands; their plain forms use other prelude functions.
+    /// that the compiler expands; their plain forms use other prelude functions. `wait`
+    /// is an instruction of its own.
     pub(crate) fn call_kind(&self, id: SymbolId) -> CallKind {
         let parsed = self.defs[id as usize]
             .as_ref()
@@ -1329,6 +1330,7 @@ impl Workspace {
                     (Some(get_or), Some(set)) => CallKind::MapUpdate { get_or, set },
                     _ => CallKind::Extern,
                 },
+                "wait" => CallKind::Wait,
                 _ => CallKind::Extern,
             },
             _ => CallKind::Extern,
@@ -1988,7 +1990,7 @@ impl Workspace {
                     _ => out.push('?'),
                 }
             }
-            Ty::Fn(_) | Ty::Param(_) | Ty::Error => out.push('?'),
+            Ty::Fn(_) | Ty::Task(_) | Ty::Param(_) | Ty::Error => out.push('?'),
         }
     }
 
@@ -2007,6 +2009,7 @@ impl Workspace {
             Ty::Int(k) => k.name().into(),
             Ty::Option(x) => format!("Option<{}>", list(&[x])),
             Ty::List(x) => format!("List<{}>", list(&[x])),
+            Ty::Task(x) => format!("Task<{}>", list(&[x])),
             Ty::Result(a, b) => format!("Result<{}>", list(&[a, b])),
             Ty::Map(k, v) => format!("Map<{}>", list(&[k, v])),
             Ty::Named(id, args) => {

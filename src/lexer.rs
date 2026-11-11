@@ -31,6 +31,7 @@ pub enum Kw {
     Break,
     Continue,
     Return,
+    Spawn,
     True,
     False,
 }
@@ -64,6 +65,7 @@ impl Kw {
             "break" => Kw::Break,
             "continue" => Kw::Continue,
             "return" => Kw::Return,
+            "spawn" => Kw::Spawn,
             "true" => Kw::True,
             "false" => Kw::False,
             _ => return None,

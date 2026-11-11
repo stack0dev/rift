@@ -278,6 +278,8 @@ pub enum ExprKind {
     /// `x?`: the value inside an `Ok` or `Some`; an `Err` or `None` returns from the
     /// function.
     Try(ExprId),
+    /// `spawn f(args)`: a task that runs the call, which is an `ExprKind::Call`.
+    Spawn(ExprId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

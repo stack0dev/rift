@@ -384,6 +384,63 @@ cannot call it (`EFF001`). A function with a spread parameter is not a function 
 (`TYP004`). `rift_search` with an `effect` matches the listed effects only, so it does
 not find a function whose clause is just `..f`. A spread is not allowed in a function type or on a function value.
 
+## Tasks
+
+```rift
+function total(left: List<I64>, right: List<I64>) -> I64 {
+  const a = spawn sum(left)
+  const b = spawn sum(right)
+  return wait<I64>(a) + wait<I64>(b)
+}
+
+function fetch_all(paths: List<Text>) -> List<Text>
+effects { fs }
+{
+  var tasks: List<Task<Text>> = []
+  for p in paths {
+    tasks = list_push<Task<Text>>(tasks, spawn read(p))
+  }
+  var out: List<Text> = []
+  for t in tasks {
+    out = list_push<Text>(out, wait<Text>(t))
+  }
+  return out
+}
+```
+
+```rift
+extern function wait<T>(task: Task<T>) -> T
+```
+
+- `spawn f(args)` makes a task that runs the call `f(args)`. Its type is `Task<T>`, where
+  `T` is the result type of `f`. The arguments are evaluated where `spawn` is written, in
+  order.
+- `f` is a named function with a body, generic or not. A function value or a constructor
+  is `TSK002`, a prelude function of the runtime is `TSK003`, and a function with
+  `..name` in its effects is `TSK004`. Write a function that makes the call, and spawn
+  that function.
+- `wait<T>(task)` returns the result of the task's function. Waiting for a task again
+  returns the same value.
+- `spawn f(args)` needs the effects of `f`, as a call does. A function that spawns only
+  pure functions is pure.
+- A task can be the type of a local or a parameter, or the element of a `List` that a
+  local or a parameter holds. Anywhere else it is `TSK001`: the result type of a function,
+  a record field, a case's value, a nominal type, a map, an `Option`, a `Result`, a type
+  argument of a function other than the list functions, a parameter or the result of a
+  function value, and a value that a function value captures. So a task never outlives
+  the call that spawned it.
+- Tasks cannot be compared, ordered, or used as map keys, and a law cannot take one.
+- A task that is never waited is `LNT006`. The repair adds the `wait`. A `spawn` that
+  stands alone as a statement is `TYP011`, with the same repair.
+- A type named `Task` in a module hides the built-in type in that module.
+
+Tasks do not run in parallel yet: a task runs to its end at its `spawn`, before the code
+after the `spawn`. A run-time error in a task does not stop the program at the `spawn`.
+The program goes on, and the `wait` for the task stops it with that error (see
+"Run-time errors"). The error of a task that is never waited is lost. The calls of a
+task count toward the program's nested calls, and its steps toward the program's steps.
+When the steps run out inside a task, the program stops there.
+
 ## Laws
 
 ```rift
@@ -1092,6 +1149,11 @@ a trace of a program that read a secret.
 | LNT003 | Lint: a function declares effects it does not use. Repair: remove them. |
 | LNT004 | Lint: a comparison with `true` or `false`. Repair: the simpler expression. |
 | LNT005 | Lint: no definition in the file uses an imported module. Repair: remove the `import` line. Not reported while the file has an error. |
+| LNT006 | Lint: a task is never waited. Repair: add the `wait`. |
+| TSK001 | A `Task` is where it may not be: anywhere but the type of a local or a parameter, or the element of a `List` that one holds |
+| TSK002 | `spawn` of a function value or a constructor; spawn a named function |
+| TSK003 | `spawn` of a prelude function of the runtime |
+| TSK004 | `spawn` of a function with `..name` in its effects |
 
 ## Not in v0
 

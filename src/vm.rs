@@ -477,8 +477,8 @@ pub(crate) enum Runs {
     Rust(Builtin),
     /// The run's host. The function has effects.
     Host,
-    /// The compiler writes each call out in other instructions (`CallKind::ListUpdate`
-    /// and `CallKind::MapUpdate`).
+    /// The compiler writes each call out in other instructions (`CallKind::ListUpdate`,
+    /// `CallKind::MapUpdate`, and `CallKind::Wait`).
     Compiler,
 }
 
@@ -646,6 +646,7 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("map_values", B::MapValues, &[R], VALUE, OK),
         rust("json_parse", B::JsonParse, &[R], VALUE, OK),
         rust("json_text", B::JsonText, &[R], VALUE, OK),
+        compiler("wait", &[R], VALUE),
     ]
 };
 
@@ -2879,6 +2880,7 @@ mod tests {
                         ws.call_kind(id as SymbolId),
                         crate::compile::CallKind::ListUpdate { .. }
                             | crate::compile::CallKind::MapUpdate { .. }
+                            | crate::compile::CallKind::Wait
                     ),
                     "{}",
                     h.name

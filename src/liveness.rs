@@ -356,7 +356,7 @@ impl<'a> Analysis<'a> {
                 live.extend(self.expr(*b, out));
                 self.expr(*c, live)
             }
-            ExprKind::Unary(_, x) => self.expr(*x, out),
+            ExprKind::Unary(_, x) | ExprKind::Spawn(x) => self.expr(*x, out),
             ExprKind::Binary(op, l, r) => {
                 let after_left = if matches!(op, BinOp::And | BinOp::Or) {
                     // The right side may not run, so what is live after the left side
@@ -636,7 +636,7 @@ impl<'a> TakeScan<'a> {
                 self.uses(*a, true, out);
                 self.uses(*b, true, out);
             }
-            ExprKind::Unary(_, x) => self.uses(*x, conditional, out),
+            ExprKind::Unary(_, x) | ExprKind::Spawn(x) => self.uses(*x, conditional, out),
             ExprKind::Binary(op, l, r) => {
                 self.uses(*l, conditional, out);
                 self.uses(*r, conditional || matches!(op, BinOp::And | BinOp::Or), out);

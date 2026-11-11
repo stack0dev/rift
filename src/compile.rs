@@ -113,6 +113,8 @@ pub enum CallKind {
     ListUpdate { set: SymbolId },
     /// `map_update`. `get_or` is `map_get_or` and `set` is `map_set`, for the plain form.
     MapUpdate { get_or: SymbolId, set: SymbolId },
+    /// `wait`: `Op::Wait`.
+    Wait,
 }
 
 /// Switches for the compiler. The default is what programs run with.
@@ -1554,6 +1556,7 @@ impl<'a> Gen<'a> {
                     CallKind::MapUpdate { get_or, set } => {
                         return self.map_update(args, get_or, set, span);
                     }
+                    CallKind::Wait => panic!("`wait` has no bytecode yet"),
                     CallKind::Body | CallKind::Extern => {}
                 }
                 let value = matches!(self.res(id), Res::CallValue);
@@ -1579,6 +1582,7 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Lambda(l) => self.lambda(id, l, span),
+            ExprKind::Spawn(_) => panic!("`spawn` has no bytecode yet"),
             ExprKind::Try(inner) => {
                 // `Ok` and `Some` are tag 0. An `Err` or `None` value is returned as it
                 // is: it has the same form in the function's return type.

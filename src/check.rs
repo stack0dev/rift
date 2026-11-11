@@ -71,6 +71,8 @@ pub enum Ty {
     Map(Box<Ty>, Box<Ty>),
     /// A function value's type.
     Fn(Box<FnTy>),
+    /// A task that gives a value of this type: `Task<T>`, the type of `spawn f(args)`.
+    Task(Box<Ty>),
     /// The n-th type parameter of the enclosing definition.
     Param(u32),
     /// A type that failed to resolve. It matches everything, so one mistake gives one error.
@@ -91,7 +93,7 @@ impl Ty {
         let inner = limit - 1;
         match self {
             Ty::Named(_, args) => args.iter().any(|t| t.deeper_than(inner)),
-            Ty::Option(t) | Ty::List(t) => t.deeper_than(inner),
+            Ty::Option(t) | Ty::List(t) | Ty::Task(t) => t.deeper_than(inner),
             Ty::Result(a, b) | Ty::Map(a, b) => a.deeper_than(inner) || b.deeper_than(inner),
             Ty::Fn(f) => f.params.iter().any(|t| t.deeper_than(inner)) || f.ret.deeper_than(inner),
             Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => {
@@ -120,6 +122,7 @@ pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
         Ty::Option(x) => Ty::Option(Box::new(subst(x, args))),
         Ty::Result(a, b) => Ty::Result(Box::new(subst(a, args)), Box::new(subst(b, args))),
         Ty::List(x) => Ty::List(Box::new(subst(x, args))),
+        Ty::Task(x) => Ty::Task(Box::new(subst(x, args))),
         Ty::Map(k, v) => Ty::Map(Box::new(subst(k, args)), Box::new(subst(v, args))),
         Ty::Fn(f) => Ty::Fn(Box::new(FnTy {
             params: f.params.iter().map(|p| subst(p, args)).collect(),
@@ -155,7 +158,9 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
                     .zip(ya)
                     .all(|(p, q)| compatible(p, q) && compatible(q, p))
         }
-        (Ty::Option(x), Ty::Option(y)) | (Ty::List(x), Ty::List(y)) => compatible(x, y),
+        (Ty::Option(x), Ty::Option(y))
+        | (Ty::List(x), Ty::List(y))
+        | (Ty::Task(x), Ty::Task(y)) => compatible(x, y),
         (Ty::Result(a1, b1), Ty::Result(a2, b2)) | (Ty::Map(a1, b1), Ty::Map(a2, b2)) => {
             compatible(a1, a2) && compatible(b1, b2)
         }
@@ -442,9 +447,9 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
-const BUILTIN_TYPES: [&str; 13] = [
+const BUILTIN_TYPES: [&str; 14] = [
     "Unit", "Bool", "Text", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result", "List",
-    "Map",
+    "Map", "Task",
 ];
 
 /// Whether `t` can be a map key as far as the type alone shows. A nominal type is
@@ -497,6 +502,45 @@ fn not_a_key(span: Span) -> Diag {
         "TYP013",
         "a map key must be `Bool`, `Text`, an integer type, or a nominal type over one of those",
         span,
+    )
+}
+
+/// Whether a `Task` type is anywhere in `t`.
+pub fn holds_task(t: &Ty) -> bool {
+    match t {
+        Ty::Task(_) => true,
+        Ty::Named(_, args) => args.iter().any(holds_task),
+        Ty::Option(t) | Ty::List(t) => holds_task(t),
+        Ty::Result(a, b) | Ty::Map(a, b) => holds_task(a) || holds_task(b),
+        Ty::Fn(f) => f.params.iter().any(holds_task) || holds_task(&f.ret),
+        Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => false,
+    }
+}
+
+/// Whether `t` may be the type of a local or a parameter: a type without a task, a task,
+/// or a list of tasks, where a task's result holds no task. So a task cannot outlive the
+/// call that spawned it: no result type, field, case, map, or function value holds one.
+fn task_may_be_local(t: &Ty) -> bool {
+    match t {
+        Ty::List(e) => task_may_be_element(e),
+        t => task_may_be_element(t),
+    }
+}
+
+/// Whether `t` may be the element of a list that a local or a parameter holds, or a type
+/// argument of a prelude list function: a type without a task, or a task whose result
+/// holds none.
+fn task_may_be_element(t: &Ty) -> bool {
+    match t {
+        Ty::Task(x) => !holds_task(x),
+        t => !holds_task(t),
+    }
+}
+
+/// `TSK001`: a task where it may not be.
+fn task_misplaced(message: String, span: Span) -> Diag {
+    Diag::error("TSK001", message, span).note(
+        "a task can be the type of a local or a parameter, or the element of a `List` that one holds",
     )
 }
 
@@ -769,6 +813,15 @@ impl<'a> Resolver<'a> {
         }
         if te.module.is_none() {
             let n = &*te.name.text;
+            // A definition of the module named `Task` hides the built-in type, as a name
+            // of the module hides a name of the prelude.
+            let task = n == "Task" && {
+                let defined = self.env.modules.lookup(self.scope.module, n).is_some();
+                if !defined {
+                    self.deps.missing.push((self.scope.module, n.into()));
+                }
+                !defined
+            };
             let builtin = match n {
                 "Unit" => Some((Ty::Unit, 0)),
                 "Bool" => Some((Ty::Bool, 0)),
@@ -780,6 +833,7 @@ impl<'a> Resolver<'a> {
                 "U32" => Some((Ty::Int(IntKind::U32), 0)),
                 "U64" => Some((Ty::Int(IntKind::U64), 0)),
                 "Option" | "List" => Some((Ty::Error, 1)),
+                "Task" if task => Some((Ty::Error, 1)),
                 "Result" | "Map" => Some((Ty::Error, 2)),
                 _ => None,
             };
@@ -803,6 +857,7 @@ impl<'a> Resolver<'a> {
                 return match n {
                     "Option" => Ty::Option(Box::new(args.remove(0))),
                     "List" => Ty::List(Box::new(args.remove(0))),
+                    "Task" => Ty::Task(Box::new(args.remove(0))),
                     "Result" => {
                         let ok = args.remove(0);
                         Ty::Result(Box::new(ok), Box::new(args.remove(0)))
@@ -983,9 +1038,12 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 r.err(Diag::error("TYP013", msg, inner.span));
                 Iface::Nominal { inner: Ty::Error }
             } else {
-                Iface::Nominal {
-                    inner: r.resolve_type(inner, &[]),
+                let inner_ty = r.resolve_type(inner, &[]);
+                if holds_task(&inner_ty) {
+                    let msg = "a nominal type cannot hold a task".to_string();
+                    r.err(task_misplaced(msg, inner.span));
                 }
+                Iface::Nominal { inner: inner_ty }
             }
         }
         DefKind::Record { params, fields } => {
@@ -1002,6 +1060,10 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                     ));
                 }
                 let ty = r.resolve_type(t, &ps);
+                if holds_task(&ty) {
+                    let msg = format!("record field `{}` cannot hold a task", n.text);
+                    r.err(task_misplaced(msg, t.span));
+                }
                 out.push((n.text.clone(), ty));
             }
             Iface::Record {
@@ -1022,7 +1084,13 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                         n.span,
                     ));
                 }
-                let tys = payload.iter().map(|t| r.resolve_type(t, &ps)).collect();
+                let tys: Vec<Ty> = payload.iter().map(|t| r.resolve_type(t, &ps)).collect();
+                for (t, ty) in payload.iter().zip(&tys) {
+                    if holds_task(ty) {
+                        let msg = format!("case `{}` cannot hold a task", n.text);
+                        r.err(task_misplaced(msg, t.span));
+                    }
+                }
                 out.push((n.text.clone(), tys));
             }
             if out.is_empty() {
@@ -1049,6 +1117,16 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
             let tps = r.param_names(&f.tparams);
             let params = r.params(&f.params, &tps);
             let ret = r.resolve_type(&f.ret, &tps);
+            for ((_, te), (n, ty)) in f.params.iter().zip(&params) {
+                if !task_may_be_local(ty) {
+                    let msg = format!("parameter `{n}` holds a task inside another type");
+                    r.err(task_misplaced(msg, te.span));
+                }
+            }
+            if holds_task(&ret) {
+                let msg = "a function cannot return a task; wait for it and return its result";
+                r.err(task_misplaced(msg.into(), f.ret.span));
+            }
             let effects = r.resolve_effects(&f.effects, !f.effect_spreads.is_empty());
             let replaced_by = f
                 .replaced_by
@@ -1204,6 +1282,9 @@ struct Local<'a> {
     used: bool,
     /// The variable is assigned after its declaration.
     assigned: bool,
+    /// For a variable declared with the value of a `spawn`: the declaration's statement
+    /// and the type of the task's result, for the lint of a task never waited.
+    spawned: Option<(Span, Ty)>,
 }
 
 /// Whether `text` is one parenthesized expression: its first `(` closes at its last
@@ -1401,6 +1482,7 @@ pub fn check_body<'a>(
             var_kw: None,
             used: false,
             assigned: false,
+            spawned: None,
         });
     }
     if ck.in_law {
@@ -1433,6 +1515,7 @@ pub fn check_body<'a>(
             var_kw: None,
             used: false,
             assigned: false,
+            spawned: None,
         });
         ck.in_contract = true;
         for &e in &f.ensures {
@@ -1493,7 +1576,12 @@ impl<'a> BodyCk<'a> {
             if l.name.starts_with('_') {
                 continue;
             }
-            if !l.used {
+            if !l.used
+                && let Some((stmt, result)) = &l.spawned
+            {
+                let d = self.task_never_waited(l.name, decl, *stmt, result);
+                self.lints.push(d);
+            } else if !l.used {
                 let mut d = Diag::error("LNT001", format!("`{}` is never used", l.name), decl);
                 // A `var` that is assigned cannot become `_`.
                 if !l.assigned {
@@ -1523,6 +1611,57 @@ impl<'a> BodyCk<'a> {
                 );
             }
         }
+    }
+
+    /// `LNT006` for `name`, declared at `decl` by the statement `stmt` with the value of a
+    /// `spawn` whose result has type `result`, and never read. The repair waits for the
+    /// task on a line after the statement.
+    fn task_never_waited(&self, name: &str, decl: Span, stmt: Span, result: &Ty) -> Diag {
+        let mut d = Diag::error(
+            "LNT006",
+            format!("`{name}` holds a task that is never waited"),
+            decl,
+        )
+        .note("a task's error shows only at `wait`");
+        if let (Some(t), Some((_, indent))) = (self.written(result), self.line_of(stmt.start)) {
+            let at = stmt.end as usize;
+            let line = format!("\n{indent}const _ = wait<{t}>({name})");
+            d = d.repair(Repair::new(
+                "wait",
+                format!("Wait for `{name}`"),
+                vec![Edit::def(Span::new(at, at), line)],
+            ));
+        }
+        d
+    }
+
+    /// The type `t` as source in this module, or `None` when it has an error.
+    fn written(&self, t: &Ty) -> Option<String> {
+        let list = |ts: &[Ty]| -> Option<String> {
+            let parts: Option<Vec<String>> = ts.iter().map(|t| self.written(t)).collect();
+            Some(parts?.join(", "))
+        };
+        Some(match t {
+            Ty::Named(id, args) if args.is_empty() => self.qualified(*id),
+            Ty::Named(id, args) => format!("{}<{}>", self.qualified(*id), list(args)?),
+            Ty::Option(x) => format!("Option<{}>", self.written(x)?),
+            Ty::Result(a, b) => format!("Result<{}, {}>", self.written(a)?, self.written(b)?),
+            Ty::List(x) => format!("List<{}>", self.written(x)?),
+            Ty::Task(x) => format!("Task<{}>", self.written(x)?),
+            Ty::Map(k, v) => format!("Map<{}, {}>", self.written(k)?, self.written(v)?),
+            Ty::Fn(f) => {
+                if f.effects.contains(Effects::SPREAD) {
+                    return None;
+                }
+                let mut out = format!("fn({}) -> {}", list(&f.params)?, self.written(&f.ret)?);
+                if f.effects.0 != 0 {
+                    out.push_str(&format!(" effects {{ {} }}", f.effects.names().join(", ")));
+                }
+                out
+            }
+            Ty::Error => return None,
+            other => self.show(other),
+        })
     }
 
     /// Lints effects the function declares but no call in its body uses.
@@ -1615,6 +1754,7 @@ impl<'a> BodyCk<'a> {
             Ty::Option(x) => format!("Option<{}>", self.show(x)),
             Ty::Result(a, b) => format!("Result<{}, {}>", self.show(a), self.show(b)),
             Ty::List(x) => format!("List<{}>", self.show(x)),
+            Ty::Task(x) => format!("Task<{}>", self.show(x)),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.show(k), self.show(v)),
             Ty::Fn(f) => {
                 let params: Vec<String> = f.params.iter().map(|p| self.show(p)).collect();
@@ -1702,6 +1842,14 @@ impl<'a> BodyCk<'a> {
                     te.span,
                 ),
                 Some(Problem::Key(_)) => not_a_key(te.span),
+                Some(Problem::Task) => Diag::error(
+                    "LAW004",
+                    format!(
+                        "a law cannot take a task; parameter `{}` has type `{written}`",
+                        name.text
+                    ),
+                    te.span,
+                ),
                 Some(Problem::Infinite) => Diag::error(
                     "LAW004",
                     format!(
@@ -2096,6 +2244,7 @@ impl<'a> BodyCk<'a> {
             ExprKind::Lambda(l) => self.lambda(id, l),
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, e.span, expected),
             ExprKind::Try(inner) => self.try_expr(*inner, e.span),
+            ExprKind::Spawn(call) => self.spawn(*call, expected),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = self.ex(*x).kind {
                     let kind = match expected {
@@ -2167,6 +2316,10 @@ impl<'a> BodyCk<'a> {
         };
         for &item in rest {
             self.expect_expr(item, &elem);
+        }
+        if expected.is_none() && !task_may_be_element(&elem) {
+            let msg = format!("a task cannot be inside `List<{}>`", self.show(&elem));
+            self.err(task_misplaced(msg, span));
         }
         Ty::List(Box::new(elem))
     }
@@ -2247,6 +2400,16 @@ impl<'a> BodyCk<'a> {
                 self.err(Diag::error("TYP004", msg, n.span));
                 Ty::Error
             }
+            Some(Iface::Function(sig))
+                if sig.tparams.is_empty() && sig.params.iter().any(|(_, t)| holds_task(t)) =>
+            {
+                let msg = format!(
+                    "`{}` takes a task, so it is not a function value; call it instead",
+                    n.text
+                );
+                self.err(task_misplaced(msg, n.span));
+                Ty::Error
+            }
             Some(Iface::Function(sig)) if sig.tparams.is_empty() => {
                 self.resolved(at, Res::FuncRef(id));
                 Ty::Fn(Box::new(FnTy {
@@ -2289,6 +2452,13 @@ impl<'a> BodyCk<'a> {
             .map(|(_, t)| self.r.resolve_type(t, tparams))
             .collect();
         let ret = self.r.resolve_type(&l.ret, tparams);
+        let spans = l.params.iter().map(|(_, t)| t.span).chain([l.ret.span]);
+        for (span, t) in spans.zip(params.iter().chain([&ret])) {
+            if holds_task(t) {
+                let msg = "a function value cannot take or return a task".to_string();
+                self.err(task_misplaced(msg, span));
+            }
+        }
         let effects = self.r.resolve_effects(&l.effects, false);
         let base = self.locals.len();
         for ((n, _), t) in l.params.iter().zip(&params) {
@@ -2333,6 +2503,14 @@ impl<'a> BodyCk<'a> {
         self.drop_locals(base);
         let frame = self.lambdas.pop().expect("pushed above");
         self.report_var_reads(&frame);
+        for name in &frame.captures {
+            if self.local(name).is_some_and(|l| holds_task(&l.ty)) {
+                let msg = format!(
+                    "a function value cannot capture `{name}`, which holds a task; wait for the task first and capture its result"
+                );
+                self.err(task_misplaced(msg, self.ex(at).span));
+            }
+        }
         self.ann.captures.insert(at.0, frame.captures);
         Ty::Fn(Box::new(FnTy {
             params,
@@ -2721,6 +2899,16 @@ impl<'a> BodyCk<'a> {
                     .iter()
                     .map(|t| self.r.resolve_type(t, self.tparams()))
                     .collect();
+                // Only the prelude's list functions take a task, as their element type.
+                let list_function = self.r.header(id).is_some_and(|h| {
+                    Some(h.module) == self.env.prelude && h.name.starts_with("list_")
+                });
+                for (te, t) in targs.iter().zip(&tys) {
+                    if holds_task(t) && !(list_function && task_may_be_element(t)) {
+                        let msg = format!("a task cannot be a type argument of `{}`", name.text);
+                        self.err(task_misplaced(msg, te.span));
+                    }
+                }
                 if args.len() != sig.params.len() {
                     let params: Vec<String> = sig
                         .params
@@ -2859,7 +3047,12 @@ impl<'a> BodyCk<'a> {
             }
             ("Some", _) => {
                 self.resolved(at, Res::Variant(0));
-                Ty::Option(Box::new(self.expr(a, None)))
+                let t = self.expr(a, None);
+                if holds_task(&t) {
+                    let msg = format!("a task cannot be inside `Option<{}>`", self.show(&t));
+                    self.err(task_misplaced(msg, span));
+                }
+                Ty::Option(Box::new(t))
             }
             ("Ok", Some(Ty::Result(t, e))) => {
                 self.resolved(at, Res::Variant(0));
@@ -2994,6 +3187,10 @@ impl<'a> BodyCk<'a> {
         fields: &'a [(Ident, ExprId)],
     ) -> Ty {
         let t = self.r.resolve_type(ty, self.tparams());
+        if holds_task(&t) {
+            let msg = format!("a task cannot be inside `{}`", self.show(&t));
+            self.err(task_misplaced(msg, ty.span));
+        }
         // The record to copy is evaluated first, before the written fields.
         if let Some(b) = base {
             self.expect_expr(b, &t);
@@ -3168,6 +3365,7 @@ impl<'a> BodyCk<'a> {
             var_kw,
             used: false,
             assigned: false,
+            spawned: None,
         });
     }
 
@@ -3209,6 +3407,12 @@ impl<'a> BodyCk<'a> {
                 span,
             } => {
                 let declared = ty.as_ref().map(|t| self.r.resolve_type(t, self.tparams()));
+                if let (Some(d), Some(te)) = (&declared, ty)
+                    && !task_may_be_local(d)
+                {
+                    let msg = format!("a task cannot be inside `{}`", self.show(d));
+                    self.err(task_misplaced(msg, te.span));
+                }
                 let vt = self.expr(*value, declared.as_ref());
                 let ty = match declared {
                     Some(d) => {
@@ -3223,7 +3427,23 @@ impl<'a> BodyCk<'a> {
                 } else {
                     (Some(Span::new(at, at + 5)), None)
                 };
+                let spawned = match (&self.ex(*value).kind, &ty) {
+                    (ExprKind::Spawn(_), Ty::Task(result)) => Some((**result).clone()),
+                    _ => None,
+                };
+                if &*name.text == "_"
+                    && let Some(result) = &spawned
+                {
+                    let d = self.spawn_discarded(*value, result, false);
+                    self.lints.push(d);
+                }
                 self.bind(name, ty, *mutable, const_kw, var_kw);
+                if &*name.text != "_"
+                    && let Some(result) = spawned
+                    && let Some(local) = self.locals.last_mut()
+                {
+                    local.spawned = Some((*span, result));
+                }
                 Exit::Falls
             }
             Stmt::Assign { target, value, .. } => {
@@ -3347,7 +3567,10 @@ impl<'a> BodyCk<'a> {
                     _ => false,
                 };
                 let t = self.expr(*expr, None);
-                if !is_call {
+                if let (ExprKind::Spawn(_), Ty::Task(result)) = (&self.ex(*expr).kind, &t) {
+                    let d = self.spawn_discarded(*expr, result, true);
+                    self.err(d);
+                } else if !is_call {
                     self.err(Diag::error(
                         "TYP011",
                         "this expression does nothing; only a call can stand alone",
@@ -3363,6 +3586,95 @@ impl<'a> BodyCk<'a> {
                 Exit::Falls
             }
         }
+    }
+
+    /// The diagnostic of the `spawn` at `at`, whose result has type `result`, when its task
+    /// is discarded: `LNT006` for `const _ = spawn ...`, or `TYP011` for a `spawn` that
+    /// stands alone as a statement. The repair waits for the task where it is spawned.
+    fn spawn_discarded(&self, at: ExprId, result: &Ty, alone: bool) -> Diag {
+        let span = self.ex(at).span;
+        let text = &self.text[span.start as usize..span.end as usize];
+        let mut d = if alone {
+            Diag::error(
+                "TYP011",
+                "the task of this `spawn` is never waited; wait for it, or keep it in a `const`",
+                span,
+            )
+        } else {
+            Diag::error("LNT006", "the task of this `spawn` is never waited", span)
+        }
+        .note("a task's error shows only at `wait`");
+        if let Some(t) = self.written(result) {
+            let waited = format!("wait<{t}>({text})");
+            let with = if alone && *result != Ty::Unit {
+                format!("const _ = {waited}")
+            } else {
+                waited
+            };
+            d = d.repair(Repair::new(
+                "wait",
+                "Wait for the task".to_string(),
+                vec![Edit::def(span, with)],
+            ));
+        }
+        d
+    }
+
+    /// `spawn f(args)` at `at`: the call `call` of a named function with a body, whose
+    /// result is the task's. The arguments and effects are checked as for the call.
+    fn spawn(&mut self, call: ExprId, expected: Option<&Ty>) -> Ty {
+        let inner = match expected {
+            Some(Ty::Task(t)) => Some(&**t),
+            _ => None,
+        };
+        let result = self.expr(call, inner);
+        let ExprKind::Call { callee, .. } = &self.ex(call).kind else {
+            unreachable!("the parser makes the operand of `spawn` a call")
+        };
+        let text = |ck: &Self, e: ExprId| {
+            let s = ck.ex(e).span;
+            ck.text[s.start as usize..s.end as usize].to_string()
+        };
+        let span = self.ex(call).span;
+        let (code, msg) = match &self.ann.res[call.0 as usize] {
+            Res::Call(id) => match self.r.iface(*id) {
+                Some(Iface::Function(sig)) if sig.is_extern => (
+                    "TSK003",
+                    format!(
+                        "`spawn` cannot run `{}`, a function of the runtime; write a function that calls it, and spawn that function",
+                        text(self, *callee)
+                    ),
+                ),
+                Some(Iface::Function(sig)) if !sig.spread.is_empty() => (
+                    "TSK004",
+                    format!(
+                        "`spawn` cannot run `{}`, which has the effects of its function arguments; write a function that calls it with them, and spawn that function",
+                        text(self, *callee)
+                    ),
+                ),
+                Some(Iface::Function(_)) if result != Ty::Error => {
+                    return Ty::Task(Box::new(result));
+                }
+                _ => return Ty::Error,
+            },
+            Res::CallValue => (
+                "TSK002",
+                format!(
+                    "`spawn` runs a named function, and `{}` is a function value; write a function that calls it, and spawn that function",
+                    text(self, *callee)
+                ),
+            ),
+            Res::Variant(_) | Res::Nominal => (
+                "TSK002",
+                format!(
+                    "`spawn` runs a named function, and `{}` builds a value; write the value without `spawn`",
+                    text(self, *callee)
+                ),
+            ),
+            _ => return Ty::Error,
+        };
+        self.err(Diag::error(code, msg, span));
+        Ty::Error
     }
 
     fn scrutinee(&mut self, t: Ty) -> Scrutinee<'a> {

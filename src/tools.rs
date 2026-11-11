@@ -371,6 +371,7 @@ pub fn type_text(ws: &Workspace, t: &Ty, tparams: &[Box<str>]) -> String {
             type_text(ws, b, tparams)
         ),
         Ty::List(x) => format!("List<{}>", type_text(ws, x, tparams)),
+        Ty::Task(x) => format!("Task<{}>", type_text(ws, x, tparams)),
         Ty::Fn(f) => {
             let params: Vec<String> = f.params.iter().map(|p| type_text(ws, p, tparams)).collect();
             let mut out = format!(

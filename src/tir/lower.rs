@@ -1794,6 +1794,7 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Lambda(l) => self.lambda(id, l, span),
             ExprKind::Try(inner) => self.try_value(*inner, kind, span),
+            ExprKind::Spawn(_) => self.bug("`spawn` has no typed form yet"),
         }
     }
 
@@ -2167,6 +2168,7 @@ impl<'a> Lowerer<'a> {
             CallKind::MapUpdate { get_or, set } => {
                 return self.map_update(args, get_or, set, span);
             }
+            CallKind::Wait => self.bug("`wait` has no typed form yet"),
             CallKind::Body | CallKind::Extern => {}
         }
         if !sig.is_extern {

@@ -21,7 +21,7 @@ fn check_in_child(name: &str, src: &str) -> Output {
 fn depth(t: &Ty) -> usize {
     1 + match t {
         Ty::Named(_, args) => args.iter().map(depth).max().unwrap_or(0),
-        Ty::Option(t) | Ty::List(t) => depth(t),
+        Ty::Option(t) | Ty::List(t) | Ty::Task(t) => depth(t),
         Ty::Result(a, b) | Ty::Map(a, b) => depth(a).max(depth(b)),
         Ty::Fn(f) => f
             .params
