@@ -46,9 +46,12 @@
 //! `Index`, `ListTakeAt`, `ListPutAt`, and `ListSet` and `ListPush` of an owned value a
 //! list of values, inline when its kind byte, reference count, and length allow, and
 //! call a runtime function otherwise; the rules that code relies on are in the comment
-//! before `FnGen::list_header`. Every other instruction on lists, records, and cases,
-//! value comparisons, the `Err` path, function values, and the take and put
-//! instructions of `map_update` call a runtime function.
+//! before `FnGen::list_header`. A borrowed value (`Op::Borrow`) is the 16 bytes of a
+//! field, a case value, or an element of a list of values, copied with no reference to a
+//! slot that the prologue does not write and a stop does not drop (`Frame`); its holder
+//! keeps it alive by the borrow rule of `tir`. Every other instruction on lists,
+//! records, and cases, value comparisons, the `Err` path, function values, and the take
+//! and put instructions of `map_update` call a runtime function.
 //!
 //! Each function value written in a definition (`Func::lambdas`) has code of its own, as
 //! a function does. A call of a function value (`Op::CallValue`) passes and returns
