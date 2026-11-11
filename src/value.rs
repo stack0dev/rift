@@ -705,11 +705,10 @@ impl PartialEq for Value {
             // The checker does not let programs compare function values; this serves
             // the runtime's own checks.
             (Value::Func(a), Value::Func(b)) => Arc::ptr_eq(&a.0, &b.0),
-            // Nor tasks.
-            (Value::Task(a), Value::Task(b)) => Arc::ptr_eq(&a.0, &b.0),
             (Value::Variant(t, a), Value::Variant(u, b)) => {
                 t == u && a.as_deref().unwrap_or(&[]) == b.as_deref().unwrap_or(&[])
             }
+            // Nor tasks, which are never equal, also not to themselves.
             _ => false,
         }
     }

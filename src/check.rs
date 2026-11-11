@@ -1282,9 +1282,9 @@ struct Local<'a> {
     used: bool,
     /// The variable is assigned after its declaration.
     assigned: bool,
-    /// For a variable declared with the value of a `spawn`: the declaration's statement
-    /// and the type of the task's result, for the lint of a task never waited.
-    spawned: Option<(Span, Ty)>,
+    /// For a variable declared with the value of a `spawn`: the declaration's statement,
+    /// for the lint of a task never waited. The task's type is `ty`.
+    spawned: Option<Span>,
 }
 
 /// Whether `text` is one parenthesized expression: its first `(` closes at its last
@@ -1577,9 +1577,9 @@ impl<'a> BodyCk<'a> {
                 continue;
             }
             if !l.used
-                && let Some((stmt, result)) = &l.spawned
+                && let (Some(stmt), Ty::Task(result)) = (l.spawned, &l.ty)
             {
-                let d = self.task_never_waited(l.name, decl, *stmt, result);
+                let d = self.task_never_waited(l.name, decl, stmt, result);
                 self.lints.push(d);
             } else if !l.used {
                 let mut d = Diag::error("LNT001", format!("`{}` is never used", l.name), decl);
@@ -3439,10 +3439,10 @@ impl<'a> BodyCk<'a> {
                 }
                 self.bind(name, ty, *mutable, const_kw, var_kw);
                 if &*name.text != "_"
-                    && let Some(result) = spawned
+                    && spawned.is_some()
                     && let Some(local) = self.locals.last_mut()
                 {
-                    local.spawned = Some((*span, result));
+                    local.spawned = Some(*span);
                 }
                 Exit::Falls
             }
