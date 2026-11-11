@@ -185,6 +185,35 @@ pub fn codes(src: &str) -> Vec<&'static str> {
     diags(src).iter().map(|d| d.code).collect()
 }
 
+/// The stack of a main thread on macOS and Linux, 8 MB: the smallest stack the checker
+/// runs on outside the tests. `rift check` and `rift run` check on the main thread when
+/// a program has fewer than 256 definitions (`par::par_map`), and the daemon's and the
+/// checker's own threads have 16 MB (`par::STACK_BYTES`).
+pub const MAIN_STACK_BYTES: usize = 8 << 20;
+
+/// Runs `f` on a thread with the stack of a main thread. A test thread has 2 MB, less
+/// than any thread the checker runs on in the product. Measured with `ulimit -s` on
+/// `rift check` on 2026-11-11 at 4cb10d7: the sources of the tests that nest to the
+/// parser's limits (198 nested `(1 + `, 20,000 `(`, two function values over 200-term
+/// sums) check in at most 512 KB in a release build and need up to 2.8 MB in a debug
+/// build.
+pub fn on_main_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(MAIN_STACK_BYTES)
+            .spawn_scoped(s, f)
+            .unwrap()
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
+}
+
+/// `codes` on a thread with the stack of a main thread (`on_main_stack`), for a source
+/// that nests as deeply as the parser allows.
+pub fn deep_codes(src: &str) -> Vec<&'static str> {
+    on_main_stack(|| codes(src))
+}
+
 /// Converts a 1-based line and character column to a byte offset.
 pub fn offset(text: &str, line: u32, col: u32) -> usize {
     let mut line_start = 0;

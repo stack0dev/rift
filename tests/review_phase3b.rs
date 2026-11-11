@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{TestDir, codes, normalized};
+use common::{TestDir, deep_codes, normalized};
 use rift::project::{Op, Project, TxOptions};
 use rift::store::Workspace;
 
@@ -50,7 +50,7 @@ fn nested_one_statement_match_arms_hit_the_nesting_limit() {
         "match true { _ => ".repeat(20_000),
         "}".repeat(20_000)
     );
-    assert_eq!(codes(&src), vec!["SYN008"]);
+    assert_eq!(deep_codes(&src), vec!["SYN008"]);
 }
 
 #[test]

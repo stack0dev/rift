@@ -5,7 +5,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
-use common::{TestDir, codes, normalized};
+use common::{TestDir, deep_codes, normalized};
 use rift::json::{self, Json};
 use rift::project::{Op, Project, TxOptions};
 use rift::store::Workspace;
@@ -172,30 +172,30 @@ fn deep_nesting_is_an_error_not_a_crash() {
         "(".repeat(20_000),
         ")".repeat(20_000)
     );
-    assert_eq!(codes(&parens), vec!["SYN008"]);
+    assert_eq!(deep_codes(&parens), vec!["SYN008"]);
     let chain = format!(
         "module t\n\nfunction f() -> I64\n{{\n  return 1{}\n}}\n",
         " + 1".repeat(5_000)
     );
-    assert_eq!(codes(&chain), vec!["SYN008"]);
+    assert_eq!(deep_codes(&chain), vec!["SYN008"]);
     let negs = format!(
         "module t\n\nfunction f() -> I64\n{{\n  return {}1\n}}\n",
         "-".repeat(20_000)
     );
-    assert_eq!(codes(&negs), vec!["SYN008"]);
+    assert_eq!(deep_codes(&negs), vec!["SYN008"]);
     let blocks = format!(
         "module t\n\nfunction f() -> Unit\n{{\n{}{}\n}}\n",
         "if true {\n".repeat(5_000),
         "}\n".repeat(5_000)
     );
-    assert_eq!(codes(&blocks), vec!["SYN008"]);
+    assert_eq!(deep_codes(&blocks), vec!["SYN008"]);
     // Nesting below the limit still checks and runs.
     let ok = format!(
         "module t\n\nfunction f() -> I64\n{{\n  return {}1{}\n}}\n",
         "(1 + ".repeat(150),
         ")".repeat(150)
     );
-    assert!(codes(&ok).is_empty());
+    assert!(deep_codes(&ok).is_empty());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //! values and through inferred types.
 mod common;
 
-use common::{TestDir, build, codes};
+use common::{TestDir, build, deep_codes, on_main_stack};
 use rift::check::Ty;
 use std::process::{Command, Output};
 
@@ -79,7 +79,7 @@ fn twenty_nested_function_values_hit_the_height_limit() {
 #[test]
 fn function_values_below_the_height_limit_still_check() {
     let src = nested_function_values(2, 200);
-    assert!(codes(&src).is_empty());
+    assert!(deep_codes(&src).is_empty());
 }
 
 #[test]
@@ -99,7 +99,7 @@ fn chained_inferred_types_are_an_error_not_a_crash() {
     // The work of the check grows with the size of the types it builds. The checker
     // allows 256 levels (`MAX_TYPE_DEPTH` in `src/check.rs`); without the limit the last
     // constant would have a type 60,000 levels deep.
-    let ws = build(&[("test.rift", &src)]);
+    let ws = on_main_stack(|| build(&[("test.rift", &src)]));
     let id = ws.lookup("t", "f").unwrap();
     let ann = ws.defs[id as usize].as_ref().unwrap().ann.as_ref().unwrap();
     let deepest = ann.tys.iter().map(depth).max().unwrap();
@@ -117,5 +117,5 @@ fn a_type_256_levels_deep_is_allowed() {
         wrap("a"),
         wrap("b")
     );
-    assert!(codes(&src).is_empty());
+    assert!(deep_codes(&src).is_empty());
 }
