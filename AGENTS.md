@@ -13,6 +13,7 @@ Rift is a programming language for AI agents. It has a checker, a bytecode inter
 - `cargo test --release` (the default mode, `typed`: every function as machine code built from the typed form)
 - `RIFT_NATIVE=tir cargo test --release` (the whole suite with every function in the typed interpreter)
 - `RIFT_NATIVE=off cargo test --release` (the whole suite in the bytecode interpreter)
+- `cargo test` without the four tests that run every benchmark program (a debug build, in the default mode: it runs `debug_assert!`, the checks that machine code calls, such as `rt_check_list` and `rt_check_borrow`, and the slot tag checks; the whole debug suite takes about 30 minutes in each mode; run it in all three modes after a change to the runtime or to machine code)
 - `sh tests/fault/run.sh` (fault-injection tests, macOS only)
 - `cargo +nightly miri test --lib -- items:: thin:: value:: search::` (Miri on the unsafe code)
 

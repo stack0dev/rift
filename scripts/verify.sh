@@ -14,6 +14,23 @@ RIFT_NATIVE=tir cargo test --release
 # And in the bytecode interpreter, the oracle the comparison tests use.
 RIFT_NATIVE=off cargo test --release
 
+# A debug build runs the checks that a release build leaves out: `debug_assert!`, the
+# checks that machine code calls (`rt_check_list`, `rt_check_part`, `rt_check_count`,
+# `rt_check_borrow`, `rt_check_lent`), and the slot tag checks of the runtime functions.
+# The whole suite in a debug build takes about 30 minutes in each mode, most of it in
+# the tests that run every benchmark program in every mode, so this runs the default
+# mode without those tests:
+#   every_benchmark_program_agrees (review_functions, review_typed_code, review_tir)
+#   the_benchmark_programs_agree (review_owned, review_owned_code)
+#   a_typed_run_of_each_benchmark_builds_no_bytecode (review_lower)
+#   the_main_of_every_benchmark_runs_as_machine_code (review_owned_code)
+# Measured on 2026-11-11: about 8 minutes on a busy 28-core machine.
+cargo test -- \
+  --skip every_benchmark_program_agrees \
+  --skip the_benchmark_programs_agree \
+  --skip a_typed_run_of_each_benchmark_builds_no_bytecode \
+  --skip the_main_of_every_benchmark_runs_as_machine_code
+
 # The fault-injection tests replace libc calls with DYLD_INSERT_LIBRARIES.
 if [ "$(uname)" = Darwin ]; then
   sh tests/fault/run.sh
