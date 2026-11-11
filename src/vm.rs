@@ -14,7 +14,7 @@ use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
 use crate::tir;
-use crate::value::{Callee, Fields, Func, Items, Key, Map, Value};
+use crate::value::{Callee, Fields, Func, Items, Key, Map, Text, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
@@ -547,7 +547,10 @@ pub(crate) fn call_extern(
         }
     };
     match builtin {
-        Builtin::TextOfInt => Ok(Value::text(&args[0].as_int().to_string())),
+        Builtin::TextOfInt => {
+            let digits = text::Formatted::new(format_args!("{}", args[0].as_int()));
+            Ok(Value::Text(Text::new(digits.as_str(), true)))
+        }
         Builtin::TextLength => {
             let (s, ascii) = args[0].as_text_ascii();
             Ok(Value::Int(text::length(s, ascii) as i64))
@@ -605,8 +608,8 @@ pub(crate) fn call_extern(
                 _ => a.checked_rem(b),
             };
             Ok(match r {
-                Some(v) => Value::variant(0, vec![Value::Int(v)]),
-                None => Value::variant(1, Vec::new()),
+                Some(v) => Value::variant(0, [Value::Int(v)]),
+                None => Value::variant(1, []),
             })
         }
         Builtin::F64Round => number_builtin(tir::Builtin::F64Round, &args[0]),
@@ -621,13 +624,15 @@ pub(crate) fn call_extern(
                     "text_of_f64_fixed needs 0 to 17 decimals, but got {decimals}"
                 ));
             }
-            let text = format!("{:.*}", decimals as usize, args[0].as_f64());
+            let text =
+                text::Formatted::new(format_args!("{:.*}", decimals as usize, args[0].as_f64()));
+            let text = text.as_str();
             // `-0.4` with no decimals is `0`, not `-0`.
             let all_zero = text.bytes().all(|b| matches!(b, b'-' | b'0' | b'.'));
             Ok(Value::text(if all_zero {
                 text.trim_start_matches('-')
             } else {
-                &text
+                text
             }))
         }
         Builtin::F64OfInt => number_builtin(tir::Builtin::F64OfInt, &args[0]),
@@ -694,8 +699,8 @@ pub(crate) fn call_extern(
         }
         Builtin::ListContains => Ok(Value::Bool(position(args[0].as_list(), &args[1]).is_some())),
         Builtin::ListIndexOf => Ok(match position(args[0].as_list(), &args[1]) {
-            Some(i) => Value::variant(0, vec![Value::Int(i as i64)]),
-            None => Value::variant(1, Vec::new()),
+            Some(i) => Value::variant(0, [Value::Int(i as i64)]),
+            None => Value::variant(1, []),
         }),
         Builtin::ListReverse => {
             let mut list = args
@@ -748,8 +753,8 @@ pub(crate) fn call_extern(
         Builtin::MapGet => {
             let key = Key(args.pop().expect("map_get takes two values"));
             Ok(match args[0].as_map().get(&key) {
-                Some(v) => Value::variant(0, vec![v.clone()]),
-                None => Value::variant(1, Vec::new()),
+                Some(v) => Value::variant(0, [v.clone()]),
+                None => Value::variant(1, []),
             })
         }
         Builtin::MapHas => {
@@ -1036,12 +1041,11 @@ pub(crate) fn list_item(list: &Value, index: i64) -> Result<Value, String> {
 }
 
 /// `Op::Concat`: the text `a` followed by `b`. The typed interpreter uses it too.
-pub(crate) fn concat(a: &Value, b: &Value) -> Value {
-    let ((x, xa), (y, ya)) = (a.as_text_ascii(), b.as_text_ascii());
-    let mut s = String::with_capacity(x.len() + y.len());
-    s.push_str(x);
-    s.push_str(y);
-    Value::text_of(s, xa && ya)
+pub fn concat(a: &Value, b: &Value) -> Value {
+    let (Value::Text(x), Value::Text(y)) = (a, b) else {
+        panic!("concatenation of {a:?} and {b:?}; the checker should prevent this");
+    };
+    Value::Text(Text::concat(x, y))
 }
 
 /// `Op::CompareText`: whether `a rel b` holds on two texts. UTF-8 byte order is code
@@ -1167,12 +1171,7 @@ where
     I: IntoIterator<Item = Value>,
     I::IntoIter: ExactSizeIterator,
 {
-    let values = values.into_iter();
-    if values.len() == 0 {
-        Value::Variant(tag, None)
-    } else {
-        Value::Variant(tag, Some(Fields::from_exact(values)))
-    }
+    Value::variant(tag, values)
 }
 
 /// `TagIs`, `TagIsLocal`, and `JumpUnlessTag`: whether `v` is the case `tag`.

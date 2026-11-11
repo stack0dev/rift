@@ -1,7 +1,7 @@
 //! Checks that a function in the typed form is well formed. Lowering runs it on every
 //! function it builds; a failure is a bug in the compiler, not in the program.
 
-use super::{Builtin, Const, End, Func, Kind, Op, Target, Use, Val};
+use super::{Builtin, Const, End, Func, Kind, Op, Part, Target, Use, Val};
 use crate::check::IntKind;
 use crate::compile::Rel;
 
@@ -28,7 +28,8 @@ struct Def {
 /// - every `Block::inlined` names a body of `Func::inlined`, each body is inside an
 ///   earlier one or the function itself, and no block of a body returns: its `return`s
 ///   jump to the block after it (`check_inlined`);
-/// - the ownership rule (`ownership`).
+/// - the ownership rule (`ownership`);
+/// - the borrow rule (`borrows`).
 ///
 /// Every block ends by construction: `Block::end` is not optional.
 pub fn verify(func: &Func) -> Result<(), String> {
@@ -87,7 +88,8 @@ pub fn verify(func: &Func) -> Result<(), String> {
             check_target(func, t).map_err(here)?;
         }
     }
-    ownership(func, &order)
+    ownership(func, &order)?;
+    borrows(func, &order)
 }
 
 /// Checks the ownership rule of the typed form (`Op::operands`, `End::operands`): every
@@ -98,7 +100,8 @@ pub fn verify(func: &Func) -> Result<(), String> {
 /// dropped with it. Each error names the function, the value, and a path from the
 /// entry.
 fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
-    let owned = |v: Val| func.kind(v) == Kind::Value;
+    let borrowed = func.borrowed();
+    let owned = |v: Val| func.kind(v) == Kind::Value && !borrowed.contains(v);
     let n = func.blocks.len();
     let values = func.kinds.len();
     let mut operands = Vec::new();
@@ -205,6 +208,111 @@ fn ownership(func: &Func, order: &[usize]) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the borrow rule of the typed form (see `mod.rs`): a borrowed value is used only
+/// by an instruction of `Op::reads_borrowed`, never by a block end, and at each use it is
+/// valid: on every path from its `Borrow` to the use, its root is neither taken nor
+/// written in place (`Use::Write`). A `Borrow` of a borrowed holder needs the holder
+/// valid there; one of an owned holder needs it owned, which `ownership` checks.
+///
+/// The valid values at the start of each block are those valid at the end of every path
+/// into it, found by repeating the blocks in reverse postorder until no set changes. The
+/// sets only shrink, from all values at an unvisited block, so this ends.
+fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
+    let borrowed = func.borrowed();
+    if borrowed.iter().next().is_none() {
+        return Ok(());
+    }
+    let root = func.roots();
+    let n = func.blocks.len();
+    let values = func.kinds.len();
+    let mut valid_in: Vec<Option<Held>> = vec![None; n];
+    valid_in[0] = Some(Held::new(values));
+    let mut operands = Vec::new();
+    // Ends the values whose root `v` is, when `how` takes or writes it.
+    let end_root = |valid: &mut Held, v: Val, how: Use| {
+        if how == Use::Borrow || borrowed.contains(v) {
+            return;
+        }
+        for b in borrowed.iter() {
+            if root[b.0 as usize] == Some(v) {
+                valid.remove(b);
+            }
+        }
+    };
+    // `check` is false while the sets are found, and true for the pass that checks the
+    // uses against them.
+    let mut pass = |check: bool, valid_in: &mut Vec<Option<Held>>| -> Result<bool, String> {
+        let mut changed = false;
+        for &b in order {
+            let block = &func.blocks[b];
+            let Some(mut valid) = valid_in[b].clone() else {
+                continue;
+            };
+            for (ii, inst) in block.insts.iter().enumerate() {
+                operands.clear();
+                inst.op.each_operand(|v, how| operands.push((v, how)));
+                for &(v, how) in &operands {
+                    if !check || !borrowed.contains(v) {
+                        continue;
+                    }
+                    let at = At::Inst(b, ii);
+                    if how != Use::Borrow || !inst.op.reads_borrowed() {
+                        return Err(format!(
+                            "in `{}`, borrowed value {v} is used by an instruction that may keep or change it, at {at}",
+                            func.name
+                        ));
+                    }
+                    if !valid.contains(v) {
+                        let r = root[v.0 as usize].expect("a borrowed value has a root");
+                        return Err(format!(
+                            "in `{}`, borrowed value {v} is used after its root {r} is given up or written, at {at}",
+                            func.name
+                        ));
+                    }
+                }
+                for &(v, how) in &operands {
+                    end_root(&mut valid, v, how);
+                }
+                if let Some(d) = inst.dst.filter(|&d| borrowed.contains(d)) {
+                    valid.insert(d);
+                }
+            }
+            if check {
+                let mut used = None;
+                block.end.each_operand(|v, _| {
+                    if borrowed.contains(v) {
+                        used = used.or(Some(v));
+                    }
+                });
+                if let Some(v) = used {
+                    return Err(format!(
+                        "in `{}`, borrowed value {v} is passed on by {}",
+                        func.name,
+                        At::End(b)
+                    ));
+                }
+            }
+            for t in block.end.each_target() {
+                let mut out = valid.clone();
+                for &a in &t.args {
+                    end_root(&mut out, a, Use::Take);
+                }
+                let to = t.block.0 as usize;
+                match &mut valid_in[to] {
+                    None => {
+                        valid_in[to] = Some(out);
+                        changed = true;
+                    }
+                    Some(before) => changed |= before.keep_common(&out),
+                }
+            }
+        }
+        Ok(changed)
+    };
+    while pass(false, &mut valid_in)? {}
+    pass(true, &mut valid_in).map(|_| ())
+}
+
 /// Where `ownership` found an error, written only when there is one.
 #[derive(Clone, Copy)]
 enum At {
@@ -245,6 +353,18 @@ impl Held {
     fn remove(&mut self, v: Val) {
         let i = v.0 as usize;
         self.0[i / 64] &= !(1 << (i % 64));
+    }
+
+    /// Keeps only the values that are in `other` too, and returns whether that changed
+    /// the set.
+    fn keep_common(&mut self, other: &Held) -> bool {
+        let mut changed = false;
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            let new = *a & b;
+            changed |= new != *a;
+            *a = new;
+        }
+        changed
     }
 
     /// The lowest value in the set.
@@ -655,6 +775,13 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         }
         Op::Field { record: a, .. } | Op::TakeField { record: a, .. } | Op::Payload { a, .. } => {
             expect(*a, Kind::Value)?;
+            Some(Kind::Value)
+        }
+        Op::Borrow { holder, part } => {
+            expect(*holder, Kind::Value)?;
+            if let Part::Element(index) = part {
+                expect(*index, Kind::Int(IntKind::I64))?;
+            }
             Some(Kind::Value)
         }
         Op::FieldNumber { record: a, .. } | Op::PayloadNumber { a, .. } => {
@@ -1575,5 +1702,317 @@ b3(v4: I64):
   return v4
 "
         );
+    }
+
+    /// `f(list, i, c)`: borrows `a = list[i]` and `q = a.1`, reads `q` on both sides of a
+    /// branch and after the join, then gives up the list.
+    fn borrowing() -> Func {
+        let field = |d: u32, record: u32| {
+            inst(
+                Some(d),
+                Op::FieldNumber {
+                    record: Val(record),
+                    index: 0,
+                },
+            )
+        };
+        func(
+            &[0, 1, 2],
+            I64,
+            vec![
+                VALUE,
+                I64,
+                Kind::Bool,
+                VALUE,
+                VALUE,
+                I64,
+                I64,
+                I64,
+                I64,
+                I64,
+                I64,
+            ],
+            vec![
+                block(
+                    &[],
+                    vec![
+                        inst(
+                            Some(3),
+                            Op::Borrow {
+                                holder: Val(0),
+                                part: Part::Element(Val(1)),
+                            },
+                        ),
+                        inst(
+                            Some(4),
+                            Op::Borrow {
+                                holder: Val(3),
+                                part: Part::Field(1),
+                            },
+                        ),
+                        field(5, 4),
+                    ],
+                    branch(2, (1, vec![]), (2, vec![])),
+                ),
+                block(&[], vec![field(6, 3)], jump(3, vec![Val(6)])),
+                block(&[], vec![field(7, 4)], jump(3, vec![Val(7)])),
+                block(
+                    &[8],
+                    vec![
+                        field(9, 4),
+                        inst(None, Op::Drop { a: Val(0) }),
+                        inst(
+                            Some(10),
+                            Op::IntArith {
+                                kind: IntKind::I64,
+                                op: Arith::Add,
+                                a: Val(8),
+                                b: Val(9),
+                            },
+                        ),
+                    ],
+                    End::Return(Val(10)),
+                ),
+            ],
+        )
+    }
+
+    /// Adds `insts` to block `b` of `f` at `at`, with a value of kind `kind` for each new
+    /// result.
+    fn insert(f: &mut Func, b: usize, at: usize, insts: Vec<Inst>, kinds: &[Kind]) {
+        f.kinds.extend_from_slice(kinds);
+        let block = &mut f.blocks[b].insts;
+        for (k, i) in insts.into_iter().enumerate() {
+            block.insert(at + k, i);
+        }
+    }
+
+    #[test]
+    fn a_function_that_reads_borrowed_values_while_the_root_is_held_passes() {
+        assert_eq!(verify(&borrowing()), Ok(()));
+    }
+
+    #[test]
+    fn the_printed_form_shows_borrowed_reads() {
+        let text = borrowing().to_string();
+        assert!(text.contains("v3 = borrow index v0, v1"), "{text}");
+        assert!(text.contains("v4 = borrow field v3, 1"), "{text}");
+    }
+
+    #[test]
+    fn a_borrowed_value_used_after_its_root_is_dropped_fails() {
+        let mut f = borrowing();
+        // The drop of the list moves before the last read.
+        let drop = f.blocks[3].insts.remove(1);
+        f.blocks[3].insts.insert(0, drop);
+        fails(&f, "v4 is used after its root v0 is given up or written");
+    }
+
+    #[test]
+    fn a_borrowed_value_used_after_its_root_is_taken_fails() {
+        let mut f = borrowing();
+        // The list goes into a new list, which is given up; the drop of the list goes.
+        f.blocks[3].insts.remove(1);
+        let insts = vec![
+            inst(
+                Some(11),
+                Op::MakeList {
+                    items: vec![Val(0)],
+                },
+            ),
+            inst(None, Op::Drop { a: Val(11) }),
+        ];
+        insert(&mut f, 3, 0, insts, &[VALUE]);
+        fails(&f, "v4 is used after its root v0 is given up or written");
+    }
+
+    #[test]
+    fn a_borrowed_value_used_after_its_root_is_written_in_place_fails() {
+        for write in [
+            Op::ListTakeAt {
+                list: Val(0),
+                index: Val(1),
+            },
+            Op::TakeField {
+                record: Val(0),
+                index: 0,
+            },
+        ] {
+            let mut f = borrowing();
+            let insts = vec![inst(Some(11), write), inst(None, Op::Drop { a: Val(11) })];
+            insert(&mut f, 3, 0, insts, &[VALUE]);
+            fails(&f, "v4 is used after its root v0 is given up or written");
+        }
+    }
+
+    #[test]
+    fn a_borrowed_value_whose_root_is_written_on_one_side_of_a_branch_fails_after_the_join() {
+        let mut f = borrowing();
+        let insts = vec![
+            inst(
+                Some(11),
+                Op::ListTakeAt {
+                    list: Val(0),
+                    index: Val(1),
+                },
+            ),
+            inst(None, Op::Drop { a: Val(11) }),
+        ];
+        insert(&mut f, 1, 1, insts, &[VALUE]);
+        fails(
+            &f,
+            "v4 is used after its root v0 is given up or written, at b3",
+        );
+    }
+
+    /// A loop that reads the borrowed `a = list[i]` at its start and writes the list on
+    /// its jump back, so the second pass reads `a` after the write.
+    #[test]
+    fn a_borrowed_value_whose_root_is_written_on_the_jump_back_of_a_loop_fails() {
+        let f = func(
+            &[0, 1, 2],
+            I64,
+            vec![VALUE, I64, Kind::Bool, VALUE, I64, VALUE],
+            vec![
+                block(
+                    &[],
+                    vec![inst(
+                        Some(3),
+                        Op::Borrow {
+                            holder: Val(0),
+                            part: Part::Element(Val(1)),
+                        },
+                    )],
+                    jump(1, vec![]),
+                ),
+                block(
+                    &[],
+                    vec![inst(
+                        Some(4),
+                        Op::FieldNumber {
+                            record: Val(3),
+                            index: 0,
+                        },
+                    )],
+                    branch(2, (2, vec![]), (3, vec![])),
+                ),
+                block(
+                    &[],
+                    vec![
+                        inst(
+                            Some(5),
+                            Op::ListTakeAt {
+                                list: Val(0),
+                                index: Val(1),
+                            },
+                        ),
+                        inst(None, Op::Drop { a: Val(5) }),
+                    ],
+                    jump(1, vec![]),
+                ),
+                block(
+                    &[],
+                    vec![inst(None, Op::Drop { a: Val(0) })],
+                    End::Return(Val(4)),
+                ),
+            ],
+        );
+        fails(
+            &f,
+            "v3 is used after its root v0 is given up or written, at b1",
+        );
+        // Without the write the loop passes.
+        let mut g = f.clone();
+        g.blocks[2].insts.clear();
+        g.kinds.pop();
+        assert_eq!(verify(&g), Ok(()));
+    }
+
+    #[test]
+    fn a_chain_of_borrowed_values_whose_first_holder_is_taken_fails() {
+        let mut f = borrowing();
+        // `a` is not read again, but `q`, read through it, is: the list is still its root.
+        f.blocks[1].insts[0] = inst(
+            Some(6),
+            Op::FieldNumber {
+                record: Val(4),
+                index: 0,
+            },
+        );
+        assert_eq!(verify(&f), Ok(()));
+        f.blocks[3].insts.remove(1);
+        let insts = vec![
+            inst(
+                Some(11),
+                Op::MakeList {
+                    items: vec![Val(0)],
+                },
+            ),
+            inst(None, Op::Drop { a: Val(11) }),
+        ];
+        insert(&mut f, 0, 2, insts, &[VALUE]);
+        fails(
+            &f,
+            "v4 is used after its root v0 is given up or written, at b0",
+        );
+    }
+
+    #[test]
+    fn a_borrowed_value_that_is_kept_copied_or_passed_on_fails() {
+        // Stored in a list, which takes it.
+        let mut f = borrowing();
+        let insts = vec![
+            inst(
+                Some(11),
+                Op::MakeList {
+                    items: vec![Val(4)],
+                },
+            ),
+            inst(None, Op::Drop { a: Val(11) }),
+        ];
+        insert(&mut f, 3, 0, insts.clone(), &[VALUE]);
+        fails(
+            &f,
+            "borrowed value v4 is used by an instruction that may keep or change it",
+        );
+        // Copied.
+        let mut f = borrowing();
+        let insts = vec![
+            inst(Some(11), Op::Dup { a: Val(4) }),
+            inst(None, Op::Drop { a: Val(11) }),
+        ];
+        insert(&mut f, 3, 0, insts, &[VALUE]);
+        fails(
+            &f,
+            "borrowed value v4 is used by an instruction that may keep or change it",
+        );
+        // Given up.
+        let mut f = borrowing();
+        insert(&mut f, 3, 0, vec![inst(None, Op::Drop { a: Val(4) })], &[]);
+        fails(
+            &f,
+            "borrowed value v4 is used by an instruction that may keep or change it",
+        );
+        // Returned.
+        let f = func(
+            &[0, 1],
+            VALUE,
+            vec![VALUE, I64, VALUE],
+            vec![block(
+                &[],
+                vec![
+                    inst(
+                        Some(2),
+                        Op::Borrow {
+                            holder: Val(0),
+                            part: Part::Payload(0),
+                        },
+                    ),
+                    inst(None, Op::Drop { a: Val(0) }),
+                ],
+                End::Return(Val(2)),
+            )],
+        );
+        fails(&f, "borrowed value v2 is passed on by the end of b0");
     }
 }

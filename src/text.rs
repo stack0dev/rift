@@ -3,7 +3,7 @@
 //! Positions count characters (Unicode scalar values), the same unit as `text_length`.
 //! Text that is all ASCII has one byte per character, so its positions need no scan.
 
-use crate::value::{Items, Value};
+use crate::value::{Items, Text, Value};
 
 /// The number of characters in `s`.
 pub fn length(s: &str, ascii: bool) -> usize {
@@ -67,16 +67,20 @@ pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
 
 pub fn join(parts: &[Value], separator: &str) -> Value {
     let mut ascii = separator.is_ascii() || parts.len() < 2;
-    let mut out = String::new();
-    for (i, p) in parts.iter().enumerate() {
-        if i > 0 {
-            out.push_str(separator);
-        }
+    let mut len = separator.len() * parts.len().saturating_sub(1);
+    for p in parts {
         let (t, a) = p.as_text_ascii();
         ascii &= a;
-        out.push_str(t);
+        len += t.len();
     }
-    Value::text_of(out, ascii)
+    Value::Text(Text::build(len, ascii, |fill| {
+        for (i, p) in parts.iter().enumerate() {
+            if i > 0 {
+                fill.push(separator);
+            }
+            fill.push(p.as_text());
+        }
+    }))
 }
 
 pub fn replace(s: &str, ascii: bool, from: &str, to: &str) -> Result<Value, String> {
@@ -89,9 +93,10 @@ pub fn replace(s: &str, ascii: bool, from: &str, to: &str) -> Result<Value, Stri
 }
 
 pub fn chars(s: &str) -> Value {
+    let mut buf = [0; 4];
     Value::List(
         s.chars()
-            .map(|c| Value::text_of(c.to_string(), c.is_ascii()))
+            .map(|c| Value::Text(Text::new(c.encode_utf8(&mut buf), c.is_ascii())))
             .collect(),
     )
 }
@@ -101,7 +106,6 @@ pub fn codes(s: &str) -> Value {
 }
 
 pub fn of_codes(codes: &Items) -> Result<Value, String> {
-    let mut out = String::with_capacity(codes.len());
     let words: Vec<i64>;
     let codes = match codes.as_ints() {
         Some(words) => words,
@@ -110,15 +114,22 @@ pub fn of_codes(codes: &Items) -> Result<Value, String> {
             &words
         }
     };
+    let char_of = |n: i64| u32::try_from(n).ok().and_then(char::from_u32);
+    let (mut len, mut ascii) = (0, true);
     for &n in codes {
-        let c = u32::try_from(n).ok().and_then(char::from_u32);
-        let Some(c) = c else {
+        let Some(c) = char_of(n) else {
             return Err(format!("{n} is not a Unicode character code"));
         };
-        out.push(c);
+        len += c.len_utf8();
+        ascii &= c.is_ascii();
     }
-    let ascii = out.is_ascii();
-    Ok(Value::text_of(out, ascii))
+    let mut buf = [0; 4];
+    Ok(Value::Text(Text::build(len, ascii, |fill| {
+        for &n in codes {
+            let c = char_of(n).expect("every code was checked above");
+            fill.push(c.encode_utf8(&mut buf));
+        }
+    })))
 }
 
 /// A decimal integer: an optional `+` or `-`, then digits.
@@ -141,7 +152,7 @@ pub fn parse_f64(s: &str) -> Value {
 /// The fewest digits that read back as the same number, in decimal notation, or in
 /// exponent notation below 1e-4 or from 1e16. Always has a `.` or an exponent.
 pub fn of_f64(f: f64) -> Value {
-    Value::text(&format!("{f:?}"))
+    Value::text(Formatted::new(format_args!("{f:?}")).as_str())
 }
 
 /// Rounds toward zero. Stops the program for NaN and for values outside `I64`.
@@ -155,15 +166,59 @@ pub fn int_of_f64(f: f64) -> Result<Value, String> {
 
 /// Part of a text whose ASCII flag is `ascii`.
 pub fn part(p: &str, ascii: bool) -> Value {
-    Value::text_of(p.to_string(), ascii || p.is_ascii())
+    Value::Text(Text::new(p, ascii || p.is_ascii()))
+}
+
+/// Text written by `format_args!`, kept on the stack when it fits, so that the `Text`
+/// made from it is the only allocation. Longer text goes to a `String`.
+pub struct Formatted {
+    buf: [u8; 64],
+    len: usize,
+    long: Option<String>,
+}
+
+impl Formatted {
+    pub fn new(args: std::fmt::Arguments<'_>) -> Formatted {
+        let mut f = Formatted {
+            buf: [0; 64],
+            len: 0,
+            long: None,
+        };
+        std::fmt::Write::write_fmt(&mut f, args).expect("writing to `Formatted` does not fail");
+        f
+    }
+
+    pub fn as_str(&self) -> &str {
+        match &self.long {
+            Some(s) => s,
+            // Only whole `&str`s are copied into `buf`, so its bytes are UTF-8.
+            None => std::str::from_utf8(&self.buf[..self.len]).expect("the parts are UTF-8"),
+        }
+    }
+}
+
+impl std::fmt::Write for Formatted {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if let Some(long) = &mut self.long {
+            long.push_str(s);
+        } else if let Some(room) = self.buf.get_mut(self.len..self.len + s.len()) {
+            room.copy_from_slice(s.as_bytes());
+            self.len += s.len();
+        } else {
+            let mut long = String::with_capacity(self.len + s.len());
+            long.push_str(self.as_str());
+            long.push_str(s);
+            self.long = Some(long);
+        }
+        Ok(())
+    }
 }
 
 /// `s` in capitals, or in small letters when `upper` is false. Uses the Unicode case
 /// mappings, which do not depend on a locale.
 pub fn case(s: &str, ascii: bool, upper: bool) -> Value {
     match (ascii, upper) {
-        (true, true) => Value::text_of(s.to_ascii_uppercase(), true),
-        (true, false) => Value::text_of(s.to_ascii_lowercase(), true),
+        (true, _) => Value::Text(Text::ascii_case(s, upper)),
         // Some mappings leave ASCII, like `ı` to `I`, so scan the result.
         (false, true) => Value::text(&s.to_uppercase()),
         (false, false) => Value::text(&s.to_lowercase()),
@@ -171,9 +226,9 @@ pub fn case(s: &str, ascii: bool, upper: bool) -> Value {
 }
 
 fn some(v: Value) -> Value {
-    Value::variant(0, vec![v])
+    Value::variant(0, [v])
 }
 
 fn none() -> Value {
-    Value::variant(1, Vec::new())
+    Value::variant(1, [])
 }

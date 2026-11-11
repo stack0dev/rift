@@ -1,5 +1,5 @@
-//! An allocator that counts, per thread, the allocations not freed yet, the bytes
-//! allocated, and the allocations of `BIG` bytes or more. A test binary that uses it
+//! An allocator that counts, per thread, the allocations not freed yet, the allocations
+//! made, the bytes allocated, and the allocations of `BIG` bytes or more. A test binary that uses it
 //! declares it with `#[path = "common/counting.rs"] mod counting;`; it cannot be part of
 //! `common`, because a binary has one global allocator and some binaries declare their
 //! own.
@@ -22,6 +22,8 @@ thread_local! {
     static BYTES: Cell<u64> = const { Cell::new(0) };
     /// Allocations and reallocations of at least `BIG` bytes made on this thread.
     static BIGS: Cell<u64> = const { Cell::new(0) };
+    /// Allocations made on this thread, not counting reallocations.
+    static MADE: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The size from which an allocation counts in `bigs`.
@@ -30,6 +32,9 @@ pub const BIG: usize = 1 << 20;
 fn count(change: i64) {
     // During the thread's teardown the counters are gone; nothing is measured then.
     let _ = LIVE.try_with(|live| live.set(live.get() + change));
+    if change > 0 {
+        let _ = MADE.try_with(|made| made.set(made.get() + 1));
+    }
 }
 
 fn count_size(size: usize) {
@@ -98,6 +103,19 @@ pub fn allocated() -> u64 {
 /// Allocations of at least `BIG` bytes made on this thread so far.
 pub fn bigs() -> u64 {
     BIGS.with(Cell::get)
+}
+
+/// Allocations made on this thread so far, not counting reallocations.
+pub fn made() -> u64 {
+    MADE.with(Cell::get)
+}
+
+/// Runs `f` and returns its result and the allocations it made on this thread, not
+/// counting reallocations.
+pub fn made_by<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    let before = made();
+    let r = f();
+    (r, made() - before)
 }
 
 /// Runs `f` and returns its result and the bytes it allocated on this thread.

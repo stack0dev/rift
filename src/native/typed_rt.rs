@@ -32,6 +32,7 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::Arc;
 
 use super::mem::{Stack, TypedEnter};
 use super::store::{EntryCode, Tables};
@@ -455,6 +456,13 @@ extern "C" fn rt_f64_rem(a: f64, b: f64) -> f64 {
 /// slot a runtime function writes to holds `Unit`, so nothing is lost. The frames
 /// outlive the runtime call, because the function returns to them. No two addresses of
 /// one call name the same slot, except two operands that borrow.
+///
+/// A borrowed slot (`typed::Frame`) holds the 16 bytes of a value that its holder keeps
+/// alive, with no reference of its own. The code passes one only to an operand that
+/// borrows, after the `Borrow` that wrote it, and the borrow rule that `tir::verify`
+/// checks keeps the holder holding the value until then: so `borrow` reads a valid
+/// `Value` there, and no runtime function takes from it, drops it, or keeps a reference
+/// it did not add. `rt_borrow_index` writes one, after the code writes `Unit` there.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug)]
 pub struct SlotPtr(*mut Value);
@@ -675,6 +683,40 @@ unsafe extern "C" fn rt_index(
     let r = unsafe {
         with_context(raw, |cx| match vm::list_item(list.borrow(), index) {
             Ok(item) => {
+                out.put(item);
+                0
+            }
+            Err(message) => {
+                cx.stop_at(site, message);
+                1
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+/// `Borrow` of an element at `site` when the inline read does not apply (`typed.rs`): the
+/// list at `list` is not a list of values, or `index` is outside it. Writes the element
+/// of a list of numbers to the borrowed slot at `out`, which holds `Unit`: a value
+/// without a pointer, which needs no drop. Else the program stops with the error of
+/// `vm::list_item`. Returns 0, or 1 when the program stops, after recording the error,
+/// or after a panic.
+unsafe extern "C" fn rt_borrow_index(
+    raw: *mut RawContext,
+    site: u64,
+    list: SlotPtr,
+    index: i64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_dup`; `out` is a borrowed slot (see `SlotPtr`).
+    let r = unsafe {
+        with_context(raw, |cx| match vm::list_item(list.borrow(), index) {
+            Ok(item) => {
+                // The inline read takes every element of a list of values.
+                assert!(
+                    allocation(&item).is_none(),
+                    "a borrowed element with a pointer went to the runtime"
+                );
                 out.put(item);
                 0
             }
@@ -926,6 +968,72 @@ unsafe extern "C" fn rt_check_count(raw: *mut RawContext, slot: SlotPtr) -> u64 
                 // its header, whose kind byte is at `LIST_KIND`.
                 let kind = address.add(layout::LIST_KIND).read();
                 assert_eq!(kind, items.kind() as u8, "the kind byte is the list's kind");
+            }
+        })
+    };
+    done.is_none() as u64
+}
+
+/// What `rt_check_borrow` checks that a holder holds: an element of a list, field `index`
+/// of a record, or value `index` of a case.
+pub const BORROW_ELEMENT: u64 = 0;
+pub const BORROW_FIELD: u64 = 1;
+pub const BORROW_PAYLOAD: u64 = 2;
+
+/// The address of the allocation `v` holds, or `None` for a value without a pointer.
+fn allocation(v: &Value) -> Option<*const u8> {
+    match v {
+        Value::Text(t) => Some(t.as_ptr()),
+        Value::Record(f) | Value::Variant(_, Some(f)) => Some(f.as_ptr()),
+        Value::List(items) => Some(items.as_ptr()),
+        Value::Map(m) => Some(std::ptr::from_ref(&**m).cast()),
+        Value::Func(f) => Some(Arc::as_ptr(&f.0).cast()),
+        Value::Unit | Value::Bool(_) | Value::Int(_) | Value::F64(_) | Value::Variant(_, None) => {
+            None
+        }
+    }
+}
+
+/// Whether `a` and `b` are the same value: the same allocation, or equal values without a
+/// pointer. The pointers are compared, not read.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (allocation(a), allocation(b)) {
+        (Some(x), Some(y)) => x == y && tag_byte(a) == tag_byte(b),
+        (None, None) => a == b,
+        _ => false,
+    }
+}
+
+/// In a debug build, checks the borrowed value at `value` where an instruction reads it,
+/// through `Value`'s and `Items`' interfaces: the holder at `holder` still holds it, as
+/// an element of its list (`BORROW_ELEMENT`), as field `index` (`BORROW_FIELD`), or as
+/// value `index` of its case (`BORROW_PAYLOAD`), at the same allocation; and its count is
+/// at least 1. The holder is checked first, so the value is read only while its holder
+/// keeps it. Returns 0, or 1 after a panic, which a failed check is.
+unsafe extern "C" fn rt_check_borrow(
+    raw: *mut RawContext,
+    value: SlotPtr,
+    holder: SlotPtr,
+    part: u64,
+    index: u64,
+) -> u64 {
+    // SAFETY: as in `rt_dup`; `value` is a borrowed slot (see `SlotPtr`).
+    let done = unsafe {
+        with_context(raw, |_| {
+            let (v, h) = (value.borrow(), holder.borrow());
+            let i = index as usize;
+            let held = match (part, h) {
+                (BORROW_ELEMENT, Value::List(items)) => match items.as_values() {
+                    Some(values) => values.iter().any(|e| same_value(e, v)),
+                    None => items.iter().any(|e| same_value(&e, v)),
+                },
+                (BORROW_FIELD, Value::Record(fields)) => same_value(&fields[i], v),
+                (BORROW_PAYLOAD, Value::Variant(_, Some(values))) => same_value(&values[i], v),
+                (part, h) => panic!("part {part} of {h:?} is not a borrowed value's holder"),
+            };
+            assert!(held, "a borrowed value is read after its holder gave it up");
+            if let Some(count) = v.count() {
+                assert!(count >= 1, "a borrowed value is read after it was freed");
             }
         })
     };
@@ -1461,6 +1569,14 @@ pub fn check_part_address() -> u64 {
 
 pub fn check_count_address() -> u64 {
     rt_check_count as *const () as u64
+}
+
+pub fn check_borrow_address() -> u64 {
+    rt_check_borrow as *const () as u64
+}
+
+pub fn borrow_index_address() -> u64 {
+    rt_borrow_index as *const () as u64
 }
 
 pub fn count_overflow_address() -> u64 {

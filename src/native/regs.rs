@@ -7,20 +7,24 @@
 //! which the call keeps; any other value gets a caller-saved register. A value gets a
 //! frame slot when no register of its sort is free. An owned value never gets a
 //! register: it lives in a 16-byte slot of its own (`Loc::Owned`), and the code moves it
-//! with loads and stores and calls into the runtime.
+//! with loads and stores and calls into the runtime. A borrowed value (`Op::Borrow`) gets
+//! a 16-byte slot of another kind (`Loc::Borrowed`), which holds a copy of its 16 bytes
+//! and which a stop does not drop.
 
 use super::arm64::{Asm, D, SP, X};
 use crate::tir::{Func, Kind, Op, liveness};
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
-/// counted in 8-byte words from `sp`, or the owned slot of an owned value, counted in
-/// owned slots (`typed::Frame` gives its place).
+/// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
+/// slots, or the borrowed slot of a borrowed value, counted in borrowed slots
+/// (`typed::Frame` gives the places of both).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Loc {
     X(u8),
     D(u8),
     Slot(u32),
     Owned(u32),
+    Borrowed(u32),
 }
 
 /// Where the values of one function live.
@@ -32,6 +36,8 @@ pub struct Assignment {
     pub slots: u32,
     /// The owned slots the function uses.
     pub owned: u32,
+    /// The borrowed slots the function uses.
+    pub borrowed: u32,
     /// The callee-saved registers the function uses, which its prologue saves, in
     /// pairs: an even number of each sort.
     pub saved_x: Vec<u8>,
@@ -55,8 +61,9 @@ const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Whether `op` calls another function, which may change every caller-saved register.
 /// `Dup` and `Drop` call the runtime for a value that holds a pointer, `ListGet`,
-/// `ListSet`, `ListPush`, `Index`, `ListTakeAt`, and `ListPutAt` for a list their inline
-/// code does not apply to, and `Field` and `Payload` for a map or function value.
+/// `ListSet`, `ListPush`, `Index`, `ListTakeAt`, `ListPutAt`, and a `Borrow` of an element
+/// for a list their inline code does not apply to, and `Field` and `Payload` for a map or
+/// function value. A `Borrow` of a field or a case value is inline.
 /// `TagIs`, a case with no values, `FieldNumber`, `PayloadNumber`, and `ListLen` are
 /// inline; in a debug build `ListLen` calls a check, and the others call checks that
 /// keep every register (`debug_check` in `typed.rs`). Every instruction on function
@@ -97,6 +104,10 @@ fn calls(op: &Op) -> bool {
             | Op::TakeField { .. }
             | Op::UpdateRecord { .. }
             | Op::Payload { .. }
+            | Op::Borrow {
+                part: crate::tir::Part::Element(_),
+                ..
+            }
             | Op::ErrMade { .. }
             | Op::ErrPassed { .. }
             | Op::FuncRef(_)
@@ -162,9 +173,13 @@ pub fn assign(func: &Func) -> Assignment {
         call_positions.get(after).is_some_and(|&c| c < hi[i])
     };
     let mut locs: Vec<Option<Loc>> = vec![None; n];
-    let mut owned = 0;
+    let (mut owned, mut borrowed) = (0, 0);
+    let borrows = func.borrowed();
     for (i, &k) in func.kinds.iter().enumerate() {
-        if k == Kind::Value {
+        if k == Kind::Value && borrows.contains(crate::tir::Val(i as u32)) {
+            locs[i] = Some(Loc::Borrowed(borrowed));
+            borrowed += 1;
+        } else if k == Kind::Value {
             locs[i] = Some(Loc::Owned(owned));
             owned += 1;
         }
@@ -214,6 +229,7 @@ pub fn assign(func: &Func) -> Assignment {
         locs,
         slots,
         owned,
+        borrowed,
         saved_x: in_pairs(used_x, &CALLEE_X),
         saved_d: in_pairs(used_d, &CALLEE_D),
     }
@@ -296,7 +312,7 @@ pub fn emit(a: &mut Asm, from: Loc, to: Loc) {
             a.ldr_x(CARRY, SP, f);
             a.str_x(CARRY, SP, t);
         }
-        (Loc::Owned(_), _) | (_, Loc::Owned(_)) => {
+        (Loc::Owned(_) | Loc::Borrowed(_), _) | (_, Loc::Owned(_) | Loc::Borrowed(_)) => {
             unreachable!("an owned value moves between owned slots, not as a word")
         }
     }
@@ -497,7 +513,7 @@ mod assign_tests {
                 .filter(|l| match l {
                     Loc::X(r) => !float && pool.contains(r),
                     Loc::D(r) => float && pool.contains(r),
-                    Loc::Slot(_) | Loc::Owned(_) => false,
+                    Loc::Slot(_) | Loc::Owned(_) | Loc::Borrowed(_) => false,
                 })
                 .count()
         };

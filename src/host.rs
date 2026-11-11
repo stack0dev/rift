@@ -614,7 +614,10 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
             }
             [(t, Json::Num(tag)), (v, Json::Array(items))] if t == "tag" && v == "values" => {
                 let tag = tag.parse().map_err(|_| format!("bad tag `{tag}`"))?;
-                let values = items.iter().map(decode_value).collect::<Result<_, _>>()?;
+                let values = items
+                    .iter()
+                    .map(decode_value)
+                    .collect::<Result<Vec<_>, _>>()?;
                 Value::variant(tag, values)
             }
             _ => return Err(format!("unknown value in trace: {j}")),
