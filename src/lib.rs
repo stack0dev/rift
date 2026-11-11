@@ -28,6 +28,7 @@ pub mod par;
 pub mod parser;
 pub mod project;
 pub mod report;
+pub mod search;
 pub mod span;
 pub mod store;
 pub mod synth;

@@ -48,7 +48,7 @@ pub fn slice(s: &str, ascii: bool, start: i64, end: i64) -> Result<Value, String
 }
 
 pub fn find(s: &str, ascii: bool, part: &str) -> Value {
-    match s.find(part) {
+    match crate::search::find(s, part) {
         Some(b) => some(Value::Int(char_of(s, ascii, b) as i64)),
         None => none(),
     }
@@ -59,7 +59,9 @@ pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
         return Err("text_split needs a separator that is not empty".into());
     }
     Ok(Value::List(
-        s.split(separator).map(|p| part(p, ascii)).collect(),
+        crate::search::split(s, separator)
+            .map(|p| part(p, ascii))
+            .collect(),
     ))
 }
 
@@ -85,7 +87,7 @@ pub fn replace(s: &str, ascii: bool, from: &str, to: &str) -> Result<Value, Stri
     if from.is_empty() {
         return Err("text_replace needs a text to replace that is not empty".into());
     }
-    let out = s.replace(from, to);
+    let out = crate::search::replace(s, from, to);
     let out_ascii = (ascii && to.is_ascii()) || out.is_ascii();
     Ok(Value::text_of(out, out_ascii))
 }

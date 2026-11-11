@@ -4,8 +4,8 @@
 
 use std::fmt::Write as _;
 
-use crate::json::{self, Json};
-use crate::value::{Key, Map, Value};
+use crate::json;
+use crate::value::{Key, Map, Text, TextGrow, Value};
 
 const NULL: u16 = 0;
 const BOOL: u16 = 1;
@@ -17,74 +17,120 @@ const OBJECT: u16 = 6;
 
 /// `Ok(json)` or `Err(message)`, as a `Result<Json, Text>` value.
 pub fn parse(text: &str) -> Value {
-    match json::parse(text) {
-        Ok(j) => Value::variant(0, vec![from_json(&j)]),
-        Err(m) => Value::variant(1, vec![Value::text(&format!("invalid JSON: {m}"))]),
+    let mut build = ValueBuild { items: Vec::new() };
+    match json::read(text, &mut build) {
+        Ok(v) => Value::variant(0, [v]),
+        Err(m) => Value::variant(1, [Value::text(&format!("invalid JSON: {m}"))]),
     }
 }
 
-/// Recursion is bounded by `json::MAX_DEPTH`, which the reader enforces.
-fn from_json(j: &Json) -> Value {
-    match j {
-        Json::Null => Value::variant(NULL, Vec::new()),
-        Json::Bool(b) => Value::variant(BOOL, vec![Value::Bool(*b)]),
-        Json::Num(n) => {
-            let integer = !n.contains(['.', 'e', 'E']);
-            match n.parse::<i64>() {
-                Ok(i) if integer => Value::variant(INT, vec![Value::Int(i)]),
-                // The reader checked the grammar, so this parses; very large numbers
-                // become infinity.
-                _ => Value::variant(FLOAT, vec![Value::F64(n.parse().unwrap_or(f64::NAN))]),
-            }
+/// Builds the prelude's `Json` values as the reader reads the text. The items of the
+/// arrays still being read wait in `items`, the innermost last, so each list is made
+/// once with its length known.
+struct ValueBuild {
+    items: Vec<Value>,
+}
+
+impl json::Build for ValueBuild {
+    type Value = Value;
+    type Key = Key;
+    /// Where the array's items start in `items`.
+    type Array = usize;
+    type Object = Map;
+
+    fn null(&mut self) -> Value {
+        Value::Variant(NULL, None)
+    }
+
+    fn bool(&mut self, b: bool) -> Value {
+        Value::variant(BOOL, [Value::Bool(b)])
+    }
+
+    fn number(&mut self, text: &str, integer: bool) -> Value {
+        if integer && let Ok(i) = text.parse::<i64>() {
+            return Value::variant(INT, [Value::Int(i)]);
         }
-        Json::Str(s) => Value::variant(TEXT, vec![Value::text(s)]),
-        Json::Array(items) => Value::variant(
-            ARRAY,
-            vec![Value::List(items.iter().map(from_json).collect())],
-        ),
-        Json::Object(fields) => {
-            let mut map = Map::default();
-            let data = map.make_mut();
-            for (k, v) in fields {
-                // A repeated key keeps its first position and its last value.
-                data.insert(Key(Value::text(k)), from_json(v));
-            }
-            Value::variant(OBJECT, vec![Value::Map(map)])
-        }
+        // The reader checked the grammar, so this parses; very large numbers become
+        // infinity.
+        Value::variant(FLOAT, [Value::F64(text.parse().unwrap_or(f64::NAN))])
+    }
+
+    fn string(&mut self, s: &str, ascii: bool) -> Value {
+        Value::variant(TEXT, [Value::Text(Text::new(s, ascii))])
+    }
+
+    fn key(&mut self, s: &str, ascii: bool) -> Key {
+        Key(Value::Text(Text::new(s, ascii)))
+    }
+
+    fn array(&mut self) -> usize {
+        self.items.len()
+    }
+
+    fn push(&mut self, _: &mut usize, item: Value) {
+        self.items.push(item);
+    }
+
+    fn end_array(&mut self, start: usize) -> Value {
+        let list = self.items.drain(start..).collect();
+        Value::variant(ARRAY, [Value::List(list)])
+    }
+
+    fn object(&mut self) -> Map {
+        Map::default()
+    }
+
+    fn insert(&mut self, object: &mut Map, key: Key, value: Value) {
+        // A repeated key keeps its first position and its last value.
+        object.make_mut().insert(key, value);
+    }
+
+    fn end_object(&mut self, object: Map) -> Value {
+        Value::variant(OBJECT, [Value::Map(object)])
     }
 }
 
-/// Compact JSON text for a `Json` value. Works with a list of pending parts instead of
-/// recursion, so a deeply nested value cannot overflow the stack.
+/// Compact JSON text for a `Json` value, written straight into the text's allocation.
+/// Works with a list of pending parts instead of recursion, so a deeply nested value
+/// cannot overflow the stack.
 pub fn to_text(v: &Value) -> Value {
+    /// A part still to write. `comma` is whether a comma goes before it.
     enum Part<'a> {
-        Value(&'a Value),
-        Raw(&'static str),
-        Key(&'a str),
+        Value(&'a Value, bool),
+        Key(&'a str, bool),
+        Close(&'static str),
     }
-    let mut out = String::new();
+    let mut out = TextGrow::new(64);
     let mut ascii = true;
-    let mut todo = vec![Part::Value(v)];
+    let mut todo = vec![Part::Value(v, false)];
     while let Some(part) = todo.pop() {
         let v = match part {
-            Part::Raw(s) => {
-                out.push_str(s);
+            Part::Close(s) => {
+                out.push(s);
                 continue;
             }
-            Part::Key(k) => {
+            Part::Key(k, comma) => {
+                if comma {
+                    out.push(",");
+                }
                 json::string(&mut out, k);
-                out.push(':');
+                out.push(":");
                 continue;
             }
-            Part::Value(v) => v,
+            Part::Value(v, comma) => {
+                if comma {
+                    out.push(",");
+                }
+                v
+            }
         };
         let Value::Variant(tag, fields) = v else {
             panic!("expected a Json value, found {v:?}; the checker should prevent this");
         };
         let field = || &fields.as_deref().expect("this Json case has a value")[0];
         match *tag {
-            NULL => out.push_str("null"),
-            BOOL => out.push_str(if field().as_bool() { "true" } else { "false" }),
+            NULL => out.push("null"),
+            BOOL => out.push(if field().as_bool() { "true" } else { "false" }),
             INT => {
                 let _ = write!(out, "{}", field().as_int());
             }
@@ -94,7 +140,7 @@ pub fn to_text(v: &Value) -> Value {
                 if f.is_finite() {
                     let _ = write!(out, "{f:?}");
                 } else {
-                    out.push_str("null");
+                    out.push("null");
                 }
             }
             TEXT => {
@@ -103,32 +149,36 @@ pub fn to_text(v: &Value) -> Value {
                 json::string(&mut out, s);
             }
             ARRAY => {
-                out.push('[');
-                todo.push(Part::Raw("]"));
+                out.push("[");
+                todo.push(Part::Close("]"));
+                // The items in order, then turned around, so the first is taken first.
+                let at = todo.len();
                 let items = field().as_list().values();
-                for (i, item) in items.iter().enumerate().rev() {
-                    todo.push(Part::Value(item));
-                    if i > 0 {
-                        todo.push(Part::Raw(","));
-                    }
-                }
+                todo.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| Part::Value(item, i > 0)),
+                );
+                todo[at..].reverse();
             }
             OBJECT => {
-                out.push('{');
-                todo.push(Part::Raw("}"));
-                let entries: Vec<(&Value, &Value)> = field().as_map().iter().collect();
-                for (i, (k, item)) in entries.into_iter().enumerate().rev() {
-                    todo.push(Part::Value(item));
+                out.push("{");
+                todo.push(Part::Close("}"));
+                let at = todo.len();
+                for (i, (k, item)) in field().as_map().iter().enumerate() {
                     let (key, a) = k.as_text_ascii();
                     ascii &= a;
-                    todo.push(Part::Key(key));
-                    if i > 0 {
-                        todo.push(Part::Raw(","));
-                    }
+                    todo.push(Part::Key(key, i > 0));
+                    todo.push(Part::Value(item, false));
                 }
+                todo[at..].reverse();
             }
             other => panic!("Json has no case {other}; the checker should prevent this"),
         }
     }
-    Value::text_of(out, ascii)
+    Value::Text(out.finish(ascii))
 }
+
+#[cfg(test)]
+mod tests;

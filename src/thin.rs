@@ -166,6 +166,121 @@ impl<T: Copy> Thin<T> {
     }
 }
 
+/// The bytes of a new array whose length is not known first, written in order with
+/// `push` into an allocation laid out as a `Thin<u8>`'s. The allocation grows as needed,
+/// and `finish` fits it to the length and writes the header, so the bytes are never
+/// copied into another array.
+pub struct Grow {
+    raw: NonNull<u8>,
+    /// The bytes the allocation has room for, at `layout::<u8>(cap)`.
+    cap: usize,
+    /// The bytes written.
+    len: usize,
+}
+
+/// Where the bytes of a `Thin<u8>` start: right after the header.
+const BYTES_AT: usize = std::mem::size_of::<Head>();
+
+// SAFETY: a `Grow` owns its allocation and shares it with nothing, as a `Vec<u8>` does.
+unsafe impl Send for Grow {}
+
+impl Grow {
+    /// An array with room for `cap` bytes, none written yet.
+    pub fn new(cap: usize) -> Grow {
+        assert!(cap & FLAG == 0, "array too large");
+        let (layout, offset) = layout::<u8>(cap);
+        assert_eq!(offset, BYTES_AT);
+        // SAFETY: the layout has a non-zero size, since `Head` is not empty.
+        let raw = unsafe { alloc::alloc(layout) };
+        let Some(raw) = NonNull::new(raw) else {
+            alloc::handle_alloc_error(layout);
+        };
+        Grow { raw, cap, len: 0 }
+    }
+
+    /// Writes `bytes` after the bytes already written.
+    #[inline]
+    pub fn push(&mut self, bytes: &[u8]) {
+        if bytes.len() > self.cap - self.len {
+            self.grow(bytes.len());
+        }
+        // SAFETY: bytes `len..len + bytes.len()` of the elements are inside the allocation,
+        // which starts with the 16-byte header, and `bytes` is borrowed from elsewhere, so
+        // they do not overlap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.raw.as_ptr().add(BYTES_AT + self.len),
+                bytes.len(),
+            );
+        }
+        self.len += bytes.len();
+    }
+
+    /// Makes room for `more` bytes after the `len` written, at least doubling the room.
+    #[cold]
+    fn grow(&mut self, more: usize) {
+        let need = self.len.checked_add(more).expect("array too large");
+        self.resize(need.max(self.cap.saturating_mul(2)));
+    }
+
+    /// Moves the bytes written to an allocation with room for `cap` bytes, `cap >= len`.
+    fn resize(&mut self, cap: usize) {
+        assert!(cap & FLAG == 0, "array too large");
+        let (old, _) = layout::<u8>(self.cap);
+        let (new, _) = layout::<u8>(cap);
+        // SAFETY: `raw` was allocated with `old`'s size and alignment, `new` has the same
+        // alignment and a non-zero size, and `realloc` keeps the first `len` bytes of the
+        // elements, since `cap >= len`. The header is not written yet.
+        let raw = unsafe { alloc::realloc(self.raw.as_ptr(), old, new.size()) };
+        let Some(raw) = NonNull::new(raw) else {
+            alloc::handle_alloc_error(new);
+        };
+        self.raw = raw;
+        self.cap = cap;
+    }
+
+    /// The bytes written so far.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Fits the allocation to the bytes written, writes the header with `flag`, and gives
+    /// it up to a handle.
+    pub fn finish(mut self, flag: bool) -> Thin<u8> {
+        if layout::<u8>(self.cap).0 != layout::<u8>(self.len).0 {
+            self.resize(self.len);
+        }
+        let this = ManuallyDrop::new(self);
+        let head = this.raw.as_ptr().cast::<Head>();
+        // SAFETY: offset 0 holds space for a `Head`, aligned to 8 as `layout` asks, and
+        // the allocation's size is now that of `layout::<u8>(len)`, the layout `Thin`
+        // frees it with.
+        unsafe {
+            head.write(Head {
+                count: AtomicUsize::new(1),
+                len_flag: this.len | if flag { FLAG } else { 0 },
+            });
+        }
+        Thin {
+            ptr: this.raw.cast::<Head>(),
+            _owns: PhantomData,
+        }
+    }
+}
+
+impl Drop for Grow {
+    fn drop(&mut self) {
+        // SAFETY: `raw` was allocated with the size and alignment of `layout::<u8>(cap)`,
+        // and nothing else refers to it.
+        unsafe { alloc::dealloc(self.raw.as_ptr(), layout::<u8>(self.cap).0) };
+    }
+}
+
 impl<T> Thin<T> {
     /// An array of the items, which must number exactly `iter.len()`, with a flag.
     // Without this, the runtime's case constructor (`rt_make_variant`) calls this once per
@@ -296,6 +411,51 @@ impl<T> Thin<T> {
         unsafe { this.free(last) };
     }
 
+    /// Gives up this handle. When it was the last, moves each element out, first to last,
+    /// into `each`, and frees the memory: for up to `SMALL` elements before `each` runs,
+    /// else after. When `each` panics, the elements not yet passed to it are dropped and
+    /// the memory is freed, as in `release_with`.
+    #[inline]
+    pub fn release_each(self, each: impl FnMut(T)) {
+        let this = ManuallyDrop::new(self);
+        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        // Acquire pairs with the Release of every other handle's drop, so their uses
+        // happen before the elements are moved out and the memory is freed.
+        atomic::fence(Ordering::Acquire);
+        // SAFETY: this was the last handle, and `this` is never used or dropped again.
+        unsafe { this.free_each(each) };
+    }
+
+    /// Moves each element out, first to last, into `each`, and frees the memory, also
+    /// when `each` panics.
+    ///
+    /// # Safety
+    ///
+    /// As for `free`.
+    #[inline]
+    unsafe fn free_each(&self, each: impl FnMut(T)) {
+        let len = self.len();
+        let (layout, _) = layout::<T>(len);
+        let free = Free {
+            raw: self.ptr.as_ptr().cast::<u8>(),
+            layout,
+        };
+        // SAFETY (each arm): the `len` elements are initialized, no other handle exists
+        // to read them, and they are not read or dropped after this; `free` frees their
+        // memory after they are moved out, also when `each` panics.
+        unsafe {
+            match len {
+                1 => free_small::<T, 1>(self.data(), free, each),
+                2 => free_small::<T, 2>(self.data(), free, each),
+                3 => free_small::<T, 3>(self.data(), free, each),
+                4 => free_small::<T, SMALL>(self.data(), free, each),
+                _ => move_each(self.data(), len, each),
+            }
+        }
+    }
+
     /// Calls `last` with the elements, drops them, and frees the memory, also when `last`
     /// or an element's destructor panics, as `Arc` does.
     ///
@@ -306,17 +466,6 @@ impl<T> Thin<T> {
     unsafe fn free(&self, last: impl FnOnce(&mut [T])) {
         let len = self.len();
         let (layout, _) = layout::<T>(len);
-        /// Frees the memory when dropped.
-        struct Free {
-            raw: *mut u8,
-            layout: Layout,
-        }
-        impl Drop for Free {
-            fn drop(&mut self) {
-                // SAFETY: `raw` was allocated with `layout`, and no handle remains.
-                unsafe { alloc::dealloc(self.raw, self.layout) };
-            }
-        }
         /// Drops the elements when dropped, before `Free` frees their memory.
         struct Elements<T>(*mut [T]);
         impl<T> Drop for Elements<T> {
@@ -333,6 +482,80 @@ impl<T> Thin<T> {
         let elements = Elements(std::ptr::slice_from_raw_parts_mut(self.data(), len));
         // SAFETY: the elements are initialized, and no other handle exists to read them.
         last(unsafe { &mut *elements.0 });
+    }
+}
+
+/// Moves the `len` elements at `data` out, first to last, into `each`. When `each`
+/// panics, the elements not yet moved out are dropped. `Thin` and `Items` free the
+/// values of their last handle with it.
+///
+/// # Safety
+///
+/// The `len` elements at `data` are initialized and nothing else reads them, and the
+/// caller neither reads nor drops them after the call.
+#[inline]
+pub(crate) unsafe fn move_each<T>(data: *mut T, len: usize, mut each: impl FnMut(T)) {
+    /// Drops the elements from `next` on when dropped: those that `each` has not taken
+    /// when it panics.
+    struct Rest<T> {
+        data: *mut T,
+        next: usize,
+        len: usize,
+    }
+    impl<T> Drop for Rest<T> {
+        fn drop(&mut self) {
+            // SAFETY: elements `next..len` are initialized and not moved out, and nothing
+            // else reads them; this drops each once.
+            unsafe {
+                std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
+                    self.data.add(self.next),
+                    self.len - self.next,
+                ))
+            };
+        }
+    }
+    let mut rest = Rest { data, next: 0, len };
+    while rest.next < rest.len {
+        // SAFETY: element `next` is initialized and not moved out yet; `next` moves past
+        // it before `each` runs, so it is moved out once and `Rest` never drops it.
+        let item = unsafe { rest.data.add(rest.next).read() };
+        rest.next += 1;
+        each(item);
+    }
+}
+
+/// The most elements `Thin::release_each` moves out before it frees their memory.
+const SMALL: usize = 4;
+
+/// Moves the `N` elements at `data` out, frees their memory with `free`, then passes
+/// them to `each`, first to last. When `each` panics, the elements not yet passed are
+/// dropped. Moving the two values of a node to registers and freeing its memory before
+/// them made `trees` 12% faster than moving them out one at a time and freeing the
+/// memory after them (plan 070).
+///
+/// # Safety
+///
+/// The `N` elements at `data` are initialized and nothing else reads them, `free` frees
+/// the memory they are in, and the caller neither reads nor drops them after the call.
+#[inline(always)]
+unsafe fn free_small<T, const N: usize>(data: *mut T, free: Free, each: impl FnMut(T)) {
+    // SAFETY: the `N` elements are initialized and `[T; N]` has `T`'s alignment; they are
+    // read once, and the memory is freed only after they are copied out.
+    let items = unsafe { data.cast::<[T; N]>().read() };
+    drop(free);
+    items.into_iter().for_each(each);
+}
+
+/// Frees the memory of an allocation whose last handle was given up, when dropped.
+struct Free {
+    raw: *mut u8,
+    layout: Layout,
+}
+
+impl Drop for Free {
+    fn drop(&mut self) {
+        // SAFETY: `raw` was allocated with `layout`, and no handle remains.
+        unsafe { alloc::dealloc(self.raw, self.layout) };
     }
 }
 
@@ -546,6 +769,53 @@ mod tests {
     }
 
     #[test]
+    fn grow_keeps_the_bytes_as_it_grows_and_fits_the_allocation_to_them() {
+        use super::Grow;
+        for cap in [0, 1, 8, 13, 100] {
+            let mut g = Grow::new(cap);
+            let mut expected = Vec::new();
+            for i in 0..40u8 {
+                let part: Vec<u8> = (0..i % 7).map(|j| i.wrapping_mul(31) ^ j).collect();
+                g.push(&part);
+                expected.extend_from_slice(&part);
+                assert_eq!(g.len(), expected.len());
+            }
+            let t = g.finish(cap % 2 == 0);
+            assert_eq!(t.as_slice(), &expected[..]);
+            assert_eq!(t.flag(), cap % 2 == 0);
+            let flag = if t.flag() {
+                crate::value::layout::THIN_FLAG
+            } else {
+                0
+            };
+            assert_eq!(len_word(&t), expected.len() as u64 | flag);
+            let copy = t.clone();
+            drop(t);
+            assert_eq!(copy.as_slice(), &expected[..]);
+        }
+        // Written exactly to the room it was made with, and with nothing written.
+        let mut g = Grow::new(3);
+        g.push(b"abc");
+        assert_eq!(g.finish(true).as_slice(), b"abc");
+        let empty = Grow::new(16).finish(false);
+        assert!(empty.as_slice().is_empty());
+        assert!(Grow::new(0).is_empty());
+    }
+
+    #[test]
+    fn grow_frees_the_memory_when_dropped_before_it_is_finished() {
+        let mut g = super::Grow::new(2);
+        g.push(b"abcdef");
+        drop(g);
+        let made = std::panic::catch_unwind(|| {
+            let mut g = super::Grow::new(4);
+            g.push(b"ab");
+            panic!("stop");
+        });
+        assert!(made.is_err());
+    }
+
+    #[test]
     fn release_returns_the_last_handle_only() {
         let a: Thin<u32> = Thin::new(false, [1, 2]);
         let b = a.clone();
@@ -597,6 +867,69 @@ mod tests {
         });
         assert!(made.is_err());
         assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn release_each_moves_out_each_element_of_the_last_handle_once_in_order() {
+        // Lengths up to `SMALL` free the memory before `each` runs; longer ones after.
+        for len in 0..=super::SMALL + 3 {
+            let counter = Arc::new(AtomicUsize::new(0));
+            let t: Thin<(usize, Count)> =
+                Thin::new(false, (0..len).map(|i| (i, Count(counter.clone()))));
+            let u = t.clone();
+            t.release_each(|_| panic!("not the last handle"));
+            let mut seen = Vec::new();
+            u.release_each(|(i, c)| {
+                assert_eq!(counter.load(Ordering::SeqCst), i, "dropped before its turn");
+                seen.push(i);
+                drop(c);
+            });
+            assert_eq!(seen, (0..len).collect::<Vec<_>>());
+            assert_eq!(counter.load(Ordering::SeqCst), len);
+        }
+    }
+
+    #[test]
+    fn release_each_drops_the_rest_and_frees_the_memory_when_each_panics() {
+        for len in 1..=super::SMALL + 3 {
+            for stop in 0..len {
+                let counter = Arc::new(AtomicUsize::new(0));
+                let c = counter.clone();
+                let made = std::panic::catch_unwind(move || {
+                    let t: Thin<(usize, Count)> =
+                        Thin::new(false, (0..len).map(|i| (i, Count(c.clone()))));
+                    t.release_each(|(i, _c)| {
+                        if i == stop {
+                            panic!("stop");
+                        }
+                    });
+                });
+                assert!(made.is_err());
+                assert_eq!(counter.load(Ordering::SeqCst), len, "{stop} of {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn of_two_handles_given_up_with_release_each_on_two_threads_exactly_one_frees() {
+        let rounds = if cfg!(miri) { 20 } else { 2000 };
+        for round in 0..rounds {
+            let counter = Arc::new(AtomicUsize::new(0));
+            let len = round % (super::SMALL + 3);
+            let a: Thin<Count> = Thin::new(false, (0..len).map(|_| Count(counter.clone())));
+            let b = a.clone();
+            let release = |t: Thin<Count>| {
+                std::thread::spawn(move || {
+                    let mut n = 0;
+                    t.release_each(|_| n += 1);
+                    n
+                })
+            };
+            let (one, two) = (release(a), release(b));
+            let got = [one.join().unwrap(), two.join().unwrap()];
+            assert!(got == [len, 0] || got == [0, len], "{got:?}");
+            assert_eq!(counter.load(Ordering::SeqCst), len);
+        }
     }
 
     #[test]

@@ -62,14 +62,50 @@ fn write_json(out: &mut String, j: &Json) {
     }
 }
 
+/// What the reader makes of each part of a document. The reader checks the grammar and
+/// the limits and calls these in document order; `parse` builds a `Json` with them, and
+/// `json_value::parse` builds the prelude's `Json` values with no `Json` in between.
+pub trait Build {
+    type Value;
+    /// An object key.
+    type Key;
+    /// An array whose items are still being read.
+    type Array;
+    /// An object whose entries are still being read.
+    type Object;
+
+    fn null(&mut self) -> Self::Value;
+    fn bool(&mut self, b: bool) -> Self::Value;
+    /// `text` follows the JSON grammar for a number. `integer` is true when it has no
+    /// fraction and no exponent.
+    fn number(&mut self, text: &str, integer: bool) -> Self::Value;
+    /// A string with its escapes decoded. `ascii` is whether every character is ASCII.
+    fn string(&mut self, s: &str, ascii: bool) -> Self::Value;
+    fn key(&mut self, s: &str, ascii: bool) -> Self::Key;
+    fn array(&mut self) -> Self::Array;
+    fn push(&mut self, array: &mut Self::Array, item: Self::Value);
+    fn end_array(&mut self, array: Self::Array) -> Self::Value;
+    fn object(&mut self) -> Self::Object;
+    /// Adds an entry, in document order. A key can repeat.
+    fn insert(&mut self, object: &mut Self::Object, key: Self::Key, value: Self::Value);
+    fn end_object(&mut self, object: Self::Object) -> Self::Value;
+}
+
 /// Parses one JSON document.
 pub fn parse(text: &str) -> Result<Json, String> {
+    read(text, &mut JsonBuild)
+}
+
+/// Reads one JSON document with `build`. On an error, the parts already built are
+/// dropped as the reader returns.
+pub fn read<B: Build>(text: &str, build: &mut B) -> Result<B::Value, String> {
     let mut p = Reader {
         b: text.as_bytes(),
         i: 0,
         text,
+        scratch: String::new(),
     };
-    let v = p.value(0)?;
+    let v = p.value(build, 0)?;
     p.ws();
     if p.i != p.b.len() {
         return Err(format!("unexpected text at byte {}", p.i));
@@ -77,10 +113,67 @@ pub fn parse(text: &str) -> Result<Json, String> {
     Ok(v)
 }
 
+/// Builds a `Json`.
+struct JsonBuild;
+
+impl Build for JsonBuild {
+    type Value = Json;
+    type Key = String;
+    type Array = Vec<Json>;
+    type Object = Vec<(String, Json)>;
+
+    fn null(&mut self) -> Json {
+        Json::Null
+    }
+
+    fn bool(&mut self, b: bool) -> Json {
+        Json::Bool(b)
+    }
+
+    fn number(&mut self, text: &str, _: bool) -> Json {
+        Json::Num(text.to_string())
+    }
+
+    fn string(&mut self, s: &str, _: bool) -> Json {
+        Json::Str(s.to_string())
+    }
+
+    fn key(&mut self, s: &str, _: bool) -> String {
+        s.to_string()
+    }
+
+    fn array(&mut self) -> Vec<Json> {
+        Vec::new()
+    }
+
+    fn push(&mut self, array: &mut Vec<Json>, item: Json) {
+        array.push(item);
+    }
+
+    fn end_array(&mut self, array: Vec<Json>) -> Json {
+        Json::Array(array)
+    }
+
+    fn object(&mut self) -> Vec<(String, Json)> {
+        Vec::new()
+    }
+
+    fn insert(&mut self, object: &mut Vec<(String, Json)>, key: String, value: Json) {
+        object.push((key, value));
+    }
+
+    fn end_object(&mut self, object: Vec<(String, Json)>) -> Json {
+        Json::Object(object)
+    }
+}
+
 struct Reader<'a> {
     b: &'a [u8],
     i: usize,
     text: &'a str,
+    /// The decoded characters of a string with an escape. A string without one is a
+    /// slice of `text`.
+    scratch: String,
 }
 
 /// How deeply arrays and objects can nest. Reading is recursive, so this bounds the
@@ -112,66 +205,73 @@ impl Reader<'_> {
         }
     }
 
-    fn literal(&mut self, word: &str, v: Json) -> Result<Json, String> {
+    fn literal(&mut self, word: &str) -> Result<(), String> {
         if self.text[self.i..].starts_with(word) {
             self.i += word.len();
-            Ok(v)
+            Ok(())
         } else {
             Err(format!("unexpected text at byte {}", self.i))
         }
     }
 
-    fn value(&mut self, depth: usize) -> Result<Json, String> {
+    fn value<B: Build>(&mut self, build: &mut B, depth: usize) -> Result<B::Value, String> {
         if depth >= MAX_DEPTH {
             return Err("JSON is nested too deeply".into());
         }
         self.ws();
         match self.b.get(self.i) {
             None => Err("unexpected end of JSON".into()),
-            Some(b'n') => self.literal("null", Json::Null),
-            Some(b't') => self.literal("true", Json::Bool(true)),
-            Some(b'f') => self.literal("false", Json::Bool(false)),
-            Some(b'"') => Ok(Json::Str(self.string()?)),
+            Some(b'n') => self.literal("null").map(|()| build.null()),
+            Some(b't') => self.literal("true").map(|()| build.bool(true)),
+            Some(b'f') => self.literal("false").map(|()| build.bool(false)),
+            Some(b'"') => {
+                let (s, ascii) = self.string()?;
+                Ok(build.string(s, ascii))
+            }
             Some(b'[') => {
                 self.i += 1;
-                let mut items = Vec::new();
+                let mut items = build.array();
                 if !self.eat(b']') {
                     loop {
-                        items.push(self.value(depth + 1)?);
+                        let item = self.value(build, depth + 1)?;
+                        build.push(&mut items, item);
                         if self.eat(b']') {
                             break;
                         }
                         self.expect(b',')?;
                     }
                 }
-                Ok(Json::Array(items))
+                Ok(build.end_array(items))
             }
             Some(b'{') => {
                 self.i += 1;
-                let mut fields = Vec::new();
+                let mut fields = build.object();
                 if !self.eat(b'}') {
                     loop {
                         self.ws();
-                        let k = self.string()?;
+                        let (k, ascii) = self.string()?;
+                        let k = build.key(k, ascii);
                         self.expect(b':')?;
-                        fields.push((k, self.value(depth + 1)?));
+                        let v = self.value(build, depth + 1)?;
+                        build.insert(&mut fields, k, v);
                         if self.eat(b'}') {
                             break;
                         }
                         self.expect(b',')?;
                     }
                 }
-                Ok(Json::Object(fields))
+                Ok(build.end_object(fields))
             }
-            Some(c) if *c == b'-' || c.is_ascii_digit() => self.number(),
+            Some(c) if *c == b'-' || c.is_ascii_digit() => self.number(build),
             Some(_) => Err(format!("unexpected text at byte {}", self.i)),
         }
     }
 
     /// `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?`
-    fn number(&mut self) -> Result<Json, String> {
+    fn number<B: Build>(&mut self, build: &mut B) -> Result<B::Value, String> {
         let start = self.i;
         let bad = |at: usize| format!("bad number at byte {at}");
+        let mut integer = true;
         if self.b.get(self.i) == Some(&b'-') {
             self.i += 1;
         }
@@ -181,6 +281,7 @@ impl Reader<'_> {
             _ => return Err(bad(start)),
         }
         if self.b.get(self.i) == Some(&b'.') {
+            integer = false;
             self.i += 1;
             if !self.b.get(self.i).is_some_and(u8::is_ascii_digit) {
                 return Err(bad(start));
@@ -188,6 +289,7 @@ impl Reader<'_> {
             self.digits();
         }
         if matches!(self.b.get(self.i), Some(b'e' | b'E')) {
+            integer = false;
             self.i += 1;
             if matches!(self.b.get(self.i), Some(b'+' | b'-')) {
                 self.i += 1;
@@ -197,7 +299,7 @@ impl Reader<'_> {
             }
             self.digits();
         }
-        Ok(Json::Num(self.text[start..self.i].to_string()))
+        Ok(build.number(&self.text[start..self.i], integer))
     }
 
     fn digits(&mut self) {
@@ -238,25 +340,48 @@ impl Reader<'_> {
         char::from_u32(code).ok_or_else(|| "bad \\u escape".to_string())
     }
 
-    fn string(&mut self) -> Result<String, String> {
+    /// Moves past the characters that a string holds as they are: every byte but `"`,
+    /// `\`, and the control characters below 0x20. Those are ASCII, so this stops on a
+    /// character boundary. Returns whether every byte passed was ASCII.
+    fn plain(&mut self) -> bool {
+        let mut ascii = true;
+        while let Some(&c) = self.b.get(self.i) {
+            if c == b'"' || c == b'\\' || c < 0x20 {
+                break;
+            }
+            ascii &= c.is_ascii();
+            self.i += 1;
+        }
+        ascii
+    }
+
+    /// Reads a string and decodes its escapes. Returns its characters, a slice of the
+    /// text when it has no escape, and whether they are all ASCII.
+    fn string(&mut self) -> Result<(&str, bool), String> {
         if self.b.get(self.i) != Some(&b'"') {
             return Err(format!("expected a string at byte {}", self.i));
         }
         self.i += 1;
-        let mut out = String::new();
+        let start = self.i;
+        let mut ascii = self.plain();
+        if self.b.get(self.i) == Some(&b'"') {
+            self.i += 1;
+            return Ok((&self.text[start..self.i - 1], ascii));
+        }
+        self.scratch.clear();
+        self.scratch.push_str(&self.text[start..self.i]);
         loop {
-            let rest = &self.text[self.i..];
-            let mut chars = rest.char_indices();
-            let Some((_, c)) = chars.next() else {
-                return Err("unterminated string".into());
-            };
-            self.i += c.len_utf8();
-            match c {
-                '"' => return Ok(out),
-                '\\' => {
+            match self.b.get(self.i) {
+                None => return Err("unterminated string".into()),
+                Some(b'"') => {
+                    self.i += 1;
+                    return Ok((&self.scratch, ascii));
+                }
+                Some(b'\\') => {
+                    self.i += 1;
                     let e = self.b.get(self.i).copied().ok_or("unterminated string")?;
                     self.i += 1;
-                    out.push(match e {
+                    let c = match e {
                         b'"' => '"',
                         b'\\' => '\\',
                         b'/' => '/',
@@ -267,36 +392,52 @@ impl Reader<'_> {
                         b'f' => '\u{c}',
                         b'u' => self.unicode_escape()?,
                         _ => return Err(format!("bad escape at byte {}", self.i)),
-                    });
+                    };
+                    ascii &= c.is_ascii();
+                    self.scratch.push(c);
                 }
-                c if (c as u32) < 0x20 => {
+                Some(&c) if c < 0x20 => {
                     return Err(format!(
                         "a control character must be escaped in a string, at byte {}",
-                        self.i - 1
+                        self.i
                     ));
                 }
-                c => out.push(c),
+                Some(_) => {
+                    let run = self.i;
+                    ascii &= self.plain();
+                    self.scratch.push_str(&self.text[run..self.i]);
+                }
             }
         }
     }
 }
 
-pub fn string(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
+/// Writes `s` as a JSON string. The characters that need no escape are written in runs.
+/// Writing to a `String` or a `value::TextGrow` does not fail.
+pub fn string(out: &mut impl Write, s: &str) {
+    let _ = out.write_char('"');
+    let mut run = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let escape = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..0x20 => "",
+            _ => continue,
+        };
+        // Every byte matched above is ASCII, so `run..i` are whole characters.
+        let _ = out.write_str(&s[run..i]);
+        if escape.is_empty() {
+            let _ = write!(out, "\\u{b:04x}");
+        } else {
+            let _ = out.write_str(escape);
         }
+        run = i + 1;
     }
-    out.push('"');
+    let _ = out.write_str(&s[run..]);
+    let _ = out.write_char('"');
 }
 
 /// Writes `"key":` with a leading comma when `first` is false.

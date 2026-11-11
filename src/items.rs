@@ -341,19 +341,6 @@ impl Items {
         }
     }
 
-    /// The values, when this is the only reference to an allocation of values. Dropping
-    /// a nested list moves its containers out through this, without a copy.
-    pub(crate) fn unique_values_mut(&mut self) -> Option<&mut [Value]> {
-        if self.kind() != Kind::Values || !self.is_unique() {
-            return None;
-        }
-        // SAFETY: the handle is unique.
-        match unsafe { self.unique_view_mut() } {
-            ViewMut::Values(v) => Some(v),
-            _ => unreachable!(),
-        }
-    }
-
     /// The element at `i`, built as a value for a flat kind.
     pub fn get(&self, i: usize) -> Option<Value> {
         match self.view() {
@@ -842,15 +829,45 @@ impl Drop for Items {
         if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
             return;
         }
-        self.free();
+        if self.kind() == Kind::Values {
+            // SAFETY: this was the last handle, and it is not used after `drop`.
+            crate::value::drop_contents(|below| unsafe { self.free_each(|v| below.drop(v)) });
+        } else {
+            // SAFETY: as above; a flat list holds no values for `free_each` to move out.
+            unsafe { self.free_each(drop) };
+        }
     }
 }
 
 impl Items {
-    /// Drops the elements and frees the allocation, after `drop` gave up the last count.
-    /// Kept out of line, as `Arc` keeps its `drop_slow`.
-    #[inline(never)]
-    fn free(&mut self) {
+    /// Gives up this handle. When it was the last, moves each value of a list of values
+    /// out, first to last, into `each`, then frees the allocation; a flat list passes
+    /// nothing to `each`. When `each` panics, the values not yet moved out are dropped and
+    /// the memory is freed.
+    #[inline]
+    pub(crate) fn release_each(self, each: impl FnMut(Value)) {
+        let mut this = std::mem::ManuallyDrop::new(self);
+        if this.kind() == Kind::Empty {
+            return;
+        }
+        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        // SAFETY: this was the last handle, and `this` is never used or dropped again.
+        unsafe { this.free_each(each) };
+    }
+
+    /// Moves each value out into `each` and frees the allocation, after the last count
+    /// was given up; the memory is freed also when `each` or a value's destructor panics,
+    /// as `Arc` does. Its callers, `drop` and `value::free_list`, are out of line, as
+    /// `Arc` keeps its `drop_slow`.
+    ///
+    /// # Safety
+    ///
+    /// The caller has given up the last count of an allocation (not `EMPTY`) and does not
+    /// use this handle after the call.
+    #[inline]
+    unsafe fn free_each(&mut self, each: impl FnMut(Value)) {
         let kind = self.kind();
         // Acquire pairs with the Release of every other handle's drop, so their uses
         // happen before the memory is freed.
@@ -873,15 +890,10 @@ impl Items {
             layout,
         };
         if kind == Kind::Values {
-            let len = self.len();
             // SAFETY: this was the last handle, so nothing else reads the elements; the
-            // first `len` are initialized values. Each is dropped once, before `_free`
-            // frees the memory.
-            unsafe {
-                let values = &mut *ptr::slice_from_raw_parts_mut(self.data().cast::<Value>(), len);
-                crate::value::release_nested(values);
-                ptr::drop_in_place(values);
-            }
+            // first `len` are initialized values, and the handle is not used after this,
+            // so none is read or dropped again. `_free` frees the memory after them.
+            unsafe { crate::thin::move_each(self.data().cast::<Value>(), self.len(), each) };
         }
     }
 }
@@ -1384,8 +1396,42 @@ pub(crate) mod tests {
         assert_eq!(copy.len(), 3);
         drop(copy);
         // Only `probe` holds the inner list now.
-        let mut probe = probe;
-        assert!(probe.unique_values_mut().is_some());
+        assert_eq!(probe.kind(), Kind::Values);
+        assert!(probe.is_unique());
+    }
+
+    #[test]
+    fn release_each_moves_out_the_values_of_the_last_handle_once_in_order() {
+        let t = Value::text("held");
+        for len in 0..6 {
+            let list: Items = (0..len).map(|_| t.clone()).collect();
+            let copy = list.clone();
+            list.release_each(|_| panic!("not the last handle"));
+            let mut seen = 0;
+            copy.release_each(|v| {
+                assert_eq!(v, t);
+                seen += 1;
+                assert_eq!(t.count(), Some(2 + len - seen), "dropped before its turn");
+            });
+            assert_eq!(seen, len);
+            assert_eq!(t.count(), Some(1));
+        }
+        // A flat list and the empty list have no values to pass.
+        Items::from_ints(&[1, 2]).release_each(|_| panic!("a flat list"));
+        Items::new().release_each(|_| panic!("the empty list"));
+        // When `each` panics, the values not yet passed are dropped.
+        let list: Items = (0..4).map(|_| t.clone()).collect();
+        let made = std::panic::catch_unwind(|| {
+            let mut n = 0;
+            list.release_each(|_| {
+                n += 1;
+                if n == 2 {
+                    panic!("stop");
+                }
+            })
+        });
+        assert!(made.is_err());
+        assert_eq!(t.count(), Some(1));
     }
 
     #[test]
