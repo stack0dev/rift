@@ -29,7 +29,12 @@ struct Def {
 ///   earlier one or the function itself, and no block of a body returns: its `return`s
 ///   jump to the block after it (`check_inlined`);
 /// - the ownership rule (`ownership`);
-/// - the borrow rule (`borrows`).
+/// - the borrow rule (`borrows`), which a parameter the function borrows follows too: it
+///   is valid in the whole function, and used only as a borrowed value may be;
+/// - every parameter the function borrows, and every argument a call passes borrowed, is
+///   an owned value, and no argument of a call takes or writes the owned value that an
+///   argument the call passes borrowed is, or is borrowed from (`check_call_roots`): the
+///   callee reads that argument until it returns.
 ///
 /// Every block ends by construction: `Block::end` is not optional.
 pub fn verify(func: &Func) -> Result<(), String> {
@@ -47,6 +52,18 @@ pub fn verify(func: &Func) -> Result<(), String> {
     }
     let order = reverse_postorder(func);
     let idom = dominators(func, &preds, &order)?;
+    if let Some(i) = (0..64).find(|&i| {
+        func.borrows.has(i)
+            && func
+                .params
+                .get(i)
+                .is_none_or(|&p| func.kind(p) != Kind::Value)
+    }) {
+        return Err(format!(
+            "the function borrows parameter {i}, which is not an owned value"
+        ));
+    }
+    let roots = func.roots();
     // Each instruction's operands, in a list kept for the whole function.
     let mut operands = Vec::new();
     for (bi, b) in func.blocks.iter().enumerate() {
@@ -59,6 +76,7 @@ pub fn verify(func: &Func) -> Result<(), String> {
                 return Err(at(format!("{v} has no kind")));
             }
             check_inst(func, inst.dst, &inst.op).map_err(at)?;
+            check_call_roots(func, &roots, &operands).map_err(at)?;
             for &(v, _) in &operands {
                 check_reached(&defs, &idom, v, bi, ii + 1).map_err(at)?;
             }
@@ -226,7 +244,12 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     let n = func.blocks.len();
     let values = func.kinds.len();
     let mut valid_in: Vec<Option<Held>> = vec![None; n];
-    valid_in[0] = Some(Held::new(values));
+    // A parameter the function borrows is valid from the entry on: its caller keeps it.
+    let mut entry = Held::new(values);
+    for p in func.borrowed_params() {
+        entry.insert(p);
+    }
+    valid_in[0] = Some(entry);
     let mut operands = Vec::new();
     // Ends the values whose root `v` is, when `how` takes or writes it.
     let end_root = |valid: &mut Held, v: Val, how: Use| {
@@ -263,7 +286,8 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
                         ));
                     }
                     if !valid.contains(v) {
-                        let r = root[v.0 as usize].expect("a borrowed value has a root");
+                        let r =
+                            root[v.0 as usize].expect("a borrowed value that can end has a root");
                         return Err(format!(
                             "in `{}`, borrowed value {v} is used after its root {r} is given up or written, at {at}",
                             func.name
@@ -311,6 +335,37 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     };
     while pass(false, &mut valid_in)? {}
     pass(true, &mut valid_in).map(|_| ())
+}
+
+/// Checks the arguments of a call, `operands`: each argument at a position it borrows is
+/// an owned value, and no argument at a position it takes is that value, or the root it is
+/// borrowed from. Such a call would give the callee a reference it may give up while it
+/// still reads the borrowed argument. A borrowed parameter of `func` has no root here,
+/// and `borrows` rejects any take of it.
+fn check_call_roots(
+    func: &Func,
+    roots: &[Option<Val>],
+    operands: &[(Val, Use)],
+) -> Result<(), String> {
+    // Only a call has an operand that it borrows among operands it takes.
+    if !operands.iter().any(|&(_, how)| how == Use::Take) {
+        return Ok(());
+    }
+    for &(a, how) in operands {
+        if how != Use::Borrow || func.kind(a) != Kind::Value {
+            continue;
+        }
+        let r = roots[a.0 as usize].unwrap_or(a);
+        if let Some(&(t, _)) = operands
+            .iter()
+            .find(|&&(t, how)| how != Use::Borrow && t == r)
+        {
+            return Err(format!(
+                "a call passes {a} borrowed and takes {t}, which it is borrowed from"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Where `ownership` found an error, written only when there is one.
@@ -679,6 +734,12 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         // The callee's signature is checked when a run decides which functions
         // qualify, and a function value's when lowering makes the call; this function
         // holds only its own kinds.
+        Op::Call { args, borrows, .. } | Op::CallLambda { args, borrows, .. }
+            if (0..64)
+                .any(|i| borrows.has(i) && args.get(i).is_none_or(|&a| kind(a) != Kind::Value)) =>
+        {
+            return Err("a call passes borrowed an argument that is not an owned value".into());
+        }
         Op::Call { .. } | Op::CallExtern { .. } | Op::CallLambda { .. } => match dst {
             Some(d) => Some(kind(d)),
             None => return Err("a call defines no value".into()),
@@ -2015,5 +2076,145 @@ b3(v4: I64):
             )],
         );
         fails(&f, "borrowed value v2 is passed on by the end of b0");
+    }
+
+    /// `f(&v0, v1) -> I64`: borrows `v0`, reads its field, passes the field and `v0` on
+    /// borrowed, and takes `v1` and gives it up. `insts` come before the return.
+    fn lending(insts: Vec<Inst>, end: End, kinds: Vec<Kind>) -> Func {
+        let mut f = func(&[0, 1], I64, kinds, vec![block(&[], insts, end)]);
+        f.borrows = crate::tir::Borrows::NONE.with(0);
+        f
+    }
+
+    fn call(args: &[u32], borrows: &[usize]) -> Op {
+        Op::Call {
+            func: 0,
+            args: args.iter().map(|&a| Val(a)).collect(),
+            borrows: (borrows.iter()).fold(crate::tir::Borrows::NONE, |b, &i| b.with(i)),
+        }
+    }
+
+    /// Reads a field of the borrowed parameter `v0`, passes `v0` and the field on borrowed,
+    /// and drops `v1`.
+    fn lending_good() -> Func {
+        lending(
+            vec![
+                inst(
+                    Some(2),
+                    Op::Borrow {
+                        holder: Val(0),
+                        part: Part::Field(0),
+                    },
+                ),
+                inst(Some(3), call(&[0, 2], &[0, 1])),
+                inst(None, Op::Drop { a: Val(1) }),
+            ],
+            End::Return(Val(3)),
+            vec![VALUE, VALUE, VALUE, I64],
+        )
+    }
+
+    #[test]
+    fn a_function_that_only_reads_and_lends_its_borrowed_parameter_passes() {
+        assert_eq!(verify(&lending_good()), Ok(()));
+    }
+
+    #[test]
+    fn a_borrowed_parameter_that_is_returned_stored_passed_where_it_is_taken_or_dropped_fails() {
+        let kinds = vec![VALUE, VALUE, VALUE];
+        let given_up = |op: Op| {
+            lending(
+                vec![inst(Some(2), op), inst(None, Op::Drop { a: Val(1) })],
+                End::Return(Val(2)),
+                kinds.clone(),
+            )
+        };
+        let mut returned = lending(
+            vec![inst(None, Op::Drop { a: Val(1) })],
+            End::Return(Val(0)),
+            vec![VALUE, VALUE],
+        );
+        returned.ret = VALUE;
+        fails(&returned, "borrowed value v0 is passed on by the end of b0");
+        let mut stored = given_up(Op::MakeList {
+            items: vec![Val(0)],
+        });
+        stored.ret = VALUE;
+        fails(
+            &stored,
+            "v0 is used by an instruction that may keep or change it",
+        );
+        let mut passed = given_up(call(&[0], &[]));
+        passed.ret = VALUE;
+        fails(
+            &passed,
+            "v0 is used by an instruction that may keep or change it",
+        );
+        let dropped = lending(
+            vec![
+                inst(None, Op::Drop { a: Val(0) }),
+                inst(None, Op::Drop { a: Val(1) }),
+                inst(Some(2), Op::Const(Const::Int(1))),
+            ],
+            End::Return(Val(2)),
+            vec![VALUE, VALUE, I64],
+        );
+        fails(
+            &dropped,
+            "v0 is used by an instruction that may keep or change it",
+        );
+        // A borrowed parameter that is not an owned value.
+        let mut number = good();
+        number.borrows = crate::tir::Borrows::NONE.with(0);
+        fails(&number, "borrows parameter 0, which is not an owned value");
+    }
+
+    #[test]
+    fn a_call_that_lends_a_value_and_takes_it_or_its_root_fails() {
+        // `v1` passed borrowed and taken by the same call.
+        let both = lending(
+            vec![inst(Some(2), call(&[1, 1], &[0]))],
+            End::Return(Val(2)),
+            vec![VALUE, VALUE, I64],
+        );
+        fails(&both, "a call passes v1 borrowed and takes v1");
+        // `v2`, borrowed from `v1`, passed borrowed by a call that takes `v1` at an
+        // earlier position.
+        let root = lending(
+            vec![
+                inst(
+                    Some(2),
+                    Op::Borrow {
+                        holder: Val(1),
+                        part: Part::Field(0),
+                    },
+                ),
+                inst(Some(3), call(&[1, 2], &[1])),
+            ],
+            End::Return(Val(3)),
+            vec![VALUE, VALUE, VALUE, I64],
+        );
+        fails(
+            &root,
+            "a call passes v2 borrowed and takes v1, which it is borrowed from",
+        );
+        // A call that passes a number borrowed.
+        let mut number = lending_good();
+        number.kinds[3] = I64;
+        number.blocks[0].insts[1] = inst(Some(3), call(&[0, 3], &[1]));
+        fails(
+            &number,
+            "a call passes borrowed an argument that is not an owned value",
+        );
+        // An owned argument given up before the call that lends it.
+        let gone = lending(
+            vec![
+                inst(None, Op::Drop { a: Val(1) }),
+                inst(Some(2), call(&[1], &[0])),
+            ],
+            End::Return(Val(2)),
+            vec![VALUE, VALUE, I64],
+        );
+        fails(&gone, "v1 is used after it is given up");
     }
 }

@@ -3,8 +3,9 @@
 //! call has one too.
 //!
 //! A function's own typed form is kept with its bytecode and dropped under the same
-//! rule. A caller's typed form is not dropped when only a callee's body changes, so the
-//! answer for a whole call graph is not kept on the definition. The workspace keeps it
+//! rule, and when an answer of `lend` it follows is dropped. A caller's typed form follows
+//! only its callees' signatures and the parameters they borrow, so the answer for a whole
+//! call graph is not kept on the definition. The workspace keeps it
 //! in `Answers`, and every run and every thread shares it. The code of the typed
 //! interpreter and machine code are kept per function, not per graph (`run::Programs`,
 //! `native::CodeStore`), under a rule of their own. The rule that keeps an answer right: an
@@ -485,29 +486,45 @@ fn reach<'w>(
         out.push(f);
     }
     for f in &out {
-        check_calls(ws, f);
+        check_calls(ws, f, &f.lambdas);
         for l in &f.lambdas {
-            check_calls(ws, l);
+            check_calls(ws, l, &f.lambdas);
         }
     }
     if let Root::Tests(_, t) = root {
         for p in t.parts() {
-            check_calls(ws, p);
+            check_calls(ws, p, &t.owner.lambdas);
         }
     }
     Ok(out)
 }
 
-/// Panics when a call in `f` does not match its callee's typed form or signature: the
-/// caller's form is dropped whenever a callee's signature changes, so a mismatch is a
+/// Panics when a call in `f`, whose definition's function values are `lambdas`, does not
+/// match its callee's typed form or signature, or passes borrowed other arguments than
+/// the callee borrows (`Func::borrows`): the caller's form is dropped whenever a callee's
+/// signature changes or an answer it follows is dropped (`lend`), so a mismatch is a
 /// compiler bug.
-fn check_calls(ws: &Workspace, f: &Func) {
+fn check_calls(ws: &Workspace, f: &Func, lambdas: &[Func]) {
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
         if let Op::CallExtern { func, args, .. } = &inst.op {
             check_extern(ws, f, *func, args, inst.dst);
             continue;
         }
-        let Op::Call { func, args, .. } = &inst.op else {
+        if let Op::CallLambda { index, borrows, .. } = &inst.op {
+            let callee = &lambdas[*index as usize];
+            assert_eq!(
+                *borrows, callee.borrows,
+                "the typed form of `{}` passes borrowed other arguments than `{}` borrows",
+                f.name, callee.name
+            );
+            continue;
+        }
+        let Op::Call {
+            func,
+            args,
+            borrows,
+        } = &inst.op
+        else {
             continue;
         };
         let Ok(callee) = ws.typed(*func) else {
@@ -522,6 +539,11 @@ fn check_calls(ws: &Workspace, f: &Func) {
             f.name,
             callee.name,
             callee.ret
+        );
+        assert_eq!(
+            *borrows, callee.borrows,
+            "the typed form of `{}` passes borrowed other arguments than `{}` borrows",
+            f.name, callee.name
         );
     }
 }
