@@ -330,7 +330,6 @@ fn reads_of(ws: &Workspace, name: &str) -> (usize, usize, String) {
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn the_printed_form_shows_which_reads_are_borrowed_and_which_keep_their_copy() {
     let ws = workspace(&[("t.rift", READS)]);
     let expected: [(&str, usize, usize); 16] = [
@@ -355,10 +354,15 @@ fn the_printed_form_shows_which_reads_are_borrowed_and_which_keep_their_copy() {
         let (b, c, form) = reads_of(&ws, name);
         assert_eq!((b, c), (borrowed, copied), "t.{name}:\n{form}");
     }
+    // `list_update` at the last use of its list takes the list itself: no copy of it is
+    // made and given up at once.
+    for name in ["bump", "keep_after_update"] {
+        let (_, _, form) = reads_of(&ws, name);
+        assert!(!form.contains("= dup "), "t.{name}:\n{form}");
+    }
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn borrowed_and_kept_reads_print_the_same_in_every_mode_and_a_kept_read_sees_the_old_value() {
     let ws = workspace(&[("t.rift", READS)]);
     let o = agree_in_every_mode(&ws, None, "reads");
@@ -367,7 +371,6 @@ fn borrowed_and_kept_reads_print_the_same_in_every_mode_and_a_kept_read_sees_the
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn every_step_limit_from_1_to_300_agrees_on_borrowed_and_kept_reads() {
     let ws = workspace(&[("t.rift", READS)]);
     let mut stopped = 0;
@@ -433,7 +436,6 @@ effects { io }
 "#;
 
 #[test]
-#[ignore = "plan 063"]
 fn a_stop_between_a_borrowed_read_and_its_last_use_agrees_and_leaks_nothing() {
     for src in [STOPS, STOPS_OUT_OF_RANGE] {
         let ws = workspace(&[("t.rift", src)]);
@@ -451,7 +453,6 @@ fn a_stop_between_a_borrowed_read_and_its_last_use_agrees_and_leaks_nothing() {
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn borrowed_and_kept_reads_leak_nothing_at_any_step_limit() {
     let ws = workspace(&[("t.rift", READS)]);
     for mode in MODES {
@@ -539,7 +540,6 @@ fn many_result(n: i64) -> i64 {
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn a_million_borrowed_reads_leave_the_counts_where_they_started() {
     let ws = workspace(&[("t.rift", MANY)]);
     let reads = ws.lookup("t", "reads").unwrap();
@@ -562,7 +562,6 @@ fn a_million_borrowed_reads_leave_the_counts_where_they_started() {
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn two_threads_that_borrow_from_a_shared_list_and_record_agree_with_one_thread() {
     let ws = workspace(&[("t.rift", MANY), ("u.rift", READS_ON_SHARED)]);
     let reads = ws.lookup("t", "reads").unwrap();
@@ -805,7 +804,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn generated_programs_that_read_and_then_write_a_holder_agree_in_tir_and_typed_mode() {
     let m = Modes {
         base: Native::Tir,
@@ -837,7 +835,6 @@ fn generated_programs_that_read_and_then_write_a_holder_agree_in_tir_and_typed_m
 }
 
 #[test]
-#[ignore = "plan 063"]
 fn generated_programs_that_read_and_then_write_a_holder_agree_with_bytecode() {
     let mut rng = Rng(SEED ^ 0x63);
     for n in 0..2000 {

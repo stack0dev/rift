@@ -4098,7 +4098,6 @@ function fib(n: I64) -> I64 {
     /// the take left. The step loop holds the pair loop and the loop that moves the
     /// bodies, whose put has one more.
     #[test]
-    #[ignore = "plan 063"]
     fn the_loops_of_nbody_add_no_reference_and_give_up_none_but_the_puts() {
         let path = format!("{}/bench/lang/rift/nbody.rift", env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(&path).unwrap();

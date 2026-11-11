@@ -14,6 +14,10 @@
 //!   `Dup`. When a branch's side needs either, the side gets a new block for them.
 //! - Nothing is dropped on the way to a block that only stops the program
 //!   (`End::Stop`): the stop drops the frame's owned values.
+//! - A `Dup` of a value that is not used after it, which the rules above follow with a
+//!   `Drop` of the value, is no copy: the value moves to the uses of the copy, and both
+//!   go (`moves`). Lowering writes such a `Dup` for `list_update` and `map_update`, so
+//!   the list or map their take writes in place has no other name.
 //! - A borrowed value (`Op::Borrow`) is neither copied nor dropped: the frame owns no
 //!   reference to it. Each use of it counts as a borrow of its root, in the live values
 //!   too (`liveness_with_roots`), so the rules above give up the root only after the
@@ -50,6 +54,84 @@ pub fn insert(func: &mut Func) {
         let rebuilt = rewrite_block(func, block, &entry_params, live_out, &roots);
         func.blocks[b] = rebuilt;
         rewrite_edges(func, b, &live, &roots);
+    }
+    moves(func);
+}
+
+/// Removes each `d = dup a` that is followed at once by `drop a`: `a` is not used after
+/// the copy, so the uses of `d` use `a` itself, and the reference the pair adds and gives
+/// up is never made. Then numbers the values again without the ones removed (`compact`).
+fn moves(func: &mut Func) {
+    let mut moved: Vec<Option<Val>> = vec![None; func.kinds.len()];
+    let mut any = false;
+    for b in &mut func.blocks {
+        let mut i = 0;
+        while i + 1 < b.insts.len() {
+            match (&b.insts[i].op, b.insts[i].dst, &b.insts[i + 1].op) {
+                (Op::Dup { a }, Some(d), Op::Drop { a: dropped }) if a == dropped => {
+                    moved[d.0 as usize] = Some(*a);
+                    b.insts.drain(i..i + 2);
+                    any = true;
+                }
+                _ => i += 1,
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    // A copy of a copy that moved moves to the first value.
+    let to = |mut v: Val| {
+        while let Some(a) = moved[v.0 as usize] {
+            v = a;
+        }
+        v
+    };
+    for b in &mut func.blocks {
+        for inst in &mut b.insts {
+            inst.op.each_operand_mut(|v| *v = to(*v));
+        }
+        b.end.each_operand_mut(|v| *v = to(*v));
+    }
+    compact(func);
+}
+
+/// Numbers the values of `func` again, in their order, without the values that nothing
+/// defines.
+fn compact(func: &mut Func) {
+    let n = func.kinds.len();
+    let mut defined = vec![false; n];
+    for &p in &func.params {
+        defined[p.0 as usize] = true;
+    }
+    for b in &func.blocks {
+        for &p in &b.params {
+            defined[p.0 as usize] = true;
+        }
+        for d in b.insts.iter().filter_map(|i| i.dst) {
+            defined[d.0 as usize] = true;
+        }
+    }
+    let mut number = vec![Val(u32::MAX); n];
+    let mut kinds = Vec::with_capacity(n);
+    for (i, &k) in func.kinds.iter().enumerate() {
+        if defined[i] {
+            number[i] = Val(kinds.len() as u32);
+            kinds.push(k);
+        }
+    }
+    func.kinds = kinds;
+    let new = |v: &mut Val| *v = number[v.0 as usize];
+    func.params.iter_mut().for_each(new);
+    for b in &mut func.blocks {
+        b.params.iter_mut().for_each(new);
+        for inst in &mut b.insts {
+            if let Some(d) = &mut inst.dst {
+                new(d);
+            }
+            inst.op.each_operand_mut(new);
+        }
+        b.end.each_operand_mut(new);
     }
 }
 

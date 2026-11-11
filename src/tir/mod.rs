@@ -775,6 +775,92 @@ impl Op {
 }
 
 impl Op {
+    /// Calls `f` with each operand of the instruction, in the order of `each_operand`, to
+    /// change it.
+    pub fn each_operand_mut(&mut self, mut f: impl FnMut(&mut Val)) {
+        match self {
+            Op::Const(_)
+            | Op::ConstValue(_)
+            | Op::FuncRef(_)
+            | Op::Step
+            | Op::Enter
+            | Op::Leave => {}
+            Op::IntArith { a, b, .. }
+            | Op::F64Arith { a, b, .. }
+            | Op::Compare { a, b, .. }
+            | Op::Concat { a, b }
+            | Op::CompareText { a, b, .. }
+            | Op::CompareValue { a, b, .. } => {
+                f(a);
+                f(b);
+            }
+            Op::IntNeg { a, .. }
+            | Op::F64Neg { a }
+            | Op::Not { a }
+            | Op::Dup { a }
+            | Op::Box { a }
+            | Op::TagIs { a, .. }
+            | Op::Payload { a, .. }
+            | Op::PayloadNumber { a, .. }
+            | Op::ErrMade { a }
+            | Op::ErrPassed { a }
+            | Op::Field { record: a, .. }
+            | Op::FieldNumber { record: a, .. }
+            | Op::TakeField { record: a, .. }
+            | Op::Check { cond: a, .. }
+            | Op::ListLen { list: a }
+            | Op::Drop { a }
+            | Op::Unbox { a, .. } => f(a),
+            Op::Borrow { holder, part } => {
+                f(holder);
+                if let Part::Element(index) = part {
+                    f(index);
+                }
+            }
+            Op::Index { list, index }
+            | Op::ListGet { list, index }
+            | Op::ListTakeAt { list, index } => {
+                f(list);
+                f(index);
+            }
+            Op::ListSet { list, index, value } | Op::ListPutAt { list, index, value } => {
+                f(list);
+                f(index);
+                f(value);
+            }
+            Op::ListPush { list, value } => {
+                f(list);
+                f(value);
+            }
+            Op::Call { args, .. }
+            | Op::CallLambda { args, .. }
+            | Op::CallBuiltin { args, .. }
+            | Op::CallExtern { args, .. }
+            | Op::MakeList { items: args }
+            | Op::MakeRecord { fields: args }
+            | Op::MakeVariant { values: args, .. }
+            | Op::MakeClosure { captures: args, .. } => args.iter_mut().for_each(f),
+            Op::UpdateRecord { base, values, .. } => {
+                f(base);
+                values.iter_mut().for_each(f);
+            }
+            Op::CallValue { f: func, args } => {
+                f(func);
+                args.iter_mut().for_each(f);
+            }
+            Op::MapTakeAt { map, key, default } => {
+                f(map);
+                f(key);
+                f(default);
+            }
+            Op::MapPutAt { map, key, value } => {
+                f(map);
+                f(key);
+                f(value);
+            }
+        }
+    }
+
     /// Whether the instruction may read a borrowed value (see the borrow rule): it reads
     /// each of its owned operands and writes none, and keeps no reference to one. The
     /// reads of a part of a value, the reads of a list, and the text and value
@@ -830,6 +916,24 @@ impl End {
         let mut out = Vec::new();
         self.each_operand(|v, how| out.push((v, how)));
         out
+    }
+
+    /// Calls `f` with each operand of the end, in the order of `each_operand`, to change
+    /// it.
+    pub fn each_operand_mut(&mut self, mut f: impl FnMut(&mut Val)) {
+        match self {
+            End::Branch { cond, .. } => f(cond),
+            End::Return(v) => f(v),
+            End::Jump(_) | End::Stop { .. } => {}
+        }
+        match self {
+            End::Jump(t) => t.args.iter_mut().for_each(f),
+            End::Branch { then, els, .. } => {
+                then.args.iter_mut().for_each(&mut f);
+                els.args.iter_mut().for_each(f);
+            }
+            End::Return(_) | End::Stop { .. } => {}
+        }
     }
 
     /// Calls `f` with each entry of the ownership table of the end (`operands`), in
