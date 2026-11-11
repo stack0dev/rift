@@ -43,7 +43,7 @@ use crate::span::Span;
 use crate::store::Workspace;
 use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
 use crate::tir::{Builtin, Func, Kind};
-use crate::value::{Callee, Func as FuncValue, Key, Value, layout};
+use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value, layout};
 use crate::vm::{
     self, ErrorPath, Extern, MAX_FRAMES, Param, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES, ValueTarget,
 };
@@ -229,6 +229,9 @@ pub enum SiteKind {
     CallValue,
     /// `ListTakeAt`, which stops when the index is outside the list.
     ListTakeAt,
+    /// `Wait`, which stops when the task's call stopped. Its runtime function records the
+    /// stop.
+    Wait,
 }
 
 /// The error that stopped the program in machine code, and its frames, innermost first.
@@ -290,6 +293,27 @@ impl Stopped {
         }
         let dropped = self.count - self.first.len() - self.last.len();
         self.last[i - self.first.len() - dropped]
+    }
+
+    /// The trap that reports this stop.
+    fn trap(&self) -> vm::Trap {
+        let spawns = self.spawns.iter().copied();
+        vm::shortened_trap(self.message.clone(), self.count, |i| self.frame(i), spawns)
+    }
+
+    /// The stop of a `wait` for the task that failed with `trap`: the task's frames and
+    /// the line of its spawn first, to which the frames of the waiting function are added.
+    fn of_trap(trap: &vm::Trap) -> Stopped {
+        let mut stop = Stopped::new(trap.message.clone(), false);
+        for (k, &frame) in trap.frames.iter().enumerate() {
+            // The frames the trap left out come between its innermost and outermost.
+            if k == TRAP_INNER_FRAMES {
+                stop.count += trap.omitted;
+            }
+            stop.push(frame);
+        }
+        stop.spawns = trap.spawn_lines().collect();
+        stop
     }
 }
 
@@ -370,7 +394,8 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 | SiteKind::ListSet
                 | SiteKind::ErrPath
                 | SiteKind::CallValue
-                | SiteKind::ListTakeAt => {
+                | SiteKind::ListTakeAt
+                | SiteKind::Wait => {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
             };
@@ -602,6 +627,75 @@ unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`.
     let done = unsafe { with_context(raw, |_| drop(at.take())) };
     done.is_none() as u64
+}
+
+/// Takes the result of the call of a `spawn` out of `at` and writes a task that holds it
+/// there. Returns 0, or 1 after a panic.
+unsafe extern "C" fn rt_spawned(raw: *mut RawContext, at: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `at` is the slot the call wrote its result to, a `Value`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let result = at.take();
+            at.put(Value::Task(Task::done(result)));
+        })
+    };
+    done.is_none() as u64
+}
+
+/// After the call of the `spawn` at `site` returned with the stop flag set: when a
+/// run-time error stopped it, takes the error and its frames out of the context, adds the
+/// frame of `site` as the line of the spawn, writes a task that holds them to `out`, and
+/// returns 0; the code then clears the stop flag and goes on. Returns 1, with the stop as
+/// it was, when the run is out of steps or a runtime function panicked: the code goes on
+/// stopping.
+unsafe extern "C" fn rt_spawn_failed(raw: *mut RawContext, site: u64, out: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `out` is a slot of the frame that holds `Unit`.
+    let r = unsafe {
+        with_context(raw, |cx| {
+            let held =
+                cx.rust.panic.is_none() && cx.rust.stop.as_ref().is_some_and(|s| !s.past_limit);
+            if !held {
+                return 1;
+            }
+            let mut stop = cx.rust.stop.take().expect("the call stopped");
+            let s = cx.rust.tables.site(site);
+            stop.spawns.push(stop.count);
+            stop.push((s.func, s.span));
+            out.put(Value::Task(Task::failed(stop.trap())));
+            0
+        })
+    };
+    r.unwrap_or(1)
+}
+
+/// `wait` at `site` for the task in `task`, which the code keeps: writes a copy of its
+/// result to `out` and returns 0. For a task whose call stopped with a run-time error,
+/// records that error, with the task's frames and the line of its spawn before the frame
+/// of `site`, and returns 1, as after a panic.
+unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `task` is an owned or a borrowed slot of the frame that
+    // holds the task, and `out` another slot of the frame, which holds `Unit`.
+    let r = unsafe {
+        with_context(raw, |cx| {
+            let Value::Task(t) = task.borrow() else {
+                panic!("waited for a value that is not a task; the checker should prevent this");
+            };
+            match t.outcome() {
+                Some(Outcome::Done(v)) => {
+                    out.put(v.clone());
+                    0
+                }
+                Some(Outcome::Failed(trap)) => {
+                    let mut stop = Stopped::of_trap(trap);
+                    stop.push_site(cx.rust.tables.site(site));
+                    cx.rust.stop = Some(stop);
+                    1
+                }
+                None => panic!("a task had not finished; a task runs to its end at its `spawn`"),
+            }
+        })
+    };
+    r.unwrap_or(1)
 }
 
 /// Writes a copy of constant `index` (`Tables::value`) to `out`. Returns 0, or 1
@@ -1908,6 +2002,18 @@ pub fn dup_address() -> u64 {
 
 pub fn drop_address() -> u64 {
     rt_drop as *const () as u64
+}
+
+pub fn spawned_address() -> u64 {
+    rt_spawned as *const () as u64
+}
+
+pub fn spawn_failed_address() -> u64 {
+    rt_spawn_failed as *const () as u64
+}
+
+pub fn wait_address() -> u64 {
+    rt_wait as *const () as u64
 }
 
 pub fn drop_slots_address() -> u64 {

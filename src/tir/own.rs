@@ -366,6 +366,7 @@ fn replace_take(op: &mut Op, v: Val, copy: Val) {
                 .map(|(_, a)| a)
         }
         Op::CallBuiltin { args, .. }
+        | Op::Spawn { args, .. }
         | Op::MakeList { items: args }
         | Op::MakeRecord { fields: args }
         | Op::MakeVariant { values: args, .. } => args.iter_mut().find(|a| **a == v),

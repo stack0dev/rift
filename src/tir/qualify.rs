@@ -524,6 +524,23 @@ fn check_calls(ws: &Workspace, f: &Func, lambdas: &[Func]) {
             );
             continue;
         }
+        if let Op::Spawn { func, args, ret } = &inst.op {
+            let Ok(callee) = ws.typed(*func) else {
+                continue;
+            };
+            let given: Vec<_> = args.iter().map(|&a| f.kind(a)).collect();
+            let taken: Vec<_> = callee.params.iter().map(|&p| callee.kind(p)).collect();
+            assert!(
+                given == taken
+                    && *ret == callee.ret
+                    && inst.dst.map(|d| f.kind(d)) == Some(Kind::Value),
+                "the typed form of `{}` spawns `{}` with {given:?} for {ret:?}, but it takes {taken:?} and returns {:?}",
+                f.name,
+                callee.name,
+                callee.ret
+            );
+            continue;
+        }
         if let Op::CallLambda { index, borrows, .. } = &inst.op {
             let callee = &lambdas[*index as usize];
             assert_eq!(

@@ -820,6 +820,11 @@ struct Frame {
     /// The offset of the word that keeps the address for an owned result, when the
     /// function returns one.
     result: Option<u32>,
+    /// The offset of the word that keeps the calls left (`x21`) during the call of a
+    /// `spawn`, when the function has one: a stop in the call can leave fewer (an
+    /// `Enter` whose `Leave` does not run), and a task that holds the error puts them
+    /// back.
+    calls: Option<u32>,
     /// The bytes from `sp` to the saved registers, a multiple of 16.
     room: u32,
 }
@@ -839,6 +844,8 @@ impl Frame {
             .flat_map(|b| &b.insts)
             .map(|i| match &i.op {
                 Op::CallExtern { args, .. } => args.len().max(1),
+                // A result the form holds as a number comes boxed there.
+                Op::Wait { .. } => 1,
                 // The slow path boxes the element there.
                 Op::ListSet { .. } | Op::ListPush { .. } => 1,
                 Op::MakeList { items: values }
@@ -859,7 +866,14 @@ impl Frame {
         let all = slots.checked_add(asg.borrowed)?;
         let end = region.checked_add(all.checked_mul(layout::SIZE as u32)?)?;
         let result = (f.ret == Kind::Value).then_some(end);
-        let room = if result.is_some() { end + 16 } else { end };
+        let spawns =
+            (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::Spawn { .. }));
+        let mut room = end + if result.is_some() { 8 } else { 0 };
+        let calls = spawns.then(|| {
+            room += 8;
+            room - 8
+        });
+        let room = room.next_multiple_of(16);
         // The last word of the frame is within reach of `ldr` and `str`.
         if room / 8 >= INDEX_LIMIT {
             return None;
@@ -872,6 +886,7 @@ impl Frame {
             slots,
             borrowed: asg.borrowed,
             result,
+            calls,
             room,
         })
     }
@@ -1124,6 +1139,17 @@ enum Cold {
     Stop { site: u64, operands: Vec<Val> },
     /// A callee stopped: calls `rt_frame` for the site.
     Frame { site: u64 },
+    /// The call of a `spawn` at `site` returned with the stop flag set: calls
+    /// `rt_spawn_failed` with the task's slot at `to`; when it made the task of a
+    /// run-time error, clears the flag, loads the calls left from the frame's word at
+    /// `calls`, and goes back to `back`, else goes on stopping at `unwind`.
+    SpawnFailed {
+        site: u64,
+        to: u32,
+        calls: u32,
+        unwind: Label,
+        back: Label,
+    },
     /// A runtime function recorded the stop already.
     Stopped,
     /// A reference count went above `isize::MAX`: calls `rt_count_overflow`, which stops
@@ -1899,6 +1925,24 @@ impl<'g> FnGen<'g> {
                 self.call_runtime(typed_rt::frame_address(), site);
                 self.drop_frame();
             }
+            Cold::SpawnFailed {
+                site,
+                to,
+                calls,
+                unwind,
+                back,
+            } => {
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), to);
+                self.a.mov_imm(TARGET, typed_rt::spawn_failed_address());
+                self.a.blr(TARGET);
+                self.a.cbnz(X(0), unwind);
+                self.a.movz(STOP, 0, 0);
+                self.a.ldr_x(CALLS, SP, calls / 8);
+                self.a.b(back);
+                return;
+            }
             Cold::Stopped => {
                 self.drop_frame();
                 self.a.movz(STOP, 1, 0);
@@ -2172,6 +2216,8 @@ impl<'g> FnGen<'g> {
             }
             // The start and the end of a function value's body lowered in place of its
             // call: the nesting check and the count of `call`, without the call.
+            Op::Spawn { func, args, ret } => self.spawn(span, out(), *func, args, *ret),
+            Op::Wait { task } => self.wait(span, out(), *task),
             Op::Enter => {
                 let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
                 self.a.cbz(CALLS, nesting);
@@ -3648,6 +3694,116 @@ impl<'g> FnGen<'g> {
         }
     }
 
+    /// `spawn` at `span` of `func` with `args`, which defines the task `v`; the callee's
+    /// result has kind `ret`. The call is the call of `Op::Call`, with the calls left kept
+    /// in the frame's word first. The callee writes an owned result to the task's slot, and
+    /// a number, `Bool`, or `Unit` result is boxed there; `rt_spawned` turns it into the
+    /// task. When the call returns with the stop flag set, `rt_spawn_failed` makes the task
+    /// of a run-time error, and the code clears the flag and puts the calls left back; for
+    /// the step limit or a panic it gives the stop back, and the frame stops as after any
+    /// call. Either way the call took every argument: the callee empties the slot of each
+    /// it takes, and the slot of each it borrows is given up after the call.
+    fn spawn(&mut self, span: crate::span::Span, v: Val, func: SymbolId, args: &[Val], ret: Kind) {
+        let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
+        self.a.cbz(CALLS, nesting);
+        let calls = self
+            .frame
+            .calls
+            .expect("a function with a spawn keeps the calls left");
+        self.a.str_x(CALLS, SP, calls / 8);
+        self.a.sub_imm(CALLS, CALLS, 1);
+        let kinds: Vec<Kind> = args.iter().map(|&a| self.f.kind(a)).collect();
+        let mut moves = Vec::new();
+        let mut addresses = Vec::new();
+        for (&a, reg) in args.iter().zip(arg_regs(&kinds)) {
+            match (reg, self.loc(a)) {
+                (Some(Loc::X(r)), Some(Loc::Owned(_))) => addresses.push((X(r), self.owned(a))),
+                (_, Some(Loc::Borrowed(_))) => {
+                    unreachable!("`verify` rejects a spawn that takes a borrowed value")
+                }
+                (Some(reg), Some(place)) => moves.push((place, reg)),
+                (None, _) => {}
+                (Some(_), None) => unreachable!("a value that is not Unit has a place"),
+            }
+        }
+        regs::emit_all(self.a, &moves);
+        // After the moves, which may read the registers these write.
+        for (r, at) in addresses {
+            self.address(r, at);
+        }
+        let to = self.owned(v);
+        if ret == Kind::Value {
+            self.address(RESULT, to);
+        }
+        self.link.call(self.a, func);
+        self.a.add_imm(CALLS, CALLS, 1);
+        let site = self.site(span, SiteKind::Frame);
+        let (failed, unwind, given_up) = (self.a.label(), self.a.label(), self.a.label());
+        self.cold.push((
+            failed,
+            Cold::SpawnFailed {
+                site,
+                to,
+                calls,
+                unwind,
+                back: given_up,
+            },
+        ));
+        self.cold.push((unwind, Cold::Frame { site }));
+        self.a.cbnz(STOP, failed);
+        // The slot holds `Unit`, or the owned result.
+        let tag_word = to / 8 + TAG_WORD;
+        match ret {
+            Kind::Int(_) => {
+                self.a.movz(T0, layout::TAG_INT as u16, 0);
+                self.a.str_x(T0, SP, tag_word);
+                self.a.str_x(X(0), SP, to / 8 + PAYLOAD_WORD);
+            }
+            Kind::F64 => {
+                self.a.movz(T0, layout::TAG_F64 as u16, 0);
+                self.a.str_x(T0, SP, tag_word);
+                self.a.str_d(D(0), SP, to / 8 + PAYLOAD_WORD);
+            }
+            Kind::Bool => {
+                self.a.movz(T0, layout::TAG_BOOL as u16, 0);
+                self.a.orr_lsl(T0, T0, X(0), BOOL_SHIFT);
+                self.a.str_x(T0, SP, tag_word);
+            }
+            Kind::Unit | Kind::Value => {}
+        }
+        self.call_with_slots(&[to], typed_rt::spawned_address());
+        self.a.bind(given_up);
+        for &a in args {
+            if self.f.kind(a) == Kind::Value {
+                let at = self.owned(a);
+                let slow = self.a.label();
+                self.count_down(at, slow);
+                self.slow_call(slow, typed_rt::drop_address(), vec![Arg::Slot(at)]);
+            }
+        }
+    }
+
+    /// `wait` at `span` for the task `task`, which defines `v`: `rt_wait` writes a copy of
+    /// the result to `v`'s slot, or to the argument area's first slot for a result the
+    /// form holds as a number, which is unboxed from there, or stops.
+    fn wait(&mut self, span: crate::span::Span, v: Val, task: Val) {
+        let site = self.site(span, SiteKind::Wait);
+        let kind = self.f.kind(v);
+        let to = match kind {
+            Kind::Value => self.owned(v),
+            _ => self.frame.slot(0),
+        };
+        let from = self.owned(task);
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        self.address(X(2), from);
+        self.address(X(3), to);
+        self.call_status(typed_rt::wait_address());
+        if kind != Kind::Value {
+            self.unbox_value(to, v, kind);
+        }
+    }
+
     fn builtin(&mut self, span: crate::span::Span, v: Val, builtin: Builtin, arg: Val) {
         match builtin {
             Builtin::IntOfF64 => {
@@ -3903,6 +4059,9 @@ function fib(n: I64) -> I64 {
             (dup_address(), "dup"),
             (drop_address(), "drop"),
             (drop_slots_address(), "drop_slots"),
+            (spawned_address(), "spawned"),
+            (spawn_failed_address(), "spawn_failed"),
+            (wait_address(), "wait"),
             (compare_value_address(), "compare_value"),
             (make_record_address(), "make_record"),
             (field_address(), "field"),
@@ -4125,6 +4284,9 @@ function fib(n: I64) -> I64 {
             (dup_address(), "dup"),
             (drop_address(), "drop"),
             (drop_slots_address(), "drop_slots"),
+            (spawned_address(), "spawned"),
+            (spawn_failed_address(), "spawn_failed"),
+            (wait_address(), "wait"),
             (stop_address(), "stop"),
             (frame_address(), "frame"),
             (int_of_f64_address(), "int_of_f64"),

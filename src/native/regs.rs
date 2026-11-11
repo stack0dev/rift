@@ -85,7 +85,8 @@ const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 /// `TagIs`, a case with no values, `FieldNumber`, `PayloadNumber`, and `ListLen` are
 /// inline; in a debug build `ListLen` calls a check, and the others call checks that
 /// keep every register (`debug_check` in `typed.rs`). Every instruction on function
-/// values, and the take and put instructions of `map_update`, call the runtime.
+/// values and tasks, and the take and put instructions of `map_update`, call the
+/// runtime, and `Spawn` calls the task's function.
 fn calls(op: &Op) -> bool {
     if let Op::ListLen { .. } = op {
         return cfg!(debug_assertions);
@@ -135,6 +136,8 @@ fn calls(op: &Op) -> bool {
             | Op::ListPutAt { .. }
             | Op::MapTakeAt { .. }
             | Op::MapPutAt { .. }
+            | Op::Spawn { .. }
+            | Op::Wait { .. }
     )
 }
 

@@ -15,6 +15,7 @@ use common::numbers::{Rng, SEED};
 use common::owned::qualifies;
 use common::{codes, diags, repair_fixes};
 use counting::live;
+use rift::host::LiveHost;
 use rift::store::Workspace;
 use rift::value::{Fields, Value};
 use rift::vm::{self, Native};
@@ -34,7 +35,31 @@ fn agree_in_every_mode(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Ou
             "{mode:?} did not run `main` typed: {what}"
         );
     }
+    if off.result.is_err() {
+        spawn_lines(ws, max_steps, what);
+    }
     off
+}
+
+/// The positions of the lines of a spawn in the call stack of the run of `main` of `ws`
+/// with `max_steps`, which are the same in every mode, or `None` when the run ends
+/// normally.
+fn spawn_lines(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Option<Vec<usize>> {
+    let main = vm::find_entry(ws, None).expect("the program has a main");
+    let runs: Vec<Option<Vec<usize>>> = (MODES.iter())
+        .map(|&native| {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let limits = vm::Limits { max_steps, native };
+            let r = vm::run(ws, main, Vec::new(), &mut host, limits);
+            r.err().map(|t| t.spawns)
+        })
+        .collect();
+    assert!(
+        runs.iter().all(|r| *r == runs[0]),
+        "the lines of a spawn differ at {max_steps:?}: {runs:?}: {what}"
+    );
+    runs[0].clone()
 }
 
 /// Runs `main` of `ws` in `mode` with `max_steps` twice, then twice more, and checks that
@@ -108,7 +133,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore]
 fn every_step_limit_from_1_to_400_agrees_on_spawns_waits_failures_and_loops_in_tasks() {
     let ws = workspace(&[("t.rift", &program(MIXED))]);
     assert_eq!(qualifies(&ws, "main"), Ok(()));
@@ -130,7 +154,6 @@ fn every_step_limit_from_1_to_400_agrees_on_spawns_waits_failures_and_loops_in_t
 }
 
 #[test]
-#[ignore]
 fn no_run_of_the_mixed_program_leaks_at_any_step_limit() {
     let ws = workspace(&[("t.rift", &program(MIXED))]);
     for mode in MODES {
@@ -142,7 +165,6 @@ fn no_run_of_the_mixed_program_leaks_at_any_step_limit() {
 }
 
 #[test]
-#[ignore]
 fn tasks_dropped_unwaited_finished_and_failed_free_what_they_hold() {
     let src = program(
         "type Node = record {
@@ -189,7 +211,6 @@ effects { io }
 }
 
 #[test]
-#[ignore]
 fn the_depth_limit_inside_a_task_is_held_in_the_task_and_shows_at_wait() {
     let src = program(
         "function down(n: I64) -> I64 {
@@ -221,10 +242,10 @@ effects { io }
     assert!(f.omitted > 0);
     let last: Vec<&str> = f.frames[36..].iter().map(|f| f.0.as_str()).collect();
     assert_eq!(last, ["t.down", "t.down", "t.main", "t.main"]);
+    assert_eq!(spawn_lines(&ws, None, "depth"), Some(vec![38]));
 }
 
 #[test]
-#[ignore]
 fn a_spawn_and_its_wait_cost_the_steps_of_the_call_and_one_step() {
     let call = program(
         "function add(a: I64, b: I64) -> I64 {
@@ -254,7 +275,6 @@ function main() -> Unit {
 }
 
 #[test]
-#[ignore]
 fn a_spawn_of_a_parameter_used_again_adds_one_reference_and_the_counts_come_back() {
     let src = program(
         "type P = record {
@@ -296,7 +316,6 @@ const DIVIDE: &str = "function divide(a: I64, b: I64) -> I64 {
 ";
 
 #[test]
-#[ignore]
 fn a_task_type_is_refused_everywhere_but_a_local_a_parameter_and_a_list_element() {
     let refused = [
         // A function's result.
@@ -336,7 +355,6 @@ fn a_task_type_is_refused_everywhere_but_a_local_a_parameter_and_a_list_element(
 }
 
 #[test]
-#[ignore]
 fn a_task_cannot_be_compared_ordered_a_map_key_or_printed() {
     let compared = "function f(a: Task<I64>, b: Task<I64>) -> Bool {\n  return a == b\n}\n";
     assert_eq!(all_codes(compared), ["TYP008"]);
@@ -349,7 +367,6 @@ fn a_task_cannot_be_compared_ordered_a_map_key_or_printed() {
 }
 
 #[test]
-#[ignore]
 fn spawn_refuses_a_function_value_a_constructor_a_prelude_extern_and_a_spread_function() {
     let cases = [
         (
@@ -380,7 +397,6 @@ fn spawn_refuses_a_function_value_a_constructor_a_prelude_extern_and_a_spread_fu
 }
 
 #[test]
-#[ignore]
 fn spawn_needs_the_effects_of_the_function_and_the_repair_adds_them() {
     let src = program(
         "function say(t: Text) -> I64
@@ -409,7 +425,6 @@ function f() -> I64 {
 }
 
 #[test]
-#[ignore]
 fn a_task_that_is_never_waited_is_a_lint_whose_repair_adds_the_wait() {
     for body in [
         "function f() -> I64 {\n  const _ = spawn divide(1, 1)\n  return 0\n}\n",
@@ -439,7 +454,6 @@ fn codes_of(src: &str) -> Vec<&'static str> {
 }
 
 #[test]
-#[ignore]
 fn a_law_and_a_function_value_cannot_take_a_task() {
     let law =
         format!("{DIVIDE}law l(t: Task<I64>) {{\n  return wait<I64>(t) == wait<I64>(t)\n}}\n");
@@ -516,27 +530,50 @@ fn generated_task_program(rng: Rng) -> (String, Rng) {
 }
 
 #[test]
-#[ignore]
 fn generated_programs_that_spawn_and_wait_agree_in_every_mode() {
     let mut rng = Rng(SEED ^ 0x75);
-    let (mut normal, mut failed) = (0, 0);
+    let (mut normal, mut by_limit, mut by_error) = (0, 0, 0);
     for n in 0..2000 {
         let (src, next) = generated_task_program(rng);
         rng = next;
         let ws = workspace(&[("t.rift", &src)]);
-        let o = agree_in_every_mode(&ws, None, &format!("program {n}:\n{src}"));
-        match o.result {
+        // A limit, as in `common::owned`: some loops build long texts.
+        let o = agree_in_every_mode(&ws, Some(5000), &format!("program {n}:\n{src}"));
+        match &o.result {
             Ok(_) => normal += 1,
-            Err(_) => failed += 1,
+            Err(f) if f.message.starts_with("the program ran more than") => by_limit += 1,
+            Err(_) => by_error += 1,
         }
         if n % 10 == 0 {
             let limit = o.steps / 2 + 1;
             agree_in_every_mode(&ws, Some(limit), &format!("program {n} at {limit}:\n{src}"));
         }
     }
-    println!("{normal} programs ended normally, {failed} stopped");
-    assert!(
-        normal > 200 && failed > 200,
-        "{normal} normal, {failed} stopped"
-    );
+    println!("ended normally: {normal}, by the step limit: {by_limit}, by an error: {by_error}");
+    assert!(normal >= 100 && by_limit >= 100 && by_error >= 100);
+}
+
+#[test]
+fn a_task_whose_result_is_100_000_records_deep_drops_on_a_128_kb_stack() {
+    // The counts of live allocations are per thread, so the whole test runs on the small
+    // stack.
+    let freed = std::thread::Builder::new()
+        .stack_size(128 << 10)
+        .spawn(|| {
+            let before = live();
+            let mut chain = Value::Unit;
+            for i in 0..100_000 {
+                chain = Value::Record(Fields::from(vec![Value::Int(i), chain]));
+            }
+            let task = Value::Task(rift::value::Task::done(chain));
+            let shared = task.clone();
+            assert_eq!(task.count(), Some(2));
+            drop(shared);
+            drop(task);
+            live() == before
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(freed, "the task's result was not freed");
 }

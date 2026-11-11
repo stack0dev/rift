@@ -746,6 +746,15 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             Some(d) => Some(kind(d)),
             None => return Err("a call defines no value".into()),
         },
+        // The callee's kinds are checked as a call's are.
+        Op::Spawn { .. } => Some(Kind::Value),
+        Op::Wait { task } => {
+            expect(*task, Kind::Value)?;
+            match dst {
+                Some(d) => Some(kind(d)),
+                None => return Err("a wait defines no value".into()),
+            }
+        }
         Op::ConstValue(i) => {
             if *i as usize >= func.values.len() {
                 return Err(format!("there is no constant value {i}"));

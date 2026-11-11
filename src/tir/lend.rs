@@ -15,7 +15,8 @@
 //! Any other use takes `p` (`Taken`): a return or a jump argument, a value stored in a
 //! list, record, case, or map, a capture of a function value that is made, an update in
 //! place, an argument where the callee takes it (a parameter of a prelude function that
-//! the function takes, a function value, or a parameter the callee takes), and every other use
+//! the function takes, a function value, a parameter the callee takes, or an argument of
+//! `Op::Spawn`, which takes every argument), and every other use
 //! (`Unbox`, `ErrMade`, `ErrPassed`). A parameter at position 64 or above, and every
 //! parameter of a form without code, is taken. Number parameters are not owned values and
 //! have no answer.
@@ -199,7 +200,10 @@ fn reason(op: &Op, how: Use, at: u32) -> Taken {
         }
         Op::MapTakeAt { .. } => Taken::Stored,
         Op::MakeClosure { .. } => Taken::Captured,
-        Op::CallExtern { .. } | Op::CallValue { .. } | Op::CallBuiltin { .. } => Taken::PassedOn,
+        Op::CallExtern { .. }
+        | Op::CallValue { .. }
+        | Op::CallBuiltin { .. }
+        | Op::Spawn { .. } => Taken::PassedOn,
         _ => Taken::Other,
     }
 }

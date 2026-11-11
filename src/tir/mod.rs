@@ -495,6 +495,26 @@ pub enum Op {
     Enter,
     /// The end of such a body, where its `return`s join: counts one call fewer.
     Leave,
+    /// `spawn`: calls the function with a typed form `func` with `args`, as `Call` does,
+    /// and defines a task (`Value::Task`) that holds its result, boxed. A `Step` comes
+    /// before it, and it stops the program when the call would nest too deeply, as `Call`
+    /// does. It takes every argument, also where the callee borrows its parameter: the
+    /// task's call owns its arguments, and gives up the ones the callee borrows when it
+    /// ends. When a run-time error stops the call, the task holds the error and the frames
+    /// of the call, and the program goes on; when the steps run out in the call, the
+    /// program stops.
+    Spawn {
+        func: SymbolId,
+        args: Vec<Val>,
+        /// The kind of the callee's result, which the task holds boxed.
+        ret: Kind,
+    },
+    /// `wait`: defines the result of the task `task`, which it borrows, as a value of its
+    /// own kind (a number unboxed), or stops the program with the task's error, whose call
+    /// stack comes before this instruction's frames.
+    Wait {
+        task: Val,
+    },
     /// The first half of `list_update`: defines the element of `list` at `index`, moved
     /// out, which leaves `Unit` in its place, as the bytecode's `ListTakeAt` does. Stops
     /// the program when the index is outside the list. `list` changes in place when it
@@ -789,6 +809,7 @@ impl Op {
                 }
             }
             Op::CallBuiltin { args, .. }
+            | Op::Spawn { args, .. }
             | Op::MakeList { items: args }
             | Op::MakeRecord { fields: args }
             | Op::MakeVariant { values: args, .. }
@@ -797,6 +818,7 @@ impl Op {
                     f(a, Take);
                 }
             }
+            Op::Wait { task } => f(*task, Borrow),
             Op::UpdateRecord { base, values, .. } => {
                 f(*base, Take);
                 for &a in values {
@@ -868,7 +890,8 @@ impl Op {
             | Op::Check { cond: a, .. }
             | Op::ListLen { list: a }
             | Op::Drop { a }
-            | Op::Unbox { a, .. } => f(a),
+            | Op::Unbox { a, .. }
+            | Op::Wait { task: a } => f(a),
             Op::Borrow { holder, part } => {
                 f(holder);
                 if let Part::Element(index) = part {
@@ -894,6 +917,7 @@ impl Op {
             | Op::CallLambda { args, .. }
             | Op::CallBuiltin { args, .. }
             | Op::CallExtern { args, .. }
+            | Op::Spawn { args, .. }
             | Op::MakeList { items: args }
             | Op::MakeRecord { fields: args }
             | Op::MakeVariant { values: args, .. }
@@ -922,12 +946,13 @@ impl Op {
     /// Whether the instruction may read a borrowed value at an operand it borrows (see the
     /// borrow rule): it reads each such operand and writes none, and keeps no reference to
     /// one. The reads of a part of a value, the reads of a list, the text and value
-    /// comparisons and `Concat`, and the calls, at the positions their callee borrows: a
-    /// function, a function value, or a built-in.
+    /// comparisons and `Concat`, the calls, at the positions their callee borrows: a
+    /// function, a function value, or a built-in, and `Wait`, which copies the result out.
     pub fn reads_borrowed(&self) -> bool {
         matches!(
             self,
             Op::Borrow { .. }
+                | Op::Wait { .. }
                 | Op::Call { .. }
                 | Op::CallLambda { .. }
                 | Op::CallExtern { .. }

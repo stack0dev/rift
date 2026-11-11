@@ -405,8 +405,8 @@ fn shows_sides(t: &Ty) -> bool {
 
 /// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
 /// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, a function
-/// value, a type parameter, or a nominal type over one of those. This is the one list of the owned
-/// types. A generic function has one typed form, so a value of a type parameter is an
+/// value, a task, a type parameter, or a nominal type over one of those. This is the one
+/// list of the owned types. A generic function has one typed form, so a value of a type parameter is an
 /// owned value whatever type a call gives it.
 pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
     match t {
@@ -416,6 +416,7 @@ pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
         | Ty::Option(_)
         | Ty::Result(..)
         | Ty::Fn(_)
+        | Ty::Task(_)
         | Ty::Param(_) => true,
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Record { .. } | Iface::Union { .. }) => true,
@@ -1794,7 +1795,7 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Lambda(l) => self.lambda(id, l, span),
             ExprKind::Try(inner) => self.try_value(*inner, kind, span),
-            ExprKind::Spawn(_) => self.bug("`spawn` has no typed form yet"),
+            ExprKind::Spawn(call) => self.spawn(*call, span),
         }
     }
 
@@ -2168,7 +2169,15 @@ impl<'a> Lowerer<'a> {
             CallKind::MapUpdate { get_or, set } => {
                 return self.map_update(args, get_or, set, span);
             }
-            CallKind::Wait => self.bug("`wait` has no typed form yet"),
+            CallKind::Wait => {
+                let [task] = args else {
+                    // `TYP002`.
+                    self.bug("`wait` with other than one argument");
+                };
+                let task = self.expr(*task);
+                self.emit(Op::Step, None, span);
+                return self.value(Op::Wait { task }, kind, span);
+            }
             CallKind::Body | CallKind::Extern => {}
         }
         if !sig.is_extern {
@@ -2262,6 +2271,43 @@ impl<'a> Lowerer<'a> {
             }
             _ => self.value(op, kind, span),
         }
+    }
+
+    /// `spawn f(args)`, as the bytecode compiles it: the arguments in order, each boxed
+    /// where `f` takes a value of a type parameter, as for a call, then a step and the
+    /// task's call, which defines the task.
+    fn spawn(&mut self, call: ExprId, span: Span) -> Val {
+        let (ExprKind::Call { args, .. }, Res::Call(func)) =
+            (&self.ex(call).kind, &self.ann.res[call.0 as usize])
+        else {
+            self.bug("a `spawn` of a call the checker did not resolve");
+        };
+        let func = *func;
+        let Some(Iface::Function(sig)) = &self.ws.ifaces[func as usize] else {
+            self.bug(format!(
+                "a `spawn` of `{}`, which is not a function",
+                self.ws.qualified_name(func)
+            ));
+        };
+        let mut vals = Vec::with_capacity(args.len());
+        for (&a, (_, t)) in args.iter().zip(&sig.params) {
+            let v = self.expr(a);
+            vals.push(match kind_of(self.ws, t) {
+                Some(Kind::Value) => self.boxed(v, span),
+                _ => v,
+            });
+        }
+        let Some(ret) = kind_of(self.ws, &sig.ret) else {
+            self.bug("a `spawn` of a function whose result has no kind");
+        };
+        self.emit(Op::Step, None, span);
+        self.add_callee(func);
+        let op = Op::Spawn {
+            func,
+            args: vals,
+            ret,
+        };
+        self.value(op, Kind::Value, span)
     }
 
     /// `list_length`, `list_set`, and `list_push` of any list, as their typed

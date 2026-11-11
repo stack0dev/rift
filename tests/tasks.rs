@@ -40,7 +40,31 @@ fn agree_in_every_mode_ws(ws: &Workspace, max_steps: Option<u64>, what: &str) ->
             );
         }
     }
+    if off.result.is_err() {
+        spawn_lines(ws, max_steps, what);
+    }
     off
+}
+
+/// The positions of the lines of a spawn in the call stack of the run of `main` of `ws`
+/// with `max_steps`, which are the same in every mode, or `None` when the run ends
+/// normally.
+fn spawn_lines(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Option<Vec<usize>> {
+    let main = vm::find_entry(ws, None).expect("the program has a main");
+    let runs: Vec<Option<Vec<usize>>> = (MODES.iter())
+        .map(|&native| {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let limits = vm::Limits { max_steps, native };
+            let r = vm::run(ws, main, Vec::new(), &mut host, limits);
+            r.err().map(|t| t.spawns)
+        })
+        .collect();
+    assert!(
+        runs.iter().all(|r| *r == runs[0]),
+        "the lines of a spawn differ at {max_steps:?}: {runs:?}: {what}"
+    );
+    runs[0].clone()
 }
 
 fn agree_in_every_mode(src: &str) -> Outcome {
@@ -78,7 +102,6 @@ const SUM: &str = "function sum(items: List<I64>) -> I64 {
 ";
 
 #[test]
-#[ignore]
 fn two_tasks_sum_two_lists() {
     let src = program(&format!(
         "{SUM}
@@ -99,7 +122,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore]
 fn a_list_of_tasks_is_waited_in_order_and_in_reverse_order() {
     let src = program(
         "function square(n: I64) -> I64 {
@@ -135,7 +157,6 @@ effects { io }
 }
 
 #[test]
-#[ignore]
 fn a_task_that_spawns_and_a_tree_sum_that_spawns_one_side_twelve_deep() {
     let src = program(
         "function inner(n: I64) -> I64 {
@@ -169,7 +190,6 @@ effects { io }
 }
 
 #[test]
-#[ignore]
 fn generic_functions_are_spawned_and_wait_in_a_generic_function() {
     let src = program(
         "function twice<T>(x: T) -> List<T> {
@@ -200,7 +220,6 @@ effects { io }
 }
 
 #[test]
-#[ignore]
 fn a_task_gives_a_result_of_every_kind() {
     let src = program(
         "type P = record {
@@ -321,7 +340,6 @@ effects { io }
 }
 
 #[test]
-#[ignore]
 fn a_result_from_a_task_is_used_with_a_question_mark_after_wait() {
     let src = program(
         "function parse(s: Text) -> Result<I64, Text> {
@@ -387,7 +405,6 @@ fn fails_frames(src: &str) -> Vec<(String, Option<(u32, u32)>)> {
 }
 
 #[test]
-#[ignore]
 fn a_run_time_error_in_a_task_shows_at_wait_after_the_code_between() {
     let src = program(FAILS);
     let o = agree_in_every_mode(&src);
@@ -395,10 +412,11 @@ fn a_run_time_error_in_a_task_shows_at_wait_after_the_code_between() {
     let f = o.result.expect_err("the run stops at the wait");
     assert_eq!(f.message, "division by zero");
     assert_eq!(f.frames, fails_frames(&src));
+    let ws = workspace(&[("t.rift", &src)]);
+    assert_eq!(spawn_lines(&ws, None, &src), Some(vec![2]));
 }
 
 #[test]
-#[ignore]
 fn a_failed_task_that_is_never_waited_does_not_stop_the_run() {
     let src = program(
         "function divide(a: I64, b: I64) -> I64 {
@@ -421,7 +439,6 @@ effects { io }
 }
 
 #[test]
-#[ignore]
 fn waiting_twice_gives_the_same_value_and_a_failed_task_fails_at_the_first_wait() {
     let src = program(
         "function name(n: I64) -> Text {
@@ -452,7 +469,6 @@ effects { io }
 }
 
 #[test]
-#[ignore]
 fn a_task_is_waited_in_a_callee_that_takes_it_as_a_parameter() {
     let src = program(&format!(
         "{SUM}
@@ -481,7 +497,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore]
 fn an_error_in_a_task_that_waits_for_a_failed_task_shows_both_spawns() {
     let src = program(
         "function divide(a: I64, b: I64) -> I64 {
@@ -515,10 +530,11 @@ effects { io }
             at("t.main", "wait<I64>(t))"),
         ]
     );
+    let ws = workspace(&[("t.rift", &src)]);
+    assert_eq!(spawn_lines(&ws, None, &src), Some(vec![1, 3]));
 }
 
 #[test]
-#[ignore]
 fn a_requires_that_fails_in_a_task_and_an_error_in_a_function_value_in_a_task_show_at_wait() {
     let src = program(
         "function positive(n: I64) -> I64
@@ -558,6 +574,8 @@ effects { io }
             at("t.main", "wait<List<I64>>(b)"),
         ]
     );
+    let ws = workspace(&[("t.rift", &src)]);
+    assert_eq!(spawn_lines(&ws, None, &src), Some(vec![2]));
 }
 
 /// `rift run` in a project with `src` as `t.rift`.
@@ -571,15 +589,15 @@ fn rift_run(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-#[ignore]
 fn rift_run_prints_the_line_of_the_spawn_in_the_call_stack_of_a_failed_task() {
     let src = program(FAILS);
     let dir = TestDir::with_files("tasks-cli", &[("t.rift", &src)]);
     let out = rift_run(&dir, &[]);
     assert_eq!(out.status.code(), Some(1));
+    let file = dir.join("t.rift");
     let at = |needle: &str| {
         let (l, c) = position(&src, needle, 0);
-        format!("t.rift:{l}:{c}")
+        format!("{}:{l}:{c}", file.display())
     };
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
@@ -661,7 +679,6 @@ fn record(ws: &Workspace, mode: Native) -> (String, Vec<u8>) {
 }
 
 #[test]
-#[ignore]
 fn tasks_with_effects_record_the_same_trace_in_every_mode_and_replay_in_the_others() {
     let ws = workspace(&[("t.rift", &program(EFFECTS))]);
     assert_eq!(qualifies(&ws, "main"), Ok(()));
@@ -684,7 +701,6 @@ fn tasks_with_effects_record_the_same_trace_in_every_mode_and_replay_in_the_othe
 }
 
 #[test]
-#[ignore]
 fn spawn_is_a_keyword_and_task_a_type_and_a_module_may_keep_its_own_type_named_task() {
     // A type of the module named `Task` is that type, as a name of the module hides a
     // name of the prelude.

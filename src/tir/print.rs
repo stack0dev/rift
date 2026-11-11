@@ -134,6 +134,10 @@ impl Func {
             Op::CallBuiltin { builtin, args } => {
                 format!("builtin {}({})", builtin.name(), list(args))
             }
+            Op::Spawn { func, args, .. } => {
+                format!("spawn {}({})", self.callee_name(*func), list(args))
+            }
+            Op::Wait { task } => format!("wait {task}"),
             Op::CallExtern {
                 func,
                 types,

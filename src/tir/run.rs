@@ -52,8 +52,8 @@ use crate::compile::{Arith, Num, Rel};
 use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::value::{Callee, Func as FuncValue, Key, Value};
-use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, ValueTarget};
+use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value};
+use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, Trap, ValueTarget};
 
 /// What a run counts, carried in from the caller and back out.
 #[derive(Clone, Copy, Debug)]
@@ -83,6 +83,28 @@ impl Stop {
     /// How many frames there are, kept or not.
     pub fn count(&self) -> usize {
         self.frames.len() + self.hidden
+    }
+
+    /// The call stack of a task that failed (`vm::Trap`), to which the frames of the
+    /// function that waited for it are added.
+    pub fn of_trap(trap: &Trap) -> Stop {
+        Stop {
+            message: trap.message.clone(),
+            frames: trap.frames.clone(),
+            hidden: trap.omitted,
+            spawns: trap.spawn_lines().collect(),
+        }
+    }
+
+    /// The trap that reports this stop.
+    pub fn trap(&self) -> Trap {
+        let spawns = self.spawns.iter().copied();
+        vm::shortened_trap(
+            self.message.clone(),
+            self.count(),
+            |i| self.frame(i),
+            spawns,
+        )
     }
 
     /// Frame `i`, counting from the innermost. `vm::shortened_trap` asks only for frames
@@ -268,6 +290,26 @@ struct CallSite {
     /// The call enters a graph of number functions from a function whose graph holds
     /// owned values: machine code can run it.
     enters_numbers: bool,
+}
+
+/// A `spawn` (`Op::Spawn`): the callee's index in `Program::codes`, the arguments, and
+/// the owned slot of the task.
+struct SpawnSite {
+    callee: u32,
+    args: Vec<Place>,
+    dst: u32,
+}
+
+/// A `spawn` whose call is running: the length of `Stacks::frames` when the call
+/// started, so the frame that spawned the task is the last of those; the depth before the
+/// call (`Counters::depth`); and where the call's word slots, owned slots (its pins
+/// first), and borrowed parameters start.
+struct Mark {
+    frame: usize,
+    depth: usize,
+    words: usize,
+    owned: usize,
+    lent: usize,
 }
 
 /// A call of a function value (`Op::CallValue`): the value's slot, the arguments' slots,
@@ -490,6 +532,13 @@ enum Ins {
         captures: u32,
     },
     CallValue(u32),
+    /// `Op::Spawn`, by its index in `Code::spawns`.
+    Spawn(u32),
+    /// `Op::Wait`: the result of the task in owned slot `task` to `d`.
+    Wait {
+        d: Place,
+        task: u32,
+    },
     /// `Op::Enter`: checks the nesting and counts one call more.
     Enter,
     /// `Op::Leave`: counts one call fewer.
@@ -580,6 +629,7 @@ struct Code {
     calls: Vec<CallSite>,
     value_calls: Vec<ValueSite>,
     externs: Vec<ExternSite>,
+    spawns: Vec<SpawnSite>,
     /// The owned slots of the items of a list, the fields of a record, or the values of
     /// a case.
     lists: Vec<Vec<u32>>,
@@ -610,6 +660,7 @@ impl Code {
             calls: Vec::new(),
             value_calls: Vec::new(),
             externs: Vec::new(),
+            spawns: Vec::new(),
             lists: Vec::new(),
             updates: Vec::new(),
             messages: Vec::new(),
@@ -1025,6 +1076,8 @@ struct Stacks {
     owned: Vec<Option<Value>>,
     /// Every frame's borrowed parameters, the outermost first.
     lent: Vec<Lent>,
+    /// The `spawn`s whose calls are running, the innermost last.
+    spawns: Vec<Mark>,
     /// The sources of a parallel move, and the arguments of a built-in call.
     move_words: Vec<u64>,
     move_owned: Vec<Option<Value>>,
@@ -1050,6 +1103,7 @@ impl Interpreter {
         stacks.words.clear();
         stacks.owned.clear();
         stacks.lent.clear();
+        stacks.spawns.clear();
         let code = &view.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
         // An argument for a parameter the entry borrows goes to a pin, which the run
@@ -1181,6 +1235,7 @@ fn translate<'f>(
         calls: Vec::new(),
         value_calls: Vec::new(),
         externs: Vec::new(),
+        spawns: Vec::new(),
         lists: Vec::new(),
         updates: Vec::new(),
         messages: Vec::new(),
@@ -1532,6 +1587,20 @@ fn translate<'f>(
                     });
                     Ins::CallValue(code.value_calls.len() as u32 - 1)
                 }
+                Op::Spawn {
+                    func: callee, args, ..
+                } => {
+                    code.spawns.push(SpawnSite {
+                        callee: index[callee],
+                        args: args.iter().map(|a| places[a.0 as usize]).collect(),
+                        dst: owned_of(d()),
+                    });
+                    Ins::Spawn(code.spawns.len() as u32 - 1)
+                }
+                Op::Wait { task } => Ins::Wait {
+                    d: places[d().0 as usize],
+                    task: owned_of(*task),
+                },
                 Op::ListTakeAt { list, index } => Ins::ListTakeAt {
                     d: owned_of(d()),
                     list: owned_of(*list),
@@ -1871,12 +1940,21 @@ fn run<'w>(
     let mut pc: usize = 0;
     let (mut wb, mut ob, mut lb) = (0usize, base, 0usize);
     let max_steps = env.counters.max_steps;
-    // The error at the instruction before `pc`, with the frames of the callers.
-    macro_rules! stop {
-        ($message:expr) => {{
+    // A run-time error at the instruction before `pc` with `$message`, or the error
+    // `$inner` of machine code called there or of a task at a `wait`: the task whose call
+    // it stops holds it, and its spawner goes on after the `spawn`; or the run stops with
+    // the frames of the callers (`fail`).
+    macro_rules! fail {
+        ($message:expr, $inner:expr) => {{
             let message: String = $message;
-            return Err(stop(codes, &st.frames, ci, pc, message, None));
+            (ci, wb, ob, lb, pc) = fail(codes, st, env, (ci, pc), message, $inner)?;
+            code = &codes[ci as usize];
+            continue;
         }};
+    }
+    // The error at the instruction before `pc`.
+    macro_rules! stop {
+        ($message:expr) => {{ fail!($message, None) }};
     }
     macro_rules! check {
         ($e:expr) => {
@@ -2025,16 +2103,7 @@ fn run<'w>(
                                     }
                                     continue;
                                 }
-                                Err(inner) => {
-                                    return Err(stop(
-                                        codes,
-                                        &st.frames,
-                                        ci,
-                                        pc,
-                                        String::new(),
-                                        Some(inner),
-                                    ));
-                                }
+                                Err(inner) => fail!(String::new(), Some(inner)),
                             }
                         }
                     }
@@ -2107,6 +2176,13 @@ fn run<'w>(
                     Ins::CallValue(site) => {
                         let v = owned.unwrap_or_else(|| value(ret, result));
                         st.owned[ob + code.value_calls[site as usize].dst as usize] = Some(v);
+                    }
+                    // The task holds the result, boxed.
+                    Ins::Spawn(site) => {
+                        st.spawns.pop();
+                        let v = owned.unwrap_or_else(|| value(ret, result));
+                        let task = Value::Task(Task::done(v));
+                        st.owned[ob + code.spawns[site as usize].dst as usize] = Some(task);
                     }
                     _ => unreachable!("a frame waits at a call"),
                 }
@@ -2330,6 +2406,85 @@ fn run<'w>(
                 };
                 st.owned[ob + d as usize] = Some(Value::Func(FuncValue::new(callee, held)));
             }
+            Ins::Spawn(site) => {
+                let site = &code.spawns[site as usize];
+                if let Err(m) = vm::check_nesting(env.counters.depth) {
+                    stop!(m);
+                }
+                let callee = &codes[site.callee as usize];
+                let (top, nlb) = (st.owned.len(), st.lent.len());
+                // As for `CallValue`: the call takes every argument, and one for a
+                // parameter the callee borrows goes to a pin, which the call drops when it
+                // ends.
+                st.move_owned.clear();
+                for (&a, &p) in site.args.iter().zip(&callee.params) {
+                    let v = match a {
+                        Place::Owned(a) => Some(take(&mut st.owned, ob + a as usize)),
+                        Place::Word(_) => None,
+                    };
+                    match (v, p) {
+                        (Some(v), Place::Owned(o)) if o & VIEW != 0 => {
+                            st.owned.push(Some(v));
+                            st.lent.push(Lent::slot(st.owned.len() - 1));
+                            st.move_owned.push(None);
+                        }
+                        (v, _) => st.move_owned.push(v),
+                    }
+                }
+                let (nwb, nob) = (st.words.len(), st.owned.len());
+                st.words.extend_from_slice(&callee.template);
+                st.owned.resize(nob + callee.owned as usize, None);
+                for (i, (&a, &p)) in site.args.iter().zip(&callee.params).enumerate() {
+                    match (a, p) {
+                        (Place::Word(a), Place::Word(p)) => {
+                            st.words[nwb + p as usize] = st.words[wb + a as usize];
+                        }
+                        (Place::Owned(_), Place::Owned(o)) => {
+                            if let Some(v) = st.move_owned[i].take() {
+                                st.owned[nob + o as usize] = Some(v);
+                            }
+                        }
+                        _ => unreachable!("an argument has its parameter's kind"),
+                    }
+                }
+                st.spawns.push(Mark {
+                    frame: st.frames.len() + 1,
+                    depth: env.counters.depth,
+                    words: nwb,
+                    owned: top,
+                    lent: nlb,
+                });
+                env.counters.depth += 1;
+                st.frames.push(Frame {
+                    code: ci,
+                    pc: pc as u32,
+                    words: wb,
+                    owned: ob,
+                    lent: lb,
+                    top,
+                });
+                (ci, wb, ob, lb, pc) = (site.callee, nwb, nob, nlb, 0);
+                code = callee;
+            }
+            Ins::Wait { d, task } => {
+                let result = match &*read!(task) {
+                    Value::Task(t) => match t.outcome() {
+                        Some(Outcome::Done(v)) => Ok(v.clone()),
+                        Some(Outcome::Failed(trap)) => Err(Stop::of_trap(trap)),
+                        None => {
+                            panic!("a task had not finished; a task runs to its end at its `spawn`")
+                        }
+                    },
+                    v => panic!(
+                        "waited for {v:?}, which is not a task; the checker should prevent this"
+                    ),
+                };
+                match (result, d) {
+                    (Ok(v), Place::Word(i)) => st.words[wb + i as usize] = word(&v),
+                    (Ok(v), Place::Owned(i)) => st.owned[ob + i as usize] = Some(v),
+                    (Err(inner), _) => fail!(String::new(), Some(inner)),
+                }
+            }
             Ins::Enter => {
                 if let Err(m) = vm::check_nesting(env.counters.depth) {
                     stop!(m);
@@ -2506,9 +2661,63 @@ fn move_parallel(st: &mut Stacks, wb: usize, ob: usize, moves: &[Move]) {
     }
 }
 
+/// After a run-time error `message` at the instruction before `pc` of code `ci`, or the
+/// error `inner` of machine code called there or of a task at a `wait`: when the error
+/// stops the call of a `spawn`, the frames, slots, and pins of the call are dropped, the
+/// task that holds the error, with its call stack to the line of the spawn, goes to the
+/// spawn's slot, and the frame that spawned it goes on after the `spawn`: its code, its
+/// word, owned, and borrowed bases, and the instruction come back. Otherwise, or when the
+/// run is out of steps, the run stops with the error and the frames of every caller.
+#[cold]
+#[inline(never)]
+fn fail(
+    codes: &[Arc<Code>],
+    st: &mut Stacks,
+    env: &mut Env<'_, '_>,
+    (ci, pc): (u32, usize),
+    message: String,
+    inner: Option<Stop>,
+) -> Result<(u32, usize, usize, usize, usize), Stop> {
+    let mark = st.spawns.pop();
+    let Some(m) = mark.filter(|_| env.counters.steps <= env.counters.max_steps) else {
+        return Err(stop(codes, &st.frames, ci, pc, message, inner, false));
+    };
+    let failed = stop(
+        codes,
+        &st.frames[m.frame - 1..],
+        ci,
+        pc,
+        message,
+        inner,
+        true,
+    );
+    st.words.truncate(m.words);
+    st.owned.truncate(m.owned);
+    st.lent.truncate(m.lent);
+    st.frames.truncate(m.frame);
+    let spawner = st.frames.pop().expect("the frame that spawned the task");
+    env.counters.depth = m.depth;
+    let code = &codes[spawner.code as usize];
+    let Ins::Spawn(site) = code.ins[spawner.pc as usize - 1] else {
+        unreachable!("the frame that spawned a task waits at its `spawn`");
+    };
+    let task = Value::Task(Task::failed(failed.trap()));
+    st.owned[spawner.owned + code.spawns[site as usize].dst as usize] = Some(task);
+    Ok((
+        spawner.code,
+        spawner.words,
+        spawner.owned,
+        spawner.lent,
+        spawner.pc as usize,
+    ))
+}
+
 /// The error `message` at the instruction before `pc` of code `ci`, with the frames of
-/// the callers. With `inner`, the error happened in machine code called there: its
-/// message and frames come first.
+/// the callers. With `inner`, the error happened in machine code called there, or is the
+/// error of a task at a `wait`: its message and frames come first. When `spawned`, the
+/// outermost of `frames` is the frame that spawned the task the error stops, at the
+/// `spawn`: a line of a spawn, with none of the calls around it, which are frames of the
+/// function that waits for the task.
 fn stop(
     codes: &[Arc<Code>],
     frames: &[Frame],
@@ -2516,6 +2725,7 @@ fn stop(
     pc: usize,
     message: String,
     inner: Option<Stop>,
+    spawned: bool,
 ) -> Stop {
     // The frame of the instruction, then those of the calls of function values it is
     // lowered in place of.
@@ -2532,8 +2742,17 @@ fn stop(
         spawns: Vec::new(),
     });
     at(&mut out.frames, ci, pc);
-    for f in frames.iter().rev() {
+    let (spawner, callers) = match frames.split_first() {
+        Some((first, rest)) if spawned => (Some(first), rest),
+        _ => (None, frames),
+    };
+    for f in callers.iter().rev() {
         at(&mut out.frames, f.code, f.pc as usize);
+    }
+    if let Some(f) = spawner {
+        let c = &codes[f.code as usize];
+        out.spawns.push(out.count());
+        out.frames.push((c.symbol, c.spans[f.pc as usize - 1]));
     }
     out
 }
