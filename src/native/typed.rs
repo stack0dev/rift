@@ -5478,4 +5478,230 @@ function advance(xs: List<F64>, vs: List<F64>) -> List<F64> {
             assert!(unique(&mut kept));
         }
     }
+
+    /// `f(l, i, x)`: reads element `i` of `l`, takes it out, and puts `x` in its place;
+    /// returns the list of the copy read, the element taken, and the list.
+    fn read_take_put() -> Func {
+        // v3 the copy, v4 the element taken, v5 the list after the put, v6 the result.
+        one_block(
+            &[V, I, V, V, V, V, V],
+            3,
+            vec![
+                inst(
+                    Some(3),
+                    Op::Index {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(
+                    Some(4),
+                    Op::ListTakeAt {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(
+                    Some(5),
+                    Op::ListPutAt {
+                        list: Val(0),
+                        index: Val(1),
+                        value: Val(2),
+                    },
+                ),
+                inst(
+                    Some(6),
+                    Op::MakeList {
+                        items: vec![Val(3), Val(4), Val(5)],
+                    },
+                ),
+            ],
+            6,
+        )
+    }
+
+    fn texts(items: &[&str]) -> Value {
+        Value::List(
+            items
+                .iter()
+                .map(|t| Value::text(t))
+                .collect::<Vec<_>>()
+                .into(),
+        )
+    }
+
+    /// Lists of every kind of element, with and without a pointer, and lists of numbers,
+    /// which reach the instructions of owned values from a generic function and take the
+    /// runtime path; each with a value of its element type.
+    fn every_element() -> Vec<(Value, Value)> {
+        let inner = record(vec![Value::Int(1), Value::text("r")]);
+        let case = Value::variant(2, vec![Value::text("v")]);
+        let map = Value::Map(crate::value::Map::default());
+        let values = |v: Vec<Value>| Value::List(v.into());
+        vec![
+            (values(vec![inner.clone(), inner.clone()]), inner),
+            (values(vec![case.clone(), Value::Variant(0, None)]), case),
+            (
+                values(vec![list(&[1]), Value::List(Default::default())]),
+                list(&[2]),
+            ),
+            (values(vec![map.clone(), map.clone()]), map),
+            (values(vec![Value::Unit, Value::Unit]), Value::Unit),
+            (list(&[5, 6]), Value::Int(9)),
+            (
+                values(vec![Value::Bool(true), Value::Bool(false)]),
+                Value::Bool(true),
+            ),
+            (
+                Value::List(crate::items::Items::from_f64s(&[0.5, -0.0])),
+                Value::F64(2.0),
+            ),
+        ]
+    }
+
+    #[test]
+    fn index_take_and_put_change_a_list_of_values_in_place_only_with_one_reference() {
+        let f = read_take_put();
+        let run = |l: Value, i: i64, x: Value| run_graph(&[&f], vec![l, Value::Int(i), x], 1);
+        // One reference: the copy and the element taken are the old element, and the
+        // list is the same allocation with the new one.
+        let one = texts(&["a", "b", "c"]);
+        let at = one.as_list().as_ptr();
+        let r = run(one, 1, Value::text("z")).unwrap();
+        let parts = r.as_list().values();
+        assert_eq!(parts[0], Value::text("b"));
+        assert_eq!(parts[1], Value::text("b"));
+        assert_eq!(parts[2], texts(&["a", "z", "c"]));
+        assert_eq!(parts[2].as_list().as_ptr(), at);
+        // Two: the take copies, and the other reference keeps every element.
+        let kept = texts(&["a", "b", "c"]);
+        let r = run(kept.clone(), 2, Value::text("z")).unwrap();
+        let parts = r.as_list().values();
+        assert_eq!(parts[1], Value::text("c"));
+        assert_eq!(parts[2], texts(&["a", "b", "z"]));
+        assert_ne!(parts[2].as_list().as_ptr(), kept.as_list().as_ptr());
+        assert_eq!(kept, texts(&["a", "b", "c"]));
+        for (l, x) in every_element() {
+            let (first, old) = (l.as_list().get(0).unwrap(), l.as_list().get(1).unwrap());
+            let want = Value::List(vec![first, x.clone()].into());
+            let held = [old.clone(), x.clone()];
+            let counts: Vec<Option<usize>> = held.iter().map(Value::count).collect();
+            let kind = l.as_list().kind();
+            let r = run(l.clone(), 1, x.clone()).unwrap();
+            let parts = r.as_list().values();
+            assert_eq!(parts[0], old, "{l:?}");
+            assert_eq!(parts[1], old, "{l:?}");
+            assert_eq!(parts[2], want, "{l:?}");
+            assert_eq!(parts[2].as_list().kind(), kind, "{l:?}");
+            drop(r);
+            // The run gave up every reference it added.
+            let after: Vec<Option<usize>> = held.iter().map(Value::count).collect();
+            assert_eq!(after, counts, "{l:?}");
+        }
+        // Outside the list, and the empty list: the read stops first, with the message of
+        // `vm::list_item`, and the list and the value are dropped.
+        for (l, i) in [
+            (texts(&["a", "b"]), -1),
+            (texts(&["a", "b"]), 2),
+            (texts(&["a", "b"]), i64::MAX),
+            (Value::List(Default::default()), 0),
+        ] {
+            let len = l.as_list().len();
+            let stop = run(l, i, Value::text("z")).unwrap_err();
+            assert_eq!(
+                stop.message,
+                format!("index {i} is outside the list (length {len})")
+            );
+            assert_eq!(stop.count, 1);
+        }
+    }
+
+    /// `run` of `LIST_LOOPS` reads a record of its list by index and in a `for` loop;
+    /// `move` takes one out with `list_update`, updates it, and puts it back.
+    const LIST_LOOPS: &str = "module t
+
+type P = record {
+  x: F64
+  v: F64
+}
+
+function run(ps: List<P>, steps: I64) -> F64 {
+  var t = 0.0
+  var i = 0
+  while i < steps {
+    const p = ps[i % 2]
+    t = t + p.x
+    i = i + 1
+  }
+  for q in ps {
+    t = t + q.v
+  }
+  return t
+}
+
+function move(ps: List<P>, steps: I64) -> List<P> {
+  var out = ps
+  var i = 0
+  while i < steps {
+    out = list_update<P>(out, 1, fn(p: P) -> P { return P { ..p, x: p.x + p.v } })
+    i = i + 1
+  }
+  return out
+}
+";
+
+    /// The typed form of `name` in `LIST_LOOPS` and the runtime calls of each of its
+    /// loops, after checking that no loop has a `bl`. The loops are printed.
+    fn list_loops(ws: &Workspace, name: &str) -> (Func, Vec<Vec<&'static str>>) {
+        let f = ws.typed(ws.lookup("t", name).unwrap()).unwrap();
+        println!("{f}");
+        let g = generate(&[f], &[], false).expect("the function has machine code");
+        let words = &g.words[g.funcs[&(f.symbol, None)].word..];
+        let found = loops(words);
+        for l in &found {
+            println!("// a loop of t.{name}: {} words", l.len());
+            for w in *l {
+                println!("  .inst 0x{w:08x}");
+            }
+            assert!(!l.iter().any(|&w| is_bl(w)), "the loop calls: {l:x?}");
+        }
+        (f.clone(), found.iter().map(|l| runtime_calls(l)).collect())
+    }
+
+    /// A loop that reads a record from a list, by index and in a `for` loop, calls
+    /// nothing; a loop that takes one out with `list_update`, updates it, and puts it
+    /// back calls only what the call of its function value calls, and changes the list
+    /// in place. Printed for `clang -c` and `otool -tv`:
+    /// `cargo test --release --lib loops_over_a_list_of_records -- --nocapture`.
+    #[test]
+    #[ignore = "plan 061: the inline paths come in the next commits"]
+    fn loops_over_a_list_of_records_read_take_and_put_without_a_runtime_call() {
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), LIST_LOOPS.into())], 1);
+        let checks = ["check_list", "check_part", "check_count"];
+        // The `while` loop and the `for` loop, and the jump back to the return after the
+        // drop of the list, which `loops` counts too.
+        let (run, reads) = list_loops(&ws, "run");
+        assert_eq!(reads.len(), 3);
+        for calls in &reads {
+            if cfg!(debug_assertions) {
+                assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
+            } else {
+                assert_eq!(*calls, Vec::<&str>::new());
+            }
+        }
+        let (moving, moves) = list_loops(&ws, "move");
+        let calls: Vec<&str> = (moves.iter().flatten().copied())
+            .filter(|c| !checks.contains(c))
+            .collect();
+        assert_eq!(calls, ["make_closure", "value_target", "value entry"]);
+        let p = |x: f64, v: f64| record(vec![Value::F64(x), Value::F64(v)]);
+        let ps = || Value::List(vec![p(1.0, 0.5), p(2.0, 0.25)].into());
+        let r = run_graph(&[&run], vec![ps(), Value::Int(10)], 1).unwrap();
+        assert_eq!(r, Value::F64(5.0 * 1.0 + 5.0 * 2.0 + 0.75));
+        let one = ps();
+        let at = one.as_list().as_ptr();
+        let r = run_graph(&[&moving], vec![one, Value::Int(4)], 1).unwrap();
+        assert_eq!(r.as_list().as_ptr(), at);
+        assert_eq!(r, Value::List(vec![p(1.0, 0.5), p(3.0, 0.25)].into()));
+    }
 }
