@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 pub use crate::items::Items;
 use crate::items::View;
-use crate::thin::{Fill, Thin};
+use crate::thin::{Fill, Grow, Thin};
 
 /// The values inside a record or variant.
 ///
@@ -178,6 +178,39 @@ impl Text {
     /// The reference count. Another thread can change it right after the load.
     pub fn count(&self) -> usize {
         self.0.count()
+    }
+}
+
+/// Writes a new text whose length is not known first, part by part, into the text's own
+/// allocation, which grows as needed (`thin::Grow`). It takes only `&str`, so the bytes
+/// it writes are UTF-8.
+pub struct TextGrow(Grow);
+
+impl TextGrow {
+    /// A text with room for `cap` bytes, empty so far.
+    pub fn new(cap: usize) -> TextGrow {
+        TextGrow(Grow::new(cap))
+    }
+
+    /// Writes `s` after the parts already written.
+    #[inline]
+    pub fn push(&mut self, s: &str) {
+        self.0.push(s.as_bytes());
+    }
+
+    /// The text written. `ascii` is whether every part is ASCII.
+    pub fn finish(self, ascii: bool) -> Text {
+        let text = Text(self.0.finish(ascii));
+        debug_assert_eq!(ascii, text.as_str().is_ascii());
+        text
+    }
+}
+
+impl std::fmt::Write for TextGrow {
+    #[inline]
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.push(s);
+        Ok(())
     }
 }
 

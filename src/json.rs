@@ -412,22 +412,32 @@ impl Reader<'_> {
     }
 }
 
-pub fn string(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
+/// Writes `s` as a JSON string. The characters that need no escape are written in runs.
+/// Writing to a `String` or a `value::TextGrow` does not fail.
+pub fn string(out: &mut impl Write, s: &str) {
+    let _ = out.write_char('"');
+    let mut run = 0;
+    for (i, b) in s.bytes().enumerate() {
+        let escape = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..0x20 => "",
+            _ => continue,
+        };
+        // Every byte matched above is ASCII, so `run..i` are whole characters.
+        let _ = out.write_str(&s[run..i]);
+        if escape.is_empty() {
+            let _ = write!(out, "\\u{b:04x}");
+        } else {
+            let _ = out.write_str(escape);
         }
+        run = i + 1;
     }
-    out.push('"');
+    let _ = out.write_str(&s[run..]);
+    let _ = out.write_char('"');
 }
 
 /// Writes `"key":` with a leading comma when `first` is false.

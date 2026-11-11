@@ -219,7 +219,6 @@ fn json_parse_keeps_every_allocation_it_makes_but_one_per_object() {
 }
 
 #[test]
-#[ignore = "run when json_text writes into the text's own allocation"]
 fn json_text_makes_a_fixed_number_of_allocations() {
     for n in [10, 1000] {
         let value = parsed(&records(n));

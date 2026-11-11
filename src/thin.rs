@@ -166,6 +166,121 @@ impl<T: Copy> Thin<T> {
     }
 }
 
+/// The bytes of a new array whose length is not known first, written in order with
+/// `push` into an allocation laid out as a `Thin<u8>`'s. The allocation grows as needed,
+/// and `finish` fits it to the length and writes the header, so the bytes are never
+/// copied into another array.
+pub struct Grow {
+    raw: NonNull<u8>,
+    /// The bytes the allocation has room for, at `layout::<u8>(cap)`.
+    cap: usize,
+    /// The bytes written.
+    len: usize,
+}
+
+/// Where the bytes of a `Thin<u8>` start: right after the header.
+const BYTES_AT: usize = std::mem::size_of::<Head>();
+
+// SAFETY: a `Grow` owns its allocation and shares it with nothing, as a `Vec<u8>` does.
+unsafe impl Send for Grow {}
+
+impl Grow {
+    /// An array with room for `cap` bytes, none written yet.
+    pub fn new(cap: usize) -> Grow {
+        assert!(cap & FLAG == 0, "array too large");
+        let (layout, offset) = layout::<u8>(cap);
+        assert_eq!(offset, BYTES_AT);
+        // SAFETY: the layout has a non-zero size, since `Head` is not empty.
+        let raw = unsafe { alloc::alloc(layout) };
+        let Some(raw) = NonNull::new(raw) else {
+            alloc::handle_alloc_error(layout);
+        };
+        Grow { raw, cap, len: 0 }
+    }
+
+    /// Writes `bytes` after the bytes already written.
+    #[inline]
+    pub fn push(&mut self, bytes: &[u8]) {
+        if bytes.len() > self.cap - self.len {
+            self.grow(bytes.len());
+        }
+        // SAFETY: bytes `len..len + bytes.len()` of the elements are inside the allocation,
+        // which starts with the 16-byte header, and `bytes` is borrowed from elsewhere, so
+        // they do not overlap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.raw.as_ptr().add(BYTES_AT + self.len),
+                bytes.len(),
+            );
+        }
+        self.len += bytes.len();
+    }
+
+    /// Makes room for `more` bytes after the `len` written, at least doubling the room.
+    #[cold]
+    fn grow(&mut self, more: usize) {
+        let need = self.len.checked_add(more).expect("array too large");
+        self.resize(need.max(self.cap.saturating_mul(2)));
+    }
+
+    /// Moves the bytes written to an allocation with room for `cap` bytes, `cap >= len`.
+    fn resize(&mut self, cap: usize) {
+        assert!(cap & FLAG == 0, "array too large");
+        let (old, _) = layout::<u8>(self.cap);
+        let (new, _) = layout::<u8>(cap);
+        // SAFETY: `raw` was allocated with `old`'s size and alignment, `new` has the same
+        // alignment and a non-zero size, and `realloc` keeps the first `len` bytes of the
+        // elements, since `cap >= len`. The header is not written yet.
+        let raw = unsafe { alloc::realloc(self.raw.as_ptr(), old, new.size()) };
+        let Some(raw) = NonNull::new(raw) else {
+            alloc::handle_alloc_error(new);
+        };
+        self.raw = raw;
+        self.cap = cap;
+    }
+
+    /// The bytes written so far.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Fits the allocation to the bytes written, writes the header with `flag`, and gives
+    /// it up to a handle.
+    pub fn finish(mut self, flag: bool) -> Thin<u8> {
+        if layout::<u8>(self.cap).0 != layout::<u8>(self.len).0 {
+            self.resize(self.len);
+        }
+        let this = ManuallyDrop::new(self);
+        let head = this.raw.as_ptr().cast::<Head>();
+        // SAFETY: offset 0 holds space for a `Head`, aligned to 8 as `layout` asks, and
+        // the allocation's size is now that of `layout::<u8>(len)`, the layout `Thin`
+        // frees it with.
+        unsafe {
+            head.write(Head {
+                count: AtomicUsize::new(1),
+                len_flag: this.len | if flag { FLAG } else { 0 },
+            });
+        }
+        Thin {
+            ptr: this.raw.cast::<Head>(),
+            _owns: PhantomData,
+        }
+    }
+}
+
+impl Drop for Grow {
+    fn drop(&mut self) {
+        // SAFETY: `raw` was allocated with the size and alignment of `layout::<u8>(cap)`,
+        // and nothing else refers to it.
+        unsafe { alloc::dealloc(self.raw.as_ptr(), layout::<u8>(self.cap).0) };
+    }
+}
+
 impl<T> Thin<T> {
     /// An array of the items, which must number exactly `iter.len()`, with a flag.
     // Without this, the runtime's case constructor (`rt_make_variant`) calls this once per
@@ -541,6 +656,53 @@ mod tests {
                 fill.push(&[1, 2]);
                 panic!("stop");
             });
+        });
+        assert!(made.is_err());
+    }
+
+    #[test]
+    fn grow_keeps_the_bytes_as_it_grows_and_fits_the_allocation_to_them() {
+        use super::Grow;
+        for cap in [0, 1, 8, 13, 100] {
+            let mut g = Grow::new(cap);
+            let mut expected = Vec::new();
+            for i in 0..40u8 {
+                let part: Vec<u8> = (0..i % 7).map(|j| i.wrapping_mul(31) ^ j).collect();
+                g.push(&part);
+                expected.extend_from_slice(&part);
+                assert_eq!(g.len(), expected.len());
+            }
+            let t = g.finish(cap % 2 == 0);
+            assert_eq!(t.as_slice(), &expected[..]);
+            assert_eq!(t.flag(), cap % 2 == 0);
+            let flag = if t.flag() {
+                crate::value::layout::THIN_FLAG
+            } else {
+                0
+            };
+            assert_eq!(len_word(&t), expected.len() as u64 | flag);
+            let copy = t.clone();
+            drop(t);
+            assert_eq!(copy.as_slice(), &expected[..]);
+        }
+        // Written exactly to the room it was made with, and with nothing written.
+        let mut g = Grow::new(3);
+        g.push(b"abc");
+        assert_eq!(g.finish(true).as_slice(), b"abc");
+        let empty = Grow::new(16).finish(false);
+        assert!(empty.as_slice().is_empty());
+        assert!(Grow::new(0).is_empty());
+    }
+
+    #[test]
+    fn grow_frees_the_memory_when_dropped_before_it_is_finished() {
+        let mut g = super::Grow::new(2);
+        g.push(b"abcdef");
+        drop(g);
+        let made = std::panic::catch_unwind(|| {
+            let mut g = super::Grow::new(4);
+            g.push(b"ab");
+            panic!("stop");
         });
         assert!(made.is_err());
     }
