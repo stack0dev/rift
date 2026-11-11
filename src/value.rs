@@ -609,7 +609,7 @@ fn drain<const L: u32>(mut work: Vec<Value>) {
 
 /// The layout is fixed with `repr(u8)`, so native code can read and write values
 /// directly. See `layout` for the offsets.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 #[repr(u8)]
 pub enum Value {
     Unit = 0,
@@ -689,6 +689,28 @@ pub mod layout {
     pub const THIN_LEN: usize = 8;
     pub const THIN_FLAG: u64 = 1 << 63;
     pub const THIN_DATA: usize = 16;
+}
+
+/// Written out and always inlined: with the eleventh variant, `Task`, the compiler stopped
+/// inlining the derived `clone` where values are copied, as in `vm::map_get_or`, and the
+/// call made the `wordfreq` benchmark 2.7% slower in cycles.
+impl Clone for Value {
+    #[inline(always)]
+    fn clone(&self) -> Value {
+        match self {
+            Value::Unit => Value::Unit,
+            Value::Bool(b) => Value::Bool(*b),
+            Value::Int(i) => Value::Int(*i),
+            Value::F64(f) => Value::F64(*f),
+            Value::Text(t) => Value::Text(t.clone()),
+            Value::Record(f) => Value::Record(f.clone()),
+            Value::Variant(t, f) => Value::Variant(*t, f.clone()),
+            Value::List(l) => Value::List(l.clone()),
+            Value::Map(m) => Value::Map(m.clone()),
+            Value::Func(f) => Value::Func(f.clone()),
+            Value::Task(t) => Value::Task(t.clone()),
+        }
+    }
 }
 
 impl PartialEq for Value {
