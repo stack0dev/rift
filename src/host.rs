@@ -591,7 +591,7 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                     .collect::<Result<Items, _>>()?,
             ),
             [(k, Json::Array(pairs))] if k == "map" => {
-                let mut map = Map::default();
+                let mut map = Map::with_capacity(pairs.len());
                 let data = map.make_mut();
                 for pair in pairs {
                     let Json::Array(kv) = pair else {

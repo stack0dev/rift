@@ -11,6 +11,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 pub use crate::items::Items;
+pub use crate::map::MapData;
 use crate::thin::{Fill, Grow, Thin};
 
 /// The values inside a record or variant.
@@ -239,97 +240,10 @@ impl PartialEq for Key {
 
 impl Eq for Key {}
 
-impl std::hash::Hash for Key {
-    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        match &self.0 {
-            Value::Bool(b) => b.hash(h),
-            Value::Int(i) => i.hash(h),
-            Value::Text(t) => t.as_str().hash(h),
-            other => panic!("{other:?} is not a map key; the checker should prevent this"),
-        }
-    }
-}
-
 impl Key {
     /// Whether `v` can be a key. Used for values from outside the program, like traces.
     pub fn allowed(v: &Value) -> bool {
         matches!(v, Value::Bool(_) | Value::Int(_) | Value::Text(_))
-    }
-}
-
-/// A map's entries in insertion order. Removed entries leave a gap until there are more
-/// gaps than entries, so removal does not shift the rest.
-#[derive(Clone, Debug, Default)]
-pub struct MapData {
-    entries: Vec<Option<(Key, Value)>>,
-    index: std::collections::HashMap<Key, usize>,
-}
-
-impl MapData {
-    pub fn len(&self) -> usize {
-        self.index.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
-    }
-
-    pub fn get(&self, key: &Key) -> Option<&Value> {
-        let &i = self.index.get(key)?;
-        self.entries[i].as_ref().map(|(_, v)| v)
-    }
-
-    /// The value for `key`, to change in place.
-    pub fn value_mut(&mut self, key: &Key) -> Option<&mut Value> {
-        let &i = self.index.get(key)?;
-        self.entries[i].as_mut().map(|(_, v)| v)
-    }
-
-    /// Sets the value for `key`. A new key goes at the end; an existing key keeps its place.
-    pub fn insert(&mut self, key: Key, value: Value) {
-        match self.index.get(&key) {
-            Some(&i) => {
-                if let Some((_, v)) = &mut self.entries[i] {
-                    *v = value;
-                }
-            }
-            None => {
-                self.index.insert(key.clone(), self.entries.len());
-                self.entries.push(Some((key, value)));
-            }
-        }
-    }
-
-    pub fn remove(&mut self, key: &Key) {
-        let Some(i) = self.index.remove(key) else {
-            return;
-        };
-        self.entries[i] = None;
-        if self.entries.len() > 2 * self.index.len() + 8 {
-            self.entries.retain(Option::is_some);
-            for (i, e) in self.entries.iter().enumerate() {
-                if let Some((k, _)) = e {
-                    *self.index.get_mut(k).expect("every entry is in the index") = i;
-                }
-            }
-        }
-    }
-
-    /// The entries in insertion order.
-    pub fn iter(&self) -> impl Iterator<Item = (&Value, &Value)> {
-        self.entries.iter().flatten().map(|(k, v)| (&k.0, v))
-    }
-}
-
-impl PartialEq for MapData {
-    /// Two maps are equal when they have the same keys with equal values, in any order.
-    fn eq(&self, other: &MapData) -> bool {
-        self.len() == other.len()
-            && self
-                .entries
-                .iter()
-                .flatten()
-                .all(|(k, v)| other.get(k) == Some(v))
     }
 }
 
@@ -357,9 +271,26 @@ impl Deref for Map {
 }
 
 impl Map {
+    /// An empty map with room for `n` entries.
+    pub fn with_capacity(n: usize) -> Map {
+        Map(ManuallyDrop::new(Arc::new(MapData::with_capacity(n))))
+    }
+
     /// The map to change: this one, if this is the only reference, or a copy.
     pub fn make_mut(&mut self) -> &mut MapData {
         Arc::make_mut(&mut self.0)
+    }
+
+    /// Removes `key`. A missing key leaves the map as it is, without a copy.
+    pub fn remove(&mut self, key: &Key) {
+        match Arc::get_mut(&mut self.0) {
+            Some(data) => data.remove(key),
+            None => {
+                if self.get(key).is_some() {
+                    self.make_mut().remove(key);
+                }
+            }
+        }
     }
 }
 
@@ -372,9 +303,8 @@ impl Map {
         // SAFETY: `this` is never dropped, so `Map::drop` does not run for it, and its
         // handle is taken once here and not used again.
         let arc = unsafe { ManuallyDrop::take(&mut this.0) };
-        if let Some(MapData { entries, index }) = Arc::into_inner(arc) {
-            drop(index);
-            for (_, v) in entries.into_iter().flatten() {
+        if let Some(data) = Arc::into_inner(arc) {
+            for v in data.into_values() {
                 each(v);
             }
         }
@@ -833,17 +763,12 @@ mod tests {
     /// Checks that `v` is the text `want`, that its ASCII flag is right, and that it
     /// equals and hashes as the same text built by `Value::text`.
     fn assert_text(v: &Value, want: &str) {
-        use std::hash::{BuildHasher, RandomState};
         let (s, ascii) = v.as_text_ascii();
         assert_eq!(s, want);
         assert_eq!(ascii, want.is_ascii(), "the ASCII flag of {want:?}");
         let plain = Value::text(want);
         assert_eq!(*v, plain);
-        let hasher = RandomState::new();
-        assert_eq!(
-            hasher.hash_one(super::Key(v.clone())),
-            hasher.hash_one(super::Key(plain))
-        );
+        assert_eq!(crate::map::hash_of(v), crate::map::hash_of(&plain));
     }
 
     #[test]

@@ -236,7 +236,6 @@ fn int_map(n: i64) -> Map {
 }
 
 #[test]
-#[ignore = "plan 069: the map keeps no hash index"]
 fn a_map_of_four_entries_makes_two_allocations() {
     // The shared map and its entries.
     let (map, made) = made_by(|| int_map(4));
@@ -256,7 +255,6 @@ fn a_map_of_four_entries_makes_two_allocations() {
 }
 
 #[test]
-#[ignore = "plan 069: the map keeps no hash index"]
 fn a_thousand_sets_of_new_keys_make_one_allocation_per_index_size() {
     let (map, made) = made_by(|| int_map(1_000));
     assert_eq!(map.len(), 1_000);
