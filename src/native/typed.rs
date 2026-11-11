@@ -1023,6 +1023,16 @@ enum Cold {
     /// A list instruction whose inline code does not apply: calls its runtime function
     /// and goes back to `back`.
     List { slow: ListSlow, back: Label },
+    /// A record update whose record has another reference: moves the values to the
+    /// argument area, calls `rt_update_record` with update `update`'s positions, the
+    /// record at `base`, and the result's slot at `out`, and goes back to `back`.
+    Update {
+        update: u64,
+        base: u32,
+        values: Vec<Val>,
+        out: u32,
+        back: Label,
+    },
 }
 
 /// An argument of a runtime call after the context: the address of the 16-byte slot at
@@ -1603,6 +1613,24 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
+            Cold::Update {
+                update,
+                base,
+                values,
+                out,
+                back,
+            } => {
+                self.fill_area(&values);
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), update);
+                self.address(X(2), base);
+                self.address(X(3), self.frame.region);
+                self.a.mov_imm(X(4), values.len() as u64);
+                self.address(X(5), out);
+                self.call_status(typed_rt::update_record_address());
+                self.a.b(back);
+                return;
+            }
         }
         self.a.b(self.epilogue);
     }
@@ -1848,29 +1876,12 @@ impl<'g> FnGen<'g> {
             Op::FieldNumber { record, index } => {
                 self.part_number(out(), *record, *index, typed_rt::PartAccess::Field);
             }
-            Op::TakeField { record, index } => {
-                let address = typed_rt::take_field_address();
-                let to = self.owned(out());
-                self.read_part(*record, *index, to, address);
-            }
+            Op::TakeField { record, index } => self.take_field(out(), *record, *index),
             Op::UpdateRecord {
                 base,
                 values,
                 positions,
-            } => {
-                let positions_table = &mut self.tables.positions;
-                positions_table.push(positions.clone());
-                let update = table_index(self.tables.batch, positions_table.len() - 1);
-                self.fill_area(values);
-                let (from, to) = (self.owned(*base), self.owned(out()));
-                self.a.mov(X(0), CONTEXT);
-                self.a.mov_imm(X(1), update);
-                self.address(X(2), from);
-                self.address(X(3), self.frame.region);
-                self.a.mov_imm(X(4), values.len() as u64);
-                self.address(X(5), to);
-                self.call_status(typed_rt::update_record_address());
-            }
+            } => self.update_record(out(), *base, values, positions),
             Op::MakeVariant { tag, values } if values.is_empty() => {
                 // A case with no values holds no pointer: its tag byte and case tag, and
                 // zero for the absent fields.
@@ -1991,6 +2002,17 @@ impl<'g> FnGen<'g> {
     //    and every free runs the Rust code with its ordering. `ldxr` and `stlxr` work
     //    beside the `ldadd` and `ldaddl` of Rust code on the same word: any write to the
     //    word between them makes the `stlxr` fail, and the loop loads again.
+    // 5. `TakeField` and `UpdateRecord` write the fields in place only when the count is
+    //    1, and then only the one handle of the fields writes them (`Fields::get_mut`,
+    //    which `vm::take_field` and `vm::update_record` use). The count is read with a
+    //    plain load, not the `Acquire` load of `get_mut`, for the reason of rule 4 of the
+    //    lists below: a count of 1 means the slot holds the only handle, no other thread
+    //    can make one, and a handle another thread dropped did so with a `Release`
+    //    decrement after its last read, which the load read, and the stores here depend
+    //    on that load through a conditional branch. A count above 1 takes the runtime
+    //    call. A number written to a field replaces a number: the checker gives the value
+    //    the field's type, so the old value holds no pointer. An owned value's old value
+    //    is swapped into the new value's slot and given up there, as `Drop` gives it up.
     //
     // Every other case goes to the instruction's runtime function, which calls the
     // function the typed interpreter calls (`vm::field`, `vm::payload`, a clone, a drop).
@@ -2084,6 +2106,137 @@ impl<'g> FnGen<'g> {
         let args = vec![Arg::Slot(at), Arg::Imm(index as u64), Arg::Slot(to)];
         self.slow_call(slow, address, args);
         self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(to)]);
+    }
+
+    /// Branches to `slow` unless the fields whose address is in `T0` have one reference.
+    /// Uses `T1`.
+    fn unless_fields_unique(&mut self, slow: Label) {
+        self.a.ldr_x(T1, T0, (layout::THIN_COUNT / 8) as u32);
+        self.a.cmp_imm(T1, 1);
+        self.a.b_cond(Cond::Ne, slow);
+    }
+
+    /// `TakeField`, which defines `v`: when the record in `record`'s slot has one
+    /// reference, field `index` moves to `v`'s slot and `Unit` takes its place (rule 5);
+    /// else `rt_take_field`, which copies it.
+    fn take_field(&mut self, v: Val, record: Val, index: u16) {
+        let (at, to) = (self.owned(record), self.owned(v));
+        let slow = self.a.label();
+        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+        self.unless_fields_unique(slow);
+        let args = [
+            Arg::Slot(at),
+            Arg::Imm(typed_rt::PartAccess::Write as u64),
+            Arg::Imm(index as u64),
+            Arg::Imm(typed_rt::ANY_TAG),
+        ];
+        self.debug_check(typed_rt::check_part_address(), &args);
+        let (base, offset) = self.element_at(T0, index, T0);
+        self.a.ldr_x(T1, base, offset / 8 + TAG_WORD);
+        self.a.ldr_x(T2, base, offset / 8 + PAYLOAD_WORD);
+        self.unit(base, offset);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        let args = vec![Arg::Slot(at), Arg::Imm(index as u64), Arg::Slot(to)];
+        self.slow_call(slow, typed_rt::take_field_address(), args);
+    }
+
+    /// `UpdateRecord`, which defines `v`: when the record in `base`'s slot has one
+    /// reference, each value is written to its field in place (rule 5), the record moves
+    /// to `v`'s slot, and the old owned values are given up; else `rt_update_record`.
+    fn update_record(&mut self, v: Val, base: Val, values: &[Val], positions: &[u16]) {
+        let positions_table = &mut self.tables.positions;
+        positions_table.push(positions.into());
+        let update = table_index(self.tables.batch, positions_table.len() - 1);
+        let (at, to) = (self.owned(base), self.owned(v));
+        let (slow, back) = (self.a.label(), self.a.label());
+        self.cold.push((
+            slow,
+            Cold::Update {
+                update,
+                base: at,
+                values: values.to_vec(),
+                out: to,
+                back,
+            },
+        ));
+        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+        self.unless_fields_unique(slow);
+        for (&value, &pos) in values.iter().zip(positions) {
+            let tag = match self.f.kind(value) {
+                Kind::Int(_) => layout::TAG_INT as u64,
+                Kind::F64 => layout::TAG_F64 as u64,
+                Kind::Bool => layout::TAG_BOOL as u64,
+                Kind::Unit => layout::TAG_UNIT as u64,
+                Kind::Value => typed_rt::ANY_TAG,
+            };
+            let args = [
+                Arg::Slot(at),
+                Arg::Imm(typed_rt::PartAccess::Write as u64),
+                Arg::Imm(pos as u64),
+                Arg::Imm(tag),
+            ];
+            self.debug_check(typed_rt::check_part_address(), &args);
+        }
+        // The numbers first: they are read from their registers before any call.
+        for (&value, &pos) in values.iter().zip(positions) {
+            let kind = self.f.kind(value);
+            if kind == Kind::Value {
+                continue;
+            }
+            let (base, offset) = self.element_at(T0, pos, T1);
+            let tag_word = offset / 8 + TAG_WORD;
+            let payload_word = offset / 8 + PAYLOAD_WORD;
+            match kind {
+                Kind::Int(_) => {
+                    let r = self.read_x(value, T3);
+                    self.a.movz(T2, layout::TAG_INT as u16, 0);
+                    self.a.str_x(T2, base, tag_word);
+                    self.a.str_x(r, base, payload_word);
+                }
+                Kind::F64 => {
+                    let r = self.read_d(value, F0);
+                    self.a.movz(T2, layout::TAG_F64 as u16, 0);
+                    self.a.str_x(T2, base, tag_word);
+                    self.a.str_d(r, base, payload_word);
+                }
+                Kind::Bool => {
+                    let r = self.read_x(value, T3);
+                    self.a.movz(T2, layout::TAG_BOOL as u16, 0);
+                    self.a.orr_lsl(T2, T2, r, BOOL_SHIFT);
+                    self.a.str_x(T2, base, tag_word);
+                }
+                _ => self.unit(base, offset),
+            }
+        }
+        // Each owned value changes place with the field's old value.
+        let owned: Vec<(u32, u16)> = (values.iter().zip(positions))
+            .filter(|(v, _)| self.f.kind(**v) == Kind::Value)
+            .map(|(&v, &pos)| (self.owned(v), pos))
+            .collect();
+        for &(slot, pos) in &owned {
+            let (base, offset) = self.element_at(T0, pos, T1);
+            self.a.ldr_x(T2, base, offset / 8 + TAG_WORD);
+            self.a.ldr_x(T3, base, offset / 8 + PAYLOAD_WORD);
+            self.a.ldr_x(TARGET, SP, slot / 8 + TAG_WORD);
+            self.a.ldr_x(X(17), SP, slot / 8 + PAYLOAD_WORD);
+            self.a.str_x(TARGET, base, offset / 8 + TAG_WORD);
+            self.a.str_x(X(17), base, offset / 8 + PAYLOAD_WORD);
+            self.a.str_x(T2, SP, slot / 8 + TAG_WORD);
+            self.a.str_x(T3, SP, slot / 8 + PAYLOAD_WORD);
+        }
+        // The tag word of a `Record` and the address are all of the value.
+        self.a.movz(T1, layout::TAG_RECORD as u16, 0);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T0, SP, to / 8 + PAYLOAD_WORD);
+        self.unit(SP, at);
+        for &(slot, _) in &owned {
+            self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(slot)]);
+            let drop = self.a.label();
+            self.count_down(slot, drop);
+            self.slow_call(drop, typed_rt::drop_address(), vec![Arg::Slot(slot)]);
+        }
+        self.a.bind(back);
     }
 
     /// Gives up the value in the owned slot at `sp + at` and writes `Unit` there, inline
@@ -2515,17 +2668,6 @@ impl<'g> FnGen<'g> {
         self.address(X(next), self.frame.region);
         self.a.mov_imm(X(next + 1), values.len() as u64);
         self.address(X(next + 2), to);
-        self.call_status(address);
-    }
-
-    /// A field or a case's value `index` of owned value `a`, read by the runtime function
-    /// at `address` into the 16-byte slot at `sp + to`.
-    fn read_part(&mut self, a: Val, index: u16, to: u32, address: u64) {
-        let from = self.owned(a);
-        self.a.mov(X(0), CONTEXT);
-        self.address(X(1), from);
-        self.a.mov_imm(X(2), index as u64);
-        self.address(X(3), to);
         self.call_status(address);
     }
 
@@ -3028,8 +3170,11 @@ function fib(n: I64) -> I64 {
     /// print the same text for the same code.
     fn named_words(words: &[u32]) -> Vec<String> {
         use typed_rt::*;
-        let names: [(u64, &str); 35] = [
+        let names: [(u64, &str); 38] = [
             (stop_address(), "stop"),
+            (check_part_address(), "check_part"),
+            (check_count_address(), "check_count"),
+            (count_overflow_address(), "count_overflow"),
             (frame_address(), "frame"),
             (int_of_f64_address(), "int_of_f64"),
             (f64_rem_address(), "f64_rem"),
@@ -3248,8 +3393,11 @@ function fib(n: I64) -> I64 {
     /// `mov` to `TARGET` is the call of a value entry.
     fn runtime_calls(words: &[u32]) -> Vec<&'static str> {
         use typed_rt::*;
-        let names: [(u64, &str); 35] = [
+        let names: [(u64, &str); 38] = [
             (value_target_address(), "value_target"),
+            (check_part_address(), "check_part"),
+            (check_count_address(), "check_count"),
+            (count_overflow_address(), "count_overflow"),
             (captures_address(), "captures"),
             (value_extern_address(), "value_extern"),
             (func_ref_address(), "func_ref"),
@@ -4068,6 +4216,295 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         assert!(!unique(&mut kept));
         drop(r);
         assert!(unique(&mut kept));
+    }
+
+    /// The address of the fields of the record or case `v`.
+    fn fields_address(v: &Value) -> *const u8 {
+        match v {
+            Value::Record(f) | Value::Variant(_, Some(f)) => f.as_ptr(),
+            other => panic!("{other:?} has no fields"),
+        }
+    }
+
+    #[test]
+    fn field_number_and_payload_number_load_each_kind_inline() {
+        let values = vec![
+            Value::Int(-5),
+            Value::F64(2.5),
+            Value::Bool(true),
+            Value::Unit,
+            Value::Int(i64::MAX),
+        ];
+        let kinds = [I, Kind::F64, B, Kind::Unit, Kind::Int(IntKind::U64)];
+        for case in [false, true] {
+            for (index, &k) in kinds.iter().enumerate() {
+                let op = if case {
+                    Op::PayloadNumber {
+                        a: Val(0),
+                        index: index as u16,
+                    }
+                } else {
+                    Op::FieldNumber {
+                        record: Val(0),
+                        index: index as u16,
+                    }
+                };
+                let f = one_block(
+                    &[V, k],
+                    1,
+                    vec![inst(Some(1), op), inst(None, Op::Drop { a: Val(0) })],
+                    1,
+                );
+                let arg = if case {
+                    Value::variant(7, values.clone())
+                } else {
+                    record(values.clone())
+                };
+                let r = run_graph(&[&f], vec![arg], 1).unwrap();
+                assert_eq!(r, values[index], "{case} {index}");
+                // No runtime call reads the number.
+                let words = generate(&[&f], &[], false).unwrap().words;
+                let calls = runtime_calls(&words);
+                assert!(
+                    !calls.iter().any(|c| matches!(*c, "field" | "payload")),
+                    "{calls:?}"
+                );
+            }
+        }
+    }
+
+    /// `f(r) = record { field(r, index), r }`.
+    fn field_then_keep(index: u16) -> Func {
+        one_block(
+            &[V, V, V],
+            1,
+            vec![
+                inst(
+                    Some(1),
+                    Op::Field {
+                        record: Val(0),
+                        index,
+                    },
+                ),
+                inst(
+                    Some(2),
+                    Op::MakeRecord {
+                        fields: vec![Val(1), Val(0)],
+                    },
+                ),
+            ],
+            2,
+        )
+    }
+
+    #[test]
+    fn an_owned_field_is_copied_with_a_reference_added_inline_or_by_the_runtime_for_a_map() {
+        let text = Value::text("t");
+        let map = Value::Map(crate::value::Map::default());
+        let func = Value::Func(crate::value::Func::new(
+            crate::value::Callee::Named(0),
+            Vec::new(),
+        ));
+        let inner = record(vec![Value::Int(1)]);
+        let some = Value::variant(1, vec![Value::Int(2)]);
+        let fields = vec![
+            text.clone(),
+            map.clone(),
+            func.clone(),
+            inner.clone(),
+            some.clone(),
+            Value::Variant(0, None),
+            list(&[]),
+            list(&[4, 5]),
+            Value::Int(3),
+        ];
+        for (index, want) in fields.iter().enumerate() {
+            let f = field_then_keep(index as u16);
+            let before = want.count();
+            let r = run_graph(&[&f], vec![record(fields.clone())], 1).unwrap();
+            // The copy holds one more reference while it lives, beside the record's.
+            let Value::Record(parts) = &r else {
+                panic!("a record")
+            };
+            assert_eq!(parts[0].count(), before.map(|n| n + 2), "{want:?}");
+            assert_eq!(r, record(vec![want.clone(), record(fields.clone())]));
+            drop(r);
+            assert_eq!(want.count(), before, "{want:?}");
+        }
+        drop(fields);
+        for v in [&text, &map, &func, &inner, &some] {
+            assert_eq!(v.count(), Some(1), "{v:?}");
+        }
+        // A map and a function value go to the runtime, out of line.
+        let words = generate(&[&field_then_keep(1)], &[], false).unwrap().words;
+        assert!(runtime_calls(&words).contains(&"field"));
+    }
+
+    /// `f(r, x, t) = update r [1: x, 2: t]`: a number and an owned value.
+    fn update_two() -> Func {
+        one_block(
+            &[V, Kind::F64, V, V],
+            3,
+            vec![inst(
+                Some(3),
+                Op::UpdateRecord {
+                    base: Val(0),
+                    values: vec![Val(1), Val(2)],
+                    positions: [1, 2].into(),
+                },
+            )],
+            3,
+        )
+    }
+
+    #[test]
+    fn an_update_writes_a_record_with_one_reference_in_place_and_copies_a_shared_one() {
+        let f = update_two();
+        let old = Value::text("old");
+        let fresh = || record(vec![Value::Int(1), Value::F64(0.5), old.clone()]);
+        let want = record(vec![Value::Int(1), Value::F64(2.5), Value::text("new")]);
+        let args = |r: Value| vec![r, Value::F64(2.5), Value::text("new")];
+        // One reference: the same allocation comes back, and the old text is given up.
+        let r = fresh();
+        let at = fields_address(&r);
+        let out = run_graph(&[&f], args(r), 1).unwrap();
+        assert_eq!(out, want);
+        assert_eq!(fields_address(&out), at);
+        assert_eq!(old.count(), Some(1));
+        // Two: a copy changes, and the other holder sees no change.
+        let kept = fresh();
+        let out = run_graph(&[&f], args(kept.clone()), 1).unwrap();
+        assert_eq!(out, want);
+        assert_ne!(fields_address(&out), fields_address(&kept));
+        assert_eq!(kept, fresh());
+        assert_eq!(kept.count(), Some(1));
+        assert_eq!(old.count(), Some(2));
+        // The shared record goes to the runtime, out of line.
+        let words = generate(&[&f], &[], false).unwrap().words;
+        assert!(runtime_calls(&words).contains(&"update_record"));
+    }
+
+    /// `f(a) = { drop a; () }`.
+    fn drop_only() -> Func {
+        one_block(
+            &[V, Kind::Unit],
+            1,
+            vec![
+                inst(Some(1), Op::Const(Const::Unit)),
+                inst(None, Op::Drop { a: Val(0) }),
+            ],
+            1,
+        )
+    }
+
+    /// `f(a) = { b = dup a; drop a; b }`.
+    fn dup_drop() -> Func {
+        one_block(
+            &[V, V],
+            1,
+            vec![
+                inst(Some(1), Op::Dup { a: Val(0) }),
+                inst(None, Op::Drop { a: Val(0) }),
+            ],
+            1,
+        )
+    }
+
+    #[test]
+    fn dup_and_drop_of_each_kind_of_value_keep_its_count() {
+        let (f, last) = (dup_drop(), drop_only());
+        let values = [
+            Value::text("abc"),
+            record(vec![Value::text("x")]),
+            Value::variant(2, vec![Value::Int(1)]),
+            Value::Variant(3, None),
+            list(&[]),
+            list(&[1, 2, 3]),
+            Value::List(vec![Value::text("y")].into()),
+            Value::Map(crate::value::Map::default()),
+            Value::Func(crate::value::Func::new(
+                crate::value::Callee::Named(0),
+                Vec::new(),
+            )),
+            Value::Int(9),
+            Value::Unit,
+        ];
+        for v in values {
+            let start = v.count();
+            // The test holds another reference, so both run inline.
+            assert_eq!(run_graph(&[&f], vec![v.clone()], 1).unwrap(), v);
+            assert_eq!(v.count(), start, "{v:?}");
+            // The run's `Drop` gives up one of two references inline.
+            assert_eq!(
+                run_graph(&[&last], vec![v.clone()], 1).unwrap(),
+                Value::Unit
+            );
+            assert_eq!(v.count(), start, "{v:?}");
+            // The test gives up its own: the run frees the value.
+            assert_eq!(run_graph(&[&last], vec![v], 1).unwrap(), Value::Unit);
+        }
+    }
+
+    /// `run` of `RECORD_LOOP`: a loop that reads two number fields of a record and updates
+    /// one of them.
+    const RECORD_LOOP: &str = "module t
+
+type P = record {
+  x: F64
+  v: F64
+  n: I64
+}
+
+function run(p: P, steps: I64) -> P {
+  var q = p
+  var i = 0
+  while i < steps {
+    q = P { ..q, x: q.x + q.v * 0.01 }
+    i = i + 1
+  }
+  return q
+}
+";
+
+    /// The loop of `RECORD_LOOP` reads its fields and updates its record inline: no `bl`
+    /// or `blr` runs between the loop's start and its jump back, and the record changes
+    /// in place. Printed for `clang -c` and `otool -tv`:
+    /// `cargo test --release --lib a_loop_that_reads_two_number_fields -- --nocapture`.
+    #[test]
+    fn a_loop_that_reads_two_number_fields_and_updates_one_calls_nothing_on_the_fast_path() {
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), RECORD_LOOP.into())], 1);
+        let f = ws.typed(ws.lookup("t", "run").unwrap()).unwrap();
+        println!("{f}");
+        let g = generate(&[f], &[], false).expect("the function has machine code");
+        let words = &g.words[g.funcs[&(f.symbol, None)].word..];
+        let found = loops(words);
+        assert_eq!(found.len(), 1);
+        let l = found[0];
+        println!("// the loop of t.run: {} words", l.len());
+        for w in l {
+            println!("  .inst 0x{w:08x}");
+        }
+        assert!(!l.iter().any(|&w| is_bl(w)), "the loop calls: {l:x?}");
+        let calls = runtime_calls(l);
+        if cfg!(debug_assertions) {
+            assert!(calls.iter().all(|&c| c == "check_part"), "{calls:?}");
+        } else {
+            assert_eq!(calls, Vec::<&str>::new());
+            assert!(!l.iter().any(|&w| is_blr(w)), "the loop calls: {l:x?}");
+        }
+        let p = record(vec![Value::F64(1.0), Value::F64(2.0), Value::Int(3)]);
+        let at = fields_address(&p);
+        let out = run_graph(&[f], vec![p, Value::Int(100)], 1).unwrap();
+        assert_eq!(fields_address(&out), at);
+        let Value::Record(parts) = &out else {
+            panic!("a record")
+        };
+        let mut x = 1.0f64;
+        for _ in 0..100 {
+            x += 2.0 * 0.01;
+        }
+        assert_eq!(parts[0], Value::F64(x));
+        assert_eq!(parts[2], Value::Int(3));
     }
 
     #[test]

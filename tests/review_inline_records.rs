@@ -257,7 +257,6 @@ fn every_kind() -> Workspace {
 }
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn every_kind_of_field_and_case_value_reads_updates_and_binds_the_same_in_every_mode() {
     let ws = every_kind();
     let o = agree_in_every_mode(&ws, None, "every kind");
@@ -266,7 +265,6 @@ fn every_kind_of_field_and_case_value_reads_updates_and_binds_the_same_in_every_
 }
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn every_step_limit_from_1_to_300_agrees_on_every_kind_of_field_and_case_value() {
     let ws = every_kind();
     let full = agree_in_every_mode(&ws, None, "every kind");
@@ -359,7 +357,6 @@ const ALIASES_OUTPUT: &str = "10/2.5/on/a2/1, 1/1.5/on/a/1,
 ";
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn an_update_of_a_record_with_another_holder_is_not_seen_through_the_holder() {
     let ws = workspace(&[("t.rift", ALIASES)]);
     let o = agree_in_every_mode(&ws, None, "aliases");
@@ -443,7 +440,6 @@ const SLOW_OUTPUT: &str = "3728 52 51 t.........................................
 ";
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn shared_records_and_map_function_and_empty_fields_take_the_runtime_path_and_agree() {
     let ws = workspace(&[("t.rift", SLOW)]);
     let o = agree_in_every_mode(&ws, None, "slow paths");
@@ -476,7 +472,6 @@ fn wide(n: usize) -> String {
 }
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn the_last_fields_of_a_record_of_600_fields_read_and_update_the_same_in_every_mode() {
     let ws = workspace(&[("t.rift", &wide(600))]);
     let o = agree_in_every_mode(&ws, None, "wide");
@@ -487,7 +482,6 @@ fn the_last_fields_of_a_record_of_600_fields_read_and_update_the_same_in_every_m
 }
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn reading_updating_and_matching_records_and_cases_leaks_nothing_at_any_step_limit() {
     let programs = [
         ("every kind", every_kind()),
@@ -573,7 +567,6 @@ fn counts(values: &[&Value]) -> Vec<Option<usize>> {
 }
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn a_million_reads_of_owned_fields_and_case_values_leave_the_counts_where_they_started() {
     let ws = workspace(&[("t.rift", READS)]);
     let reads = ws.lookup("t", "reads").unwrap();
@@ -599,7 +592,6 @@ fn a_million_reads_of_owned_fields_and_case_values_leave_the_counts_where_they_s
 }
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn two_threads_that_share_a_record_agree_with_one_thread_and_keep_the_counts() {
     let ws = workspace(&[("t.rift", READS)]);
     let reads = ws.lookup("t", "reads").unwrap();
@@ -634,7 +626,6 @@ fn two_threads_that_share_a_record_agree_with_one_thread_and_keep_the_counts() {
 }
 
 #[test]
-#[ignore = "plan 059: runs once the inline code lands"]
 fn generated_record_and_union_programs_agree_in_tir_and_typed_mode() {
     let m = Modes {
         base: Native::Tir,
