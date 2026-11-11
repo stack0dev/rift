@@ -54,13 +54,13 @@ const CALLER_D: [u8; 21] = [
 const CALLEE_D: [u8; 8] = [8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Whether `op` calls another function, which may change every caller-saved register.
-/// `Dup` and `Drop` call the runtime for a value that holds a pointer, and `ListGet`,
-/// `ListSet`, and `ListPush` for a list their inline code does not apply to, and `Field`
-/// and `Payload` for a map or function value. `TagIs`, a case with no values,
-/// `FieldNumber`, `PayloadNumber`, and `ListLen` are inline; in a debug build `ListLen`
-/// calls a check, and the others call checks that keep every register (`debug_check` in
-/// `typed.rs`). Every instruction on function values, and the take and put instructions of
-/// `list_update` and `map_update`, call the runtime.
+/// `Dup` and `Drop` call the runtime for a value that holds a pointer, `ListGet`,
+/// `ListSet`, `ListPush`, `Index`, `ListTakeAt`, and `ListPutAt` for a list their inline
+/// code does not apply to, and `Field` and `Payload` for a map or function value.
+/// `TagIs`, a case with no values, `FieldNumber`, `PayloadNumber`, and `ListLen` are
+/// inline; in a debug build `ListLen` calls a check, and the others call checks that
+/// keep every register (`debug_check` in `typed.rs`). Every instruction on function
+/// values, and the take and put instructions of `map_update`, call the runtime.
 fn calls(op: &Op) -> bool {
     if let Op::ListLen { .. } = op {
         return cfg!(debug_assertions);

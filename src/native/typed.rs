@@ -42,12 +42,13 @@
 //! write a record with one reference in place; the rules that code relies on are in the
 //! comment before `FnGen::element_at`. `TagIs` reads the tag byte and the case tag
 //! inline, and a case with no values is written inline. `ListLen` reads a list's length
-//! inline, and `ListGet`, `ListSet`, and `ListPush` read and write a list stored flat
-//! inline when its kind byte, reference count, and length allow, and call a runtime
-//! function otherwise; the rules that code relies on are in the comment before
-//! `FnGen::list_header`. Every other instruction on lists, records, and cases, value
-//! comparisons, the `Err` path, function values, and the take and put instructions of
-//! `list_update` and `map_update` call a runtime function.
+//! inline. `ListGet`, `ListSet`, and `ListPush` read and write a list stored flat, and
+//! `Index`, `ListTakeAt`, `ListPutAt`, and `ListSet` and `ListPush` of an owned value a
+//! list of values, inline when its kind byte, reference count, and length allow, and
+//! call a runtime function otherwise; the rules that code relies on are in the comment
+//! before `FnGen::list_header`. Every other instruction on lists, records, and cases,
+//! value comparisons, the `Err` path, function values, and the take and put
+//! instructions of `map_update` call a runtime function.
 //!
 //! Each function value written in a definition (`Func::lambdas`) has code of its own, as
 //! a function does. A call of a function value (`Op::CallValue`) passes and returns
