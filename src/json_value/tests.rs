@@ -764,7 +764,7 @@ const CASES: &[&str] = &[
 ];
 
 #[test]
-#[ignore = "run when json_parse builds values straight from the text"]
+
 fn the_reader_and_json_parse_agree_with_the_old_path_on_the_test_cases() {
     for text in CASES {
         agrees(text);
@@ -787,7 +787,6 @@ fn the_reader_and_json_parse_agree_with_the_old_path_on_the_test_cases() {
 }
 
 #[test]
-#[ignore = "run when json_parse builds values straight from the text"]
 #[cfg_attr(miri, ignore = "too slow under Miri")]
 fn every_prefix_of_200_documents_agrees_with_the_old_path() {
     let mut r = Rng(0x0660_0001);
@@ -800,7 +799,6 @@ fn every_prefix_of_200_documents_agrees_with_the_old_path() {
 }
 
 #[test]
-#[ignore = "run when json_parse builds values straight from the text"]
 #[cfg_attr(miri, ignore = "too slow under Miri")]
 fn generated_documents_agree_with_the_old_path() {
     let mut r = Rng(0x0660_0002);
