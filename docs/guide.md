@@ -441,7 +441,8 @@ after the `spawn`. A run-time error in a task does not stop the program at the `
 The program goes on, and the `wait` for the task stops it with that error (see
 "Run-time errors"). The error of a task that is never waited is lost. The calls of a
 task count toward the program's nested calls, and its steps toward the program's steps.
-When the steps run out inside a task, the program stops there.
+When the steps run out inside a task, the program stops there. So does a replay whose
+program no longer matches its trace, at the effect where it differs.
 
 ## Laws
 
@@ -988,7 +989,7 @@ rift: run-time error: division by zero
 With `--json` and in `rift_run`, the line of the spawn is a frame of `trace` with
 `"spawn":true`. When a task waits for a task that failed, each `spawn` has its line. The
 step limit is not held in a task: when the steps run out inside a task, the program
-stops there.
+stops there, and so does a replay that no longer matches its trace.
 
 ### The last `Err`
 
