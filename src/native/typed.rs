@@ -3917,6 +3917,61 @@ function fib(n: I64) -> I64 {
         assert_eq!(with_sqrt, 5);
     }
 
+    /// Whether `w` is `ldadd` of a 64-bit word with no ordering, as `count_up` adds one.
+    fn is_ldadd(w: u32) -> bool {
+        w & 0xFFE0_FC00 == 0xF820_0000
+    }
+
+    /// Whether `w` is `ldxr` of a 64-bit word, as `count_down` starts its loop.
+    fn is_ldxr(w: u32) -> bool {
+        w & 0xFFFF_FC00 == 0xC85F_7C00
+    }
+
+    /// The bodies `a` and `b` of nbody's pair loop, and the bodies of the energy's loops,
+    /// are read without a reference (plan 063), and the list moves to each `list_update`
+    /// without a copy and a drop of it: no loop of `main` adds a reference, and the only
+    /// `ldxr` left in the pair loop are those of its two puts, which give up the `Unit`
+    /// the take left. The step loop holds the pair loop and the loop that moves the
+    /// bodies, whose put has one more.
+    #[test]
+    #[ignore = "plan 063"]
+    fn the_loops_of_nbody_add_no_reference_and_give_up_none_but_the_puts() {
+        let path = format!("{}/bench/lang/rift/nbody.rift", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (ws, _) = Workspace::build(vec![("nbody.rift".into(), text)], 1);
+        let main = ws.lookup("nbody", "main").unwrap();
+        let f = ws.typed(main).unwrap();
+        let g = generate(&[f], &[], false).expect("`main` has machine code");
+        let words = &g.words[g.funcs[&(main, None)].word..];
+        let is_fsqrt = |w: u32| w & 0xFFFF_FC00 == 0x1E61_C000;
+        let mut counts = Vec::new();
+        for l in loops(words) {
+            let sqrts = l.iter().filter(|&&w| is_fsqrt(w)).count();
+            if sqrts == 0 {
+                continue;
+            }
+            let ldadd = l.iter().filter(|&&w| is_ldadd(w)).count();
+            let ldxr = l.iter().filter(|&&w| is_ldxr(w)).count();
+            println!(
+                "// a loop of nbody.main: {} words, {sqrts} fsqrt, {ldadd} ldadd, {ldxr} ldxr",
+                l.len()
+            );
+            counts.push((l.len(), sqrts, ldadd, ldxr));
+        }
+        assert!(
+            counts.iter().all(|&(_, _, ldadd, _)| ldadd == 0),
+            "{counts:?}"
+        );
+        // The shortest loop with one `fsqrt` and a put is the pair loop.
+        let pair = (counts.iter())
+            .filter(|&&(_, s, _, x)| s == 1 && x > 0)
+            .min_by_key(|&&(len, ..)| len)
+            .expect("the pair loop");
+        assert_eq!(pair.3, 2, "{counts:?}");
+        let steps = counts.iter().max_by_key(|&&(len, ..)| len).unwrap();
+        assert_eq!(steps.3, 3, "{counts:?}");
+    }
+
     /// The code of `fib` as assembler lines, for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_code_of_fib -- --nocapture`.
     #[test]
