@@ -822,7 +822,9 @@ impl Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Callee, DROP_DEPTH, DROP_FRAME, Fields, Func, Items, Key, Map, Value, layout};
+    use super::{
+        Callee, DROP_DEPTH, DROP_FRAME, Fields, Func, Items, Key, Map, Outcome, Task, Value, layout,
+    };
     use std::cell::Cell;
 
     // Each read below names bytes that the variant under test sets. The padding
@@ -1132,6 +1134,91 @@ mod tests {
         assert_eq!(leaf.count(), Some(1));
         // The drop of `Fields` uses the limit `DROP_DEPTH`, through the work list too.
         drop(chain(MIXED, 3 * DROP_DEPTH as usize + 1, &leaf));
+        assert_eq!(leaf.count(), Some(1));
+    }
+
+    /// A chain of `n` tasks, each finished with a record of the next and `leaf`.
+    fn task_chain(n: usize, leaf: &Value) -> Value {
+        let mut v = Value::Unit;
+        for _ in 0..n {
+            let record = Value::Record(Fields::from(vec![v, leaf.clone()]));
+            v = Value::Task(Task::done(record));
+        }
+        v
+    }
+
+    #[test]
+    fn a_task_whose_result_is_deep_drops_within_the_bound_of_a_drop() {
+        let leaf = Value::text("leaf");
+        // Miri runs a chain past the limit; 100,000 links take it over ten minutes.
+        let n = if cfg!(miri) { 2_000 } else { 100_000 };
+        drop(task_chain(n, &leaf));
+        assert_eq!(leaf.count(), Some(1));
+        // A task and its record are two containers: past the limit the rest waits on the
+        // work list, so the stack is no deeper than at the limit.
+        assert_eq!(drop_to::<3>(task_chain(1, &leaf)), 0);
+        assert_eq!(drop_to::<3>(task_chain(40, &leaf)), 1);
+        assert_eq!(leaf.count(), Some(1));
+        // Miri's stack addresses do not measure machine frames.
+        if !cfg!(miri) {
+            let depth = DROP_DEPTH as usize / 2;
+            let at = stack_used(task_chain(depth, &leaf));
+            let past = stack_used(task_chain(10 * depth, &leaf));
+            assert!(
+                past <= at + DROP_FRAME,
+                "{past} bytes past the limit, {at} at it"
+            );
+        }
+    }
+
+    #[test]
+    fn a_task_cloned_and_dropped_on_two_threads_frees_its_result_once() {
+        let leaf = Value::text("leaf");
+        for _ in 0..if cfg!(miri) { 4 } else { 200 } {
+            let task = task_chain(if cfg!(miri) { 30 } else { 300 }, &leaf);
+            let other = task.clone();
+            assert_eq!(task.count(), Some(2));
+            let one = std::thread::spawn(move || drop(task));
+            let two = std::thread::spawn(move || drop(other));
+            one.join().unwrap();
+            two.join().unwrap();
+        }
+        assert_eq!(leaf.count(), Some(1));
+    }
+
+    #[test]
+    fn a_failed_task_drops_its_trap_and_holds_no_result() {
+        let trap = crate::vm::Trap {
+            message: "division by zero".into(),
+            frames: vec![(1, crate::span::Span::new(0, 3)); 3],
+            omitted: 0,
+            spawns: vec![2],
+        };
+        let task = Task::failed(trap.clone());
+        let held = task.clone();
+        match held.outcome() {
+            Some(Outcome::Failed(t)) => assert_eq!(**t, trap),
+            other => panic!("the task holds {other:?}"),
+        }
+        drop(task);
+        let mut given = Vec::new();
+        held.release_each(|v| given.push(v));
+        assert!(given.is_empty());
+    }
+
+    #[test]
+    fn release_each_gives_the_result_of_a_unique_task_and_nothing_of_a_shared_one() {
+        let leaf = Value::text("leaf");
+        let task = Task::done(leaf.clone());
+        let shared = task.clone();
+        let mut given = Vec::new();
+        task.release_each(|v| given.push(v));
+        assert!(given.is_empty(), "another reference keeps the result");
+        assert_eq!(leaf.count(), Some(2));
+        shared.release_each(|v| given.push(v));
+        assert_eq!(given.len(), 1);
+        assert_eq!(given[0], leaf);
+        drop(given);
         assert_eq!(leaf.count(), Some(1));
     }
 

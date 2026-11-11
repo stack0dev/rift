@@ -577,3 +577,223 @@ fn a_task_whose_result_is_100_000_records_deep_drops_on_a_128_kb_stack() {
         .unwrap();
     assert!(freed, "the task's result was not freed");
 }
+
+/// A program whose tasks print: a task waited for, a task never waited, and a task that
+/// a function spawns and leaves before it returns normally. A replay of a version whose
+/// text in one task changed diverges in that task.
+const PRINTS: &str = "function say(text: Text) -> I64
+effects { io }
+{
+  print(text)
+  return 1
+}
+
+function leave(text: Text) -> I64
+effects { io }
+{
+  const t = spawn say(text)
+  return 2
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(\"start\")
+  const a = spawn say(\"A\")
+  const b = spawn say(\"B\")
+  print(text_of_int(leave(\"C\")))
+  print(text_of_int(wait<I64>(a)))
+  print(\"end\")
+  if list_length<Task<I64>>([b]) == 1 {
+    print(\"after\")
+  }
+}
+";
+
+/// Records a run of `ws` in `typed` mode and returns its trace.
+fn recorded(ws: &Workspace) -> rift::host::Trace {
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, true);
+    let main = vm::find_entry(ws, None).unwrap();
+    let limits = vm::Limits {
+        max_steps: None,
+        native: Native::Typed,
+    };
+    vm::run(ws, main, Vec::new(), &mut host, limits).unwrap();
+    rift::host::Trace {
+        entry: "t.main".into(),
+        program: "p".into(),
+        entries: host.recorded.take().unwrap(),
+        returned: None,
+    }
+}
+
+/// What a replay of `trace` against `ws` in `mode` gives: the output, the error with its
+/// frames and lines of a spawn, and the effect at which the replay diverged.
+type Replayed = (String, Option<(Failure, Vec<usize>)>, Option<usize>);
+
+fn replayed(ws: &Workspace, trace: &rift::host::Trace, mode: Native) -> Replayed {
+    let mut out = Vec::new();
+    let mut host = rift::host::ReplayHost::new(&mut out, trace.clone());
+    let main = vm::find_entry(ws, None).unwrap();
+    let limits = vm::Limits {
+        max_steps: None,
+        native: mode,
+    };
+    let r = vm::run(ws, main, Vec::new(), &mut host, limits);
+    let at = host.divergence.as_ref().map(|d| d.at);
+    drop(host);
+    let r = r.err().map(|t| {
+        let spawns = t.spawns.clone();
+        (failure(ws, t), spawns)
+    });
+    (String::from_utf8(out).unwrap(), r, at)
+}
+
+#[test]
+fn a_replay_that_diverges_inside_a_task_stops_the_run_at_the_effect_in_every_mode() {
+    let ws = workspace(&[("t.rift", &program(PRINTS))]);
+    let trace = recorded(&ws);
+    for mode in MODES {
+        let (out, r, at) = replayed(&ws, &trace, mode);
+        assert_eq!((r.is_none(), at), (true, None), "{mode:?}");
+        assert_eq!(out, "start\nA\nB\nC\n2\n1\nend\nafter\n", "{mode:?}");
+    }
+    // In a task waited for, a task never waited, and a task that a function leaves before
+    // it returns normally, the divergence stops the run at the effect, with the frames of
+    // every caller and no line of a spawn: a task does not hold it.
+    let cases = [
+        ("\"A\"", 2, "start\n"),
+        ("\"B\"", 3, "start\nA\n"),
+        ("\"C\"", 4, "start\nA\nB\n"),
+    ];
+    for (changed, at, printed) in cases {
+        let src = program(&PRINTS.replace(changed, "\"X\""));
+        let other = workspace(&[("t.rift", &src)]);
+        let runs: Vec<Replayed> = MODES.iter().map(|&m| replayed(&other, &trace, m)).collect();
+        for r in &runs[1..] {
+            assert_eq!(*r, runs[0], "{changed}");
+        }
+        let (out, r, diverged) = &runs[0];
+        assert_eq!(out, printed, "{changed}");
+        assert_eq!(*diverged, Some(at), "{changed}");
+        let (f, spawns) = r.as_ref().expect("the run stops");
+        assert!(
+            f.message.starts_with("replay diverged at effect"),
+            "{}",
+            f.message
+        );
+        assert_eq!(f.frames[0].0, "t.say", "{changed}");
+        assert_eq!(f.frames.last().unwrap().0, "t.main", "{changed}");
+        assert!(spawns.is_empty(), "{changed}: {spawns:?}");
+    }
+}
+
+#[test]
+fn set_exit_status_in_a_task_sets_the_status_and_its_error_is_held_in_the_task() {
+    let src = program(
+        "function status(n: I64) -> Unit
+effects { io }
+{
+  set_exit_status(n)
+}
+
+function main() -> Unit
+effects { io }
+{
+  const a = spawn status(3)
+  const b = spawn status(300)
+  wait<Unit>(a)
+  print(\"after\")
+  if list_length<Task<Unit>>([b]) == 1 {
+    wait<Unit>(b)
+  }
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let runs: Vec<_> = (MODES.iter())
+        .map(|&native| {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let limits = vm::Limits {
+                max_steps: None,
+                native,
+            };
+            let r = vm::run(&ws, main, Vec::new(), &mut host, limits);
+            let status = rift::host::Host::exit_status(&host);
+            drop(host);
+            let r = r.map_err(|t| (t.message, t.spawns));
+            (r.err(), status, String::from_utf8(out).unwrap())
+        })
+        .collect();
+    assert!(runs.iter().all(|r| *r == runs[0]), "{runs:?}");
+    let message = "`set_exit_status` needs a status from 0 to 255, but got 300".to_string();
+    assert_eq!(
+        runs[0],
+        (Some((message, vec![1])), 3, "after\n".to_string())
+    );
+}
+
+/// A host that panics at every effect.
+struct Panics;
+
+impl rift::host::Host for Panics {
+    fn effect(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
+        panic!("the host cannot perform {name}");
+    }
+}
+
+#[test]
+fn a_host_that_panics_in_a_task_reaches_the_caller_leaks_nothing_and_the_next_run_works() {
+    let src = program(
+        "type P = record {
+  n: I64
+  t: Text
+}
+
+function say(p: P, items: List<Text>) -> I64
+effects { io }
+{
+  const q = P { ..p, t: p.t + \"!\" }
+  const more = list_push<Text>(items, q.t)
+  print(q.t)
+  return list_length<Text>(more)
+}
+
+function main() -> Unit
+effects { io }
+{
+  const p = P { n: 1, t: \"p\" }
+  const t = spawn say(p, [\"a\"])
+  print(text_of_int(wait<I64>(t)))
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let limits = vm::Limits {
+            max_steps: None,
+            native: mode,
+        };
+        let panic_once = || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                vm::run(&ws, main, Vec::new(), &mut Panics, limits)
+            }));
+            let payload = r.expect_err("the run panics");
+            let message = payload.downcast::<String>().map(|m| *m).unwrap_or_default();
+            assert_eq!(message, "the host cannot perform print", "{mode:?}");
+        };
+        panic_once();
+        panic_once();
+        let before = live();
+        panic_once();
+        panic_once();
+        assert_eq!(live(), before, "{mode:?} leaks after a panic in a task");
+        // The stack and the context of machine code serve the next run on this thread.
+        let (o, _) = run_entry(&ws, main, Vec::new(), mode, None);
+        assert_eq!(o.output, "p!\n2\n", "{mode:?}");
+    }
+}

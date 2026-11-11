@@ -2183,12 +2183,14 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// frames and the values on the stack above the frame that spawned the task are
     /// dropped, the task that holds the error, with its call stack to the line of the
     /// spawn, is pushed there, and the frame goes on after its `Spawned`. Otherwise, or
-    /// when the run is out of steps, the run stops with the error.
+    /// when the run is out of steps or its host has ended (`Host::ended`), the run stops
+    /// with the error.
     #[cold]
     #[inline(never)]
     fn fail(&mut self, message: String, inner: Option<Box<Trap>>) -> Result<(), Trap> {
         let inner = inner.as_deref();
-        let Some(at) = self.spawns.pop().filter(|_| self.steps <= self.max_steps) else {
+        let held = self.steps <= self.max_steps && !self.host.ended();
+        let Some(at) = self.spawns.pop().filter(|_| held) else {
             return Err(trap(message, inner, &self.cur, &self.frames, false));
         };
         let failed = trap(message, inner, &self.cur, &self.frames[at - 1..], true);

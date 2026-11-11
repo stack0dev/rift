@@ -646,14 +646,15 @@ unsafe extern "C" fn rt_spawned(raw: *mut RawContext, at: SlotPtr) -> u64 {
 /// run-time error stopped it, takes the error and its frames out of the context, adds the
 /// frame of `site` as the line of the spawn, writes a task that holds them to `out`, and
 /// returns 0; the code then clears the stop flag and goes on. Returns 1, with the stop as
-/// it was, when the run is out of steps or a runtime function panicked: the code goes on
-/// stopping.
+/// it was, when the run is out of steps, its host has ended (`Host::ended`), or a runtime
+/// function panicked: the code goes on stopping.
 unsafe extern "C" fn rt_spawn_failed(raw: *mut RawContext, site: u64, out: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`; `out` is a slot of the frame that holds `Unit`.
     let r = unsafe {
         with_context(raw, |cx| {
-            let held =
-                cx.rust.panic.is_none() && cx.rust.stop.as_ref().is_some_and(|s| !s.past_limit);
+            let held = cx.rust.panic.is_none()
+                && !cx.rust.host.ended()
+                && cx.rust.stop.as_ref().is_some_and(|s| !s.past_limit);
             if !held {
                 return 1;
             }

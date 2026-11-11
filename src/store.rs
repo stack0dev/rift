@@ -185,11 +185,19 @@ pub enum ExampleOutcome {
 /// The host examples and laws run with. The checker lets neither use an effect; this
 /// host refuses every effect in case one is asked for anyway. It holds what is running:
 /// "an example" or "a law".
-struct NoEffects(&'static str);
+/// The host of examples and laws, which refuses every effect: what runs (`"an example"`)
+/// and whether it refused one, which ends the run (`Host::ended`). The checker keeps
+/// effects out of examples and laws, so a refusal is a checker bug.
+struct NoEffects(&'static str, bool);
 
 impl Host for NoEffects {
     fn effect(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+        self.1 = true;
         Err(format!("{} cannot use effects; it called `{name}`", self.0))
+    }
+
+    fn ended(&self) -> bool {
+        self.1
     }
 }
 
@@ -1739,7 +1747,7 @@ impl Workspace {
                 self,
                 entry,
                 Vec::new(),
-                &mut NoEffects("an example"),
+                &mut NoEffects("an example", false),
                 limits,
             )
         };
@@ -1800,7 +1808,7 @@ impl Workspace {
             h.finish()
         });
         let mut generator = Generator::new(self);
-        let mut host = NoEffects("a law");
+        let mut host = NoEffects("a law", false);
         let cases = if sig.params.is_empty() { 1 } else { LAW_CASES };
         let mut steps_left = LAW_STEPS;
         let mut kept = 0;
@@ -2462,7 +2470,8 @@ mod tests {
         ] {
             let id = ws.lookup("m", name).unwrap();
             for what in ["an example", "a law"] {
-                let trap = vm::run(&ws, id, Vec::new(), &mut NoEffects(what), limits).unwrap_err();
+                let trap =
+                    vm::run(&ws, id, Vec::new(), &mut NoEffects(what, false), limits).unwrap_err();
                 assert_eq!(
                     trap.message,
                     format!("{what} cannot use effects; it called `{effect}`")

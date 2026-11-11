@@ -2696,7 +2696,8 @@ fn move_parallel(st: &mut Stacks, wb: usize, ob: usize, moves: &[Move]) {
 /// task that holds the error, with its call stack to the line of the spawn, goes to the
 /// spawn's slot, and the frame that spawned it goes on after the `spawn`: its code, its
 /// word, owned, and borrowed bases, and the instruction come back. Otherwise, or when the
-/// run is out of steps, the run stops with the error and the frames of every caller.
+/// run is out of steps or its host has ended (`Host::ended`), the run stops with the error
+/// and the frames of every caller.
 #[cold]
 #[inline(never)]
 fn fail(
@@ -2708,7 +2709,8 @@ fn fail(
     inner: Option<Stop>,
 ) -> Result<(u32, usize, usize, usize, usize), Stop> {
     let mark = st.spawns.pop();
-    let Some(m) = mark.filter(|_| env.counters.steps <= env.counters.max_steps) else {
+    let held = env.counters.steps <= env.counters.max_steps && !env.host.ended();
+    let Some(m) = mark.filter(|_| held) else {
         return Err(stop(codes, &st.frames, ci, pc, message, inner, false));
     };
     let failed = stop(

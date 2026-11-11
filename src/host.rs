@@ -33,6 +33,13 @@ pub trait Host {
     fn finish(&mut self) -> Result<(), String> {
         Ok(())
     }
+
+    /// Whether the run is over because the host can perform no more effects: a replay
+    /// whose program no longer matches its trace, or a host that refused an effect. The
+    /// error of the effect then stops the run, also inside a task: a task does not hold it.
+    fn ended(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -500,6 +507,10 @@ impl<W: Write> Host for ReplayHost<W> {
 
     fn exit_status(&self) -> u8 {
         self.exit_status
+    }
+
+    fn ended(&self) -> bool {
+        self.divergence.is_some()
     }
 
     fn finish(&mut self) -> Result<(), String> {
