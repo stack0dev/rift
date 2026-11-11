@@ -1276,14 +1276,6 @@ impl<'g> FnGen<'g> {
         self.unit(from.0, from.1);
     }
 
-    /// Branches to `slow` when the 16-byte slot at `sp + offset` holds a value with a
-    /// pointer.
-    fn unless_plain(&mut self, offset: u32, slow: Label) {
-        self.load_byte(T0, offset + layout::TAG as u32);
-        self.a.cmp_imm(T0, PLAIN_TAG as u32);
-        self.a.b_cond(Cond::Hi, slow);
-    }
-
     /// The code that drops the frame's owned slots and returns with the stop flag set.
     fn stopped(&mut self) -> Label {
         if let Some(l) = self.stopped {
@@ -1756,17 +1748,22 @@ impl<'g> FnGen<'g> {
             }
             Op::Dup { a } => {
                 let (from, to) = (self.owned(*a), self.owned(out()));
+                self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(from)]);
                 let slow = self.a.label();
-                self.unless_plain(from, slow);
-                self.copy_value((SP, from), (SP, to));
+                self.load_byte(T3, from + layout::TAG as u32);
+                self.a.ldr_x(T1, SP, from / 8 + TAG_WORD);
+                self.a.ldr_x(T2, SP, from / 8 + PAYLOAD_WORD);
+                self.count_up(slow);
+                self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+                self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
                 let args = vec![Arg::Slot(from), Arg::Slot(to)];
                 self.slow_call(slow, typed_rt::dup_address(), args);
             }
             Op::Drop { a } => {
                 let at = self.owned(*a);
+                self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(at)]);
                 let slow = self.a.label();
-                self.unless_plain(at, slow);
-                self.unit(SP, at);
+                self.count_down(at, slow);
                 self.slow_call(slow, typed_rt::drop_address(), vec![Arg::Slot(at)]);
             }
             Op::ConstValue(i) => {
@@ -1984,9 +1981,19 @@ impl<'g> FnGen<'g> {
     //    target, whose CPUs all have the `lse` atomics, compiles to `ldadd` itself. An old
     //    count above `isize::MAX` calls `rt_count_overflow`, which stops the process, as
     //    `clone` does after its add.
+    // 4. A reference is given up (`count_down`) only while the count is above 1, with an
+    //    `ldxr` and `stlxr` loop that stores the count less one, a release store, as
+    //    `Thin::drop` and `Items::drop` subtract one with `fetch_sub(Release)`. A count of
+    //    1 means the slot holds the last reference, so no other thread can change the
+    //    count: the code calls `rt_drop`, which drops the value in Rust (the drop of
+    //    `Fields` that releases nested values, the subtraction, the `Acquire` fence, and the
+    //    free). So the inline code never takes a count to zero and never frees memory,
+    //    and every free runs the Rust code with its ordering. `ldxr` and `stlxr` work
+    //    beside the `ldadd` and `ldaddl` of Rust code on the same word: any write to the
+    //    word between them makes the `stlxr` fail, and the loop loads again.
     //
     // Every other case goes to the instruction's runtime function, which calls the
-    // function the typed interpreter calls (`vm::field`, `vm::payload`).
+    // function the typed interpreter calls (`vm::field`, `vm::payload`, a clone, a drop).
 
     /// The base register and the byte offset of value `index` of the fields whose address
     /// is in `base`: `base` itself while the value's 16 bytes are within reach of the
@@ -2077,6 +2084,45 @@ impl<'g> FnGen<'g> {
         let args = vec![Arg::Slot(at), Arg::Imm(index as u64), Arg::Slot(to)];
         self.slow_call(slow, address, args);
         self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(to)]);
+    }
+
+    /// Gives up the value in the owned slot at `sp + at` and writes `Unit` there, inline
+    /// (rule 4): nothing to give up for a value without a pointer, a case without values,
+    /// and the empty list; one less on the count of a text, a record, a case with values,
+    /// or a list, while that count is above 1. Branches to `slow` with nothing changed
+    /// for the last reference, a map, and a function value. Uses `T0` to `T3`.
+    fn count_down(&mut self, at: u32, slow: Label) {
+        let (unit, sub, other, retry) = (
+            self.a.label(),
+            self.a.label(),
+            self.a.label(),
+            self.a.label(),
+        );
+        self.load_byte(T3, at + layout::TAG as u32);
+        self.a.cmp_imm(T3, PLAIN_TAG as u32);
+        self.a.b_cond(Cond::Ls, unit);
+        self.a.ldr_x(T2, SP, at / 8 + PAYLOAD_WORD);
+        self.a.cmp_imm(T3, layout::TAG_VARIANT as u32);
+        self.a.b_cond(Cond::Lo, sub);
+        self.a.b_cond(Cond::Ne, other);
+        self.a.cbz(T2, unit);
+        self.a.b(sub);
+        self.a.bind(other);
+        self.a.cmp_imm(T3, layout::TAG_LIST as u32);
+        self.a.b_cond(Cond::Ne, slow);
+        self.a.ldrb(T0, T2, layout::LIST_KIND as u32);
+        self.a.cmp_imm(T0, layout::KIND_EMPTY as u32);
+        self.a.b_cond(Cond::Eq, unit);
+        self.a.bind(sub);
+        self.a.bind(retry);
+        self.a.ldxr(T0, T2);
+        self.a.cmp_imm(T0, 1);
+        self.a.b_cond(Cond::Eq, slow);
+        self.a.sub_imm(T0, T0, 1);
+        self.a.stlxr(T1, T0, T2);
+        self.a.cbnz(T1, retry);
+        self.a.bind(unit);
+        self.unit(SP, at);
     }
 
     /// Adds a reference to the value whose tag byte is in `T3` and whose payload word is
@@ -3634,10 +3680,12 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             assert_eq!(run_hand(&round_trip(Kind::Bool), &[b]), b);
         }
         assert_eq!(run_hand(&round_trip(Kind::Unit), &[]), 0);
-        // The calls are the stub's, the out-of-line `Dup` and `Drop` of a value with a
-        // pointer, and the drop of the frame's slots when one of those stops.
+        // The calls are the stub's, the out-of-line `Dup` and `Drop` of a map, a function
+        // value, or a last reference, the stop of a count that would overflow, and the
+        // drop of the frame's slots when one of those stops.
         let words = generate(&[&round_trip(I)], &[], false).unwrap().words;
-        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 4);
+        let calls = if cfg!(debug_assertions) { 7 } else { 5 };
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
     }
 
     /// Boxes `a`, `b`, and `c`, then rotates the three owned values through a loop's
@@ -4038,7 +4086,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         );
         let r = run_graph(&[&with_value], vec![Value::text("x")], 1).unwrap();
         assert_eq!(r, Value::variant(3, vec![Value::text("x")]));
-        // A case without values is written inline; dropping one goes through the runtime.
+        // A case without values is written and dropped inline.
         let bare = one_block(
             &[V, V],
             0,
@@ -4066,8 +4114,11 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             Value::Variant(5, None)
         );
         let words = generate(&[&bare], &[], false).unwrap().words;
-        // The stub's call, the `Drop`, and the drop of the frame's slots after it stops.
-        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 3);
+        // The stub's call, the out-of-line `Drop` of a value with a count of 1, a map, or a
+        // function value, the drop of the frame's slots after it stops, and in a debug
+        // build the check of the `Drop`.
+        let calls = if cfg!(debug_assertions) { 4 } else { 3 };
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
         let tag_is = one_block(
             &[V, B],
             1,
@@ -4093,9 +4144,11 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             let r = run_graph(&[&tag_is], vec![v.clone()], 1).unwrap();
             assert_eq!(r, Value::Bool(want), "{v:?}");
         }
-        // `TagIs` calls nothing: the stub's call, the `Drop`, and the frame's drop.
+        // `TagIs` calls nothing: the stub's call, the `Drop`, and the frame's drop, and in a
+        // debug build the check of the `Drop`.
         let words = generate(&[&tag_is], &[], false).unwrap().words;
-        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 3);
+        let calls = if cfg!(debug_assertions) { 4 } else { 3 };
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
         let payload = one_block(
             &[V, V],
             1,

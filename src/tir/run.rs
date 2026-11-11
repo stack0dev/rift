@@ -151,6 +151,9 @@ enum Place {
     Owned(u32),
 }
 
+/// A value of a record update: its place, and its kind, by which a number is boxed.
+type UpdateValue = (Place, Kind);
+
 /// One move of a jump's argument to a block parameter, or of a call's argument to a
 /// parameter of the callee.
 #[derive(Clone, Copy, Debug)]
@@ -461,8 +464,8 @@ struct Code {
     /// The owned slots of the items of a list, the fields of a record, or the values of
     /// a case.
     lists: Vec<Vec<u32>>,
-    /// The places and kinds of the values of a record update, and their fields.
-    updates: Vec<(Vec<(Place, Kind)>, Box<[u16]>)>,
+    /// The values of each record update, and their fields.
+    updates: Vec<(Vec<UpdateValue>, Box<[u16]>)>,
     /// The messages of `Check` and `Stop`.
     messages: Vec<Box<str>>,
 }
