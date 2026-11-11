@@ -1033,7 +1033,7 @@ pub(crate) fn list_item(list: &Value, index: i64) -> Result<Value, String> {
 }
 
 /// `Op::Concat`: the text `a` followed by `b`. The typed interpreter uses it too.
-pub(crate) fn concat(a: &Value, b: &Value) -> Value {
+pub fn concat(a: &Value, b: &Value) -> Value {
     let ((x, xa), (y, ya)) = (a.as_text_ascii(), b.as_text_ascii());
     let mut s = String::with_capacity(x.len() + y.len());
     s.push_str(x);
