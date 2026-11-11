@@ -11,17 +11,17 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 pub use crate::items::Items;
-use crate::items::View;
 use crate::thin::{Fill, Grow, Thin};
 
 /// The values inside a record or variant.
 ///
 /// Dropping a deeply nested value with the default destructor recurses once per level
 /// and can overflow the Rust stack (a list of 300,000 links, for example). `Fields`
-/// releases nested values with a work list instead, so dropping uses bounded stack.
+/// frees nested values to `DROP_DEPTH` levels by recursion and the rest from a work list
+/// (`Below`), so dropping uses bounded stack.
 ///
 /// The handle is in a `ManuallyDrop` because `Fields`' own `drop` gives it up (with
-/// `Thin::release_with`), so that one atomic subtraction decides whether this drop frees
+/// `Thin::release_each`), so that one atomic subtraction decides whether this drop frees
 /// the values. `ManuallyDrop` does not change the layout.
 #[derive(Clone)]
 pub struct Fields(ManuallyDrop<Thin<Value>>);
@@ -53,14 +53,15 @@ impl Fields {
         Fields(ManuallyDrop::new(Thin::new(false, values)))
     }
 
-    /// Gives up this reference. When it was the last, returns it again as the only one,
-    /// so the caller can move the values out before they are freed; else `None`.
-    fn release(self) -> Option<Fields> {
+    /// Gives up this reference. When it was the last, moves each value out into `each`
+    /// and frees the allocation.
+    #[inline]
+    fn release_each(self, each: impl FnMut(Value)) {
         let mut this = ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so `Fields::drop` does not run for it, and its
         // handle is taken once here and not used again.
         let thin = unsafe { ManuallyDrop::take(&mut this.0) };
-        thin.release().map(|t| Fields(ManuallyDrop::new(t)))
+        thin.release_each(each);
     }
 
     /// Whether both are the same allocation, so one was cloned from the other.
@@ -334,8 +335,18 @@ impl PartialEq for MapData {
 
 /// A map value. Like a list, it cannot change once built, but a function that holds the
 /// only reference can change it in place.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Map(Arc<MapData>);
+///
+/// The handle is in a `ManuallyDrop` because `Map`'s own `drop` gives it up with
+/// `Arc::into_inner`, as `Fields` does with its handle.
+#[derive(Clone, Default, PartialEq)]
+pub struct Map(ManuallyDrop<Arc<MapData>>);
+
+impl std::fmt::Debug for Map {
+    /// `Map(MapData { .. })`, as when the handle was not in a `ManuallyDrop`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Map").field(&**self.0).finish()
+    }
+}
 
 impl Deref for Map {
     type Target = MapData;
@@ -352,23 +363,30 @@ impl Map {
     }
 }
 
-impl Drop for Map {
-    fn drop(&mut self) {
-        if let Some(data) = Arc::get_mut(&mut self.0) {
-            let mut work = Vec::new();
-            take_map_children(data, &mut work);
-            release(work);
+impl Map {
+    /// Gives up this reference. When it was the last, moves each value out into `each`,
+    /// in insertion order, and frees the map. Keys are never containers; they are
+    /// dropped here.
+    fn release_each(self, mut each: impl FnMut(Value)) {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so `Map::drop` does not run for it, and its
+        // handle is taken once here and not used again.
+        let arc = unsafe { ManuallyDrop::take(&mut this.0) };
+        if let Some(MapData { entries, index }) = Arc::into_inner(arc) {
+            drop(index);
+            for (_, v) in entries.into_iter().flatten() {
+                each(v);
+            }
         }
     }
 }
 
-/// Gives up the containers among a map's values with `release_child`, leaving `Unit` in
-/// their place. Keys are never containers.
-fn take_map_children(data: &mut MapData, work: &mut Vec<Value>) {
-    for (_, v) in data.entries.iter_mut().flatten() {
-        if is_container(v) {
-            release_child(std::mem::replace(v, Value::Unit), work);
-        }
+impl Drop for Map {
+    fn drop(&mut self) {
+        // SAFETY: `drop` runs once, and `self.0` is not used after it.
+        let arc = unsafe { ManuallyDrop::take(&mut self.0) };
+        let this = Map(ManuallyDrop::new(arc));
+        drop_contents(|below| this.release_each(|v| below.drop(v)));
     }
 }
 
@@ -401,99 +419,45 @@ pub struct FuncData {
 
 /// A function value. A closure can only capture values that existed before it, and
 /// values never change, so function values cannot form a cycle.
-#[derive(Clone, Debug)]
-pub struct Func(pub Arc<FuncData>);
+///
+/// The handle is in a `ManuallyDrop` because `Func`'s own `drop` gives it up with
+/// `Arc::into_inner`, as `Fields` does with its handle.
+#[derive(Clone)]
+pub struct Func(pub ManuallyDrop<Arc<FuncData>>);
+
+impl std::fmt::Debug for Func {
+    /// `Func(FuncData { .. })`, as when the handle was not in a `ManuallyDrop`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Func").field(&**self.0).finish()
+    }
+}
 
 impl Func {
     pub fn new(callee: Callee, captures: Vec<Value>) -> Func {
-        Func(Arc::new(FuncData { callee, captures }))
+        Func(ManuallyDrop::new(Arc::new(FuncData { callee, captures })))
+    }
+
+    /// Gives up this reference. When it was the last, moves each capture out into
+    /// `each`, in order, and frees the function value.
+    fn release_each(self, mut each: impl FnMut(Value)) {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so `Func::drop` does not run for it, and its
+        // handle is taken once here and not used again.
+        let arc = unsafe { ManuallyDrop::take(&mut this.0) };
+        if let Some(data) = Arc::into_inner(arc) {
+            for v in data.captures {
+                each(v);
+            }
+        }
     }
 }
 
 impl Drop for Func {
     fn drop(&mut self) {
-        if let Some(data) = Arc::get_mut(&mut self.0) {
-            let mut work = Vec::new();
-            take_children(&mut data.captures, &mut work);
-            release(work);
-        }
-    }
-}
-
-/// Gives up the containers in `items` with `release_child`, leaving `Unit` in their
-/// place.
-fn take_children(items: &mut [Value], work: &mut Vec<Value>) {
-    for v in items.iter_mut() {
-        if is_container(v) {
-            release_child(std::mem::replace(v, Value::Unit), work);
-        }
-    }
-}
-
-/// Gives up `v`, a container taken out of a value this drop frees, so that no drop runs
-/// inside another drop more than one level deep. A record or a case is given up here:
-/// when this was not its last reference, that only lowers its count; when it was and it
-/// holds no container, dropping it frees no container. So is a list that holds no
-/// values (an empty list, or one of numbers or `Bool`s). A record or a case that holds a
-/// container, a list of values, a map, and a function value go on `work`, which
-/// allocates only then. `Fields::release` decides with one atomic subtraction, so no
-/// other thread can free the record or case between the test and the drop.
-fn release_child(v: Value, work: &mut Vec<Value>) {
-    match v {
-        Value::Record(f) => {
-            if let Some(f) = f.release()
-                && f.iter().any(is_container)
-            {
-                work.push(Value::Record(f));
-            }
-        }
-        Value::Variant(tag, Some(f)) => {
-            if let Some(f) = f.release()
-                && f.iter().any(is_container)
-            {
-                work.push(Value::Variant(tag, Some(f)));
-            }
-        }
-        // An empty list, or one of numbers or `Bool`s, holds no container.
-        Value::List(l) => {
-            if matches!(l.view(), View::Values(v) if !v.is_empty()) {
-                work.push(Value::List(l));
-            }
-        }
-        Value::Map(_) | Value::Func(_) => work.push(v),
-        _ => {}
-    }
-}
-
-/// Releases the containers in `work` one at a time. A container whose last reference
-/// this is gives up its own containers first, so nothing is dropped recursively. Every
-/// record and case on `work` is its last reference (`release_child`).
-fn release(mut work: Vec<Value>) {
-    while let Some(v) = work.pop() {
-        match v {
-            Value::Record(mut f) | Value::Variant(_, Some(mut f)) => {
-                if let Some(items) = f.get_mut() {
-                    take_children(items, &mut work);
-                }
-            }
-            Value::List(mut l) => {
-                if let Some(items) = l.unique_values_mut() {
-                    take_children(items, &mut work);
-                }
-            }
-            Value::Map(mut m) => {
-                if let Some(data) = Arc::get_mut(&mut m.0) {
-                    take_map_children(data, &mut work);
-                }
-            }
-            Value::Func(mut f) => {
-                if let Some(data) = Arc::get_mut(&mut f.0) {
-                    take_children(&mut data.captures, &mut work);
-                }
-            }
-            _ => {}
-        }
-        // `v`'s container, if it was the last reference, now holds no containers.
+        // SAFETY: `drop` runs once, and `self.0` is not used after it.
+        let arc = unsafe { ManuallyDrop::take(&mut self.0) };
+        let this = Func(ManuallyDrop::new(arc));
+        drop_contents(|below| this.release_each(|v| below.drop(v)));
     }
 }
 
@@ -501,19 +465,118 @@ impl Drop for Fields {
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
         let thin = unsafe { ManuallyDrop::take(&mut self.0) };
-        thin.release_with(release_nested);
+        let this = Fields(ManuallyDrop::new(thin));
+        drop_contents(|below| this.release_each(|v| below.drop(v)));
     }
 }
 
-/// Releases the containers among `items`, which are about to be dropped, one at a time,
-/// leaving `Unit` in their place. `Items` and `Fields` call it when their last reference
-/// goes. It allocates a work list only when it frees a container that holds one
-/// (`release_child`).
-pub(crate) fn release_nested(items: &mut [Value]) {
+/// How many containers deep a drop frees by recursion. A record, a case with values, a
+/// list, a map, and a function value are containers. The container a drop starts at is
+/// at depth 1; one at `DROP_DEPTH + 1` goes on the drop's work list, which allocates
+/// only then, and each container taken from the list starts at depth 1 again. So a tree
+/// of any shape `DROP_DEPTH` deep drops without an allocation, and the stack a drop uses
+/// is bounded by `DROP_DEPTH` levels for a value of any depth.
+///
+/// The bound: each level below the first is at most `DROP_FRAME` bytes of stack (the
+/// test `a_drop_at_the_depth_limit_uses_at_most_drop_frame_bytes_a_level` measures it),
+/// so a drop uses at most 32 KB more than a drop of one container. The smallest stack a
+/// drop runs on is 256 KB, the threads of the tests that drop chains five million deep:
+/// machine code leaves 8 MB on its stack for the runtime functions (`RUNTIME_ROOM` in
+/// `native::typed`), both interpreters keep their frames on the heap and drop on the
+/// caller's thread, the daemon's and the checker's threads have 16 MB
+/// (`par::STACK_BYTES`), a main thread has 8 MB, and a test thread 2 MB. 32 KB is an
+/// eighth of 256 KB. A balanced tree 64 deep has more nodes than memory can hold, so
+/// only a chain or a lopsided tree reaches the work list.
+pub const DROP_DEPTH: u32 = 64;
+
+/// The most stack, in bytes, that one level of a drop's recursion uses (`DROP_DEPTH`).
+/// A level of records and cases takes 192 bytes, and of maps, the largest, 496, in a
+/// test build on arm64.
+pub const DROP_FRAME: usize = 512;
+
+/// The values of a container a drop frees, at `depth` (`DROP_DEPTH`), go to `drop`.
+/// Containers past the limit `L` go on `work`. `L` is `DROP_DEPTH` except in a unit test
+/// that lowers it.
+pub(crate) struct Below<'a, const L: u32 = DROP_DEPTH> {
+    depth: u32,
+    work: &'a mut Vec<Value>,
+}
+
+impl<const L: u32> Below<'_, L> {
+    /// Drops `v`, a value of a container this drop frees: a container by recursion
+    /// while the depth is below `L`, then on the work list; any other value right away,
+    /// since dropping it frees no container.
+    #[inline]
+    pub(crate) fn drop(&mut self, v: Value) {
+        if !is_container(&v) {
+            return;
+        }
+        if self.depth < L {
+            free::<L>(v, self.depth + 1, self.work);
+        } else {
+            self.work.push(v);
+        }
+    }
+}
+
+/// Gives up `v`, a container at `depth`. When this was its last reference, its values go
+/// to `Below::drop` at that depth. One atomic subtraction (`Thin::release_each`,
+/// `Items::release_each`, `Arc::into_inner`) decides whether this drop frees it, so of
+/// two threads that give up the last two references at once, exactly one frees it.
+fn free<const L: u32>(v: Value, depth: u32, work: &mut Vec<Value>) {
+    #[cfg(test)]
+    tests::note_stack();
+    match v {
+        Value::Record(f) | Value::Variant(_, Some(f)) => {
+            f.release_each(|c| Below::<L> { depth, work }.drop(c))
+        }
+        Value::List(l) => free_list::<L>(l, depth, work),
+        Value::Map(m) => free_map::<L>(m, depth, work),
+        Value::Func(f) => free_func::<L>(f, depth, work),
+        _ => {}
+    }
+}
+
+// `free` of a list, a map, and a function value, each out of line, so that each level
+// of a drop takes the frame of `free` and of the one function of its kind, and the frame
+// of `free`, which each level of a tree of records and cases takes, stays small.
+
+#[inline(never)]
+fn free_list<const L: u32>(l: Items, depth: u32, work: &mut Vec<Value>) {
+    l.release_each(|c| Below::<L> { depth, work }.drop(c));
+}
+
+#[inline(never)]
+fn free_map<const L: u32>(m: Map, depth: u32, work: &mut Vec<Value>) {
+    m.release_each(|c| Below::<L> { depth, work }.drop(c));
+}
+
+#[inline(never)]
+fn free_func<const L: u32>(f: Func, depth: u32, work: &mut Vec<Value>) {
+    f.release_each(|c| Below::<L> { depth, work }.drop(c));
+}
+
+/// Frees the values of a container whose last reference a `Drop` impl gave up: `free`
+/// moves each of them into `Below::drop` at depth 1. Then frees what went on the work
+/// list, each from depth 1 again. `Fields`, `Items`, `Map`, and `Func` call it.
+#[inline]
+pub(crate) fn drop_contents(free: impl FnOnce(&mut Below<'_>)) {
     let mut work = Vec::new();
-    take_children(items, &mut work);
+    free(&mut Below {
+        depth: 1,
+        work: &mut work,
+    });
     if !work.is_empty() {
-        release(work);
+        drain::<DROP_DEPTH>(work);
+    }
+}
+
+/// Frees the containers on `work`, last first, each from depth 1, until none is left.
+#[cold]
+#[inline(never)]
+fn drain<const L: u32>(mut work: Vec<Value>) {
+    while let Some(v) = work.pop() {
+        free::<L>(v, 1, &mut work);
     }
 }
 
@@ -728,7 +791,8 @@ impl Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Callee, Fields, Func, Items, Map, Value, layout};
+    use super::{Callee, DROP_DEPTH, DROP_FRAME, Fields, Func, Items, Key, Map, Value, layout};
+    use std::cell::Cell;
 
     // Each read below names bytes that the variant under test sets. The padding
     // bytes of a value are never read.
@@ -903,6 +967,167 @@ mod tests {
         }
         drop(v);
         drop(held);
+    }
+
+    thread_local! {
+        /// The lowest stack address `free` ran at on this thread since `stack_used`
+        /// reset it.
+        static LOWEST: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// Notes how deep in the stack `free` runs, for `stack_used`. Only test builds call
+    /// it.
+    #[inline(always)]
+    pub(super) fn note_stack() {
+        let here = 0u8;
+        let at = std::hint::black_box(&here) as *const u8 as usize;
+        LOWEST.with(|lowest| lowest.set(lowest.get().min(at)));
+    }
+
+    /// The bytes of stack from this function's frame to the frame of the deepest `free`
+    /// that dropping `v` ran.
+    #[inline(never)]
+    fn stack_used(v: Value) -> usize {
+        let top = 0u8;
+        let top = std::hint::black_box(&top) as *const u8 as usize;
+        LOWEST.with(|lowest| lowest.set(usize::MAX));
+        drop(v);
+        top - LOWEST.with(Cell::get)
+    }
+
+    /// A chain of `n` containers of `shape`, each holding the next and `leaf`: records,
+    /// cases, lists, maps, function values, or each of them in turn.
+    fn chain(shape: usize, n: usize, leaf: &Value) -> Value {
+        let mut v = Value::Unit;
+        for i in 0..n {
+            v = link(shape, i, v, leaf);
+        }
+        v
+    }
+
+    /// Link `i` of a chain of `shape`: a container that holds `next` and `leaf`.
+    fn link(shape: usize, i: usize, next: Value, leaf: &Value) -> Value {
+        let shape = if shape == MIXED { i % MIXED } else { shape };
+        match shape {
+            0 => Value::Record(Fields::from(vec![next, leaf.clone()])),
+            1 => Value::variant(1, [leaf.clone(), next]),
+            2 => Value::List(Items::from(vec![next, leaf.clone()])),
+            3 => {
+                let mut map = Map::default();
+                let data = map.make_mut();
+                data.insert(Key(Value::Int(0)), leaf.clone());
+                data.insert(Key(Value::Int(1)), next);
+                Value::Map(map)
+            }
+            _ => Value::Func(Func::new(Callee::Named(0), vec![leaf.clone(), next])),
+        }
+    }
+
+    const SHAPES: [&str; 6] = ["records", "cases", "lists", "maps", "functions", "mixed"];
+    const MIXED: usize = 5;
+
+    #[test]
+    fn a_drop_at_the_depth_limit_uses_at_most_drop_frame_bytes_a_level() {
+        // Miri's stack addresses do not measure machine frames.
+        if cfg!(miri) {
+            return;
+        }
+        let leaf = Value::text("leaf");
+        let depth = DROP_DEPTH as usize;
+        for (shape, name) in SHAPES.iter().enumerate() {
+            let two = stack_used(chain(shape, 2, &leaf));
+            let at = stack_used(chain(shape, depth, &leaf));
+            let per_level = (at - two) / (depth - 2);
+            println!("{name}: {two} bytes at depth 2, {at} at {depth}, {per_level} a level");
+            assert!(
+                per_level <= DROP_FRAME,
+                "{name}: {per_level} bytes a level, over DROP_FRAME"
+            );
+            // Past the limit the rest goes on the work list: no deeper than at it, but
+            // for the frame that empties the list.
+            let past = stack_used(chain(shape, 10 * depth, &leaf));
+            assert!(
+                past <= at + DROP_FRAME,
+                "{name}: {past} bytes past the limit"
+            );
+            assert_eq!(leaf.count(), Some(1));
+        }
+    }
+
+    /// Drops `v` with the depth limit `L` and returns how many containers went on the
+    /// work list at the first level.
+    fn drop_to<const L: u32>(v: Value) -> usize {
+        let mut work = Vec::new();
+        if super::is_container(&v) {
+            super::free::<L>(v, 1, &mut work);
+        }
+        let waiting = work.len();
+        super::drain::<L>(work);
+        waiting
+    }
+
+    #[test]
+    fn a_drop_past_a_lowered_limit_frees_every_value_once() {
+        let leaf = Value::text("leaf");
+        for (shape, name) in SHAPES.iter().enumerate() {
+            // At the limit nothing waits; one past, one container does.
+            assert_eq!(drop_to::<3>(chain(shape, 3, &leaf)), 0);
+            assert_eq!(drop_to::<3>(chain(shape, 4, &leaf)), 1);
+            assert_eq!(drop_to::<3>(chain(shape, 40, &leaf)), 1);
+            assert_eq!(leaf.count(), Some(1), "{name}");
+        }
+        // A tree whose every node has two subtrees: past the limit, the subtrees of each
+        // node at the limit wait.
+        fn tree(depth: u32, leaf: &Value) -> Value {
+            if depth == 0 {
+                leaf.clone()
+            } else {
+                Value::variant(1, [tree(depth - 1, leaf), tree(depth - 1, leaf)])
+            }
+        }
+        assert_eq!(drop_to::<3>(tree(3, &leaf)), 0);
+        assert_eq!(drop_to::<3>(tree(6, &leaf)), 8);
+        assert_eq!(leaf.count(), Some(1));
+        // Deep on its first child and on its last, with the other children shared.
+        let shared = tree(2, &leaf);
+        for first in [true, false] {
+            let mut v = Value::Unit;
+            for _ in 0..20 {
+                v = if first {
+                    Value::Record(Fields::from(vec![v, shared.clone(), leaf.clone()]))
+                } else {
+                    Value::Record(Fields::from(vec![leaf.clone(), shared.clone(), v]))
+                };
+            }
+            drop_to::<3>(v);
+            assert_eq!(shared.count(), Some(1));
+        }
+        drop(shared);
+        assert_eq!(leaf.count(), Some(1));
+        // The drop of `Fields` uses the limit `DROP_DEPTH`, through the work list too.
+        drop(chain(MIXED, 3 * DROP_DEPTH as usize + 1, &leaf));
+        assert_eq!(leaf.count(), Some(1));
+    }
+
+    #[test]
+    fn of_two_threads_that_drop_the_same_chain_past_the_limit_exactly_one_frees_each_link() {
+        let leaf = Value::text("leaf");
+        let n = if cfg!(miri) { 300 } else { 20_000 };
+        for shape in 0..SHAPES.len() {
+            for _ in 0..if cfg!(miri) { 2 } else { 20 } {
+                let mut held = Vec::new();
+                let mut v = Value::Unit;
+                for i in 0..n {
+                    v = link(shape, i, v, &leaf);
+                    held.push(v.clone());
+                }
+                let one = std::thread::spawn(move || drop(v));
+                let two = std::thread::spawn(move || drop(held));
+                one.join().unwrap();
+                two.join().unwrap();
+            }
+        }
+        assert_eq!(leaf.count(), Some(1));
     }
 
     #[test]

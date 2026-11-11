@@ -411,6 +411,42 @@ impl<T> Thin<T> {
         unsafe { this.free(last) };
     }
 
+    /// Gives up this handle. When it was the last, moves each element out, first to last,
+    /// into `each`, then frees the memory. When `each` panics, the elements not yet moved
+    /// out are dropped and the memory is freed, as in `release_with`.
+    #[inline]
+    pub fn release_each(self, each: impl FnMut(T)) {
+        let this = ManuallyDrop::new(self);
+        if this.head().count.fetch_sub(1, Ordering::Release) != 1 {
+            return;
+        }
+        // Acquire pairs with the Release of every other handle's drop, so their uses
+        // happen before the elements are moved out and the memory is freed.
+        atomic::fence(Ordering::Acquire);
+        // SAFETY: this was the last handle, and `this` is never used or dropped again.
+        unsafe { this.free_each(each) };
+    }
+
+    /// Moves each element out, first to last, into `each`, then frees the memory, also
+    /// when `each` panics.
+    ///
+    /// # Safety
+    ///
+    /// As for `free`.
+    #[inline]
+    unsafe fn free_each(&self, each: impl FnMut(T)) {
+        let len = self.len();
+        let (layout, _) = layout::<T>(len);
+        let _free = Free {
+            raw: self.ptr.as_ptr().cast::<u8>(),
+            layout,
+        };
+        // SAFETY: the `len` elements are initialized, no other handle exists to read
+        // them, and they are not read or dropped after this; `_free` frees their memory
+        // after `move_each` returns or unwinds.
+        unsafe { move_each(self.data(), len, each) };
+    }
+
     /// Calls `last` with the elements, drops them, and frees the memory, also when `last`
     /// or an element's destructor panics, as `Arc` does.
     ///
@@ -421,17 +457,6 @@ impl<T> Thin<T> {
     unsafe fn free(&self, last: impl FnOnce(&mut [T])) {
         let len = self.len();
         let (layout, _) = layout::<T>(len);
-        /// Frees the memory when dropped.
-        struct Free {
-            raw: *mut u8,
-            layout: Layout,
-        }
-        impl Drop for Free {
-            fn drop(&mut self) {
-                // SAFETY: `raw` was allocated with `layout`, and no handle remains.
-                unsafe { alloc::dealloc(self.raw, self.layout) };
-            }
-        }
         /// Drops the elements when dropped, before `Free` frees their memory.
         struct Elements<T>(*mut [T]);
         impl<T> Drop for Elements<T> {
@@ -448,6 +473,58 @@ impl<T> Thin<T> {
         let elements = Elements(std::ptr::slice_from_raw_parts_mut(self.data(), len));
         // SAFETY: the elements are initialized, and no other handle exists to read them.
         last(unsafe { &mut *elements.0 });
+    }
+}
+
+/// Moves the `len` elements at `data` out, first to last, into `each`. When `each`
+/// panics, the elements not yet moved out are dropped. `Thin` and `Items` free the
+/// values of their last handle with it.
+///
+/// # Safety
+///
+/// The `len` elements at `data` are initialized and nothing else reads them, and the
+/// caller neither reads nor drops them after the call.
+#[inline]
+pub(crate) unsafe fn move_each<T>(data: *mut T, len: usize, mut each: impl FnMut(T)) {
+    /// Drops the elements from `next` on when dropped: those that `each` has not taken
+    /// when it panics.
+    struct Rest<T> {
+        data: *mut T,
+        next: usize,
+        len: usize,
+    }
+    impl<T> Drop for Rest<T> {
+        fn drop(&mut self) {
+            // SAFETY: elements `next..len` are initialized and not moved out, and nothing
+            // else reads them; this drops each once.
+            unsafe {
+                std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
+                    self.data.add(self.next),
+                    self.len - self.next,
+                ))
+            };
+        }
+    }
+    let mut rest = Rest { data, next: 0, len };
+    while rest.next < rest.len {
+        // SAFETY: element `next` is initialized and not moved out yet; `next` moves past
+        // it before `each` runs, so it is moved out once and `Rest` never drops it.
+        let item = unsafe { rest.data.add(rest.next).read() };
+        rest.next += 1;
+        each(item);
+    }
+}
+
+/// Frees the memory of an allocation whose last handle was given up, when dropped.
+struct Free {
+    raw: *mut u8,
+    layout: Layout,
+}
+
+impl Drop for Free {
+    fn drop(&mut self) {
+        // SAFETY: `raw` was allocated with `layout`, and no handle remains.
+        unsafe { alloc::dealloc(self.raw, self.layout) };
     }
 }
 

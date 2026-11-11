@@ -1,5 +1,6 @@
-//! Plan 065: a text, a record, and a case are each built with one allocation, and
-//! freeing a value allocates a work list only when it frees a nested container.
+//! Plan 065: a text, a record, and a case are each built with one allocation. Plan 070:
+//! freeing a value allocates a work list only when it frees a container more than
+//! `DROP_DEPTH` containers deep.
 //!
 //! This test binary counts the allocations of each thread (`common/counting.rs`).
 
@@ -139,10 +140,10 @@ fn dropping_a_case_whose_values_are_held_elsewhere_makes_no_allocation() {
 }
 
 #[test]
-fn dropping_a_shallow_tree_makes_no_allocation_and_a_deep_one_allocates_one_work_list() {
-    // The bound: a drop allocates its work list, once, only when it frees a record or a
-    // case that holds a record, a case, a list of values, a map, or a function value, or
-    // when what it frees holds a list of values, a map, or a function value.
+fn dropping_a_tree_within_the_depth_limit_makes_no_allocation_and_a_deeper_one_one_work_list() {
+    // The bound: a drop allocates its work list, once, only when it frees a container
+    // more than `DROP_DEPTH` containers deep (plan 070). Plan 065 allocated it for a tree
+    // three deep.
     let leaf = || Value::variant(2, [Value::Int(1), Value::text("leaf")]);
     let shallow = Value::Record(Fields::from(vec![leaf(), leaf(), Value::text("t")]));
     let ((), made) = made_by(|| drop(shallow));
@@ -155,13 +156,16 @@ fn dropping_a_shallow_tree_makes_no_allocation_and_a_deep_one_allocates_one_work
     assert_eq!(made, 0);
     let three = tree(3);
     let ((), made) = made_by(|| drop(three));
-    assert_eq!(
-        made, 1,
-        "a tree of nodes three deep needs the work list once"
-    );
+    assert_eq!(made, 0);
     let twelve = tree(12);
     let ((), made) = made_by(|| drop(twelve));
-    assert_eq!(made, 1);
+    assert_eq!(made, 0);
+    let deep = chain(4 * DROP_DEPTH, |next, i| node(next, tree(i as u32 % 3)));
+    let ((), made) = made_by(|| drop(deep));
+    assert_eq!(
+        made, 1,
+        "a tree deeper than the limit needs the work list once"
+    );
 }
 
 /// A chain `n` deep: each value holds the next, built by `link`.
@@ -261,7 +265,7 @@ fn two_threads_that_drop_the_same_deep_chain_at_once_both_finish_on_small_stacks
 // Plan 070: a drop frees `DROP_DEPTH` containers deep by recursion, with no allocation,
 // and puts what is deeper on a work list.
 
-const DROP_DEPTH: usize = 64;
+const DROP_DEPTH: usize = rift::value::DROP_DEPTH as usize;
 
 /// The shapes of a link of a chain: records, cases, lists, maps, function values, and
 /// each of them in turn.
@@ -296,7 +300,6 @@ fn on_small_stack_without_leaks(name: &'static str, f: impl FnOnce() + Send + 's
 }
 
 #[test]
-#[ignore = "plan 070: dropping a tree within the depth limit makes no allocation"]
 fn a_balanced_tree_of_a_million_nodes_drops_with_no_allocation() {
     on_small_stack_without_leaks("tree", || {
         let t = tree(19);
@@ -306,7 +309,6 @@ fn a_balanced_tree_of_a_million_nodes_drops_with_no_allocation() {
 }
 
 #[test]
-#[ignore = "plan 070: dropping a chain at the depth limit makes no allocation"]
 fn a_chain_at_the_depth_limit_drops_with_no_allocation_and_one_past_it_with_one() {
     for (shape, name) in SHAPES.iter().enumerate() {
         on_small_stack_without_leaks(name, move || {
@@ -321,7 +323,6 @@ fn a_chain_at_the_depth_limit_drops_with_no_allocation_and_one_past_it_with_one(
 }
 
 #[test]
-#[ignore = "plan 070: chains of every container past the depth limit"]
 fn a_chain_of_each_container_far_past_the_limit_drops_on_a_small_stack() {
     for (shape, name) in SHAPES.iter().enumerate() {
         // A map is three allocations, so fewer of them.
@@ -335,7 +336,6 @@ fn a_chain_of_each_container_far_past_the_limit_drops_on_a_small_stack() {
 }
 
 #[test]
-#[ignore = "plan 070: a function value that captures a chain past the depth limit"]
 fn a_function_value_that_captures_a_chain_five_million_deep_drops_on_a_small_stack() {
     on_small_stack_without_leaks("capture", || {
         let cases = chain(DEEP, |next, i| link(1, i, next));
@@ -367,7 +367,6 @@ fn lopsided(depth: usize, width: usize, deep_first: bool) -> Value {
 }
 
 #[test]
-#[ignore = "plan 070: lopsided trees past the depth limit"]
 fn a_tree_deep_on_its_first_or_last_child_drops_on_a_small_stack_without_leaks() {
     for deep_first in [true, false] {
         on_small_stack_without_leaks("lopsided", move || {
@@ -382,7 +381,6 @@ fn a_tree_deep_on_its_first_or_last_child_drops_on_a_small_stack_without_leaks()
 }
 
 #[test]
-#[ignore = "plan 070: maps of maps and lists of lists past the depth limit"]
 fn maps_of_maps_and_lists_of_lists_past_the_limit_drop_on_a_small_stack_without_leaks() {
     on_small_stack_without_leaks("maps", || {
         let mut v = Value::Map(Map::default());
