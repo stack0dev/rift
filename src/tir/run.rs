@@ -1928,28 +1928,57 @@ fn lend_args(
 /// an owned value. `codes` is every translated function, with where the targets of
 /// function values are.
 fn run<'w>(
-    (codes, targets): (&[Arc<Code>], &Targets),
+    codes: (&[Arc<Code>], &Targets),
     st: &mut Stacks,
     entries: &mut u64,
     entry: u32,
     base: usize,
     env: &mut Env<'_, 'w>,
 ) -> Result<(u64, Option<Value>), Stop> {
-    let mut ci = entry;
+    // A run-time error ends `run_until_error`: the task whose call it stops holds it, and
+    // its spawner goes on after the `spawn`; or the run stops with the frames of the
+    // callers (`fail`). The loop that runs instructions has no other way out, so a
+    // `spawn` costs it nothing.
+    let mut at = (entry, 0, base, 0, 0);
+    loop {
+        match run_until_error(codes, st, entries, at, env) {
+            Ok(result) => return Ok(result),
+            Err(f) => at = fail(codes.0, st, env, f.at, f.message, f.inner)?,
+        }
+    }
+}
+
+/// A run-time error of the interpreter, before its call stack is known: the code and the
+/// instruction after the one that failed, and its message, or the error of machine code
+/// called there or of a task at a `wait`.
+struct Failure {
+    at: (u32, usize),
+    message: String,
+    inner: Option<Stop>,
+}
+
+/// Runs code `ci` from instruction `pc`, on the frame at word, owned, and borrowed bases
+/// `wb`, `ob`, and `lb`, until the entry returns or a run-time error.
+fn run_until_error<'w>(
+    (codes, targets): (&[Arc<Code>], &Targets),
+    st: &mut Stacks,
+    entries: &mut u64,
+    (ci, wb, ob, lb, pc): (u32, usize, usize, usize, usize),
+    env: &mut Env<'_, 'w>,
+) -> Result<(u64, Option<Value>), Failure> {
+    let (mut ci, mut wb, mut ob, mut lb, mut pc) = (ci, wb, ob, lb, pc);
     let mut code = &codes[ci as usize];
-    let mut pc: usize = 0;
-    let (mut wb, mut ob, mut lb) = (0usize, base, 0usize);
     let max_steps = env.counters.max_steps;
     // A run-time error at the instruction before `pc` with `$message`, or the error
-    // `$inner` of machine code called there or of a task at a `wait`: the task whose call
-    // it stops holds it, and its spawner goes on after the `spawn`; or the run stops with
-    // the frames of the callers (`fail`).
+    // `$inner` of machine code called there or of a task at a `wait`.
     macro_rules! fail {
         ($message:expr, $inner:expr) => {{
             let message: String = $message;
-            (ci, wb, ob, lb, pc) = fail(codes, st, env, (ci, pc), message, $inner)?;
-            code = &codes[ci as usize];
-            continue;
+            return Err(Failure {
+                at: (ci, pc),
+                message,
+                inner: $inner,
+            });
         }};
     }
     // The error at the instruction before `pc`.

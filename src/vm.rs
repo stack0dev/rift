@@ -1759,6 +1759,13 @@ pub struct Machine<'w, 'h> {
     typed: Option<Box<Typed<'w>>>,
 }
 
+/// A run-time error of the bytecode interpreter, before its call stack is known: its
+/// message, or the call stack of the task that a `wait` found failed.
+struct Failure {
+    message: String,
+    inner: Option<Box<Trap>>,
+}
+
 /// What a run in `tir` or `typed` mode keeps for the typed form.
 struct Typed<'w> {
     numbers: tir::Qualified<'w>,
@@ -2026,21 +2033,33 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// Runs in the interpreter, from the next instruction, until the entry returns or
     /// the program stops.
     fn interpret(&mut self) -> Result<Value, Trap> {
+        // A run-time error ends `run_until_error`: the task whose call it stops holds it,
+        // and the run goes on after the `spawn`; or the run stops (`fail`). The loop that
+        // runs instructions has no other way out, so a `spawn` costs it nothing.
+        loop {
+            match self.run_until_error() {
+                Ok(v) => return Ok(v),
+                Err(Failure { message, inner }) => self.fail(message, inner)?,
+            }
+        }
+    }
+
+    /// Runs in the interpreter, from the next instruction, until the entry returns or a
+    /// run-time error: its message, or the call stack of the task a `wait` found failed,
+    /// with `self.cur.pc` past the instruction that failed.
+    fn run_until_error(&mut self) -> Result<Value, Failure> {
         // The next instruction's index and the current frame's code stay in locals. `pc`
         // goes back to `self.cur.pc` before anything that reads it: a call, a return,
         // native code, and building a trap.
         let mut pc = self.cur.pc;
         let mut code: &'w [Op] = &self.cur.chunk.code;
-        // A run-time error with `$message`, or the error of a task at a `wait`: the task
-        // whose call it stops holds it, and the run goes on after the `spawn`; or the run
-        // stops (`fail`).
         macro_rules! fail {
             ($message:expr, $inner:expr) => {{
                 self.cur.pc = pc;
-                self.fail($message, $inner)?;
-                pc = self.cur.pc;
-                code = &self.cur.chunk.code;
-                continue;
+                return Err(Failure {
+                    message: $message,
+                    inner: $inner,
+                });
             }};
         }
         // The value of a step that succeeded, or the step's error.
