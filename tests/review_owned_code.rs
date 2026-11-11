@@ -344,9 +344,14 @@ fn the_leak_program_runs_as_machine_code() {
 
 #[test]
 fn the_leak_check_finds_one_lost_allocation_per_run() {
+    // `black_box` keeps the optimizer from removing the allocation.
     let caught = std::panic::catch_unwind(|| {
-        no_leak("a lost box", || std::mem::forget(Box::new(7u8)));
+        no_leak("a lost box", || {
+            std::mem::forget(std::hint::black_box(Box::new(7u8)))
+        });
     });
     assert!(caught.is_err());
-    no_leak("a dropped box", || drop(Box::new(7u8)));
+    no_leak("a dropped box", || {
+        drop(std::hint::black_box(Box::new(7u8)))
+    });
 }
