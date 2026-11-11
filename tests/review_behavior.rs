@@ -460,17 +460,22 @@ fn another_session_is_not_blocked_while_a_dry_run_replays() {
     a.tool("rift_run", r#"{"record":true}"#);
     let revision = a.revision("t.main");
     // The replay answers effects from the trace, so it cannot block on one. It is held open by
-    // CPU work: 600 sorts of 500000 integers. Measured on 2026-11-10 at 3d62aa5: about 2.7
-    // seconds in each of the modes `typed`, `tir`, and `off`, with 89 to 96 status calls in
-    // that time.
+    // CPU work: sorts of 500000 integers. Measured on 2026-11-10 at 3d62aa5: 600 sorts take
+    // about 2.7 seconds in each of the modes `typed`, `tir`, and `off` in a release build,
+    // with 89 to 96 status calls in that time. A debug build sorts about 40 times slower:
+    // measured on 2026-11-11 at 4cb10d7, 20 sorts took 3.5 seconds in each mode, and 600
+    // did not end within the test's 60 seconds. So a debug build sorts 20 times.
     // The program uses far fewer steps than the limit. The test does not sleep for a fixed
     // time. Session B calls `rift_status` until the dry run's result arrives, and the test
     // requires that at least 5 calls returned before the result did. A faster runtime
     // lowers that count and the test fails with its message. Then raise the number of sorts.
-    let slow = "function main() -> Unit\neffects { io }\n{\n  var xs: List<I64> = []\n  var i = 0\n  while i < 500000 {\n    xs = list_push<I64>(xs, (i * 7919) % 1000003)\n    i = i + 1\n  }\n  var k = 0\n  var total = 0\n  while k < 600 {\n    const sorted = list_sort<I64>(list_push<I64>(xs, k))\n    total = total + sorted[0]\n    k = k + 1\n  }\n  print(\"ok\")\n}";
+    let sorts = if cfg!(debug_assertions) { 20 } else { 600 };
+    let slow = format!(
+        "function main() -> Unit\neffects {{ io }}\n{{\n  var xs: List<I64> = []\n  var i = 0\n  while i < 500000 {{\n    xs = list_push<I64>(xs, (i * 7919) % 1000003)\n    i = i + 1\n  }}\n  var k = 0\n  var total = 0\n  while k < {sorts} {{\n    const sorted = list_sort<I64>(list_push<I64>(xs, k))\n    total = total + sorted[0]\n    k = k + 1\n  }}\n  print(\"ok\")\n}}"
+    );
     let args = replace_args(
         "t.main",
-        slow,
+        &slow,
         revision,
         r#","dry_run":true,"behavior":true"#,
     );
