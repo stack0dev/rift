@@ -105,23 +105,24 @@ fn the_builtins_give_the_old_results() {
 }
 
 #[test]
-#[ignore = "the search is written in the next commit"]
 fn a_search_of_a_periodic_text_charges_linear_work() {
     // Every second position passes the two-byte test and fails the full comparison,
     // so without the change to `str::find` the work is quadratic.
     assert_linear("bytes charged for abab… and abab…abb", 4_000, |n| {
         let text = "ab".repeat(n as usize);
         let needle = "ab".repeat(n as usize / 4) + "b";
-        let (at, charge) = search::find_work(&text, &needle);
+        let (at, work) = search::find_work(&text, &needle);
         assert_eq!(at, None);
-        charge
+        assert!(work.changed);
+        work.charged
     });
     assert_linear("bytes charged for aab… and aab…ab", 4_000, |n| {
         let text = "aab".repeat(n as usize);
         let needle = "aab".repeat(16) + "ab";
-        let (at, charge) = search::find_work(&text, &needle);
+        let (at, work) = search::find_work(&text, &needle);
         assert_eq!(at, text.find(&needle[..]));
-        charge
+        assert!(work.changed);
+        work.charged
     });
 }
 
