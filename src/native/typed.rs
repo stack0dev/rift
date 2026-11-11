@@ -35,14 +35,19 @@
 //! a stop drops exactly what each frame still owns: the path from a stop to the
 //! epilogue calls `rt_drop_slots` on the frame's owned slots. A value of `Unit`, `Bool`,
 //! `Int`, or `F64` holds no pointer, so the code copies and drops it inline, at the
-//! offsets in `value::layout`; any other value goes through the runtime. `TagIs` reads
-//! the tag byte and the case tag inline, and a case with no values is written inline.
-//! `ListLen` reads a list's length inline, and `ListGet`, `ListSet`, and `ListPush` read
-//! and write a list stored flat inline when its kind byte, reference count, and length
-//! allow, and call a runtime function otherwise; the rules that code relies on are in
-//! the comment before `FnGen::list_header`. Every other instruction on lists, records,
-//! and cases, value comparisons, the `Err` path, function values, and the take and put
-//! instructions of `list_update` and `map_update` call a runtime function.
+//! offsets in `value::layout`. A copy or a drop of a text, a record, a case, or a list
+//! changes its reference count inline, and calls the runtime for the last reference, a
+//! map, and a function value. `FieldNumber`, `PayloadNumber`, `Field`, and `Payload` read
+//! a record's fields and a case's values inline, and `TakeField` and `UpdateRecord`
+//! write a record with one reference in place; the rules that code relies on are in the
+//! comment before `FnGen::element_at`. `TagIs` reads the tag byte and the case tag
+//! inline, and a case with no values is written inline. `ListLen` reads a list's length
+//! inline, and `ListGet`, `ListSet`, and `ListPush` read and write a list stored flat
+//! inline when its kind byte, reference count, and length allow, and call a runtime
+//! function otherwise; the rules that code relies on are in the comment before
+//! `FnGen::list_header`. Every other instruction on lists, records, and cases, value
+//! comparisons, the `Err` path, function values, and the take and put instructions of
+//! `list_update` and `map_update` call a runtime function.
 //!
 //! Each function value written in a definition (`Func::lambdas`) has code of its own, as
 //! a function does. A call of a function value (`Op::CallValue`) passes and returns
