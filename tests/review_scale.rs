@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::{build, cold_rebuild, diags_of, normalized};
+use common::{build, cold_rebuild, diags_of, least_cpu_time, normalized};
 use rift::store::Workspace;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn functions(n: usize) -> String {
     let mut src = String::from("module a\n\n");
@@ -25,17 +25,15 @@ fn constants(n: usize) -> String {
     src
 }
 
-/// The best of three builds, so a busy machine does not decide the result.
+/// The least CPU time of this thread that a build takes over three builds. The build
+/// runs on one thread, this one; time spent waiting for a CPU does not count, so a busy
+/// machine changes the result little.
 fn best_build_time(src: &str) -> Duration {
-    let mut best = Duration::MAX;
-    for _ in 0..3 {
+    least_cpu_time(|| {
         let files = vec![("a.rift".to_string(), src.to_string())];
-        let start = Instant::now();
         let (ws, _) = Workspace::build(files, 1);
-        best = best.min(start.elapsed());
         assert_eq!(normalized(&ws), Vec::<String>::new());
-    }
-    best
+    })
 }
 
 fn assert_in_proportion(small: &str, large: &str) {

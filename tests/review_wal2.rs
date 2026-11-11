@@ -260,15 +260,18 @@ fn a_journal_line_cut_inside_a_character_does_not_block_recovery() {
 
 #[test]
 fn deeply_nested_type_arguments_format_in_linear_time() {
-    let depth = 32_000;
-    let src = format!(
-        "module m\n\ntype X = {}B{}\n",
-        "A<".repeat(depth),
-        ">".repeat(depth)
-    );
-    let start = std::time::Instant::now();
-    let _ = format_file(&src);
-    assert!(start.elapsed().as_millis() < 300, "{:?}", start.elapsed());
+    // The formatter has no count of its work, so the test reads the CPU time of this
+    // thread. Matching each `<` by scanning ahead to its `>` takes 16 times as long at
+    // four times the depth.
+    common::assert_cpu_linear("CPU time", 8_000, 8, |depth| {
+        let depth = depth as usize;
+        let src = format!(
+            "module m\n\ntype X = {}B{}\n",
+            "A<".repeat(depth),
+            ">".repeat(depth)
+        );
+        let _ = format_file(&src);
+    });
 }
 
 // Linter review.

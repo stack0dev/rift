@@ -2,22 +2,36 @@
 //! values and through inferred types.
 mod common;
 
-use common::{TestDir, codes};
+use common::{TestDir, build, codes};
+use rift::check::Ty;
 use std::process::{Command, Output};
-use std::time::{Duration, Instant};
 
 /// Checks `src` with `rift check --json` in a child process, so a stack overflow is a
 /// test failure and not a crash of the test binary.
-fn check_in_child(name: &str, src: &str) -> (Output, Duration) {
+fn check_in_child(name: &str, src: &str) -> Output {
     let dir = TestDir::with_files(name, &[("test.rift", src)]);
-    let start = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+    Command::new(env!("CARGO_BIN_EXE_rift"))
         .args(["check", "--json"])
         .arg(&dir)
         .output()
-        .unwrap();
-    let took = start.elapsed();
-    (out, took)
+        .unwrap()
+}
+
+/// How many levels `t` nests. A leaf is one level.
+fn depth(t: &Ty) -> usize {
+    1 + match t {
+        Ty::Named(_, args) => args.iter().map(depth).max().unwrap_or(0),
+        Ty::Option(t) | Ty::List(t) => depth(t),
+        Ty::Result(a, b) | Ty::Map(a, b) => depth(a).max(depth(b)),
+        Ty::Fn(f) => f
+            .params
+            .iter()
+            .chain([&f.ret])
+            .map(depth)
+            .max()
+            .unwrap_or(0),
+        Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => 0,
+    }
 }
 
 fn assert_syn008(out: &Output) {
@@ -51,14 +65,14 @@ fn nested_function_values_hit_the_height_limit() {
     for n in 0..300 {
         src.push_str(&format!("\nfunction p{n}() -> I64\n{{\n  return {n}\n}}\n"));
     }
-    let (out, _) = check_in_child("depth_fn_values_5", &src);
+    let out = check_in_child("depth_fn_values_5", &src);
     assert_syn008(&out);
 }
 
 #[test]
 fn twenty_nested_function_values_hit_the_height_limit() {
     let src = nested_function_values(20, 450);
-    let (out, _) = check_in_child("depth_fn_values_20", &src);
+    let out = check_in_child("depth_fn_values_20", &src);
     assert_syn008(&out);
 }
 
@@ -80,9 +94,17 @@ fn chained_inferred_types_are_an_error_not_a_crash() {
         ));
     }
     src.push_str("  return 0\n}\n");
-    let (out, took) = check_in_child("depth_chained_types", &src);
+    let out = check_in_child("depth_chained_types", &src);
     assert_syn008(&out);
-    assert!(took < Duration::from_secs(5), "the check took {took:?}");
+    // The work of the check grows with the size of the types it builds. The checker
+    // allows 256 levels (`MAX_TYPE_DEPTH` in `src/check.rs`); without the limit the last
+    // constant would have a type 60,000 levels deep.
+    let ws = build(&[("test.rift", &src)]);
+    let id = ws.lookup("t", "f").unwrap();
+    let ann = ws.defs[id as usize].as_ref().unwrap().ann.as_ref().unwrap();
+    let deepest = ann.tys.iter().map(depth).max().unwrap();
+    eprintln!("the deepest type has {deepest} levels");
+    assert!(deepest <= 256, "a type has {deepest} levels");
 }
 
 #[test]

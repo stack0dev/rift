@@ -63,25 +63,33 @@ fn clo_nested_mixed_levels_preserve_values() {
 
 #[test]
 fn long_text_match_obeys_time_budget() {
-    // There are 71,994,000 pairs, below the new comparison limit.
-    // Each text comparison must scan the common prefix.
-    let prefix = "x".repeat(2048);
-    let mut src = String::from("module t\nfunction dispatch(x: Text) -> I64 {\n  match x {\n");
-    for i in 0..12000 {
-        src.push_str(&format!("    \"{prefix}{i:05}\" => return {i}\n"));
-    }
-    src.push_str("    _ => return -1\n  }\n}\n");
-    let (ws, timings) = rift::store::Workspace::build(vec![("test.rift".into(), src)], 1);
-    let errors: Vec<_> = diags_of(&ws)
-        .into_iter()
-        .filter(|d| !rift::diag::is_lint(d.code))
-        .collect();
-    // A fast MAT006 rejection also satisfies the time budget.
-    assert!(errors.iter().all(|d| d.code == "MAT006"), "{errors:#?}");
+    // There are 71,994,000 pairs, below the new comparison limit. Comparing two texts by
+    // hash first takes the same time however long their common prefix is; comparing
+    // their bytes scans the prefix. The scan is in the standard library, where nothing
+    // counts it, so the test reads the CPU time of this thread at prefixes of 512 and
+    // 2,048 bytes. Parsing and hashing grow with the prefix too, but take a small part
+    // of the time.
+    let check = |prefix_len: u64| {
+        let prefix = "x".repeat(prefix_len as usize);
+        let mut src = String::from("module t\nfunction dispatch(x: Text) -> I64 {\n  match x {\n");
+        for i in 0..12000 {
+            src.push_str(&format!("    \"{prefix}{i:05}\" => return {i}\n"));
+        }
+        src.push_str("    _ => return -1\n  }\n}\n");
+        let (ws, _) = rift::store::Workspace::build(vec![("test.rift".into(), src)], 1);
+        let errors: Vec<_> = diags_of(&ws)
+            .into_iter()
+            .filter(|d| !rift::diag::is_lint(d.code))
+            .collect();
+        // A fast MAT006 rejection also satisfies the budget.
+        assert!(errors.iter().all(|d| d.code == "MAT006"), "{errors:#?}");
+    };
+    let short = least_cpu_time(|| check(512));
+    let long = least_cpu_time(|| check(2048));
+    eprintln!("{short:?} at 512 bytes, {long:?} at 2048 bytes");
     assert!(
-        timings.bodies < std::time::Duration::from_secs(1),
-        "one match took {:?} to check (parse time excluded)",
-        timings.bodies
+        long < short * 2,
+        "a prefix four times as long took {long:?} instead of {short:?}"
     );
 }
 
