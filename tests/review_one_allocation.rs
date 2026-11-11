@@ -27,7 +27,6 @@ fn assert_text(v: &Value, want: &str) {
 }
 
 #[test]
-#[ignore = "plan 065 step 1 builds texts in place"]
 fn a_concatenation_makes_one_allocation() {
     for x in TEXTS {
         for y in TEXTS {
@@ -40,7 +39,6 @@ fn a_concatenation_makes_one_allocation() {
 }
 
 #[test]
-#[ignore = "plan 065 step 1 builds texts in place"]
 fn text_split_makes_one_allocation_per_part_and_one_for_the_list() {
     for s in ["a", "a,b", ",", "é,日本,,x", "a,é b,c,d,e,f,g,h,i,j"] {
         let (v, made) = made_by(|| rift::text::split(s, s.is_ascii(), ",").unwrap());
@@ -55,7 +53,6 @@ fn text_split_makes_one_allocation_per_part_and_one_for_the_list() {
 }
 
 #[test]
-#[ignore = "plan 065 step 1 builds texts in place"]
 fn text_join_makes_one_allocation() {
     for sep in ["", ",", " é "] {
         for n in 0..4 {

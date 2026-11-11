@@ -48,6 +48,123 @@ fn layout<T>(len: usize) -> (Layout, usize) {
     (layout.pad_to_align(), offset)
 }
 
+/// Owns a new allocation until every element is written. If building stops early (a
+/// panic, or too few items), it drops the elements written and frees the memory with the
+/// layout it was allocated with.
+struct Building<T> {
+    raw: *mut u8,
+    data: *mut T,
+    len: usize,
+    written: usize,
+    layout: Layout,
+}
+
+impl<T> Building<T> {
+    /// An allocation for `len` elements, none written yet.
+    #[inline]
+    fn new(len: usize) -> Building<T> {
+        assert!(len & FLAG == 0, "array too large");
+        let (layout, offset) = layout::<T>(len);
+        // SAFETY: the layout has a non-zero size, since `Head` is not empty.
+        let raw = unsafe { alloc::alloc(layout) };
+        if raw.is_null() {
+            alloc::handle_alloc_error(layout);
+        }
+        Building {
+            raw,
+            // SAFETY: the elements start `offset` bytes into the allocation.
+            data: unsafe { raw.add(offset).cast::<T>() },
+            len,
+            written: 0,
+            layout,
+        }
+    }
+
+    /// Writes the header and gives up the allocation to a handle. Panics, and frees the
+    /// allocation, unless all `len` elements are written.
+    #[inline]
+    fn finish(self, flag: bool) -> Thin<T> {
+        assert!(
+            self.written == self.len,
+            "{} of the {} elements were written",
+            self.written,
+            self.len
+        );
+        let this = std::mem::ManuallyDrop::new(self);
+        let head = this.raw.cast::<Head>();
+        // SAFETY: offset 0 holds space for a properly aligned `Head`.
+        unsafe {
+            head.write(Head {
+                count: AtomicUsize::new(1),
+                len_flag: this.len | if flag { FLAG } else { 0 },
+            });
+        }
+        Thin {
+            // SAFETY: `new` checked that `raw` is not null.
+            ptr: unsafe { NonNull::new_unchecked(head) },
+            _owns: PhantomData,
+        }
+    }
+}
+
+impl<T> Drop for Building<T> {
+    fn drop(&mut self) {
+        // SAFETY: exactly `written` elements were initialized, and `raw` was allocated
+        // with `layout`. The header is not initialized yet.
+        unsafe {
+            std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.data, self.written));
+            alloc::dealloc(self.raw, self.layout);
+        }
+    }
+}
+
+/// Writes the elements of a new array from slices, in order (`Thin::from_slices`).
+pub struct Fill<'a, T> {
+    building: &'a mut Building<T>,
+}
+
+impl<T: Copy> Fill<'_, T> {
+    /// Copies `items` after the elements already written. Panics when they do not fit in
+    /// the length the array was made with.
+    #[inline]
+    pub fn push(&mut self, items: &[T]) {
+        let b = &mut *self.building;
+        assert!(
+            items.len() <= b.len - b.written,
+            "{} more elements do not fit: {} of {} are written",
+            items.len(),
+            b.written,
+            b.len
+        );
+        // SAFETY: slots `written..written + items.len()` are inside the allocation and not
+        // initialized, and `items` is borrowed from elsewhere, so they do not overlap.
+        unsafe {
+            std::ptr::copy_nonoverlapping(items.as_ptr(), b.data.add(b.written), items.len());
+        }
+        b.written += items.len();
+    }
+}
+
+impl<T: Copy> Thin<T> {
+    /// An array of `len` items with a flag, in one allocation, written by `write` with
+    /// `Fill::push`. Panics, and frees the allocation, unless `write` writes exactly
+    /// `len` items.
+    #[inline]
+    pub fn from_slices(flag: bool, len: usize, write: impl FnOnce(&mut Fill<'_, T>)) -> Thin<T> {
+        let mut building = Building::<T>::new(len);
+        write(&mut Fill {
+            building: &mut building,
+        });
+        building.finish(flag)
+    }
+
+    /// A copy of `items` with a flag, in one allocation.
+    #[inline]
+    pub fn from_slice(flag: bool, items: &[T]) -> Thin<T> {
+        Thin::from_slices(flag, items.len(), |fill| fill.push(items))
+    }
+}
+
 impl<T> Thin<T> {
     /// An array of the items, which must number exactly `iter.len()`, with a flag.
     // Without this, the runtime's case constructor (`rt_make_variant`) calls this once per
@@ -60,42 +177,7 @@ impl<T> Thin<T> {
     {
         let mut iter = iter.into_iter();
         let len = iter.len();
-        assert!(len & FLAG == 0, "array too large");
-        let (layout, offset) = layout::<T>(len);
-        // SAFETY: the layout has a non-zero size, since `Head` is not empty.
-        let raw = unsafe { alloc::alloc(layout) };
-        let Some(ptr) = NonNull::new(raw.cast::<Head>()) else {
-            alloc::handle_alloc_error(layout);
-        };
-        /// Owns the allocation until every element is written. If the iterator panics
-        /// or gives too few items, it drops the elements written and frees the memory
-        /// with the layout it was allocated with.
-        struct Building<T> {
-            raw: *mut u8,
-            data: *mut T,
-            written: usize,
-            layout: Layout,
-        }
-        impl<T> Drop for Building<T> {
-            fn drop(&mut self) {
-                // SAFETY: exactly `written` elements were initialized, and `raw` was
-                // allocated with `layout`. The header is not initialized yet.
-                unsafe {
-                    std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(
-                        self.data,
-                        self.written,
-                    ));
-                    alloc::dealloc(self.raw, self.layout);
-                }
-            }
-        }
-        let mut building = Building {
-            raw,
-            // SAFETY: the elements start `offset` bytes into the allocation.
-            data: unsafe { raw.add(offset).cast::<T>() },
-            written: 0,
-            layout,
-        };
+        let mut building = Building::<T>::new(len);
         while building.written < len {
             let Some(item) = iter.next() else {
                 panic!(
@@ -111,18 +193,7 @@ impl<T> Thin<T> {
             iter.next().is_none(),
             "the iterator gave more than the {len} items it said"
         );
-        std::mem::forget(building);
-        // SAFETY: offset 0 holds space for a properly aligned `Head`.
-        unsafe {
-            ptr.as_ptr().write(Head {
-                count: AtomicUsize::new(1),
-                len_flag: len | if flag { FLAG } else { 0 },
-            });
-        }
-        Thin {
-            ptr,
-            _owns: PhantomData,
-        }
+        building.finish(flag)
     }
 
     fn head(&self) -> &Head {
@@ -362,5 +433,63 @@ mod tests {
         for h in handles {
             assert_eq!(h.join().unwrap(), 499500);
         }
+    }
+
+    #[test]
+    fn from_slices_writes_the_parts_in_order_with_the_flag() {
+        let t: Thin<u8> = Thin::from_slices(true, 5, |fill| {
+            fill.push(b"ab");
+            fill.push(b"");
+            fill.push(b"cde");
+        });
+        assert_eq!(t.as_slice(), b"abcde");
+        assert!(t.flag());
+        let empty: Thin<u8> = Thin::from_slices(false, 0, |_| {});
+        assert!(empty.as_slice().is_empty());
+        assert!(!empty.flag());
+        let words: Thin<u64> = Thin::from_slice(false, &[1, 2, 3]);
+        assert_eq!(words.as_slice(), &[1, 2, 3]);
+        assert_eq!(len_word(&words), 3);
+        let copy = words.clone();
+        drop(words);
+        assert_eq!(copy.as_slice(), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn from_slices_panics_and_frees_the_memory_when_too_few_are_written() {
+        let made = std::panic::catch_unwind(|| {
+            Thin::<u8>::from_slices(false, 4, |fill| fill.push(b"abc"));
+        });
+        let message = made.unwrap_err();
+        assert_eq!(
+            message.downcast_ref::<String>().map(String::as_str),
+            Some("3 of the 4 elements were written")
+        );
+    }
+
+    #[test]
+    fn from_slices_panics_and_frees_the_memory_when_too_many_are_written() {
+        let made = std::panic::catch_unwind(|| {
+            Thin::<u8>::from_slices(false, 4, |fill| {
+                fill.push(b"abc");
+                fill.push(b"de");
+            });
+        });
+        let message = made.unwrap_err();
+        assert_eq!(
+            message.downcast_ref::<String>().map(String::as_str),
+            Some("2 more elements do not fit: 3 of 4 are written")
+        );
+    }
+
+    #[test]
+    fn from_slices_frees_the_memory_when_the_writer_panics() {
+        let made = std::panic::catch_unwind(|| {
+            Thin::<u16>::from_slices(false, 4, |fill| {
+                fill.push(&[1, 2]);
+                panic!("stop");
+            });
+        });
+        assert!(made.is_err());
     }
 }

@@ -10,7 +10,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 pub use crate::items::Items;
-use crate::thin::Thin;
+use crate::thin::{Fill, Thin};
 
 /// The values inside a record or variant.
 ///
@@ -79,10 +79,62 @@ impl PartialEq for Fields {
 #[derive(Clone)]
 pub struct Text(Thin<u8>);
 
+/// Writes the parts of a new text, in order (`Text::build`). It takes only `&str`, so
+/// the bytes it writes are UTF-8.
+pub struct TextFill<'a, 'b>(&'a mut Fill<'b, u8>);
+
+impl TextFill<'_, '_> {
+    /// Writes `s` after the parts already written. Panics when it does not fit in the
+    /// length the text was made with.
+    #[inline]
+    pub fn push(&mut self, s: &str) {
+        self.0.push(s.as_bytes());
+    }
+}
+
 impl Text {
+    /// A copy of `s`, in one allocation.
+    #[inline]
     pub fn new(s: &str, ascii: bool) -> Text {
         debug_assert_eq!(ascii, s.is_ascii());
-        Text(Thin::new(ascii, s.bytes()))
+        Text(Thin::from_slice(ascii, s.as_bytes()))
+    }
+
+    /// The text of `len` bytes that `write` writes with `TextFill::push`, in one
+    /// allocation. `ascii` is whether every part is ASCII. Panics unless `write` writes
+    /// exactly `len` bytes.
+    #[inline]
+    pub fn build(len: usize, ascii: bool, write: impl FnOnce(&mut TextFill<'_, '_>)) -> Text {
+        let text = Text(Thin::from_slices(ascii, len, |fill| {
+            write(&mut TextFill(fill))
+        }));
+        debug_assert_eq!(ascii, text.as_str().is_ascii());
+        text
+    }
+
+    /// `s` with its ASCII letters in capitals, or in small letters when `upper` is false,
+    /// in one allocation. Other characters are unchanged.
+    pub fn ascii_case(s: &str, upper: bool) -> Text {
+        let mut bytes = Thin::from_slice(s.is_ascii(), s.as_bytes());
+        let b = bytes.get_mut().expect("a new array has one reference");
+        // Changing ASCII letters leaves every other byte as it was, so the bytes stay UTF-8.
+        if upper {
+            b.make_ascii_uppercase();
+        } else {
+            b.make_ascii_lowercase();
+        }
+        Text(bytes)
+    }
+
+    /// `a` followed by `b`, in one allocation.
+    #[inline]
+    pub fn concat(a: &Text, b: &Text) -> Text {
+        let (x, y) = (a.as_str(), b.as_str());
+        // A text is valid UTF-8, so both are ASCII exactly when the whole is.
+        Text::build(x.len() + y.len(), a.ascii() && b.ascii(), |fill| {
+            fill.push(x);
+            fill.push(y);
+        })
     }
 
     pub fn as_str(&self) -> &str {
@@ -605,6 +657,96 @@ mod tests {
                 .cast::<u64>()
                 .read()
         }
+    }
+
+    /// Texts of each kind: empty, ASCII, not ASCII, and mixed.
+    const TEXTS: [&str; 6] = ["", "a", "Ab cD", "é", "日本", "a É b"];
+
+    /// Checks that `v` is the text `want`, that its ASCII flag is right, and that it
+    /// equals and hashes as the same text built by `Value::text`.
+    fn assert_text(v: &Value, want: &str) {
+        use std::hash::{BuildHasher, RandomState};
+        let (s, ascii) = v.as_text_ascii();
+        assert_eq!(s, want);
+        assert_eq!(ascii, want.is_ascii(), "the ASCII flag of {want:?}");
+        let plain = Value::text(want);
+        assert_eq!(*v, plain);
+        let hasher = RandomState::new();
+        assert_eq!(
+            hasher.hash_one(super::Key(v.clone())),
+            hasher.hash_one(super::Key(plain))
+        );
+    }
+
+    #[test]
+    fn texts_built_in_place_equal_the_string_operations() {
+        use super::Text;
+        use crate::text;
+        for x in TEXTS {
+            assert_text(&Value::Text(Text::new(x, x.is_ascii())), x);
+            assert_text(&text::part(x, x.is_ascii()), x);
+            for upper in [true, false] {
+                let want = if upper {
+                    x.to_ascii_uppercase()
+                } else {
+                    x.to_ascii_lowercase()
+                };
+                assert_text(&Value::Text(Text::ascii_case(x, upper)), &want);
+            }
+            let chars = text::chars(x);
+            let want: Vec<String> = x.chars().map(String::from).collect();
+            assert_eq!(chars.as_list().len(), want.len());
+            for (c, w) in chars.as_list().iter().zip(&want) {
+                assert_text(&c, w);
+            }
+            let codes: Vec<Value> = x.chars().map(|c| Value::Int(c as i64)).collect();
+            assert_text(&text::of_codes(&Items::from(codes)).unwrap(), x);
+            for y in TEXTS {
+                assert_text(
+                    &crate::vm::concat(&Value::text(x), &Value::text(y)),
+                    &(x.to_owned() + y),
+                );
+                let parts = [x, y, x];
+                let values: Vec<Value> = parts.iter().map(|p| Value::text(p)).collect();
+                for sep in ["", ",", " é "] {
+                    for n in 0..=parts.len() {
+                        assert_text(&text::join(&values[..n], sep), &parts[..n].join(sep));
+                    }
+                }
+            }
+        }
+        assert!(text::of_codes(&Items::from(vec![Value::Int(97), Value::Int(-1)])).is_err());
+    }
+
+    #[test]
+    fn formatted_text_longer_than_its_buffer_is_kept_whole() {
+        use crate::text::Formatted;
+        assert_eq!(
+            Formatted::new(format_args!("{}", i64::MIN)).as_str(),
+            "-9223372036854775808"
+        );
+        assert_eq!(Formatted::new(format_args!("")).as_str(), "");
+        let long = format!("{:.17}", 1e70);
+        assert!(long.len() > 64);
+        assert_eq!(Formatted::new(format_args!("{:.17}", 1e70)).as_str(), long);
+        let parts = format!("{}é{}", "x".repeat(63), "y".repeat(10));
+        let f = Formatted::new(format_args!("{}é{}", "x".repeat(63), "y".repeat(10)));
+        assert_eq!(f.as_str(), parts);
+    }
+
+    #[test]
+    fn a_text_written_with_fewer_or_more_bytes_than_its_length_panics() {
+        use super::Text;
+        let short = std::panic::catch_unwind(|| Text::build(3, true, |fill| fill.push("ab")));
+        assert!(short.is_err());
+        let long = std::panic::catch_unwind(|| Text::build(1, true, |fill| fill.push("ab")));
+        assert!(long.is_err());
+        let exact = Text::build(4, false, |fill| {
+            fill.push("é");
+            fill.push("ab");
+        });
+        assert_eq!(exact.as_str(), "éab");
+        assert!(!exact.ascii());
     }
 
     #[test]
