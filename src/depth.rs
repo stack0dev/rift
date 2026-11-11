@@ -78,7 +78,12 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         Op::JumpIfFalse(_) | Op::JumpIfTrue(_) => (1, 0),
         Op::JumpUnlessI64 { .. } => (2, 0),
         // A call pops its arguments and pushes the result.
-        Op::Call { argc, .. } | Op::CallExtern { argc, .. } => (argc as u32, 1),
+        Op::Call { argc, .. } | Op::CallExtern { argc, .. } | Op::Spawn { argc, .. } => {
+            (argc as u32, 1)
+        }
+        // `Spawned` makes the call's result a task; `Wait` takes a task and gives its
+        // result.
+        Op::Spawned | Op::Wait => (1, 1),
         // The function value is below the arguments.
         Op::CallValue(argc) => (argc as u32 + 1, 1),
         Op::Return => (1, 0),

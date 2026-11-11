@@ -542,6 +542,10 @@ pub fn encode_value(v: &Value) -> Json {
         )]),
         // No effect takes or returns a function value; this keeps the encoder total.
         Value::Func(_) => Json::Object(vec![("function".into(), Json::Null)]),
+        // A task is never an argument or a result of an effect: its type cannot be one.
+        Value::Task(_) => {
+            panic!("a task cannot be written to a trace; the checker should prevent this")
+        }
         Value::Map(m) => Json::Object(vec![(
             "map".into(),
             Json::Array(

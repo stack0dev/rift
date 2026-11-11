@@ -337,22 +337,7 @@ fn print_trap(ws: &Workspace, trap: &Trap, path: Option<&ErrorPath>, as_json: bo
         out.push_str("false");
         json::field_str(&mut out, &mut first, "error", &trap.message);
         json::key(&mut out, &mut first, "trace");
-        out.push('[');
-        for (i, (name, at)) in frames.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let mut f = true;
-            out.push('{');
-            json::field_str(&mut out, &mut f, "function", name);
-            if let Some(at) = at {
-                json::field_str(&mut out, &mut f, "file", &at.file);
-                json::field_num(&mut out, &mut f, "line", at.line);
-                json::field_num(&mut out, &mut f, "column", at.col);
-            }
-            out.push('}');
-        }
-        out.push(']');
+        out.push_str(&rift::report::trace(ws, trap).to_string());
         if trap.omitted > 0 {
             json::field_num(&mut out, &mut first, "trace_omitted", trap.omitted);
         }
@@ -368,9 +353,14 @@ fn print_trap(ws: &Workspace, trap: &Trap, path: Option<&ErrorPath>, as_json: bo
             if trap.omitted > 0 && i == rift::vm::TRAP_INNER_FRAMES {
                 report!("  ... {} more calls ...", trap.omitted);
             }
+            let what = if trap.spawns.contains(&i) {
+                "task spawned at"
+            } else {
+                "at"
+            };
             match at {
-                Some(at) => report!("  at {name} ({}:{}:{})", at.file, at.line, at.col),
-                None => report!("  at {name}"),
+                Some(at) => report!("  {what} {name} ({}:{}:{})", at.file, at.line, at.col),
+                None => report!("  {what} {name}"),
             }
         }
         if let Some(path) = path {

@@ -1160,12 +1160,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
     }
     if let Err(trap) = &result {
         f.push(("error", s(trap.message.clone())));
-        let frames = trap
-            .frames
-            .iter()
-            .map(|(id, span)| frame_json(&ws, *id, *span))
-            .collect();
-        f.push(("trace", Json::Array(frames)));
+        f.push(("trace", report::trace(&ws, trap)));
         if trap.omitted > 0 {
             f.push(("trace_omitted", n(trap.omitted)));
         }

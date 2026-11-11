@@ -74,6 +74,9 @@ pub struct Stop {
     /// the first `TRAP_INNER_FRAMES`: machine code keeps only the frames a trap reports.
     pub frames: Vec<(SymbolId, Span)>,
     pub hidden: usize,
+    /// The positions among every frame, kept or not, of the lines of a spawn, in order
+    /// (`vm::Trap`).
+    pub spawns: Vec<usize>,
 }
 
 impl Stop {
@@ -2526,6 +2529,7 @@ fn stop(
         message,
         frames: Vec::new(),
         hidden: 0,
+        spawns: Vec::new(),
     });
     at(&mut out.frames, ci, pc);
     for f in frames.iter().rev() {

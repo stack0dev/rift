@@ -8,7 +8,7 @@
 
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub use crate::items::Items;
 pub use crate::map::MapData;
@@ -328,6 +328,7 @@ fn is_container(v: &Value) -> bool {
             | Value::List(_)
             | Value::Map(_)
             | Value::Func(_)
+            | Value::Task(_)
     )
 }
 
@@ -391,6 +392,90 @@ impl Drop for Func {
     }
 }
 
+/// How the call of a task ended: its result, or the run-time error that stopped it, with
+/// the call stack from the innermost frame to the line of the `spawn`.
+#[derive(Debug)]
+pub enum Outcome {
+    Done(Value),
+    Failed(Box<crate::vm::Trap>),
+}
+
+/// What a task holds: its outcome, set once when its call ends. Until then the task is
+/// not finished. Tasks run to their end at their `spawn` now, so a task a program holds
+/// is always finished; the cell is thread-safe so that a task can finish on another
+/// thread.
+#[derive(Debug)]
+pub struct TaskData {
+    outcome: OnceLock<Outcome>,
+}
+
+/// A task (`spawn`): a shared handle to its `TaskData`. Cloning it adds a reference; the
+/// outcome is never copied.
+///
+/// The handle is in a `ManuallyDrop` because `Task`'s own `drop` gives it up with
+/// `Arc::into_inner`, as `Fields` does with its handle, so a deep result drops within the
+/// bound of `DROP_DEPTH`.
+#[derive(Clone)]
+pub struct Task(ManuallyDrop<Arc<TaskData>>);
+
+impl std::fmt::Debug for Task {
+    /// `Task(TaskData { .. })`, as when the handle was not in a `ManuallyDrop`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Task").field(&**self.0).finish()
+    }
+}
+
+impl Task {
+    /// A task whose call returned `v`.
+    pub fn done(v: Value) -> Task {
+        Task::finished(Outcome::Done(v))
+    }
+
+    /// A task whose call stopped with `trap`.
+    pub fn failed(trap: crate::vm::Trap) -> Task {
+        Task::finished(Outcome::Failed(Box::new(trap)))
+    }
+
+    fn finished(outcome: Outcome) -> Task {
+        Task(ManuallyDrop::new(Arc::new(TaskData {
+            outcome: OnceLock::from(outcome),
+        })))
+    }
+
+    /// How the task's call ended, or `None` while it runs.
+    pub fn outcome(&self) -> Option<&Outcome> {
+        self.0.outcome.get()
+    }
+
+    /// The address of the task's allocation.
+    pub fn as_ptr(&self) -> *const u8 {
+        Arc::as_ptr(&self.0).cast()
+    }
+
+    /// Gives up this reference. When it was the last, moves the result of a task that
+    /// finished with one out into `each`, and frees the task.
+    fn release_each(self, mut each: impl FnMut(Value)) {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so `Task::drop` does not run for it, and its
+        // handle is taken once here and not used again.
+        let arc = unsafe { ManuallyDrop::take(&mut this.0) };
+        if let Some(data) = Arc::into_inner(arc)
+            && let Some(Outcome::Done(v)) = data.outcome.into_inner()
+        {
+            each(v);
+        }
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        // SAFETY: `drop` runs once, and `self.0` is not used after it.
+        let arc = unsafe { ManuallyDrop::take(&mut self.0) };
+        let this = Task(ManuallyDrop::new(arc));
+        drop_contents(|below| this.release_each(|v| below.drop(v)));
+    }
+}
+
 impl Drop for Fields {
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
@@ -401,7 +486,7 @@ impl Drop for Fields {
 }
 
 /// How many containers deep a drop frees by recursion. A record, a case with values, a
-/// list, a map, and a function value are containers. The container a drop starts at is
+/// list, a map, a function value, and a task are containers. The container a drop starts at is
 /// at depth 1; one at `DROP_DEPTH + 1` goes on the drop's work list, which allocates
 /// only then, and each container taken from the list starts at depth 1 again. So a tree
 /// of any shape `DROP_DEPTH` deep drops without an allocation, and the stack a drop uses
@@ -469,11 +554,12 @@ fn free<const L: u32>(v: Value, depth: u32, work: &mut Vec<Value>) {
         Value::List(l) => free_list::<L>(l, depth, work),
         Value::Map(m) => free_map::<L>(m, depth, work),
         Value::Func(f) => free_func::<L>(f, depth, work),
+        Value::Task(t) => free_task::<L>(t, depth, work),
         _ => {}
     }
 }
 
-// `free` of a list, a map, and a function value, each out of line, so that each level
+// `free` of a list, a map, a function value, and a task, each out of line, so that each level
 // of a drop takes the frame of `free` and of the one function of its kind, and the frame
 // of `free`, which each level of a tree of records and cases takes, stays small.
 
@@ -492,9 +578,14 @@ fn free_func<const L: u32>(f: Func, depth: u32, work: &mut Vec<Value>) {
     f.release_each(|c| Below::<L> { depth, work }.drop(c));
 }
 
+#[inline(never)]
+fn free_task<const L: u32>(t: Task, depth: u32, work: &mut Vec<Value>) {
+    t.release_each(|c| Below::<L> { depth, work }.drop(c));
+}
+
 /// Frees the values of a container whose last reference a `Drop` impl gave up: `free`
 /// moves each of them into `Below::drop` at depth 1. Then frees what went on the work
-/// list, each from depth 1 again. `Fields`, `Items`, `Map`, and `Func` call it.
+/// list, each from depth 1 again. `Fields`, `Items`, `Map`, `Func`, and `Task` call it.
 #[inline]
 pub(crate) fn drop_contents(free: impl FnOnce(&mut Below<'_>)) {
     let mut work = Vec::new();
@@ -535,6 +626,7 @@ pub enum Value {
     List(Items) = 7,
     Map(Map) = 8,
     Func(Func) = 9,
+    Task(Task) = 10,
 }
 
 /// Byte offsets inside a `Value`, which is `SIZE` bytes with 8-byte alignment.
@@ -542,7 +634,7 @@ pub enum Value {
 /// Byte `TAG` holds the variant number (`TAG_*`). `Bool` keeps its `bool` at `BOOL`.
 /// `Variant` keeps its `u16` tag at `VARIANT_TAG`. At `PAYLOAD` there is the `i64` of
 /// `Int`, the `f64` of `F64`, or the one-word pointer of `Text`, `Record`, `List`,
-/// `Map`, and `Func`. For `Variant` the word at `PAYLOAD` is the pointer to the
+/// `Map`, `Func`, and `Task`. For `Variant` the word at `PAYLOAD` is the pointer to the
 /// fields, or zero when there are none. Bytes that a variant does not use are padding.
 ///
 /// A change to the variants or their order changes these constants and the tests
@@ -560,6 +652,7 @@ pub mod layout {
     pub const TAG_LIST: u8 = 7;
     pub const TAG_MAP: u8 = 8;
     pub const TAG_FUNC: u8 = 9;
+    pub const TAG_TASK: u8 = 10;
     pub const BOOL: usize = 1;
     pub const VARIANT_TAG: usize = 2;
     pub const PAYLOAD: usize = 8;
@@ -612,6 +705,8 @@ impl PartialEq for Value {
             // The checker does not let programs compare function values; this serves
             // the runtime's own checks.
             (Value::Func(a), Value::Func(b)) => Arc::ptr_eq(&a.0, &b.0),
+            // Nor tasks.
+            (Value::Task(a), Value::Task(b)) => Arc::ptr_eq(&a.0, &b.0),
             (Value::Variant(t, a), Value::Variant(u, b)) => {
                 t == u && a.as_deref().unwrap_or(&[]) == b.as_deref().unwrap_or(&[])
             }
@@ -648,15 +743,16 @@ impl Value {
     }
 
     /// The reference count of the allocation the value points to, for tests that check
-    /// counts: of a text, of the values of a record or a case, of a map, or of a function
-    /// value. `None` for a value without such an allocation, and for a list, whose count
-    /// `Items` keeps to itself.
+    /// counts: of a text, of the values of a record or a case, of a map, of a function
+    /// value, or of a task. `None` for a value without such an allocation, and for a list,
+    /// whose count `Items` keeps to itself.
     pub fn count(&self) -> Option<usize> {
         match self {
             Value::Text(t) => Some(t.count()),
             Value::Record(f) | Value::Variant(_, Some(f)) => Some(f.count()),
             Value::Map(m) => Some(Arc::strong_count(&m.0)),
             Value::Func(f) => Some(Arc::strong_count(&f.0)),
+            Value::Task(t) => Some(Arc::strong_count(&t.0)),
             _ => None,
         }
     }

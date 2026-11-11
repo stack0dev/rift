@@ -4,7 +4,7 @@ use crate::check::SymbolId;
 use crate::json::Json;
 use crate::span::Span;
 use crate::store::{Located, Location, Workspace};
-use crate::vm::ErrorPath;
+use crate::vm::{ErrorPath, Trap};
 
 fn num(n: u32) -> Json {
     Json::Num(n.to_string())
@@ -72,6 +72,22 @@ pub fn place(ws: &Workspace, id: SymbolId, span: Span) -> Json {
         fields.push(("column".into(), num(at.col)));
     }
     Json::Object(fields)
+}
+
+/// The `trace` of a run-time error: a `place` for each frame of the call stack, innermost
+/// first. The line of a spawn, where a task whose frames come before it was spawned, has
+/// `"spawn":true`.
+pub fn trace(ws: &Workspace, trap: &Trap) -> Json {
+    let frames = (trap.frames.iter().enumerate())
+        .map(|(i, &(id, span))| {
+            let mut place = place(ws, id, span);
+            if let (true, Json::Object(fields)) = (trap.spawns.contains(&i), &mut place) {
+                fields.push(("spawn".into(), Json::Bool(true)));
+            }
+            place
+        })
+        .collect();
+    Json::Array(frames)
 }
 
 /// The `last_error` field of a failed run: where the last `Err` was made (`null` when a

@@ -270,6 +270,17 @@ pub enum Op {
     },
     /// Pops `argc` arguments and a function value, and calls it.
     CallValue(u16),
+    /// `spawn`: calls `func` as `Call` does, and marks the call as a task's. `Spawned`
+    /// follows. When a run-time error stops the call, the interpreter drops what the call
+    /// left on the stack, pushes a task that holds the error, and goes on after `Spawned`.
+    Spawn {
+        func: SymbolId,
+        argc: u16,
+    },
+    /// Pops the result of the call of the `Spawn` before, and pushes a task that holds it.
+    Spawned,
+    /// `wait`: pops a task and pushes its result, or stops the program with its error.
+    Wait,
     /// The stack holds a list, an index, and a function value. Stops the program when
     /// the index is outside the list. Otherwise it moves the element out of the list,
     /// which keeps a `Unit` in its place, and pushes it. The first half of
@@ -1556,7 +1567,14 @@ impl<'a> Gen<'a> {
                     CallKind::MapUpdate { get_or, set } => {
                         return self.map_update(args, get_or, set, span);
                     }
-                    CallKind::Wait => panic!("`wait` has no bytecode yet"),
+                    CallKind::Wait => {
+                        let [task] = &args[..] else {
+                            panic!("`wait` with other than one argument");
+                        };
+                        self.expr(*task);
+                        self.emit(Op::Wait, span);
+                        return;
+                    }
                     CallKind::Body | CallKind::Extern => {}
                 }
                 let value = matches!(self.res(id), Res::CallValue);
@@ -1582,7 +1600,25 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Lambda(l) => self.lambda(id, l, span),
-            ExprKind::Spawn(_) => panic!("`spawn` has no bytecode yet"),
+            ExprKind::Spawn(call) => {
+                let (ExprKind::Call { args, .. }, Res::Call(func)) =
+                    (&self.ex(*call).kind, self.res(*call))
+                else {
+                    panic!("`spawn` of a call the checker did not resolve");
+                };
+                let func = *func;
+                for &a in args {
+                    self.expr(a);
+                }
+                self.emit(
+                    Op::Spawn {
+                        func,
+                        argc: args.len() as u16,
+                    },
+                    span,
+                );
+                self.emit(Op::Spawned, span);
+            }
             ExprKind::Try(inner) => {
                 // `Ok` and `Some` are tag 0. An `Err` or `None` value is returned as it
                 // is: it has the same form in the function's return type.

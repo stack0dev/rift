@@ -15,7 +15,7 @@ use crate::span::Span;
 use crate::store::Workspace;
 use crate::text;
 use crate::tir;
-use crate::value::{Callee, Fields, Func, Items, Key, Map, Text, Value};
+use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
@@ -27,12 +27,46 @@ pub const TRAP_OUTER_FRAMES: usize = 8;
 /// A run-time error: the message and the call stack, innermost frame first.
 /// A deep stack keeps its innermost `TRAP_INNER_FRAMES` frames and its outermost
 /// `TRAP_OUTER_FRAMES`; `omitted` counts the frames left out between them.
+///
+/// The error of a task shows at the `wait` for it: its call stack is the task's frames,
+/// then the frame of the function that spawned the task at its `spawn`, which is a line of
+/// a spawn (`spawns`), then the frames of the function that waited, from the `wait`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trap {
     pub message: String,
     pub frames: Vec<(SymbolId, Span)>,
     /// Frames left out after the first `TRAP_INNER_FRAMES` entries of `frames`.
     pub omitted: usize,
+    /// The positions in `frames` of the lines of a spawn, in order.
+    pub spawns: Vec<usize>,
+}
+
+impl Trap {
+    /// How many frames the call stack has, kept or not.
+    pub fn total(&self) -> usize {
+        self.frames.len() + self.omitted
+    }
+
+    /// Frame `i` of the whole call stack, counting from the innermost. Only a kept frame:
+    /// one of the first `TRAP_INNER_FRAMES`, or one after the frames left out.
+    pub fn frame(&self, i: usize) -> (SymbolId, Span) {
+        if i < TRAP_INNER_FRAMES || self.omitted == 0 {
+            self.frames[i]
+        } else {
+            self.frames[i - self.omitted]
+        }
+    }
+
+    /// The positions of the lines of a spawn in the whole call stack, in order.
+    pub fn spawn_lines(&self) -> impl Iterator<Item = usize> + '_ {
+        (self.spawns.iter()).map(|&k| {
+            if k < TRAP_INNER_FRAMES {
+                k
+            } else {
+                k + self.omitted
+            }
+        })
+    }
 }
 
 /// How many of the first `?` positions an error path keeps.
@@ -1173,28 +1207,34 @@ pub(crate) fn check_nesting(live: usize) -> Result<(), String> {
 }
 
 /// A run-time error with a call stack of `total` frames, where `frame(0)` is the
-/// innermost. A deep stack keeps its innermost `TRAP_INNER_FRAMES` frames and its
-/// outermost `TRAP_OUTER_FRAMES`.
+/// innermost, and the lines of a spawn at the positions `spawns`, in order. A deep stack
+/// keeps its innermost `TRAP_INNER_FRAMES` frames and its outermost `TRAP_OUTER_FRAMES`,
+/// and the lines of a spawn among them.
 pub(crate) fn shortened_trap(
     message: String,
     total: usize,
     frame: impl Fn(usize) -> (SymbolId, Span),
+    spawns: impl IntoIterator<Item = usize>,
 ) -> Trap {
-    let kept = TRAP_INNER_FRAMES + TRAP_OUTER_FRAMES;
-    if total <= kept {
-        return Trap {
-            message,
-            frames: (0..total).map(frame).collect(),
-            omitted: 0,
-        };
-    }
-    Trap {
-        message,
-        frames: (0..TRAP_INNER_FRAMES)
+    let omitted = total.saturating_sub(TRAP_INNER_FRAMES + TRAP_OUTER_FRAMES);
+    let kept = |p: usize| match p {
+        _ if omitted == 0 || p < TRAP_INNER_FRAMES => Some(p),
+        _ if p >= TRAP_INNER_FRAMES + omitted => Some(p - omitted),
+        _ => None,
+    };
+    let frames = if omitted == 0 {
+        (0..total).map(frame).collect()
+    } else {
+        (0..TRAP_INNER_FRAMES)
             .chain(total - TRAP_OUTER_FRAMES..total)
             .map(frame)
-            .collect(),
-        omitted: total - kept,
+            .collect()
+    };
+    Trap {
+        message,
+        frames,
+        omitted,
+        spawns: spawns.into_iter().filter_map(kept).collect(),
     }
 }
 
@@ -1433,6 +1473,8 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
         // A function value from outside the program is never accepted; no effect
         // returns one.
         (Ty::Fn(_), Value::Func(_)) => false,
+        // Nor a task, which only a `spawn` makes.
+        (Ty::Task(_), Value::Task(_)) => false,
         (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, &v, t, depth + 1)),
         (Ty::Map(k, t), Value::Map(m)) => m
             .iter()
@@ -1576,11 +1618,32 @@ fn at(f: &Frame) -> (SymbolId, Span) {
     )
 }
 
-fn trap(message: String, cur: &Frame, frames: &[Frame]) -> Trap {
+/// The error `message` at the current frame `cur`, whose callers are `frames`, outermost
+/// first. When the error is a task's at a `wait`, `inner` is the task's call stack, which
+/// comes first, with its message. When `spawned`, the outermost of `frames` is the frame
+/// that spawned the task the error stopped, at the `spawn`: a line of a spawn.
+fn trap(
+    message: String,
+    inner: Option<&Trap>,
+    cur: &Frame,
+    frames: &[Frame],
+    spawned: bool,
+) -> Trap {
+    let (before, message) = match inner {
+        Some(t) => (t.total(), t.message.clone()),
+        None => (0, message),
+    };
     let n = frames.len();
-    shortened_trap(message, n + 1, |i| {
-        if i == 0 { at(cur) } else { at(&frames[n - i]) }
-    })
+    let total = before + 1 + n;
+    let spawns =
+        (inner.into_iter().flat_map(Trap::spawn_lines)).chain(spawned.then_some(total - 1));
+    let frame = |i: usize| match (i.checked_sub(before), inner) {
+        (None, Some(t)) => t.frame(i),
+        (Some(0), _) => at(cur),
+        (Some(j), _) => at(&frames[n - j]),
+        (None, None) => unreachable!("no frame comes before the current one"),
+    };
+    shortened_trap(message, total, frame, spawns)
 }
 
 /// How machine code stopped, with the frames `shortened_trap` reports: the innermost
@@ -1595,6 +1658,7 @@ fn machine_stop(s: native::Stopped) -> tir::run::Stop {
         message: s.message,
         frames,
         hidden: last - first,
+        spawns: s.spawns,
     }
 }
 
@@ -1687,6 +1751,9 @@ pub struct Machine<'w, 'h> {
     scratch: Vec<Value>,
     /// The last `Err` the run made, if any.
     error_path: Option<ErrorPath>,
+    /// For each `spawn` whose call is running, innermost last: the length of `frames` when
+    /// its call started, so the frame that spawned the task is the last of those.
+    spawns: Vec<usize>,
     /// The state of a run in `tir` and `typed` mode, which runs the whole program in the
     /// typed form, else `None`. Boxed, so it adds one word to `Machine`.
     typed: Option<Box<Typed<'w>>>,
@@ -1739,6 +1806,7 @@ fn no_frames(message: String) -> Trap {
         message,
         frames: Vec::new(),
         omitted: 0,
+        spawns: Vec::new(),
     }
 }
 
@@ -1875,13 +1943,14 @@ impl<'w, 'h> Machine<'w, 'h> {
             chunks: vec![None; ws.headers.len()],
             scratch: Vec::with_capacity(8),
             error_path: None,
+            spawns: Vec::new(),
             typed,
         }
     }
 
     /// The run-time error `message` at the current instruction, with the call stack.
     pub fn trap(&self, message: String) -> Trap {
-        trap(message, &self.cur, &self.frames)
+        trap(message, None, &self.cur, &self.frames, false)
     }
 
     /// Puts `v` in the next operand slot.
@@ -1945,16 +2014,12 @@ impl<'w, 'h> Machine<'w, 'h> {
         let result = match self.typed_call(start) {
             Ok(v) => v,
             Err(stop) => {
-                return Err(shortened_trap(stop.message.clone(), stop.count(), |i| {
-                    stop.frame(i)
-                }));
+                let (message, total) = (stop.message.clone(), stop.count());
+                let spawns = stop.spawns.iter().copied();
+                return Err(shortened_trap(message, total, |i| stop.frame(i), spawns));
             }
         };
-        self.host.finish().map_err(|message| Trap {
-            message,
-            frames: Vec::new(),
-            omitted: 0,
-        })?;
+        self.host.finish().map_err(no_frames)?;
         Ok(result)
     }
 
@@ -1966,15 +2031,24 @@ impl<'w, 'h> Machine<'w, 'h> {
         // native code, and building a trap.
         let mut pc = self.cur.pc;
         let mut code: &'w [Op] = &self.cur.chunk.code;
-        // The value of a step that succeeded, or the run stops with the step's message.
+        // A run-time error with `$message`, or the error of a task at a `wait`: the task
+        // whose call it stops holds it, and the run goes on after the `spawn`; or the run
+        // stops (`fail`).
+        macro_rules! fail {
+            ($message:expr, $inner:expr) => {{
+                self.cur.pc = pc;
+                self.fail($message, $inner)?;
+                pc = self.cur.pc;
+                code = &self.cur.chunk.code;
+                continue;
+            }};
+        }
+        // The value of a step that succeeded, or the step's error.
         macro_rules! check {
             ($step:expr) => {
                 match $step {
                     Ok(v) => v,
-                    Err(m) => {
-                        self.cur.pc = pc;
-                        return Err(self.trap(m));
-                    }
+                    Err(m) => fail!(m, None),
                 }
             };
         }
@@ -2058,6 +2132,20 @@ impl<'w, 'h> Machine<'w, 'h> {
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
+                Op::Spawn { func, argc } => {
+                    self.cur.pc = pc;
+                    check!(self.call(func, argc));
+                    self.spawns.push(self.frames.len());
+                    pc = self.cur.pc;
+                    code = &self.cur.chunk.code;
+                }
+                Op::Wait => {
+                    self.cur.pc = pc;
+                    check!(self.count_step());
+                    if let Err(task) = self.wait() {
+                        fail!(String::new(), Some(task));
+                    }
+                }
                 Op::Return => {
                     self.cur.pc = pc;
                     if let Some(v) = check!(self.ret()) {
@@ -2068,6 +2156,48 @@ impl<'w, 'h> Machine<'w, 'h> {
                 }
                 _ => check!(self.do_op(op)),
             }
+        }
+    }
+
+    /// After a run-time error with `message` at the current instruction, or with the error
+    /// of the task `inner` at a `wait`: when the error stops the call of a `spawn`, the
+    /// frames and the values on the stack above the frame that spawned the task are
+    /// dropped, the task that holds the error, with its call stack to the line of the
+    /// spawn, is pushed there, and the frame goes on after its `Spawned`. Otherwise, or
+    /// when the run is out of steps, the run stops with the error.
+    #[cold]
+    #[inline(never)]
+    fn fail(&mut self, message: String, inner: Option<Box<Trap>>) -> Result<(), Trap> {
+        let inner = inner.as_deref();
+        let Some(at) = self.spawns.pop().filter(|_| self.steps <= self.max_steps) else {
+            return Err(trap(message, inner, &self.cur, &self.frames, false));
+        };
+        let failed = trap(message, inner, &self.cur, &self.frames[at - 1..], true);
+        let top = self.frames[at - 1].top;
+        self.stack[top..self.cur.top].fill(Value::Unit);
+        self.frames.truncate(at);
+        self.cur = self.frames.pop().expect("the frame that spawned the task");
+        debug_assert_eq!(self.cur.chunk.code[self.cur.pc], Op::Spawned);
+        self.cur.pc += 1;
+        self.push(Value::Task(Task::failed(failed)));
+        Ok(())
+    }
+
+    /// `Op::Wait`: the result of the task on top, or its call stack when its call stopped
+    /// with a run-time error.
+    fn wait(&mut self) -> Result<(), Box<Trap>> {
+        let v = self.pop();
+        let Value::Task(task) = &v else {
+            panic!("waited for {v:?}, which is not a task; the checker should prevent this");
+        };
+        match task.outcome() {
+            Some(Outcome::Done(result)) => {
+                let result = result.clone();
+                self.push(result);
+                Ok(())
+            }
+            Some(Outcome::Failed(trap)) => Err(trap.clone()),
+            None => panic!("a task had not finished; a task runs to its end at its `spawn`"),
         }
     }
 
@@ -2738,6 +2868,11 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let n = self.pop().as_list().len();
                 self.push(Value::Int(n as i64));
             }
+            Op::Spawned => {
+                self.spawns.pop();
+                let result = self.pop();
+                self.push(Value::Task(Task::done(result)));
+            }
             Op::Jump(_)
             | Op::JumpIfFalse(_)
             | Op::JumpIfTrue(_)
@@ -2747,6 +2882,8 @@ impl<'w, 'h> Machine<'w, 'h> {
             | Op::JumpUnlessF64L { .. }
             | Op::Call { .. }
             | Op::CallValue(_)
+            | Op::Spawn { .. }
+            | Op::Wait
             | Op::Return => unreachable!("{op:?} changes control flow; do_op does not run it"),
         }
         Ok(())

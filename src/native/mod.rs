@@ -127,6 +127,7 @@ mod none {
     pub struct Stopped {
         pub message: String,
         pub count: usize,
+        pub spawns: Vec<usize>,
         never: std::convert::Infallible,
     }
 
