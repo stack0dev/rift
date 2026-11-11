@@ -35,6 +35,7 @@
 //! rule before `own` runs, `verify` checks it, and machine code trusts it: a mistake is a
 //! use after free.
 
+mod borrow;
 mod live;
 mod lower;
 mod own;
@@ -882,6 +883,27 @@ impl Func {
             }
         }
         out
+    }
+
+    /// The root of each borrowed value, by `Val` (see the borrow rule): the owned value it
+    /// is borrowed from, through holders that are borrowed too. `None` for every other
+    /// value.
+    pub fn roots(&self) -> Vec<Option<Val>> {
+        let mut holder: Vec<Option<Val>> = vec![None; self.kinds.len()];
+        for i in self.blocks.iter().flat_map(|b| &b.insts) {
+            if let (Op::Borrow { holder: h, .. }, Some(d)) = (&i.op, i.dst) {
+                holder[d.0 as usize] = Some(*h);
+            }
+        }
+        (0..holder.len())
+            .map(|v| {
+                let mut r = holder[v]?;
+                while let Some(h) = holder[r.0 as usize] {
+                    r = h;
+                }
+                Some(r)
+            })
+            .collect()
     }
 
     /// The spans of the calls that a block with `Block::inlined` `at` stands in, the

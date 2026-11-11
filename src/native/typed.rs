@@ -771,7 +771,11 @@ fn fits(f: &Func) -> bool {
         .iter()
         .filter(|&&p| matches!(f.kind(p), Kind::Int(_) | Kind::Bool | Kind::Value))
         .count();
-    floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT
+    // Machine code does not hold a borrowed value yet: such a function runs in the typed
+    // interpreter.
+    let borrows =
+        (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::Borrow { .. }));
+    floats <= 8 && ints <= 8 && f.kinds.len() < Src::LIMIT && !borrows
 }
 
 /// The bytes of the callee-saved registers, which come in pairs.

@@ -222,16 +222,7 @@ fn borrows(func: &Func, order: &[usize]) -> Result<(), String> {
     if borrowed.iter().next().is_none() {
         return Ok(());
     }
-    // The root of each borrowed value: the owned value it is borrowed from, through
-    // borrowed holders. A holder is defined before the value it holds.
-    let mut root: Vec<Option<Val>> = vec![None; func.kinds.len()];
-    for &b in order {
-        for inst in &func.blocks[b].insts {
-            if let (Op::Borrow { holder, .. }, Some(d)) = (&inst.op, inst.dst) {
-                root[d.0 as usize] = Some(root[holder.0 as usize].unwrap_or(*holder));
-            }
-        }
-    }
+    let root = func.roots();
     let n = func.blocks.len();
     let values = func.kinds.len();
     let mut valid_in: Vec<Option<Held>> = vec![None; n];

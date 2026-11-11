@@ -544,7 +544,7 @@ fn a_million_borrowed_reads_leave_the_counts_where_they_started() {
     let ws = workspace(&[("t.rift", MANY)]);
     let reads = ws.lookup("t", "reads").unwrap();
     let (b, c, form) = reads_of(&ws, "reads");
-    assert_eq!((b, c), (3, 0), "{form}");
+    assert_eq!((b, c), (5, 0), "{form}");
     let (lists, held) = many_lists();
     let start = counts(&held);
     for mode in MODES {

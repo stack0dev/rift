@@ -15,7 +15,8 @@
 //! owned values (`Kind::Value`). A number, `Bool`, or `Unit` read from a record or a case
 //! is unboxed, and boxed before it is written into one, before it is passed for a type
 //! parameter, and before it is passed to or captured by a function value. Lowering
-//! treats owned values like numbers, then `own::insert` adds the `Dup` and `Drop`
+//! treats owned values like numbers, then `borrow::mark` turns the reads that follow the
+//! borrow rule into `Op::Borrow`, and `own::insert` adds the `Dup` and `Drop`
 //! instructions of the ownership rule.
 //!
 //! A function value written in the definition gets a typed form of its own, kept in
@@ -548,8 +549,8 @@ impl<'a> Lowerer<'a> {
         )
     }
 
-    /// The typed form of what was lowered, with the `Dup` and `Drop` instructions of the
-    /// ownership rule, checked by `verify`.
+    /// The typed form of what was lowered, with the borrowed reads of the borrow rule and
+    /// the `Dup` and `Drop` instructions of the ownership rule, checked by `verify`.
     ///
     /// Panics when `verify` rejects it: that is a bug in this lowering.
     fn finish_func(self, params: Vec<Val>, ret: Kind, name: Box<str>) -> Func {
@@ -576,6 +577,7 @@ impl<'a> Lowerer<'a> {
             lambdas: Vec::new(),
             inlined: self.inlined,
         };
+        super::borrow::mark(&mut func);
         super::own::insert(&mut func);
         if let Err(e) = super::verify(&func) {
             panic!(
