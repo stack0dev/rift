@@ -734,7 +734,9 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         // The callee's signature is checked when a run decides which functions
         // qualify, and a function value's when lowering makes the call; this function
         // holds only its own kinds.
-        Op::Call { args, borrows, .. } | Op::CallLambda { args, borrows, .. }
+        Op::Call { args, borrows, .. }
+        | Op::CallLambda { args, borrows, .. }
+        | Op::CallExtern { args, borrows, .. }
             if (0..64)
                 .any(|i| borrows.has(i) && args.get(i).is_none_or(|&a| kind(a) != Kind::Value)) =>
         {

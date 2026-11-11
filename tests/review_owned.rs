@@ -93,14 +93,14 @@ fn generated_programs_with_lists_and_text_agree() {
     owned::generated_programs_with_lists_and_text_agree(M);
 }
 
-/// `s` is read after `text_length` takes it, so a `Dup` comes first; `+` borrows it, so
-/// a `Drop` comes after; `text_upper` takes the last reference.
-const TWICE: &str = "function twice(s: Text) -> Text {
-  const n = text_length(s)
-  if n > 3 {
-    return s + s
+/// `s` is read after `[s]` takes it, so a `Dup` comes first; `text_length` and `+` only
+/// read it, so a `Drop` comes after the `+`; the last `list_push` takes the last reference.
+const TWICE: &str = "function twice(s: Text) -> List<Text> {
+  const kept = [s]
+  if text_length(s) > 3 {
+    return list_push<Text>(kept, s + s)
   }
-  return text_upper(s)
+  return list_push<Text>(kept, s)
 }
 ";
 
@@ -115,20 +115,23 @@ fn the_printed_form_gives_up_each_owned_value_once() {
         form,
         "func t.twice(v0: Value) -> Value
 b0:
-  step                          ; 2:13
-  v6 = dup v0                   ; 2:13
-  v1 = extern text_length(v6)   ; 2:13
-  v2 = const 3                  ; 3:10
-  v3 = gt.I64 v1, v2            ; 3:6
-  branch v3, b1(), b2()
+  v8 = dup v0                   ; 2:16
+  v1 = list [v8]                ; 2:16
+  step                          ; 3:6
+  v2 = extern text_length(&v0)  ; 3:6
+  v3 = const 3                  ; 3:23
+  v4 = gt.I64 v2, v3            ; 3:6
+  branch v4, b1(), b2()
 b1:
-  v4 = concat v0, v0            ; 4:12
-  drop v0                       ; 4:12
-  return v4
+  v5 = concat v0, v0            ; 4:34
+  drop v0                       ; 4:34
+  step                          ; 4:12
+  v6 = list_push.Value v1, v5   ; 4:12
+  return v6
 b2:
   step                          ; 6:10
-  v5 = extern text_upper(v0)    ; 6:10
-  return v5
+  v7 = list_push.Value v1, v0   ; 6:10
+  return v7
 "
     );
     // The sieve's inner loop passes its list to `list_set` without a `Dup`, so the list

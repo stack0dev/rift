@@ -134,14 +134,21 @@ impl Func {
             Op::CallBuiltin { builtin, args } => {
                 format!("builtin {}({})", builtin.name(), list(args))
             }
-            Op::CallExtern { func, types, args } => {
+            Op::CallExtern {
+                func,
+                types,
+                args,
+                borrows,
+                ..
+            } => {
                 let name = self.callee_name(*func);
                 let short = name.rsplit('.').next().unwrap_or(name);
+                let args = lent_list(args, *borrows);
                 if types.is_empty() {
-                    format!("extern {short}({})", list(args))
+                    format!("extern {short}({args})")
                 } else {
                     let types: Vec<String> = types.iter().map(type_name).collect();
-                    format!("extern {short}<{}>({})", types.join(", "), list(args))
+                    format!("extern {short}<{}>({args})", types.join(", "))
                 }
             }
             Op::Step => "step".to_string(),

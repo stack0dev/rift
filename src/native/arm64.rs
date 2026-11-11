@@ -453,6 +453,14 @@ impl Asm {
         self.put(0x8B00_0000 | x(rm) << 16 | shift << 10 | x(rn) << 5 | x(rd));
     }
 
+    /// `and wd, wn, #mask`, which writes zero to the upper 32 bits of `xd`, for the 32-bit
+    /// logical immediate whose fields are `immr` and `imms` (`N` is 0): `imms` gives
+    /// the size of the element and its run of ones, `immr` the rotation to the right.
+    pub fn and_w_mask(&mut self, rd: X, rn: X, immr: u32, imms: u32) {
+        assert!(immr < 32 && imms < 32 && imms != 31);
+        self.put(0x1200_0000 | immr << 16 | imms << 10 | x(rn) << 5 | x(rd));
+    }
+
     /// `eor rd, rn, #1`.
     pub fn eor_one(&mut self, rd: X, rn: X) {
         self.put(0xD240_0000 | x(rn) << 5 | x(rd));
@@ -857,6 +865,10 @@ mod tests {
         assert_eq!(one(|a| a.cset(X(5), Cond::Ls)), [0x9a9f87e5]); // cset x5, ls
         assert_eq!(one(|a| a.eor_one(X(0), X(1))), [0xd2400020]); // eor x0, x1, #1
         assert_eq!(one(|a| a.eor_one(X(28), X(9))), [0xd240013c]); // eor x28, x9, #1
+        // and w12, w5, #0xffff00ff
+        assert_eq!(one(|a| a.and_w_mask(X(12), X(5), 16, 23)), [0x12105cac]);
+        // and w0, w27, #0xffff00ff
+        assert_eq!(one(|a| a.and_w_mask(X(0), X(27), 16, 23)), [0x12105f60]);
     }
 
     #[test]

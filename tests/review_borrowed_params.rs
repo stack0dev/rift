@@ -243,6 +243,10 @@ function pushed(xs: List<I64>) -> List<I64> {
 }
 
 function to_prelude(t: Text) -> I64 {
+  return list_length<Text>(list_insert<Text>(["a", "b"], 0, t))
+}
+
+function to_prelude_reader(t: Text) -> I64 {
   return text_length(t)
 }
 
@@ -333,7 +337,7 @@ effects { io }
 #[test]
 fn each_use_that_reads_a_parameter_borrows_it_and_each_use_that_keeps_or_changes_it_takes_it() {
     let ws = workspace(&[("t.rift", USES)]);
-    let expected: [(&str, &[bool]); 31] = [
+    let expected: [(&str, &[bool]); 32] = [
         ("read_field", &[true]),
         ("same_text", &[true, true]),
         ("joined", &[true, true]),
@@ -352,7 +356,10 @@ fn each_use_that_reads_a_parameter_borrows_it_and_each_use_that_keeps_or_changes
         ("captured", &[false]),
         ("updated", &[false]),
         ("pushed", &[false]),
+        // A built-in that stores its argument takes it; one that only reads it borrows it
+        // (plan 073).
         ("to_prelude", &[false]),
+        ("to_prelude_reader", &[true]),
         ("to_taker", &[false]),
         ("to_value", &[false, false]),
         // A jump passes `a` and `b` on to the join.
