@@ -21,11 +21,14 @@
 //! that only decides them again.
 //!
 //! The bound on mapped code. A batch is unmapped when no unit and no value entry of it is
-//! left and no other batch or run holds it. When, after `forget`, the bytes mapped are
-//! more than twice the bytes of the code still in the store, and the difference is more
-//! than `SLACK`, every unit is dropped (to be generated again on next use). So the bytes
-//! mapped stay below `2 * live + SLACK`, where `live` is the code of the units and value
-//! entries in the store.
+//! left and no other batch or run holds it. Each `forget`, which every edit calls,
+//! compares the bytes mapped with the bytes of the code still in the store (`live`, the
+//! code of its units and value entries): when the mapped bytes are more than twice
+//! `live`, and the difference is more than `SLACK`, every unit is dropped, to be
+//! generated again on next use. So after each `forget` the bytes mapped are at most
+//! `2 * live + SLACK`; the runs before the next edit add only the batches they need. The
+//! difference is code of dropped units in batches still in use, and the rest of the
+//! pages of small batches.
 //!
 //! What a run reads (`Tables`): the batches by id, for the sites, constants, and record
 //! update positions that code names as `batch << 32 | index`, and the value entries of
@@ -403,10 +406,11 @@ impl CodeStore {
                 Unit::Tests(s) => st.targets.set_lines(s, None),
             }
         }
-        if !changed {
-            return;
+        if changed {
+            st.tables = None;
         }
-        st.tables = None;
+        // Batches added since the last edit can have raised the mapped bytes too: many
+        // small batches each map whole pages.
         st.made.retain(|b| b.strong_count() > 0);
         let mapped: usize = st
             .made

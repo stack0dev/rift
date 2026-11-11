@@ -12,6 +12,64 @@ use rift::store::Workspace;
 use rift::value::Value;
 use rift::vm::{Native, Stats};
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+thread_local! {
+    /// Allocations made on this thread and not freed yet. Memory freed on another thread
+    /// counts there.
+    static LIVE: Cell<i64> = const { Cell::new(0) };
+}
+
+fn count(change: i64) {
+    // During the thread's teardown the counter is gone; nothing is measured then.
+    let _ = LIVE.try_with(|live| live.set(live.get() + change));
+}
+
+/// The system allocator, with a count of live allocations per thread.
+struct Counting;
+
+// SAFETY: every method passes its arguments to `System` unchanged and returns its result,
+// so `System`'s guarantees hold; the count is a thread-local `Cell` that needs no
+// allocation.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
+        let p = unsafe { System.alloc(layout) };
+        if !p.is_null() {
+            count(1);
+        }
+        p
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: as in `alloc`.
+        let p = unsafe { System.alloc_zeroed(layout) };
+        if !p.is_null() {
+            count(1);
+        }
+        p
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: the caller passes memory this allocator gave, which `System` gave.
+        unsafe { System.dealloc(ptr, layout) };
+        count(-1);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: as in `dealloc`; a reallocation keeps the count.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+fn live() -> i64 {
+    LIVE.with(Cell::get)
+}
+
 /// Whether this platform has machine code: elsewhere every typed function runs in the
 /// typed interpreter, and nothing is compiled.
 const MACHINE: bool = cfg!(all(target_arch = "aarch64", target_os = "macos"));
@@ -319,6 +377,89 @@ fn every_step_limit_from_1_to_300_agrees_on_new_code_that_calls_old_code() {
             assert_eq!(generated(&ws), (6, 2), "{what}");
         }
     }
+}
+
+/// `n` tested functions with records, cases, lists, and loops: more than a megabyte of
+/// machine code for `n` in the hundreds.
+fn many_functions(n: usize) -> String {
+    let mut src = String::from(
+        "type Pt = record {\n  x: I64\n  y: I64\n  tag: Text\n}\n\ntype Shape = union {\n  Dot\n  Line(I64)\n  Box(I64, I64)\n}\n\n",
+    );
+    for k in 0..n {
+        let ex = format!("example f{k}({}) >= 0\n", k % 17);
+        src.push_str(&match k % 4 {
+            0 => format!(
+                "function f{k}(x: I64) -> I64\n{ex}{{\n  var s = {k}\n  for i in list_range(0, 10) {{\n    s = (s + i * x + {k}) % 1000003\n  }}\n  return s\n}}\n\n"
+            ),
+            1 => format!(
+                "function f{k}(x: I64) -> I64\n{ex}{{\n  const p = Pt {{ x: x, y: {k}, tag: \"t{k}\" }}\n  const q = Pt {{ ..p, y: p.y + x }}\n  return q.x + q.y + text_length(q.tag)\n}}\n\n"
+            ),
+            2 => format!(
+                "function f{k}(x: I64) -> I64\n{ex}{{\n  const s = if x % 3 == 0 {{ Shape.Dot }} else if x % 3 == 1 {{ Shape.Line(x) }} else {{ Shape.Box(x, {k}) }}\n  match s {{\n    Shape.Dot => return {k}\n    Shape.Line(a) => return a + 1\n    Shape.Box(a, b) => return a * b % 1009\n  }}\n}}\n\n"
+            ),
+            _ => format!(
+                "function f{k}(x: I64) -> I64\n{ex}{{\n  var xs: List<I64> = []\n  for i in list_range(0, 5) {{\n    xs = list_push<I64>(xs, i + x + {k})\n  }}\n  return list_fold<I64, I64>(xs, 0, fn(a: I64, b: I64) -> I64 {{ return (a + b) % 100003 }})\n}}\n\n"
+            ),
+        });
+    }
+    program(&src)
+}
+
+#[test]
+fn two_thousand_edits_and_checks_keep_mapped_code_under_the_bound_and_allocations_flat() {
+    const N: usize = 900;
+    let mut ws = checked(&many_functions(N));
+    assert_eq!(ws.example_counts(), (N, 0));
+    let (mapped, live_bytes) = ws.code_bytes();
+    println!("after the first check: {mapped} bytes mapped, {live_bytes} live");
+    if MACHINE {
+        assert!(
+            live_bytes > 1 << 20,
+            "{live_bytes}: the test needs more code"
+        );
+    }
+    // Each edit changes one function's text back and forth, so its examples run again
+    // and its code is generated again.
+    let mut peak = [0i64; 2];
+    let mut most_mapped = 0;
+    for e in 0..2000 {
+        let k = (e * 7) % N;
+        let name = format!("f{k}");
+        let id = ws.lookup("t", &name).unwrap();
+        let text = ws.def_text(id).to_string();
+        let edited = if text.contains("\n{\n  ") {
+            text.replacen("\n{\n  ", "\n{\n\n  ", 1)
+        } else {
+            text.replacen("\n{\n\n  ", "\n{\n  ", 1)
+        };
+        assert_ne!(edited, text);
+        ws.replace_def(id, edited);
+        // The rule of `native::CodeStore`: after an edit, at most twice the live code,
+        // plus the slack.
+        let (mapped, live_bytes) = ws.code_bytes();
+        assert!(
+            mapped <= 2 * live_bytes + (1 << 20),
+            "edit {e}: {mapped} bytes mapped, {live_bytes} live"
+        );
+        ws.run_examples();
+        most_mapped = most_mapped.max(ws.code_bytes().0);
+        let half = (e >= 1000) as usize;
+        peak[half] = peak[half].max(live());
+    }
+    assert_eq!(ws.example_counts(), (N, 0));
+    println!(
+        "{} drops of all code; at most {most_mapped} bytes mapped; peak live allocations {} in the first 1,000 checks, {} in the second; {:?} bytes mapped and live",
+        ws.code_drops(),
+        peak[0],
+        peak[1],
+        ws.code_bytes()
+    );
+    if MACHINE {
+        assert!(ws.code_drops() > 0, "the bound never dropped the code");
+        // A check adds one small batch: never much over the bound.
+        assert!(most_mapped < 4 << 20, "{most_mapped} bytes mapped");
+    }
+    assert!(peak[1] <= peak[0], "checks leak: {peak:?}");
 }
 
 /// Prints what each comparison program counted in the `tir` and `typed` modes, so the
