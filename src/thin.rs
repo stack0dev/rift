@@ -412,8 +412,9 @@ impl<T> Thin<T> {
     }
 
     /// Gives up this handle. When it was the last, moves each element out, first to last,
-    /// into `each`, then frees the memory. When `each` panics, the elements not yet moved
-    /// out are dropped and the memory is freed, as in `release_with`.
+    /// into `each`, and frees the memory: for up to `SMALL` elements before `each` runs,
+    /// else after. When `each` panics, the elements not yet passed to it are dropped and
+    /// the memory is freed, as in `release_with`.
     #[inline]
     pub fn release_each(self, each: impl FnMut(T)) {
         let this = ManuallyDrop::new(self);
@@ -427,7 +428,7 @@ impl<T> Thin<T> {
         unsafe { this.free_each(each) };
     }
 
-    /// Moves each element out, first to last, into `each`, then frees the memory, also
+    /// Moves each element out, first to last, into `each`, and frees the memory, also
     /// when `each` panics.
     ///
     /// # Safety
@@ -437,14 +438,22 @@ impl<T> Thin<T> {
     unsafe fn free_each(&self, each: impl FnMut(T)) {
         let len = self.len();
         let (layout, _) = layout::<T>(len);
-        let _free = Free {
+        let free = Free {
             raw: self.ptr.as_ptr().cast::<u8>(),
             layout,
         };
-        // SAFETY: the `len` elements are initialized, no other handle exists to read
-        // them, and they are not read or dropped after this; `_free` frees their memory
-        // after `move_each` returns or unwinds.
-        unsafe { move_each(self.data(), len, each) };
+        // SAFETY (each arm): the `len` elements are initialized, no other handle exists
+        // to read them, and they are not read or dropped after this; `free` frees their
+        // memory after they are moved out, also when `each` panics.
+        unsafe {
+            match len {
+                1 => free_small::<T, 1>(self.data(), free, each),
+                2 => free_small::<T, 2>(self.data(), free, each),
+                3 => free_small::<T, 3>(self.data(), free, each),
+                4 => free_small::<T, SMALL>(self.data(), free, each),
+                _ => move_each(self.data(), len, each),
+            }
+        }
     }
 
     /// Calls `last` with the elements, drops them, and frees the memory, also when `last`
@@ -513,6 +522,28 @@ pub(crate) unsafe fn move_each<T>(data: *mut T, len: usize, mut each: impl FnMut
         rest.next += 1;
         each(item);
     }
+}
+
+/// The most elements `Thin::release_each` moves out before it frees their memory.
+const SMALL: usize = 4;
+
+/// Moves the `N` elements at `data` out, frees their memory with `free`, then passes
+/// them to `each`, first to last. When `each` panics, the elements not yet passed are
+/// dropped. Moving the two values of a node to registers and freeing its memory before
+/// them made `trees` 12% faster than moving them out one at a time and freeing the
+/// memory after them (plan 070).
+///
+/// # Safety
+///
+/// The `N` elements at `data` are initialized and nothing else reads them, `free` frees
+/// the memory they are in, and the caller neither reads nor drops them after the call.
+#[inline(always)]
+unsafe fn free_small<T, const N: usize>(data: *mut T, free: Free, each: impl FnMut(T)) {
+    // SAFETY: the `N` elements are initialized and `[T; N]` has `T`'s alignment; they are
+    // read once, and the memory is freed only after they are copied out.
+    let items = unsafe { data.cast::<[T; N]>().read() };
+    drop(free);
+    items.into_iter().for_each(each);
 }
 
 /// Frees the memory of an allocation whose last handle was given up, when dropped.
@@ -836,6 +867,69 @@ mod tests {
         });
         assert!(made.is_err());
         assert_eq!(counter.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn release_each_moves_out_each_element_of_the_last_handle_once_in_order() {
+        // Lengths up to `SMALL` free the memory before `each` runs; longer ones after.
+        for len in 0..=super::SMALL + 3 {
+            let counter = Arc::new(AtomicUsize::new(0));
+            let t: Thin<(usize, Count)> =
+                Thin::new(false, (0..len).map(|i| (i, Count(counter.clone()))));
+            let u = t.clone();
+            t.release_each(|_| panic!("not the last handle"));
+            let mut seen = Vec::new();
+            u.release_each(|(i, c)| {
+                assert_eq!(counter.load(Ordering::SeqCst), i, "dropped before its turn");
+                seen.push(i);
+                drop(c);
+            });
+            assert_eq!(seen, (0..len).collect::<Vec<_>>());
+            assert_eq!(counter.load(Ordering::SeqCst), len);
+        }
+    }
+
+    #[test]
+    fn release_each_drops_the_rest_and_frees_the_memory_when_each_panics() {
+        for len in 1..=super::SMALL + 3 {
+            for stop in 0..len {
+                let counter = Arc::new(AtomicUsize::new(0));
+                let c = counter.clone();
+                let made = std::panic::catch_unwind(move || {
+                    let t: Thin<(usize, Count)> =
+                        Thin::new(false, (0..len).map(|i| (i, Count(c.clone()))));
+                    t.release_each(|(i, _c)| {
+                        if i == stop {
+                            panic!("stop");
+                        }
+                    });
+                });
+                assert!(made.is_err());
+                assert_eq!(counter.load(Ordering::SeqCst), len, "{stop} of {len}");
+            }
+        }
+    }
+
+    #[test]
+    fn of_two_handles_given_up_with_release_each_on_two_threads_exactly_one_frees() {
+        let rounds = if cfg!(miri) { 20 } else { 2000 };
+        for round in 0..rounds {
+            let counter = Arc::new(AtomicUsize::new(0));
+            let len = round % (super::SMALL + 3);
+            let a: Thin<Count> = Thin::new(false, (0..len).map(|_| Count(counter.clone())));
+            let b = a.clone();
+            let release = |t: Thin<Count>| {
+                std::thread::spawn(move || {
+                    let mut n = 0;
+                    t.release_each(|_| n += 1);
+                    n
+                })
+            };
+            let (one, two) = (release(a), release(b));
+            let got = [one.join().unwrap(), two.join().unwrap()];
+            assert!(got == [len, 0] || got == [0, len], "{got:?}");
+            assert_eq!(counter.load(Ordering::SeqCst), len);
+        }
     }
 
     #[test]

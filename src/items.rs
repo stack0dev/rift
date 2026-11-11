@@ -1401,6 +1401,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn release_each_moves_out_the_values_of_the_last_handle_once_in_order() {
+        let t = Value::text("held");
+        for len in 0..6 {
+            let list: Items = (0..len).map(|_| t.clone()).collect();
+            let copy = list.clone();
+            list.release_each(|_| panic!("not the last handle"));
+            let mut seen = 0;
+            copy.release_each(|v| {
+                assert_eq!(v, t);
+                seen += 1;
+                assert_eq!(t.count(), Some(2 + len - seen), "dropped before its turn");
+            });
+            assert_eq!(seen, len);
+            assert_eq!(t.count(), Some(1));
+        }
+        // A flat list and the empty list have no values to pass.
+        Items::from_ints(&[1, 2]).release_each(|_| panic!("a flat list"));
+        Items::new().release_each(|_| panic!("the empty list"));
+        // When `each` panics, the values not yet passed are dropped.
+        let list: Items = (0..4).map(|_| t.clone()).collect();
+        let made = std::panic::catch_unwind(|| {
+            let mut n = 0;
+            list.release_each(|_| {
+                n += 1;
+                if n == 2 {
+                    panic!("stop");
+                }
+            })
+        });
+        assert!(made.is_err());
+        assert_eq!(t.count(), Some(1));
+    }
+
+    #[test]
     fn a_deep_list_of_lists_drops_without_deep_recursion() {
         let n = if cfg!(miri) { 1000 } else { 200_000 };
         let mut v = Value::List(Items::new());
