@@ -46,12 +46,14 @@
 //! `Index`, `ListTakeAt`, `ListPutAt`, and `ListSet` and `ListPush` of an owned value a
 //! list of values, inline when its kind byte, reference count, and length allow, and
 //! call a runtime function otherwise; the rules that code relies on are in the comment
-//! before `FnGen::list_header`. A borrowed value (`Op::Borrow`) is the 16 bytes of a
+//! before `FnGen::list_cold`. A borrowed value (`Op::Borrow`) is the 16 bytes of a
 //! field, a case value, or an element of a list of values, copied with no reference to a
-//! slot that the prologue does not write and a stop does not drop (`Frame`); its holder
-//! keeps it alive by the borrow rule of `tir`. A parameter the function borrows (plan 068)
-//! comes as the address of the caller's slot, as an owned argument does, and the
-//! prologue copies its 16 bytes to a borrowed slot and leaves the caller's slot as it is;
+//! slot that the prologue does not write and a stop does not drop (`Frame`), or to one or
+//! two registers when its uses read only its words (`regs::Held`); its holder keeps it
+//! alive by the borrow rule of `tir`. A parameter the function borrows (plan 068) comes
+//! as the address of the caller's slot, as an owned argument does, and the prologue
+//! copies its 16 bytes to a borrowed slot or its registers and leaves the caller's slot
+//! as it is;
 //! the caller still owns the value and gives it up after the call, or as it unwinds after
 //! a stop. A value entry owns the arguments and captures its target borrows and gives
 //! them up after the target returns (`give_up`). Every other instruction on lists,
@@ -2837,9 +2839,8 @@ impl<'g> FnGen<'g> {
     // Every other case goes to the instruction's runtime function (`ListSlow`), which
     // calls the function the typed interpreter calls (`vm::list_item`, `vm::list_set`,
     // `vm::list_push`, `vm::list_take_at`, `vm::list_put_at`) and is right for every
-    // kind. In a debug build the inline code
-    // calls `rt_check_list`, which tests what the inline code found through `Items`'
-    // own interface.
+    // kind. In a debug build the inline code calls `rt_check_list`, which tests what the
+    // inline code found through `Items`' own interface and keeps every register.
 
     /// The labels of the runtime call of a list instruction on `list` and of the code
     /// after it: `slow`, out of line, writes the slot of a list the code keeps in
@@ -7065,5 +7066,46 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         // the read at the block's start past the end of the list.
         let stop = run_graph(&[&f], vec![list(&[1, 2, 3])], 1).unwrap_err();
         assert_eq!(stop.message, "index 3 is outside the list (length 3)");
+    }
+
+    /// The words of nbody's pair loop and of `trees.check`, which plan 072 made shorter by
+    /// keeping borrowed values in registers: the bodies `a` and `b` of the pair loop, read
+    /// field by field, and the tree `check` borrows, whose tag it tests and whose parts
+    /// it borrows. Each bound is a little above the count after plan 072 in a release
+    /// build (265 and 131 words), so a change that undoes it shows here; before it they
+    /// were 279 and 138. Printed for `clang -c` and `otool -tv`:
+    /// `cargo test --release --lib the_pair_loop_of_nbody_and_trees_check -- --nocapture`.
+    #[test]
+    fn the_pair_loop_of_nbody_and_trees_check_keep_their_words_below_the_counts_of_plan_072() {
+        let read = |name: &str| {
+            let path = format!("{}/bench/lang/rift/{name}.rift", env!("CARGO_MANIFEST_DIR"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            Workspace::build(vec![(format!("{name}.rift"), text)], 1).0
+        };
+        let ws = read("nbody");
+        let main = ws.lookup("nbody", "main").unwrap();
+        let g = generate(&[ws.typed(main).unwrap()], &[], false).expect("`main` has machine code");
+        let words = &g.words[g.funcs[&(main, None)].word..];
+        let is_fsqrt = |w: u32| w & 0xFFFF_FC00 == 0x1E61_C000;
+        let pair = (loops(words).into_iter())
+            .filter(|l| l.iter().filter(|&&w| is_fsqrt(w)).count() == 1)
+            .filter(|l| l.iter().any(|&w| is_ldxr(w)))
+            .min_by_key(|l| l.len())
+            .expect("the pair loop");
+        let ws = read("trees");
+        let check = ws.lookup("trees", "check").unwrap();
+        let g = generate(&[ws.typed(check).unwrap()], &[], false).expect("`check` has code");
+        let check_words = &g.words[g.funcs[&(check, None)].word..];
+        for (label, l) in [("nbody pair loop", pair), ("trees.check", check_words)] {
+            println!("// the {label}: {} words", l.len());
+            for w in l {
+                println!("  .inst 0x{w:08x}");
+            }
+        }
+        if cfg!(debug_assertions) {
+            return;
+        }
+        assert!(pair.len() <= 270, "{}", pair.len());
+        assert!(check_words.len() <= 133, "{}", check_words.len());
     }
 }
