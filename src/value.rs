@@ -48,6 +48,16 @@ impl Fields {
     pub fn get_mut(&mut self) -> Option<&mut [Value]> {
         self.0.get_mut()
     }
+
+    /// The address of the allocation (`layout::THIN_*`).
+    pub fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+
+    /// The reference count. Another thread can change it right after the load.
+    pub fn count(&self) -> usize {
+        self.0.count()
+    }
 }
 
 impl From<Vec<Value>> for Fields {
@@ -82,6 +92,16 @@ impl Text {
 
     pub fn ascii(&self) -> bool {
         self.0.flag()
+    }
+
+    /// The address of the allocation (`layout::THIN_*`).
+    pub fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+
+    /// The reference count. Another thread can change it right after the load.
+    pub fn count(&self) -> usize {
+        self.0.count()
     }
 }
 
@@ -458,6 +478,20 @@ impl Value {
             Value::Variant(tag, None)
         } else {
             Value::Variant(tag, Some(values.into()))
+        }
+    }
+
+    /// The reference count of the allocation the value points to, for tests that check
+    /// counts: of a text, of the values of a record or a case, of a map, or of a function
+    /// value. `None` for a value without such an allocation, and for a list, whose count
+    /// `Items` keeps to itself.
+    pub fn count(&self) -> Option<usize> {
+        match self {
+            Value::Text(t) => Some(t.count()),
+            Value::Record(f) | Value::Variant(_, Some(f)) => Some(f.count()),
+            Value::Map(m) => Some(Arc::strong_count(&m.0)),
+            Value::Func(f) => Some(Arc::strong_count(&f.0)),
+            _ => None,
         }
     }
 

@@ -154,6 +154,18 @@ impl<T> Thin<T> {
     pub fn ptr_eq(a: &Thin<T>, b: &Thin<T>) -> bool {
         a.ptr == b.ptr
     }
+
+    /// The address of the allocation: the header, at the offsets `value::layout` names
+    /// (`THIN_*`).
+    pub fn as_ptr(&self) -> *const u8 {
+        self.ptr.as_ptr().cast::<u8>()
+    }
+
+    /// The reference count, for tests and debug checks. Another thread can change it
+    /// right after the load.
+    pub fn count(&self) -> usize {
+        self.head().count.load(Ordering::Relaxed)
+    }
 }
 
 impl<T> Clone for Thin<T> {
