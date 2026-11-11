@@ -61,7 +61,7 @@ use crate::vm::{
 /// hold every batch of the store when the run started (`store.rs`). Tables never change
 /// after they are made; a thread that adds a batch makes new ones. The entry's batch
 /// holds the mapping of the stub and the entry, and every batch its code calls into, at
-/// any depth (`Batch::calls_into`); every value entry in the tables' targets is in one of
+/// any depth (`Batch::_calls_into`); every value entry in the tables' targets is in one of
 /// the tables' batches. So every instruction the code runs and every site, constant, and
 /// update it names (`batch << 32 | index`, read through `Tables`, which checks the index)
 /// stays mapped and in place until `run` returns.

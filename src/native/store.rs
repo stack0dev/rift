@@ -5,7 +5,7 @@
 //! is every unit they can reach that has no code yet, generated into one mapping
 //! (`Batch`). A call to a function of the same batch is a `bl` to its label; a call to a
 //! function of an earlier batch goes to that function's address (`typed.rs`). A batch
-//! keeps every batch its code calls into (`Batch::calls_into`), so code never jumps into
+//! keeps every batch its code calls into (`Batch::_calls_into`), so code never jumps into
 //! a mapping that is gone, whatever the validity rule below decides.
 //!
 //! The validity rule. A unit's code is valid while the typed forms it was generated from
