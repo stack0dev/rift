@@ -23,8 +23,16 @@ use crate::thin::{Fill, Thin};
 /// The handle is in a `ManuallyDrop` because `Fields`' own `drop` gives it up (with
 /// `Thin::release_with`), so that one atomic subtraction decides whether this drop frees
 /// the values. `ManuallyDrop` does not change the layout.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Fields(ManuallyDrop<Thin<Value>>);
+
+impl std::fmt::Debug for Fields {
+    /// `Fields([..])`, as when the handle was not in a `ManuallyDrop`: tests and traces
+    /// compare this text.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Fields").field(&&**self).finish()
+    }
+}
 
 impl Deref for Fields {
     type Target = [Value];
