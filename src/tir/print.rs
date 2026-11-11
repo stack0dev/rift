@@ -184,6 +184,7 @@ impl Func {
             Op::FuncRef(func) => format!("func {}", self.callee_name(*func)),
             Op::MakeClosure { index, captures } => format!("closure {index} [{}]", list(captures)),
             Op::CallValue { f, args } => format!("call_value {f}({})", list(args)),
+            Op::CallLambda { index, args } => format!("call_lambda {index}({})", list(args)),
             Op::ListTakeAt { list, index } => format!("list_take_at {list}, {index}"),
             Op::ListPutAt { list, index, value } => {
                 format!("list_put_at {list}, {index}, {value}")

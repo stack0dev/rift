@@ -408,6 +408,16 @@ pub enum Op {
         f: Val,
         args: Vec<Val>,
     },
+    /// Calls function value `index` of the definition (`Func::lambdas`) where it is
+    /// written: the function value of `list_update` or `map_update` is a literal at the
+    /// call, so its code is known and no value is made for it. `args` are its declared
+    /// arguments, then its captures, each of the kind its form's parameter has, and it
+    /// defines a value of its form's result kind, as `Call` does. A `Step` comes before
+    /// it. Stops the program when the call would nest too deeply.
+    CallLambda {
+        index: u32,
+        args: Vec<Val>,
+    },
     /// The first half of `list_update`: defines the element of `list` at `index`, moved
     /// out, which leaves `Unit` in its place, as the bytecode's `ListTakeAt` does. Stops
     /// the program when the index is outside the list. `list` changes in place when it
@@ -638,6 +648,7 @@ impl Op {
             }
             Op::Drop { a } | Op::Unbox { a, .. } => f(*a, Take),
             Op::Call { args, .. }
+            | Op::CallLambda { args, .. }
             | Op::CallBuiltin { args, .. }
             | Op::CallExtern { args, .. }
             | Op::MakeList { items: args }

@@ -227,6 +227,7 @@ fn replace_take(op: &mut Op, v: Val, copy: Val) {
     let slot = match op {
         Op::Drop { a } | Op::Unbox { a, .. } => Some(a),
         Op::Call { args, .. }
+        | Op::CallLambda { args, .. }
         | Op::CallBuiltin { args, .. }
         | Op::CallExtern { args, .. }
         | Op::MakeList { items: args }

@@ -527,8 +527,9 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             Some(Kind::Bool)
         }
         // The callee's signature is checked when a run decides which functions
-        // qualify; this function holds only its own kinds.
-        Op::Call { .. } | Op::CallExtern { .. } => match dst {
+        // qualify, and a function value's when lowering makes the call; this function
+        // holds only its own kinds.
+        Op::Call { .. } | Op::CallExtern { .. } | Op::CallLambda { .. } => match dst {
             Some(d) => Some(kind(d)),
             None => return Err("a call defines no value".into()),
         },

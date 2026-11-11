@@ -475,23 +475,25 @@ fn the_printed_form_of_a_list_update_takes_from_a_list_no_other_place_holds() {
 ",
     );
     let ws = workspace(&[("t.rift", &src)]);
-    // The take changes `v5`, a second reference to the argument; the argument is
+    // The take changes `v3`, a second reference to the argument; the argument is
     // dropped first, so the list has one reference and changes in place. The function
-    // value's own form follows its owner's, with its parameter, then its capture.
+    // value is written at the call, so it is called as a function (plan 062), with the
+    // element unboxed and its capture, and no value is made for it. Its own form
+    // follows its owner's, with its parameter, then its capture.
     assert_eq!(
         ws.typed(ws.lookup("t", "bump").unwrap())
             .unwrap()
             .to_string(),
         "func t.bump(v0: Value, v1: I64, v2: I64) -> Value
 b0:
-  v3 = box v2                   ; 2:37
-  v4 = closure 0 [v3]           ; 2:37
-  v5 = dup v0                   ; 2:10
+  v3 = dup v0                   ; 2:10
   drop v0                       ; 2:10
-  v6 = list_take_at v5, v1      ; 2:10
+  v4 = list_take_at v3, v1      ; 2:10
   step                          ; 2:10
-  v7 = call_value v4(v6)        ; 2:10
-  v8 = list_put_at v5, v1, v7   ; 2:10
+  v5 = unbox.I64 v4             ; 2:10
+  v6 = call_lambda 0(v5, v2)    ; 2:10
+  v7 = box v6                   ; 2:10
+  v8 = list_put_at v3, v1, v7   ; 2:10
   return v8
 func t.bump/fn0(v0: I64, v1: I64) -> I64
 b0:

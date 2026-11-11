@@ -1844,7 +1844,11 @@ impl<'g> FnGen<'g> {
                 self.a.eor_one(r, x);
                 self.write_x(out(), r);
             }
-            Op::Call { func, args } => self.call(span, dst, *func, args),
+            Op::Call { func, args } => self.call(span, dst, (*func, None), args),
+            Op::CallLambda { index, args } => {
+                // A function value's own form has its definition's symbol.
+                self.call(span, dst, (self.f.symbol, Some(*index)), args);
+            }
             Op::CallBuiltin { builtin, args } => self.builtin(span, out(), *builtin, args[0]),
             Op::Step => {
                 let l = self.stop_at(span, SiteKind::Steps, Vec::new());
@@ -3146,14 +3150,19 @@ impl<'g> FnGen<'g> {
         self.write_x(v, r);
     }
 
-    /// A call of another function of the graph. Each owned argument goes as the address
-    /// of its slot, which the callee empties, and an owned result comes back in the slot
-    /// whose address is in `x8`.
-    fn call(&mut self, span: crate::span::Span, dst: Option<Val>, func: SymbolId, args: &[Val]) {
+    /// A call of another function of the graph, `(func, None)`, or of function value `i`
+    /// of this function's definition where it is written, `(symbol, Some(i))`
+    /// (`Op::CallLambda`), whose code is an item of the same unit and so of the same
+    /// batch. Each owned argument goes as the address of its slot, which the callee
+    /// empties, and an owned result comes back in the slot whose address is in `x8`.
+    fn call(&mut self, span: crate::span::Span, dst: Option<Val>, callee: Key, args: &[Val]) {
         let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
         self.a.cbz(CALLS, nesting);
         self.a.sub_imm(CALLS, CALLS, 1);
-        if self.counts_entry(func) {
+        // A function value's graph is its definition's, so its call enters none.
+        if let (func, None) = callee
+            && self.counts_entry(func)
+        {
             self.a.ldr_x(TARGET, CONTEXT, ENTRIES);
             self.a.add_imm(TARGET, TARGET, 1);
             self.a.str_x(TARGET, CONTEXT, ENTRIES);
@@ -3179,7 +3188,10 @@ impl<'g> FnGen<'g> {
             let to = self.owned(v);
             self.address(RESULT, to);
         }
-        self.link.call(self.a, func);
+        match callee {
+            (func, None) => self.link.call(self.a, func),
+            key => self.a.bl(self.link.labels[&key]),
+        }
         self.a.add_imm(CALLS, CALLS, 1);
         let site = self.site(span, SiteKind::Frame);
         let unwind = self.a.label();
@@ -3723,7 +3735,10 @@ function fib(n: I64) -> I64 {
     /// The typed form and the code of each function and function value of `main` of
     /// `bench/lang/rift/nbody.rift`, `records.rift`, and `wordfreq.rift`, as assembler
     /// lines, for `clang -c` and `otool -tv`, with the runtime functions each calls:
-    /// `cargo test --release --lib the_code_of_nbody -- --nocapture`.
+    /// `cargo test --release --lib the_code_of_nbody -- --nocapture`. A function value
+    /// written at `list_update` or `map_update` is called as a function (plan 062): it
+    /// is not made, and its call asks the runtime for nothing. Every other function
+    /// value is called through its value entry.
     #[test]
     fn the_code_of_nbody_records_and_wordfreq_calls_each_function_value_through_its_value_entry() {
         for name in ["nbody", "records", "wordfreq"] {
@@ -3752,27 +3767,48 @@ function fib(n: I64) -> I64 {
                     .map(|(k, &w)| (w, format!("value entry {k:?}"))),
             );
             starts.sort();
+            let mut main_calls = Vec::new();
             for (i, (start, label)) in starts.iter().enumerate() {
                 let end = starts.get(i + 1).map_or(g.words.len(), |s| s.0);
                 let words = &g.words[*start..end];
-                println!(
-                    "// {label}: {} words, calls {:?}",
-                    words.len(),
-                    runtime_calls(words)
-                );
+                let calls = runtime_calls(words);
+                println!("// {label}: {} words, calls {calls:?}", words.len());
                 for w in words {
                     println!("  .inst 0x{w:08x}");
                 }
+                if *label == format!("{name}.main") {
+                    main_calls = calls;
+                }
             }
             println!("{}", numbers.func(main));
-            let values = graph[0].blocks.iter().flat_map(|b| &b.insts);
-            let value_calls = values
-                .filter(|i| matches!(i.op, Op::CallValue { .. }))
-                .count();
-            println!("{name}.main: {value_calls} calls of function values");
+            let count = |op: fn(&Op) -> bool| {
+                (graph[0].blocks.iter().flat_map(|b| &b.insts))
+                    .filter(|i| op(&i.op))
+                    .count()
+            };
+            let value_calls = count(|op| matches!(op, Op::CallValue { .. }));
+            let written = count(|op| matches!(op, Op::CallLambda { .. }));
+            println!(
+                "{name}.main: {value_calls} calls of function values, {written} of function values written at the call"
+            );
+            if name == "nbody" {
+                assert_eq!((value_calls, written), (0, 3));
+                for name in ["make_closure", "value_target", "captures", "value entry"] {
+                    assert!(!main_calls.contains(&name), "`main` calls {name}");
+                }
+            }
+            // A function value that some code makes has a value entry.
+            let made: HashSet<(SymbolId, u32)> = (graph.iter())
+                .flat_map(|f| std::iter::once(*f).chain(&f.lambdas))
+                .flat_map(|l| l.blocks.iter().flat_map(|b| &b.insts).map(move |i| (l, i)))
+                .filter_map(|(l, i)| match i.op {
+                    Op::MakeClosure { index, .. } => Some((l.symbol, index)),
+                    _ => None,
+                })
+                .collect();
             assert_eq!(
                 g.entries.len(),
-                graph.iter().map(|f| f.lambdas.len()).sum::<usize>() + {
+                made.len() + {
                     let named: HashSet<SymbolId> = graph.iter().map(|f| f.symbol).collect();
                     let mut refs = HashSet::new();
                     for f in &graph {
@@ -5888,8 +5924,9 @@ function move(ps: List<P>, steps: I64) -> List<P> {
 ";
 
     /// The typed form of `name` in `LIST_LOOPS` and the runtime calls of each of its
-    /// loops, after checking that no loop has a `bl`. The loops are printed.
-    fn list_loops(ws: &Workspace, name: &str) -> (Func, Vec<Vec<&'static str>>) {
+    /// loops, after checking that each loop has `bls` calls (`bl`) of other code. The
+    /// loops are printed.
+    fn list_loops(ws: &Workspace, name: &str, bls: usize) -> (Func, Vec<Vec<&'static str>>) {
         let f = ws.typed(ws.lookup("t", name).unwrap()).unwrap();
         println!("{f}");
         let g = generate(&[f], &[], false).expect("the function has machine code");
@@ -5900,15 +5937,16 @@ function move(ps: List<P>, steps: I64) -> List<P> {
             for w in *l {
                 println!("  .inst 0x{w:08x}");
             }
-            assert!(!l.iter().any(|&w| is_bl(w)), "the loop calls: {l:x?}");
+            let calls = l.iter().filter(|&&w| is_bl(w)).count();
+            assert_eq!(calls, bls, "the loop calls: {l:x?}");
         }
         (f.clone(), found.iter().map(|l| runtime_calls(l)).collect())
     }
 
     /// A loop that reads a record from a list, by index and in a `for` loop, calls
     /// nothing; a loop that takes one out with `list_update`, updates it, and puts it
-    /// back calls only what the call of its function value calls, and changes the list
-    /// in place. Printed for `clang -c` and `otool -tv`:
+    /// back calls only the code of its function value, written at the call (plan 062),
+    /// with a `bl`, and changes the list in place. Printed for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib loops_over_a_list_of_records -- --nocapture`.
     #[test]
     fn loops_over_a_list_of_records_read_take_and_put_without_a_runtime_call() {
@@ -5916,7 +5954,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         let checks = ["check_list", "check_part", "check_count"];
         // The `while` loop and the `for` loop, and the jump back to the return after the
         // drop of the list, which `loops` counts too.
-        let (run, reads) = list_loops(&ws, "run");
+        let (run, reads) = list_loops(&ws, "run", 0);
         assert_eq!(reads.len(), 3);
         for calls in &reads {
             if cfg!(debug_assertions) {
@@ -5925,11 +5963,11 @@ function move(ps: List<P>, steps: I64) -> List<P> {
                 assert_eq!(*calls, Vec::<&str>::new());
             }
         }
-        let (moving, moves) = list_loops(&ws, "move");
+        let (moving, moves) = list_loops(&ws, "move", 1);
         let calls: Vec<&str> = (moves.iter().flatten().copied())
             .filter(|c| !checks.contains(c))
             .collect();
-        assert_eq!(calls, ["make_closure", "value_target", "value entry"]);
+        assert_eq!(calls, Vec::<&str>::new());
         let p = |x: f64, v: f64| record(vec![Value::F64(x), Value::F64(v)]);
         let ps = || Value::List(vec![p(1.0, 0.5), p(2.0, 0.25)].into());
         let r = run_graph(&[&run], vec![ps(), Value::Int(10)], 1).unwrap();

@@ -464,6 +464,15 @@ struct Lowerer<'a> {
     lambdas: Vec<Option<Func>>,
 }
 
+/// The function that `list_update` or `map_update` calls (`Lowerer::callable`).
+enum Callable {
+    /// A function value.
+    Value(Val),
+    /// Function value `index` of the definition, written at the call, and the values of
+    /// its captures, each of its own kind.
+    Written { index: u32, captures: Vec<Val> },
+}
+
 /// The body of an arm of a `match`: a block for a statement, a value for an
 /// expression.
 enum ArmBody<'a> {
@@ -555,9 +564,20 @@ impl<'a> Lowerer<'a> {
     }
 
     /// `fn(params) -> T { body }`: the typed form of the function value, kept by its
-    /// index, and the value made from its captures. The captures are read in the order
-    /// the bytecode pushes them; the value's own form takes them after its parameters.
+    /// index, and the value made from its captures, each boxed.
     fn lambda(&mut self, id: ExprId, l: &'a ast::Lambda, span: Span) -> Val {
+        let (index, captures) = self.lambda_written(id, l);
+        let captures = (captures.into_iter())
+            .map(|v| self.boxed(v, span))
+            .collect();
+        self.value(Op::MakeClosure { index, captures }, Kind::Value, span)
+    }
+
+    /// The function value written at `id`, `l`: its index, after its typed form is made
+    /// and kept by that index, and the values of its captures, each of its own kind. The
+    /// captures are read in the order the bytecode pushes them; the value's own form
+    /// takes them after its parameters.
+    fn lambda_written(&mut self, id: ExprId, l: &'a ast::Lambda) -> (u32, Vec<Val>) {
         let Ty::Fn(fty) = self.ty(id) else {
             self.bug("a function value whose type is not a function type");
         };
@@ -567,8 +587,7 @@ impl<'a> Lowerer<'a> {
         for c in names {
             let i = self.local(c);
             kinds.push(self.vars[i].kind);
-            let v = self.vars[i].value;
-            captures.push(self.boxed(v, span));
+            captures.push(self.vars[i].value);
         }
         // `lambda_indexes` numbers every function value of the `requires` lines, the
         // body, and the `ensures` lines.
@@ -577,7 +596,52 @@ impl<'a> Lowerer<'a> {
         };
         let func = self.lambda_form(index, l, fty, names, &kinds);
         self.lambdas[index as usize] = Some(func);
-        self.value(Op::MakeClosure { index, captures }, Kind::Value, span)
+        (index, captures)
+    }
+
+    /// The function argument `e` of `list_update` or `map_update`, which the built-in
+    /// calls once: a function value written there is not made (`Callable::Written`).
+    fn callable(&mut self, e: ExprId) -> Callable {
+        match &self.ex(e).kind {
+            ExprKind::Lambda(l) => {
+                let (index, captures) = self.lambda_written(e, l);
+                Callable::Written { index, captures }
+            }
+            _ => Callable::Value(self.expr(e)),
+        }
+    }
+
+    /// The call of `f` with the owned values `args`, after its step, which defines the
+    /// owned result. A function value written at the call is called as a function
+    /// (`Op::CallLambda`): each argument is unboxed to its parameter's kind, the captures
+    /// follow, and a number result is boxed.
+    fn call_callable(&mut self, f: Callable, args: Vec<Val>, span: Span) -> Val {
+        let (index, captures) = match f {
+            Callable::Value(f) => {
+                return self.value(Op::CallValue { f, args }, Kind::Value, span);
+            }
+            Callable::Written { index, captures } => (index, captures),
+        };
+        let form = self.lambdas[index as usize]
+            .as_ref()
+            .expect("`callable` made the form");
+        let kinds: Vec<Kind> = form.params.iter().map(|&p| form.kind(p)).collect();
+        let ret = form.ret;
+        if kinds.len() != args.len() + captures.len() {
+            self.bug("a call of a function value with other than its parameters");
+        }
+        let mut vals = Vec::with_capacity(kinds.len());
+        for (a, &k) in args.into_iter().zip(&kinds) {
+            vals.push(self.unboxed(a, k, span));
+        }
+        for (c, &k) in captures.into_iter().zip(&kinds[vals.len()..]) {
+            if self.kinds[c.0 as usize] != k {
+                self.bug("a capture of another kind than its parameter");
+            }
+            vals.push(c);
+        }
+        let v = self.value(Op::CallLambda { index, args: vals }, ret, span);
+        self.boxed(v, span)
     }
 
     /// The typed form of function value `index`, `l`, whose captures `names` have
@@ -1995,32 +2059,18 @@ impl<'a> Lowerer<'a> {
         };
         let list = self.expr(*items);
         let index = self.expr(*index);
-        let f = self.expr(*f);
+        let f = self.callable(*f);
         if !self.ws.compile_options.update_ops {
             // `list_set(items, index, f(items[index]))`.
             let element = self.value(Op::Index { list, index }, Kind::Value, span);
             self.emit(Op::Step, None, span);
-            let new = self.value(
-                Op::CallValue {
-                    f,
-                    args: vec![element],
-                },
-                Kind::Value,
-                span,
-            );
+            let new = self.call_callable(f, vec![element], span);
             return self.call_extern_plain(set, vec![list, index, new], span);
         }
         let list = self.value(Op::Dup { a: list }, Kind::Value, span);
         let element = self.value(Op::ListTakeAt { list, index }, Kind::Value, span);
         self.emit(Op::Step, None, span);
-        let new = self.value(
-            Op::CallValue {
-                f,
-                args: vec![element],
-            },
-            Kind::Value,
-            span,
-        );
+        let new = self.call_callable(f, vec![element], span);
         self.value(
             Op::ListPutAt {
                 list,
@@ -2045,7 +2095,7 @@ impl<'a> Lowerer<'a> {
         let key = self.boxed(key, span);
         let default = self.expr(*default);
         let default = self.boxed(default, span);
-        let f = self.expr(*f);
+        let f = self.callable(*f);
         if !self.ws.compile_options.update_ops {
             // `map_set(map, key, f(map_get_or(map, key, default)))`.
             self.emit(Op::Step, None, span);
@@ -2059,13 +2109,13 @@ impl<'a> Lowerer<'a> {
                 span,
             );
             self.emit(Op::Step, None, span);
-            let new = self.value(Op::CallValue { f, args: vec![old] }, Kind::Value, span);
+            let new = self.call_callable(f, vec![old], span);
             return self.call_extern_plain(set, vec![map, key, new], span);
         }
         let map = self.value(Op::Dup { a: map }, Kind::Value, span);
         let old = self.value(Op::MapTakeAt { map, key, default }, Kind::Value, span);
         self.emit(Op::Step, None, span);
-        let new = self.value(Op::CallValue { f, args: vec![old] }, Kind::Value, span);
+        let new = self.call_callable(f, vec![old], span);
         self.value(
             Op::MapPutAt {
                 map,

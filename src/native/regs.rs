@@ -71,6 +71,7 @@ fn calls(op: &Op) -> bool {
     matches!(
         op,
         Op::Call { .. }
+            | Op::CallLambda { .. }
             | Op::CallBuiltin {
                 builtin: crate::tir::Builtin::IntOfF64,
                 ..

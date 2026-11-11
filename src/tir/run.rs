@@ -758,7 +758,7 @@ impl Programs {
         // Whether a function's own graph holds only numbers, as `qualify` decided it.
         let numbers = |s: SymbolId| ws.typed_answer(s).is_some_and(|a| a.holds_only_numbers());
         // Each unit's codes, translated on the workspace's threads.
-        let translated: Vec<Vec<Code>> = crate::par::par_map(&forms, ws.threads, |_, f| {
+        let translated: Vec<Vec<Code>> = crate::par::par_map(&forms, ws.threads, |k, f| {
             let own = match f.unit {
                 Unit::Func(s) => numbers(s),
                 Unit::Tests(s) => ws
@@ -776,10 +776,22 @@ impl Programs {
             // A line counts as the lines' graph; every other form as its function's or
             // definition's.
             let (line_enters, other_enters) = (enters(own), enters(definition));
+            // The codes of the unit's function values, from the index of the first.
+            let at = &indexes[k];
+            let lambdas = match f.unit {
+                Unit::Func(_) => Lambdas {
+                    first: 0,
+                    codes: &at[1..],
+                },
+                Unit::Tests(s) => Lambdas {
+                    first: typed_tests(ws, s).first_line_lambda as u32,
+                    codes: &at[..f.lines],
+                },
+            };
             (f.items.iter())
                 .map(|&(g, line)| {
                     let enters = if line { &line_enters } else { &other_enters };
-                    translate(g, ws, &main, enters)
+                    translate(g, ws, &main, enters, &lambdas)
                 })
                 .collect()
         });
@@ -946,17 +958,26 @@ fn places(func: &Func) -> (Vec<Place>, u32, u32) {
     (places, words, owned)
 }
 
+/// The codes of the function values of a unit, which `Op::CallLambda` calls: function
+/// value `first + i` of the definition is at `codes[i]`.
+struct Lambdas<'a> {
+    first: u32,
+    codes: &'a [u32],
+}
+
 /// A jump target before the layout is known: a block, or a stub that moves a side's
 /// arguments of a branch and then jumps.
 const STUB: u32 = 1 << 31;
 
 /// Translates `func`. `index` gives each callee's code, and `enters` whether a call of
-/// it enters a graph of number functions.
+/// it enters a graph of number functions; `lambdas` gives the code of each function
+/// value of its unit.
 fn translate<'f>(
     func: &'f Func,
     ws: &Workspace,
     index: &HashMap<SymbolId, u32>,
     enters: &HashMap<SymbolId, bool>,
+    lambdas: &Lambdas,
 ) -> Code {
     let (places, words, owned) = places(func);
     let word_of = |v: Val| match places[v.0 as usize] {
@@ -1122,6 +1143,18 @@ fn translate<'f>(
                         args: args.iter().map(|a| places[a.0 as usize]).collect(),
                         dst: places[d().0 as usize],
                         enters_numbers: enters[callee],
+                    });
+                    Ins::Call(code.calls.len() as u32 - 1)
+                }
+                // A call of a function value whose code is known runs as a call of a
+                // function: the same nesting check, depth, and frame as `CallValue`. A
+                // function value's graph is its definition's, so the call enters none.
+                Op::CallLambda { index: i, args } => {
+                    code.calls.push(CallSite {
+                        callee: lambdas.codes[(*i - lambdas.first) as usize],
+                        args: args.iter().map(|a| places[a.0 as usize]).collect(),
+                        dst: places[d().0 as usize],
+                        enters_numbers: false,
                     });
                     Ins::Call(code.calls.len() as u32 - 1)
                 }
