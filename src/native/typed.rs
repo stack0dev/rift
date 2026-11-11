@@ -113,6 +113,12 @@ const _: () = {
 const LIST_COUNT_WORD: u32 = (layout::LIST_COUNT / 8) as u32;
 const LIST_LEN_WORD: u32 = (layout::LIST_LEN / 8) as u32;
 const LIST_CAP_WORD: u32 = (layout::LIST_CAP / 8) as u32;
+/// The shift that scales an index to the offset of an element of `KIND_VALUES`, a
+/// `Value` of `layout::SIZE` bytes.
+const LIST_VALUE_SHIFT: u32 = 4;
+/// The words of a list's first element of `KIND_VALUES`, from the header's address.
+const LIST_VALUE_TAG_WORD: u32 = (layout::LIST_DATA / 8) as u32 + TAG_WORD;
+const LIST_VALUE_PAYLOAD_WORD: u32 = (layout::LIST_DATA / 8) as u32 + PAYLOAD_WORD;
 
 /// The kind byte of a list stored flat whose elements are values of kind `k`.
 fn flat_kind(k: Kind) -> u8 {
@@ -130,8 +136,12 @@ const _: () = {
     assert!(layout::LIST_COUNT.is_multiple_of(8) && layout::LIST_LEN.is_multiple_of(8));
     assert!(layout::LIST_CAP.is_multiple_of(8) && layout::LIST_DATA.is_multiple_of(8));
     assert!(layout::LIST_KIND < 4096 && layout::LIST_DATA < 4096);
-    // Elements of `KIND_INTS` and `KIND_F64S` are 8 bytes (`lsl #3`), of `KIND_BOOLS` 1.
+    // Elements of `KIND_INTS` and `KIND_F64S` are 8 bytes (`lsl #3`), of `KIND_BOOLS` 1,
+    // and of `KIND_VALUES` a `Value` of 16 (`lsl #4`), whose words the elements' start
+    // keeps aligned for `ldr` and `str`.
     assert!(layout::LIST_WORD_SIZE == 8 && layout::LIST_BOOL_SIZE == 1);
+    assert!(1 << LIST_VALUE_SHIFT == layout::SIZE);
+    assert!(layout::LIST_DATA + layout::SIZE < 4096);
 };
 
 const _: () = {
@@ -1070,6 +1080,14 @@ enum ListSlow {
     },
     /// `rt_list_push`, as `Set`.
     Push { list: u32, value: Val, out: u32 },
+    /// `rt_index` at `site` on the list in the owned slot at `list`, which writes the
+    /// element to the slot at `out`.
+    Index {
+        site: u64,
+        list: u32,
+        index: Val,
+        out: u32,
+    },
 }
 
 /// The code generator of one function.
@@ -1696,6 +1714,20 @@ impl<'g> FnGen<'g> {
                 self.address(X(3), out);
                 self.call_status(typed_rt::list_push_address());
             }
+            ListSlow::Index {
+                site,
+                list,
+                index,
+                out,
+            } => {
+                let i = self.index_in_t0(index);
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), list);
+                self.a.mov(X(3), i);
+                self.address(X(4), out);
+                self.call_status(typed_rt::index_address());
+            }
         }
     }
 
@@ -1824,20 +1856,7 @@ impl<'g> FnGen<'g> {
                 self.address(X(3), to);
                 self.call_status(typed_rt::make_list_address());
             }
-            Op::Index { list, index } => {
-                let i = self.read_x(*index, T0);
-                if i != T0 {
-                    self.a.mov(T0, i);
-                }
-                let site = self.site(span, SiteKind::Index);
-                let (from, to) = (self.owned(*list), self.owned(out()));
-                self.a.mov(X(0), CONTEXT);
-                self.a.mov_imm(X(1), site);
-                self.address(X(2), from);
-                self.a.mov(X(3), T0);
-                self.address(X(4), to);
-                self.call_status(typed_rt::index_address());
-            }
+            Op::Index { list, index } => self.list_index(span, out(), *list, *index),
             Op::ListLen { list } => self.list_len(out(), *list),
             Op::ListGet { list, index } => self.list_get(span, out(), *list, *index),
             Op::ListSet { list, index, value } => {
@@ -2312,9 +2331,10 @@ impl<'g> FnGen<'g> {
         self.a.bind(done);
     }
 
-    // The inline list instructions: `ListLen`, `ListGet`, `ListSet`, and `ListPush` read
-    // and write a list's allocation (`crate::items`) with plain loads and stores, at the
-    // offsets in `value::layout`. What they rely on, all of it from `src/items.rs`:
+    // The inline list instructions: `ListLen`, `ListGet`, `ListSet`, `ListPush`, and
+    // `Index` read and write a list's allocation (`crate::items`) with plain loads and
+    // stores, at the offsets in `value::layout`. What they rely on, all of it from
+    // `src/items.rs`:
     //
     // 1. The payload word of a `List` value is the address of its header: an allocation
     //    or the static `EMPTY`, both aligned to 8 and readable for `LIST_DATA` bytes. The
@@ -2345,6 +2365,14 @@ impl<'g> FnGen<'g> {
     // 5. A write in place keeps the kind and changes no element's type: the instruction
     //    writes a number of the kind the kind byte names (`verify` checks the operand's
     //    kind; the kind byte was tested), so `Items::write`'s match is not needed.
+    // 6. A list of kind `KIND_VALUES` holds its elements as 16-byte `Value`s from
+    //    `LIST_DATA`, element `i` at `LIST_DATA + i * layout::SIZE` (`Kind::size`, tied to
+    //    `layout::SIZE` by a test in `items.rs`), aligned to 8 (`ALIGN` there); the first
+    //    `len` are initialized values. `Index` copies element `i` and adds a reference
+    //    with `count_up`, as `Items::get` clones it; a map or a function value takes the
+    //    runtime call before anything is written. A list of owned values has kind
+    //    `KIND_VALUES` or `KIND_EMPTY` (`Kind::of`); a list of numbers, which a generic
+    //    function reads through `Index` too, has another kind and takes the runtime call.
     //
     // Every other case goes to the instruction's runtime function (`ListSlow`), which
     // calls the function the typed interpreter calls (`vm::list_item`, `vm::list_set`,
@@ -2497,6 +2525,47 @@ impl<'g> FnGen<'g> {
                 self.write_x(v, r);
             }
         }
+        self.a.bind(back);
+    }
+
+    /// `Index` at `span`, which defines `v`: when the list has kind `KIND_VALUES` and the
+    /// index is inside it, a copy of the element, its 16 bytes copied to `v`'s slot with
+    /// a reference added inline (rule 6); else `rt_index`, which also copies a map or a
+    /// function value.
+    fn list_index(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
+        let (at, to) = (self.owned(list), self.owned(v));
+        let (slow, back) = (self.a.label(), self.a.label());
+        let site = self.site(span, SiteKind::Index);
+        self.cold.push((
+            slow,
+            Cold::List {
+                slow: ListSlow::Index {
+                    site,
+                    list: at,
+                    index,
+                    out: to,
+                },
+                back,
+            },
+        ));
+        self.list_header(at);
+        self.unless_list_kind(layout::KIND_VALUES, slow);
+        let i = self.read_x(index, T2);
+        self.unless_list_index(i, slow);
+        self.a.add_lsl(T0, T0, i, LIST_VALUE_SHIFT);
+        self.a
+            .ldrb(T3, T0, (layout::LIST_DATA + layout::TAG) as u32);
+        self.a.ldr_x(T1, T0, LIST_VALUE_TAG_WORD);
+        self.a.ldr_x(T2, T0, LIST_VALUE_PAYLOAD_WORD);
+        self.count_up(slow);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        // The check comes after the copy: a branch to the runtime after the check's call
+        // would find the index's register changed.
+        let i = self.read_x(index, T2);
+        let access = typed_rt::ListAccess::Get;
+        self.check_list(at, access, layout::KIND_VALUES, Some(i), None);
+        self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(to)]);
         self.a.bind(back);
     }
 

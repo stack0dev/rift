@@ -447,6 +447,12 @@ impl Asm {
         self.put(0xAA00_0000 | x(rm) << 16 | shift << 10 | x(rn) << 5 | x(rd));
     }
 
+    /// `add rd, rn, rm, lsl #shift`. Register 31 is `xzr`, not `sp`.
+    pub fn add_lsl(&mut self, rd: X, rn: X, rm: X, shift: u32) {
+        assert!(shift < 64);
+        self.put(0x8B00_0000 | x(rm) << 16 | shift << 10 | x(rn) << 5 | x(rd));
+    }
+
     /// `eor rd, rn, #1`.
     pub fn eor_one(&mut self, rd: X, rn: X) {
         self.put(0xD240_0000 | x(rn) << 5 | x(rd));
@@ -918,6 +924,9 @@ mod tests {
     ///   orr x12, x13, x14, lsl #8
     ///   orr x0, x28, x1, lsl #63
     ///   orr x5, x6, x7
+    ///   add x12, x13, x14, lsl #4
+    ///   add x0, x28, x1, lsl #63
+    ///   add x13, x12, x2
     ///   cmp x12, #3
     ///   add x8, sp, #4095
     ///   add x8, sp, #1, lsl #12
@@ -933,6 +942,9 @@ mod tests {
         a.orr_lsl(X(12), X(13), X(14), 8);
         a.orr_lsl(X(0), X(28), X(1), 63);
         a.orr_lsl(X(5), X(6), X(7), 0);
+        a.add_lsl(X(12), X(13), X(14), 4);
+        a.add_lsl(X(0), X(28), X(1), 63);
+        a.add_lsl(X(13), X(12), X(2), 0);
         a.cmp_imm(X(12), 3);
         a.add_imm(X(8), SP, 4095);
         a.add_imm_lsl12(X(8), SP, 1);
@@ -941,7 +953,7 @@ mod tests {
             a.finish().unwrap(),
             [
                 0x394003ec, 0x397fffec, 0x39400520, 0x394045bc, 0xaa0e21ac, 0xaa01ff80, 0xaa0700c5,
-                0xf1000d9f, 0x913fffe8, 0x914007e8, 0x9100418c,
+                0x8b0e11ac, 0x8b01ff80, 0x8b02018d, 0xf1000d9f, 0x913fffe8, 0x914007e8, 0x9100418c,
             ]
         );
     }
