@@ -40,6 +40,7 @@ The script skips the fault-injection tests and Miri with a message when the plat
 Integration tests are in `tests/`, one file per area (`tests/lists.rs`, `tests/project.rs`). Each review round adds a file named `tests/review_<area>.rs` with a regression test per finding. Add to the existing file for the area when one exists. Shared helpers are in `tests/common/mod.rs`. Test names are sentences, for example `a_panicking_iterator_drops_the_items_already_written`.
 
 - Tests create directories with `TestDir` from `tests/common/mod.rs`, which removes them when the test ends. Do not call `std::env::temp_dir()` for a project directory.
+- A test that guards speed asserts a count of work, not wall-clock time, because the suite runs on busy machines. Use a count the code keeps (a run's steps, `Workspace::match_work`, `Workspace::law_steps`, `Workspace::chunk_builds`), the bytes a run allocates (`tests/common/counting.rs`), or a counter added for the test where it costs nothing that matters. For "this is linear, not quadratic", `assert_linear` in `tests/common/mod.rs` compares the count at a size and at four times that size. Only work with no unit to count, such as time inside the standard library, uses the CPU time of the test's own thread (`assert_cpu_linear`, `least_cpu_time`), as a ratio between two sizes. A wall-clock limit is left only where a test waits for an event, such as a child process or another session.
 
 ## Commits
 
