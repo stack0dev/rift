@@ -3,7 +3,7 @@
 //! Positions count characters (Unicode scalar values), the same unit as `text_length`.
 //! Text that is all ASCII has one byte per character, so its positions need no scan.
 
-use crate::value::Value;
+use crate::value::{Items, Value};
 
 /// The number of characters in `s`.
 pub fn length(s: &str, ascii: bool) -> usize {
@@ -59,10 +59,7 @@ pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
         return Err("text_split needs a separator that is not empty".into());
     }
     Ok(Value::List(
-        s.split(separator)
-            .map(|p| part(p, ascii))
-            .collect::<Vec<_>>()
-            .into(),
+        s.split(separator).map(|p| part(p, ascii)).collect(),
     ))
 }
 
@@ -93,24 +90,25 @@ pub fn chars(s: &str) -> Value {
     Value::List(
         s.chars()
             .map(|c| Value::text_of(c.to_string(), c.is_ascii()))
-            .collect::<Vec<_>>()
-            .into(),
+            .collect(),
     )
 }
 
 pub fn codes(s: &str) -> Value {
-    Value::List(
-        s.chars()
-            .map(|c| Value::Int(c as i64))
-            .collect::<Vec<_>>()
-            .into(),
-    )
+    Value::List(s.chars().map(|c| Value::Int(c as i64)).collect())
 }
 
-pub fn of_codes(codes: &[Value]) -> Result<Value, String> {
+pub fn of_codes(codes: &Items) -> Result<Value, String> {
     let mut out = String::with_capacity(codes.len());
-    for v in codes {
-        let n = v.as_int();
+    let words: Vec<i64>;
+    let codes = match codes.as_ints() {
+        Some(words) => words,
+        None => {
+            words = codes.iter().map(|v| v.as_int()).collect();
+            &words
+        }
+    };
+    for &n in codes {
         let c = u32::try_from(n).ok().and_then(char::from_u32);
         let Some(c) = c else {
             return Err(format!("{n} is not a Unicode character code"));

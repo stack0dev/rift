@@ -69,7 +69,8 @@ fn trace_text_flags_match_the_decoded_contents() {
     };
     let decoded = read_trace(&write_trace(&trace)).unwrap();
     for (entry, expected) in decoded.entries.iter().zip(samples) {
-        for value in [&entry.args[0], &entry.result.as_ref().unwrap().as_list()[0]] {
+        let listed = entry.result.as_ref().unwrap().as_list().get(0).unwrap();
+        for value in [&entry.args[0], &listed] {
             let (s, ascii) = value.as_text_ascii();
             assert_eq!(s, expected);
             assert_eq!(ascii, s.is_ascii());

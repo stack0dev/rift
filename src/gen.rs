@@ -519,7 +519,7 @@ type Rec = record {
                 };
                 lo <= n && n <= hi
             }
-            (Ty::List(t), Value::List(items)) => items.iter().all(|x| valid(ws, x, t)),
+            (Ty::List(t), Value::List(items)) => items.iter().all(|x| valid(ws, &x, t)),
             (Ty::Map(k, t), Value::Map(m)) => m
                 .iter()
                 .all(|(key, x)| Key::allowed(key) && valid(ws, key, k) && valid(ws, x, t)),
@@ -557,7 +557,7 @@ type Rec = record {
     fn parts(v: &Value) -> usize {
         1 + match v {
             Value::Record(f) | Value::Variant(_, Some(f)) => f.iter().map(parts).sum(),
-            Value::List(items) => items.iter().map(parts).sum(),
+            Value::List(items) => items.iter().map(|x| parts(&x)).sum(),
             Value::Map(m) => m.iter().map(|(k, x)| parts(k) + parts(x)).sum(),
             Value::Text(t) => t.as_str().chars().count(),
             _ => 0,

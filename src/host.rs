@@ -13,7 +13,7 @@ use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::json::{self, Json};
-use crate::value::{Key, Map, Value};
+use crate::value::{Items, Key, Map, Value};
 
 pub trait Host {
     /// Performs one effect. An `Err` stops the program with that message.
@@ -201,13 +201,7 @@ impl<W: Write> LiveHost<W> {
                 self.exit_status = exit_status(status)?;
                 Value::Unit
             }
-            "program_args" => Value::List(
-                self.args
-                    .iter()
-                    .map(|a| Value::text(a))
-                    .collect::<Vec<_>>()
-                    .into(),
-            ),
+            "program_args" => Value::List(self.args.iter().map(|a| Value::text(a)).collect()),
             "env_get" => match std::env::var(args[0].as_text()) {
                 Ok(v) => some(Value::text(&v)),
                 Err(_) => none(),
@@ -250,12 +244,12 @@ impl<W: Write> LiveHost<W> {
             }
             "process_run" => {
                 let program = args[0].as_text();
-                io_result(run_process(program, args[1].as_list(), None))
+                io_result(run_process(program, args[1].as_list().values(), None))
             }
             "process_run_in" => {
                 let dir = args[0].as_text();
                 let program = args[1].as_text();
-                io_result(run_process(program, args[2].as_list(), Some(dir)))
+                io_result(run_process(program, args[2].as_list().values(), Some(dir)))
             }
             other => return Err(format!("the runtime has no effect `{other}`")),
         })
@@ -325,13 +319,7 @@ fn list_dir(path: &str) -> std::io::Result<Value> {
         names.push(name.to_string());
     }
     names.sort();
-    Ok(Value::List(
-        names
-            .iter()
-            .map(|n| Value::text(n))
-            .collect::<Vec<_>>()
-            .into(),
-    ))
+    Ok(Value::List(names.iter().map(|n| Value::text(n)).collect()))
 }
 
 /// Runs a program to completion with no standard input and returns a `ProcessOutput`
@@ -550,7 +538,7 @@ pub fn encode_value(v: &Value) -> Json {
         )]),
         Value::List(items) => Json::Object(vec![(
             "list".into(),
-            Json::Array(items.iter().map(encode_value).collect()),
+            Json::Array(items.iter().map(|v| encode_value(&v)).collect()),
         )]),
         // No effect takes or returns a function value; this keeps the encoder total.
         Value::Func(_) => Json::Object(vec![("function".into(), Json::Null)]),
@@ -600,8 +588,7 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                 items
                     .iter()
                     .map(decode_value)
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into(),
+                    .collect::<Result<Items, _>>()?,
             ),
             [(k, Json::Array(pairs))] if k == "map" => {
                 let mut map = Map::default();

@@ -203,7 +203,8 @@ function main() -> List<I64>
         panic!("expected a list")
     };
     let address = items.as_ptr();
-    // make_mut clones a shared list. A completed call must leave no extra owner.
-    assert_eq!(items.make_mut().as_ptr(), address);
+    // view_mut copies a shared list. A completed call must leave no extra owner.
+    let _ = items.view_mut();
+    assert_eq!(items.as_ptr(), address);
     assert_eq!(items.len(), 3);
 }

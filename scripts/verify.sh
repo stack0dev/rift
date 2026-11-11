@@ -21,10 +21,10 @@ else
   echo "verify: skipped the fault-injection tests (macOS only)" >&2
 fi
 
-# Miri checks the unsafe code in src/thin.rs. It needs the nightly toolchain:
+# Miri checks the unsafe code in src/items.rs and src/thin.rs. It needs the nightly toolchain:
 #   rustup toolchain install nightly --component miri
 if cargo +nightly miri --version >/dev/null 2>&1; then
-  cargo +nightly miri test --lib -- thin:: value::
+  cargo +nightly miri test --lib -- items:: thin:: value::
 else
   echo "verify: skipped Miri (the nightly toolchain with miri is not installed)" >&2
 fi

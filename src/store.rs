@@ -1802,7 +1802,8 @@ impl Workspace {
             Ty::Text => out.push_str(&quoted(v.as_text())),
             Ty::List(e) => {
                 out.push('[');
-                each(out, &mut v.as_list().iter().map(|x| (x, &**e)));
+                let items: Vec<Value> = v.as_list().iter().collect();
+                each(out, &mut items.iter().map(|x| (x, &**e)));
                 out.push(']');
             }
             Ty::Map(k, x) => {

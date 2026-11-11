@@ -46,10 +46,13 @@ fn negative_nan_sorts_after_infinity_as_documented() {
     let result = run(&ws).unwrap();
     let items = result.as_list();
     assert_eq!(items.len(), 4);
-    assert_eq!(items[0].as_f64().to_bits(), (-0.0_f64).to_bits());
-    assert_eq!(items[1].as_f64().to_bits(), 0.0_f64.to_bits());
-    assert_eq!(items[2].as_f64(), f64::INFINITY);
-    assert!(items[3].as_f64().is_nan());
+    assert_eq!(
+        items.get(0).unwrap().as_f64().to_bits(),
+        (-0.0_f64).to_bits()
+    );
+    assert_eq!(items.get(1).unwrap().as_f64().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(items.get(2).unwrap().as_f64(), f64::INFINITY);
+    assert!(items.get(3).unwrap().as_f64().is_nan());
 }
 
 #[test]
@@ -73,7 +76,10 @@ fn user_function_named_list_sort_has_no_prelude_bound() {
         "t.rift",
         "module t\nfunction list_sort<T>(items: List<T>) -> List<T> { return items }\nfunction main() -> List<List<I64>> { return t.list_sort<List<I64>>([[2], [1]]) }\n",
     )]);
-    assert_eq!(run(&ws).unwrap().as_list()[0].as_list()[0], Value::Int(2));
+    assert_eq!(
+        run(&ws).unwrap().as_list().get(0).unwrap().as_list().get(0),
+        Some(Value::Int(2))
+    );
 }
 
 #[test]
@@ -92,7 +98,7 @@ fn cached_sort_uses_edited_nominal_inner_type() {
         Limits::default(),
     )
     .unwrap();
-    assert_eq!(before.as_list()[0], Value::Int(1));
+    assert_eq!(before.as_list().get(0), Some(Value::Int(1)));
     ws.replace_def(
         ws.lookup("t", "Inner").unwrap(),
         "type Inner = nominal Text\n".into(),
@@ -107,7 +113,7 @@ fn cached_sort_uses_edited_nominal_inner_type() {
         Limits::default(),
     )
     .unwrap();
-    assert_eq!(after.as_list()[0], Value::text("a"));
+    assert_eq!(after.as_list().get(0), Some(Value::text("a")));
 }
 
 #[test]
@@ -157,7 +163,7 @@ fn integer_and_text_orders() {
             &format!("List<{ty}>"),
         );
         assert_eq!(
-            run(&ws).unwrap().as_list().as_ref(),
+            run(&ws).unwrap().as_list().iter().collect::<Vec<_>>(),
             expected.into_iter().map(Value::Int).collect::<Vec<_>>()
         );
     }
@@ -166,7 +172,7 @@ fn integer_and_text_orders() {
         "List<Text>",
     );
     assert_eq!(
-        run(&ws).unwrap().as_list().as_ref(),
+        run(&ws).unwrap().as_list().iter().collect::<Vec<_>>(),
         ["", "A", "a", "é", "é", "😀"].map(Value::text)
     );
 }
@@ -181,7 +187,7 @@ fn range_extreme_bounds() {
     ] {
         let ws = program(&format!("return list_range({start}, {end})"), "List<I64>");
         assert_eq!(
-            run(&ws).unwrap().as_list().as_ref(),
+            run(&ws).unwrap().as_list().iter().collect::<Vec<_>>(),
             expected.into_iter().map(Value::Int).collect::<Vec<_>>()
         );
     }
@@ -207,11 +213,23 @@ fn list_edits_preserve_shared_input() {
         );
         let result = run(&ws).unwrap();
         assert_eq!(
-            result.as_list()[0].as_list().as_ref(),
+            result
+                .as_list()
+                .get(0)
+                .unwrap()
+                .as_list()
+                .iter()
+                .collect::<Vec<_>>(),
             [Value::Int(3), Value::Int(1), Value::Int(2)]
         );
         assert_eq!(
-            result.as_list()[1].as_list().as_ref(),
+            result
+                .as_list()
+                .get(1)
+                .unwrap()
+                .as_list()
+                .iter()
+                .collect::<Vec<_>>(),
             expected.into_iter().map(Value::Int).collect::<Vec<_>>()
         );
     }
@@ -234,5 +252,8 @@ fn positions_outside_list_trap() {
         );
     }
     let ws = program("return list_insert<I64>([], 0, 7)", "List<I64>");
-    assert_eq!(run(&ws).unwrap().as_list().as_ref(), [Value::Int(7)]);
+    assert_eq!(
+        run(&ws).unwrap().as_list().iter().collect::<Vec<_>>(),
+        [Value::Int(7)]
+    );
 }
