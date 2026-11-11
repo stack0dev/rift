@@ -147,7 +147,9 @@ impl Func {
             Op::ListSet { list, index, value } => {
                 format!("list_set.{} {list}, {index}, {value}", self.kind(*value))
             }
-            Op::ListPush { list, value } => format!("list_push.{} {list}, {value}", self.kind(*value)),
+            Op::ListPush { list, value } => {
+                format!("list_push.{} {list}, {value}", self.kind(*value))
+            }
             Op::Concat { a, b } => format!("concat {a}, {b}"),
             Op::CompareText { rel, a, b } => format!("{}.Text {a}, {b}", relation(*rel)),
             Op::CompareValue { rel, a, b } => format!("{}.Value {a}, {b}", relation(*rel)),

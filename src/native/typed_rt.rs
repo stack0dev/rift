@@ -657,7 +657,12 @@ unsafe extern "C" fn rt_index(
 /// `ListGet` at `site` when the inline read does not apply (`typed.rs`): the number or
 /// `Bool` at `index` of the list at `list` as its word, with status 0, or status 1 when
 /// the program stops, after recording the error, or after a panic.
-unsafe extern "C" fn rt_list_get(raw: *mut RawContext, site: u64, list: SlotPtr, index: i64) -> Out {
+unsafe extern "C" fn rt_list_get(
+    raw: *mut RawContext,
+    site: u64,
+    list: SlotPtr,
+    index: i64,
+) -> Out {
     // SAFETY: as in `rt_dup`.
     let r = unsafe {
         with_context(raw, |cx| match vm::list_item(list.borrow(), index) {
@@ -772,7 +777,10 @@ unsafe extern "C" fn rt_check_list(
                 assert!(items.is_unique(), "the inline code writes a shared list");
             }
             if access == ListAccess::Push as u64 {
-                assert!(items.len() < items.cap(), "the inline code pushes to a full list");
+                assert!(
+                    items.len() < items.cap(),
+                    "the inline code pushes to a full list"
+                );
             }
         })
     };

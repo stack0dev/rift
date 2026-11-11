@@ -130,7 +130,7 @@ b2:
 "
     );
     // The sieve's inner loop passes its list to `list_set` without a `Dup`, so the list
-    // changes in place.
+    // changes in place, and the `Bool` goes unboxed (plan 057).
     let path = manifest("bench/lang/rift/sieve.rift");
     let text = std::fs::read_to_string(&path).unwrap();
     let ws = workspace(&[("sieve.rift", &text)]);
@@ -138,17 +138,16 @@ b2:
         .typed(ws.lookup("sieve", "main").unwrap())
         .unwrap()
         .to_string();
-    let inner = "b7(v23: Value, v24: I64):
-  v25 = le.I64 v24, v0          ; 17:13
-  branch v25, b8(), b9()
+    let inner = "b7(v21: Value, v22: I64):
+  v23 = le.I64 v22, v0          ; 17:13
+  branch v23, b8(), b9()
 b8:
-  v26 = const true              ; 18:50
-  v27 = box v26                 ; 18:21
+  v24 = const true              ; 18:50
   step                          ; 18:21
-  v28 = extern list_set(v23, v24, v27) ; 18:21
-  v29 = add.I64 v24, v15        ; 19:13
+  v25 = list_set.Bool v21, v22, v24 ; 18:21
+  v26 = add.I64 v22, v14        ; 19:13
   step                          ; 17:13
-  jump b7(v28, v29)
+  jump b7(v25, v26)
 ";
     assert!(sieve.contains(inner), "{sieve}");
     assert!(!sieve.contains("dup"), "{sieve}");

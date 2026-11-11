@@ -2069,10 +2069,20 @@ impl<'g> FnGen<'g> {
         let access = typed_rt::ListAccess::Set;
         let (i, loc) = self.check_list(at, access, kind, Some(i), Some(value));
         let (i, loc) = (i.expect("the index comes back"), loc.expect("a number"));
-        self.a.add_imm(T0, T0, layout::LIST_DATA as u32);
-        self.store_element(value, loc, T0, i);
-        self.take_value((SP, at), (SP, to));
+        self.a.add_imm(T1, T0, layout::LIST_DATA as u32);
+        self.store_element(value, loc, T1, i);
+        self.move_list(at, to);
         self.a.bind(back);
+    }
+
+    /// Moves the list in the owned slot at `at`, whose header's address is in `T0`, to
+    /// the owned slot at `to`, which holds `Unit`, and leaves `Unit` at `at`: the tag word
+    /// of a `List` and the address are all of the value (`value::layout`). Uses `T1`.
+    fn move_list(&mut self, at: u32, to: u32) {
+        self.a.movz(T1, layout::TAG_LIST as u16, 0);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T0, SP, to / 8 + PAYLOAD_WORD);
+        self.unit(SP, at);
     }
 
     /// `ListPush`, which defines `v`: when the list has the kind of `value`, one
@@ -2112,7 +2122,7 @@ impl<'g> FnGen<'g> {
         self.store_element(value, loc, T2, T1);
         self.a.add_imm(T1, T1, 1);
         self.a.str_x(T1, T0, LIST_LEN_WORD);
-        self.take_value((SP, at), (SP, to));
+        self.move_list(at, to);
         self.a.bind(back);
     }
 
@@ -4390,6 +4400,247 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         let stop = run_graph(&[&f], vec![kept.clone(), Value::Int(3)], 1).unwrap_err();
         assert_eq!(stop.message, "index 3 is outside the list (length 3)");
         assert_eq!(stop.count, 1);
+    }
+
+    /// The loops of `words`: for each backward `b` of a block's jump, the words from its
+    /// target to it. Out-of-line code goes back with a backward `b` too, from after the
+    /// function's blocks to the instruction after the one it does the work of. Loops
+    /// written in the source nest, so a region that starts inside another and ends past
+    /// it is such a jump (the blocks come before the out-of-line code), and so is a `b`
+    /// right after the `cbnz x0` that tests a runtime call's status: a loop's jump back
+    /// comes after its step or the moves of its arguments.
+    fn loops(words: &[u32]) -> Vec<&[u32]> {
+        let mut regions = Vec::new();
+        for (k, &w) in words.iter().enumerate() {
+            if w & 0xFC00_0000 != 0x1400_0000 {
+                continue;
+            }
+            if k > 0 && words[k - 1] & 0xFF00_001F == 0xB500_0000 {
+                continue;
+            }
+            // The 26-bit offset in words, sign-extended.
+            let offset = ((w << 6) as i32) >> 6;
+            if offset < 0 {
+                regions.push(((k as i64 + offset as i64) as usize, k));
+            }
+        }
+        let crosses = |(a, b): (usize, usize), (c, d): (usize, usize)| a < c && c <= b && b < d;
+        (regions.iter())
+            .filter(|&&r| !regions.iter().any(|&o| crosses(o, r)))
+            .map(|&(start, end)| &words[start..=end])
+            .collect()
+    }
+
+    /// Whether `w` loads or stores a list element: `ldr` or `str` of an `x` or `d`
+    /// register with a register offset shifted by 3, or `ldrb` or `strb` with a register
+    /// offset.
+    fn is_element_access(w: u32) -> bool {
+        matches!(
+            w & 0xFFE0_FC00,
+            0xF860_7800 | 0xF820_7800 | 0xFC60_7800 | 0xFC20_7800 | 0x3860_6800 | 0x3820_6800
+        )
+    }
+
+    /// The loops of the code of `name` in `src` that read or write a list element, each
+    /// printed as assembler lines with its count of words.
+    fn element_loops(file: &str, src: &str, name: &str) -> Vec<Vec<u32>> {
+        let module = file.trim_end_matches(".rift");
+        let (ws, _) = Workspace::build(vec![(file.into(), src.into())], 1);
+        let f = ws.typed(ws.lookup(module, name).unwrap()).unwrap();
+        println!("{f}");
+        let g = generate(&[f], &[], false).expect("the function has machine code");
+        let words = &g.words[g.funcs[&(f.symbol, None)].word..];
+        let found: Vec<Vec<u32>> = loops(words)
+            .into_iter()
+            .filter(|l| l.iter().any(|&w| is_element_access(w)))
+            .map(|l| l.to_vec())
+            .collect();
+        for l in &found {
+            println!("// a loop of {module}.{name}: {} words", l.len());
+            for w in l {
+                println!("  .inst 0x{w:08x}");
+            }
+        }
+        found
+    }
+
+    /// The loops of `sieve` and a loop over `F64` lists read and write their lists inline:
+    /// no `bl` or `blr` runs between a loop's start and its jump back, and the runtime
+    /// calls are out of line, after the function's blocks. The loops are printed for
+    /// `clang -c` and `otool -tv`:
+    /// `cargo test --release --lib the_list_loops_of_sieve -- --nocapture`.
+    #[test]
+    fn the_list_loops_of_sieve_and_of_f64_lists_call_no_runtime_function_on_the_fast_path() {
+        let path = format!("{}/bench/lang/rift/sieve.rift", env!("CARGO_MANIFEST_DIR"));
+        let sieve = std::fs::read_to_string(&path).unwrap();
+        let advance = "module t
+
+function advance(xs: List<F64>, vs: List<F64>) -> List<F64> {
+  var out = xs
+  var i = 0
+  while i < list_length<F64>(out) {
+    out = list_set<F64>(out, i, out[i] + vs[i] * 0.01)
+    i = i + 1
+  }
+  return out
+}
+";
+
+        // The push loop, the outer loop, and the inner loop of `sieve`; the outer loop
+        // holds the inner one.
+        let found = element_loops("sieve.rift", &sieve, "main");
+        assert_eq!(found.len(), 3);
+        let found_advance = element_loops("t.rift", advance, "advance");
+        assert_eq!(found_advance.len(), 1);
+        for l in found.iter().chain(&found_advance) {
+            assert!(
+                !l.iter().any(|&w| is_bl(w)),
+                "a loop calls a function: {l:x?}"
+            );
+            // A debug build checks what the inline code found.
+            let calls = runtime_calls(l);
+            if cfg!(debug_assertions) {
+                assert!(calls.iter().all(|&c| c == "check_list"), "{calls:?}");
+            } else {
+                assert_eq!(calls, Vec::<&str>::new());
+                assert!(!l.iter().any(|&w| is_blr(w)), "a loop calls: {l:x?}");
+            }
+        }
+        // The inner loop of `sieve` is the shortest: one `strb` per element.
+        let inner = found.iter().min_by_key(|l| l.len()).unwrap();
+        assert_eq!(inner.iter().filter(|&&w| is_element_access(w)).count(), 1);
+        if !cfg!(debug_assertions) {
+            assert!(inner.len() <= 40, "{} words", inner.len());
+        }
+    }
+
+    /// `f(l, i, x)` of element kind `k`: reads element `i`, sets element `i` to `x`, and
+    /// pushes the element read; returns the list.
+    fn get_set_push(k: Kind) -> Func {
+        // v0 the list, v1 the index, v2 the number, v3 the element read, v4 the list
+        // after the set, v5 after the push.
+        one_block(
+            &[V, I, k, k, V, V],
+            3,
+            vec![
+                inst(
+                    Some(3),
+                    Op::ListGet {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(
+                    Some(4),
+                    Op::ListSet {
+                        list: Val(0),
+                        index: Val(1),
+                        value: Val(2),
+                    },
+                ),
+                inst(
+                    Some(5),
+                    Op::ListPush {
+                        list: Val(4),
+                        value: Val(3),
+                    },
+                ),
+            ],
+            5,
+        )
+    }
+
+    #[test]
+    fn a_list_of_values_that_holds_numbers_reaches_the_flat_instructions_through_the_runtime() {
+        // A list built from several elements may mix tags; it is stored as values. Every
+        // flat instruction finds another kind and calls the runtime, which reads and
+        // writes it as values.
+        let f = get_set_push(I);
+        let mixed = || Value::List(vec![Value::Int(7), Value::text("a")].into());
+        let r = run_graph(&[&f], vec![mixed(), Value::Int(0), Value::Int(9)], 1).unwrap();
+        assert_eq!(
+            r,
+            Value::List(vec![Value::Int(9), Value::text("a"), Value::Int(7)].into())
+        );
+        assert_eq!(r.as_list().kind(), crate::items::Kind::Values);
+        // `vm::list_set` and `vm::list_push`, which the typed interpreter calls, give the
+        // same.
+        let set = crate::vm::list_set(mixed(), 0, Value::Int(9)).unwrap();
+        assert_eq!(crate::vm::list_push(set, Value::Int(7)), r);
+        let stop = run_graph(&[&f], vec![mixed(), Value::Int(2), Value::Int(9)], 1).unwrap_err();
+        assert_eq!(stop.message, "index 2 is outside the list (length 2)");
+    }
+
+    #[test]
+    fn the_flat_instructions_write_in_place_only_a_list_with_one_reference_and_room() {
+        for (k, items, x, want) in [
+            (
+                I,
+                vec![Value::Int(1), Value::Int(-2)],
+                Value::Int(i64::MIN),
+                vec![Value::Int(i64::MIN), Value::Int(-2), Value::Int(1)],
+            ),
+            (
+                F,
+                vec![Value::F64(1.5), Value::F64(-0.0)],
+                Value::F64(f64::INFINITY),
+                vec![Value::F64(f64::INFINITY), Value::F64(-0.0), Value::F64(1.5)],
+            ),
+            (
+                B,
+                vec![Value::Bool(true), Value::Bool(false)],
+                Value::Bool(false),
+                vec![Value::Bool(false), Value::Bool(false), Value::Bool(true)],
+            ),
+        ] {
+            let f = get_set_push(k);
+            let word = crate::tir::run::word(&x);
+            let x = || crate::tir::run::value(k, word);
+            // One reference, full: the set is in place, and the push grows the list.
+            let one = Value::List(items.clone().into());
+            let r = run_graph(&[&f], vec![one, Value::Int(0), x()], 1).unwrap();
+            assert_eq!(
+                format!("{r:?}"),
+                format!("{:?}", Value::List(want.clone().into()))
+            );
+            // Two references: the set copies, and the other keeps its elements.
+            let kept = Value::List(items.clone().into());
+            let at = kept.as_list().as_ptr();
+            let r = run_graph(&[&f], vec![kept.clone(), Value::Int(0), x()], 1).unwrap();
+            assert_eq!(
+                format!("{r:?}"),
+                format!("{:?}", Value::List(want.clone().into()))
+            );
+            assert_ne!(r.as_list().as_ptr(), at);
+            assert_eq!(kept, Value::List(items.clone().into()));
+            // The result has room after its growth: a second run changes it in place.
+            let at = r.as_list().as_ptr();
+            let again = run_graph(&[&f], vec![r, Value::Int(2), x()], 1).unwrap();
+            assert_eq!(again.as_list().as_ptr(), at);
+            assert_eq!(again.as_list().len(), 4);
+            // Outside the list: the read stops first, and the list is dropped.
+            for i in [-1, 2, i64::MAX] {
+                let l = Value::List(items.clone().into());
+                let stop = run_graph(&[&f], vec![l, Value::Int(i), x()], 1).unwrap_err();
+                assert_eq!(
+                    stop.message,
+                    format!("index {i} is outside the list (length 2)")
+                );
+            }
+        }
+        // The empty list holds no allocation: every instruction takes the runtime path.
+        let f = get_set_push(I);
+        let stop = run_graph(
+            &[&f],
+            vec![
+                Value::List(Default::default()),
+                Value::Int(0),
+                Value::Int(1),
+            ],
+            1,
+        )
+        .unwrap_err();
+        assert_eq!(stop.message, "index 0 is outside the list (length 0)");
     }
 
     #[test]
