@@ -506,8 +506,22 @@ fn reach<'w>(
 /// compiler bug.
 fn check_calls(ws: &Workspace, f: &Func, lambdas: &[Func]) {
     for inst in f.blocks.iter().flat_map(|b| &b.insts) {
-        if let Op::CallExtern { func, args, .. } = &inst.op {
+        if let Op::CallExtern {
+            func,
+            args,
+            builtin,
+            borrows,
+            ..
+        } = &inst.op
+        {
             check_extern(ws, f, *func, args, inst.dst);
+            assert_eq!(
+                (*builtin, *borrows),
+                super::lower::extern_call(ws, *func),
+                "the typed form of `{}` names another built-in than `{}`, or passes borrowed other arguments than it only reads",
+                f.name,
+                ws.qualified_name(*func)
+            );
             continue;
         }
         if let Op::CallLambda { index, borrows, .. } = &inst.op {

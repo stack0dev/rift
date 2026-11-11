@@ -64,6 +64,7 @@ use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Rel};
 use crate::span::Span;
 use crate::value::Value;
+use crate::vm;
 
 /// The machine-level type of a value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -294,11 +295,17 @@ pub enum Op {
     /// Calls any other prelude function that the runtime implements, with the call's
     /// type arguments, through the function the bytecode's `CallExtern` uses. A function
     /// with effects goes to the run's host. A `Step` comes before it. Machine code runs
-    /// the built-ins in `CallBuiltin` itself, so they stay there.
+    /// the built-ins in `CallBuiltin` itself, so they stay there. `builtin` is the
+    /// built-in the runtime runs, whose row of `vm::BUILTINS` gives its parameters, or
+    /// `None` for a function with effects. The arguments at the positions of `borrows`,
+    /// the parameters the built-in only reads (`vm::Row::reads`), are passed without
+    /// being given up, as for `Call`; `qualify` checks that they are the row's.
     CallExtern {
         func: SymbolId,
         types: Box<[Ty]>,
         args: Vec<Val>,
+        builtin: Option<vm::Builtin>,
+        borrows: Borrows,
     },
     /// Defines a copy of `Func::values[index]`.
     ConstValue(u32),
@@ -774,13 +781,14 @@ impl Op {
                 f(*value, Take);
             }
             Op::Drop { a } | Op::Unbox { a, .. } => f(*a, Take),
-            Op::Call { args, borrows, .. } | Op::CallLambda { args, borrows, .. } => {
+            Op::Call { args, borrows, .. }
+            | Op::CallLambda { args, borrows, .. }
+            | Op::CallExtern { args, borrows, .. } => {
                 for (i, &a) in args.iter().enumerate() {
                     f(a, if borrows.has(i) { Borrow } else { Take });
                 }
             }
             Op::CallBuiltin { args, .. }
-            | Op::CallExtern { args, .. }
             | Op::MakeList { items: args }
             | Op::MakeRecord { fields: args }
             | Op::MakeVariant { values: args, .. }
@@ -914,13 +922,15 @@ impl Op {
     /// Whether the instruction may read a borrowed value at an operand it borrows (see the
     /// borrow rule): it reads each such operand and writes none, and keeps no reference to
     /// one. The reads of a part of a value, the reads of a list, the text and value
-    /// comparisons and `Concat`, and the calls, at the positions their callee borrows.
+    /// comparisons and `Concat`, and the calls, at the positions their callee borrows: a
+    /// function, a function value, or a built-in.
     pub fn reads_borrowed(&self) -> bool {
         matches!(
             self,
             Op::Borrow { .. }
                 | Op::Call { .. }
                 | Op::CallLambda { .. }
+                | Op::CallExtern { .. }
                 | Op::Index { .. }
                 | Op::ListLen { .. }
                 | Op::ListGet { .. }

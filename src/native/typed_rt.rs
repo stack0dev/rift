@@ -45,7 +45,7 @@ use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
 use crate::tir::{Builtin, Func, Kind};
 use crate::value::{Callee, Func as FuncValue, Key, Value, layout};
 use crate::vm::{
-    self, ErrorPath, Extern, MAX_FRAMES, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES, ValueTarget,
+    self, ErrorPath, Extern, MAX_FRAMES, Param, TRAP_INNER_FRAMES, TRAP_OUTER_FRAMES, ValueTarget,
 };
 
 /// A `Context` as machine code holds it: an opaque pointer.
@@ -652,6 +652,282 @@ unsafe extern "C" fn rt_extern(
         })
     };
     r.unwrap_or(1)
+}
+
+// The entries of built-ins (plan 073). Machine code calls each built-in that the
+// benchmarks or the examples call in a loop, and the rest of the text, list, map, and
+// integer built-ins, through an entry of its own instead of `rt_extern`: `x0` the context,
+// `x1` the site, then the arguments as `vm::BUILTINS` gives the parameters (an `I64` in
+// the next `x` register, an `F64` in the next `d` register, an owned value as the address
+// of its slot in the next `x` register), and for an owned result the address of its slot
+// in the next `x` register after them. An entry reads an argument the built-in only reads
+// (`Param::Read`) in its slot, which keeps it, and takes one the built-in takes
+// (`Param::Take`), which leaves `Unit` there. It calls the function of `vm` that
+// `vm::run_builtin` calls for the built-in, so the results and messages are the same in
+// every mode. It returns 0, or 1 when the program stops, after recording the error at the
+// site, or after a panic; a number or `Bool` result comes back in `x1` (`Out`).
+
+/// What a built-in's entry takes and gives, as the entry declares it, and its address.
+/// A test checks each against the built-in's row of `vm::BUILTINS`.
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub address: u64,
+    pub params: &'static [Param],
+    pub ret: Kind,
+    /// Read only by the test that checks it against the table.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fails: bool,
+}
+
+/// The Rust type an entry takes for a parameter of each kind.
+macro_rules! entry_type {
+    (int) => {
+        i64
+    };
+    (f64) => {
+        f64
+    };
+    (read) => {
+        SlotPtr
+    };
+    (take) => {
+        SlotPtr
+    };
+}
+
+/// What an entry passes the built-in's function for an argument of each kind. Only
+/// inside the `unsafe` block of an entry.
+macro_rules! entry_arg {
+    (int, $a:ident) => {
+        $a
+    };
+    (f64, $a:ident) => {
+        $a
+    };
+    (read, $a:ident) => {
+        $a.borrow()
+    };
+    (take, $a:ident) => {
+        $a.take()
+    };
+}
+
+macro_rules! entry_param {
+    (int) => {
+        Param::I64
+    };
+    (f64) => {
+        Param::F64
+    };
+    (read) => {
+        Param::Read
+    };
+    (take) => {
+        Param::Take
+    };
+}
+
+/// The result of a built-in's function as `Result`: `ok` for one that cannot fail, whose
+/// function returns the result itself, and `fails` for one whose function returns a
+/// `Result`.
+macro_rules! entry_result {
+    (ok, $e:expr) => {
+        Ok::<_, String>($e)
+    };
+    (fails, $e:expr) => {
+        $e
+    };
+}
+
+macro_rules! entry_fails {
+    (ok) => {
+        false
+    };
+    (fails) => {
+        true
+    };
+}
+
+/// Defines each entry: `Builtin => name(|context, site| arguments) -> result fails = the
+/// call of the built-in's function`, where the result is `value`, `int`, or `bool`, and
+/// `fails` is `ok` or `fails`. Also defines `entry`, which finds the entry of a built-in.
+macro_rules! entries {
+    ($(
+        $b:ident => $name:ident(|$cx:pat_param, $site:pat_param| $($arg:ident: $kind:ident),*)
+            -> $ret:ident $fails:ident = $body:expr;
+    )*) => {
+        $(entries!(@one $name(|$cx, $site| $($arg: $kind),*) -> $ret $fails = $body);)*
+
+        /// The entry of built-in `b`, or `None` for one that machine code calls through
+        /// `rt_extern` or runs inline.
+        pub fn entry(b: vm::Builtin) -> Option<Entry> {
+            Some(match b {
+                $(vm::Builtin::$b => Entry {
+                    address: $name as *const () as u64,
+                    params: &[$(entry_param!($kind)),*],
+                    ret: entries!(@kind $ret),
+                    fails: entry_fails!($fails),
+                },)*
+                _ => return None,
+            })
+        }
+    };
+    (@kind value) => { Kind::Value };
+    (@kind int) => { Kind::Int(IntKind::I64) };
+    (@kind bool) => { Kind::Bool };
+    (@one $name:ident(|$cx:pat_param, $site:pat_param| $($arg:ident: $kind:ident),*)
+        -> value $fails:ident = $body:expr) => {
+        unsafe extern "C" fn $name(
+            raw: *mut RawContext,
+            site: u64,
+            $($arg: entry_type!($kind),)*
+            out: SlotPtr,
+        ) -> u64 {
+            // SAFETY: the code passes the pointer it was entered with (see `RawContext`)
+            // and the slots of its frame that hold the arguments and the result, each a
+            // different slot but for two arguments that the built-in only reads (see
+            // `SlotPtr`): `tir::verify` checks that no argument the call takes is, or holds,
+            // one it passes borrowed, and each owned value has a slot of its own.
+            let r = unsafe {
+                with_context(raw, |cx| {
+                    $(let $arg = entry_arg!($kind, $arg);)*
+                    let $cx = &mut *cx;
+                    let $site = site;
+                    match entry_result!($fails, $body) {
+                        Ok(v) => {
+                            out.put(v);
+                            0
+                        }
+                        Err(message) => {
+                            cx.stop_at(site, message);
+                            1
+                        }
+                    }
+                })
+            };
+            r.unwrap_or(1)
+        }
+    };
+    (@one $name:ident(|$cx:pat_param, $site:pat_param| $($arg:ident: $kind:ident),*)
+        -> $ret:ident $fails:ident = $body:expr) => {
+        unsafe extern "C" fn $name(
+            raw: *mut RawContext,
+            site: u64,
+            $($arg: entry_type!($kind),)*
+        ) -> Out {
+            // SAFETY: as for an entry with an owned result, without the result's slot.
+            let r = unsafe {
+                with_context(raw, |cx| {
+                    $(let $arg = entry_arg!($kind, $arg);)*
+                    let $cx = &mut *cx;
+                    let $site = site;
+                    match entry_result!($fails, $body) {
+                        Ok(v) => Out {
+                            status: 0,
+                            value: v as u64,
+                        },
+                        Err(message) => {
+                            cx.stop_at(site, message);
+                            Out {
+                                status: 1,
+                                value: 0,
+                            }
+                        }
+                    }
+                })
+            };
+            r.unwrap_or(Out {
+                status: 1,
+                value: 0,
+            })
+        }
+    };
+}
+
+/// The type arguments of the built-in call at `site`.
+fn call_types<'a>(cx: &Context<'a>, site: u64) -> &'a [Ty] {
+    match &cx.rust.tables.site(site).kind {
+        SiteKind::Extern { types, .. } => types,
+        other => unreachable!("site {site} is {other:?}, not a built-in call"),
+    }
+}
+
+entries! {
+    TextOfInt => rt_text_of_int(|_, _| n: int) -> value ok = vm::text_of_int(n);
+    TextLength => rt_text_length(|_, _| s: read) -> int ok = vm::text_length(s);
+    TextSlice => rt_text_slice(|_, _| s: read, start: int, end: int) -> value fails =
+        vm::text_slice(s, start, end);
+    TextFind => rt_text_find(|_, _| s: read, part: read) -> value ok = vm::text_find(s, part);
+    TextContains => rt_text_contains(|_, _| s: read, part: read) -> bool ok =
+        vm::text_contains(s, part);
+    TextStartsWith => rt_text_starts_with(|_, _| s: read, prefix: read) -> bool ok =
+        vm::text_starts_with(s, prefix);
+    TextEndsWith => rt_text_ends_with(|_, _| s: read, suffix: read) -> bool ok =
+        vm::text_ends_with(s, suffix);
+    TextSplit => rt_text_split(|_, _| s: read, separator: read) -> value fails =
+        vm::text_split(s, separator);
+    TextJoin => rt_text_join(|_, _| parts: read, separator: read) -> value ok =
+        vm::text_join(parts, separator);
+    TextTrim => rt_text_trim(|_, _| s: read) -> value ok = vm::text_trim(s);
+    TextReplace => rt_text_replace(|_, _| s: read, from: read, to: read) -> value fails =
+        vm::text_replace(s, from, to);
+    TextUpper => rt_text_upper(|_, _| s: read) -> value ok = vm::text_upper(s);
+    TextLower => rt_text_lower(|_, _| s: read) -> value ok = vm::text_lower(s);
+    TextChars => rt_text_chars(|_, _| s: read) -> value ok = vm::text_chars(s);
+    TextCodes => rt_text_codes(|_, _| s: read) -> value ok = vm::text_codes(s);
+    TextOfCodes => rt_text_of_codes(|_, _| codes: read) -> value fails = vm::text_of_codes(codes);
+    IntOfText => rt_int_of_text(|_, _| s: read) -> value ok = vm::int_of_text(s);
+    F64OfText => rt_f64_of_text(|_, _| s: read) -> value ok = vm::f64_of_text(s);
+    TextOfF64 => rt_text_of_f64(|_, _| x: f64) -> value ok = vm::text_of_f64(x);
+    TextOfF64Fixed => rt_text_of_f64_fixed(|_, _| x: f64, decimals: int) -> value fails =
+        vm::text_of_f64_fixed(x, decimals);
+    IntAddChecked => rt_int_add_checked(|_, _| a: int, b: int) -> value ok =
+        vm::int_add_checked(a, b);
+    IntSubChecked => rt_int_sub_checked(|_, _| a: int, b: int) -> value ok =
+        vm::int_sub_checked(a, b);
+    IntMulChecked => rt_int_mul_checked(|_, _| a: int, b: int) -> value ok =
+        vm::int_mul_checked(a, b);
+    IntDivChecked => rt_int_div_checked(|_, _| a: int, b: int) -> value ok =
+        vm::int_div_checked(a, b);
+    IntRemChecked => rt_int_rem_checked(|_, _| a: int, b: int) -> value ok =
+        vm::int_rem_checked(a, b);
+    ListSlice => rt_list_slice(|_, _| items: read, start: int, end: int) -> value fails =
+        vm::list_slice(items, start, end);
+    ListSort => rt_list_sort(|cx, site| items: take) -> value ok = {
+        let elem = call_types(cx, site)
+            .first()
+            .expect("the checker records list_sort's type");
+        vm::list_sort(cx.rust.ws, elem, items)
+    };
+    ListSortByKeys => rt_list_sort_by_keys(|cx, site| items: read, keys: read) -> value fails = {
+        let key = call_types(cx, site)
+            .get(1)
+            .expect("the checker records list_sort_by_keys's types");
+        vm::list_sort_by_keys(cx.rust.ws, key, items, keys)
+    };
+    ListContains => rt_list_contains(|_, _| items: read, item: read) -> bool ok =
+        vm::list_contains(items, item);
+    ListIndexOf => rt_list_index_of(|_, _| items: read, item: read) -> value ok =
+        vm::list_index_of(items, item);
+    ListReverse => rt_list_reverse(|_, _| items: take) -> value ok = vm::list_reverse(items);
+    ListInsert => rt_list_insert(|_, _| items: take, index: int, item: take) -> value fails =
+        vm::list_insert(items, index, item);
+    ListRemove => rt_list_remove(|_, _| items: take, index: int) -> value fails =
+        vm::list_remove(items, index);
+    ListRange => rt_list_range(|_, _| start: int, end: int) -> value fails =
+        vm::list_range(start, end);
+    ListConcat => rt_list_concat(|_, _| first: take, second: read) -> value ok =
+        vm::list_concat(first, second);
+    MapEmpty => rt_map_empty(|_, _|) -> value ok = vm::map_empty();
+    MapSize => rt_map_size(|_, _| map: read) -> int ok = vm::map_size(map);
+    MapGet => rt_map_get(|_, _| map: read, key: read) -> value ok = vm::map_get(map, key);
+    MapHas => rt_map_has(|_, _| map: read, key: read) -> bool ok = vm::map_has(map, key);
+    MapSet => rt_map_set(|_, _| map: take, key: take, value: take) -> value ok =
+        vm::map_set(map, key, value);
+    MapRemove => rt_map_remove(|_, _| map: take, key: take) -> value ok =
+        vm::map_remove(map, key);
+    MapKeys => rt_map_keys(|_, _| map: read) -> value ok = vm::map_keys(map);
+    MapValues => rt_map_values(|_, _| map: read) -> value ok = vm::map_values(map);
 }
 
 /// Takes the `count` values out of the slots from `items` and writes the list of them to
@@ -1810,6 +2086,44 @@ mod tests {
     use crate::native::mem::ExecMem;
     use crate::native::typed::stub;
     use crate::store::Workspace;
+
+    /// Each entry takes and gives what the built-in's row of `vm::BUILTINS` says, and
+    /// fails only where the row says it can. The built-ins without one are those machine
+    /// code runs as instructions (`ListLen`, `ListSet`, `ListPush`, `CallBuiltin`), and the
+    /// two JSON built-ins, which the benchmarks and examples call once per run.
+    #[test]
+    fn each_entry_takes_and_gives_what_its_row_of_the_table_says() {
+        let mut without = Vec::new();
+        for row in vm::BUILTINS {
+            let vm::Runs::Rust(b) = row.runs else {
+                continue;
+            };
+            let Some(e) = entry(b) else {
+                without.push(row.name);
+                continue;
+            };
+            assert_eq!(e.params, row.params, "{}", row.name);
+            assert_eq!(e.ret, row.ret, "{}", row.name);
+            assert_eq!(e.fails, row.fails, "{}", row.name);
+        }
+        assert_eq!(
+            without,
+            [
+                "f64_round",
+                "f64_floor",
+                "f64_ceil",
+                "f64_abs",
+                "f64_sqrt",
+                "f64_of_int",
+                "int_of_f64",
+                "list_length",
+                "list_push",
+                "list_set",
+                "json_parse",
+                "json_text",
+            ]
+        );
+    }
 
     /// An empty workspace and a host that writes nowhere, for code that calls no
     /// built-in.

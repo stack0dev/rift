@@ -441,7 +441,7 @@ function reads(s: Text, words: List<Text>, m: Map<Text, I64>, n: I64) -> I64 {
   var i = 0
   while i < n {
     total = total + text_length(s) + map_get_or<Text, I64>(m, s, 1) + map_size<Text, I64>(m)
-    if text_contains(s, "b") && list_contains<Text>(words, s) && map_has<Text, I64>(m, s) {
+    if text_contains(s, s) && list_contains<Text>(words, s) && map_has<Text, I64>(m, s) {
       total = total + 1
     }
     i = i + 1

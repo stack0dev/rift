@@ -8,12 +8,14 @@
 //! - an operand that an instruction of `Op::reads_borrowed` borrows (`Use::Borrow`): a
 //!   read of a part, of a list, a comparison, or `Concat`;
 //! - an argument of `Op::Call` of a function with a body, or of `Op::CallLambda` of a
-//!   function value of the same definition, at a position the callee borrows.
+//!   function value of the same definition, at a position the callee borrows;
+//! - an argument of `Op::CallExtern` at a position the built-in only reads
+//!   (`vm::Row::reads`), which is a read of the first kind.
 //!
 //! Any other use takes `p` (`Taken`): a return or a jump argument, a value stored in a
 //! list, record, case, or map, a capture of a function value that is made, an update in
-//! place, an argument where the callee takes it (a prelude function the runtime
-//! implements, a function value, or a parameter the callee takes), and every other use
+//! place, an argument where the callee takes it (a parameter of a prelude function that
+//! the function takes, a function value, or a parameter the callee takes), and every other use
 //! (`Unbox`, `ErrMade`, `ErrPassed`). A parameter at position 64 or above, and every
 //! parameter of a form without code, is taken. Number parameters are not owned values and
 //! have no answer.
@@ -56,8 +58,8 @@ pub enum Taken {
     Captured,
     /// Updated in place, or given to an instruction that may change it.
     Updated,
-    /// Passed where the callee takes it: to a prelude function the runtime implements,
-    /// to a function value, or at a position the callee takes.
+    /// Passed where the callee takes it: to a prelude function at a position it takes, to
+    /// a function value, or at a position the callee takes.
     PassedOn,
     /// Any other use, and a parameter at position 64 or above or of a form without code.
     Other,

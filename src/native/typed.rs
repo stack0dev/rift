@@ -96,7 +96,7 @@ use super::typed_rt::{
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
-use crate::tir::{Builtin, Const, End, Func, Inst, Kind, Op, Part, Target, Val};
+use crate::tir::{Borrows, Builtin, Const, End, Func, Inst, Kind, Op, Part, Target, Val};
 use crate::value::{Value, layout};
 use crate::vm::{self, MAX_FRAMES};
 
@@ -2196,16 +2196,7 @@ impl<'g> FnGen<'g> {
             }
             Op::Dup { a } => {
                 let (from, to) = (self.owned(*a), self.owned(out()));
-                self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(from)]);
-                let slow = self.a.label();
-                self.load_byte(T3, from + layout::TAG as u32);
-                self.a.ldr_x(T1, SP, from / 8 + TAG_WORD);
-                self.a.ldr_x(T2, SP, from / 8 + PAYLOAD_WORD);
-                self.count_up(slow);
-                self.a.str_x(T1, SP, to / 8 + TAG_WORD);
-                self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
-                let args = vec![Arg::Slot(from), Arg::Slot(to)];
-                self.slow_call(slow, typed_rt::dup_address(), args);
+                self.dup_value(from, to);
             }
             Op::Drop { a } => {
                 let at = self.owned(*a);
@@ -2222,13 +2213,22 @@ impl<'g> FnGen<'g> {
                 self.address(X(2), to);
                 self.call_status(typed_rt::const_address());
             }
-            Op::CallExtern { func, types, args } => {
+            Op::CallExtern {
+                func,
+                types,
+                args,
+                builtin,
+                borrows,
+            } => {
                 let kind = SiteKind::Extern {
                     func: *func,
                     types: types.clone(),
                 };
                 let site = self.site(span, kind);
-                self.call_extern(site, args, out());
+                match builtin.and_then(typed_rt::entry) {
+                    Some(entry) => self.call_entry(site, entry, args, out()),
+                    None => self.call_extern(site, args, *borrows, out()),
+                }
             }
             Op::MakeList { items } => {
                 self.fill_area(items);
@@ -3316,22 +3316,99 @@ impl<'g> FnGen<'g> {
     /// Puts `values` in the argument area, in order: each owned value moves there, and
     /// each number, `Bool`, and `Unit` is boxed there.
     fn fill_area(&mut self, values: &[Val]) {
+        self.fill_area_lent(values, Borrows::NONE);
+    }
+
+    /// `fill_area`, with a copy of each value at a position of `lent`, which its place
+    /// keeps: a reference is added to it, as `Dup` adds one.
+    fn fill_area_lent(&mut self, values: &[Val], lent: Borrows) {
         for (i, &v) in values.iter().enumerate() {
             let at = self.frame.slot(i as u32);
             if self.f.kind(v) == Kind::Value {
                 let from = self.owned(v);
-                self.take_value((SP, from), (SP, at));
+                if lent.has(i) {
+                    self.dup_value(from, at);
+                } else {
+                    self.take_value((SP, from), (SP, at));
+                }
             } else {
                 self.box_value(v, at);
             }
         }
     }
 
-    /// A built-in call at `site` with `args` that defines `v`. A result the form holds as
-    /// a number comes back as a `Value` in the area's first slot, which the call has
+    /// Writes a second reference to the value in the slot at `sp + from` to the slot at
+    /// `sp + to`: the count changes inline (`count_up`), and a map or a function value goes
+    /// to `rt_dup`.
+    fn dup_value(&mut self, from: u32, to: u32) {
+        self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(from)]);
+        let slow = self.a.label();
+        self.load_byte(T3, from + layout::TAG as u32);
+        self.a.ldr_x(T1, SP, from / 8 + TAG_WORD);
+        self.a.ldr_x(T2, SP, from / 8 + PAYLOAD_WORD);
+        self.count_up(slow);
+        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+        self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
+        let args = vec![Arg::Slot(from), Arg::Slot(to)];
+        self.slow_call(slow, typed_rt::dup_address(), args);
+    }
+
+    /// A call at `site` of the built-in whose entry is `entry` (see the entries in
+    /// `typed_rt`), with `args`, that defines `v`: the context in `x0` and the site in
+    /// `x1`, then each argument where the calling convention puts the next one, a number
+    /// in a register and an owned value as the address of its slot, which the built-in
+    /// reads there or takes, and an owned result's slot after them. A number or `Bool`
+    /// result comes back in `x1`.
+    fn call_entry(&mut self, site: u64, entry: typed_rt::Entry, args: &[Val], v: Val) {
+        debug_assert!(
+            args.len() == entry.params.len()
+                && (args.iter().zip(entry.params)).all(|(&a, p)| match p {
+                    vm::Param::I64 => self.f.kind(a) == Kind::Int(IntKind::I64),
+                    vm::Param::F64 => self.f.kind(a) == Kind::F64,
+                    vm::Param::Read | vm::Param::Take => self.f.kind(a) == Kind::Value,
+                }),
+            "the arguments of a built-in call do not match its entry"
+        );
+        let mut kinds = vec![Kind::Int(IntKind::I64); 2];
+        kinds.extend(args.iter().map(|&a| self.f.kind(a)));
+        let regs = arg_regs(&kinds);
+        let mut moves = Vec::new();
+        let mut addresses = Vec::new();
+        for (&a, &reg) in args.iter().zip(&regs[2..]) {
+            match (reg, self.loc(a)) {
+                (Some(Loc::X(r)), Some(Loc::Owned(_) | Loc::Borrowed(_))) => {
+                    addresses.push((X(r), self.owned(a)));
+                }
+                (Some(reg), Some(place)) => moves.push((place, reg)),
+                other => unreachable!("a built-in's argument {a} is at {other:?}"),
+            }
+        }
+        regs::emit_all(self.a, &moves);
+        // After the moves, which may read the registers these write.
+        for (r, at) in addresses {
+            self.address(r, at);
+        }
+        if entry.ret == Kind::Value {
+            let next = regs.iter().filter(|r| matches!(r, Some(Loc::X(_)))).count();
+            let to = self.owned(v);
+            self.address(X(next as u8), to);
+        }
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        self.call_status(entry.address);
+        if entry.ret != Kind::Value {
+            self.write_x(v, X(1));
+        }
+    }
+
+    /// A call at `site` of a prelude function through `rt_extern`, with `args`, that
+    /// defines `v`: a function with effects, or a built-in without an entry of its own.
+    /// The arguments at the positions of `lent`, which the built-in only reads, are copied
+    /// to the area, and `rt_extern` gives the copies up. A result the form holds as a
+    /// number comes back as a `Value` in the area's first slot, which the call has
     /// emptied, and is unboxed from there.
-    fn call_extern(&mut self, site: u64, args: &[Val], v: Val) {
-        self.fill_area(args);
+    fn call_extern(&mut self, site: u64, args: &[Val], lent: Borrows, v: Val) {
+        self.fill_area_lent(args, lent);
         let kind = self.f.kind(v);
         let to = match kind {
             Kind::Value => self.owned(v),
@@ -3784,12 +3861,22 @@ function fib(n: I64) -> I64 {
         w & 0xFFFF_FC1F == 0xD63F_0000
     }
 
+    /// The address of each built-in's entry, with the built-in's name.
+    fn entry_names() -> Vec<(u64, &'static str)> {
+        (vm::BUILTINS.iter())
+            .filter_map(|row| match row.runs {
+                vm::Runs::Rust(b) => typed_rt::entry(b).map(|e| (e.address, row.name)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// `words` with each `movz` and `movk` run into `TARGET` written as the name of the
     /// runtime function whose address it loads, so that two builds and two processes
     /// print the same text for the same code.
     fn named_words(words: &[u32]) -> Vec<String> {
         use typed_rt::*;
-        let names: [(u64, &str); 41] = [
+        let names = [
             (check_borrow_address(), "check_borrow"),
             (check_lent_address(), "check_lent"),
             (borrow_index_address(), "borrow_index"),
@@ -3832,6 +3919,7 @@ function fib(n: I64) -> I64 {
             (map_take_at_address(), "map_take_at"),
             (map_put_at_address(), "map_put_at"),
         ];
+        let names: Vec<(u64, &str)> = names.into_iter().chain(entry_names()).collect();
         let is_mov = |w: u32| {
             w & 31 == TARGET.0 as u32 && matches!(w & 0xFF80_0000, 0xD280_0000 | 0xF280_0000)
         };
@@ -4015,7 +4103,7 @@ function fib(n: I64) -> I64 {
     /// `mov` to `TARGET` is the call of a value entry.
     fn runtime_calls(words: &[u32]) -> Vec<&'static str> {
         use typed_rt::*;
-        let names: [(u64, &str); 41] = [
+        let names = [
             (check_borrow_address(), "check_borrow"),
             (check_lent_address(), "check_lent"),
             (borrow_index_address(), "borrow_index"),
@@ -4058,6 +4146,7 @@ function fib(n: I64) -> I64 {
             (err_made_address(), "err_made"),
             (err_passed_address(), "err_passed"),
         ];
+        let names: Vec<(u64, &str)> = names.into_iter().chain(entry_names()).collect();
         let mut target = 0u64;
         let mut out = Vec::new();
         for &w in words {
@@ -4376,6 +4465,53 @@ function calls(p: P, n: I64) -> I64 {
         assert_eq!(found.len(), 1);
         let l = found[0];
         assert_eq!(l.iter().filter(|&&w| is_bl(w)).count(), 2, "{l:x?}");
+        assert_eq!(l.iter().filter(|&&w| is_ldadd(w)).count(), 0, "{l:x?}");
+        assert_eq!(l.iter().filter(|&&w| is_ldxr(w)).count(), 0, "{l:x?}");
+    }
+
+    /// A loop that passes its parameters to built-ins that only read them calls each
+    /// built-in's entry with the addresses of the parameters' slots, and adds no
+    /// reference and gives none up (plan 073).
+    #[test]
+    fn a_loop_of_reading_built_ins_calls_their_entries_and_changes_no_count() {
+        let src = "module t
+
+function reads(s: Text, words: List<Text>, m: Map<Text, I64>, n: I64) -> I64 {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + text_length(s) + map_size<Text, I64>(m)
+    if text_contains(s, s) && list_contains<Text>(words, s) && map_has<Text, I64>(m, s) {
+      total = total + 1
+    }
+    i = i + 1
+  }
+  return total
+}
+";
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), src.into())], 1);
+        let reads = ws.lookup("t", "reads").unwrap();
+        let f = ws.typed(reads).unwrap();
+        assert_eq!(f.borrows.len(), 3, "{f}");
+        let g = generate(&[f], &[], false).expect("`reads` has machine code");
+        let words = &g.words[g.funcs[&(reads, None)].word..];
+        let found = loops(words);
+        assert_eq!(found.len(), 1);
+        let l = found[0];
+        let calls: Vec<&str> = (runtime_calls(l).into_iter())
+            .filter(|c| !c.starts_with("check_"))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "text_length",
+                "map_size",
+                "text_contains",
+                "list_contains",
+                "map_has"
+            ],
+            "{l:x?}"
+        );
         assert_eq!(l.iter().filter(|&&w| is_ldadd(w)).count(), 0, "{l:x?}");
         assert_eq!(l.iter().filter(|&&w| is_ldxr(w)).count(), 0, "{l:x?}");
     }

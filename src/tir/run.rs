@@ -275,13 +275,19 @@ struct ValueSite {
     dst: u32,
 }
 
-/// A call of a prelude function through `vm::call_extern`.
+/// The most parameters a built-in has (`vm::BUILTINS`).
+const MAX_BUILTIN_ARGS: usize = 3;
+
+/// A call of a prelude function: a built-in through `vm::run_builtin`, or a function with
+/// effects through `vm::call_extern`.
 struct ExternSite {
     func: SymbolId,
     kind: Extern,
     types: Box<[Ty]>,
     /// Each argument and its kind.
     args: Vec<(Place, Kind)>,
+    /// The arguments passed borrowed: the parameters the built-in only reads.
+    lent: super::Borrows,
     dst: Place,
     dst_kind: Kind,
 }
@@ -1338,11 +1344,14 @@ fn translate<'f>(
                     func: callee,
                     types,
                     args,
+                    borrows,
+                    ..
                 } => {
                     code.externs.push(ExternSite {
                         func: *callee,
                         kind: vm::resolve_extern(ws, *callee),
                         types: types.clone(),
+                        lent: *borrows,
                         args: args
                             .iter()
                             .map(|a| (places[a.0 as usize], func.kind(*a)))
@@ -2101,22 +2110,51 @@ fn run<'w>(
             }
             Ins::CallExtern(site) => {
                 let site = &code.externs[site as usize];
-                let args = &mut st.extern_args;
-                for &(p, kind) in &site.args {
-                    args.push(match p {
-                        Place::Word(i) => value(kind, st.words[wb + i as usize]),
-                        Place::Owned(i) => take(&mut st.owned, ob + i as usize),
-                    });
-                }
-                let r = vm::call_extern(
-                    env.ws,
-                    site.func,
-                    site.kind,
-                    args,
-                    &site.types,
-                    &mut *env.host,
-                );
-                args.clear();
+                let r = if let Extern::Builtin(b) = site.kind {
+                    // The arguments the built-in takes move out of their slots first; then
+                    // the ones it only reads are read where they are, without a copy.
+                    let mut args: [Cow<'_, Value>; MAX_BUILTIN_ARGS] =
+                        std::array::from_fn(|_| Cow::Owned(Value::Unit));
+                    for (i, &(p, kind)) in site.args.iter().enumerate() {
+                        if site.lent.has(i) {
+                            continue;
+                        }
+                        args[i] = Cow::Owned(match p {
+                            Place::Word(i) => value(kind, st.words[wb + i as usize]),
+                            Place::Owned(i) => take(&mut st.owned, ob + i as usize),
+                        });
+                    }
+                    for (i, &(p, _)) in site.args.iter().enumerate() {
+                        if let (true, Place::Owned(a)) = (site.lent.has(i), p) {
+                            args[i] = read!(a);
+                        }
+                    }
+                    let r = vm::run_builtin(env.ws, b, &mut args[..site.args.len()], &site.types);
+                    debug_assert!(
+                        r.is_ok() || b.row().fails,
+                        "{b:?} failed, but its row of the table says it cannot"
+                    );
+                    debug_assert_eq!(site.dst_kind, b.row().ret, "{b:?}");
+                    r
+                } else {
+                    let args = &mut st.extern_args;
+                    for &(p, kind) in &site.args {
+                        args.push(match p {
+                            Place::Word(i) => value(kind, st.words[wb + i as usize]),
+                            Place::Owned(i) => take(&mut st.owned, ob + i as usize),
+                        });
+                    }
+                    let r = vm::call_extern(
+                        env.ws,
+                        site.func,
+                        site.kind,
+                        args,
+                        &site.types,
+                        &mut *env.host,
+                    );
+                    args.clear();
+                    r
+                };
                 let r = check!(r);
                 match site.dst {
                     Place::Word(d) => {

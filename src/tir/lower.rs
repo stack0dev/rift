@@ -55,6 +55,7 @@ use crate::compile::{Arith, CallKind, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
+use crate::vm;
 
 /// Builds the form of function or law `id`, with the forms of its function values, as
 /// lowering makes it before the parameters it borrows are known: no call passes an
@@ -444,6 +445,17 @@ pub(super) fn kind_of(ws: &Workspace, t: &Ty) -> Option<Kind> {
         }
         t if owned_type(ws, t) => Some(Kind::Value),
         _ => None,
+    }
+}
+
+/// The built-in a call of the prelude function `func` runs, or `None` for a function
+/// with effects, and the arguments the call passes borrowed: the parameters the built-in
+/// only reads (`vm::Row::reads`). A function with effects takes each of its arguments, as
+/// the host keeps them for the trace.
+pub(super) fn extern_call(ws: &Workspace, func: SymbolId) -> (Option<vm::Builtin>, Borrows) {
+    match vm::resolve_extern(ws, func) {
+        vm::Extern::Builtin(b) => (Some(b), b.row().reads()),
+        vm::Extern::Effect | vm::Extern::Missing => (None, Borrows::NONE),
     }
 }
 
@@ -2234,10 +2246,13 @@ impl<'a> Lowerer<'a> {
                 name: self.ws.qualified_name(func).into(),
             });
         }
+        let (builtin, borrows) = extern_call(self.ws, func);
         let op = Op::CallExtern {
             func,
             types,
             args: vals,
+            builtin,
+            borrows,
         };
         match sig.ret {
             Ty::Param(_) => {
@@ -2382,10 +2397,13 @@ impl<'a> Lowerer<'a> {
                 name: self.ws.qualified_name(func).into(),
             });
         }
+        let (builtin, borrows) = extern_call(self.ws, func);
         let op = Op::CallExtern {
             func,
             types: Box::default(),
             args,
+            builtin,
+            borrows,
         };
         self.value(op, Kind::Value, span)
     }

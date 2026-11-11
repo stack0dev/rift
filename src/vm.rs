@@ -376,7 +376,7 @@ fn set_f64(slot: &mut Value, v: f64) {
 /// The prelude functions the runtime implements, found once by name so a call
 /// does not compare names. `BUILTINS` describes each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Builtin {
+pub enum Builtin {
     TextOfInt,
     TextLength,
     TextSlice,

@@ -24,8 +24,9 @@
 //!   borrowed value's last use. `borrow` made it only where that adds no `Dup`.
 //! - A parameter the function borrows (`Func::borrows`) is neither copied nor dropped
 //!   either: its caller owns it. A value borrowed from it has no root the frame owns.
-//! - An argument at a position a call borrows (`Op::Call::borrows`) is a borrow of the
-//!   value, so the caller still owns it after the call and gives it up later.
+//! - An argument at a position a call borrows (`Op::Call::borrows`, and
+//!   `Op::CallExtern::borrows` for a built-in) is a borrow of the value, so the caller
+//!   still owns it after the call and gives it up later.
 
 use super::live::liveness_with_roots;
 use super::{Block, BlockId, End, Func, Inst, Kind, Op, Target, Use, Val, Values};
@@ -356,14 +357,15 @@ fn new_val(func: &mut Func) -> Val {
 fn replace_take(op: &mut Op, v: Val, copy: Val) {
     let slot = match op {
         Op::Drop { a } | Op::Unbox { a, .. } => Some(a),
-        Op::Call { args, borrows, .. } | Op::CallLambda { args, borrows, .. } => {
+        Op::Call { args, borrows, .. }
+        | Op::CallLambda { args, borrows, .. }
+        | Op::CallExtern { args, borrows, .. } => {
             let b = *borrows;
             (args.iter_mut().enumerate())
                 .find(|(i, a)| **a == v && !b.has(*i))
                 .map(|(_, a)| a)
         }
         Op::CallBuiltin { args, .. }
-        | Op::CallExtern { args, .. }
         | Op::MakeList { items: args }
         | Op::MakeRecord { fields: args }
         | Op::MakeVariant { values: args, .. } => args.iter_mut().find(|a| **a == v),

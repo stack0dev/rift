@@ -475,8 +475,10 @@ fn a_stop_between_a_borrowed_read_and_its_last_use_agrees_and_leaks_nothing() {
         let ws = workspace(&[("t.rift", src)]);
         let o = agree_in_every_mode(&ws, None, src);
         assert!(o.result.is_err(), "{src}");
+        // `a`, `b`, and in `STOPS` also `a.t`, which `text_length` only reads (plan 073).
+        let want = if src == STOPS { 3 } else { 2 };
         let (b, _, form) = reads_of(&ws, "pick");
-        assert_eq!(b, 2, "{form}");
+        assert_eq!(b, want, "{form}");
         for mode in MODES {
             no_leak(&ws, mode, None, src);
             for limit in 1..=120 {
