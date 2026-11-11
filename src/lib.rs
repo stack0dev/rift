@@ -16,6 +16,7 @@ pub mod exhaust;
 pub mod format;
 pub mod fsafe;
 pub mod r#gen;
+pub mod hash;
 pub mod host;
 pub mod items;
 pub mod json;
