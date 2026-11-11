@@ -29,6 +29,27 @@ use crate::tools;
 /// The request that stops the daemon.
 pub const SHUTDOWN: &str = "$shutdown";
 
+/// The exit status of `rift daemon` when another daemon serves the project or opened it
+/// while this one waited. A client that started this daemon waits for that one.
+pub const ANOTHER_DAEMON: u8 = 3;
+
+/// How long a new daemon waits for `.rift/lock`.
+const LOCK_WAIT: Duration = Duration::from_secs(30);
+
+/// Why `serve` returned.
+#[derive(Debug)]
+pub enum ServeError {
+    /// Another daemon serves the project, or opened it while this one waited.
+    Another(String),
+    Failed(String),
+}
+
+impl From<String> for ServeError {
+    fn from(e: String) -> ServeError {
+        ServeError::Failed(e)
+    }
+}
+
 /// The longest socket path Rift uses. Unix socket paths are limited to 104 bytes on
 /// macOS and 108 on Linux, including the final zero byte.
 const MAX_SOCKET_PATH: usize = 100;
@@ -200,17 +221,55 @@ fn lock(p: &Mutex<Project>) -> std::sync::MutexGuard<'_, Project> {
     p.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether a daemon answers at `path`.
+fn answers(path: &Path) -> bool {
+    path.exists() && UnixStream::connect(path).is_ok()
+}
+
 /// Runs the daemon until it is stopped or has had no client for `idle`.
-pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> {
+///
+/// A daemon that stops removes its socket before it lets `.rift/lock` go (`stop_daemon`),
+/// so a client can find no socket while the lock is still held. A daemon started then
+/// waits for the lock, up to `LOCK_WAIT`. It gives up when a daemon answers on the
+/// socket, or when the lock passed to another process while it waited: that process
+/// is a daemon that started at the same time, and the clients connect to it.
+pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), ServeError> {
     let root = canonical(root)?;
     let path = socket_path(&root)?;
-    if path.exists() && UnixStream::connect(&path).is_ok() {
-        return Err(format!(
+    let running = || {
+        ServeError::Another(format!(
             "a daemon is already running for {}",
             root.display()
-        ));
+        ))
+    };
+    if answers(&path) {
+        return Err(running());
     }
-    let project = Project::load(&root, threads)?;
+    let deadline = Instant::now() + LOCK_WAIT;
+    let mut answered = false;
+    let mut said = false;
+    let loaded = Project::load_waiting(&root, threads, || {
+        if !said {
+            said = true;
+            // Standard error may be closed; the wait goes on either way.
+            let _ = writeln!(
+                std::io::stderr(),
+                "rift: waiting for `.rift/lock`, which another Rift process holds"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        answered = answers(&path);
+        !answered && Instant::now() < deadline
+    });
+    if answered {
+        return Err(running());
+    }
+    let Some(project) = loaded? else {
+        return Err(ServeError::Another(format!(
+            "another daemon opened {} while this one waited for `.rift/lock`",
+            root.display()
+        )));
+    };
     // The project lock proves no other daemon serves this project, so a socket file
     // here is left over from a daemon that died.
     if path.exists() {
@@ -241,7 +300,7 @@ pub fn serve(root: &Path, threads: usize, idle: Duration) -> Result<(), String> 
                 let _ = lock(&shared).save();
                 let quiet = last_seen.lock().map_or(Duration::ZERO, |t| t.elapsed());
                 if clients.load(Ordering::SeqCst) == 0 && quiet >= idle {
-                    stop_daemon(&shared, &path);
+                    stop_daemon(&shared, &path, || {});
                 }
             }
         });
@@ -297,10 +356,18 @@ pub fn stop_group_after(limit: Duration, last_words: impl FnOnce() -> String + S
     });
 }
 
-/// Saves revisions, removes the socket, and exits.
-fn stop_daemon(shared: &Mutex<Project>, path: &Path) -> ! {
-    let _ = lock(shared).save();
+/// Stops the daemon. It removes the socket, so no new client connects; waits for the
+/// request that runs to end; saves; lets `.rift/lock` go; runs `last` (the answer to
+/// `$shutdown`); and exits. The socket goes before the lock: a new daemon takes the lock
+/// before it removes a socket and binds its own, so the other order could remove the
+/// new daemon's socket. A new daemon that finds the lock held waits for it (`serve`).
+/// The project stays under its mutex until the process exits, so nothing in this
+/// process writes it after the lock is gone.
+fn stop_daemon(shared: &Mutex<Project>, path: &Path, last: impl FnOnce()) -> ! {
     let _ = fs::remove_file(path);
+    let mut project = lock(shared);
+    let _ = project.close();
+    last();
     std::process::exit(0);
 }
 
@@ -338,7 +405,7 @@ fn locked<T>(
                 // Standard error may be closed; the daemon stops either way.
                 let _ = writeln!(std::io::stderr(), "rift: cannot reopen the project: {e}");
                 drop(project);
-                stop_daemon(shared, path);
+                stop_daemon(shared, path, || {});
             }
             Err(format!(
                 "internal error in `{tool}`; the project was reloaded from disk"
@@ -511,11 +578,37 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
                 }
             }
         };
-        let _ = writeln!(writer, "{}", answer(&id, result));
+        let reply = answer(&id, result);
         if stop {
-            stop_daemon(shared, path);
+            // `rift daemon --stop` returns after the lock is let go.
+            stop_daemon(shared, path, || {
+                let _ = writeln!(writer, "{reply}");
+            });
         }
+        let _ = writeln!(writer, "{reply}");
     }
+}
+
+/// The most bytes from the end of `.rift/daemon.log` that an error shows.
+const LOG_TAIL: usize = 4096;
+
+/// The error for a daemon that did not start, with the end of `.rift/daemon.log`.
+fn not_started(root: &Path, why: &str) -> String {
+    let shown = root.join(".rift/daemon.log");
+    let tail = match Dir::open(root)
+        .and_then(|d| d.child(".rift", false))
+        .and_then(|d| d.read("daemon.log"))
+    {
+        Ok(bytes) => {
+            let from = bytes.len().saturating_sub(LOG_TAIL);
+            String::from_utf8_lossy(&bytes[from..]).trim().to_string()
+        }
+        Err(e) => format!("cannot read it: {e}"),
+    };
+    format!(
+        "the daemon did not start: {why}. The end of {}:\n{tail}",
+        shown.display()
+    )
 }
 
 /// Why a call got no answer from the daemon.
@@ -558,7 +651,7 @@ impl Client {
             .and_then(|d| d.child(".rift", true))
             .and_then(|d| d.open_append("daemon.log"))
             .map_err(|e| format!("cannot open `.rift/daemon.log`: {e}"))?;
-        Command::new(exe)
+        let mut child = Command::new(exe)
             .arg("daemon")
             .arg(&root)
             .stdin(Stdio::null())
@@ -569,16 +662,26 @@ impl Client {
             .spawn()
             .map_err(|e| format!("cannot start the daemon: {e}"))?;
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(30) {
+        let mut ended = false;
+        // Longer than the daemon waits for the lock, so the daemon gives up first.
+        while start.elapsed() < LOCK_WAIT + Duration::from_secs(30) {
             if let Some(client) = Client::connect_existing(&root)? {
                 return Ok(client);
             }
+            if !ended && let Ok(Some(status)) = child.try_wait() {
+                ended = true;
+                // A daemon that found another one exits with `ANOTHER_DAEMON`; this
+                // client waits for that one.
+                if status.code() != Some(i32::from(ANOTHER_DAEMON)) {
+                    return match Client::connect_existing(&root)? {
+                        Some(client) => Ok(client),
+                        None => Err(not_started(&root, &format!("it exited ({status})"))),
+                    };
+                }
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Err(format!(
-            "the daemon did not start; see {}",
-            root.join(".rift/daemon.log").display()
-        ))
+        Err(not_started(&root, "no daemon answered"))
     }
 
     /// Connects to a running daemon, or returns `None` when none answers. The socket

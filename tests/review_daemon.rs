@@ -6,9 +6,12 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
 
 use common::TestDir;
 use rift::json::{self, Json};
+use rift::project::Project;
 
 const UTIL: &str = "module util\n\nfunction double(n: I64) -> I64\n{\n  return n * 2\n}\n";
 
@@ -193,4 +196,219 @@ fn a_reconnect_after_the_daemon_stopped_still_works() {
     let (is_error, text) = s.tool_text("rift_status", "{}");
     assert!(!is_error, "{text}");
     drop(s);
+}
+
+/// Waits until `.rift/daemon.log` in `dir` has a whole line, and returns the log.
+fn wait_for_log(dir: &Path) -> String {
+    let start = Instant::now();
+    loop {
+        let log = fs::read_to_string(dir.join(".rift/daemon.log")).unwrap_or_default();
+        if log.contains('\n') {
+            return log;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the daemon wrote nothing to its log"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A daemon that stops removes its socket and lets `.rift/lock` go after that. A
+/// session that finds no socket in between starts a new daemon, which finds the lock
+/// held. Here the test holds the lock to make that state last.
+#[test]
+fn a_daemon_started_while_the_old_one_still_holds_the_lock_starts_when_it_lets_go() {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    let holder = Project::load(&dir, 1).unwrap();
+    let root = dir.to_path_buf();
+    let call = std::thread::spawn(move || {
+        let mut s = Session::start(&root, "agent");
+        let answer = s.tool_text("rift_status", "{}");
+        (s, answer)
+    });
+    let log = wait_for_log(&dir);
+    assert!(log.contains("waiting for `.rift/lock`"), "{log}");
+    drop(holder);
+    let (s, (is_error, text)) = call.join().unwrap();
+    assert!(
+        !is_error,
+        "{text}\nthe daemon log when the lock was let go:\n{log}"
+    );
+    drop(s);
+}
+
+/// Waits until `done` holds, for at most a minute.
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The process id that `.rift/daemon.json` names.
+fn recorded_pid(dir: &Path) -> u32 {
+    let info = json::parse(&fs::read_to_string(dir.join(".rift/daemon.json")).unwrap()).unwrap();
+    match info.get("pid") {
+        Some(Json::Num(n)) => n.parse().unwrap(),
+        _ => panic!("{info}"),
+    }
+}
+
+/// The ids of the running `rift daemon` processes for `dir`. A process that has
+/// ended and not been waited for has no arguments, so it is not counted.
+fn daemon_pids(dir: &Path) -> Vec<u32> {
+    let want = format!(" daemon {}", dir.canonicalize().unwrap().display());
+    let out = Command::new("ps")
+        .args(["-A", "-ww", "-o", "pid=", "-o", "args="])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let (pid, args) = l.trim_start().split_once(' ')?;
+            if args.ends_with(&want) {
+                pid.parse().ok()
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn stop_daemon(dir: &Path) {
+    let stopped = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["daemon", "--stop"])
+        .arg(dir)
+        .output()
+        .unwrap();
+    assert!(stopped.status.success(), "{stopped:?}");
+}
+
+/// Each session finds the socket gone and may start a daemon of its own. One of them
+/// gets the project; the others give up, and every session gets an answer from the
+/// one that did. No daemon that waited gets the project after that one stops.
+#[test]
+fn sixteen_sessions_that_reconnect_at_once_after_a_stop_share_one_new_daemon() {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    let mut sessions: Vec<Session> = (0..16)
+        .map(|i| Session::start(&dir, &format!("agent{i}")))
+        .collect();
+    for s in &mut sessions {
+        let (is_error, text) = s.tool_text("rift_status", "{}");
+        assert!(!is_error, "{text}");
+    }
+    let old = recorded_pid(&dir);
+    stop_daemon(&dir);
+    let barrier = Arc::new(Barrier::new(sessions.len()));
+    let calls: Vec<_> = sessions
+        .into_iter()
+        .map(|mut s| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                let answer = s.tool_text("rift_status", "{}");
+                (s, answer)
+            })
+        })
+        .collect();
+    let mut sessions = Vec::new();
+    for call in calls {
+        let (s, (is_error, text)) = call.join().unwrap();
+        assert!(!is_error, "{text}");
+        sessions.push(s);
+    }
+    let new = recorded_pid(&dir);
+    assert_ne!(new, old);
+    // Only the daemon that holds the lock serves, and it has not stopped, so every
+    // answer came from it.
+    wait_until("the daemons that gave up did not exit", || {
+        daemon_pids(&dir) == [new]
+    });
+    stop_daemon(&dir);
+    wait_until("a daemon is still running after the stop", || {
+        daemon_pids(&dir).is_empty()
+    });
+    drop(sessions);
+}
+
+#[test]
+fn a_daemon_that_cannot_start_is_reported_with_its_log() {
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    fs::create_dir_all(dir.join(".rift/lock")).unwrap();
+    let mut s = Session::start(&dir, "agent");
+    let (is_error, text) = s.tool_text("rift_status", "{}");
+    assert!(is_error, "{text}");
+    assert!(text.contains("the daemon did not start"), "{text}");
+    assert!(text.contains("rift: cannot lock the project"), "{text}");
+    drop(s);
+}
+
+/// A process that waits for the lock takes it when the holder it found lets go, and
+/// gives up when another holder took it in between, whether that holder still has it
+/// or let it go too. One holder at a time either way.
+#[test]
+fn a_lock_that_passed_to_another_holder_during_the_wait_is_not_taken() {
+    use rift::fsafe::{Dir, Lock, Taken};
+    use std::cell::RefCell;
+    let dir = TestDir::new("rift-lock-test");
+    let d = Dir::open(&dir).unwrap();
+    // Another test's thread can fork while a lock's file is open here, and the child
+    // keeps the lock until it calls exec. So a take of a free lock waits a little.
+    let retry = || {
+        let start = Instant::now();
+        move || {
+            std::thread::sleep(Duration::from_millis(1));
+            start.elapsed() < Duration::from_secs(60)
+        }
+    };
+    let take_free = || match Lock::take(&d, "lock", retry()).unwrap() {
+        Taken::Got(lock) => lock,
+        _ => panic!("the lock is free"),
+    };
+
+    // The holder lets go during the wait: the waiter takes it.
+    let first = RefCell::new(Some(take_free()));
+    let wait = retry();
+    let taken = Lock::take(&d, "lock", || {
+        drop(first.borrow_mut().take());
+        wait()
+    })
+    .unwrap();
+    assert!(matches!(taken, Taken::Got(_)));
+    drop(taken);
+
+    // Another holder takes it during the wait and keeps it.
+    let first = RefCell::new(Some(take_free()));
+    let second = RefCell::new(None);
+    let mut waits = 0;
+    let taken = Lock::take(&d, "lock", || {
+        waits += 1;
+        if waits > 1 {
+            return false;
+        }
+        drop(first.borrow_mut().take());
+        *second.borrow_mut() = Some(take_free());
+        true
+    })
+    .unwrap();
+    assert!(matches!(taken, Taken::Passed));
+    assert!(matches!(
+        Lock::take(&d, "lock", || false).unwrap(),
+        Taken::Held
+    ));
+    drop(second.borrow_mut().take());
+
+    // Another holder takes it during the wait and lets it go before the next try.
+    let first = RefCell::new(Some(take_free()));
+    let taken = Lock::take(&d, "lock", || {
+        drop(first.borrow_mut().take());
+        drop(take_free());
+        true
+    })
+    .unwrap();
+    assert!(matches!(taken, Taken::Passed));
+    drop(take_free());
 }

@@ -319,24 +319,72 @@ fn check_regular(f: &File, name: &str, write: bool) -> io::Result<()> {
 
 /// Holds an exclusive lock on a file for as long as it lives. The lock ends when the
 /// process ends, so a crash never leaves the project locked.
+///
+/// Each holder writes a line that names it (process id, time, and a count) into the file
+/// after it takes the lock. A process that waits for the lock reads the line to see
+/// whether the lock passed to another holder while it waited.
 pub struct Lock {
     file: File,
 }
 
+/// The result of `Lock::take`.
+pub enum Taken {
+    Got(Lock),
+    /// Another process holds the lock, and `wait` said to stop trying.
+    Held,
+    /// The lock passed to another holder after the first try. The lock is not taken.
+    Passed,
+}
+
+/// The most bytes of a holder's line that are compared.
+const HOLDER_BYTES: usize = 64;
+
 impl Lock {
-    /// Takes the lock on `name` in `dir`, or fails at once if another holder has it.
-    pub fn take(dir: &Dir, name: &str) -> io::Result<Option<Lock>> {
+    /// Takes the lock on `name` in `dir`. While another process holds it, `wait` is
+    /// called after each try; it returns whether to try again (and may sleep first).
+    /// `|| false` fails at once.
+    pub fn take(dir: &Dir, name: &str, mut wait: impl FnMut() -> bool) -> io::Result<Taken> {
+        use std::os::unix::fs::FileExt;
         let f = dir.open_regular(name, true, true)?;
-        // SAFETY: valid descriptor.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0 {
+        let holder = |f: &File| -> io::Result<Vec<u8>> {
+            let mut buf = vec![0; HOLDER_BYTES];
+            let n = f.read_at(&mut buf, 0)?;
+            buf.truncate(n);
+            Ok(buf)
+        };
+        let first = holder(&f)?;
+        loop {
+            // SAFETY: valid descriptor.
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                break;
+            }
             let e = io::Error::last_os_error();
-            return if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                Ok(None)
-            } else {
-                Err(e)
-            };
+            if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
+                return Err(e);
+            }
+            if holder(&f)? != first {
+                return Ok(Taken::Passed);
+            }
+            if !wait() {
+                return Ok(Taken::Held);
+            }
         }
-        Ok(Some(Lock { file: f }))
+        // Another process may have held the lock between two tries. Dropping `f`
+        // lets the lock go.
+        if holder(&f)? != first {
+            return Ok(Taken::Passed);
+        }
+        // The time tells apart two processes that had the same id; the count tells apart
+        // two takes in one process.
+        static TAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let count = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let line = format!("{} {nanos} {count}\n", std::process::id());
+        f.set_len(0)?;
+        f.write_all_at(line.as_bytes(), 0)?;
+        Ok(Taken::Got(Lock { file: f }))
     }
 
     /// Whether `name` in `dir` is still the file this lock holds. Another process can
