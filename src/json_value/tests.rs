@@ -764,7 +764,22 @@ const CASES: &[&str] = &[
 ];
 
 #[test]
+fn short_documents_agree_with_the_old_path() {
+    // Small enough for Miri, which checks the unsafe code that builds the values.
+    for text in [
+        r#"{"a":[1,-0,2.5e3,null,true],"a":{"b":"é😀\n"},"é":[]}"#,
+        r#"[{"id":1,"name":"item 1","price":0.25,"tags":["a",false]}]"#,
+        r#""plain""#,
+        r#"[1,"#,
+        r#"{"k":"\ud800"}"#,
+        "\"\u{1}\"",
+    ] {
+        agrees(text);
+    }
+}
 
+#[test]
+#[cfg_attr(miri, ignore = "too slow under Miri")]
 fn the_reader_and_json_parse_agree_with_the_old_path_on_the_test_cases() {
     for text in CASES {
         agrees(text);
