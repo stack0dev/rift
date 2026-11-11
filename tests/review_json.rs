@@ -205,7 +205,6 @@ fn records(n: usize) -> String {
 }
 
 #[test]
-#[ignore = "run when json_parse builds values straight from the text"]
 fn json_parse_keeps_every_allocation_it_makes_but_one_per_object() {
     let text = records(1000);
     let live = counting::live();
@@ -213,7 +212,7 @@ fn json_parse_keeps_every_allocation_it_makes_but_one_per_object() {
     let held = (counting::live() - live) as u64;
     // A map's hash index is made for 3 entries and made again for 7 when the fourth key
     // goes in. Nothing else is made and freed per object; reading into a `Json` tree
-    // first made and freed about 20 more per record.
+    // first made and freed 17 more per record.
     assert!(made - held <= 1000 + 8, "made {made}, held {held}");
     drop(value);
     assert_eq!(counting::live(), live);

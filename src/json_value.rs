@@ -4,8 +4,8 @@
 
 use std::fmt::Write as _;
 
-use crate::json::{self, Json};
-use crate::value::{Key, Map, Value};
+use crate::json;
+use crate::value::{Key, Map, Text, Value};
 
 const NULL: u16 = 0;
 const BOOL: u16 = 1;
@@ -17,40 +17,76 @@ const OBJECT: u16 = 6;
 
 /// `Ok(json)` or `Err(message)`, as a `Result<Json, Text>` value.
 pub fn parse(text: &str) -> Value {
-    match json::parse(text) {
-        Ok(j) => Value::variant(0, vec![from_json(&j)]),
-        Err(m) => Value::variant(1, vec![Value::text(&format!("invalid JSON: {m}"))]),
+    let mut build = ValueBuild { items: Vec::new() };
+    match json::read(text, &mut build) {
+        Ok(v) => Value::variant(0, [v]),
+        Err(m) => Value::variant(1, [Value::text(&format!("invalid JSON: {m}"))]),
     }
 }
 
-/// Recursion is bounded by `json::MAX_DEPTH`, which the reader enforces.
-fn from_json(j: &Json) -> Value {
-    match j {
-        Json::Null => Value::variant(NULL, Vec::new()),
-        Json::Bool(b) => Value::variant(BOOL, vec![Value::Bool(*b)]),
-        Json::Num(n) => {
-            let integer = !n.contains(['.', 'e', 'E']);
-            match n.parse::<i64>() {
-                Ok(i) if integer => Value::variant(INT, vec![Value::Int(i)]),
-                // The reader checked the grammar, so this parses; very large numbers
-                // become infinity.
-                _ => Value::variant(FLOAT, vec![Value::F64(n.parse().unwrap_or(f64::NAN))]),
-            }
+/// Builds the prelude's `Json` values as the reader reads the text. The items of the
+/// arrays still being read wait in `items`, the innermost last, so each list is made
+/// once with its length known.
+struct ValueBuild {
+    items: Vec<Value>,
+}
+
+impl json::Build for ValueBuild {
+    type Value = Value;
+    type Key = Key;
+    /// Where the array's items start in `items`.
+    type Array = usize;
+    type Object = Map;
+
+    fn null(&mut self) -> Value {
+        Value::Variant(NULL, None)
+    }
+
+    fn bool(&mut self, b: bool) -> Value {
+        Value::variant(BOOL, [Value::Bool(b)])
+    }
+
+    fn number(&mut self, text: &str, integer: bool) -> Value {
+        if integer && let Ok(i) = text.parse::<i64>() {
+            return Value::variant(INT, [Value::Int(i)]);
         }
-        Json::Str(s) => Value::variant(TEXT, vec![Value::text(s)]),
-        Json::Array(items) => Value::variant(
-            ARRAY,
-            vec![Value::List(items.iter().map(from_json).collect())],
-        ),
-        Json::Object(fields) => {
-            let mut map = Map::default();
-            let data = map.make_mut();
-            for (k, v) in fields {
-                // A repeated key keeps its first position and its last value.
-                data.insert(Key(Value::text(k)), from_json(v));
-            }
-            Value::variant(OBJECT, vec![Value::Map(map)])
-        }
+        // The reader checked the grammar, so this parses; very large numbers become
+        // infinity.
+        Value::variant(FLOAT, [Value::F64(text.parse().unwrap_or(f64::NAN))])
+    }
+
+    fn string(&mut self, s: &str, ascii: bool) -> Value {
+        Value::variant(TEXT, [Value::Text(Text::new(s, ascii))])
+    }
+
+    fn key(&mut self, s: &str, ascii: bool) -> Key {
+        Key(Value::Text(Text::new(s, ascii)))
+    }
+
+    fn array(&mut self) -> usize {
+        self.items.len()
+    }
+
+    fn push(&mut self, _: &mut usize, item: Value) {
+        self.items.push(item);
+    }
+
+    fn end_array(&mut self, start: usize) -> Value {
+        let list = self.items.drain(start..).collect();
+        Value::variant(ARRAY, [Value::List(list)])
+    }
+
+    fn object(&mut self) -> Map {
+        Map::default()
+    }
+
+    fn insert(&mut self, object: &mut Map, key: Key, value: Value) {
+        // A repeated key keeps its first position and its last value.
+        object.make_mut().insert(key, value);
+    }
+
+    fn end_object(&mut self, object: Map) -> Value {
+        Value::variant(OBJECT, [Value::Map(object)])
     }
 }
 
