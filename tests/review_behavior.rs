@@ -459,8 +459,15 @@ fn another_session_is_not_blocked_while_a_dry_run_replays() {
     let mut b = Session::start(&dir, "agent-b");
     a.tool("rift_run", r#"{"record":true}"#);
     let revision = a.revision("t.main");
-    // The sorts take about 3 seconds and use far fewer steps than the limit.
-    let slow = "function main() -> Unit\neffects { io }\n{\n  var xs: List<I64> = []\n  var i = 0\n  while i < 500000 {\n    xs = list_push<I64>(xs, (i * 7919) % 1000003)\n    i = i + 1\n  }\n  var k = 0\n  var total = 0\n  while k < 150 {\n    const sorted = list_sort<I64>(list_push<I64>(xs, k))\n    total = total + sorted[0]\n    k = k + 1\n  }\n  print(\"ok\")\n}";
+    // The replay answers effects from the trace, so it cannot block on one. It is held open by
+    // CPU work: 600 sorts of 500000 integers. Measured on 2026-11-10 at 3d62aa5: about 2.7
+    // seconds in each of the modes `typed`, `tir`, and `off`, with 89 to 96 status calls in
+    // that time.
+    // The program uses far fewer steps than the limit. The test does not sleep for a fixed
+    // time. Session B calls `rift_status` until the dry run's result arrives, and the test
+    // requires that at least 5 calls returned before the result did. A faster runtime
+    // lowers that count and the test fails with its message. Then raise the number of sorts.
+    let slow = "function main() -> Unit\neffects { io }\n{\n  var xs: List<I64> = []\n  var i = 0\n  while i < 500000 {\n    xs = list_push<I64>(xs, (i * 7919) % 1000003)\n    i = i + 1\n  }\n  var k = 0\n  var total = 0\n  while k < 600 {\n    const sorted = list_sort<I64>(list_push<I64>(xs, k))\n    total = total + sorted[0]\n    k = k + 1\n  }\n  print(\"ok\")\n}";
     let args = replace_args(
         "t.main",
         slow,
@@ -473,19 +480,31 @@ fn another_session_is_not_blocked_while_a_dry_run_replays() {
         let _ = tx.send(result);
         a
     });
-    std::thread::sleep(Duration::from_millis(700));
-    assert!(rx.try_recv().is_err(), "the replay ended too early");
-    let started = Instant::now();
-    let status = b.tool("rift_status", "{}");
+    let begun = Instant::now();
+    let mut returned_while_running = 0;
+    let result = loop {
+        let started = Instant::now();
+        let status = b.tool("rift_status", "{}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "rift_status took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(number(&status, "errors"), 0);
+        match rx.try_recv() {
+            Ok(result) => break result,
+            Err(_) => returned_while_running += 1,
+        }
+        assert!(
+            begun.elapsed() < Duration::from_secs(60),
+            "the dry run did not end"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "rift_status took {:?}",
-        started.elapsed()
+        returned_while_running >= 5,
+        "only {returned_while_running} rift_status calls returned while the dry run was running"
     );
-    assert_eq!(number(&status, "errors"), 0);
-    let result = rx
-        .recv_timeout(Duration::from_secs(60))
-        .expect("the dry run did not end");
     assert_eq!(
         text(only_run(field(&result, "behavior")), "outcome"),
         "same"
