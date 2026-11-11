@@ -1282,9 +1282,6 @@ struct Local<'a> {
     used: bool,
     /// The variable is assigned after its declaration.
     assigned: bool,
-    /// For a variable declared with the value of a `spawn`: the declaration's statement,
-    /// for the lint of a task never waited. The task's type is `ty`.
-    spawned: Option<Span>,
 }
 
 /// Whether `text` is one parenthesized expression: its first `(` closes at its last
@@ -1400,6 +1397,10 @@ struct BodyCk<'a> {
     loop_conds: u32,
     /// Names the CLO001 repairs of this body introduce, so no two are the same.
     repair_names: Vec<String>,
+    /// The variables declared with the value of a `spawn`, each as the start of its name
+    /// and its declaration's statement, for the lint of a task never waited. Kept apart
+    /// from `Local`, whose size every local pays.
+    spawned: Vec<(u32, Span)>,
 }
 
 /// A function value whose body is being checked.
@@ -1465,6 +1466,7 @@ pub fn check_body<'a>(
         stmt_starts: Vec::new(),
         loop_conds: 0,
         repair_names: Vec::new(),
+        spawned: Vec::new(),
     };
     for (i, (p, _)) in f.params.iter().enumerate() {
         let mut ty = sig.params.get(i).map_or(Ty::Error, |x| x.1.clone());
@@ -1482,7 +1484,6 @@ pub fn check_body<'a>(
             var_kw: None,
             used: false,
             assigned: false,
-            spawned: None,
         });
     }
     if ck.in_law {
@@ -1515,7 +1516,6 @@ pub fn check_body<'a>(
             var_kw: None,
             used: false,
             assigned: false,
-            spawned: None,
         });
         ck.in_contract = true;
         for &e in &f.ensures {
@@ -1577,7 +1577,8 @@ impl<'a> BodyCk<'a> {
                 continue;
             }
             if !l.used
-                && let (Some(stmt), Ty::Task(result)) = (l.spawned, &l.ty)
+                && let Ty::Task(result) = &l.ty
+                && let Some(&(_, stmt)) = self.spawned.iter().find(|(at, _)| *at == decl.start)
             {
                 let d = self.task_never_waited(l.name, decl, stmt, result);
                 self.lints.push(d);
@@ -3365,7 +3366,6 @@ impl<'a> BodyCk<'a> {
             var_kw,
             used: false,
             assigned: false,
-            spawned: None,
         });
     }
 
@@ -3438,11 +3438,8 @@ impl<'a> BodyCk<'a> {
                     self.lints.push(d);
                 }
                 self.bind(name, ty, *mutable, const_kw, var_kw);
-                if &*name.text != "_"
-                    && spawned.is_some()
-                    && let Some(local) = self.locals.last_mut()
-                {
-                    local.spawned = Some(*span);
+                if &*name.text != "_" && spawned.is_some() {
+                    self.spawned.push((name.span.start, *span));
                 }
                 Exit::Falls
             }
