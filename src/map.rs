@@ -462,7 +462,7 @@ impl PartialEq for MapData {
 
 impl std::fmt::Debug for MapData {
     /// The entries in insertion order. The hashes and the index are left out: they
-    /// depend on the process's secret.
+    /// depend on the process's hash key.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MapData")
             .field("entries", &self.iter().collect::<Vec<_>>())
