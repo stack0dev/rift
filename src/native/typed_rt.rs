@@ -752,17 +752,18 @@ unsafe extern "C" fn rt_spawn_failed(raw: *mut RawContext, site: u64, out: SlotP
 ///
 /// On more than one thread, a task that has not finished is waited for first: the code
 /// stored `x20` in `Context::steps_left` before the call and loads it after, and this task
-/// gives those steps back while it waits. A task whose job has not started runs here,
-/// nested (`vm::run_job`); one whose job runs on another thread is waited for
-/// (`Effects::wait_running`).
+/// takes those steps for a job it runs, or gives them back while it waits. A task whose
+/// job has not started runs here, nested (`nested_run`, else `vm::run_job`); one whose
+/// job runs on another thread is waited for (`Effects::wait_running`).
 ///
 /// The nested run and the rule of `RawContext`: while it runs, two contexts are live on
 /// this thread, this call's (`cx`, from the pointer the outer code passed) and the one
-/// `run` makes for the job's code. Each is used only by its own code and the runtime
-/// functions it calls. The outer code is stopped inside this call, at a `bl`, on its own
-/// stack; the job's code runs on another stack (`native::RunStack` maps a new one or takes
-/// a spare, never the one the outer run holds), with the address of its own context in
-/// `x19`, and never reads or writes the outer context or the outer frames. The only part
+/// `run_on` makes for the job's code. Each is used only by its own code and the runtime
+/// functions it calls. The outer code is stopped inside this call, at a `bl`; its frames
+/// are above this function's frame on its stack. The job's code runs below this frame on
+/// the same stack, when the bytes down to the stack's lowest usable byte are enough, or
+/// on a stack mapped for it, with the address of its own context in `x19`, and never
+/// reads or writes the outer context or the outer frames. The only part
 /// of `cx` the nested run uses is the effects of the task (`Rust::host`), reborrowed
 /// from `cx` for the nested run and given back when it returns, so no two references to
 /// the effects are used at once. The outer `&mut Context` stays live, unused, until the
@@ -937,7 +938,8 @@ fn nested_run(cx: &mut Context, job: crate::tasks::Job) -> Result<vm::Ran, crate
         outside,
     );
     drop(args);
-    let ended = host.ended();
+    // Whether the run is over matters, and costs a lock, only when the job failed.
+    let ended = r.is_err() && host.ended();
     host.leave_job();
     // What the nested run did not count comes back to the code.
     if counters.limit > counters.steps {

@@ -35,6 +35,10 @@ which it spawns and waits for. It measures how tasks spread over threads:
 for n in 1 2 4 8 16; do /usr/bin/time -p target/release/rift run --tasks $n bench/lang/rift/tasks.rift; done
 ```
 
+`rift/tree.rift` sums a tree 12 levels deep: each node spawns its two halves and waits
+for both, and each of the 4,096 leaves is a loop of 250,000 steps. Tasks spawn tasks, and
+most of them wait. Run it the same way.
+
 ## Rust
 
 `bench/lang/rs/` has the same ten programs in Rust, one file per program, built with

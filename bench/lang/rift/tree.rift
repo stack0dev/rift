@@ -1,0 +1,28 @@
+module tree
+
+function work(seed: I64, n: I64) -> I64 {
+  var total = seed
+  var i = 0
+  while i < n {
+    total = (total + i * 7) % 1000000007
+    i = i + 1
+  }
+  return total
+}
+
+// The sum of `work` over the leaves of a tree `depth` deep: each node spawns its two
+// halves and waits for both.
+function sum(seed: I64, depth: I64, n: I64) -> I64 {
+  if depth == 0 {
+    return work(seed, n)
+  }
+  const left = spawn sum(seed * 2, depth - 1, n)
+  const right = spawn sum(seed * 2 + 1, depth - 1, n)
+  return (wait<I64>(left) + wait<I64>(right)) % 1000000007
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(sum(1, 12, 250000)))
+}

@@ -330,8 +330,22 @@ pub struct Spawns {
 impl Spawns {
     /// The call of the innermost of the `running` spawns ended: the task it ran in has
     /// one more spawn that ended, and the ended task's own count goes.
-    #[inline]
+    #[inline(always)]
     pub fn end(&mut self, running: usize) {
+        // A loop that spawns from one task ends each spawn with the counts as long as
+        // `running`: one compare and one add.
+        if self.ended.len() == running
+            && let Some(last) = self.ended.last_mut()
+        {
+            *last += 1;
+            return;
+        }
+        self.end_at_other_depth(running);
+    }
+
+    /// `end` when the counts are longer or shorter than `running`.
+    #[inline(never)]
+    fn end_at_other_depth(&mut self, running: usize) {
         self.ended.truncate(running);
         if self.ended.len() < running {
             self.ended.resize(running, 0);

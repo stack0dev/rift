@@ -1919,7 +1919,8 @@ pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job:
     fx.enter_job(id);
     let result =
         Machine::for_job(ws, func, args, &mut *fx, native, depth).and_then(|mut m| m.run());
-    let ended = fx.ended();
+    // Whether the run is over matters, and costs a lock, only when the job failed.
+    let ended = result.is_err() && fx.ended();
     fx.leave_job();
     match result {
         Ok(v) => Ran::Done(v),
@@ -2457,9 +2458,12 @@ impl<'w, 'h> Machine<'w, 'h> {
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
-                Op::Spawned => {
+                // On more than one thread no `spawn` runs its call here, so a `Spawned` is
+                // `job_return`'s, which goes back to the frame that waits. On one thread it
+                // runs in `do_op`.
+                Op::Spawned if self.parallel => {
                     self.cur.pc = pc;
-                    self.spawned();
+                    self.job_returned();
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
@@ -2470,8 +2474,10 @@ impl<'w, 'h> Machine<'w, 'h> {
                         fail!(f.message, f.inner);
                     }
                     // A wait that runs a job here goes on at the job's first instruction.
-                    pc = self.cur.pc;
-                    code = &self.cur.chunk.code;
+                    if self.parallel {
+                        pc = self.cur.pc;
+                        code = &self.cur.chunk.code;
+                    }
                 }
                 Op::Return => {
                     self.cur.pc = pc;
@@ -2566,26 +2572,20 @@ impl<'w, 'h> Machine<'w, 'h> {
     #[inline(always)]
     fn wait(&mut self) -> Result<(), Failure> {
         let v = self.pop();
-        let found = match &v {
-            Value::Task(task) => match task.outcome() {
-                Some(Outcome::Done(result)) => Ok(Some(result.clone())),
-                Some(Outcome::Failed(trap)) => Err(trap.clone()),
-                None => Ok(None),
-            },
-            other => {
-                panic!("waited for {other:?}, which is not a task; the checker should prevent this")
-            }
+        let Value::Task(task) = &v else {
+            panic!("waited for {v:?}, which is not a task; the checker should prevent this");
         };
-        match found {
-            Ok(Some(result)) => {
+        match task.outcome() {
+            Some(Outcome::Done(result)) => {
+                let result = result.clone();
                 self.push(result);
                 Ok(())
             }
-            Err(trap) => Err(Failure {
+            Some(Outcome::Failed(trap)) => Err(Failure {
                 message: String::new(),
-                inner: Some(trap),
+                inner: Some(trap.clone()),
             }),
-            Ok(None) => {
+            None => {
                 self.push(v);
                 self.wait_pending()
             }
@@ -2663,17 +2663,12 @@ impl<'w, 'h> Machine<'w, 'h> {
         self.host.enter_job(id);
     }
 
-    /// `Op::Spawned`: the call of a `spawn` returned its result, on top, and the task holds
-    /// it. Or, in a frame of `job_return`, the call of a job a `wait` ran here returned: the
-    /// task holds the result, and the frame that waits has it in place of the task.
+    /// `Op::Spawned` on one thread: the call of a `spawn` returned its result, on top, and
+    /// the task holds it. On more than one thread `run_until_error` runs it
+    /// (`job_returned`).
     #[inline(always)]
     fn spawned(&mut self) {
-        // On more than one thread no `spawn` runs its call here, so the `Spawned` is
-        // `job_return`'s.
-        if self.parallel {
-            self.job_returned();
-            return;
-        }
+        debug_assert!(!self.parallel, "a `spawn` ran its call here");
         self.spawn_ids.end(self.spawns.len());
         self.spawns.pop();
         let result = self.pop();
@@ -2690,8 +2685,9 @@ impl<'w, 'h> Machine<'w, 'h> {
         &mut *self.host
     }
 
-    /// `spawned` in a frame of `job_return`.
-    #[cold]
+    /// `Op::Spawned` in a frame of `job_return`: the call of a job a `wait` ran here
+    /// returned. The task holds the result, and the frame that waits has it in place of
+    /// the task.
     #[inline(never)]
     fn job_returned(&mut self) {
         debug_assert!(std::ptr::eq(self.cur.chunk, job_return()));
@@ -2712,6 +2708,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// nesting as a call does, takes the top `argc` operands as the arguments of a job of
     /// `func`, and pushes its task, which has not started. The `Spawned` after it is
     /// passed over.
+    #[inline(never)]
     fn spawn_job(&mut self, func: SymbolId, argc: u16) -> Result<(), String> {
         self.count_step()?;
         let depth = self.frames.len().wrapping_add(self.base) + 1;
@@ -2763,8 +2760,17 @@ impl<'w, 'h> Machine<'w, 'h> {
     pub fn count_step(&mut self) -> Result<(), String> {
         self.steps += 1;
         if self.steps > self.limit {
-            self.limit = more_steps(self.steps, self.limit, &mut *self.host)?;
+            return self.take_steps();
         }
+        Ok(())
+    }
+
+    /// `count_step` past the limit: takes more steps (`more_steps`). Out of the loop of
+    /// `run_until_error`, so that the loop keeps its registers.
+    #[cold]
+    #[inline(never)]
+    fn take_steps(&mut self) -> Result<(), String> {
+        self.limit = more_steps(self.steps, self.limit, &mut *self.host)?;
         Ok(())
     }
 

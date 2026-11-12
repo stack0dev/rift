@@ -6,10 +6,11 @@
 //! point back to itself. Mutable heap objects or closures will need a tracing collector;
 //! see docs/plan.md.
 
-use std::mem::ManuallyDrop;
+use std::cell::UnsafeCell;
+use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicPtr, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 pub use crate::items::Items;
 pub use crate::map::MapData;
@@ -405,12 +406,106 @@ pub enum Outcome {
 /// not finished. On one thread a task runs to its end at its `spawn`, so it is finished
 /// when it is made. On more than one thread a task starts with its call's job
 /// (`tasks::Job`), which the first thread that takes it runs.
-#[derive(Debug)]
+///
+/// The outcome is stored in the task, and `state` says whether it is there, so a task
+/// costs no lock to make, finish, or free. The job is boxed so that a task made finished,
+/// as each is on one thread, stays small.
 pub struct TaskData {
-    outcome: OnceLock<Outcome>,
+    /// `SETTING` and `SET`, as bits.
+    state: AtomicU8,
+    outcome: UnsafeCell<MaybeUninit<Outcome>>,
     /// The job of a task that has not started, owned through the pointer, or null: one
-    /// atomic swap takes it, so a task costs no lock to make, take, or free.
+    /// atomic swap takes it.
     job: AtomicPtr<crate::tasks::Job>,
+}
+
+/// A thread writes `TaskData::outcome`.
+const SETTING: u8 = 2;
+/// `TaskData::outcome` holds the outcome, which no thread writes again.
+const SET: u8 = 4;
+
+// SAFETY: the outcome is written once, by the thread that set `SETTING`, and read only
+// after `SET`, which that thread stores with release order after the write; readers load
+// it with acquire order. `Outcome` is `Send` and `Sync`.
+unsafe impl Sync for TaskData {}
+// SAFETY: a `TaskData` owns its job and outcome, which are `Send`.
+unsafe impl Send for TaskData {}
+// A panic leaves `state` true to what is written: each change of it is one atomic write,
+// before or after the write it records.
+impl std::panic::RefUnwindSafe for TaskData {}
+impl std::panic::UnwindSafe for TaskData {}
+
+impl TaskData {
+    #[inline]
+    fn new(job: Option<crate::tasks::Job>, outcome: Option<Outcome>) -> TaskData {
+        let state = outcome.is_some() as u8 * (SETTING | SET);
+        let job = job.map_or(std::ptr::null_mut(), |j| Box::into_raw(Box::new(j)));
+        TaskData {
+            state: AtomicU8::new(state),
+            outcome: UnsafeCell::new(outcome.map_or(MaybeUninit::uninit(), MaybeUninit::new)),
+            job: AtomicPtr::new(job),
+        }
+    }
+
+    #[inline]
+    fn outcome(&self) -> Option<&Outcome> {
+        let set = self.state.load(Ordering::Acquire) & SET != 0;
+        // SAFETY: once `SET` is seen with acquire order, the outcome is written and is not
+        // written again while the data lives (`Sync` above).
+        set.then(|| unsafe { (*self.outcome.get()).assume_init_ref() })
+    }
+
+    /// Takes the job: of two threads that take at once, one gets it.
+    #[inline]
+    fn take_job(&self) -> Option<crate::tasks::Job> {
+        // A task made finished never has a job: one load, no atomic write.
+        if self.job.load(Ordering::Acquire).is_null() {
+            return None;
+        }
+        let p = self.job.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        // SAFETY: a non-null pointer in `job` came from `Box::into_raw` in `new`, and the
+        // swap gives it to one thread only, which takes the box back once.
+        (!p.is_null()).then(|| *unsafe { Box::from_raw(p) })
+    }
+
+    fn finish(&self, outcome: Outcome) {
+        let was = self.state.fetch_or(SETTING, Ordering::AcqRel);
+        assert!(was & SETTING == 0, "a task finished twice");
+        // SAFETY: this thread set `SETTING`, so no other thread writes the outcome, and
+        // none reads it before `SET` below.
+        unsafe { (*self.outcome.get()).write(outcome) };
+        self.state.fetch_or(SET, Ordering::Release);
+    }
+
+    /// Moves the outcome and the job out of data that no other thread can reach.
+    #[inline]
+    fn take_all(&mut self) -> (Option<Outcome>, Option<crate::tasks::Job>) {
+        let state = std::mem::replace(self.state.get_mut(), 0);
+        // SAFETY: `state` says whether the outcome is written; with it cleared, the outcome
+        // is not read or dropped again.
+        let outcome =
+            (state & SET != 0).then(|| unsafe { self.outcome.get_mut().assume_init_read() });
+        let job = std::mem::replace(self.job.get_mut(), std::ptr::null_mut());
+        // SAFETY: as in `take_job`; no other thread holds the data.
+        let job = (!job.is_null()).then(|| *unsafe { Box::from_raw(job) });
+        (outcome, job)
+    }
+}
+
+impl Drop for TaskData {
+    fn drop(&mut self) {
+        drop(self.take_all());
+    }
+}
+
+impl std::fmt::Debug for TaskData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let has_job = !self.job.load(Ordering::Acquire).is_null();
+        (f.debug_struct("TaskData"))
+            .field("outcome", &self.outcome())
+            .field("has_job", &has_job)
+            .finish()
+    }
 }
 
 /// A task (`spawn`): a shared handle to its `TaskData`. Cloning it adds a reference; the
@@ -440,35 +535,32 @@ impl Task {
         Task::finished(Outcome::Failed(Box::new(trap)))
     }
 
+    #[inline]
     fn finished(outcome: Outcome) -> Task {
-        Task(ManuallyDrop::new(Arc::new(TaskData {
-            outcome: OnceLock::from(outcome),
-            job: AtomicPtr::new(std::ptr::null_mut()),
-        })))
+        Task(ManuallyDrop::new(Arc::new(TaskData::new(
+            None,
+            Some(outcome),
+        ))))
     }
 
     /// A task whose call has not started: `job` runs it.
     pub fn pending(job: crate::tasks::Job) -> Task {
-        Task(ManuallyDrop::new(Arc::new(TaskData {
-            outcome: OnceLock::new(),
-            job: AtomicPtr::new(Box::into_raw(Box::new(job))),
-        })))
+        Task(ManuallyDrop::new(Arc::new(TaskData::new(Some(job), None))))
     }
 
     /// How the task's call ended, or `None` while it runs or has not started.
     pub fn outcome(&self) -> Option<&Outcome> {
-        self.0.outcome.get()
+        self.0.outcome()
     }
 
     /// The task's job, for the thread that runs it, or `None` when it was taken.
     pub fn take_job(&self) -> Option<crate::tasks::Job> {
-        take_job(&self.0.job)
+        self.0.take_job()
     }
 
     /// Sets how the task's call ended, once.
     pub fn finish(&self, outcome: Outcome) {
-        let set = self.0.outcome.set(outcome);
-        debug_assert!(set.is_ok(), "a task finished twice");
+        self.0.finish(outcome);
     }
 
     /// The address of the task's allocation.
@@ -487,34 +579,20 @@ impl Task {
         let Some(mut data) = Arc::into_inner(arc) else {
             return;
         };
-        if let Some(Outcome::Done(v)) = data.outcome.take() {
+        let (outcome, job) = data.take_all();
+        if let Some(Outcome::Done(v)) = outcome {
             each(v);
         }
-        for v in take_job(&data.job).into_iter().flat_map(|j| j.args) {
-            each(v);
+        if let Some(job) = job {
+            release_job(job, each);
         }
     }
 }
 
-impl Drop for TaskData {
-    /// Frees a job that no thread took, should a task's data be dropped other than by
-    /// `Task::release_each`, which takes the job first.
-    fn drop(&mut self) {
-        drop(take_job(&self.job));
-    }
-}
-
-/// Takes the job behind `job` and leaves it null: of two threads that take at once, one
-/// gets the job.
-fn take_job(job: &AtomicPtr<crate::tasks::Job>) -> Option<crate::tasks::Job> {
-    // A task made finished never has a job: one load, no atomic swap.
-    if job.load(Ordering::Acquire).is_null() {
-        return None;
-    }
-    let p = job.swap(std::ptr::null_mut(), Ordering::AcqRel);
-    // SAFETY: a non-null pointer in `job` came from `Box::into_raw` in `Task::pending`,
-    // and the swap gives it to one caller only, which takes the box back once.
-    (!p.is_null()).then(|| *unsafe { Box::from_raw(p) })
+/// Moves the arguments of a job that never ran into `each`: on more than one thread only.
+#[cold]
+fn release_job(job: crate::tasks::Job, each: impl FnMut(Value)) {
+    job.args.into_iter().for_each(each);
 }
 
 impl Drop for Task {
@@ -1462,5 +1540,66 @@ mod tests {
             list_element(&values, 0, layout::SIZE, 1),
             u64::from(layout::TAG_TEXT)
         );
+    }
+
+    fn job(args: Vec<Value>) -> crate::tasks::Job {
+        crate::tasks::Job {
+            func: 0,
+            args,
+            id: crate::tasks::JobId {
+                parent: crate::tasks::TaskId::root(),
+                k: 1,
+            },
+            depth: 1,
+            spawn: (0, crate::span::Span::default()),
+            code: None,
+        }
+    }
+
+    #[test]
+    fn of_two_threads_that_take_a_tasks_job_at_once_one_gets_it_and_the_other_sees_the_outcome() {
+        for _ in 0..20 {
+            let task = Task::pending(job(vec![Value::text("argument")]));
+            let got = std::thread::scope(|s| {
+                let takers: Vec<_> = (0..2)
+                    .map(|_| {
+                        s.spawn(|| match task.take_job() {
+                            Some(j) => {
+                                task.finish(Outcome::Done(j.args[0].clone()));
+                                true
+                            }
+                            None => false,
+                        })
+                    })
+                    .collect();
+                let got: Vec<bool> = takers.into_iter().map(|t| t.join().unwrap()).collect();
+                got.iter().filter(|g| **g).count()
+            });
+            assert_eq!(got, 1);
+            assert!(
+                matches!(task.outcome(), Some(Outcome::Done(v)) if *v == Value::text("argument"))
+            );
+            assert!(task.take_job().is_none());
+        }
+    }
+
+    #[test]
+    fn a_task_frees_the_job_no_thread_took_and_the_outcome_it_holds() {
+        let pending = Task::pending(job(vec![Value::text("never run")]));
+        let shared = pending.clone();
+        drop(pending);
+        assert!(shared.outcome().is_none());
+        drop(shared);
+        let done = Task::done(Value::text("result"));
+        assert!(done.take_job().is_none());
+        assert!(matches!(done.outcome(), Some(Outcome::Done(_))));
+        drop(done);
+    }
+
+    #[test]
+    #[should_panic(expected = "a task finished twice")]
+    fn a_task_finishes_once() {
+        let task = Task::done(Value::Unit);
+        task.finish(Outcome::Done(Value::Unit));
     }
 }
