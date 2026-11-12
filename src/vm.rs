@@ -163,14 +163,18 @@ pub struct Limits {
     pub max_steps: Option<u64>,
     /// Which code runs the program. The results are the same in every mode.
     pub native: Native,
+    /// How many threads the run may use, the calling thread included. At least 1. With 1
+    /// each task runs to its end at its `spawn`.
+    pub tasks: usize,
 }
 
 impl Default for Limits {
-    /// No step limit, and the mode from `Native::from_env`.
+    /// No step limit, the mode from `Native::from_env`, and one thread.
     fn default() -> Limits {
         Limits {
             max_steps: None,
             native: Native::from_env(),
+            tasks: 1,
         }
     }
 }
@@ -3079,6 +3083,7 @@ mod tests {
         let limits = Limits {
             max_steps: None,
             native: Native::Off,
+            tasks: 1,
         };
         let mut m = Machine::new(&ws, entry, Vec::new(), &mut host, limits).unwrap();
         let mut returns = 0;
@@ -3192,6 +3197,7 @@ effects { io }
         let limits = Limits {
             max_steps: None,
             native,
+            tasks: 1,
         };
         let (result, stats) = run_with_stats(&ws, entry, Vec::new(), &mut host, limits);
         drop(host);
@@ -3316,6 +3322,7 @@ effects { io }
         let limits = Limits {
             max_steps: steps,
             native,
+            tasks: 1,
         };
         let r = run(&ws, entry, Vec::new(), &mut host, limits);
         drop(host);

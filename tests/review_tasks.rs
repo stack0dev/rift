@@ -22,8 +22,9 @@ use rift::vm::{self, Native};
 
 const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
 
-/// Runs `main` of `ws` in every mode with `max_steps`, checks that the runs agree, and
-/// returns the outcome.
+/// Runs `main` of `ws` in every mode with `max_steps`, checks that the runs agree and
+/// that runs on 2 and 8 threads agree with them (`assert_parallel_agrees`), and returns
+/// the outcome.
 fn agree_in_every_mode(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Outcome {
     let main = vm::find_entry(ws, None).expect("the program has a main");
     let (off, _) = run_entry(ws, main, Vec::new(), Native::Off, max_steps);
@@ -38,6 +39,9 @@ fn agree_in_every_mode(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Ou
     if off.result.is_err() {
         spawn_lines(ws, max_steps, what);
     }
+    for mode in MODES {
+        agree_on_threads(ws, main, mode, max_steps, &off, what);
+    }
     off
 }
 
@@ -50,7 +54,11 @@ fn spawn_lines(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Option<Vec
         .map(|&native| {
             let mut out = Vec::new();
             let mut host = LiveHost::new(&mut out, false);
-            let limits = vm::Limits { max_steps, native };
+            let limits = vm::Limits {
+                max_steps,
+                native,
+                tasks: 1,
+            };
             let r = vm::run(ws, main, Vec::new(), &mut host, limits);
             r.err().map(|t| t.spawns)
         })
@@ -618,6 +626,7 @@ fn recorded(ws: &Workspace) -> rift::host::Trace {
     let limits = vm::Limits {
         max_steps: None,
         native: Native::Typed,
+        tasks: 1,
     };
     vm::run(ws, main, Vec::new(), &mut host, limits).unwrap();
     rift::host::Trace {
@@ -639,6 +648,7 @@ fn replayed(ws: &Workspace, trace: &rift::host::Trace, mode: Native) -> Replayed
     let limits = vm::Limits {
         max_steps: None,
         native: mode,
+        tasks: 1,
     };
     let r = vm::run(ws, main, Vec::new(), &mut host, limits);
     let at = host.divergence.as_ref().map(|d| d.at);
@@ -720,6 +730,7 @@ effects { io }
             let limits = vm::Limits {
                 max_steps: None,
                 native,
+                tasks: 1,
             };
             let r = vm::run(&ws, main, Vec::new(), &mut host, limits);
             let status = rift::host::Host::exit_status(&host);
@@ -777,6 +788,7 @@ effects { io }
         let limits = vm::Limits {
             max_steps: None,
             native: mode,
+            tasks: 1,
         };
         let panic_once = || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

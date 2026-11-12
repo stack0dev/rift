@@ -591,6 +591,7 @@ fn an_effect_the_host_refuses_stops_at_the_same_site_in_every_mode() {
         let limits = Limits {
             max_steps: None,
             native: mode,
+            tasks: 1,
         };
         let r = vm::run(&ws, main, Vec::new(), &mut replay, limits);
         let trap = r.expect_err("a replay of an empty trace stops at the first effect");

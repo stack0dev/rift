@@ -22,7 +22,8 @@ use rift::vm::{self, Native};
 const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
 
 /// Runs `main` of `src` (module `t`) in every mode with `max_steps`, checks that the runs
-/// agree and that `tir` and `typed` ran `main` in the typed form, and returns the outcome.
+/// agree and that `tir` and `typed` ran `main` in the typed form, checks that runs on 2
+/// and 8 threads agree with them (`assert_parallel_agrees`), and returns the outcome.
 fn agree_in_every_mode_ws(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Outcome {
     let main = vm::find_entry(ws, None).expect("the program has a main");
     let (off, _) = run_entry(ws, main, Vec::new(), Native::Off, max_steps);
@@ -43,6 +44,9 @@ fn agree_in_every_mode_ws(ws: &Workspace, max_steps: Option<u64>, what: &str) ->
     if off.result.is_err() {
         spawn_lines(ws, max_steps, what);
     }
+    for mode in MODES {
+        agree_on_threads(ws, main, mode, max_steps, &off, what);
+    }
     off
 }
 
@@ -55,7 +59,11 @@ fn spawn_lines(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Option<Vec
         .map(|&native| {
             let mut out = Vec::new();
             let mut host = LiveHost::new(&mut out, false);
-            let limits = vm::Limits { max_steps, native };
+            let limits = vm::Limits {
+                max_steps,
+                native,
+                tasks: 1,
+            };
             let r = vm::run(ws, main, Vec::new(), &mut host, limits);
             r.err().map(|t| t.spawns)
         })
@@ -664,6 +672,7 @@ fn record(ws: &Workspace, mode: Native) -> (String, Vec<u8>) {
     let limits = vm::Limits {
         max_steps: None,
         native: mode,
+        tasks: 1,
     };
     let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     assert!(result.is_ok(), "{mode:?}: {result:?}");

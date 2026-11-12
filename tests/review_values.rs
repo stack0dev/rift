@@ -200,6 +200,7 @@ fn record(ws: &Workspace, native: Native) -> (String, Vec<u8>) {
     let limits = Limits {
         max_steps: None,
         native,
+        tasks: 1,
     };
     let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     let trace = Trace {
@@ -224,6 +225,7 @@ fn replay(ws: &Workspace, native: Native, trace: &str) -> Vec<u8> {
     let limits = Limits {
         max_steps: None,
         native,
+        tasks: 1,
     };
     let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     assert_eq!(host.divergence, None);
@@ -288,6 +290,7 @@ fn error_path(ws: &Workspace, native: Native) -> (Result<String, String>, Option
     let limits = Limits {
         max_steps: None,
         native,
+        tasks: 1,
     };
     let entry = vm::find_entry(ws, None).unwrap();
     let (result, path) = vm::run_with_error_path(ws, entry, Vec::new(), &mut host, limits);
@@ -330,6 +333,7 @@ fn an_err_made_in_a_function_value_and_passed_outside_it_has_the_same_last_err()
         let limits = Limits {
             max_steps: None,
             native,
+            tasks: 1,
         };
         let (_, path) = vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
         path.map(|p| rift::report::last_error(&ws, &p).to_string())
@@ -666,6 +670,7 @@ fn the_last_err_through_a_function_value_is_the_same_in_machine_code() {
         let limits = Limits {
             max_steps: None,
             native,
+            tasks: 1,
         };
         let (_, path) = vm::run_with_error_path(&ws, main, Vec::new(), &mut host, limits);
         path.map(|p| rift::report::last_error(&ws, &p).to_string())

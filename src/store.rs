@@ -1739,6 +1739,7 @@ impl Workspace {
         let limits = Limits {
             max_steps: Some(EXAMPLE_STEPS),
             native: self.examples_native,
+            tasks: 1,
         };
         let module = self.headers[id as usize].as_ref().map_or(0, |h| h.module);
         let run = |i: usize, part: usize| {
@@ -1837,6 +1838,7 @@ impl Workspace {
                 let limits = Limits {
                     max_steps: Some(limit),
                     native: self.examples_native,
+                    tasks: 1,
                 };
                 let (result, stats) =
                     vm::run_with_stats(self, entry, args.clone(), &mut host, limits);

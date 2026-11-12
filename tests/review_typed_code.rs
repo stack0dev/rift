@@ -594,6 +594,7 @@ fn typed_run(ws: &rift::store::Workspace, name: &str, args: Vec<Value>) -> vm::S
     let limits = Limits {
         max_steps: None,
         native: Native::Typed,
+        tasks: 1,
     };
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);

@@ -146,6 +146,7 @@ fn record(ws: &Workspace, native: Native) -> (String, Vec<u8>) {
     let limits = Limits {
         max_steps: None,
         native,
+        tasks: 1,
     };
     let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     let trace = Trace {
@@ -170,6 +171,7 @@ fn replay(ws: &Workspace, native: Native, trace: &str) -> Vec<u8> {
     let limits = Limits {
         max_steps: None,
         native,
+        tasks: 1,
     };
     let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     assert_eq!(host.divergence, None);
@@ -222,6 +224,7 @@ fn error_path(ws: &Workspace, native: Native) -> (Result<String, String>, Option
     let limits = Limits {
         max_steps: None,
         native,
+        tasks: 1,
     };
     let entry = vm::find_entry(ws, None).unwrap();
     let (result, path) = vm::run_with_error_path(ws, entry, Vec::new(), &mut host, limits);
@@ -252,6 +255,7 @@ fn same_error_path(src: &str) -> Path {
         let limits = Limits {
             max_steps: None,
             native,
+            tasks: 1,
         };
         let (_, path) = vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
         path.map(|p| rift::report::last_error(&ws, &p).to_string())
@@ -307,6 +311,7 @@ fn the_returned_error_and_last_error_of_a_main_that_returns_err_are_the_same() {
             let limits = Limits {
                 max_steps: None,
                 native,
+                tasks: 1,
             };
             let v = vm::run(&ws, entry, Vec::new(), &mut host, limits).unwrap();
             Returned::of_value(&v)
@@ -793,6 +798,7 @@ fn same_error_path_in_typed_mode(src: &str) -> Path {
         let limits = Limits {
             max_steps: None,
             native,
+            tasks: 1,
         };
         let (_, path) = vm::run_with_error_path(&ws, entry, Vec::new(), &mut host, limits);
         path.map(|p| rift::report::last_error(&ws, &p).to_string())

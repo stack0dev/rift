@@ -1045,6 +1045,7 @@ fn a_list_read_by_a_borrowing_function_and_then_set_changes_in_place() {
         let limits = Limits {
             max_steps: None,
             native: mode,
+            tasks: 1,
         };
         let (r, _) = vm::run_with_stats(&ws, bump, vec![xs, Value::Int(100)], &mut host, limits);
         let r = r.expect("the run returns");

@@ -440,6 +440,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 .ok_or_else(|| format!("--native takes off, tir, or typed, not `{name}`"))?,
             None => Native::from_env(),
         },
+        tasks: 1,
     };
     let stdout = std::io::BufWriter::new(std::io::stdout());
     // `flushed` is the result of writing the program's buffered output after a trap.

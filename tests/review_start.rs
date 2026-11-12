@@ -182,6 +182,7 @@ impl Host for NestedHost<'_> {
         let limits = Limits {
             max_steps: None,
             native: Native::Typed,
+            tasks: 1,
         };
         let mut host = NoHost;
         let r = vm::run(self.ws, deep, vec![Value::Int(n)], &mut host, limits);
@@ -229,6 +230,7 @@ effects { io }
         let limits = Limits {
             max_steps: None,
             native: Native::Typed,
+            tasks: 1,
         };
         let (r, stats) = vm::run_with_stats(&ws, outer, vec![Value::Int(5000)], &mut host, limits);
         assert_eq!(r.map_err(|t| t.message), Ok(Value::Int(5000 + 5001 + 5003)));

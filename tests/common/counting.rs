@@ -1,5 +1,6 @@
 //! An allocator that counts, per thread, the allocations not freed yet, the allocations
-//! made, the bytes allocated, and the allocations of `BIG` bytes or more. A test binary that uses it
+//! made, the bytes allocated, and the allocations of `BIG` bytes or more, and in the
+//! whole process the allocations not freed yet and the bytes allocated. A test binary that uses it
 //! declares it with `#[path = "common/counting.rs"] mod counting;`; it cannot be part of
 //! `common`, because a binary has one global allocator and some binaries declare their
 //! own.
@@ -12,6 +13,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 thread_local! {
     /// Allocations made on this thread and not freed yet. Memory freed on another thread
@@ -26,10 +28,17 @@ thread_local! {
     static MADE: Cell<u64> = const { Cell::new(0) };
 }
 
+/// Allocations made in the process and not freed yet, on any thread: tests of runs that
+/// use more than one thread read these.
+static ALL_LIVE: AtomicI64 = AtomicI64::new(0);
+/// Bytes allocated in the process, as `BYTES` counts them.
+static ALL_BYTES: AtomicU64 = AtomicU64::new(0);
+
 /// The size from which an allocation counts in `bigs`.
 pub const BIG: usize = 1 << 20;
 
 fn count(change: i64) {
+    ALL_LIVE.fetch_add(change, Ordering::Relaxed);
     // During the thread's teardown the counters are gone; nothing is measured then.
     let _ = LIVE.try_with(|live| live.set(live.get() + change));
     if change > 0 {
@@ -38,6 +47,7 @@ fn count(change: i64) {
 }
 
 fn count_size(size: usize) {
+    ALL_BYTES.fetch_add(size as u64, Ordering::Relaxed);
     let _ = BYTES.try_with(|bytes| bytes.set(bytes.get() + size as u64));
     if size >= BIG {
         let _ = BIGS.try_with(|big| big.set(big.get() + 1));
@@ -48,8 +58,8 @@ fn count_size(size: usize) {
 pub struct Counting;
 
 // SAFETY: every method passes its arguments to `System` unchanged and returns its result,
-// so `System`'s guarantees hold; the counts are thread-local `Cell`s that need no
-// allocation.
+// so `System`'s guarantees hold; the counts are thread-local `Cell`s and atomics that
+// need no allocation.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller keeps `GlobalAlloc::alloc`'s contract, which is `System`'s.
@@ -123,4 +133,14 @@ pub fn allocated_by<R>(f: impl FnOnce() -> R) -> (R, u64) {
     let before = allocated();
     let r = f();
     (r, allocated() - before)
+}
+
+/// Allocations made in the process and not freed yet, on every thread.
+pub fn all_live() -> i64 {
+    ALL_LIVE.load(Ordering::Relaxed)
+}
+
+/// Bytes allocated in the process so far, on every thread.
+pub fn all_allocated() -> u64 {
+    ALL_BYTES.load(Ordering::Relaxed)
 }

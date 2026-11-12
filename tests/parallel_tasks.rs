@@ -1,0 +1,701 @@
+//! Tasks on worker threads (plan 076): a run with `tasks` above 1 runs tasks on up to that
+//! many threads and gives the result of the run on one thread. Each program runs in the
+//! `off`, `tir`, and `typed` modes on 1, 2, and 8 threads. A run that ends normally
+//! counts the same steps and prints the same lines; a run that stops (by the step limit,
+//! an error of the entry, a panic of the host, or a host that ended) leaves no thread and
+//! no allocation behind, and the thread that called it runs the next run. A recording
+//! made on 8 threads replays on one thread to the output of the live run, in every mode,
+//! and the effects of each task are those of a recording on one thread.
+//!
+//! The tests count the threads and the live allocations of the whole process, so each
+//! takes `SERIAL` for its whole run.
+
+mod common;
+#[path = "common/counting.rs"]
+mod counting;
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use common::modes::*;
+use common::owned::qualifies;
+use counting::{all_allocated, all_live};
+use rift::host::{Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use rift::json::{self, Json};
+use rift::store::Workspace;
+use rift::value::Value;
+use rift::vm::{self, Limits, Native};
+
+const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
+const TASKS: [usize; 3] = [1, 2, 8];
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Holds the other tests of this file back while it lives.
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How many threads the process has.
+fn threads() -> i32 {
+    let mut info: libc::proc_taskinfo = unsafe_zeroed();
+    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+    // SAFETY: `info` is a `proc_taskinfo` of `size` bytes, which `proc_pidinfo` fills for
+    // `PROC_PIDTASKINFO` and does not keep.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            std::process::id() as libc::c_int,
+            libc::PROC_PIDTASKINFO,
+            0,
+            (&mut info as *mut libc::proc_taskinfo).cast(),
+            size,
+        )
+    };
+    assert_eq!(n, size, "proc_pidinfo failed");
+    info.pti_threadnum
+}
+
+fn unsafe_zeroed() -> libc::proc_taskinfo {
+    // SAFETY: `proc_taskinfo` is a C struct of integers, for which all zeros is a value.
+    unsafe { std::mem::zeroed() }
+}
+
+/// Checks that the process has no more threads than `before`, waiting up to a second for
+/// threads that were joined to leave the system's list.
+fn no_thread_left(before: i32, what: &str) {
+    for _ in 0..100 {
+        if threads() <= before {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{what}: {} threads remain of {before}", threads());
+}
+
+fn limits(native: Native, max_steps: Option<u64>, tasks: usize) -> Limits {
+    Limits {
+        max_steps,
+        native,
+        tasks,
+    }
+}
+
+/// Runs `main` of `ws` in every mode on one thread, checks that the runs agree, checks
+/// that the runs on 2 and 8 threads agree with them, and returns the outcome.
+fn agree(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Outcome {
+    let main = vm::find_entry(ws, None).expect("the program has a main");
+    let (one, _) = run_entry(ws, main, Vec::new(), Native::Off, max_steps);
+    for mode in MODES {
+        let (o, _) = run_entry(ws, main, Vec::new(), mode, max_steps);
+        assert_eq!(one, o, "{mode:?} differs from off: {what}");
+        agree_on_threads(ws, main, mode, max_steps, &one, what);
+    }
+    one
+}
+
+/// Runs `main` of `ws` in `mode` on `tasks` threads twice, then twice more, and checks
+/// that the process has the same live allocations after the first two runs as after the
+/// last two, and no more threads than before.
+fn no_leak(ws: &Workspace, mode: Native, max_steps: Option<u64>, tasks: usize, what: &str) {
+    let main = vm::find_entry(ws, None).unwrap();
+    let before = threads();
+    let run = || {
+        run_entry_tasks(ws, main, Vec::new(), mode, max_steps, tasks);
+    };
+    run();
+    run();
+    let live = all_live();
+    run();
+    run();
+    assert_eq!(
+        all_live(),
+        live,
+        "{what}: {mode:?} on {tasks} threads leaks"
+    );
+    no_thread_left(before, what);
+}
+
+const TREE: &str = "function tree(depth: I64, at: I64) -> I64 {
+  if depth == 0 {
+    return at
+  }
+  const left = spawn tree(depth - 1, at * 2)
+  const right = tree(depth - 1, at * 2 + 1)
+  return wait<I64>(left) + right
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(tree(16, 1)))
+}
+";
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_tree_sum_that_spawns_sixteen_deep_gives_the_result_of_one_thread() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(TREE))]);
+    assert_eq!(qualifies(&ws, "main"), Ok(()));
+    let o = agree(&ws, None, "tree");
+    // The leaves are numbered 65536 to 131071.
+    assert_eq!(o.output, "6442418176\n");
+}
+
+const MANY: &str = "function square(n: I64) -> I64 {
+  return n * n
+}
+
+function main() -> Unit
+effects { io }
+{
+  var tasks: List<Task<I64>> = []
+  for n in list_range(0, 100000) {
+    tasks = list_push<Task<I64>>(tasks, spawn square(n))
+  }
+  var s = 0
+  for t in tasks {
+    s = s + wait<I64>(t)
+  }
+  print(text_of_int(s))
+}
+";
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_hundred_thousand_tasks_in_one_list_give_the_result_of_one_thread() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(MANY))]);
+    let o = agree(&ws, None, "many");
+    assert_eq!(o.output, "333328333350000\n");
+}
+
+const NESTED: &str = "function leaf(n: I64) -> I64 {
+  return n + 1
+}
+
+function middle(n: I64) -> I64 {
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 10) {
+    tasks = list_push<Task<I64>>(tasks, spawn leaf(n * 10 + k))
+  }
+  var s = 0
+  for t in tasks {
+    s = s + wait<I64>(t)
+  }
+  return s
+}
+
+function top() -> I64 {
+  var tasks: List<Task<I64>> = []
+  for n in list_range(0, 1000) {
+    tasks = list_push<Task<I64>>(tasks, spawn middle(n))
+  }
+  var s = 0
+  for t in tasks {
+    s = s + wait<I64>(t)
+  }
+  return s
+}
+
+function main() -> Unit
+effects { io }
+{
+  const t = spawn top()
+  print(text_of_int(wait<I64>(t)))
+}
+";
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_task_that_spawns_a_thousand_tasks_that_each_spawn_ten_gives_the_result_of_one_thread() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(NESTED))]);
+    let o = agree(&ws, None, "nested");
+    assert_eq!(o.output, "50005000\n");
+    for mode in MODES {
+        for tasks in TASKS {
+            no_leak(&ws, mode, None, tasks, "nested");
+        }
+    }
+}
+
+const SPIN: &str = "function spin(n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    i = i + 1
+  }
+  return i
+}
+
+function divide(a: I64, b: I64) -> I64 {
+  return a / b
+}
+";
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn the_entry_failing_while_a_hundred_tasks_run_returns_and_leaves_no_thread_and_no_leak() {
+    let _s = serial();
+    let src = program(&format!(
+        "{SPIN}
+function main() -> Unit
+effects {{ io }}
+{{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 100) {{
+    tasks = list_push<Task<I64>>(tasks, spawn spin(200000 + k))
+  }}
+  print(text_of_int(divide(1, list_length<Task<I64>>(tasks) - 100)))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    let o = agree(&ws, None, "the entry fails");
+    assert_eq!(message(&o), "division by zero");
+    for mode in MODES {
+        for tasks in TASKS {
+            no_leak(&ws, mode, None, tasks, "the entry fails");
+        }
+    }
+}
+
+/// A program whose eight tasks loop far past any limit a test sets.
+fn looping() -> String {
+    program(&format!(
+        "{SPIN}
+function main() -> Unit
+effects {{ io }}
+{{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 8) {{
+    tasks = list_push<Task<I64>>(tasks, spawn spin(1000000000 + k))
+  }}
+  var s = 0
+  for t in tasks {{
+    s = s + wait<I64>(t)
+  }}
+  print(text_of_int(s))
+}}
+"
+    ))
+}
+
+/// A program that ends quickly, which a test runs after a run that stopped.
+const SMALL: &str = "function main() -> Unit
+effects { io }
+{
+  const t = spawn add(2, 3)
+  print(text_of_int(wait<I64>(t)))
+}
+
+function add(a: I64, b: I64) -> I64 {
+  return a + b
+}
+";
+
+/// Checks that a run of `SMALL` in `mode` on `tasks` threads works on this thread.
+fn the_next_run_works(mode: Native, tasks: usize, what: &str) {
+    let ws = workspace(&[("t.rift", &program(SMALL))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, None, tasks);
+    assert_eq!(o.output, "5\n", "{what}: {mode:?} on {tasks} threads");
+    assert_eq!(o.result, Ok("Unit".into()), "{what}");
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn the_step_limit_reached_while_eight_tasks_loop_stops_the_run_and_leaves_nothing_behind() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &looping())]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let before = threads();
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(2_000_000), tasks);
+            assert!(by_step_limit(&o), "{mode:?} on {tasks}: {:?}", o.result);
+            no_thread_left(before, "the step limit");
+            no_leak(&ws, mode, Some(2_000_000), tasks, "the step limit");
+            the_next_run_works(mode, tasks, "after the step limit");
+        }
+    }
+}
+
+/// A host that panics at every effect.
+struct Panics;
+
+impl Host for Panics {
+    fn effect(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
+        panic!("the host cannot perform {name}");
+    }
+}
+
+/// A host whose first effect fails and ends the run (`Host::ended`).
+struct Ends(bool);
+
+impl Host for Ends {
+    fn effect(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
+        self.0 = true;
+        Err(format!("the host has ended at `{name}`"))
+    }
+
+    fn ended(&self) -> bool {
+        self.0
+    }
+}
+
+/// Seven tasks that loop and one that prints after a while.
+fn one_task_prints() -> String {
+    program(&format!(
+        "{SPIN}
+function say(n: I64) -> I64
+effects {{ io }}
+{{
+  const s = spin(n)
+  print(text_of_int(s))
+  return s
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 7) {{
+    tasks = list_push<Task<I64>>(tasks, spawn spin(3000000 + k))
+  }}
+  const said = spawn say(1000)
+  var s = wait<I64>(said)
+  for t in tasks {{
+    s = s + wait<I64>(t)
+  }}
+  print(text_of_int(s))
+}}
+"
+    ))
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_host_that_panics_inside_one_task_while_others_run_reaches_the_caller_and_leaves_nothing() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &one_task_prints())]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let before = threads();
+            let panic_once = || {
+                let limits = limits(mode, None, tasks);
+                let r = catch_unwind(AssertUnwindSafe(|| {
+                    vm::run(&ws, main, Vec::new(), &mut Panics, limits)
+                }));
+                let payload = r.expect_err("the run panics");
+                let message = payload.downcast::<String>().map(|m| *m).unwrap_or_default();
+                assert_eq!(
+                    message, "the host cannot perform print",
+                    "{mode:?} on {tasks}"
+                );
+            };
+            panic_once();
+            panic_once();
+            let live = all_live();
+            panic_once();
+            panic_once();
+            assert_eq!(all_live(), live, "{mode:?} on {tasks} leaks after a panic");
+            no_thread_left(before, "a panic");
+            the_next_run_works(mode, tasks, "after a panic");
+        }
+    }
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_host_that_ends_inside_a_task_stops_the_run_and_leaves_nothing() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &one_task_prints())]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let before = threads();
+            let end_once = || {
+                let mut host = Ends(false);
+                let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+                let trap = r.expect_err("the run stops");
+                assert_eq!(trap.message, "the host has ended at `print`", "{mode:?}");
+                // The host ended, so the task does not hold the error.
+                assert!(trap.spawns.is_empty() || tasks > 1, "{:?}", trap.spawns);
+            };
+            end_once();
+            end_once();
+            let live = all_live();
+            end_once();
+            end_once();
+            assert_eq!(
+                all_live(),
+                live,
+                "{mode:?} on {tasks} leaks after the host ended"
+            );
+            no_thread_left(before, "the host ended");
+            the_next_run_works(mode, tasks, "after the host ended");
+        }
+    }
+}
+
+/// Tasks that print, read a file, and draw a random number. The tasks do not depend on
+/// each other's effects.
+const EFFECTS: &str = "function say(text: Text) -> I64
+effects { io }
+{
+  print(text)
+  return 1
+}
+
+function roll(label: Text) -> I64
+effects { io, random }
+{
+  const n = random_below(6)
+  print(label + \" rolled\")
+  return n
+}
+
+function load(path: Text) -> Text
+effects { fs }
+{
+  match file_read(path) {
+    Ok(text) => {
+      return text
+    }
+    Err(e) => {
+      return \"no file\"
+    }
+  }
+}
+
+function main() -> Unit
+effects { io, random, fs }
+{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 8) {
+    tasks = list_push<Task<I64>>(tasks, spawn say(\"task \" + text_of_int(k)))
+  }
+  const a = spawn roll(\"a\")
+  const f = spawn load(\"/no/such/file/for/rift\")
+  print(\"spawned\")
+  var s = 0
+  for t in tasks {
+    s = s + wait<I64>(t)
+  }
+  print(text_of_int(s + wait<I64>(a) * 0))
+  print(wait<Text>(f))
+}
+";
+
+/// Records a run of `main` of `ws` in `mode` on `tasks` threads, and returns the trace
+/// text and the output.
+fn record(ws: &Workspace, mode: Native, tasks: usize) -> (String, String) {
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, true);
+    let main = vm::find_entry(ws, None).unwrap();
+    let r = vm::run(ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+    assert!(r.is_ok(), "{mode:?} on {tasks}: {r:?}");
+    let trace = Trace {
+        entry: "t.main".into(),
+        program: "p".into(),
+        entries: host.recorded.take().unwrap(),
+        returned: None,
+    };
+    drop(host);
+    (write_trace(&trace), String::from_utf8(out).unwrap())
+}
+
+/// Replays the trace `text` against `ws` in `mode` on one thread, and returns the output
+/// and the error that stopped the replay, if one did.
+fn replay(ws: &Workspace, mode: Native, text: &str) -> (String, Option<String>) {
+    let mut out = Vec::new();
+    let mut host = ReplayHost::new(&mut out, read_trace(text).unwrap());
+    let main = vm::find_entry(ws, None).unwrap();
+    let r = vm::run(ws, main, Vec::new(), &mut host, limits(mode, None, 1));
+    drop(host);
+    (String::from_utf8(out).unwrap(), r.err().map(|t| t.message))
+}
+
+/// The lines of the trace `text` after its header, by the task that made them (`""` for
+/// the entry), each as its effect and its arguments, and its result but for a random
+/// number.
+fn lines_by_task(text: &str) -> BTreeMap<String, Vec<String>> {
+    let mut by_task: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in text.lines().skip(1) {
+        let j = json::parse(line).unwrap();
+        let task = match j.get("task") {
+            Some(Json::Str(t)) => t.clone(),
+            None => String::new(),
+            Some(other) => panic!("a task id is text: {other}"),
+        };
+        let effect = j.get("effect").unwrap().to_string();
+        let mut shown = format!("{effect} {}", j.get("args").unwrap());
+        if effect != "\"random_below\"" {
+            let result = j.get("result").or_else(|| j.get("error")).unwrap();
+            shown.push_str(&format!(" {result}"));
+        }
+        by_task.entry(task).or_default().push(shown);
+    }
+    by_task
+}
+
+fn sorted_lines(text: &str) -> Vec<&str> {
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_unstable();
+    lines
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn tasks_with_effects_print_the_same_lines_and_a_recording_on_eight_threads_replays_on_one() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(EFFECTS))]);
+    let (one_trace, one_out) = record(&ws, Native::Off, 1);
+    let one_lines = lines_by_task(&one_trace);
+    assert_eq!(one_lines.len(), 11, "{one_trace}");
+    for mode in MODES {
+        for tasks in TASKS {
+            let (trace, out) = record(&ws, mode, tasks);
+            let what = format!("{mode:?} on {tasks} threads");
+            assert_eq!(sorted_lines(&out), sorted_lines(&one_out), "{what}");
+            // The effects of each task are those on one thread.
+            assert_eq!(lines_by_task(&trace), one_lines, "{what}");
+            // The recording replays on one thread, in every mode, to the bytes the live
+            // run wrote.
+            for to in MODES {
+                assert_eq!(
+                    replay(&ws, to, &trace),
+                    (out.clone(), None),
+                    "{what} replayed in {to:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_replay_that_diverges_in_a_task_names_the_task() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(EFFECTS))]);
+    let (trace, _) = record(&ws, Native::Typed, 8);
+    // Task 3, the third `say`, prints "task 4" instead of "task 2".
+    let changed = program(&EFFECTS.replace("text_of_int(k))", "text_of_int(k * k))"));
+    assert_ne!(changed, program(EFFECTS));
+    let other = workspace(&[("t.rift", &changed)]);
+    for mode in MODES {
+        let (_, error) = replay(&other, mode, &trace);
+        let error = error.expect("the replay diverges");
+        assert!(error.starts_with("replay diverged at effect #"), "{error}");
+        assert!(error.contains("of task 3:"), "{mode:?}: {error}");
+    }
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_record_that_eight_tasks_each_read_a_million_times_ends_with_the_count_it_started_with() {
+    let _s = serial();
+    let src = program(
+        "type Pair = record {
+  x: I64
+  y: I64
+}
+
+function reads(p: Pair, n: I64) -> I64 {
+  var s = 0
+  var i = 0
+  while i < n {
+    s = s + p.x + p.y
+    i = i + 1
+  }
+  return s
+}
+
+function fan(p: Pair) -> I64 {
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 8) {
+    tasks = list_push<Task<I64>>(tasks, spawn reads(p, 1000000))
+  }
+  var s = 0
+  for t in tasks {
+    s = s + wait<I64>(t)
+  }
+  return s
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let fan = ws.lookup("t", "fan").unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let pair = Value::Record(vec![Value::Int(2), Value::Int(3)].into());
+            let count = pair.count();
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let r = vm::run(
+                &ws,
+                fan,
+                vec![pair.clone()],
+                &mut host,
+                limits(mode, None, tasks),
+            );
+            assert_eq!(r, Ok(Value::Int(40_000_000)), "{mode:?} on {tasks}");
+            assert_eq!(pair.count(), count, "{mode:?} on {tasks}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_list_given_to_a_task_changes_in_place_unless_the_spawner_keeps_it() {
+    let _s = serial();
+    let src = program(
+        "function fill(items: List<I64>) -> I64 {
+  var l = items
+  var k = 0
+  while k < 100000 {
+    l = list_set<I64>(l, k, k + 1)
+    k = k + 1
+  }
+  return list_length<I64>(l)
+}
+
+function fresh() -> Unit
+effects { io }
+{
+  const t = spawn fill(list_range(0, 100000))
+  print(text_of_int(wait<I64>(t)))
+}
+
+function kept() -> Unit
+effects { io }
+{
+  const items = list_range(0, 100000)
+  const t = spawn fill(items)
+  print(text_of_int(wait<I64>(t) + items[1]))
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    // The list holds 800,000 bytes of elements.
+    let list = 800_000;
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let bytes = |name: &str| {
+                let entry = ws.lookup("t", name).unwrap();
+                let before = all_allocated();
+                let (o, _) = run_entry_tasks(&ws, entry, Vec::new(), mode, None, tasks);
+                assert_eq!(o.result, Ok("Unit".into()), "{what}");
+                all_allocated() - before
+            };
+            let fresh = bytes("fresh");
+            let kept = bytes("kept");
+            assert!(fresh < list + list / 2, "{what}: {fresh} bytes in place");
+            assert!(kept >= 2 * list, "{what}: {kept} bytes with a copy");
+        }
+    }
+}

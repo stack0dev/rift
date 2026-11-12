@@ -488,9 +488,25 @@ pub mod modes {
         native: Native,
         max_steps: Option<u64>,
     ) -> (Outcome, Stats) {
+        run_entry_tasks(ws, entry, args, native, max_steps, 1)
+    }
+
+    /// `run_entry` on up to `tasks` threads.
+    pub fn run_entry_tasks(
+        ws: &Workspace,
+        entry: SymbolId,
+        args: Vec<Value>,
+        native: Native,
+        max_steps: Option<u64>,
+        tasks: usize,
+    ) -> (Outcome, Stats) {
         let mut out = Vec::new();
         let mut host = LiveHost::new(&mut out, false);
-        let limits = Limits { max_steps, native };
+        let limits = Limits {
+            max_steps,
+            native,
+            tasks,
+        };
         let (result, stats) = vm::run_with_stats(ws, entry, args, &mut host, limits);
         drop(host);
         let result = match result {
@@ -503,6 +519,53 @@ pub mod modes {
             steps: stats.steps,
         };
         (outcome, stats)
+    }
+
+    /// Whether a run stopped with the step limit.
+    pub fn by_step_limit(o: &Outcome) -> bool {
+        matches!(&o.result, Err(f) if f.message.starts_with("the program ran more than"))
+    }
+
+    /// Checks that `many`, a run on more than one thread, agrees with `one`, the same run
+    /// on one thread: both stop with the step limit, or both end with the same result. A
+    /// run that ends normally counts the same steps and prints the same lines, in any
+    /// order. A run that stops with an error may stop tasks that a run on one thread ran
+    /// to their end, so only the error is compared.
+    pub fn assert_parallel_agrees(one: &Outcome, many: &Outcome, what: &str) {
+        if by_step_limit(one) {
+            assert!(
+                by_step_limit(many),
+                "one thread stopped at the step limit, more did not: {:?}: {what}",
+                many.result
+            );
+            return;
+        }
+        assert_eq!(one.result, many.result, "the results differ: {what}");
+        if one.result.is_ok() {
+            assert_eq!(one.steps, many.steps, "the steps differ: {what}");
+            let mut a: Vec<&str> = one.output.lines().collect();
+            let mut b: Vec<&str> = many.output.lines().collect();
+            a.sort_unstable();
+            b.sort_unstable();
+            assert_eq!(a, b, "the lines printed differ: {what}");
+        }
+    }
+
+    /// Runs `entry` with `args` in `native` mode on 2 and on 8 threads and checks that
+    /// each run agrees with `one`, the run on one thread (`assert_parallel_agrees`).
+    pub fn agree_on_threads(
+        ws: &Workspace,
+        entry: SymbolId,
+        native: Native,
+        max_steps: Option<u64>,
+        one: &Outcome,
+        what: &str,
+    ) {
+        for tasks in [2, 8] {
+            let (many, _) = run_entry_tasks(ws, entry, Vec::new(), native, max_steps, tasks);
+            let what = format!("{native:?} on {tasks} threads at {max_steps:?}: {what}");
+            assert_parallel_agrees(one, &many, &what);
+        }
     }
 
     /// Runs `entry` with `args` in both modes and checks that the runs agree. Returns the
@@ -2387,6 +2450,7 @@ effects {{ io }}
         let limits = Limits {
             max_steps: None,
             native,
+            tasks: 1,
         };
         match vm::run(ws, entry, Vec::new(), host, limits) {
             Ok(v) => format!("{v:?}"),

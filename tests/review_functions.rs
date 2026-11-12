@@ -61,7 +61,11 @@ fn failure(ws: &Workspace, trap: Trap) -> Failure {
 }
 
 fn limits(native: Native, max_steps: Option<u64>) -> Limits {
-    Limits { max_steps, native }
+    Limits {
+        max_steps,
+        native,
+        tasks: 1,
+    }
 }
 
 /// Runs the program's `main` once with `host`, and returns how it ended and the steps.

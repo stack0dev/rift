@@ -47,7 +47,11 @@ fn run_mode(ws: &Workspace, max_steps: Option<u64>, native: Native) -> Outcome {
     let entry = ws.lookup("t", "main").expect("test programs define t.main");
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);
-    let limits = Limits { max_steps, native };
+    let limits = Limits {
+        max_steps,
+        native,
+        tasks: 1,
+    };
     let result = vm::run(ws, entry, Vec::new(), &mut host, limits);
     let result = match result {
         Ok(v) => Ok(format!("{v:?}")),

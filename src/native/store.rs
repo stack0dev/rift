@@ -950,6 +950,7 @@ function fresh(n: I64) -> I64 {
         let limits = Limits {
             max_steps: None,
             native,
+            tasks: 1,
         };
         match vm::run(ws, entry, vec![Value::Int(n)], &mut host, limits) {
             Ok(v) => format!("{v:?}"),
