@@ -1226,6 +1226,10 @@ enum Cold {
         unwind: Label,
         back: Label,
     },
+    /// A `spawn` at `site` on more than one thread: puts the calls left back, stores the
+    /// arguments in the context, calls `rt_spawn_job` with the task's slot at `to`, and
+    /// goes back to `back`, or stops.
+    SpawnJob { site: u64, to: u32, back: Label },
     /// A runtime function recorded the stop already.
     Stopped,
     /// A reference count went above `isize::MAX`: calls `rt_count_overflow`, which stops
@@ -2018,6 +2022,20 @@ impl<'g> FnGen<'g> {
                 self.a.cbnz(X(0), unwind);
                 self.a.movz(STOP, 0, 0);
                 self.a.ldr_x(CALLS, SP, calls / 8);
+                self.a.b(back);
+                return;
+            }
+            Cold::SpawnJob { site, to, back } => {
+                self.a.add_imm(CALLS, CALLS, 1);
+                for i in 0..8 {
+                    self.a.str_x(X(i), CONTEXT, ARGS + i as u32);
+                    self.a.str_d(D(i), CONTEXT, ARGS + 8 + i as u32);
+                }
+                self.a.mov(X(0), CONTEXT);
+                self.a.mov_imm(X(1), site);
+                self.address(X(2), to);
+                self.a.mov(X(3), CALLS);
+                self.call_status(typed_rt::spawn_job_address());
                 self.a.b(back);
                 return;
             }
@@ -3440,10 +3458,15 @@ impl<'g> FnGen<'g> {
     /// Calls the runtime function at `address`, whose arguments are in place, and stops
     /// when it returns a status in `x0` other than 0.
     fn call_status(&mut self, address: u64) {
-        self.a.mov_imm(TARGET, address);
-        self.a.blr(TARGET);
+        self.call_runtime_status(address);
         let stopped = self.stopped();
         self.a.cbnz(X(0), stopped);
+    }
+
+    /// The call of the runtime function at `address`, whose status is in `x0` after it.
+    fn call_runtime_status(&mut self, address: u64) {
+        self.a.mov_imm(TARGET, address);
+        self.a.blr(TARGET);
     }
 
     /// Puts `values` in the argument area, in order: each owned value moves there, and
@@ -3819,10 +3842,20 @@ impl<'g> FnGen<'g> {
         if ret == Kind::Value {
             self.address(RESULT, to);
         }
-        // One more spawn runs, which `rt_spawned` or `rt_spawn_failed` ends. The arguments
-        // are in their registers, and `T0` holds none of them.
+        // One more spawn runs, which `rt_spawned` or `rt_spawn_failed` ends; on more than
+        // one thread the word is 0 and the cold code makes a job. The arguments are in
+        // their registers, and `T0` holds none of them.
+        let job = self.a.label();
+        let job_site = self.site(
+            span,
+            SiteKind::Spawn {
+                func,
+                kinds: kinds.clone().into(),
+            },
+        );
         self.a.ldr_x(T0, CONTEXT, SPAWNS);
-        self.a.add_imm(T0, T0, 1);
+        self.a.cbz(T0, job);
+        self.a.sub_imm(T0, T0, 1);
         self.a.str_x(T0, CONTEXT, SPAWNS);
         self.link.call(self.a, func);
         self.a.add_imm(CALLS, CALLS, 1);
@@ -3861,6 +3894,14 @@ impl<'g> FnGen<'g> {
             Kind::Unit | Kind::Value => {}
         }
         self.call_with_slots(&[to], typed_rt::spawned_address());
+        self.cold.push((
+            job,
+            Cold::SpawnJob {
+                site: job_site,
+                to,
+                back: given_up,
+            },
+        ));
         self.a.bind(given_up);
         for &a in args {
             if self.f.kind(a) == Kind::Value {
@@ -3883,11 +3924,16 @@ impl<'g> FnGen<'g> {
             _ => self.frame.slot(0),
         };
         let from = self.owned(task);
+        // `rt_wait` gives back the steps left, when it waits, through the context.
+        self.a.str_x(STEPS, CONTEXT, STEPS_LEFT);
         self.a.mov(X(0), CONTEXT);
         self.a.mov_imm(X(1), site);
         self.address(X(2), from);
         self.address(X(3), to);
-        self.call_status(typed_rt::wait_address());
+        self.call_runtime_status(typed_rt::wait_address());
+        self.a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+        let stopped = self.stopped();
+        self.a.cbnz(X(0), stopped);
         if kind != Kind::Value {
             self.unbox_value(to, v, kind);
         }

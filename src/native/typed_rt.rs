@@ -93,8 +93,10 @@ pub struct Context<'c> {
     /// How many calls entered a graph of number functions from a function whose graph
     /// holds owned values, as `Stats::typed_entries` counts them.
     pub entries: u64,
-    /// How many spawns the code started whose calls have not ended: the code adds one at
-    /// each `spawn`, and `rt_spawned` and `rt_spawn_failed` take one off.
+    /// On one thread, `SPAWN_ROOM` less the spawns the code started whose calls have not
+    /// ended: the code takes one off at each `spawn`, and `rt_spawned` and
+    /// `rt_spawn_failed` add it back. On more than one thread 0, at which the code calls
+    /// `rt_spawn_job` instead of the callee.
     pub spawns: u64,
     /// The rest is read and written only by Rust code.
     pub rust: Rust<'c>,
@@ -111,6 +113,8 @@ pub struct Rust<'c> {
     /// How many tasks ran nested on the thread when the call started (`Effects::depth`):
     /// the spawns of the code run nested in the innermost of them.
     spawn_base: usize,
+    /// A `spawn` makes a job (`Effects::parallel`).
+    parallel: bool,
     /// The run's last `Err` path, which `ErrMade` and `ErrPassed` change.
     error_path: &'c mut Option<ErrorPath>,
     /// How each prelude function called by name runs, by symbol, found on its first
@@ -147,6 +151,9 @@ pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
 pub const SPAWNS: u32 = word_of(std::mem::offset_of!(Context, spawns));
 
+/// What `Context::spawns` starts at on one thread: more spawns than can nest.
+pub const SPAWN_ROOM: u64 = 1 << 62;
+
 /// What a call into machine code uses from outside it: the run's workspace and host,
 /// which built-in calls use, and the run's last `Err` path (`Machine::error_path`).
 pub struct Outside<'c> {
@@ -174,11 +181,15 @@ impl<'c> Context<'c> {
             saved_sp: 0,
             operands: [0; 2],
             entries: 0,
-            spawns: 0,
+            spawns: match outside.host.parallel() {
+                true => 0,
+                false => SPAWN_ROOM,
+            },
             rust: Rust {
                 tables,
                 ws: outside.ws,
                 spawn_base: outside.host.depth(),
+                parallel: outside.host.parallel(),
                 host: outside.host,
                 error_path: outside.error_path,
                 externs: Vec::new(),
@@ -244,6 +255,9 @@ pub enum SiteKind {
     /// `Wait`, which stops when the task's call stopped. Its runtime function records the
     /// stop.
     Wait,
+    /// A `spawn` of `func` on more than one thread, whose arguments have `kinds`: its
+    /// runtime function makes the job.
+    Spawn { func: SymbolId, kinds: Box<[Kind]> },
 }
 
 /// The error that stopped the program in machine code, and its frames, innermost first.
@@ -356,7 +370,10 @@ impl Context<'_> {
     /// Tells the effects of the task that runs of the spawns the code started, before an
     /// effect, which carries the id of the innermost task.
     fn sync_spawns(&mut self) {
-        let depth = self.rust.spawn_base + self.spawns as usize;
+        if self.rust.parallel {
+            return;
+        }
+        let depth = self.rust.spawn_base + (SPAWN_ROOM - self.spawns) as usize;
         self.rust.host.sync_depth(depth);
     }
 
@@ -364,7 +381,7 @@ impl Context<'_> {
     fn end_spawn(&mut self) {
         self.sync_spawns();
         self.rust.host.end_spawn();
-        self.spawns -= 1;
+        self.spawns += 1;
     }
 
     /// Records `message` as the error of the instruction at `site`, with its frame.
@@ -417,7 +434,8 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 | SiteKind::ErrPath
                 | SiteKind::CallValue
                 | SiteKind::ListTakeAt
-                | SiteKind::Wait => {
+                | SiteKind::Wait
+                | SiteKind::Spawn { .. } => {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
             };
@@ -723,6 +741,25 @@ unsafe extern "C" fn rt_spawn_failed(raw: *mut RawContext, site: u64, out: SlotP
 /// result to `out` and returns 0. For a task whose call stopped with a run-time error,
 /// records that error, with the task's frames and the line of its spawn before the frame
 /// of `site`, and returns 1, as after a panic.
+///
+/// On more than one thread, a task that has not finished is waited for first: the code
+/// stored `x20` in `Context::steps_left` before the call and loads it after, and this task
+/// gives those steps back while it waits. A task whose job has not started runs here,
+/// nested (`vm::run_job`); one whose job runs on another thread is waited for
+/// (`Effects::wait_running`).
+///
+/// The nested run and the rule of `RawContext`: while it runs, two contexts are live on
+/// this thread, this call's (`cx`, from the pointer the outer code passed) and the one
+/// `run` makes for the job's code. Each is used only by its own code and the runtime
+/// functions it calls. The outer code is stopped inside this call, at a `bl`, on its own
+/// stack; the job's code runs on another stack (`native::RunStack` maps a new one or takes
+/// a spare, never the one the outer run holds), with the address of its own context in
+/// `x19`, and never reads or writes the outer context or the outer frames. The only part
+/// of `cx` the nested run uses is the effects of the task (`Rust::host`), reborrowed
+/// from `cx` for the nested run and given back when it returns, so no two references to
+/// the effects are used at once. The outer `&mut Context` stays live, unused, until the
+/// nested run returns, and ends when this function returns, as the rule asks. A panic in
+/// the nested run unwinds to `with_context` here and is kept for the outer run.
 unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`; `task` is an owned or a borrowed slot of the frame that
     // holds the task, and `out` another slot of the frame, which holds `Unit`.
@@ -731,6 +768,14 @@ unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out
             let Value::Task(t) = task.borrow() else {
                 panic!("waited for a value that is not a task; the checker should prevent this");
             };
+            if t.outcome().is_none() {
+                let t = t.clone();
+                if let Err(mut stop) = wait_pending(cx, &t) {
+                    stop.push_site(cx.rust.tables.site(site));
+                    cx.rust.stop = Some(stop);
+                    return 1;
+                }
+            }
             match t.outcome() {
                 Some(Outcome::Done(v)) => {
                     out.put(v.clone());
@@ -742,11 +787,85 @@ unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out
                     cx.rust.stop = Some(stop);
                     1
                 }
-                None => panic!("a task had not finished; a task runs to its end at its `spawn`"),
+                None => unreachable!("`wait_pending` waited until the task finished"),
             }
         })
     };
     r.unwrap_or(1)
+}
+
+/// `rt_wait` for `t`, which has not finished, on more than one thread (see `rt_wait`).
+/// `Err` with the stop of the run when the job stopped it or the run stopped first.
+fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
+    assert!(
+        cx.rust.parallel,
+        "a task had not finished; a task runs to its end at its `spawn`"
+    );
+    let unused = cx.steps_left;
+    cx.rust.host.give_back(unused);
+    cx.rust.limit -= unused;
+    cx.steps_left = 0;
+    match t.take_job() {
+        Some(job) => {
+            let ran = vm::run_job(cx.rust.ws, vm::Native::Typed, &mut *cx.rust.host, *job);
+            match ran {
+                vm::Ran::Done(v) => cx.rust.host.finished(t, Outcome::Done(v)),
+                vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(Box::new(trap))),
+                vm::Ran::Stopped(trap) => return Err(Stopped::of_trap(&trap)),
+            }
+        }
+        None => {
+            if let Err(message) = cx.rust.host.wait_running(t) {
+                return Err(Stopped::new(message, false));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A `spawn` at `site` on more than one thread: takes the arguments, which the code
+/// stored in `Context::args` as it passes them to a call, makes the job, its depth from
+/// `calls`, the calls left at the `spawn`, and writes its task to `to`. Returns 0, or 1
+/// after a panic.
+unsafe extern "C" fn rt_spawn_job(raw: *mut RawContext, site: u64, to: SlotPtr, calls: u64) -> u64 {
+    // SAFETY: as in `rt_dup`; `to` is a slot of the frame that holds `Unit`, and each
+    // argument word of an owned value is the address of a slot of the frame that holds it
+    // (`SlotPtr`), which the job takes.
+    let done = unsafe {
+        with_context(raw, |cx| {
+            let s = cx.rust.tables.site(site);
+            let SiteKind::Spawn { func, kinds } = &s.kind else {
+                unreachable!("site {site} is a spawn");
+            };
+            let (mut x, mut d) = (0, 8);
+            let args = (kinds.iter())
+                .map(|&k| match k {
+                    Kind::Unit => Value::Unit,
+                    Kind::F64 => {
+                        d += 1;
+                        value(k, cx.args[d - 1])
+                    }
+                    Kind::Value => {
+                        x += 1;
+                        SlotPtr(cx.args[x - 1] as *mut Value).take()
+                    }
+                    _ => {
+                        x += 1;
+                        value(k, cx.args[x - 1])
+                    }
+                })
+                .collect();
+            let depth = MAX_FRAMES - calls as usize + 1;
+            let spawn = (s.func, s.span);
+            let task = cx.rust.host.spawn_job(*func, args, depth, spawn, None);
+            to.put(Value::Task(task));
+        })
+    };
+    done.is_none() as u64
+}
+
+pub fn spawn_job_address() -> u64 {
+    rt_spawn_job as *const () as u64
 }
 
 /// Writes a copy of constant `index` (`Tables::value`) to `out`. Returns 0, or 1
@@ -2230,7 +2349,10 @@ pub fn run<'c>(
     let stopped = unsafe { call(code.batch.enter(), at, &mut cx, stack) };
     *entries += cx.entries;
     // A stop unwound through the spawns the code started; a return ended each.
-    debug_assert!(stopped != 0 || cx.spawns == 0, "a spawn did not end");
+    debug_assert!(
+        stopped != 0 || cx.rust.parallel || cx.spawns == SPAWN_ROOM,
+        "a spawn did not end"
+    );
     let base = cx.rust.spawn_base;
     cx.rust.host.unwind_to(base);
     if let Some(payload) = cx.rust.panic.take() {

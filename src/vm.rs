@@ -1726,12 +1726,6 @@ pub fn run_with_error_path(
     (result, path)
 }
 
-/// Whether tasks run on more than one thread in mode `native` when `Limits::tasks` lets
-/// them.
-fn runs_tasks_on_threads(native: Native) -> bool {
-    matches!(native, Native::Off | Native::Tir)
-}
-
 /// What the entry's machine counted. The steps are the run's (`Run::counted`).
 fn stats_of(m: &Machine) -> Stats {
     let typed = m.typed.as_deref();
@@ -1755,10 +1749,7 @@ fn run_all(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
-    let tasks = match runs_tasks_on_threads(limits.native) {
-        true => limits.tasks,
-        false => 1,
-    };
+    let tasks = limits.tasks;
     let run = Run::new(host, limits.max_steps, tasks);
     let (result, mut stats, path) = if tasks > 1 {
         run_on_threads(ws, entry, args, &run, limits)

@@ -3,50 +3,71 @@
 //! frame slots, real calls, and its own stack. Everywhere else the typed interpreter
 //! runs it.
 
-/// The stack one run's typed code runs on. Each thread keeps one spare stack: a run
-/// takes it the first time it needs a stack, and gives it back when the run ends, so
-/// short runs do not map and unmap a stack each.
+/// The stack one run's typed code runs on. Each thread keeps up to `SPARES` spare
+/// stacks: a run takes one the first time it needs a stack, and gives it back when the
+/// run ends, so short runs do not map and unmap a stack each. Runs nest on a thread when
+/// a `wait` runs a job of a task (`tasks`) or a host's effect starts a run, and each
+/// nested run takes another spare.
 ///
-/// A stack is in one place at a time, the thread's spare or one `RunStack`, and only the
-/// run that owns a `RunStack` runs code on its stack. So two runs never use one stack:
-/// a run that starts inside another on the same thread, from a host's effect for
-/// example, finds no spare while the outer run holds it, and maps a stack of its own.
+/// A stack is in one place at a time, among the thread's spares or in one `RunStack`,
+/// and only the run that owns a `RunStack` runs code on its stack. So two runs never use
+/// one stack: a run that starts inside another on the same thread finds no spare the
+/// outer run holds, and takes another or maps a stack of its own.
 #[derive(Default)]
 pub struct RunStack(Option<Stack>);
 
+/// How many spare stacks a thread keeps.
+const SPARES: usize = 8;
+
 thread_local! {
-    static SPARE_STACK: std::cell::Cell<Option<Stack>> = const { std::cell::Cell::new(None) };
+    static SPARE_STACKS: std::cell::RefCell<Vec<Stack>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 impl RunStack {
     /// The run's stack, with at least `size` usable bytes: the one it has when that is
-    /// large enough, else the thread's spare when that is, else a new one. `None` when
-    /// the system refuses a new stack.
+    /// large enough, else the largest of the thread's spares when that is, else a new
+    /// one. `None` when the system refuses a new stack.
     pub fn get(&mut self, size: usize) -> Option<&mut Stack> {
         if self.0.as_ref().is_none_or(|s| s.size() < size) {
-            let spare = SPARE_STACK.try_with(|s| s.take()).ok().flatten();
-            self.0 = match spare.filter(|s| s.size() >= size) {
-                Some(s) => Some(s),
-                None => Some(Stack::new(size)?),
+            let spare = SPARE_STACKS
+                .try_with(|s| {
+                    let mut s = s.borrow_mut();
+                    let largest = (0..s.len()).max_by_key(|&i| s[i].size())?;
+                    (s[largest].size() >= size).then(|| s.swap_remove(largest))
+                })
+                .ok()
+                .flatten();
+            let old = match spare {
+                Some(s) => self.0.replace(s),
+                None => self.0.replace(Stack::new(size)?),
             };
+            give_back(old);
         }
         self.0.as_mut()
     }
 }
 
+/// Keeps `stack` among the thread's spares, unless it keeps `SPARES` larger ones.
+fn give_back(stack: Option<Stack>) {
+    let Some(mine) = stack else {
+        return;
+    };
+    let _ = SPARE_STACKS.try_with(|s| {
+        let mut s = s.borrow_mut();
+        s.push(mine);
+        if s.len() > SPARES {
+            let smallest = (0..s.len()).min_by_key(|&i| s[i].size());
+            if let Some(i) = smallest {
+                s.swap_remove(i);
+            }
+        }
+    });
+}
+
 impl Drop for RunStack {
-    /// Gives the stack back as the thread's spare; of two, the larger stays.
+    /// Gives the stack back to the thread's spares.
     fn drop(&mut self) {
-        let Some(mine) = self.0.take() else {
-            return;
-        };
-        let _ = SPARE_STACK.try_with(|s| {
-            let kept = match s.take() {
-                Some(other) if other.size() > mine.size() => other,
-                _ => mine,
-            };
-            s.set(Some(kept));
-        });
+        give_back(self.0.take());
     }
 }
 
