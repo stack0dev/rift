@@ -1131,10 +1131,12 @@ impl Interpreter {
         stacks.view = Some(view.clone());
         stacks.spawn_ids.clear();
         stacks.spawn_base = env.host.depth();
-        // Room for many frames at once, so that the words of two runs on two threads,
-        // which every step writes, are never on one cache line.
-        stacks.words.reserve(STACK_ROOM);
-        stacks.owned.reserve(STACK_ROOM);
+        // On more than one thread, room for many frames at once, so that the words of two
+        // runs on two threads, which every step writes, are never on one cache line.
+        if env.host.parallel() {
+            stacks.words.reserve(STACK_ROOM);
+            stacks.owned.reserve(STACK_ROOM);
+        }
         let code = &view.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
         // An argument for a parameter the entry borrows goes to a pin, which the run

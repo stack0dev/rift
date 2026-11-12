@@ -449,6 +449,12 @@ impl<'h> Run<'h> {
             if n > 0 {
                 return Ok(n);
             }
+            // On one thread no other task holds steps.
+            if self.tasks == 1 {
+                self.over.store(true, Ordering::Release);
+                self.stop_by(token);
+                return Err(self.limit_error());
+            }
         }
         let mut h = lock(&self.holders);
         h.waiting += 1;
@@ -479,14 +485,22 @@ impl<'h> Run<'h> {
             return;
         }
         self.budget.fetch_add(steps, Ordering::AcqRel);
+        // On one thread no other task waits for steps.
+        if self.tasks == 1 {
+            return;
+        }
         // Under the lock, so a task that found the budget empty and is about to wait
         // sees the steps or is woken.
         let _h = lock(&self.holders);
         self.changed.notify_all();
     }
 
-    /// A task stopped holding steps: it waits for another task, or it ended.
+    /// A task stopped holding steps: it waits for another task, or it ended. On one
+    /// thread the entry's task is the only one, and no task waits for steps after it.
     fn release(&self) {
+        if self.tasks == 1 {
+            return;
+        }
         let mut h = lock(&self.holders);
         h.holding -= 1;
         self.changed.notify_all();
@@ -497,6 +511,11 @@ impl<'h> Run<'h> {
         {
             let mut c = lock(&self.cause);
             c.owner.get_or_insert(token);
+        }
+        // On one thread no other task waits.
+        if self.tasks == 1 {
+            self.stopping.store(true, Ordering::Release);
+            return;
         }
         self.stopping.store(true, Ordering::Release);
         // Each lock is taken before its condition is told, so a thread that saw the run

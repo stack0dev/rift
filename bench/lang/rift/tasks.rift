@@ -1,0 +1,25 @@
+module tasks
+
+function work(seed: I64, n: I64) -> I64 {
+  var total = seed
+  var i = 0
+  while i < n {
+    total = (total + i * 7) % 1000000007
+    i = i + 1
+  }
+  return total
+}
+
+function main() -> Unit
+effects { io }
+{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 64) {
+    tasks = list_push<Task<I64>>(tasks, spawn work(k, 16000000))
+  }
+  var total = 0
+  for t in tasks {
+    total = (total + wait<I64>(t)) % 1000000007
+  }
+  print(text_of_int(total))
+}

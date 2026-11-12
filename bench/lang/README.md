@@ -26,6 +26,15 @@ The runner prints the best of N runs per program and language: CPU seconds (user
 system) and peak memory, from `/usr/bin/time -l` (macOS). It marks a language whose
 output differs from Rift's. Run it on an idle machine; other programs inflate the times.
 
+## Tasks
+
+`rift/tasks.rift` is in Rift only: 64 tasks, each a loop of 16 million integer steps,
+which it spawns and waits for. It measures how tasks spread over threads:
+
+```
+for n in 1 2 4 8 16; do /usr/bin/time -p target/release/rift run --tasks $n bench/lang/rift/tasks.rift; done
+```
+
 ## Rust
 
 `bench/lang/rs/` has the same ten programs in Rust, one file per program, built with
