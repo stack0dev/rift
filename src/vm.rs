@@ -3329,8 +3329,8 @@ effects { io }
     #[test]
     fn a_program_gives_the_same_output_under_two_hash_secrets() {
         use crate::hash::with_secret;
-        let one = [0x0123_4567_89ab_cdef, 0x1111, 0xfedc_ba98_7654_3210, 0x2222];
-        let two = [0x9e37_79b9_7f4a_7c15, 0xdead_beef, 0x0bad_f00d, 0xc0ff_ee00];
+        let one = [0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210];
+        let two = [0x9e37_79b9_7f4a_7c15, 0x0bad_f00d_c0ff_ee00];
         let full = with_secret(one, || run_maps(Native::Off, None));
         assert!(full.0.contains("equal\nyes no\n"), "{}", full.0);
         for native in [Native::Off, Native::Tir, Native::Typed] {
