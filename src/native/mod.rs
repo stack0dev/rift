@@ -120,7 +120,7 @@ mod none {
     /// The run's workspace, host, and last `Err` path, as machine code would use them.
     pub struct Outside<'c> {
         pub ws: &'c crate::store::Workspace,
-        pub host: &'c mut dyn crate::host::Host,
+        pub host: &'c mut dyn crate::tasks::Effects,
         pub error_path: &'c mut Option<crate::vm::ErrorPath>,
     }
 

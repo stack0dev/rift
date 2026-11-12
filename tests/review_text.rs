@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use rift::host::{LiveHost, Trace, TraceEntry, read_trace, write_trace};
+use rift::tasks::TaskId;
 use rift::value::Value;
 use rift::vm::{self, Limits};
 
@@ -61,6 +62,7 @@ fn trace_text_flags_match_the_decoded_contents() {
         entries: samples
             .iter()
             .map(|s| TraceEntry {
+                task: TaskId::root(),
                 effect: "sample".into(),
                 args: vec![Value::text(s)],
                 result: Ok(Value::List(vec![Value::text(s)].into())),

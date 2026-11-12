@@ -751,7 +751,12 @@ effects { io }
 struct Panics;
 
 impl rift::host::Host for Panics {
-    fn effect(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
+    fn effect(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        name: &str,
+        _args: &[Value],
+    ) -> Result<Value, String> {
         panic!("the host cannot perform {name}");
     }
 }

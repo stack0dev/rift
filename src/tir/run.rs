@@ -49,9 +49,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 use super::{Builtin, Const, End, Func, Kind, Op, Part, Qualified, Start, Target, Unit, Val};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
-use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
+use crate::tasks::Effects;
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value};
 use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, Trap, ValueTarget};
 
@@ -122,13 +122,13 @@ impl Stop {
 /// one word per argument, the counters, and the run's host. `None` when the graph has no
 /// machine code.
 pub type MachineCall<'a, 'w> =
-    dyn FnMut(&'w Func, &[u64], &mut Counters, &mut dyn Host) -> Option<Result<u64, Stop>> + 'a;
+    dyn FnMut(&'w Func, &[u64], &mut Counters, &mut dyn Effects) -> Option<Result<u64, Stop>> + 'a;
 
 /// What a run of the interpreter uses from outside it.
 pub struct Env<'a, 'w> {
     pub ws: &'w Workspace,
     /// Performs the effects of built-in calls.
-    pub host: &'a mut dyn Host,
+    pub host: &'a mut dyn Effects,
     /// The typed forms of this run. The function called and everything it can call are
     /// decided already.
     pub numbers: &'a Qualified<'w>,
@@ -2209,6 +2209,7 @@ fn run_until_error<'w>(
                     // The task holds the result, boxed.
                     Ins::Spawn(site) => {
                         st.spawns.pop();
+                        env.host.end_spawn();
                         let v = owned.unwrap_or_else(|| value(ret, result));
                         let task = Value::Task(Task::done(v));
                         st.owned[ob + code.spawns[site as usize].dst as usize] = Some(task);
@@ -2476,6 +2477,7 @@ fn run_until_error<'w>(
                         _ => unreachable!("an argument has its parameter's kind"),
                     }
                 }
+                env.host.begin_spawn();
                 st.spawns.push(Mark {
                     frame: st.frames.len() + 1,
                     depth: env.counters.depth,
@@ -2713,6 +2715,7 @@ fn fail(
     let Some(m) = mark.filter(|_| held) else {
         return Err(stop(codes, &st.frames, ci, pc, message, inner, false));
     };
+    env.host.end_spawn();
     let failed = stop(
         codes,
         &st.frames[m.frame - 1..],

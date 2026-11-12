@@ -38,9 +38,9 @@ use super::mem::{Stack, TypedEnter};
 use super::store::{EntryCode, Tables};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
-use crate::host::Host;
 use crate::span::Span;
 use crate::store::Workspace;
+use crate::tasks::Effects;
 use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
 use crate::tir::{Builtin, Func, Kind};
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value, layout};
@@ -92,6 +92,9 @@ pub struct Context<'c> {
     /// How many calls entered a graph of number functions from a function whose graph
     /// holds owned values, as `Stats::typed_entries` counts them.
     pub entries: u64,
+    /// How many spawns the code started whose calls have not ended: the code adds one at
+    /// each `spawn`, and `rt_spawned` and `rt_spawn_failed` take one off.
+    pub spawns: u64,
     /// The rest is read and written only by Rust code.
     pub rust: Rust<'c>,
 }
@@ -101,9 +104,12 @@ pub struct Rust<'c> {
     /// The sites, constants, and record update positions of every batch, and the value
     /// entry of each target of a function value (see `RawContext`).
     tables: &'c Tables,
-    /// The run's workspace and host, for built-in calls.
+    /// The run's workspace and the effects of the task that runs, for built-in calls.
     ws: &'c Workspace,
-    host: &'c mut dyn Host,
+    host: &'c mut dyn Effects,
+    /// How many tasks ran nested on the thread when the call started (`Effects::depth`):
+    /// the spawns of the code run nested in the innermost of them.
+    spawn_base: usize,
     /// The run's last `Err` path, which `ErrMade` and `ErrPassed` change.
     error_path: &'c mut Option<ErrorPath>,
     /// How each prelude function called by name runs, by symbol, found on its first
@@ -136,12 +142,13 @@ pub const RESULT_D: u32 = word_of(std::mem::offset_of!(Context, result_d));
 pub const SAVED_SP: u32 = word_of(std::mem::offset_of!(Context, saved_sp));
 pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
+pub const SPAWNS: u32 = word_of(std::mem::offset_of!(Context, spawns));
 
 /// What a call into machine code uses from outside it: the run's workspace and host,
 /// which built-in calls use, and the run's last `Err` path (`Machine::error_path`).
 pub struct Outside<'c> {
     pub ws: &'c Workspace,
-    pub host: &'c mut dyn Host,
+    pub host: &'c mut dyn Effects,
     pub error_path: &'c mut Option<ErrorPath>,
 }
 
@@ -164,9 +171,11 @@ impl<'c> Context<'c> {
             saved_sp: 0,
             operands: [0; 2],
             entries: 0,
+            spawns: 0,
             rust: Rust {
                 tables,
                 ws: outside.ws,
+                spawn_base: outside.host.depth(),
                 host: outside.host,
                 error_path: outside.error_path,
                 externs: Vec::new(),
@@ -341,6 +350,20 @@ unsafe fn with_context<R>(raw: *mut RawContext, f: impl FnOnce(&mut Context) -> 
 }
 
 impl Context<'_> {
+    /// Tells the effects of the task that runs of the spawns the code started, before an
+    /// effect, which carries the id of the innermost task.
+    fn sync_spawns(&mut self) {
+        let depth = self.rust.spawn_base + self.spawns as usize;
+        self.rust.host.sync_depth(depth);
+    }
+
+    /// The call of the innermost `spawn` the code started ended.
+    fn end_spawn(&mut self) {
+        self.sync_spawns();
+        self.rust.host.end_spawn();
+        self.spawns -= 1;
+    }
+
     /// Records `message` as the error of the instruction at `site`, with its frame.
     fn stop_at(&mut self, site: u64, message: String) {
         let s = self.rust.tables.site(site);
@@ -634,7 +657,8 @@ unsafe extern "C" fn rt_drop(raw: *mut RawContext, at: SlotPtr) -> u64 {
 unsafe extern "C" fn rt_spawned(raw: *mut RawContext, at: SlotPtr) -> u64 {
     // SAFETY: as in `rt_dup`; `at` is the slot the call wrote its result to, a `Value`.
     let done = unsafe {
-        with_context(raw, |_| {
+        with_context(raw, |cx| {
+            cx.end_spawn();
             let result = at.take();
             at.put(Value::Task(Task::done(result)));
         })
@@ -658,6 +682,7 @@ unsafe extern "C" fn rt_spawn_failed(raw: *mut RawContext, site: u64, out: SlotP
             if !held {
                 return 1;
             }
+            cx.end_spawn();
             let mut stop = cx.rust.stop.take().expect("the call stopped");
             let s = cx.rust.tables.site(site);
             stop.spawns.push(stop.count);
@@ -733,6 +758,7 @@ unsafe extern "C" fn rt_extern(
             let ws = cx.rust.ws;
             let kind =
                 *externs[*func as usize].get_or_insert_with(|| vm::resolve_extern(ws, *func));
+            cx.sync_spawns();
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
             let r = vm::call_extern(ws, *func, kind, values, types, &mut *cx.rust.host);
@@ -1773,6 +1799,7 @@ unsafe extern "C" fn rt_value_extern(
                 externs.resize(func as usize + 1, None);
             }
             let kind = *externs[func as usize].get_or_insert_with(|| vm::resolve_extern(ws, func));
+            cx.sync_spawns();
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
             let r = vm::call_extern(ws, func, kind, values, &[], &mut *cx.rust.host);
@@ -2173,6 +2200,10 @@ pub fn run<'c>(
     let at = code.address as *const u8;
     let stopped = unsafe { call(code.batch.enter(), at, &mut cx, stack) };
     *entries += cx.entries;
+    // A stop unwound through the spawns the code started; a return ended each.
+    debug_assert!(stopped != 0 || cx.spawns == 0, "a spawn did not end");
+    let base = cx.rust.spawn_base;
+    cx.rust.host.unwind_to(base);
     if let Some(payload) = cx.rust.panic.take() {
         resume_unwind(payload);
     }
@@ -2239,15 +2270,42 @@ mod tests {
         );
     }
 
-    /// An empty workspace and a host that writes nowhere, for code that calls no
+    /// Effects that the code of a test never asks for.
+    struct Quiet;
+
+    impl Effects for Quiet {
+        fn effect(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+            Err(format!(
+                "this test performs no effect, but `{name}` was called"
+            ))
+        }
+
+        fn ended(&self) -> bool {
+            false
+        }
+
+        fn finish(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn begin_spawn(&mut self) {
+            unreachable!("this test spawns nothing")
+        }
+
+        fn end_spawn(&mut self) {
+            unreachable!("this test spawns nothing")
+        }
+
+        fn depth(&self) -> usize {
+            1
+        }
+    }
+
+    /// An empty workspace and effects that are never asked for, for code that calls no
     /// built-in.
-    fn nowhere() -> (
-        Workspace,
-        crate::host::LiveHost<std::io::Sink>,
-        Option<ErrorPath>,
-    ) {
+    fn nowhere() -> (Workspace, Quiet, Option<ErrorPath>) {
         let (ws, _) = Workspace::build(Vec::new(), 1);
-        (ws, crate::host::LiveHost::new(std::io::sink(), false), None)
+        (ws, Quiet, None)
     }
 
     /// A context with no sites, no constants, no record updates, and no value entries.
@@ -2256,7 +2314,7 @@ mod tests {
         steps_left: u64,
         calls_left: u64,
         ws: &'c Workspace,
-        host: &'c mut dyn Host,
+        host: &'c mut dyn Effects,
         error_path: &'c mut Option<ErrorPath>,
     ) -> Context<'c> {
         static NO_TABLES: std::sync::OnceLock<Tables> = std::sync::OnceLock::new();

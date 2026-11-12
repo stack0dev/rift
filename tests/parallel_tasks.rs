@@ -326,7 +326,12 @@ fn the_step_limit_reached_while_eight_tasks_loop_stops_the_run_and_leaves_nothin
 struct Panics;
 
 impl Host for Panics {
-    fn effect(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
+    fn effect(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        name: &str,
+        _args: &[Value],
+    ) -> Result<Value, String> {
         panic!("the host cannot perform {name}");
     }
 }
@@ -335,7 +340,12 @@ impl Host for Panics {
 struct Ends(bool);
 
 impl Host for Ends {
-    fn effect(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
+    fn effect(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        name: &str,
+        _args: &[Value],
+    ) -> Result<Value, String> {
         self.0 = true;
         Err(format!("the host has ended at `{name}`"))
     }

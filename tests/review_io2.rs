@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use rift::host::{Host, ReplayHost, Trace, TraceEntry, read_trace};
+use rift::tasks::TaskId;
 use rift::value::Value;
 use std::fs;
 use std::io::{self, Write};
@@ -154,11 +155,13 @@ fn replay_read_line_flushes_the_prompt() {
             program: String::new(),
             entries: vec![
                 TraceEntry {
+                    task: TaskId::root(),
                     effect: "print".into(),
                     args: vec![Value::text("prompt")],
                     result: Ok(Value::Unit),
                 },
                 TraceEntry {
+                    task: TaskId::root(),
                     effect: "read_line".into(),
                     args: vec![],
                     result: Ok(Value::variant(0, vec![Value::text("answer")])),
@@ -166,8 +169,10 @@ fn replay_read_line_flushes_the_prompt() {
             ],
         },
     );
-    host.effect("print", &[Value::text("prompt")]).unwrap();
-    let result = host.effect("read_line", &[]);
+    let root = TaskId::root();
+    host.effect(&root, "print", &[Value::text("prompt")])
+        .unwrap();
+    let result = host.effect(&root, "read_line", &[]);
     assert!(
         result.is_err(),
         "replay must detect the prompt flush failure: {result:?}"

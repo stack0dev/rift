@@ -13,6 +13,7 @@ use crate::json_value;
 use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
+use crate::tasks::{Effects, Run};
 use crate::text;
 use crate::tir;
 use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
@@ -723,7 +724,7 @@ pub(crate) fn call_extern(
     kind: Extern,
     args: &mut [Value],
     types: &[Ty],
-    host: &mut dyn Host,
+    host: &mut dyn Effects,
 ) -> Result<Value, String> {
     let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match kind {
@@ -1691,8 +1692,7 @@ pub fn run(
     host: &mut dyn Host,
     limits: Limits,
 ) -> Result<Value, Trap> {
-    let mut m = Machine::new(ws, entry, args, host, limits)?;
-    m.run()
+    run_with_error_path(ws, entry, args, host, limits).0
 }
 
 /// Like `run`, and also returns what the run counted.
@@ -1703,7 +1703,9 @@ pub fn run_with_stats(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats) {
-    let mut m = match Machine::new(ws, entry, args, host, limits) {
+    let run = Run::new(host);
+    let mut here = run.root();
+    let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
         Ok(m) => m,
         Err(trap) => return (Err(trap), Stats::default()),
     };
@@ -1728,7 +1730,9 @@ pub fn run_with_error_path(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Option<ErrorPath>) {
-    let mut m = match Machine::new(ws, entry, args, host, limits) {
+    let run = Run::new(host);
+    let mut here = run.root();
+    let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
         Ok(m) => m,
         Err(trap) => return (Err(trap), None),
     };
@@ -1740,7 +1744,7 @@ pub fn run_with_error_path(
 /// found and counted so far. Nothing in it is tied to a thread.
 pub struct Machine<'w, 'h> {
     ws: &'w Workspace,
-    host: &'h mut dyn Host,
+    host: &'h mut dyn Effects,
     stack: Vec<Value>,
     /// The callers of the current frame, outermost first.
     frames: Vec<Frame<'w>>,
@@ -1845,7 +1849,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         ws: &'w Workspace,
         entry: SymbolId,
         args: Vec<Value>,
-        host: &'h mut dyn Host,
+        host: &'h mut dyn Effects,
         limits: Limits,
     ) -> Result<Machine<'w, 'h>, Trap> {
         if limits.native == Native::Off {
@@ -1911,7 +1915,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         ws: &'w Workspace,
         entry: SymbolId,
         args: Vec<Value>,
-        host: &'h mut dyn Host,
+        host: &'h mut dyn Effects,
         limits: Limits,
     ) -> Result<Machine<'w, 'h>, Trap> {
         let chunk = ws.chunk_ref(entry).ok_or_else(not_a_body)?;
@@ -1930,7 +1934,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// A machine whose first frame runs `chunk` on `stack`, with its operands from `top`.
     fn with_frame(
         ws: &'w Workspace,
-        host: &'h mut dyn Host,
+        host: &'h mut dyn Effects,
         limits: Limits,
         stack: Vec<Value>,
         chunk: &'w Chunk,
@@ -2158,6 +2162,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Op::Spawn { func, argc } => {
                     self.cur.pc = pc;
                     check!(self.call(func, argc));
+                    self.host.begin_spawn();
                     self.spawns.push(self.frames.len());
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
@@ -2197,6 +2202,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         let Some(at) = self.spawns.pop().filter(|_| held) else {
             return Err(trap(message, inner, &self.cur, &self.frames, false));
         };
+        self.host.end_spawn();
         let failed = trap(message, inner, &self.cur, &self.frames[at - 1..], true);
         let top = self.frames[at - 1].top;
         self.stack[top..self.cur.top].fill(Value::Unit);
@@ -2410,7 +2416,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let mut call = |g: &'w tir::Func,
                                 words: &[u64],
                                 counters: &mut tir::run::Counters,
-                                host: &mut dyn Host| {
+                                host: &mut dyn Effects| {
                     let start = tir::Start::of(numbers.answer(g.symbol), g);
                     let (code, stack) = machine_code(ws, *machine, stack, &start)?;
                     *machine_entries += 1;
@@ -2895,6 +2901,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             }
             Op::Spawned => {
                 self.spawns.pop();
+                self.host.end_spawn();
                 let result = self.pop();
                 self.push(Value::Task(Task::done(result)));
             }
@@ -3085,7 +3092,9 @@ mod tests {
             native: Native::Off,
             tasks: 1,
         };
-        let mut m = Machine::new(&ws, entry, Vec::new(), &mut host, limits).unwrap();
+        let run = Run::new(&mut host);
+        let mut here = run.root();
+        let mut m = Machine::new(&ws, entry, Vec::new(), &mut here, limits).unwrap();
         let mut returns = 0;
         loop {
             let op = m.chunk().code[m.pc()];

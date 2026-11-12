@@ -34,6 +34,7 @@ pub mod search;
 pub mod span;
 pub mod store;
 pub mod synth;
+pub mod tasks;
 pub mod text;
 pub mod thin;
 pub mod tir;

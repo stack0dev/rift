@@ -732,3 +732,145 @@ effects { io }
         ["SYN001"]
     );
 }
+
+/// Tasks that print: the entry, task 1, task 2, and task 2.1, which task 2 spawns.
+const IDS: &str = "function say(text: Text) -> I64
+effects { io }
+{
+  print(text)
+  return 1
+}
+
+function both(a: Text, b: Text) -> I64
+effects { io }
+{
+  const t = spawn say(a)
+  print(b)
+  return wait<I64>(t)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(\"start\")
+  const x = spawn say(\"one\")
+  const y = spawn both(\"two-a\", \"two-b\")
+  print(\"middle\")
+  print(text_of_int(wait<I64>(x) + wait<I64>(y)))
+}
+";
+
+/// The task and the printed text of each line of `trace`.
+fn tasks_and_texts(trace: &Trace) -> Vec<(String, String)> {
+    (trace.entries.iter())
+        .map(|e| (e.task.to_string(), e.args[0].as_text().to_string()))
+        .collect()
+}
+
+/// Records a run of `main` of `ws` in `mode` on one thread.
+fn recorded_trace(ws: &Workspace, mode: Native) -> Trace {
+    let (text, _) = record(ws, mode);
+    rift::host::read_trace(&text).unwrap()
+}
+
+#[test]
+fn each_effect_of_a_task_records_the_id_of_the_task_and_the_entry_records_none() {
+    let ws = workspace(&[("t.rift", &program(IDS))]);
+    let pairs = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+        v.iter().map(|&(a, b)| (a.into(), b.into())).collect()
+    };
+    for mode in MODES {
+        let trace = recorded_trace(&ws, mode);
+        assert_eq!(
+            tasks_and_texts(&trace),
+            pairs(&[
+                ("", "start"),
+                ("1", "one"),
+                ("2.1", "two-a"),
+                ("2", "two-b"),
+                ("", "middle"),
+                ("", "2"),
+            ]),
+            "{mode:?}"
+        );
+        let text = write_trace(&trace);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[3],
+            "{\"effect\":\"print\",\"args\":[\"two-a\"],\"result\":null,\"task\":\"2.1\"}"
+        );
+        assert_eq!(
+            lines[1],
+            "{\"effect\":\"print\",\"args\":[\"start\"],\"result\":null}"
+        );
+    }
+}
+
+#[test]
+fn a_trace_whose_tasks_made_their_effects_in_another_order_replays_in_the_order_of_the_file() {
+    let ws = workspace(&[("t.rift", &program(IDS))]);
+    let mut trace = recorded_trace(&ws, Native::Typed);
+    // An order a run on several threads can record: task 2 prints before task 2.1, and
+    // task 1 after the entry's "middle".
+    let order = [0, 3, 4, 2, 1, 5];
+    trace.entries = order.iter().map(|&i| trace.entries[i].clone()).collect();
+    let text = write_trace(&trace);
+    for mode in MODES {
+        let out = String::from_utf8(replay(&ws, mode, &text)).unwrap();
+        assert_eq!(out, "start\ntwo-b\nmiddle\ntwo-a\none\n2\n", "{mode:?}");
+    }
+    // A call of a task diverges against the next line of that task.
+    let changed = program(&IDS.replace("\"two-a\"", "\"two-x\""));
+    let other = workspace(&[("t.rift", &changed)]);
+    for mode in MODES {
+        let mut out = Vec::new();
+        let mut host = rift::host::ReplayHost::new(&mut out, trace.clone());
+        let main = vm::find_entry(&other, None).unwrap();
+        let limits = vm::Limits {
+            max_steps: None,
+            native: mode,
+            tasks: 1,
+        };
+        let trap = vm::run(&other, main, Vec::new(), &mut host, limits).unwrap_err();
+        assert_eq!(
+            trap.message,
+            "replay diverged at effect #4, effect #1 of task 2.1: the trace has print(\"two-a\"), but the program called print(\"two-x\")",
+            "{mode:?}"
+        );
+        let d = host.divergence.clone().unwrap();
+        assert_eq!((d.at, d.task.to_string(), d.task_at), (4, "2.1".into(), 1));
+        drop(host);
+        // What the lines before the first line not matched wrote is out; the rest waits.
+        assert_eq!(String::from_utf8(out).unwrap(), "start\n", "{mode:?}");
+    }
+}
+
+#[test]
+fn a_trace_without_task_ids_replays_line_by_line_in_the_order_of_the_file() {
+    let ws = workspace(&[("t.rift", &program(IDS))]);
+    let trace = recorded_trace(&ws, Native::Off);
+    // A trace written before tasks had ids has no `task` in any line.
+    let text: String = write_trace(&trace)
+        .lines()
+        .map(|l| match l.find(",\"task\":") {
+            Some(i) => format!("{}}}\n", &l[..i]),
+            None => format!("{l}\n"),
+        })
+        .collect();
+    assert!(!text.contains("task"), "{text}");
+    for mode in MODES {
+        let out = String::from_utf8(replay(&ws, mode, &text)).unwrap();
+        assert_eq!(out, "start\none\ntwo-a\ntwo-b\nmiddle\n2\n", "{mode:?}");
+    }
+}
+
+#[test]
+fn a_trace_with_a_bad_task_id_is_refused() {
+    for bad in ["\"0\"", "\"1.\"", "\"\"", "3"] {
+        let text = format!(
+            "{{\"rift_trace\":1,\"entry\":\"t.main\",\"program\":\"p\"}}\n{{\"effect\":\"print\",\"args\":[\"a\"],\"result\":null,\"task\":{bad}}}\n"
+        );
+        let e = rift::host::read_trace(&text).unwrap_err();
+        assert!(e.starts_with("trace line 2: a bad `task`"), "{bad}: {e}");
+    }
+}

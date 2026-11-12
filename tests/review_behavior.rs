@@ -14,6 +14,7 @@ use rift::host::{Divergence, LiveHost, ReplayHost, Trace, write_trace};
 use rift::json::{self, Json};
 use rift::project::Project;
 use rift::store::Workspace;
+use rift::tasks::TaskId;
 use rift::tools;
 use rift::vm::{self, Limits};
 
@@ -61,6 +62,8 @@ fn a_divergence_names_the_recorded_call_and_the_program_call() {
         divergence_of(&trace, &changed),
         Some(Divergence {
             at: 2,
+            task: TaskId::root(),
+            task_at: 2,
             recorded: Some("random_below(1000)".into()),
             called: Some("random_below(999)".into()),
         })

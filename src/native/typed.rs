@@ -92,7 +92,7 @@ use super::regs::{self, Assignment, Held, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
-    STEPS_LEFT, Site, SiteKind,
+    SPAWNS, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
@@ -3696,7 +3696,7 @@ impl<'g> FnGen<'g> {
 
     /// `spawn` at `span` of `func` with `args`, which defines the task `v`; the callee's
     /// result has kind `ret`. The call is the call of `Op::Call`, with the calls left kept
-    /// in the frame's word first. The callee writes an owned result to the task's slot, and
+    /// in the frame's word first and the spawn counted in `Context::spawns`. The callee writes an owned result to the task's slot, and
     /// a number, `Bool`, or `Unit` result is boxed there; `rt_spawned` turns it into the
     /// task. When the call returns with the stop flag set, `rt_spawn_failed` makes the task
     /// of a run-time error, and the code clears the flag and puts the calls left back; for
@@ -3735,6 +3735,11 @@ impl<'g> FnGen<'g> {
         if ret == Kind::Value {
             self.address(RESULT, to);
         }
+        // One more spawn runs, which `rt_spawned` or `rt_spawn_failed` ends. The arguments
+        // are in their registers, and `T0` holds none of them.
+        self.a.ldr_x(T0, CONTEXT, SPAWNS);
+        self.a.add_imm(T0, T0, 1);
+        self.a.str_x(T0, CONTEXT, SPAWNS);
         self.link.call(self.a, func);
         self.a.add_imm(CALLS, CALLS, 1);
         let site = self.site(span, SiteKind::Frame);
@@ -4930,10 +4935,12 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         let (ws, _) = Workspace::build(Vec::new(), 1);
         let mut out = Vec::new();
         let mut host = crate::host::LiveHost::new(&mut out, false);
+        let run = crate::tasks::Run::new(&mut host);
+        let mut here = run.root();
         let mut error_path = None;
         let outside = typed_rt::Outside {
             ws: &ws,
-            host: &mut host,
+            host: &mut here,
             error_path: &mut error_path,
         };
         let r = typed_rt::run(

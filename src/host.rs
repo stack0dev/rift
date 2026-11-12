@@ -8,16 +8,27 @@
 //!
 //! When the run ended normally, the header also has `returned`: what the entry
 //! returned, as `{"ok":true}` or `{"error":"text"}`. An older trace has no `returned`.
+//!
+//! An effect of a task has the task's id (`TaskId`) in `task`; the entry's effects have
+//! no `task`, so a trace of a program without tasks is what it was before tasks had ids:
+//! `{"effect":"print","args":["a"],"result":null,"task":"2.1"}`. The lines are in the
+//! order the effects happened.
 
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
 use crate::json::{self, Json};
+use crate::tasks::TaskId;
 use crate::value::{Items, Key, Map, Value};
 
-pub trait Host {
-    /// Performs one effect. An `Err` stops the program with that message.
-    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String>;
+/// Performs the effects of a run. A run on more than one thread calls it from each, one
+/// effect at a time, so a host is `Send`.
+pub trait Host: Send {
+    /// Performs one effect of the task `task`. An `Err` stops the program with that
+    /// message.
+    fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String>;
 
     /// The exit status the program set with `set_exit_status`, or 0.
     fn exit_status(&self) -> u8 {
@@ -44,6 +55,8 @@ pub trait Host {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceEntry {
+    /// The task that made the effect.
+    pub task: TaskId,
     pub effect: String,
     pub args: Vec<Value>,
     /// The value the effect returned, or the error that stopped the program.
@@ -389,11 +402,12 @@ fn run_process(program: &str, args: &[Value], dir: Option<&str>) -> Result<Value
     ))
 }
 
-impl<W: Write> Host for LiveHost<W> {
-    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+impl<W: Write + Send> Host for LiveHost<W> {
+    fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
         let result = self.perform(name, args);
         if let Some(rec) = &mut self.recorded {
             rec.push(TraceEntry {
+                task: task.clone(),
                 effect: name.to_string(),
                 args: args.to_vec(),
                 result: result.clone(),
@@ -420,20 +434,51 @@ impl<W: Write> Host for LiveHost<W> {
 /// Where a replay stopped matching its trace.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Divergence {
-    /// The 1-based number of the effect call.
+    /// The 1-based number of the line in the trace, counting effects only: the line the
+    /// call was matched against, or one past the last line when the trace had none left.
     pub at: usize,
+    /// The task whose call or line diverged.
+    pub task: TaskId,
+    /// The 1-based number of the call among the task's lines.
+    pub task_at: usize,
     /// The recorded call as text, or `None` when the trace had ended.
     pub recorded: Option<String>,
     /// The call the program made, or `None` when the program ended early.
     pub called: Option<String>,
 }
 
+/// What a matched line of a replay writes.
+enum Written {
+    Out(String),
+    Err(String),
+}
+
 /// Returns recorded results instead of performing effects. `print` and `eprint` write the
 /// recorded text so the replay shows the same output; nothing else touches the world.
+///
+/// A replay runs on one thread, where each task runs at its `spawn`, but the trace may
+/// come from a run on several threads, whose tasks' effects are in the order they
+/// happened. So each call is matched against the next line of the task that calls, not
+/// the next line of the file, and what a matched line writes waits until every line
+/// before it in the file has been matched, so the output comes out in the order of the
+/// file. A trace in which no line has a task, as before tasks had ids, is matched line by
+/// line in the order of the file.
 pub struct ReplayHost<W: Write> {
     out: W,
     entries: Vec<TraceEntry>,
-    pos: usize,
+    /// For each task, the positions of its lines not matched yet, in order, and how many
+    /// of its lines were matched.
+    by_task: HashMap<TaskId, (VecDeque<usize>, usize)>,
+    /// Whether each line has been matched.
+    matched: Vec<bool>,
+    /// The first line not matched yet: everything before it is matched and written.
+    next: usize,
+    /// What matched lines after `next` write, by position, until `next` reaches them.
+    held: BTreeMap<usize, Written>,
+    /// How many calls matched.
+    count: usize,
+    /// No line has a task: match in the order of the file.
+    in_order: bool,
     exit_status: u8,
     /// Set when the replay stops because the program and the trace differ.
     pub divergence: Option<Divergence>,
@@ -441,10 +486,23 @@ pub struct ReplayHost<W: Write> {
 
 impl<W: Write> ReplayHost<W> {
     pub fn new(out: W, trace: Trace) -> ReplayHost<W> {
+        let entries = trace.entries;
+        let in_order = entries.iter().all(|e| e.task.is_root());
+        let mut by_task: HashMap<TaskId, (VecDeque<usize>, usize)> = HashMap::new();
+        if !in_order {
+            for (i, e) in entries.iter().enumerate() {
+                by_task.entry(e.task.clone()).or_default().0.push_back(i);
+            }
+        }
         ReplayHost {
             out,
-            entries: trace.entries,
-            pos: 0,
+            matched: vec![false; entries.len()],
+            entries,
+            by_task,
+            next: 0,
+            held: BTreeMap::new(),
+            count: 0,
+            in_order,
             exit_status: 0,
             divergence: None,
         }
@@ -452,7 +510,75 @@ impl<W: Write> ReplayHost<W> {
 
     /// How many effect calls have matched the trace so far.
     pub fn matched(&self) -> usize {
-        self.pos
+        self.count
+    }
+
+    /// The position of the next line of `task`, and the 1-based number of the call among
+    /// the task's lines.
+    fn next_of(&self, task: &TaskId) -> (Option<usize>, usize) {
+        if self.in_order {
+            let at = (self.next < self.entries.len()).then_some(self.next);
+            return (at, self.next + 1);
+        }
+        match self.by_task.get(task) {
+            Some((left, done)) => (left.front().copied(), done + 1),
+            None => (None, 1),
+        }
+    }
+
+    /// Marks line `at` of `task` matched, holds what it writes, and writes what every
+    /// line up to the first line not matched holds.
+    fn matched_line(
+        &mut self,
+        at: usize,
+        task: &TaskId,
+        written: Option<Written>,
+    ) -> Result<(), String> {
+        self.count += 1;
+        self.matched[at] = true;
+        if let Some((left, done)) = self.by_task.get_mut(task) {
+            left.pop_front();
+            *done += 1;
+        }
+        if let Some(w) = written {
+            self.held.insert(at, w);
+        }
+        while self.next < self.entries.len() && self.matched[self.next] {
+            match self.held.remove(&self.next) {
+                Some(Written::Out(text)) => {
+                    writeln!(self.out, "{text}").map_err(|e| format!("cannot write output: {e}"))?
+                }
+                Some(Written::Err(text)) => write_stderr(&mut self.out, &text)?,
+                None => {}
+            }
+            self.next += 1;
+        }
+        Ok(())
+    }
+
+    /// Records the divergence `d` and returns its message.
+    fn diverged(&mut self, d: Divergence) -> String {
+        let place = if d.task.is_root() || self.in_order {
+            format!("effect #{}", d.at)
+        } else {
+            format!("effect #{}, effect #{} of task {}", d.at, d.task_at, d.task)
+        };
+        let called = d.called.clone().unwrap_or_default();
+        let message = match &d.recorded {
+            None if d.task.is_root() || self.in_order => {
+                format!(
+                    "replay diverged at {place}: the trace ended, but the program called {called}"
+                )
+            }
+            None => format!(
+                "replay diverged at {place}: the trace has no more effects of the task, but the program called {called}"
+            ),
+            Some(recorded) => format!(
+                "replay diverged at {place}: the trace has {recorded}, but the program called {called}"
+            ),
+        };
+        self.divergence = Some(d);
+        message
     }
 }
 
@@ -461,38 +587,36 @@ fn show_call(effect: &str, args: &[Value]) -> String {
     format!("{effect}({})", shown.join(", "))
 }
 
-impl<W: Write> Host for ReplayHost<W> {
-    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
-        let n = self.pos + 1;
-        let Some(e) = self.entries.get(self.pos) else {
-            self.divergence = Some(Divergence {
-                at: n,
+impl<W: Write + Send> Host for ReplayHost<W> {
+    fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
+        let (at, task_at) = self.next_of(task);
+        let Some(at) = at else {
+            let d = Divergence {
+                at: self.entries.len() + 1,
+                task: task.clone(),
+                task_at,
                 recorded: None,
                 called: Some(show_call(name, args)),
-            });
-            return Err(format!(
-                "replay diverged at effect #{n}: the trace ended, but the program called {}",
-                show_call(name, args)
-            ));
+            };
+            return Err(self.diverged(d));
         };
+        let e = &self.entries[at];
         if e.effect != name || e.args != args {
-            self.divergence = Some(Divergence {
-                at: n,
+            let d = Divergence {
+                at: at + 1,
+                task: task.clone(),
+                task_at,
                 recorded: Some(show_call(&e.effect, &e.args)),
                 called: Some(show_call(name, args)),
-            });
-            return Err(format!(
-                "replay diverged at effect #{n}: the trace has {}, but the program called {}",
-                show_call(&e.effect, &e.args),
-                show_call(name, args)
-            ));
+            };
+            return Err(self.diverged(d));
         }
-        self.pos += 1;
-        if e.result.is_ok() {
+        let result = e.result.clone();
+        let mut written = None;
+        if result.is_ok() {
             match name {
-                "print" => writeln!(self.out, "{}", args[0].as_text())
-                    .map_err(|e| format!("cannot write output: {e}"))?,
-                "eprint" => write_stderr(&mut self.out, args[0].as_text())?,
+                "print" => written = Some(Written::Out(args[0].as_text().to_string())),
+                "eprint" => written = Some(Written::Err(args[0].as_text().to_string())),
                 // The live run flushes a prompt before reading; so does the replay.
                 "read_line" => self
                     .out
@@ -502,7 +626,8 @@ impl<W: Write> Host for ReplayHost<W> {
                 _ => {}
             }
         }
-        e.result.clone()
+        self.matched_line(at, task, written)?;
+        result
     }
 
     fn exit_status(&self) -> u8 {
@@ -514,11 +639,18 @@ impl<W: Write> Host for ReplayHost<W> {
     }
 
     fn finish(&mut self) -> Result<(), String> {
-        let left = self.entries.len() - self.pos;
+        let left = self.entries.len() - self.count;
         if left > 0 {
-            let next = &self.entries[self.pos];
+            let first = self.next;
+            let next = &self.entries[first];
+            let task_at = match self.by_task.get(&next.task) {
+                Some((_, done)) => done + 1,
+                None => first + 1,
+            };
             self.divergence = Some(Divergence {
-                at: self.pos + 1,
+                at: first + 1,
+                task: next.task.clone(),
+                task_at,
                 recorded: Some(show_call(&next.effect, &next.args)),
                 called: None,
             });
@@ -654,7 +786,7 @@ pub fn write_trace(trace: &Trace) -> String {
     let header = Json::Object(header);
     let mut out = format!("{header}\n");
     for e in &trace.entries {
-        let line = Json::Object(vec![
+        let mut fields = vec![
             ("effect".into(), Json::Str(e.effect.clone())),
             (
                 "args".into(),
@@ -664,7 +796,11 @@ pub fn write_trace(trace: &Trace) -> String {
                 Ok(v) => ("result".into(), encode_value(v)),
                 Err(m) => ("error".into(), Json::Str(m.clone())),
             },
-        ]);
+        ];
+        if !e.task.is_root() {
+            fields.push(("task".into(), Json::Str(e.task.to_string())));
+        }
+        let line = Json::Object(fields);
         out.push_str(&format!("{line}\n"));
     }
     out
@@ -711,7 +847,15 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
                 ));
             }
         };
+        let task = match j.get("task") {
+            None => TaskId::root(),
+            Some(Json::Str(t)) => TaskId::parse(t)
+                .filter(|id| !id.is_root())
+                .ok_or_else(|| format!("trace line {}: a bad `task`: {t:?}", i + 2))?,
+            Some(other) => return Err(format!("trace line {}: a bad `task`: {other}", i + 2)),
+        };
         trace.entries.push(TraceEntry {
+            task,
             effect,
             args,
             result,

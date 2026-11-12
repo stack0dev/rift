@@ -1051,6 +1051,12 @@ call and its result. `rift run --replay run.trace` runs the program again and re
 the recorded results instead of performing the effects, so the run is identical.
 Replay stops with an error when the program makes a different effect call than the
 trace has.
+Each effect of a task records the task's id as `task`. The `k`-th task that the task
+with id `p` spawns has id `p.k`: the first two tasks the entry spawns are `1` and `2`,
+and the first task that task 2 spawns is `2.1`. The entry's effects have no `task`.
+Replay matches each effect call with the next recorded call of the same task, and
+writes the output in the order of the trace. When replay stops at a call of a task,
+the error names the task and the number of the call among the calls of the task.
 A trace replays only for the function it was recorded for. A trace records a hash
 of the program: the text of every project file and its path inside the project, not
 the built-in prelude. The same

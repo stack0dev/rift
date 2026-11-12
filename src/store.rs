@@ -25,6 +25,7 @@ use crate::par::par_map;
 use crate::parser::{Preamble, parse_def, parse_preamble, split_file};
 use crate::span::{Span, count_newlines, line_col};
 use crate::synth::Rng;
+use crate::tasks::TaskId;
 use crate::tir;
 use crate::value::Value;
 use crate::vm::{self, Limits};
@@ -191,7 +192,7 @@ pub enum ExampleOutcome {
 struct NoEffects(&'static str, bool);
 
 impl Host for NoEffects {
-    fn effect(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+    fn effect(&mut self, _: &TaskId, name: &str, _: &[Value]) -> Result<Value, String> {
         self.1 = true;
         Err(format!("{} cannot use effects; it called `{name}`", self.0))
     }

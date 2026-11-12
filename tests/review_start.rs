@@ -175,7 +175,12 @@ struct NestedHost<'w> {
 }
 
 impl Host for NestedHost<'_> {
-    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+    fn effect(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, String> {
         assert_eq!(name, "print");
         let n: i64 = args[0].as_text().parse().unwrap();
         let deep = self.ws.lookup("t", "deep").unwrap();
@@ -194,7 +199,12 @@ impl Host for NestedHost<'_> {
 struct NoHost;
 
 impl Host for NoHost {
-    fn effect(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+    fn effect(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        name: &str,
+        _: &[Value],
+    ) -> Result<Value, String> {
         Err(format!("no effects here; the program called `{name}`"))
     }
 }
