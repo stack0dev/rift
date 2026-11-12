@@ -65,6 +65,8 @@ Commands:
       --record FILE   Write every effect to a trace file
       --replay FILE   Replay a trace: effects return recorded results
       --max-steps N   Stop after N loop passes and calls
+      --tasks N       Run tasks on up to N threads (the default is the number
+                      of cores; a replay uses 1)
       --native MODE   Pick the code that runs the program: typed (the
                       default; every function as machine code), tir
                       (every function in the typed interpreter), or off
@@ -405,6 +407,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             "replay",
             "max-steps",
             "native",
+            "tasks",
         ],
         &["json"],
         true,
@@ -440,7 +443,13 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 .ok_or_else(|| format!("--native takes off, tir, or typed, not `{name}`"))?,
             None => Native::from_env(),
         },
-        tasks: 1,
+        tasks: match args.value("replay") {
+            Some(_) => 1,
+            None => match args.num("tasks", default_threads())? {
+                0 => return Err("--tasks needs at least 1 thread".into()),
+                n => n,
+            },
+        },
     };
     let stdout = std::io::BufWriter::new(std::io::stdout());
     // `flushed` is the result of writing the program's buffered output after a trap.

@@ -28,7 +28,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}}
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}}
 ]"#;
 
 pub fn definitions() -> Json {
@@ -44,6 +44,8 @@ const MAX_STEPS: u64 = 1_000_000_000;
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 const MAX_TIMEOUT_MS: u64 = 600_000;
 const MAX_STDIN: usize = 1024 * 1024;
+/// The most threads `rift_run` lets a program's tasks run on.
+const MAX_TASKS: u64 = 256;
 
 fn obj(fields: Vec<(&str, Json)>) -> Json {
     Json::Object(
@@ -723,6 +725,7 @@ pub fn behavior_preview(
             replay: None,
             stdin: None,
             timeout_ms: BEHAVIOR_TIMEOUT_MS,
+            tasks: 1,
             replays: set.traces,
             behavior: true,
         });
@@ -917,6 +920,8 @@ pub struct RunRequest {
     /// What the program reads with `read_line`. A replay ignores it.
     pub stdin: Option<String>,
     pub timeout_ms: u64,
+    /// The most threads the run's tasks run on. A replay and a behavior request use 1.
+    pub tasks: usize,
     /// For a behavior request: the path and text of each trace to replay.
     pub replays: Vec<(String, String)>,
     /// A behavior request replays `replays` against `files` and ignores `entry`,
@@ -953,6 +958,7 @@ impl RunRequest {
             ("replay", replay),
             ("stdin", self.stdin.clone().map_or(Json::Null, s)),
             ("timeout_ms", n(self.timeout_ms)),
+            ("tasks", n(self.tasks as u64)),
             (
                 "replays",
                 Json::Array(self.replays.iter().map(|(a, b)| pair_json(a, b)).collect()),
@@ -989,6 +995,7 @@ impl RunRequest {
             replay,
             stdin: arg_str(j, "stdin")?.map(str::to_string),
             timeout_ms: arg_u64(j, "timeout_ms")?.ok_or("`timeout_ms` is required")?,
+            tasks: arg_u64(j, "tasks")?.ok_or("`tasks` is required")? as usize,
             replays,
             behavior: arg_bool(j, "behavior")?,
         })
@@ -1071,6 +1078,11 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
     if stdin.is_some_and(|text| text.len() > MAX_STDIN) {
         return Err(format!("`stdin` is longer than {MAX_STDIN} bytes"));
     }
+    let tasks = match arg_u64(args, "tasks")? {
+        Some(0) => return Err("`tasks` needs at least 1 thread".into()),
+        Some(n) => n.min(MAX_TASKS) as usize,
+        None => default_threads(),
+    };
     Ok(RunRequest {
         files: p.file_texts(),
         entry: entry.map(str::to_string),
@@ -1079,6 +1091,7 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
         replay,
         stdin: stdin.map(str::to_string),
         timeout_ms,
+        tasks,
         replays: Vec::new(),
         behavior: false,
     })
@@ -1106,8 +1119,13 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         Ok(entry) => entry,
         Err(e) => return run_failure(e),
     };
+    // A replay runs on one thread, where each task runs at its `spawn`.
     let limits = Limits {
         max_steps: Some(req.max_steps),
+        tasks: match req.replay {
+            Some(_) => 1,
+            None => req.tasks.max(1),
+        },
         ..Limits::default()
     };
     let mut recorded = None;

@@ -297,6 +297,7 @@ fn a_run_snapshot_outside_its_own_group_stops_only_itself() {
         replay: None,
         stdin: None,
         timeout_ms: 300,
+        tasks: 1,
         replays: Vec::new(),
         behavior: false,
     };

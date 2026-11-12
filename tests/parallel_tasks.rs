@@ -133,7 +133,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_tree_sum_that_spawns_sixteen_deep_gives_the_result_of_one_thread() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(TREE))]);
@@ -163,7 +162,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_hundred_thousand_tasks_in_one_list_give_the_result_of_one_thread() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(MANY))]);
@@ -208,7 +206,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_task_that_spawns_a_thousand_tasks_that_each_spawn_ten_gives_the_result_of_one_thread() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(NESTED))]);
@@ -235,7 +232,6 @@ function divide(a: I64, b: I64) -> I64 {
 ";
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn the_entry_failing_while_a_hundred_tasks_run_lets_them_end_and_leaves_no_thread_and_no_leak() {
     let _s = serial();
     let src = program(&format!(
@@ -273,7 +269,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_task_that_fails_while_the_tasks_it_spawned_run_holds_its_error_and_they_end() {
     let _s = serial();
     let src = program(&format!(
@@ -368,7 +363,6 @@ fn the_next_run_works(mode: Native, tasks: usize, what: &str) {
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn the_step_limit_reached_while_eight_tasks_loop_stops_the_run_and_leaves_nothing_behind() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &looping())]);
@@ -449,7 +443,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_host_that_panics_inside_one_task_while_others_run_reaches_the_caller_and_leaves_nothing() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &one_task_prints())]);
@@ -482,7 +475,6 @@ fn a_host_that_panics_inside_one_task_while_others_run_reaches_the_caller_and_le
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_host_that_ends_inside_a_task_stops_the_run_and_leaves_nothing() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &one_task_prints())]);
@@ -622,7 +614,6 @@ fn sorted_lines(text: &str) -> Vec<&str> {
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn tasks_with_effects_print_the_same_lines_and_a_recording_on_eight_threads_replays_on_one() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(EFFECTS))]);
@@ -650,7 +641,6 @@ fn tasks_with_effects_print_the_same_lines_and_a_recording_on_eight_threads_repl
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_replay_that_diverges_in_a_task_names_the_task() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(EFFECTS))]);
@@ -668,7 +658,6 @@ fn a_replay_that_diverges_in_a_task_names_the_task() {
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_record_that_eight_tasks_each_read_a_million_times_ends_with_the_count_it_started_with() {
     let _s = serial();
     let src = program(
@@ -722,7 +711,6 @@ function fan(p: Pair) -> I64 {
 }
 
 #[test]
-#[ignore = "plan 076: tasks on worker threads"]
 fn a_list_given_to_a_task_changes_in_place_unless_the_spawner_keeps_it() {
     let _s = serial();
     let src = program(
@@ -771,4 +759,44 @@ effects { io }
             assert!(kept >= 2 * list, "{what}: {kept} bytes with a copy");
         }
     }
+}
+
+/// `rift run` with `args` on the project in `dir`.
+fn rift_run(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
+        .arg("run")
+        .args(args)
+        .arg(dir)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn rift_run_takes_the_threads_of_tasks_and_a_replay_runs_on_one() {
+    let _s = serial();
+    let dir = common::TestDir::new("rift-parallel-tasks-run");
+    std::fs::write(dir.join("t.rift"), program(EFFECTS)).unwrap();
+    let one = rift_run(&dir, &["--tasks", "1"]);
+    assert!(one.status.success(), "{one:?}");
+    let trace = dir.join("run.trace");
+    let trace_arg = trace.to_str().unwrap();
+    for n in ["2", "8"] {
+        let many = rift_run(&dir, &["--tasks", n, "--record", trace_arg]);
+        assert!(many.status.success(), "{many:?}");
+        let (a, b) = (
+            String::from_utf8_lossy(&one.stdout),
+            String::from_utf8_lossy(&many.stdout),
+        );
+        assert_eq!(sorted_lines(&a), sorted_lines(&b), "--tasks {n}");
+        // The replay writes the output of the run it replays, in its order.
+        let replayed = rift_run(&dir, &["--tasks", n, "--replay", trace_arg]);
+        assert!(replayed.status.success(), "{replayed:?}");
+        assert_eq!(replayed.stdout, many.stdout, "--tasks {n}");
+    }
+    let zero = rift_run(&dir, &["--tasks", "0"]);
+    assert!(!zero.status.success());
+    assert!(
+        String::from_utf8_lossy(&zero.stderr).contains("--tasks needs at least 1 thread"),
+        "{zero:?}"
+    );
 }

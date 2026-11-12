@@ -16,6 +16,9 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --record FILE` writes every effect to a trace file.
 - `rift run --replay FILE` runs again with the recorded effect results.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
+- `rift run --tasks N` runs tasks on up to N threads, the main thread included. The
+  default is the number of cores. With 1, each task runs at its `spawn`. A replay always
+  uses 1.
 - `rift run --native off|tir|typed` picks the code that runs the program. `typed` is
   the default: every function runs as machine code (on arm64 macOS; elsewhere in the
   typed interpreter). `tir` runs every function in the
@@ -149,7 +152,8 @@ that point. `output` holds at most 64 KiB of what the program printed, and
 `stderr` holds what it wrote with `eprint`. `record: true` writes a trace and
 returns its path as `trace_file`; pass that path as `replay` to run it again.
 `stdin` is the text the program reads with `read_line`; without it the program sees
-the end of input at once.
+the end of input at once. `tasks` is the most threads the program's tasks run on, as
+`rift run --tasks`; the default is the number of cores, and a replay uses 1.
 Other sessions can read and edit while a program runs; the program runs the
 code as it was when the call arrived.
 
@@ -436,13 +440,22 @@ extern function wait<T>(task: Task<T>) -> T
   stands alone as a statement is `TYP011`, with the same repair.
 - A type named `Task` in a module hides the built-in type in that module.
 
-Tasks do not run in parallel yet: a task runs to its end at its `spawn`, before the code
-after the `spawn`. A run-time error in a task does not stop the program at the `spawn`.
-The program goes on, and the `wait` for the task stops it with that error (see
-"Run-time errors"). The error of a task that is never waited is lost. The calls of a
-task count toward the program's nested calls, and its steps toward the program's steps.
-When the steps run out inside a task, the program stops there. So does a replay whose
-program no longer matches its trace, at the effect where it differs.
+A program means what it means when each task runs to its end at its `spawn`, before the
+code after the `spawn`; `--tasks 1` runs it that way. With more threads (the default),
+tasks run on up to that many threads at once, and the result is the same: the same
+value, the same error, and the same steps. A `wait` for a task that has not started
+runs it on the waiting thread. Only the order of effects between tasks can differ:
+the output of tasks that print can come in another order. Effects run one at a time.
+
+A run-time error in a task does not stop the program at the `spawn`. The program goes
+on, and the `wait` for the task stops it with that error (see "Run-time errors"). The
+error of a task that is never waited is lost. A run-time error that stops `main` stops
+the program after every task spawned before it ran to its end. The calls of a task
+count toward the program's nested calls, and its steps toward the program's steps.
+When the steps run out inside a task, the program stops there; on more than one thread
+the error names the task that found no steps left, and `--tasks 1` gives the exact
+place. A replay whose program no longer matches its trace stops at the effect where it
+differs.
 
 ## Laws
 
@@ -1186,7 +1199,7 @@ a trace of a program that read a secret.
 
 These do not exist yet. Do not write them:
 
-- Channels; tasks do not yet run in parallel
+- Channels
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers

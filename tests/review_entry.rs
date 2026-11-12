@@ -165,6 +165,7 @@ fn request(src: &str) -> RunRequest {
         replay: None,
         stdin: None,
         timeout_ms: 10_000,
+        tasks: 1,
         replays: Vec::new(),
         behavior: false,
     }

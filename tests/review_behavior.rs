@@ -629,6 +629,7 @@ fn behavior_request(
         replay: None,
         stdin: None,
         timeout_ms: 60_000,
+        tasks: 1,
         replays,
         behavior: true,
     }
