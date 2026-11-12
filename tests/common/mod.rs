@@ -527,10 +527,9 @@ pub mod modes {
     }
 
     /// Checks that `many`, a run on more than one thread, agrees with `one`, the same run
-    /// on one thread: both stop with the step limit, or both end with the same result. A
-    /// run that ends normally counts the same steps and prints the same lines, in any
-    /// order. A run that stops with an error may stop tasks that a run on one thread ran
-    /// to their end, so only the error is compared.
+    /// on one thread: both stop with the step limit, or both end with the same result,
+    /// count the same steps, and print the same lines, in any order. A run-time error,
+    /// also the entry's, does not stop the tasks spawned before it, as on one thread.
     pub fn assert_parallel_agrees(one: &Outcome, many: &Outcome, what: &str) {
         if by_step_limit(one) {
             assert!(
@@ -541,14 +540,12 @@ pub mod modes {
             return;
         }
         assert_eq!(one.result, many.result, "the results differ: {what}");
-        if one.result.is_ok() {
-            assert_eq!(one.steps, many.steps, "the steps differ: {what}");
-            let mut a: Vec<&str> = one.output.lines().collect();
-            let mut b: Vec<&str> = many.output.lines().collect();
-            a.sort_unstable();
-            b.sort_unstable();
-            assert_eq!(a, b, "the lines printed differ: {what}");
-        }
+        assert_eq!(one.steps, many.steps, "the steps differ: {what}");
+        let mut a: Vec<&str> = one.output.lines().collect();
+        let mut b: Vec<&str> = many.output.lines().collect();
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b, "the lines printed differ: {what}");
     }
 
     /// Runs `entry` with `args` in `native` mode on 2 and on 8 threads and checks that

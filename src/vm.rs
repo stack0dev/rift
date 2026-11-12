@@ -1786,8 +1786,9 @@ const STEPS_ON_THREADS: &str = " (on more than one thread the run stops where a 
 
 /// `run_all` on more than one thread. The entry's task runs on this thread. The first
 /// `spawn` starts the other threads of the pool, which run the jobs on the queue. When
-/// the entry's call ends, this thread runs the jobs left too, and the run returns when
-/// every task the run spawned ran, or, when the run stops, when no thread runs a job; the
+/// the entry's call ends, with its result or with a run-time error, this thread runs the
+/// jobs left too, and the run returns when every task the run spawned ran, or, when the
+/// run stops (the step limit, a panic, an ended host), when no thread runs a job; the
 /// threads are joined before it returns. The result is the entry's, unless a task on
 /// another thread made the run stop: then it is that task's error, or its panic, raised
 /// here again. The host finishes after every task ran.
@@ -1825,7 +1826,11 @@ fn run_on_threads(
             let result = m.run();
             (result, stats_of(&m), m.error_path.take())
         }));
-        if !matches!(root, Ok((Ok(_), ..))) {
+        // A run-time error of the entry's call does not stop the run: on one thread every
+        // task spawned before it ran to its end first, so each job spawned runs to its
+        // end too, and then the run reports the entry's error, or the step limit error
+        // when a task went over. A panic stops the run.
+        if root.is_err() {
             run.stop_by(ROOT);
         }
         run.quiesce(|task| run_queued(ws, native, run, task));

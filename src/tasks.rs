@@ -30,8 +30,9 @@
 //! its limit, and the task stops it with the step limit error.
 //!
 //! Stopping: the run stops when it is over its limit, a runtime function or the host
-//! panicked, the host ended (`Host::ended`), or the entry's call ended with an error. One
-//! flag says so (`Run::stopping`). A task sees it when it takes steps, before each
+//! panicked, or the host ended (`Host::ended`). A run-time error does not stop the run,
+//! not even the entry's: on one thread every task spawned before the error ran to its end
+//! first, so here every job spawned runs to its end too. One flag says so (`Run::stopping`). A task sees it when it takes steps, before each
 //! effect, and when it would block in a `wait`, and stops there through its own stop
 //! path. Jobs not started are dropped with their arguments. The first task that made the
 //! run stop is its cause (`Cause`): its error, or its panic, is the run's.

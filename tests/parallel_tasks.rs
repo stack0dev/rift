@@ -236,27 +236,90 @@ function divide(a: I64, b: I64) -> I64 {
 
 #[test]
 #[ignore = "plan 076: tasks on worker threads"]
-fn the_entry_failing_while_a_hundred_tasks_run_returns_and_leaves_no_thread_and_no_leak() {
+fn the_entry_failing_while_a_hundred_tasks_run_lets_them_end_and_leaves_no_thread_and_no_leak() {
     let _s = serial();
     let src = program(&format!(
         "{SPIN}
+function say(n: I64) -> I64
+effects {{ io }}
+{{
+  const s = spin(20000 + n)
+  print(text_of_int(s))
+  return s
+}}
+
 function main() -> Unit
 effects {{ io }}
 {{
   var tasks: List<Task<I64>> = []
   for k in list_range(0, 100) {{
-    tasks = list_push<Task<I64>>(tasks, spawn spin(200000 + k))
+    tasks = list_push<Task<I64>>(tasks, spawn say(k))
   }}
   print(text_of_int(divide(1, list_length<Task<I64>>(tasks) - 100)))
 }}
 "
     ));
     let ws = workspace(&[("t.rift", &src)]);
+    // On every thread count the tasks print each line, the run counts the same steps,
+    // and the entry's error is the result (`agree`).
     let o = agree(&ws, None, "the entry fails");
     assert_eq!(message(&o), "division by zero");
+    assert_eq!(o.output.lines().count(), 100);
     for mode in MODES {
         for tasks in TASKS {
             no_leak(&ws, mode, None, tasks, "the entry fails");
+        }
+    }
+}
+
+#[test]
+#[ignore = "plan 076: tasks on worker threads"]
+fn a_task_that_fails_while_the_tasks_it_spawned_run_holds_its_error_and_they_end() {
+    let _s = serial();
+    let src = program(&format!(
+        "{SPIN}
+function child(n: I64) -> I64
+effects {{ io }}
+{{
+  const s = spin(30000 + n)
+  print(\"child \" + text_of_int(n))
+  return s
+}}
+
+function parent() -> I64
+effects {{ io }}
+{{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 8) {{
+    tasks = list_push<Task<I64>>(tasks, spawn child(k))
+  }}
+  return divide(1, list_length<Task<I64>>(tasks) - 8)
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const p = spawn parent()
+  const q = spawn parent()
+  print(\"spawned\")
+  if list_length<Task<I64>>([q]) == 1 {{
+    print(text_of_int(wait<I64>(p)))
+  }}
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    // The error is held in each `parent`; the children both spawned run to their end and
+    // print, on every thread count, and the wait for `p` fails with its error.
+    let o = agree(&ws, None, "a task fails");
+    assert_eq!(message(&o), "division by zero");
+    assert_eq!(
+        o.output.lines().filter(|l| l.starts_with("child")).count(),
+        16
+    );
+    for mode in MODES {
+        for tasks in TASKS {
+            no_leak(&ws, mode, None, tasks, "a task fails");
         }
     }
 }
