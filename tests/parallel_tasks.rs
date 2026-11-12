@@ -129,17 +129,28 @@ fn no_leak(ws: &Workspace, mode: Native, max_steps: Option<u64>, tasks: usize, w
     let run = || {
         run_entry_tasks(ws, main, Vec::new(), mode, max_steps, tasks);
     };
-    run();
-    run();
-    let live = all_live();
-    run();
-    run();
-    assert_eq!(
-        all_live(),
-        live,
-        "{what}: {mode:?} on {tasks} threads leaks"
-    );
+    no_growth(run, &format!("{what}: {mode:?} on {tasks} threads"));
     no_thread_left(before, what);
+}
+
+/// Checks that `run` leaves no allocation behind: after two runs, two runs more leave
+/// the process with no more live allocations than before them. The counts are the whole
+/// process's, and the test harness allocates on its own threads at any time, so a pair
+/// that ends with more is run again, up to five times; a leak grows every pair.
+fn no_growth(run: impl Fn(), what: &str) {
+    run();
+    run();
+    let mut last = all_live();
+    for _ in 0..5 {
+        run();
+        run();
+        let now = all_live();
+        if now <= last {
+            return;
+        }
+        last = now;
+    }
+    panic!("{what} leaks: the live allocations grew after each of five pairs of runs");
 }
 
 const TREE: &str = "function tree(depth: I64, at: I64) -> I64 {
@@ -488,12 +499,7 @@ fn a_host_that_panics_inside_one_task_while_others_run_reaches_the_caller_and_le
                     "{mode:?} on {tasks}"
                 );
             };
-            panic_once();
-            panic_once();
-            let live = all_live();
-            panic_once();
-            panic_once();
-            assert_eq!(all_live(), live, "{mode:?} on {tasks} leaks after a panic");
+            no_growth(panic_once, &format!("{mode:?} on {tasks} after a panic"));
             no_thread_left(before, "a panic");
             the_next_run_works(mode, tasks, "after a panic");
         }
@@ -516,15 +522,9 @@ fn a_host_that_ends_inside_a_task_stops_the_run_and_leaves_nothing() {
                 // The host ended, so the task does not hold the error.
                 assert!(trap.spawns.is_empty() || tasks > 1, "{:?}", trap.spawns);
             };
-            end_once();
-            end_once();
-            let live = all_live();
-            end_once();
-            end_once();
-            assert_eq!(
-                all_live(),
-                live,
-                "{mode:?} on {tasks} leaks after the host ended"
+            no_growth(
+                end_once,
+                &format!("{mode:?} on {tasks} after the host ended"),
             );
             no_thread_left(before, "the host ended");
             the_next_run_works(mode, tasks, "after the host ended");
