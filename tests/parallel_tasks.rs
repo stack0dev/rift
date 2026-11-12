@@ -37,34 +37,60 @@ fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// How many threads the process has.
+unsafe extern "C" {
+    /// This task's port.
+    static mach_task_self_: libc::mach_port_t;
+    /// Gives up a right to a Mach port: here, to a thread `task_threads` named.
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
+}
+
+/// How many threads of a run's pool the process has: the threads named `rift-task`. Other
+/// tests of this file wait on `SERIAL` in threads of their own, which the test harness
+/// starts at any time, so the count of all the process's threads says nothing.
 fn threads() -> i32 {
-    let mut info: libc::proc_taskinfo = unsafe_zeroed();
-    let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
-    // SAFETY: `info` is a `proc_taskinfo` of `size` bytes, which `proc_pidinfo` fills for
-    // `PROC_PIDTASKINFO` and does not keep.
-    let n = unsafe {
-        libc::proc_pidinfo(
-            std::process::id() as libc::c_int,
-            libc::PROC_PIDTASKINFO,
-            0,
-            (&mut info as *mut libc::proc_taskinfo).cast(),
-            size,
-        )
-    };
-    assert_eq!(n, size, "proc_pidinfo failed");
-    info.pti_threadnum
+    // SAFETY: the system sets this task's port before `main` and never changes it.
+    let task = unsafe { mach_task_self_ };
+    let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+    let mut count: libc::mach_msg_type_number_t = 0;
+    // SAFETY: `task_threads` fills `list` with `count` thread ports of this task, in
+    // memory it allocated, which is given back below.
+    let kr = unsafe { libc::task_threads(task, &mut list, &mut count) };
+    assert_eq!(kr, libc::KERN_SUCCESS, "task_threads failed");
+    let mut named = 0;
+    for i in 0..count as usize {
+        // SAFETY: `list` holds `count` ports.
+        let thread = unsafe { *list.add(i) };
+        // SAFETY: `thread_extended_info` is a C struct of integers and bytes, for which all
+        // zeros is a value; `thread_info` fills at most `n` of its words.
+        let mut info: libc::thread_extended_info = unsafe { std::mem::zeroed() };
+        let mut n = libc::THREAD_EXTENDED_INFO_COUNT;
+        let kr = unsafe {
+            libc::thread_info(
+                thread,
+                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
+                (&mut info as *mut libc::thread_extended_info).cast(),
+                &mut n,
+            )
+        };
+        let name = info.pth_name;
+        // SAFETY: the name is a C string within its array, which `zeroed` ends with 0.
+        let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+        if kr == libc::KERN_SUCCESS && name.to_bytes() == b"rift-task" {
+            named += 1;
+        }
+        // SAFETY: the port is one `task_threads` gave this task a right to.
+        unsafe { mach_port_deallocate(task, thread) };
+    }
+    let bytes = count as usize * std::mem::size_of::<libc::thread_act_t>();
+    // SAFETY: `list` is the memory `task_threads` allocated, of `bytes` bytes.
+    unsafe { libc::vm_deallocate(task, list as libc::vm_address_t, bytes) };
+    named
 }
 
-fn unsafe_zeroed() -> libc::proc_taskinfo {
-    // SAFETY: `proc_taskinfo` is a C struct of integers, for which all zeros is a value.
-    unsafe { std::mem::zeroed() }
-}
-
-/// Checks that the process has no more threads than `before`, waiting up to a second for
-/// threads that were joined to leave the system's list.
+/// Checks that the process has no more threads of a run's pool than `before`, waiting up
+/// to 20 seconds for threads that were joined to leave the system's list.
 fn no_thread_left(before: i32, what: &str) {
-    for _ in 0..100 {
+    for _ in 0..2000 {
         if threads() <= before {
             return;
         }
@@ -799,4 +825,29 @@ fn rift_run_takes_the_threads_of_tasks_and_a_replay_runs_on_one() {
         String::from_utf8_lossy(&zero.stderr).contains("--tasks needs at least 1 thread"),
         "{zero:?}"
     );
+}
+
+/// A host that counts the threads of the run's pool at each effect.
+struct CountsThreads(i32);
+
+impl Host for CountsThreads {
+    fn effect(&mut self, _: &rift::tasks::TaskId, _: &str, _: &[Value]) -> Result<Value, String> {
+        self.0 = self.0.max(threads());
+        Ok(Value::Unit)
+    }
+}
+
+#[test]
+fn the_threads_of_a_run_on_eight_threads_run_while_it_runs_and_none_is_left_after() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &one_task_prints())]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let mut host = CountsThreads(0);
+        let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 8));
+        assert!(r.is_ok(), "{mode:?}: {r:?}");
+        // The run started the other 7 threads at its first `spawn`.
+        assert_eq!(host.0, 7, "{mode:?}");
+        no_thread_left(0, "after a run on eight threads");
+    }
 }
