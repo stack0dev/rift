@@ -40,11 +40,12 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::check::SymbolId;
 use crate::host::Host;
 use crate::span::Span;
+use crate::tir::run::View;
 use crate::value::{Outcome, Task, Value};
 use crate::vm::Trap;
 
@@ -115,10 +116,22 @@ pub struct Job {
     /// The function and the position of the `spawn`: the line of the spawn in the call
     /// stack of the task's error.
     pub spawn: (SymbolId, Span),
-    /// For the typed interpreter: the address of the code of the view the `spawn` ran in
-    /// (`tir::run::View`), and the index of the callee's code there, so that a `wait` in
-    /// the same view runs the call in its own frames.
-    pub code: Option<(usize, u32)>,
+    /// For the typed interpreter: the view the `spawn` ran in and the callee's code there,
+    /// so that a `wait` in the same view runs the call in its own frames.
+    pub code: Option<JobCode>,
+}
+
+/// The code of a job's callee in a view of the typed interpreter (`tir::run::View`),
+/// which the job keeps.
+pub struct JobCode {
+    pub view: Arc<View>,
+    pub index: u32,
+}
+
+impl std::fmt::Debug for JobCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "JobCode({:p}, {})", Arc::as_ptr(&self.view), self.index)
+    }
 }
 
 /// What the interpreters and machine code ask of the run for the task that runs on this
@@ -184,7 +197,7 @@ pub trait Effects {
         args: Vec<Value>,
         depth: usize,
         spawn: (SymbolId, Span),
-        code: Option<(usize, u32)>,
+        code: Option<JobCode>,
     ) -> Task;
 
     /// The job of task `id` starts on this thread: until `leave_job`, the task's effects
@@ -660,7 +673,7 @@ impl Effects for Here<'_, '_> {
         args: Vec<Value>,
         depth: usize,
         spawn: (SymbolId, Span),
-        code: Option<(usize, u32)>,
+        code: Option<JobCode>,
     ) -> Task {
         let parent = self.levels.last_mut().expect("a task runs");
         parent.spawned += 1;

@@ -1729,7 +1729,7 @@ pub fn run_with_error_path(
 /// Whether tasks run on more than one thread in mode `native` when `Limits::tasks` lets
 /// them.
 fn runs_tasks_on_threads(native: Native) -> bool {
-    native == Native::Off
+    matches!(native, Native::Off | Native::Tir)
 }
 
 /// What the entry's machine counted. The steps are the run's (`Run::counted`).

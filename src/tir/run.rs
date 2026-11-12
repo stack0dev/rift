@@ -51,7 +51,7 @@ use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::Effects;
+use crate::tasks::{Effects, Job, JobCode};
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value};
 use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, Trap, ValueTarget};
 
@@ -293,11 +293,13 @@ struct CallSite {
     enters_numbers: bool,
 }
 
-/// A `spawn` (`Op::Spawn`): the callee's index in `Program::codes`, the arguments, and
-/// the owned slot of the task.
+/// A `spawn` (`Op::Spawn`): the callee's index in `Program::codes` and its symbol, the
+/// arguments and their kinds, and the owned slot of the task.
 struct SpawnSite {
     callee: u32,
+    func: SymbolId,
     args: Vec<Place>,
+    kinds: Vec<Kind>,
     dst: u32,
 }
 
@@ -311,6 +313,17 @@ struct Mark {
     words: usize,
     owned: usize,
     lent: usize,
+    /// For the call of a job a `wait` runs here: its task, and what comes back when the
+    /// call ends. The frame that waits is the last of the frames before the call.
+    job: Option<Box<JobMark>>,
+}
+
+/// The task of a job a `wait` runs in the frames above it, the line of its spawn, and the
+/// last `Err` of the task that waits, which comes back when the call ends.
+struct JobMark {
+    task: Task,
+    spawn: (SymbolId, Span),
+    error_path: Option<ErrorPath>,
 }
 
 /// A call of a function value (`Op::CallValue`): the value's slot, the arguments' slots,
@@ -1077,8 +1090,11 @@ struct Stacks {
     owned: Vec<Option<Value>>,
     /// Every frame's borrowed parameters, the outermost first.
     lent: Vec<Lent>,
-    /// The `spawn`s whose calls are running, the innermost last.
+    /// The `spawn`s whose calls are running, and the jobs a `wait` runs here, the
+    /// innermost last.
     spawns: Vec<Mark>,
+    /// The view the run's code is in, which a job keeps (`JobCode`).
+    view: Option<Arc<View>>,
     /// The sources of a parallel move, and the arguments of a built-in call.
     move_words: Vec<u64>,
     move_owned: Vec<Option<Value>>,
@@ -1105,6 +1121,7 @@ impl Interpreter {
         stacks.owned.clear();
         stacks.lent.clear();
         stacks.spawns.clear();
+        stacks.view = Some(view.clone());
         let code = &view.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
         // An argument for a parameter the entry borrows goes to a pin, which the run
@@ -1593,7 +1610,9 @@ fn translate<'f>(
                 } => {
                     code.spawns.push(SpawnSite {
                         callee: index[callee],
+                        func: *callee,
                         args: args.iter().map(|a| places[a.0 as usize]).collect(),
+                        kinds: args.iter().map(|&a| func.kind(a)).collect(),
                         dst: owned_of(d()),
                     });
                     Ins::Spawn(code.spawns.len() as u32 - 1)
@@ -1972,6 +1991,7 @@ fn run_until_error<'w>(
     // The limit of the task's steps, kept here and in `env.counters`, where machine code
     // a call runs may raise it.
     let mut limit = env.counters.limit;
+    let parallel = env.host.parallel();
     // A run-time error at the instruction before `pc` with `$message`, or the error
     // `$inner` of machine code called there or of a task at a `wait`.
     macro_rules! fail {
@@ -2224,6 +2244,21 @@ fn run_until_error<'w>(
                         let v = owned.unwrap_or_else(|| value(ret, result));
                         st.owned[ob + code.value_calls[site as usize].dst as usize] = Some(v);
                     }
+                    // The call of a job a `wait` ran here returned: the task holds the
+                    // result, and the `wait` gives it.
+                    Ins::Wait { d, .. } => {
+                        let m = st.spawns.pop().expect("a job runs here");
+                        let j = m.job.expect("the call of a job returns to its `wait`");
+                        env.counters.depth = m.depth;
+                        *env.error_path = j.error_path;
+                        env.host.leave_job();
+                        let v = owned.unwrap_or_else(|| value(ret, result));
+                        env.host.finished(&j.task, Outcome::Done(v.clone()));
+                        match d {
+                            Place::Word(i) => st.words[wb + i as usize] = word(&v),
+                            Place::Owned(i) => st.owned[ob + i as usize] = Some(v),
+                        }
+                    }
                     // The task holds the result, boxed.
                     Ins::Spawn(site) => {
                         st.spawns.pop();
@@ -2454,6 +2489,26 @@ fn run_until_error<'w>(
                 };
                 st.owned[ob + d as usize] = Some(Value::Func(FuncValue::new(callee, held)));
             }
+            Ins::Spawn(site) if parallel => {
+                let site = &code.spawns[site as usize];
+                if let Err(m) = vm::check_nesting(env.counters.depth) {
+                    stop!(m);
+                }
+                let args = (site.args.iter().zip(&site.kinds))
+                    .map(|(&a, &k)| match a {
+                        Place::Word(i) => value(k, st.words[wb + i as usize]),
+                        Place::Owned(i) => take(&mut st.owned, ob + i as usize),
+                    })
+                    .collect();
+                let job_code = (st.view.clone()).map(|view| JobCode {
+                    view,
+                    index: site.callee,
+                });
+                let spawn = (code.symbol, code.spans[pc - 1]);
+                let depth = env.counters.depth + 1;
+                let task = env.host.spawn_job(site.func, args, depth, spawn, job_code);
+                st.owned[ob + site.dst as usize] = Some(Value::Task(task));
+            }
             Ins::Spawn(site) => {
                 let site = &code.spawns[site as usize];
                 if let Err(m) = vm::check_nesting(env.counters.depth) {
@@ -2502,6 +2557,7 @@ fn run_until_error<'w>(
                     words: nwb,
                     owned: top,
                     lent: nlb,
+                    job: None,
                 });
                 env.counters.depth += 1;
                 st.frames.push(Frame {
@@ -2516,19 +2572,57 @@ fn run_until_error<'w>(
                 code = callee;
             }
             Ins::Wait { d, task } => {
-                let result = match &*read!(task) {
-                    Value::Task(t) => match t.outcome() {
-                        Some(Outcome::Done(v)) => Ok(v.clone()),
-                        Some(Outcome::Failed(trap)) => Err(Stop::of_trap(trap)),
-                        None => {
-                            panic!("a task had not finished; a task runs to its end at its `spawn`")
+                let mut result = finished(&read!(task));
+                if result.is_none() {
+                    let Value::Task(t) = &*read!(task) else {
+                        unreachable!("`finished` found a task")
+                    };
+                    let t = t.clone();
+                    assert!(
+                        parallel,
+                        "a task had not finished; a task runs to its end at its `spawn`"
+                    );
+                    // This task holds no steps while the job runs here nested in a run of
+                    // its own, or on another thread.
+                    if env.counters.limit > env.counters.steps {
+                        env.host.give_back(env.counters.limit - env.counters.steps);
+                        env.counters.limit = env.counters.steps;
+                        limit = env.counters.limit;
+                    }
+                    match t.take_job() {
+                        Some(job) => {
+                            let here = (st.view.as_ref(), job.code.as_ref());
+                            if let (Some(view), Some(c)) = here
+                                && Arc::ptr_eq(view, &c.view)
+                            {
+                                let waiter = (ci, wb, ob, lb, pc);
+                                (ci, wb, ob, lb, pc) = start_job(codes, st, env, waiter, t, *job);
+                                code = &codes[ci as usize];
+                                continue;
+                            }
+                            let native = match env.machine {
+                                Some(_) => vm::Native::Typed,
+                                None => vm::Native::Tir,
+                            };
+                            match vm::run_job(env.ws, native, &mut *env.host, *job) {
+                                vm::Ran::Done(v) => env.host.finished(&t, Outcome::Done(v)),
+                                vm::Ran::Failed(trap) => {
+                                    env.host.finished(&t, Outcome::Failed(Box::new(trap)))
+                                }
+                                vm::Ran::Stopped(trap) => {
+                                    fail!(String::new(), Some(Stop::of_trap(&trap)))
+                                }
+                            }
                         }
-                    },
-                    v => panic!(
-                        "waited for {v:?}, which is not a task; the checker should prevent this"
-                    ),
-                };
-                match (result, d) {
+                        None => {
+                            if let Err(m) = env.host.wait_running(&t) {
+                                stop!(m);
+                            }
+                        }
+                    }
+                    result = finished(&read!(task));
+                }
+                match (result.expect("the task finished"), d) {
                     (Ok(v), Place::Word(i)) => st.words[wb + i as usize] = word(&v),
                     (Ok(v), Place::Owned(i)) => st.owned[ob + i as usize] = Some(v),
                     (Err(inner), _) => fail!(String::new(), Some(inner)),
@@ -2728,6 +2822,31 @@ fn fail(
     message: String,
     inner: Option<Stop>,
 ) -> Result<(u32, usize, usize, usize, usize), Stop> {
+    let (mut ci, mut pc, mut message, mut inner) = (ci, pc, message, inner);
+    // The call of a job a `wait` runs here: the task holds the error, with its frames and
+    // the line of its spawn, and the `wait` fails with it in turn. When the run is over,
+    // the run stops with the error and the frames of the job.
+    while let Some(j) = st.spawns.last_mut().and_then(|m| m.job.take()) {
+        let m = st.spawns.pop().expect("the mark of the job");
+        let mut failed = stop(codes, &st.frames[m.frame..], ci, pc, message, inner, false);
+        failed.spawns.push(failed.count());
+        failed.frames.push(j.spawn);
+        if env.host.ended() {
+            return Err(failed);
+        }
+        st.words.truncate(m.words);
+        st.owned.truncate(m.owned);
+        st.lent.truncate(m.lent);
+        st.frames.truncate(m.frame);
+        let waiter = st.frames.pop().expect("the frame that waits");
+        env.counters.depth = m.depth;
+        *env.error_path = j.error_path;
+        env.host.leave_job();
+        let trap = failed.trap();
+        inner = Some(Stop::of_trap(&trap));
+        env.host.finished(&j.task, Outcome::Failed(Box::new(trap)));
+        (ci, pc, message) = (waiter.code, waiter.pc as usize, String::new());
+    }
     let mark = st.spawns.pop();
     let held = !env.host.ended();
     let Some(m) = mark.filter(|_| held) else {
@@ -2807,4 +2926,84 @@ fn stop(
         out.frames.push((c.symbol, c.spans[f.pc as usize - 1]));
     }
     out
+}
+
+/// Starts the call of `job`, the job of task `t`, in frames above the frame `waiter`,
+/// which waits at the `wait` before its `pc`, in the view the run's code is in: as a
+/// `spawn` starts its call, with the job's arguments, its depth, and a last `Err` of its
+/// own. Returns where the callee starts.
+fn start_job(
+    codes: &[Arc<Code>],
+    st: &mut Stacks,
+    env: &mut Env<'_, '_>,
+    (ci, wb, ob, lb, pc): (u32, usize, usize, usize, usize),
+    t: Task,
+    job: Job,
+) -> (u32, usize, usize, usize, usize) {
+    let Job {
+        args,
+        id,
+        depth,
+        spawn,
+        code,
+        ..
+    } = job;
+    let index = code.expect("the job runs in this view").index;
+    let callee = &codes[index as usize];
+    let (top, nlb) = (st.owned.len(), st.lent.len());
+    // An argument for a parameter the callee borrows goes to a pin, as for a `spawn`.
+    let mut args: Vec<Option<Value>> = args.into_iter().map(Some).collect();
+    for (&p, v) in callee.params.iter().zip(&mut args) {
+        if let Place::Owned(o) = p
+            && o & VIEW != 0
+        {
+            st.owned.push(v.take());
+            st.lent.push(Lent::slot(st.owned.len() - 1));
+        }
+    }
+    let (nwb, nob) = (st.words.len(), st.owned.len());
+    st.words.extend_from_slice(&callee.template);
+    st.owned.resize(nob + callee.owned as usize, None);
+    for (&p, v) in callee.params.iter().zip(args) {
+        let Some(v) = v else { continue };
+        match p {
+            Place::Word(i) => st.words[nwb + i as usize] = word(&v),
+            Place::Owned(i) => st.owned[nob + i as usize] = Some(v),
+        }
+    }
+    st.spawns.push(Mark {
+        frame: st.frames.len() + 1,
+        depth: env.counters.depth,
+        words: nwb,
+        owned: top,
+        lent: nlb,
+        job: Some(Box::new(JobMark {
+            task: t,
+            spawn,
+            error_path: env.error_path.take(),
+        })),
+    });
+    env.counters.depth = depth;
+    env.host.enter_job(id);
+    st.frames.push(Frame {
+        code: ci,
+        pc: pc as u32,
+        words: wb,
+        owned: ob,
+        lent: lb,
+        top,
+    });
+    (index, nwb, nob, nlb, 0)
+}
+
+/// How the call of the task `v` ended: its result, or its error as a stop to which the
+/// waiting frames are added; `None` when it has not finished.
+fn finished(v: &Value) -> Option<Result<Value, Stop>> {
+    let Value::Task(t) = v else {
+        panic!("waited for {v:?}, which is not a task; the checker should prevent this")
+    };
+    match t.outcome()? {
+        Outcome::Done(v) => Some(Ok(v.clone())),
+        Outcome::Failed(trap) => Some(Err(Stop::of_trap(trap))),
+    }
 }

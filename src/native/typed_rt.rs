@@ -2346,7 +2346,7 @@ mod tests {
             _: Vec<Value>,
             _: usize,
             _: (SymbolId, Span),
-            _: Option<(usize, u32)>,
+            _: Option<crate::tasks::JobCode>,
         ) -> Task {
             unreachable!("this test spawns nothing")
         }
