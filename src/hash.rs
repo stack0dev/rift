@@ -152,6 +152,16 @@ fn word(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }
 
+/// The bytes of `b` past its last whole word, as a little-endian word, for `b` of 8
+/// bytes or more: the top `len % 8` bytes of the last 8, in one load.
+#[inline(always)]
+fn tail_of_long(b: &[u8]) -> u64 {
+    let len = b.len();
+    debug_assert!(len >= 8);
+    let r = (len & 7) as u32;
+    word(b, len - 8).checked_shr(64 - 8 * r).unwrap_or(0)
+}
+
 /// The bytes of `b`, fewer than 8, as a little-endian word, read in at most three loads.
 #[inline(always)]
 fn tail(b: &[u8]) -> u64 {
@@ -171,18 +181,27 @@ fn tail(b: &[u8]) -> u64 {
     }
 }
 
-/// SipHash-C-D of `b` under the key `k0`, `k1`.
+/// SipHash-C-D of `b` under the key `k0`, `k1`. Texts under 8 and under 16 bytes have
+/// paths of their own, with one and two words, so the compiler sees their lengths.
 #[inline(always)]
 fn sip<const C: usize, const D: usize>(k0: u64, k1: u64, b: &[u8]) -> u64 {
     let len = b.len();
+    let last = (len as u64) << 56;
     let mut s = Sip::new(k0, k1);
-    let whole = len & !7;
-    let mut at = 0;
-    while at < whole {
-        s.compress::<C>(word(b, at));
-        at += 8;
+    if len < 8 {
+        s.compress::<C>(last | tail(b));
+    } else if len < 16 {
+        s.compress::<C>(word(b, 0));
+        s.compress::<C>(last | tail_of_long(b));
+    } else {
+        let whole = len & !7;
+        let mut at = 0;
+        while at < whole {
+            s.compress::<C>(word(b, at));
+            at += 8;
+        }
+        s.compress::<C>(last | tail_of_long(b));
     }
-    s.compress::<C>((len as u64) << 56 | tail(&b[whole..]));
     s.finish::<D>()
 }
 
