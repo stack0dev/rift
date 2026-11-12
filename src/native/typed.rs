@@ -5048,7 +5048,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         let (ws, _) = Workspace::build(Vec::new(), 1);
         let mut out = Vec::new();
         let mut host = crate::host::LiveHost::new(&mut out, false);
-        let run = crate::tasks::Run::new(&mut host, None);
+        let run = crate::tasks::Run::new(&mut host, None, 1);
         let mut here = run.root();
         let mut error_path = None;
         let outside = typed_rt::Outside {

@@ -1,32 +1,51 @@
 //! What a run shares between its tasks, and what each task of a run keeps on its thread.
 //!
-//! A run has one `Run`: its host behind one lock, and its budget of steps. Each thread
-//! that runs a task has a `Here`, which the interpreters and machine code reach through
-//! `Effects`: the effects of the task, the id of the task that runs, and the steps it
-//! takes from the budget.
+//! A run has one `Run`: its host behind one lock, its budget of steps, and, on more than
+//! one thread, the queue of tasks that have not started and the threads that run them.
+//! Each thread that runs a task has a `Here`, which the interpreters and machine code
+//! reach through `Effects`: the effects of the task, the id of the task that runs, the
+//! steps it takes from the budget, and the tasks it spawns and waits for.
 //!
 //! Every task has an id (`TaskId`): the entry's is empty, and the `k`-th spawn made by a
 //! task with id `p` has id `p.k` (`1`, `2`, `2.1`). Ids depend only on the program. On one
 //! thread a task runs to its end at its `spawn`, nested in the task that spawned it, so a
 //! `Here` keeps the ids of the nested tasks that run, innermost last.
 //!
+//! On more than one thread (`Run::tasks` above 1), a `spawn` puts a `Job` in a task that
+//! has not finished and on the queue (`Effects::spawn_job`). A thread of the pool takes
+//! it and runs it as a run of its own. A `wait` for a task that has not started takes
+//! its job and runs it on the waiting thread; a `wait` for a task that runs on another
+//! thread blocks (`Effects::wait_running`) until the task finishes or the run stops.
+//!
 //! Steps: the run has one budget, held in an atomic. A task takes steps from it in chunks
 //! of `CHUNK` and counts them where it runs (machine code in `x20`, the interpreters in
 //! their counters), so counting a step costs what it cost before the budget was shared.
 //! When a chunk is used up, the task takes the next (`Effects::take_steps`), and when the
-//! task ends it gives back what it did not count (`Effects::give_back`). So `Run::counted`
-//! is every step of every task, counted once.
+//! task ends or blocks it gives back what it did not count (`Effects::give_back`). So
+//! `Run::counted` is every step of every task, counted once.
 //!
 //! A task that finds the budget empty does not stop the run while another task holds
 //! steps it has not counted: those may be all the run needs. It waits until steps come
 //! back, or until every task that holds steps waits too (`Holders`). Then the run is over
 //! its limit, and the task stops it with the step limit error.
+//!
+//! Stopping: the run stops when it is over its limit, a runtime function or the host
+//! panicked, the host ended (`Host::ended`), or the entry's call ended with an error. One
+//! flag says so (`Run::stopping`). A task sees it when it takes steps, before each
+//! effect, and when it would block in a `wait`, and stops there through its own stop
+//! path. Jobs not started are dropped with their arguments. The first task that made the
+//! run stop is its cause (`Cause`): its error, or its panic, is the run's.
 
+use std::any::Any;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
+use crate::check::SymbolId;
 use crate::host::Host;
-use crate::value::Value;
+use crate::span::Span;
+use crate::value::{Outcome, Task, Value};
+use crate::vm::Trap;
 
 /// The id of a task: the numbers of the spawns from the entry to the task, each counted
 /// from 1 among the spawns of the task that made it. The entry's id is empty.
@@ -80,9 +99,31 @@ impl std::fmt::Display for TaskId {
     }
 }
 
+/// The call of a task that has not started, on a run with more than one thread: what a
+/// thread needs to run it. Everything in it is owned: a `spawn` takes its arguments.
+#[derive(Debug)]
+pub struct Job {
+    /// The function the `spawn` calls.
+    pub func: SymbolId,
+    /// One value per parameter; a number is boxed.
+    pub args: Vec<Value>,
+    pub id: TaskId,
+    /// How deep the call starts, as the mode counts nested calls: where the call would
+    /// start on one thread, nested in its spawner.
+    pub depth: usize,
+    /// The function and the position of the `spawn`: the line of the spawn in the call
+    /// stack of the task's error.
+    pub spawn: (SymbolId, Span),
+    /// For the typed interpreter: the address of the code of the view the `spawn` ran in
+    /// (`tir::run::View`), and the index of the callee's code there, so that a `wait` in
+    /// the same view runs the call in its own frames.
+    pub code: Option<(usize, u32)>,
+}
+
 /// What the interpreters and machine code ask of the run for the task that runs on this
 /// thread: its effects, which go to the run's host with the task's id, the ids of the
-/// tasks that a `spawn` starts, and its steps.
+/// tasks that a `spawn` starts, its steps, and the tasks it spawns and waits for on more
+/// than one thread.
 pub trait Effects {
     /// Performs one effect of the task that runs. An `Err` stops the program with that
     /// message.
@@ -103,8 +144,7 @@ pub trait Effects {
     /// The call of the innermost `spawn` that runs ended.
     fn end_spawn(&mut self);
 
-    /// How many tasks run nested on this thread, the one this `Here` started with
-    /// included.
+    /// How many tasks run nested on this thread.
     fn depth(&self) -> usize;
 
     /// Starts spawns (`begin_spawn`) until `depth` tasks run nested, for machine code,
@@ -129,6 +169,38 @@ pub trait Effects {
 
     /// Gives back `steps` that the task took and did not count.
     fn give_back(&mut self, steps: u64);
+
+    /// Whether a `spawn` makes a job (`spawn_job`) instead of running its call at once:
+    /// the run may use more than one thread.
+    fn parallel(&self) -> bool;
+
+    /// A `spawn` of `func` with `args`, whose call starts at `depth`, at `spawn`, on a
+    /// run with more than one thread: the task, which has not started, and is on the
+    /// run's queue.
+    fn spawn_job(
+        &mut self,
+        func: SymbolId,
+        args: Vec<Value>,
+        depth: usize,
+        spawn: (SymbolId, Span),
+        code: Option<(usize, u32)>,
+    ) -> Task;
+
+    /// The job of task `id` starts on this thread: until `leave_job`, the task's effects
+    /// carry its id.
+    fn enter_job(&mut self, id: TaskId);
+
+    /// The job that `enter_job` started ended.
+    fn leave_job(&mut self);
+
+    /// Waits for `task`, whose job runs on another thread, until it finishes. The task
+    /// that waits holds no steps meanwhile: it gave them back. `Err` when the run stopped
+    /// first.
+    fn wait_running(&mut self, task: &Task) -> Result<(), String>;
+
+    /// Sets how the call of `task`, whose job ran on this thread, ended, and wakes the
+    /// tasks that wait for it.
+    fn finished(&mut self, task: &Task, outcome: Outcome);
 }
 
 /// The steps a task takes from the budget at a time. Taking a chunk is one atomic
@@ -142,8 +214,28 @@ struct Holders {
     waiting: usize,
 }
 
-/// What a run shares between its tasks: the host, one effect at a time, and the budget of
-/// steps.
+/// The tasks on the queue, and how many threads run a job they took from it.
+struct Pool {
+    jobs: VecDeque<Task>,
+    busy: usize,
+    /// The run is over: the threads of the pool leave.
+    closed: bool,
+}
+
+/// The first task that made the run stop (by its token, `Here::token`), and its error or
+/// its panic, when it ran on a thread of the pool.
+#[derive(Default)]
+struct Cause {
+    owner: Option<u64>,
+    trap: Option<Trap>,
+    panic: Option<Box<dyn Any + Send>>,
+}
+
+/// The token of the entry's task.
+pub const ROOT: u64 = 0;
+
+/// What a run shares between its tasks: the host, one effect at a time, the budget of
+/// steps, and the queue of jobs.
 pub struct Run<'h> {
     host: Mutex<&'h mut dyn Host>,
     /// The steps the run may still take. A run without a limit starts with `u64::MAX`.
@@ -151,17 +243,37 @@ pub struct Run<'h> {
     /// The step limit, or `u64::MAX` for none.
     max_steps: u64,
     holders: Mutex<Holders>,
-    /// Steps came back, or the run is stopping.
+    /// Steps came back, a task stopped holding steps, or the run is stopping.
     changed: Condvar,
     /// A task found the run over its limit.
     over: AtomicBool,
-    /// The run is stopping: each task stops at its next chunk of steps.
+    /// The run is stopping: each task stops at its next chunk of steps, effect, or
+    /// blocked `wait`.
     stopping: AtomicBool,
+    /// The threads the run may use, the calling thread included.
+    tasks: usize,
+    pool: Mutex<Pool>,
+    /// A job is on the queue, the pool closed, or the run is stopping.
+    work: Condvar,
+    /// A task finished, a thread finished a job, or the run is stopping.
+    settled: Condvar,
+    /// The threads of the pool started.
+    started: AtomicBool,
+    cause: Mutex<Cause>,
+    next_token: AtomicU64,
+}
+
+/// Locks `m`; a thread that panicked while it held the lock left what it guards whole,
+/// and the panic reaches the caller of the run.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<'h> Run<'h> {
-    /// A run with `host` and the step limit `max_steps`. The entry's task holds steps.
-    pub fn new(host: &'h mut dyn Host, max_steps: Option<u64>) -> Run<'h> {
+    /// A run with `host`, the step limit `max_steps`, and up to `tasks` threads. The
+    /// entry's task holds steps.
+    pub fn new(host: &'h mut dyn Host, max_steps: Option<u64>, tasks: usize) -> Run<'h> {
+        assert!(tasks >= 1, "a run uses at least one thread");
         let max_steps = max_steps.unwrap_or(u64::MAX);
         Run {
             host: Mutex::new(host),
@@ -174,17 +286,48 @@ impl<'h> Run<'h> {
             changed: Condvar::new(),
             over: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
+            tasks,
+            pool: Mutex::new(Pool {
+                jobs: VecDeque::new(),
+                busy: 0,
+                closed: false,
+            }),
+            work: Condvar::new(),
+            settled: Condvar::new(),
+            started: AtomicBool::new(false),
+            cause: Mutex::new(Cause::default()),
+            next_token: AtomicU64::new(ROOT + 1),
         }
     }
 
     /// The `Here` of the entry's task, on the thread that runs it.
     pub fn root(&self) -> Here<'_, 'h> {
+        self.root_with(None)
+    }
+
+    /// The `Here` of the entry's task, which calls `start` at the run's first `spawn` to
+    /// start the threads of the pool.
+    pub fn root_with<'r>(&'r self, start: Option<&'r dyn Fn()>) -> Here<'r, 'h> {
         Here {
             run: self,
             levels: vec![Level {
                 id: TaskId::root(),
                 spawned: 0,
             }],
+            token: ROOT,
+            start,
+        }
+    }
+
+    /// The `Here` of a thread that runs a job it took from the queue: it holds steps
+    /// until it is dropped. `run_job` gives it the job's id.
+    pub fn job_here(&self) -> Here<'_, 'h> {
+        lock(&self.holders).holding += 1;
+        Here {
+            run: self,
+            levels: Vec::new(),
+            token: self.next_token.fetch_add(1, Ordering::Relaxed),
+            start: None,
         }
     }
 
@@ -200,10 +343,20 @@ impl<'h> Run<'h> {
         self.stopping.load(Ordering::Acquire)
     }
 
+    /// Whether a task found the run over its limit.
+    pub fn over(&self) -> bool {
+        self.over.load(Ordering::Acquire)
+    }
+
+    /// Whether the threads of the pool started: a task ran on more than one thread.
+    pub fn started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
     /// Runs `f` with the host, which no other task uses meanwhile. A host that panicked
     /// before still serves: the panic reaches the caller of the run.
-    fn host<R>(&self, f: impl FnOnce(&mut dyn Host) -> R) -> R {
-        let mut host = self.host.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn host<R>(&self, f: impl FnOnce(&mut dyn Host) -> R) -> R {
+        let mut host = lock(&self.host);
         f(&mut **host)
     }
 
@@ -227,15 +380,16 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// The next chunk for a task that holds steps (see the module's comment).
-    fn take_steps(&self) -> Result<u64, String> {
+    /// The next chunk for the task with token `token`, which holds steps (see the
+    /// module's comment).
+    fn take_steps(&self, token: u64) -> Result<u64, String> {
         if !self.stopping() {
             let n = self.take();
             if n > 0 {
                 return Ok(n);
             }
         }
-        let mut h = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut h = lock(&self.holders);
         h.waiting += 1;
         let result = loop {
             if self.stopping() {
@@ -247,8 +401,10 @@ impl<'h> Run<'h> {
             }
             if h.waiting == h.holding {
                 self.over.store(true, Ordering::Release);
-                self.stop();
-                break Err(self.limit_error());
+                h.waiting -= 1;
+                drop(h);
+                self.stop_by(token);
+                return Err(self.limit_error());
             }
             h = self.changed.wait(h).unwrap_or_else(PoisonError::into_inner);
         };
@@ -264,14 +420,142 @@ impl<'h> Run<'h> {
         self.budget.fetch_add(steps, Ordering::AcqRel);
         // Under the lock, so a task that found the budget empty and is about to wait
         // sees the steps or is woken.
-        let _h = self.holders.lock().unwrap_or_else(PoisonError::into_inner);
+        let _h = lock(&self.holders);
         self.changed.notify_all();
     }
 
-    /// Makes the run stop: each task stops at its next chunk of steps.
-    fn stop(&self) {
-        self.stopping.store(true, Ordering::Release);
+    /// A task stopped holding steps: it waits for another task, or it ended.
+    fn release(&self) {
+        let mut h = lock(&self.holders);
+        h.holding -= 1;
         self.changed.notify_all();
+    }
+
+    /// Makes the run stop, for the task with token `token` if no task did before.
+    pub fn stop_by(&self, token: u64) {
+        {
+            let mut c = lock(&self.cause);
+            c.owner.get_or_insert(token);
+        }
+        self.stopping.store(true, Ordering::Release);
+        // Each lock is taken before its condition is told, so a thread that saw the run
+        // not stopping and is about to wait is woken.
+        {
+            let _h = lock(&self.holders);
+            self.changed.notify_all();
+        }
+        let _p = lock(&self.pool);
+        self.work.notify_all();
+        self.settled.notify_all();
+    }
+
+    /// Keeps `trap`, the error that stopped the job of the task with token `token`, when
+    /// that task made the run stop.
+    pub fn set_trap(&self, token: u64, trap: Trap) {
+        let mut c = lock(&self.cause);
+        if c.owner == Some(token) && c.trap.is_none() {
+            c.trap = Some(trap);
+        }
+    }
+
+    /// The task with token `token` panicked: keeps the first panic and stops the run.
+    pub fn panicked(&self, token: u64, payload: Box<dyn Any + Send>) {
+        lock(&self.cause).panic.get_or_insert(payload);
+        self.stop_by(token);
+    }
+
+    /// The task that made the run stop, its error, and the first panic of a run.
+    pub fn take_cause(&self) -> (Option<u64>, Option<Trap>, Option<Box<dyn Any + Send>>) {
+        let mut c = lock(&self.cause);
+        (c.owner, c.trap.take(), c.panic.take())
+    }
+
+    /// Puts `task`, which has a job, on the queue.
+    fn push(&self, task: Task) {
+        let mut p = lock(&self.pool);
+        p.jobs.push_back(task);
+        self.work.notify_one();
+    }
+
+    /// The next task on the queue for a thread of the pool, which counts as busy until it
+    /// calls `job_ended`. Blocks while the queue is empty. `None` when the pool closed or
+    /// the run is stopping; the jobs left are dropped then.
+    pub fn next_job(&self) -> Option<Task> {
+        let mut p = lock(&self.pool);
+        loop {
+            if self.stopping() || p.closed {
+                let left = std::mem::take(&mut p.jobs);
+                drop(p);
+                drop(left);
+                return None;
+            }
+            if let Some(task) = p.jobs.pop_front() {
+                p.busy += 1;
+                return Some(task);
+            }
+            p = self.work.wait(p).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// A thread finished the job of the task `next_job` or `quiesce` gave it.
+    pub fn job_ended(&self) {
+        let mut p = lock(&self.pool);
+        p.busy -= 1;
+        self.settled.notify_all();
+    }
+
+    /// After the entry's call ended: runs the jobs left on the queue with `run`, and
+    /// waits until no thread runs a job, so that every task the run spawned ran. When the
+    /// run is stopping, drops the jobs instead.
+    pub fn quiesce(&self, mut run: impl FnMut(Task)) {
+        let mut p = lock(&self.pool);
+        loop {
+            if self.stopping() {
+                let left = std::mem::take(&mut p.jobs);
+                drop(p);
+                drop(left);
+                p = lock(&self.pool);
+            } else if let Some(task) = p.jobs.pop_front() {
+                p.busy += 1;
+                drop(p);
+                run(task);
+                self.job_ended();
+                p = lock(&self.pool);
+                continue;
+            }
+            if p.busy == 0 && (p.jobs.is_empty() || self.stopping()) {
+                return;
+            }
+            p = self.settled.wait(p).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Closes the pool: its threads leave.
+    pub fn close(&self) {
+        let mut p = lock(&self.pool);
+        p.closed = true;
+        self.work.notify_all();
+    }
+
+    /// Waits until `task` finished, or the run is stopping (`Err`).
+    fn wait_for(&self, task: &Task) -> Result<(), ()> {
+        let mut p = lock(&self.pool);
+        loop {
+            if task.outcome().is_some() {
+                return Ok(());
+            }
+            if self.stopping() {
+                return Err(());
+            }
+            p = self.settled.wait(p).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Sets the outcome of `task` and wakes the tasks that wait for it.
+    pub fn finish(&self, task: &Task, outcome: Outcome) {
+        task.finish(outcome);
+        let _p = lock(&self.pool);
+        self.settled.notify_all();
     }
 
     fn limit_error(&self) -> String {
@@ -286,10 +570,14 @@ struct Level {
 }
 
 /// What one thread of a run keeps: the run, and the tasks that run nested on the thread,
-/// the one it started with first.
+/// the one it started with first. It holds steps of the run while it lives.
 pub struct Here<'r, 'h> {
     run: &'r Run<'h>,
     levels: Vec<Level>,
+    /// Which task this is when the run stops (`Cause`): `ROOT` for the entry's.
+    token: u64,
+    /// Starts the threads of the pool, at the run's first `spawn` (`Run::root_with`).
+    start: Option<&'r dyn Fn()>,
 }
 
 impl Here<'_, '_> {
@@ -298,15 +586,35 @@ impl Here<'_, '_> {
         &self.top().id
     }
 
+    pub fn token(&self) -> u64 {
+        self.token
+    }
+
     fn top(&self) -> &Level {
         self.levels.last().expect("a task runs")
     }
 }
 
+impl Drop for Here<'_, '_> {
+    fn drop(&mut self) {
+        self.run.release();
+    }
+}
+
 impl Effects for Here<'_, '_> {
     fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+        if self.run.stopping() {
+            return Err("the run stopped before this effect".into());
+        }
         let id = &self.top().id;
-        self.run.host(|h| h.effect(id, name, args))
+        let (result, ended) = self.run.host(|h| {
+            let r = h.effect(id, name, args);
+            (r, h.ended())
+        });
+        if ended {
+            self.run.stop_by(self.token);
+        }
+        result
     }
 
     fn ended(&self) -> bool {
@@ -334,11 +642,62 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
-        self.run.take_steps()
+        self.run.take_steps(self.token)
     }
 
     fn give_back(&mut self, steps: u64) {
         self.run.give_back(steps)
+    }
+
+    fn parallel(&self) -> bool {
+        self.run.tasks > 1
+    }
+
+    fn spawn_job(
+        &mut self,
+        func: SymbolId,
+        args: Vec<Value>,
+        depth: usize,
+        spawn: (SymbolId, Span),
+        code: Option<(usize, u32)>,
+    ) -> Task {
+        let parent = self.levels.last_mut().expect("a task runs");
+        parent.spawned += 1;
+        let id = parent.id.child(parent.spawned);
+        let task = Task::pending(Job {
+            func,
+            args,
+            id,
+            depth,
+            spawn,
+            code,
+        });
+        self.run.push(task.clone());
+        if let Some(start) = self.start
+            && !self.run.started.swap(true, Ordering::AcqRel)
+        {
+            start();
+        }
+        task
+    }
+
+    fn enter_job(&mut self, id: TaskId) {
+        self.levels.push(Level { id, spawned: 0 });
+    }
+
+    fn leave_job(&mut self) {
+        self.levels.pop();
+    }
+
+    fn wait_running(&mut self, task: &Task) -> Result<(), String> {
+        self.run.release();
+        let r = self.run.wait_for(task);
+        lock(&self.run.holders).holding += 1;
+        r.map_err(|()| "the run stopped while the task waited".to_string())
+    }
+
+    fn finished(&mut self, task: &Task, outcome: Outcome) {
+        self.run.finish(task, outcome);
     }
 }
 
@@ -368,7 +727,7 @@ mod tests {
     #[test]
     fn spawns_on_one_thread_number_each_task_among_its_parents_spawns() {
         let mut host = Quiet;
-        let run = Run::new(&mut host, None);
+        let run = Run::new(&mut host, None, 1);
         let mut here = run.root();
         here.begin_spawn();
         assert_eq!(here.id().to_string(), "1");
@@ -385,7 +744,7 @@ mod tests {
     #[test]
     fn a_task_takes_chunks_until_the_budget_is_gone_and_then_the_run_is_over_its_limit() {
         let mut host = Quiet;
-        let run = Run::new(&mut host, Some(CHUNK + 10));
+        let run = Run::new(&mut host, Some(CHUNK + 10), 1);
         let mut here = run.root();
         assert_eq!(here.take_steps(), Ok(CHUNK));
         assert_eq!(here.take_steps(), Ok(10));
@@ -395,23 +754,26 @@ mod tests {
         assert_eq!(here.take_steps(), Err(over));
         assert!(run.stopping());
         assert_eq!(run.counted(), CHUNK + 11);
+        drop(here);
+        assert_eq!(run.take_cause().0, Some(ROOT));
     }
 
     #[test]
     fn a_task_that_finds_the_budget_empty_waits_for_the_steps_another_task_gives_back() {
         let mut host = Quiet;
-        let run = Run::new(&mut host, Some(100));
-        run.holders.lock().unwrap().holding = 2;
+        let run = Run::new(&mut host, Some(100), 2);
+        let other = run.job_here();
         assert_eq!(run.take(), 100);
         std::thread::scope(|s| {
-            let waiter = s.spawn(|| run.take_steps());
-            while run.holders.lock().unwrap().waiting == 0 {
+            let waiter = s.spawn(|| run.take_steps(ROOT));
+            while lock(&run.holders).waiting == 0 {
                 std::thread::yield_now();
             }
             // The other task counted 40 of its 100 steps and gives back the rest.
             run.give_back(60);
             assert_eq!(waiter.join().unwrap(), Ok(60));
         });
+        drop(other);
         assert!(!run.stopping());
         assert_eq!(run.counted(), 100);
     }
@@ -419,16 +781,107 @@ mod tests {
     #[test]
     fn two_tasks_that_both_wait_for_steps_find_the_run_over_its_limit() {
         let mut host = Quiet;
-        let run = Run::new(&mut host, Some(7));
-        run.holders.lock().unwrap().holding = 2;
+        let run = Run::new(&mut host, Some(7), 2);
+        let other = run.job_here();
         assert_eq!(run.take(), 7);
         let over = "the program ran more than 7 steps".to_string();
+        let (run, token) = (&run, other.token());
         std::thread::scope(|s| {
-            let a = s.spawn(|| run.take_steps());
-            let b = s.spawn(|| run.take_steps());
+            let a = s.spawn(|| run.take_steps(ROOT));
+            let b = s.spawn(move || run.take_steps(token));
             assert_eq!(a.join().unwrap(), Err(over.clone()));
             assert_eq!(b.join().unwrap(), Err(over.clone()));
         });
         assert!(run.stopping());
+        drop(other);
+    }
+
+    #[test]
+    fn a_task_that_stops_holding_steps_lets_a_task_that_waits_for_steps_find_the_run_over() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, Some(5), 2);
+        let other = run.job_here();
+        assert_eq!(run.take(), 5);
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| run.take_steps(ROOT));
+            while lock(&run.holders).waiting == 0 {
+                std::thread::yield_now();
+            }
+            // The other task ends having counted all it took.
+            drop(other);
+            let over = "the program ran more than 5 steps".to_string();
+            assert_eq!(waiter.join().unwrap(), Err(over));
+        });
+    }
+
+    #[test]
+    fn a_queue_of_jobs_is_taken_by_threads_and_the_entry_waits_until_each_ran() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 4);
+        let start = || {};
+        let mut root = run.root_with(Some(&start));
+        let tasks: Vec<Task> = (0..100)
+            .map(|k| {
+                let spawn = (0, Span::default());
+                root.spawn_job(0, vec![Value::Int(k)], 1, spawn, None)
+            })
+            .collect();
+        assert!(run.started());
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    while let Some(task) = run.next_job() {
+                        if let Some(job) = task.take_job() {
+                            run.finish(&task, Outcome::Done(job.args[0].clone()));
+                        }
+                        run.job_ended();
+                    }
+                });
+            }
+            // The entry waits for half the tasks, taking the jobs that have not started.
+            for t in &tasks[..50] {
+                if let Some(job) = t.take_job() {
+                    root.finished(t, Outcome::Done(job.args[0].clone()));
+                }
+                root.wait_running(t).unwrap();
+            }
+            run.quiesce(|task| {
+                if let Some(job) = task.take_job() {
+                    run.finish(&task, Outcome::Done(job.args[0].clone()));
+                }
+            });
+            run.close();
+        });
+        for (k, t) in tasks.iter().enumerate() {
+            assert!(matches!(t.outcome(), Some(Outcome::Done(Value::Int(n))) if *n == k as i64));
+        }
+        drop(root);
+    }
+
+    #[test]
+    fn a_stopping_run_wakes_a_blocked_wait_and_drops_the_jobs_not_started() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 2);
+        let mut root = run.root();
+        let spawn = (0, Span::default());
+        let running = root.spawn_job(0, Vec::new(), 1, spawn, None);
+        let left = root.spawn_job(0, vec![Value::text("left")], 1, spawn, None);
+        // A thread took the first job and runs it.
+        let taken = run.next_job().unwrap();
+        let _job = taken.take_job().unwrap();
+        // The waiter blocks, or finds the run stopping when it starts to wait.
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| {
+                let mut h = run.job_here();
+                h.wait_running(&running)
+            });
+            run.stop_by(7);
+            assert!(waiter.join().unwrap().is_err());
+        });
+        assert!(run.next_job().is_none());
+        // The queue held the other task once; its job is still in the task.
+        assert!(left.take_job().is_some());
+        assert_eq!(run.take_cause().0, Some(7));
+        drop(root);
     }
 }

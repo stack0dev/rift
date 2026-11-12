@@ -2335,6 +2335,37 @@ mod tests {
         }
 
         fn give_back(&mut self, _: u64) {}
+
+        fn parallel(&self) -> bool {
+            false
+        }
+
+        fn spawn_job(
+            &mut self,
+            _: SymbolId,
+            _: Vec<Value>,
+            _: usize,
+            _: (SymbolId, Span),
+            _: Option<(usize, u32)>,
+        ) -> Task {
+            unreachable!("this test spawns nothing")
+        }
+
+        fn enter_job(&mut self, _: crate::tasks::TaskId) {
+            unreachable!("this test runs no job")
+        }
+
+        fn leave_job(&mut self) {
+            unreachable!("this test runs no job")
+        }
+
+        fn wait_running(&mut self, _: &Task) -> Result<(), String> {
+            unreachable!("this test waits for no task")
+        }
+
+        fn finished(&mut self, _: &Task, _: Outcome) {
+            unreachable!("this test runs no job")
+        }
     }
 
     /// An empty workspace and effects that are never asked for, for code that calls no

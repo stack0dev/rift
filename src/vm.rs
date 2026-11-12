@@ -3,6 +3,7 @@
 //! with a stack trace instead of wrapping.
 
 use std::borrow::Cow;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::OnceLock;
 
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
@@ -13,7 +14,7 @@ use crate::json_value;
 use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Run};
+use crate::tasks::{Effects, Job, ROOT, Run};
 use crate::text;
 use crate::tir;
 use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
@@ -1709,22 +1710,7 @@ pub fn run_with_stats(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats) {
-    let run = Run::new(host, limits.max_steps);
-    let mut here = run.root();
-    let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
-        Ok(m) => m,
-        Err(trap) => return (Err(trap), Stats::default()),
-    };
-    let result = m.run();
-    let typed = m.typed.as_deref();
-    let stats = Stats {
-        steps: run.counted(),
-        typed_entries: typed.map_or(0, |t| t.entries + t.interpreter.entries),
-        machine_entries: typed.map_or(0, |t| t.machine_entries),
-        owned_entries: typed.map_or(0, |t| t.owned_entries),
-        owned_machine_entries: typed.map_or(0, |t| t.owned_machine_entries),
-        entry_typed: typed.is_some(),
-    };
+    let (result, stats, _) = run_all(ws, entry, args, host, limits);
     (result, stats)
 }
 
@@ -1736,14 +1722,218 @@ pub fn run_with_error_path(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Option<ErrorPath>) {
-    let run = Run::new(host, limits.max_steps);
-    let mut here = run.root();
-    let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
-        Ok(m) => m,
-        Err(trap) => return (Err(trap), None),
+    let (result, _, path) = run_all(ws, entry, args, host, limits);
+    (result, path)
+}
+
+/// Whether tasks run on more than one thread in mode `native` when `Limits::tasks` lets
+/// them.
+fn runs_tasks_on_threads(native: Native) -> bool {
+    native == Native::Off
+}
+
+/// What the entry's machine counted. The steps are the run's (`Run::counted`).
+fn stats_of(m: &Machine) -> Stats {
+    let typed = m.typed.as_deref();
+    Stats {
+        steps: 0,
+        typed_entries: typed.map_or(0, |t| t.entries + t.interpreter.entries),
+        machine_entries: typed.map_or(0, |t| t.machine_entries),
+        owned_entries: typed.map_or(0, |t| t.owned_entries),
+        owned_machine_entries: typed.map_or(0, |t| t.owned_machine_entries),
+        entry_typed: typed.is_some(),
+    }
+}
+
+/// Runs `entry` with `args`, on one thread or, when `limits.tasks` is above 1 and the
+/// mode runs tasks on threads, on up to that many: the result, what the run counted, and
+/// the last `Err` of the entry's task.
+fn run_all(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: Vec<Value>,
+    host: &mut dyn Host,
+    limits: Limits,
+) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
+    let tasks = match runs_tasks_on_threads(limits.native) {
+        true => limits.tasks,
+        false => 1,
     };
-    let result = m.run();
-    (result, m.error_path.take())
+    let run = Run::new(host, limits.max_steps, tasks);
+    let (result, mut stats, path) = if tasks > 1 {
+        run_on_threads(ws, entry, args, &run, limits)
+    } else {
+        let mut here = run.root();
+        match Machine::new(ws, entry, args, &mut here, limits) {
+            Ok(mut m) => {
+                let result = m.run();
+                (result, stats_of(&m), m.error_path.take())
+            }
+            Err(trap) => (Err(trap), Stats::default(), None),
+        }
+    };
+    stats.steps = run.counted();
+    (result, stats, path)
+}
+
+/// The stack of a thread of a run's pool, as much as a thread of the checker has
+/// (`par::STACK_BYTES`).
+const POOL_STACK: usize = 16 << 20;
+
+/// Added to the step limit error of a run on more than one thread: where the run stopped
+/// depends on how the threads ran.
+const STEPS_ON_THREADS: &str = " (on more than one thread the run stops where a task found no steps left; `--tasks 1` gives the exact place)";
+
+/// `run_all` on more than one thread. The entry's task runs on this thread. The first
+/// `spawn` starts the other threads of the pool, which run the jobs on the queue. When
+/// the entry's call ends, this thread runs the jobs left too, and the run returns when
+/// every task the run spawned ran, or, when the run stops, when no thread runs a job; the
+/// threads are joined before it returns. The result is the entry's, unless a task on
+/// another thread made the run stop: then it is that task's error, or its panic, raised
+/// here again. The host finishes after every task ran.
+fn run_on_threads(
+    ws: &Workspace,
+    entry: SymbolId,
+    args: Vec<Value>,
+    run: &Run,
+    limits: Limits,
+) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
+    let native = limits.native;
+    let mut lost = None;
+    let root = std::thread::scope(|scope| {
+        let threads = std::cell::RefCell::new(Vec::new());
+        let start = || {
+            for _ in 1..limits.tasks {
+                let thread = std::thread::Builder::new()
+                    .name("rift-task".into())
+                    .stack_size(POOL_STACK)
+                    .spawn_scoped(scope, move || pool_thread(ws, native, run));
+                match thread {
+                    Ok(t) => threads.borrow_mut().push(t),
+                    // With fewer threads, the others run the jobs.
+                    Err(_) => break,
+                }
+            }
+        };
+        let root = catch_unwind(AssertUnwindSafe(|| {
+            let mut here = run.root_with(Some(&start));
+            let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
+                Ok(m) => m,
+                Err(trap) => return (Err(trap), Stats::default(), None),
+            };
+            m.finish = false;
+            let result = m.run();
+            (result, stats_of(&m), m.error_path.take())
+        }));
+        if !matches!(root, Ok((Ok(_), ..))) {
+            run.stop_by(ROOT);
+        }
+        run.quiesce(|task| run_queued(ws, native, run, task));
+        run.close();
+        // Joined here, not only by the scope, so that each thread has ended, its
+        // thread-locals freed, when the run returns.
+        for t in threads.take() {
+            if let Err(payload) = t.join() {
+                lost.get_or_insert(payload);
+            }
+        }
+        root
+    });
+    let (owner, trap, panic) = run.take_cause();
+    let (mut result, stats, path) = match root {
+        Ok(r) => r,
+        Err(payload) => resume_unwind(payload),
+    };
+    if let Some(payload) = panic.or(lost) {
+        resume_unwind(payload);
+    }
+    if let (Some(owner), Some(trap)) = (owner, trap)
+        && owner != ROOT
+    {
+        result = Err(trap);
+    }
+    if result.is_ok()
+        && let Err(message) = run.host(|h| h.finish())
+    {
+        result = Err(no_frames(message));
+    }
+    if run.over()
+        && run.started()
+        && let Err(t) = &mut result
+    {
+        t.message.push_str(STEPS_ON_THREADS);
+    }
+    (result, stats, path)
+}
+
+/// A thread of a run's pool: runs the jobs it takes from the queue until the pool closes
+/// or the run stops.
+fn pool_thread(ws: &Workspace, native: Native, run: &Run) {
+    while let Some(task) = run.next_job() {
+        run_queued(ws, native, run, task);
+        run.job_ended();
+    }
+}
+
+/// Runs the job of `task`, which a thread took from the queue, unless a `wait` took it
+/// first, and sets the task's outcome. When the run is over, keeps the error for the run
+/// if this task made it stop (`Run::set_trap`); a panic is kept for the run's caller.
+fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task) {
+    let Some(job) = task.take_job() else {
+        return;
+    };
+    let mut here = run.job_here();
+    let token = here.token();
+    let ran = catch_unwind(AssertUnwindSafe(|| run_job(ws, native, &mut here, *job)));
+    drop(here);
+    match ran {
+        Ok(Ran::Done(v)) => run.finish(&task, Outcome::Done(v)),
+        Ok(Ran::Failed(trap)) => run.finish(&task, Outcome::Failed(Box::new(trap))),
+        Ok(Ran::Stopped(trap)) => run.set_trap(token, trap),
+        Err(payload) => run.panicked(token, payload),
+    }
+}
+
+/// How the call of a job ended.
+pub(crate) enum Ran {
+    Done(Value),
+    /// A run-time error the task holds, with its call stack to the line of its spawn.
+    Failed(Trap),
+    /// The run is over (`Effects::ended`), so the task does not hold the error.
+    Stopped(Trap),
+}
+
+/// Runs `job` on this thread in mode `native`, as a run of its own in the task of `fx`:
+/// its own frames and last `Err`, and its depth from the job's. Its steps come from the
+/// run (`Effects::take_steps`), and it gives back what it did not count.
+pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job: Job) -> Ran {
+    let Job {
+        func,
+        args,
+        id,
+        depth,
+        spawn,
+        ..
+    } = job;
+    fx.enter_job(id);
+    let result =
+        Machine::for_job(ws, func, args, &mut *fx, native, depth).and_then(|mut m| m.run());
+    let ended = fx.ended();
+    fx.leave_job();
+    match result {
+        Ok(v) => Ran::Done(v),
+        Err(trap) if ended => Ran::Stopped(trap),
+        Err(trap) => Ran::Failed(with_spawn_line(trap, spawn)),
+    }
+}
+
+/// `trap` with `line`, the line of a spawn, added as its outermost frame: the call stack
+/// of a task whose job stopped with `trap`, as the task's on one thread.
+fn with_spawn_line(trap: Trap, line: (SymbolId, Span)) -> Trap {
+    let total = trap.total();
+    let spawns: Vec<usize> = trap.spawn_lines().chain([total]).collect();
+    let frame = |i: usize| if i == total { line } else { trap.frame(i) };
+    shortened_trap(trap.message.clone(), total + 1, frame, spawns)
 }
 
 /// The whole state of one run: the value stack, the frames, and what the run has
@@ -1773,6 +1963,52 @@ pub struct Machine<'w, 'h> {
     /// The state of a run in `tir` and `typed` mode, which runs the whole program in the
     /// typed form, else `None`. Boxed, so it adds one word to `Machine`.
     typed: Option<Box<Typed<'w>>>,
+    /// What the length of `frames` lacks of the depth of nested calls, which a call
+    /// checks (`check_nesting`): the depth a job's call starts at, less the frames below
+    /// it. Added with wrapping, so it can stand for a negative number.
+    base: usize,
+    /// A `spawn` makes a job (`Effects::parallel`).
+    parallel: bool,
+    /// The host finishes when the entry returns: false for a job and for the entry of a
+    /// run on more than one thread, whose host finishes after every task ran.
+    finish: bool,
+    /// The jobs that a `wait` runs on this thread in frames above it, innermost last.
+    jobs: Vec<InlineJob>,
+}
+
+/// A job that a `wait` runs on this thread, in frames above the frame that waits: the
+/// length of `frames` when its call started (the frame that waits and `job_return`'s are
+/// the last two of those), the task, the line of its spawn, and the depth base and last
+/// `Err` of the frame that waits, which come back when the call ends.
+struct InlineJob {
+    frames: usize,
+    task: Task,
+    spawn: (SymbolId, Span),
+    base: usize,
+    error_path: Option<ErrorPath>,
+}
+
+/// The code of the frame that the call of a job a `wait` runs here returns into
+/// (`Machine::start_job`): one `Spawned`, which finds the result on top.
+fn job_return() -> &'static Chunk {
+    static JOB_RETURN: OnceLock<Chunk> = OnceLock::new();
+    JOB_RETURN.get_or_init(|| Chunk {
+        symbol: 0,
+        code: vec![Op::Spawned],
+        spans: vec![Span::default()],
+        consts: Vec::new(),
+        messages: Vec::new(),
+        types: Vec::new(),
+        updates: Vec::new(),
+        nparams: 0,
+        nlocals: 0,
+        lambdas: Vec::new(),
+        examples: Vec::new(),
+        depths: crate::depth::Depths {
+            before: [1].into(),
+            max: 1,
+        },
+    })
 }
 
 /// A run-time error of the bytecode interpreter, before its call stack is known: its
@@ -1802,6 +2038,9 @@ struct Typed<'w> {
     owned_entries: u64,
     /// `Stats::owned_machine_entries`.
     owned_machine_entries: u64,
+    /// The depth of nested calls the entry's call starts at (`tir::run::Counters`): 1, or
+    /// a job's.
+    depth: usize,
 }
 
 /// The bytecode of a frame that has none: the first frame of a run whose entry runs in the
@@ -1904,6 +2143,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             machine_entries: 0,
             owned_entries: 0,
             owned_machine_entries: 0,
+            depth: 1,
         };
         let typed = Some(Box::new(typed));
         Ok(Machine::with_frame(ws, host, stack, no_code(), top, typed))
@@ -1938,6 +2178,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         top: usize,
         typed: Option<Box<Typed<'w>>>,
     ) -> Machine<'w, 'h> {
+        let parallel = host.parallel();
         Machine {
             ws,
             host,
@@ -1957,7 +2198,35 @@ impl<'w, 'h> Machine<'w, 'h> {
             error_path: None,
             spawns: Vec::new(),
             typed,
+            base: 0,
+            parallel,
+            finish: true,
+            jobs: Vec::new(),
         }
+    }
+
+    /// A machine about to run the call of a job of `func` with `args`, whose call starts
+    /// at `depth`, in mode `native`. Its host does not finish when the call returns.
+    fn for_job(
+        ws: &'w Workspace,
+        func: SymbolId,
+        args: Vec<Value>,
+        host: &'h mut dyn Effects,
+        native: Native,
+        depth: usize,
+    ) -> Result<Machine<'w, 'h>, Trap> {
+        let limits = Limits {
+            max_steps: None,
+            native,
+            tasks: 1,
+        };
+        let mut m = Machine::new(ws, func, args, host, limits)?;
+        m.finish = false;
+        match m.typed.as_mut() {
+            Some(t) => t.depth = depth,
+            None => m.base = depth,
+        }
+        Ok(m)
     }
 
     /// The run-time error `message` at the current instruction, with the call stack.
@@ -2018,11 +2287,16 @@ impl<'w, 'h> Machine<'w, 'h> {
             Some(f) => self.run_typed_entry(f),
             None => self.interpret(),
         };
+        self.give_back_steps();
+        result
+    }
+
+    /// Gives back the steps this task took and did not count.
+    fn give_back_steps(&mut self) {
         if self.limit > self.steps {
             self.host.give_back(self.limit - self.steps);
             self.limit = self.steps;
         }
-        result
     }
 
     /// Runs the whole program in the typed form, from `start`, whose arguments are the
@@ -2037,7 +2311,9 @@ impl<'w, 'h> Machine<'w, 'h> {
                 return Err(shortened_trap(message, total, |i| stop.frame(i), spawns));
             }
         };
-        self.host.finish().map_err(no_frames)?;
+        if self.finish {
+            self.host.finish().map_err(no_frames)?;
+        }
         Ok(result)
     }
 
@@ -2164,18 +2440,31 @@ impl<'w, 'h> Machine<'w, 'h> {
                 }
                 Op::Spawn { func, argc } => {
                     self.cur.pc = pc;
-                    check!(self.call(func, argc));
-                    self.host.begin_spawn();
-                    self.spawns.push(self.frames.len());
+                    if self.parallel {
+                        check!(self.spawn_job(func, argc));
+                    } else {
+                        check!(self.call(func, argc));
+                        self.host.begin_spawn();
+                        self.spawns.push(self.frames.len());
+                    }
+                    pc = self.cur.pc;
+                    code = &self.cur.chunk.code;
+                }
+                Op::Spawned => {
+                    self.cur.pc = pc;
+                    self.spawned();
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
                 Op::Wait => {
                     self.cur.pc = pc;
                     check!(self.count_step());
-                    if let Err(task) = self.wait() {
-                        fail!(String::new(), Some(task));
+                    if let Err(f) = self.wait() {
+                        fail!(f.message, f.inner);
                     }
+                    // A wait that runs a job here goes on at the job's first instruction.
+                    pc = self.cur.pc;
+                    code = &self.cur.chunk.code;
                 }
                 Op::Return => {
                     self.cur.pc = pc;
@@ -2200,6 +2489,9 @@ impl<'w, 'h> Machine<'w, 'h> {
     #[cold]
     #[inline(never)]
     fn fail(&mut self, message: String, inner: Option<Box<Trap>>) -> Result<(), Trap> {
+        if self.parallel {
+            return self.fail_in_job(message, inner);
+        }
         let inner = inner.as_deref();
         let held = !self.host.ended();
         let Some(at) = self.spawns.pop().filter(|_| held) else {
@@ -2217,22 +2509,187 @@ impl<'w, 'h> Machine<'w, 'h> {
         Ok(())
     }
 
+    /// `fail` on a run with more than one thread. When the error stops the call of the
+    /// innermost job a `wait` runs here, the job's frames and the values on the stack
+    /// above the frame that waits are dropped, the task holds the error, with its call
+    /// stack to the line of its spawn, and the `wait` fails with the task's error in turn.
+    /// Otherwise the run stops with the error; when the run is over (`Effects::ended`), the
+    /// call stack is the job's.
+    fn fail_in_job(&mut self, message: String, inner: Option<Box<Trap>>) -> Result<(), Trap> {
+        let (mut message, mut inner) = (message, inner);
+        loop {
+            let Some(j) = self.jobs.last() else {
+                return Err(trap(
+                    message,
+                    inner.as_deref(),
+                    &self.cur,
+                    &self.frames,
+                    false,
+                ));
+            };
+            let frames = &self.frames[j.frames..];
+            let failed = trap(message, inner.as_deref(), &self.cur, frames, false);
+            let failed = with_spawn_line(failed, j.spawn);
+            if self.host.ended() {
+                return Err(failed);
+            }
+            let j = self.jobs.pop().expect("a job runs here");
+            let from = self.frames[j.frames - 1].base;
+            self.stack[from..self.cur.top].fill(Value::Unit);
+            self.frames.truncate(j.frames - 1);
+            self.cur = self.frames.pop().expect("the frame that waits");
+            self.base = j.base;
+            self.error_path = j.error_path;
+            self.host.leave_job();
+            self.host
+                .finished(&j.task, Outcome::Failed(Box::new(failed.clone())));
+            // The `wait` took the task, as when it finds a task that failed.
+            self.cur.top -= 1;
+            self.stack[self.cur.top] = Value::Unit;
+            message = String::new();
+            inner = Some(Box::new(failed));
+        }
+    }
+
     /// `Op::Wait`: the result of the task on top, or its call stack when its call stopped
-    /// with a run-time error.
-    fn wait(&mut self) -> Result<(), Box<Trap>> {
+    /// with a run-time error. On a run with more than one thread, a task that has not
+    /// started runs here first (`wait_pending`).
+    fn wait(&mut self) -> Result<(), Failure> {
         let v = self.pop();
-        let Value::Task(task) = &v else {
-            panic!("waited for {v:?}, which is not a task; the checker should prevent this");
+        let found = match &v {
+            Value::Task(task) => match task.outcome() {
+                Some(Outcome::Done(result)) => Ok(Some(result.clone())),
+                Some(Outcome::Failed(trap)) => Err(trap.clone()),
+                None => Ok(None),
+            },
+            other => {
+                panic!("waited for {other:?}, which is not a task; the checker should prevent this")
+            }
         };
-        match task.outcome() {
-            Some(Outcome::Done(result)) => {
-                let result = result.clone();
+        match found {
+            Ok(Some(result)) => {
                 self.push(result);
                 Ok(())
             }
-            Some(Outcome::Failed(trap)) => Err(trap.clone()),
-            None => panic!("a task had not finished; a task runs to its end at its `spawn`"),
+            Err(trap) => Err(Failure {
+                message: String::new(),
+                inner: Some(trap),
+            }),
+            Ok(None) => {
+                self.push(v);
+                self.wait_pending()
+            }
         }
+    }
+
+    /// `wait` for the task on top, which has not finished, on a run with more than one
+    /// thread. When its job has not started, it runs here, in frames above this one
+    /// (`start_job`), and the next instruction is its first; when it runs on another
+    /// thread, this task gives back its steps and waits for it, or fails when the run
+    /// stops first.
+    #[cold]
+    #[inline(never)]
+    fn wait_pending(&mut self) -> Result<(), Failure> {
+        assert!(
+            self.parallel,
+            "a task had not finished; a task runs to its end at its `spawn`"
+        );
+        let Value::Task(task) = &self.stack[self.cur.top - 1] else {
+            unreachable!("the task is on top");
+        };
+        let task = task.clone();
+        if let Some(job) = task.take_job() {
+            self.start_job(task, *job);
+            return Ok(());
+        }
+        self.give_back_steps();
+        if let Err(message) = self.host.wait_running(&task) {
+            return Err(Failure {
+                message,
+                inner: None,
+            });
+        }
+        self.wait()
+    }
+
+    /// Starts the call of `job`, the job of `task`, in frames above the frame that waits,
+    /// whose next instruction is after its `wait`: a frame of `job_return` the call returns
+    /// into, then the callee's, with the job's arguments as its first locals. The call
+    /// counts its depth from the job's, and has a last `Err` of its own.
+    fn start_job(&mut self, task: Task, job: Job) {
+        let Job {
+            func,
+            args,
+            id,
+            depth,
+            spawn,
+            ..
+        } = job;
+        let chunk =
+            chunk_of(&mut self.chunks, self.ws, func).expect("a spawned function has a body");
+        let at = self.cur.top;
+        let back = Frame {
+            chunk: job_return(),
+            pc: 0,
+            base: at,
+            top: at,
+        };
+        self.frames.push(std::mem::replace(&mut self.cur, back));
+        if self.stack.len() < at + args.len() {
+            self.stack.resize(at + args.len(), Value::Unit);
+        }
+        for v in args {
+            self.push(v);
+        }
+        self.push_frame(chunk, at, at);
+        self.jobs.push(InlineJob {
+            frames: self.frames.len(),
+            task,
+            spawn,
+            base: self.base,
+            error_path: self.error_path.take(),
+        });
+        self.base = depth.wrapping_sub(self.frames.len());
+        self.host.enter_job(id);
+    }
+
+    /// `Op::Spawned`: the call of a `spawn` returned its result, on top, and the task holds
+    /// it. Or, in a frame of `job_return`, the call of a job a `wait` ran here returned: the
+    /// task holds the result, and the frame that waits has it in place of the task.
+    fn spawned(&mut self) {
+        if std::ptr::eq(self.cur.chunk, job_return()) {
+            let result = self.pop();
+            let j = self.jobs.pop().expect("a job runs here");
+            self.cur = self.frames.pop().expect("the frame that waits");
+            self.base = j.base;
+            self.error_path = j.error_path;
+            self.host.leave_job();
+            self.host.finished(&j.task, Outcome::Done(result.clone()));
+            let top = self.cur.top - 1;
+            self.stack[top] = result;
+            return;
+        }
+        self.spawns.pop();
+        self.host.end_spawn();
+        let result = self.pop();
+        self.push(Value::Task(Task::done(result)));
+    }
+
+    /// `Op::Spawn` on a run with more than one thread: counts a step and checks the
+    /// nesting as a call does, takes the top `argc` operands as the arguments of a job of
+    /// `func`, and pushes its task, which has not started. The `Spawned` after it is
+    /// passed over.
+    fn spawn_job(&mut self, func: SymbolId, argc: u16) -> Result<(), String> {
+        self.count_step()?;
+        let depth = self.frames.len().wrapping_add(self.base) + 1;
+        check_nesting(depth)?;
+        let spawn = at(&self.cur);
+        let args: Vec<Value> = self.take_top(argc as usize).collect();
+        let task = self.host.spawn_job(func, args, depth, spawn, None);
+        self.push(Value::Task(task));
+        debug_assert_eq!(self.cur.chunk.code[self.cur.pc], Op::Spawned);
+        self.cur.pc += 1;
+        Ok(())
     }
 
     /// In a debug build, panics when the operand count differs from the depth the
@@ -2339,7 +2796,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     #[inline(always)]
     pub fn call(&mut self, func: SymbolId, argc: u16) -> Result<(), String> {
         self.count_step()?;
-        check_nesting(self.frames.len() + 1)?;
+        check_nesting(self.frames.len().wrapping_add(self.base) + 1)?;
         // The arguments become the callee's first locals where they are.
         let base = self.cur.top - argc as usize;
         let Some(chunk) = chunk_of(&mut self.chunks, self.ws, func) else {
@@ -2366,7 +2823,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         let mut counters = tir::run::Counters {
             steps: self.steps,
             limit: self.limit,
-            depth: 1,
+            depth: typed.depth,
         };
         let Typed {
             numbers,
@@ -2473,7 +2930,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// function gets a frame, and the next instruction is its first.
     pub fn call_value(&mut self, argc: u16) -> Result<(), String> {
         self.count_step()?;
-        check_nesting(self.frames.len() + 1)?;
+        check_nesting(self.frames.len().wrapping_add(self.base) + 1)?;
         // The function value is below the arguments. Its slot becomes the caller's next
         // operand slot, where the result goes.
         let at = self.cur.top - argc as usize - 1;
@@ -2530,7 +2987,9 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Ok(None)
             }
             None => {
-                self.host.finish()?;
+                if self.finish {
+                    self.host.finish()?;
+                }
                 Ok(Some(v))
             }
         }
@@ -2906,12 +3365,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let n = self.pop().as_list().len();
                 self.push(Value::Int(n as i64));
             }
-            Op::Spawned => {
-                self.spawns.pop();
-                self.host.end_spawn();
-                let result = self.pop();
-                self.push(Value::Task(Task::done(result)));
-            }
+            Op::Spawned => self.spawned(),
             Op::Jump(_)
             | Op::JumpIfFalse(_)
             | Op::JumpIfTrue(_)
@@ -3099,7 +3553,7 @@ mod tests {
             native: Native::Off,
             tasks: 1,
         };
-        let run = Run::new(&mut host, limits.max_steps);
+        let run = Run::new(&mut host, limits.max_steps, 1);
         let mut here = run.root();
         let mut m = Machine::new(&ws, entry, Vec::new(), &mut here, limits).unwrap();
         let mut returns = 0;

@@ -227,7 +227,7 @@ fn drive(ws: &Workspace) -> (Result<Value, Trap>, Vec<Op>) {
     let entry = ws.lookup("t", "main").expect("test programs define t.main");
     let mut out = Vec::new();
     let mut host = LiveHost::new(&mut out, false);
-    let run = Run::new(&mut host, Limits::default().max_steps);
+    let run = Run::new(&mut host, Limits::default().max_steps, 1);
     let mut here = run.root();
     let mut ran = Vec::new();
     let mut m = match Machine::new_bytecode(ws, entry, Vec::new(), &mut here) {

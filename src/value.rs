@@ -8,7 +8,7 @@
 
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub use crate::items::Items;
 pub use crate::map::MapData;
@@ -401,12 +401,13 @@ pub enum Outcome {
 }
 
 /// What a task holds: its outcome, set once when its call ends. Until then the task is
-/// not finished. Tasks run to their end at their `spawn` now, so a task a program holds
-/// is always finished; the cell is thread-safe so that a task can finish on another
-/// thread.
+/// not finished. On one thread a task runs to its end at its `spawn`, so it is finished
+/// when it is made. On more than one thread a task starts with its call's job
+/// (`tasks::Job`), which the first thread that takes it runs.
 #[derive(Debug)]
 pub struct TaskData {
     outcome: OnceLock<Outcome>,
+    job: Mutex<Option<Box<crate::tasks::Job>>>,
 }
 
 /// A task (`spawn`): a shared handle to its `TaskData`. Cloning it adds a reference; the
@@ -439,12 +440,33 @@ impl Task {
     fn finished(outcome: Outcome) -> Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             outcome: OnceLock::from(outcome),
+            job: Mutex::new(None),
         })))
     }
 
-    /// How the task's call ended, or `None` while it runs.
+    /// A task whose call has not started: `job` runs it.
+    pub fn pending(job: crate::tasks::Job) -> Task {
+        Task(ManuallyDrop::new(Arc::new(TaskData {
+            outcome: OnceLock::new(),
+            job: Mutex::new(Some(Box::new(job))),
+        })))
+    }
+
+    /// How the task's call ended, or `None` while it runs or has not started.
     pub fn outcome(&self) -> Option<&Outcome> {
         self.0.outcome.get()
+    }
+
+    /// The task's job, for the thread that runs it, or `None` when it was taken.
+    pub fn take_job(&self) -> Option<Box<crate::tasks::Job>> {
+        let mut job = self.0.job.lock().unwrap_or_else(PoisonError::into_inner);
+        job.take()
+    }
+
+    /// Sets how the task's call ended, once.
+    pub fn finish(&self, outcome: Outcome) {
+        let set = self.0.outcome.set(outcome);
+        debug_assert!(set.is_ok(), "a task finished twice");
     }
 
     /// The address of the task's allocation.
@@ -453,15 +475,21 @@ impl Task {
     }
 
     /// Gives up this reference. When it was the last, moves the result of a task that
-    /// finished with one out into `each`, and frees the task.
+    /// finished with one, or the arguments of a job that never ran, out into `each`, and
+    /// frees the task.
     fn release_each(self, mut each: impl FnMut(Value)) {
         let mut this = ManuallyDrop::new(self);
         // SAFETY: `this` is never dropped, so `Task::drop` does not run for it, and its
         // handle is taken once here and not used again.
         let arc = unsafe { ManuallyDrop::take(&mut this.0) };
-        if let Some(data) = Arc::into_inner(arc)
-            && let Some(Outcome::Done(v)) = data.outcome.into_inner()
-        {
+        let Some(TaskData { outcome, job }) = Arc::into_inner(arc) else {
+            return;
+        };
+        if let Some(Outcome::Done(v)) = outcome.into_inner() {
+            each(v);
+        }
+        let job = job.into_inner().unwrap_or_else(PoisonError::into_inner);
+        for v in job.into_iter().flat_map(|j| j.args) {
             each(v);
         }
     }
