@@ -8,7 +8,8 @@
 
 use std::mem::ManuallyDrop;
 use std::ops::Deref;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Arc, OnceLock};
 
 pub use crate::items::Items;
 pub use crate::map::MapData;
@@ -407,8 +408,9 @@ pub enum Outcome {
 #[derive(Debug)]
 pub struct TaskData {
     outcome: OnceLock<Outcome>,
-    /// `None` for a task made finished, so that one costs no lock to make or to free.
-    job: Option<Box<Mutex<Option<crate::tasks::Job>>>>,
+    /// The job of a task that has not started, owned through the pointer, or null: one
+    /// atomic swap takes it, so a task costs no lock to make, take, or free.
+    job: AtomicPtr<crate::tasks::Job>,
 }
 
 /// A task (`spawn`): a shared handle to its `TaskData`. Cloning it adds a reference; the
@@ -441,7 +443,7 @@ impl Task {
     fn finished(outcome: Outcome) -> Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             outcome: OnceLock::from(outcome),
-            job: None,
+            job: AtomicPtr::new(std::ptr::null_mut()),
         })))
     }
 
@@ -449,7 +451,7 @@ impl Task {
     pub fn pending(job: crate::tasks::Job) -> Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             outcome: OnceLock::new(),
-            job: Some(Box::new(Mutex::new(Some(job)))),
+            job: AtomicPtr::new(Box::into_raw(Box::new(job))),
         })))
     }
 
@@ -460,13 +462,7 @@ impl Task {
 
     /// The task's job, for the thread that runs it, or `None` when it was taken.
     pub fn take_job(&self) -> Option<crate::tasks::Job> {
-        let mut job = self
-            .0
-            .job
-            .as_ref()?
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        job.take()
+        take_job(&self.0.job)
     }
 
     /// Sets how the task's call ended, once.
@@ -488,20 +484,37 @@ impl Task {
         // SAFETY: `this` is never dropped, so `Task::drop` does not run for it, and its
         // handle is taken once here and not used again.
         let arc = unsafe { ManuallyDrop::take(&mut this.0) };
-        let Some(TaskData { outcome, job }) = Arc::into_inner(arc) else {
+        let Some(mut data) = Arc::into_inner(arc) else {
             return;
         };
-        if let Some(Outcome::Done(v)) = outcome.into_inner() {
+        if let Some(Outcome::Done(v)) = data.outcome.take() {
             each(v);
         }
-        let Some(job) = job else {
-            return;
-        };
-        let job = job.into_inner().unwrap_or_else(PoisonError::into_inner);
-        for v in job.into_iter().flat_map(|j| j.args) {
+        for v in take_job(&data.job).into_iter().flat_map(|j| j.args) {
             each(v);
         }
     }
+}
+
+impl Drop for TaskData {
+    /// Frees a job that no thread took, should a task's data be dropped other than by
+    /// `Task::release_each`, which takes the job first.
+    fn drop(&mut self) {
+        drop(take_job(&self.job));
+    }
+}
+
+/// Takes the job behind `job` and leaves it null: of two threads that take at once, one
+/// gets the job.
+fn take_job(job: &AtomicPtr<crate::tasks::Job>) -> Option<crate::tasks::Job> {
+    // A task made finished never has a job: one load, no atomic swap.
+    if job.load(Ordering::Acquire).is_null() {
+        return None;
+    }
+    let p = job.swap(std::ptr::null_mut(), Ordering::AcqRel);
+    // SAFETY: a non-null pointer in `job` came from `Box::into_raw` in `Task::pending`,
+    // and the swap gives it to one caller only, which takes the box back once.
+    (!p.is_null()).then(|| *unsafe { Box::from_raw(p) })
 }
 
 impl Drop for Task {

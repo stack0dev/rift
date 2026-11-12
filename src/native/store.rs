@@ -217,6 +217,7 @@ impl Targets {
 
 /// What a run of one entry needs: the tables, the entry's batch, the address of its
 /// code, and the stack it needs.
+#[derive(Clone)]
 pub struct EntryCode {
     pub(super) tables: Arc<Tables>,
     pub(super) batch: Arc<Batch>,

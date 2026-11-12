@@ -1658,6 +1658,11 @@ fn trap(
     shortened_trap(message, total, frame, spawns)
 }
 
+/// The trap of a stop of machine code.
+pub(crate) fn trap_of_machine(s: native::Stopped) -> Trap {
+    machine_stop(s).trap()
+}
+
 /// How machine code stopped, with the frames `shortened_trap` reports: the innermost
 /// `TRAP_INNER_FRAMES` and the outermost `TRAP_OUTER_FRAMES`.
 fn machine_stop(s: native::Stopped) -> tir::run::Stop {
@@ -1925,7 +1930,7 @@ pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job:
 
 /// `trap` with `line`, the line of a spawn, added as its outermost frame: the call stack
 /// of a task whose job stopped with `trap`, as the task's on one thread.
-fn with_spawn_line(trap: Trap, line: (SymbolId, Span)) -> Trap {
+pub(crate) fn with_spawn_line(trap: Trap, line: (SymbolId, Span)) -> Trap {
     let total = trap.total();
     let spawns: Vec<usize> = trap.spawn_lines().chain([total]).collect();
     let frame = |i: usize| if i == total { line } else { trap.frame(i) };
@@ -2603,7 +2608,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             unreachable!("the task is on top");
         };
         let task = task.clone();
-        if let Some(job) = task.take_job() {
+        if let Some(job) = self.host.take_job(&task) {
             self.start_job(task, job);
             return Ok(());
         }

@@ -851,3 +851,41 @@ fn the_threads_of_a_run_on_eight_threads_run_while_it_runs_and_none_is_left_afte
         no_thread_left(0, "after a run on eight threads");
     }
 }
+
+/// A chain of tasks that each wait for the next at once.
+fn chain(depth: u32) -> String {
+    program(&format!(
+        "function f(n: I64) -> I64 {{
+  if n == 0 {{
+    return 0
+  }}
+  return wait<I64>(spawn f(n - 1)) + 1
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(f({depth})))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_chain_of_tasks_that_each_wait_for_the_next_gives_the_result_of_one_thread_at_any_depth() {
+    let _s = serial();
+    for depth in [1_000, 50_000] {
+        let ws = workspace(&[("t.rift", &chain(depth))]);
+        let o = agree(&ws, None, &format!("a chain {depth} deep"));
+        assert_eq!(o.output, format!("{depth}\n"));
+    }
+    // Past the nesting limit the run stops with the same error and frames.
+    let ws = workspace(&[("t.rift", &chain(100_001))]);
+    let o = agree(&ws, None, "a chain past the nesting limit");
+    assert_eq!(message(&o), "stack overflow: more than 100000 nested calls");
+    for mode in MODES {
+        for tasks in TASKS {
+            no_leak(&ws, mode, None, tasks, "a chain past the nesting limit");
+        }
+    }
+}

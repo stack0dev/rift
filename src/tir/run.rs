@@ -313,9 +313,10 @@ struct Mark {
     words: usize,
     owned: usize,
     lent: usize,
-    /// For the call of a job a `wait` runs here: its task, and what comes back when the
-    /// call ends. The frame that waits is the last of the frames before the call.
-    job: Option<Box<JobMark>>,
+    /// The mark of the call of a job a `wait` runs here, whose task, and what comes back
+    /// when the call ends, are the last of `Stacks::jobs`. The frame that waits is the
+    /// last of the frames before the call.
+    job: bool,
 }
 
 /// The task of a job a `wait` runs in the frames above it, the line of its spawn, and the
@@ -1096,6 +1097,8 @@ struct Stacks {
     /// The `spawn`s whose calls are running, and the jobs a `wait` runs here, the
     /// innermost last.
     spawns: Vec<Mark>,
+    /// For each mark of `spawns` of a job a `wait` runs here, innermost last.
+    jobs: Vec<JobMark>,
     /// The view the run's code is in, which a job keeps (`JobCode`).
     view: Option<Arc<View>>,
     /// The spawns of `spawns`, as the effects learn of them, and how many tasks ran nested
@@ -1128,6 +1131,7 @@ impl Interpreter {
         stacks.owned.clear();
         stacks.lent.clear();
         stacks.spawns.clear();
+        stacks.jobs.clear();
         stacks.view = Some(view.clone());
         stacks.spawn_ids.clear();
         stacks.spawn_base = env.host.depth();
@@ -2267,7 +2271,8 @@ fn run_until_error<'w>(
                     // result, and the `wait` gives it.
                     Ins::Wait { d, .. } => {
                         let m = st.spawns.pop().expect("a job runs here");
-                        let j = m.job.expect("the call of a job returns to its `wait`");
+                        debug_assert!(m.job, "the call of a job returns to its `wait`");
+                        let j = st.jobs.pop().expect("a job runs here");
                         env.counters.depth = m.depth;
                         *env.error_path = j.error_path;
                         env.host.leave_job();
@@ -2578,7 +2583,7 @@ fn run_until_error<'w>(
                     words: nwb,
                     owned: top,
                     lent: nlb,
-                    job: None,
+                    job: false,
                 });
                 env.counters.depth += 1;
                 st.frames.push(Frame {
@@ -2603,14 +2608,19 @@ fn run_until_error<'w>(
                         parallel,
                         "a task had not finished; a task runs to its end at its `spawn`"
                     );
-                    // This task holds no steps while the job runs here nested in a run of
-                    // its own, or on another thread.
-                    if env.counters.limit > env.counters.steps {
-                        env.host.give_back(env.counters.limit - env.counters.steps);
-                        env.counters.limit = env.counters.steps;
-                        limit = env.counters.limit;
+                    // This task holds no steps while the job runs nested in a run of its
+                    // own, or on another thread; a job run in this task's frames counts
+                    // on its steps.
+                    macro_rules! give_back {
+                        () => {
+                            if env.counters.limit > env.counters.steps {
+                                env.host.give_back(env.counters.limit - env.counters.steps);
+                                env.counters.limit = env.counters.steps;
+                                limit = env.counters.limit;
+                            }
+                        };
                     }
-                    match t.take_job() {
+                    match env.host.take_job(&t) {
                         Some(job) => {
                             let here = (st.view.as_ref(), job.code.as_ref());
                             if let (Some(view), Some(c)) = here
@@ -2621,6 +2631,7 @@ fn run_until_error<'w>(
                                 code = &codes[ci as usize];
                                 continue;
                             }
+                            give_back!();
                             let native = match env.machine {
                                 Some(_) => vm::Native::Typed,
                                 None => vm::Native::Tir,
@@ -2636,6 +2647,7 @@ fn run_until_error<'w>(
                             }
                         }
                         None => {
+                            give_back!();
                             if let Err(m) = env.host.wait_running(&t) {
                                 stop!(m);
                             }
@@ -2850,8 +2862,9 @@ fn fail(
     // The call of a job a `wait` runs here: the task holds the error, with its frames and
     // the line of its spawn, and the `wait` fails with it in turn. When the run is over,
     // the run stops with the error and the frames of the job.
-    while let Some(j) = st.spawns.last_mut().and_then(|m| m.job.take()) {
+    while st.spawns.last().is_some_and(|m| m.job) {
         let m = st.spawns.pop().expect("the mark of the job");
+        let j = st.jobs.pop().expect("a job runs here");
         let mut failed = stop(codes, &st.frames[m.frame..], ci, pc, message, inner, false);
         failed.spawns.push(failed.count());
         failed.frames.push(j.spawn);
@@ -3003,11 +3016,12 @@ fn start_job(
         words: nwb,
         owned: top,
         lent: nlb,
-        job: Some(Box::new(JobMark {
-            task: t,
-            spawn,
-            error_path: env.error_path.take(),
-        })),
+        job: true,
+    });
+    st.jobs.push(JobMark {
+        task: t,
+        spawn,
+        error_path: env.error_path.take(),
     });
     env.counters.depth = depth;
     env.host.enter_job(id);

@@ -39,7 +39,7 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::check::SymbolId;
@@ -51,8 +51,18 @@ use crate::vm::Trap;
 
 /// The id of a task: the numbers of the spawns from the entry to the task, each counted
 /// from 1 among the spawns of the task that made it. The entry's id is empty.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct TaskId(Box<[u32]>);
+///
+/// An id is its last number and a shared handle of its parent's id, so the id of a task
+/// spawned at depth `d` costs one allocation, not `d` numbers: a chain of tasks that each
+/// spawn the next holds memory in proportion to its length.
+#[derive(Clone, Default)]
+pub struct TaskId(Option<Arc<IdNode>>);
+
+struct IdNode {
+    parent: TaskId,
+    k: u32,
+    depth: u32,
+}
 
 impl TaskId {
     /// The id of the entry.
@@ -61,15 +71,33 @@ impl TaskId {
     }
 
     pub fn is_root(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 
     /// The id of the `k`-th spawn of this task.
     pub fn child(&self, k: u32) -> TaskId {
-        let mut parts = Vec::with_capacity(self.0.len() + 1);
-        parts.extend_from_slice(&self.0);
-        parts.push(k);
-        TaskId(parts.into())
+        let depth = self.0.as_ref().map_or(0, |n| n.depth) + 1;
+        TaskId(Some(Arc::new(IdNode {
+            parent: self.clone(),
+            k,
+            depth,
+        })))
+    }
+
+    /// The numbers of the id, the first spawn's first.
+    pub fn parts(&self) -> Vec<u32> {
+        let mut parts = Vec::with_capacity(self.0.as_ref().map_or(0, |n| n.depth as usize));
+        let mut at = self;
+        while let Some(n) = &at.0 {
+            parts.push(n.k);
+            at = &n.parent;
+        }
+        parts.reverse();
+        parts
+    }
+
+    fn from_parts(parts: &[u32]) -> TaskId {
+        parts.iter().fold(TaskId::root(), |id, &k| id.child(k))
     }
 
     /// The id that `text` writes (`Display`): numbers from 1 joined by `.`, or the empty
@@ -85,13 +113,64 @@ impl TaskId {
                 (n > 0 && !p.starts_with('0')).then_some(n)
             })
             .collect();
-        Some(TaskId(parts?.into()))
+        Some(TaskId::from_parts(&parts?))
+    }
+}
+
+impl Drop for TaskId {
+    /// Gives up the chain of parents one by one, so a deep id does not drop by recursion.
+    fn drop(&mut self) {
+        let mut next = self.0.take();
+        while let Some(node) = next {
+            next = match Arc::into_inner(node) {
+                Some(mut n) => n.parent.0.take(),
+                None => None,
+            };
+        }
+    }
+}
+
+impl PartialEq for TaskId {
+    fn eq(&self, other: &TaskId) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                Arc::ptr_eq(a, b) || (a.depth == b.depth && self.parts() == other.parts())
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for TaskId {}
+
+impl std::hash::Hash for TaskId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl PartialOrd for TaskId {
+    fn partial_cmp(&self, other: &TaskId) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TaskId {
+    fn cmp(&self, other: &TaskId) -> std::cmp::Ordering {
+        self.parts().cmp(&other.parts())
+    }
+}
+
+impl std::fmt::Debug for TaskId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TaskId({self})")
     }
 }
 
 impl std::fmt::Display for TaskId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        for (i, k) in self.0.iter().enumerate() {
+        for (i, k) in self.parts().iter().enumerate() {
             if i > 0 {
                 f.write_str(".")?;
             }
@@ -109,7 +188,7 @@ pub struct Job {
     pub func: SymbolId,
     /// One value per parameter; a number is boxed.
     pub args: Vec<Value>,
-    pub id: TaskId,
+    pub id: JobId,
     /// How deep the call starts, as the mode counts nested calls: where the call would
     /// start on one thread, nested in its spawner.
     pub depth: usize,
@@ -119,6 +198,20 @@ pub struct Job {
     /// For the typed interpreter: the view the `spawn` ran in and the callee's code there,
     /// so that a `wait` in the same view runs the call in its own frames.
     pub code: Option<JobCode>,
+}
+
+/// The id of a job's task, made only when it is read: the `k`-th spawn of the task with
+/// id `parent`. A `spawn` then allocates nothing for the id of its task.
+#[derive(Debug)]
+pub struct JobId {
+    pub parent: TaskId,
+    pub k: u32,
+}
+
+impl JobId {
+    pub fn id(&self) -> TaskId {
+        self.parent.child(self.k)
+    }
 }
 
 /// The code of a job's callee in a view of the typed interpreter (`tir::run::View`),
@@ -205,10 +298,14 @@ pub trait Effects {
 
     /// The job of task `id` starts on this thread: until `leave_job`, the task's effects
     /// carry its id.
-    fn enter_job(&mut self, id: TaskId);
+    fn enter_job(&mut self, id: JobId);
 
     /// The job that `enter_job` started ended.
     fn leave_job(&mut self);
+
+    /// The job of `task`, for a `wait` that runs it on this thread, or `None` when another
+    /// thread took it.
+    fn take_job(&mut self, task: &Task) -> Option<Job>;
 
     /// Waits for `task`, whose job runs on another thread, until it finishes. The task
     /// that waits holds no steps meanwhile: it gave them back. `Err` when the run stopped
@@ -321,6 +418,8 @@ pub struct Run<'h> {
     started: AtomicBool,
     cause: Mutex<Cause>,
     next_token: AtomicU64,
+    /// How many tasks block in `wait_for`.
+    blocked: AtomicUsize,
 }
 
 /// Locks `m`; a thread that panicked while it held the lock left what it guards whole,
@@ -358,6 +457,7 @@ impl<'h> Run<'h> {
             started: AtomicBool::new(false),
             cause: Mutex::new(Cause::default()),
             next_token: AtomicU64::new(ROOT + 1),
+            blocked: AtomicUsize::new(0),
         }
     }
 
@@ -377,6 +477,7 @@ impl<'h> Run<'h> {
             }],
             token: ROOT,
             start,
+            next: None,
         }
     }
 
@@ -389,6 +490,7 @@ impl<'h> Run<'h> {
             levels: Vec::new(),
             token: self.next_token.fetch_add(1, Ordering::Relaxed),
             start: None,
+            next: None,
         }
     }
 
@@ -636,22 +738,34 @@ impl<'h> Run<'h> {
             std::hint::spin_loop();
         }
         let mut p = lock(&self.pool);
-        loop {
+        // Counted before the outcome is read, with a fence on both sides: of a `finish`
+        // and this wait, one sees the other (`finish`).
+        self.blocked.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        let r = loop {
             if task.outcome().is_some() {
-                return Ok(());
+                break Ok(());
             }
             if self.stopping() {
-                return Err(());
+                break Err(());
             }
             p = self.settled.wait(p).unwrap_or_else(PoisonError::into_inner);
-        }
+        };
+        self.blocked.fetch_sub(1, Ordering::SeqCst);
+        r
     }
 
-    /// Sets the outcome of `task` and wakes the tasks that wait for it.
+    /// Sets the outcome of `task` and wakes the tasks that wait for it. With none blocked
+    /// in `wait_for`, it takes no lock: a waiter counts itself in `blocked` before it reads
+    /// the outcome, and this reads `blocked` after it sets the outcome, so either the
+    /// waiter sees the outcome or this sees the waiter.
     pub fn finish(&self, task: &Task, outcome: Outcome) {
         task.finish(outcome);
-        let _p = lock(&self.pool);
-        self.settled.notify_all();
+        fence(Ordering::SeqCst);
+        if self.blocked.load(Ordering::SeqCst) > 0 {
+            let _p = lock(&self.pool);
+            self.settled.notify_all();
+        }
     }
 
     fn limit_error(&self) -> String {
@@ -670,6 +784,8 @@ struct Level {
 /// a `spawn` on one thread allocates nothing for its id.
 enum Name {
     Id(TaskId),
+    /// A job's task, whose id is made when an effect or a job needs it.
+    Job(JobId),
     Spawn(u32),
 }
 
@@ -682,26 +798,26 @@ pub struct Here<'r, 'h> {
     token: u64,
     /// Starts the threads of the pool, at the run's first `spawn` (`Run::root_with`).
     start: Option<&'r dyn Fn()>,
+    /// The newest job this thread spawned, which is not on the queue yet: no thread of
+    /// the pool was woken for it (`Effects::spawn_job`).
+    next: Option<Task>,
 }
 
 impl Here<'_, '_> {
     /// The id of the task that runs.
     pub fn id(&self) -> TaskId {
         let base = (self.levels.iter())
-            .rposition(|l| matches!(l.name, Name::Id(_)))
+            .rposition(|l| !matches!(l.name, Name::Spawn(_)))
             .expect("the first task has an id");
-        let Name::Id(id) = &self.levels[base].name else {
-            unreachable!("`rposition` found an id")
+        let id = match &self.levels[base].name {
+            Name::Id(id) => id.clone(),
+            Name::Job(j) => j.id(),
+            Name::Spawn(_) => unreachable!("`rposition` found an id"),
         };
-        if base + 1 == self.levels.len() {
-            return id.clone();
-        }
-        let mut parts = id.0.to_vec();
-        parts.extend(self.levels[base + 1..].iter().map(|l| match l.name {
-            Name::Spawn(k) => k,
-            Name::Id(_) => unreachable!("the last id is at `base`"),
-        }));
-        TaskId(parts.into())
+        (self.levels[base + 1..].iter()).fold(id, |id, l| match l.name {
+            Name::Spawn(k) => id.child(k),
+            _ => unreachable!("the last id is at `base`"),
+        })
     }
 
     pub fn token(&self) -> u64 {
@@ -709,8 +825,19 @@ impl Here<'_, '_> {
     }
 }
 
+impl Here<'_, '_> {
+    /// Puts the job kept in `next` on the queue, which wakes a thread of the pool.
+    fn publish(&mut self) {
+        if let Some(task) = self.next.take() {
+            self.run.push(task);
+        }
+    }
+}
+
 impl Drop for Here<'_, '_> {
+    /// The job kept in `next` goes on the queue: a job that nothing waits for still runs.
     fn drop(&mut self) {
+        self.publish();
         self.run.release();
     }
 }
@@ -765,6 +892,9 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
+        // A task that keeps working after a `spawn` gets a thread for the job within a
+        // chunk of steps.
+        self.publish();
         self.run.take_steps(self.token)
     }
 
@@ -787,7 +917,10 @@ impl Effects for Here<'_, '_> {
         let parent = self.levels.last_mut().expect("a task runs");
         parent.spawned += 1;
         let k = parent.spawned;
-        let id = self.id().child(k);
+        let id = JobId {
+            parent: self.id(),
+            k,
+        };
         let task = Task::pending(Job {
             func,
             args,
@@ -796,7 +929,11 @@ impl Effects for Here<'_, '_> {
             spawn,
             code,
         });
-        self.run.push(task.clone());
+        // The newest job waits in `next`, so that `wait(spawn f(x))` takes it back with
+        // no thread woken and no lock but the job's own; the one before goes on the queue.
+        if let Some(before) = self.next.replace(task.clone()) {
+            self.run.push(before);
+        }
         if let Some(start) = self.start
             && !self.run.started.swap(true, Ordering::AcqRel)
         {
@@ -805,8 +942,19 @@ impl Effects for Here<'_, '_> {
         task
     }
 
-    fn enter_job(&mut self, id: TaskId) {
-        let name = Name::Id(id);
+    fn take_job(&mut self, task: &Task) -> Option<Job> {
+        if self
+            .next
+            .as_ref()
+            .is_some_and(|t| t.as_ptr() == task.as_ptr())
+        {
+            self.next = None;
+        }
+        task.take_job()
+    }
+
+    fn enter_job(&mut self, id: JobId) {
+        let name = Name::Job(id);
         self.levels.push(Level { name, spawned: 0 });
     }
 
@@ -815,6 +963,7 @@ impl Effects for Here<'_, '_> {
     }
 
     fn wait_running(&mut self, task: &Task) -> Result<(), String> {
+        self.publish();
         self.run.release();
         let r = self.run.wait_for(task);
         lock(&self.run.holders).holding += 1;
@@ -949,6 +1098,7 @@ mod tests {
         let mut root = run.root();
         let spawn = (0, Span::default());
         let a = root.spawn_job(0, Vec::new(), 1, spawn, None);
+        root.publish();
         let taken = run.next_job().unwrap();
         let _job = taken.take_job().unwrap();
         assert_eq!(run.take(), 9);
@@ -1023,6 +1173,7 @@ mod tests {
         let spawn = (0, Span::default());
         let left = root.spawn_job(0, vec![Value::text("left")], 1, spawn, None);
         let running = root.spawn_job(0, Vec::new(), 1, spawn, None);
+        root.publish();
         // A thread took the newest job and runs it.
         let taken = run.next_job().unwrap();
         let _job = taken.take_job().unwrap();
