@@ -205,6 +205,9 @@ pub struct Stack {
     len: usize,
 }
 
+/// How many stacks `Stack::new` mapped.
+static MAPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl Stack {
     /// A stack with at least `size` usable bytes above its guard page. `None` when the
     /// system refuses the mapping or the guard page.
@@ -239,7 +242,13 @@ impl Stack {
         if r != 0 {
             return None;
         }
+        MAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(stack)
+    }
+
+    /// How many stacks this process has mapped, for the tests that bound it.
+    pub fn mapped() -> usize {
+        MAPPED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The usable bytes, above the guard page.

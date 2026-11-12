@@ -879,6 +879,19 @@ fn a_chain_of_tasks_that_each_wait_for_the_next_gives_the_result_of_one_thread_a
         let o = agree(&ws, None, &format!("a chain {depth} deep"));
         assert_eq!(o.output, format!("{depth}\n"));
     }
+    // In typed mode each job a `wait` runs here runs below the waiter's frame on the
+    // stack it runs on: a chain maps no stack for each level.
+    let ws = workspace(&[("t.rift", &chain(50_000))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for tasks in TASKS {
+        let before = rift::native::Stack::mapped();
+        run_entry_tasks(&ws, main, Vec::new(), Native::Typed, None, tasks);
+        let mapped = rift::native::Stack::mapped() - before;
+        assert!(
+            mapped <= 2 * tasks,
+            "{mapped} stacks for a chain on {tasks} threads"
+        );
+    }
     // Past the nesting limit the run stops with the same error and frames.
     let ws = workspace(&[("t.rift", &chain(100_001))]);
     let o = agree(&ws, None, "a chain past the nesting limit");

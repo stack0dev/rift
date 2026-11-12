@@ -133,6 +133,10 @@ mod none {
             None
         }
 
+        pub fn mapped() -> usize {
+            0
+        }
+
         pub fn size(&self) -> usize {
             match self.never {}
         }
