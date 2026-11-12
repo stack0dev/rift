@@ -78,7 +78,8 @@ pub struct Context<'c> {
     pub args: [u64; 16],
     /// The address for `x8`: where an owned result goes.
     pub result_address: u64,
-    /// The steps the run may still count. The code keeps it in `x20`.
+    /// The steps the task may still count before it takes more from the run's budget.
+    /// The code keeps it in `x20`.
     pub steps_left: u64,
     /// The calls that may still start. The code keeps it in `x21`.
     pub calls_left: u64,
@@ -120,7 +121,9 @@ pub struct Rust<'c> {
     value_externs: Vec<Option<Extern>>,
     /// The arguments of a built-in call, reused so a call does not allocate.
     args: Vec<Value>,
-    max_steps: u64,
+    /// The steps the task took from the run's budget (`Counters::limit`), which grows
+    /// with each chunk `rt_steps` takes.
+    limit: u64,
     /// The error that stopped the program, and its frames so far.
     stop: Option<Stopped>,
     /// A runtime function caught this panic.
@@ -158,7 +161,7 @@ impl<'c> Context<'c> {
         steps_left: u64,
         calls_left: u64,
         tables: &'c Tables,
-        max_steps: u64,
+        limit: u64,
         outside: Outside<'c>,
     ) -> Context<'c> {
         Context {
@@ -181,7 +184,7 @@ impl<'c> Context<'c> {
                 externs: Vec::new(),
                 value_externs: Vec::new(),
                 args: Vec::new(),
-                max_steps,
+                limit,
                 stop: None,
                 panic: None,
             },
@@ -382,11 +385,6 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
             let s = cx.rust.tables.site(site);
             let [a, b] = cx.operands.map(|w| w as i64);
             let (message, past_limit) = match &s.kind {
-                SiteKind::Steps => {
-                    let mut steps = cx.rust.max_steps;
-                    let m = vm::take_step(&mut steps, cx.rust.max_steps);
-                    (m.expect_err("no steps are left"), true)
-                }
                 SiteKind::Nesting => {
                     let m = vm::check_nesting(MAX_FRAMES);
                     (m.expect_err("no more calls may start"), false)
@@ -411,6 +409,7 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 }
                 SiteKind::Check(message) | SiteKind::Stop(message) => (message.to_string(), false),
                 SiteKind::Frame
+                | SiteKind::Steps
                 | SiteKind::IntOfF64
                 | SiteKind::Extern { .. }
                 | SiteKind::Index
@@ -427,6 +426,32 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
             cx.rust.stop = Some(stop);
         });
     }
+}
+
+/// A `Step` at `site` found no steps left in `x20`: takes the next chunk of the run's
+/// budget into `Context::steps_left`, which the code loads into `x20`, and returns 0; or
+/// records the step limit error, as the step past the limit, and returns 1, as after a
+/// panic. The code keeps every register around the call.
+unsafe extern "C" fn rt_steps(raw: *mut RawContext, site: u64) -> u64 {
+    // SAFETY: as in `rt_stop`.
+    let r = unsafe {
+        with_context(raw, |cx| match cx.rust.host.take_steps() {
+            Ok(n) => {
+                cx.steps_left = n;
+                cx.rust.limit += n;
+                0
+            }
+            Err(message) => {
+                // The code loads `x20` from here also when it stops.
+                cx.steps_left = 0;
+                let mut stop = Stopped::new(message, true);
+                stop.push_site(cx.rust.tables.site(site));
+                cx.rust.stop = Some(stop);
+                1
+            }
+        })
+    };
+    r.unwrap_or(1)
 }
 
 /// The `Num` of integer kind `k`, as the typed interpreter maps it.
@@ -1945,6 +1970,10 @@ pub fn stop_address() -> u64 {
     rt_stop as *const () as u64
 }
 
+pub fn steps_address() -> u64 {
+    rt_steps as *const () as u64
+}
+
 pub fn frame_address() -> u64 {
     rt_frame as *const () as u64
 }
@@ -2184,10 +2213,10 @@ pub fn run<'c>(
     let mut result = Value::Unit;
     let mut cx = Context::new(
         regs,
-        counters.max_steps - counters.steps,
+        counters.limit - counters.steps,
         MAX_FRAMES.saturating_sub(counters.depth) as u64,
         &code.tables,
-        counters.max_steps,
+        counters.limit,
         outside,
     );
     cx.result_address = &mut result as *mut Value as u64;
@@ -2207,7 +2236,8 @@ pub fn run<'c>(
     if let Some(payload) = cx.rust.panic.take() {
         resume_unwind(payload);
     }
-    counters.steps = counters.max_steps - cx.steps_left;
+    counters.limit = cx.rust.limit;
+    counters.steps = counters.limit - cx.steps_left;
     if stopped != 0 {
         let stop = cx
             .rust
@@ -2299,6 +2329,12 @@ mod tests {
         fn depth(&self) -> usize {
             1
         }
+
+        fn take_steps(&mut self) -> Result<u64, String> {
+            Err("the program ran more than 0 steps".into())
+        }
+
+        fn give_back(&mut self, _: u64) {}
     }
 
     /// An empty workspace and effects that are never asked for, for code that calls no
@@ -2477,7 +2513,7 @@ mod tests {
         let (ws, mut host, mut path) = nowhere();
         let mut counters = Counters {
             steps: 0,
-            max_steps: 0,
+            limit: 0,
             depth: 1,
         };
         let text = Value::text("held");
@@ -2509,7 +2545,7 @@ mod tests {
             assert_eq!(counters.steps, 1);
             assert!(matches!(args[1], Value::Unit), "the code took the text");
         }
-        counters.max_steps = 1;
+        counters.limit = 1;
         counters.steps = 0;
         let mut args = [Value::Int(7), text.clone()];
         let outside = Outside {

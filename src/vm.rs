@@ -1188,16 +1188,22 @@ pub(crate) fn number_builtin(b: tir::Builtin, arg: &Value) -> Result<Value, Stri
     })
 }
 
-/// Counts one step. A program runs without end only through a backward jump or a call,
-/// so those are the only places that count. `Machine::count_step` and the typed
-/// interpreter use it.
-#[inline(always)]
-pub(crate) fn take_step(steps: &mut u64, max_steps: u64) -> Result<(), String> {
-    *steps += 1;
-    if *steps > max_steps {
-        return Err(format!("the program ran more than {max_steps} steps"));
+/// The limit of a task that has counted `steps`, past the `limit` it took from the run's
+/// budget: takes chunks (`Effects::take_steps`) until the step is in it. `Err` with the
+/// step limit error when the run has no more. A program runs without end only through a
+/// backward jump or a call, so those are the only places that count a step;
+/// `Machine::count_step` and the typed interpreter count, and call this past the limit.
+#[cold]
+#[inline(never)]
+pub(crate) fn more_steps(
+    steps: u64,
+    mut limit: u64,
+    host: &mut dyn Effects,
+) -> Result<u64, String> {
+    while steps > limit {
+        limit += host.take_steps()?;
     }
-    Ok(())
+    Ok(limit)
 }
 
 /// Whether a call may start while `live` frames are running.
@@ -1703,7 +1709,7 @@ pub fn run_with_stats(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats) {
-    let run = Run::new(host);
+    let run = Run::new(host, limits.max_steps);
     let mut here = run.root();
     let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
         Ok(m) => m,
@@ -1712,7 +1718,7 @@ pub fn run_with_stats(
     let result = m.run();
     let typed = m.typed.as_deref();
     let stats = Stats {
-        steps: m.steps,
+        steps: run.counted(),
         typed_entries: typed.map_or(0, |t| t.entries + t.interpreter.entries),
         machine_entries: typed.map_or(0, |t| t.machine_entries),
         owned_entries: typed.map_or(0, |t| t.owned_entries),
@@ -1730,7 +1736,7 @@ pub fn run_with_error_path(
     host: &mut dyn Host,
     limits: Limits,
 ) -> (Result<Value, Trap>, Option<ErrorPath>) {
-    let run = Run::new(host);
+    let run = Run::new(host, limits.max_steps);
     let mut here = run.root();
     let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
         Ok(m) => m,
@@ -1749,8 +1755,10 @@ pub struct Machine<'w, 'h> {
     /// The callers of the current frame, outermost first.
     frames: Vec<Frame<'w>>,
     cur: Frame<'w>,
+    /// The steps this task counted, and the steps it took from the run's budget: past
+    /// `limit` it takes more (`Effects::take_steps`).
     steps: u64,
-    max_steps: u64,
+    limit: u64,
     /// How each prelude function runs, found the first time it is called.
     externs: Vec<Option<Extern>>,
     /// Each function's bytecode, found in the store the first time it is called.
@@ -1853,7 +1861,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         limits: Limits,
     ) -> Result<Machine<'w, 'h>, Trap> {
         if limits.native == Native::Off {
-            return Machine::new_bytecode(ws, entry, args, host, limits);
+            return Machine::new_bytecode(ws, entry, args, host);
         }
         let numbers = tir::Qualified::new(ws);
         let start = match ws.test_entry(entry) {
@@ -1898,25 +1906,17 @@ impl<'w, 'h> Machine<'w, 'h> {
             owned_machine_entries: 0,
         };
         let typed = Some(Box::new(typed));
-        Ok(Machine::with_frame(
-            ws,
-            host,
-            limits,
-            stack,
-            no_code(),
-            top,
-            typed,
-        ))
+        Ok(Machine::with_frame(ws, host, stack, no_code(), top, typed))
     }
 
     /// A machine about to run the first instruction of the bytecode of `entry` with
-    /// `args`. The whole run is bytecode, whatever `limits.native` names.
+    /// `args`. The whole run is bytecode, whatever the mode. The step limit is the run's
+    /// (`Effects::take_steps`).
     pub fn new_bytecode(
         ws: &'w Workspace,
         entry: SymbolId,
         args: Vec<Value>,
         host: &'h mut dyn Effects,
-        limits: Limits,
     ) -> Result<Machine<'w, 'h>, Trap> {
         let chunk = ws.chunk_ref(entry).ok_or_else(not_a_body)?;
         if args.len() != chunk.nparams as usize {
@@ -1926,16 +1926,13 @@ impl<'w, 'h> Machine<'w, 'h> {
         stack.extend(args);
         stack.resize(frame_size(chunk), Value::Unit);
         let top = chunk.nlocals as usize;
-        Ok(Machine::with_frame(
-            ws, host, limits, stack, chunk, top, None,
-        ))
+        Ok(Machine::with_frame(ws, host, stack, chunk, top, None))
     }
 
     /// A machine whose first frame runs `chunk` on `stack`, with its operands from `top`.
     fn with_frame(
         ws: &'w Workspace,
         host: &'h mut dyn Effects,
-        limits: Limits,
         stack: Vec<Value>,
         chunk: &'w Chunk,
         top: usize,
@@ -1953,7 +1950,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 top,
             },
             steps: 0,
-            max_steps: limits.max_steps.unwrap_or(u64::MAX),
+            limit: 0,
             externs: vec![None; ws.headers.len()],
             chunks: vec![None; ws.headers.len()],
             scratch: Vec::with_capacity(8),
@@ -2015,11 +2012,17 @@ impl<'w, 'h> Machine<'w, 'h> {
 
     /// Runs until the entry returns or the program stops. When `new` found that the
     /// entry runs in the typed form, the bytecode interpreter runs none of the program.
+    /// Gives back the steps the run took and did not count.
     pub fn run(&mut self) -> Result<Value, Trap> {
-        if let Some(f) = self.typed.as_mut().and_then(|t| t.entry.take()) {
-            return self.run_typed_entry(f);
+        let result = match self.typed.as_mut().and_then(|t| t.entry.take()) {
+            Some(f) => self.run_typed_entry(f),
+            None => self.interpret(),
+        };
+        if self.limit > self.steps {
+            self.host.give_back(self.limit - self.steps);
+            self.limit = self.steps;
         }
-        self.interpret()
+        result
     }
 
     /// Runs the whole program in the typed form, from `start`, whose arguments are the
@@ -2192,13 +2195,13 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// frames and the values on the stack above the frame that spawned the task are
     /// dropped, the task that holds the error, with its call stack to the line of the
     /// spawn, is pushed there, and the frame goes on after its `Spawned`. Otherwise, or
-    /// when the run is out of steps or its host has ended (`Host::ended`), the run stops
-    /// with the error.
+    /// when the run is over (`Effects::ended`: out of steps, stopping, or its host has
+    /// ended), the run stops with the error.
     #[cold]
     #[inline(never)]
     fn fail(&mut self, message: String, inner: Option<Box<Trap>>) -> Result<(), Trap> {
         let inner = inner.as_deref();
-        let held = self.steps <= self.max_steps && !self.host.ended();
+        let held = !self.host.ended();
         let Some(at) = self.spawns.pop().filter(|_| held) else {
             return Err(trap(message, inner, &self.cur, &self.frames, false));
         };
@@ -2268,7 +2271,11 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// call, so those are the only places that count.
     #[inline(always)]
     pub fn count_step(&mut self) -> Result<(), String> {
-        take_step(&mut self.steps, self.max_steps)
+        self.steps += 1;
+        if self.steps > self.limit {
+            self.limit = more_steps(self.steps, self.limit, &mut *self.host)?;
+        }
+        Ok(())
     }
 
     /// `Op::Jump`: goes to `target`, and counts a step when the jump goes backward.
@@ -2358,7 +2365,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         self.cur.top = 0;
         let mut counters = tir::run::Counters {
             steps: self.steps,
-            max_steps: self.max_steps,
+            limit: self.limit,
             depth: 1,
         };
         let Typed {
@@ -2456,7 +2463,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 r
             }
         };
-        self.steps = counters.steps;
+        (self.steps, self.limit) = (counters.steps, counters.limit);
         self.typed = Some(typed);
         outcome
     }
@@ -3092,7 +3099,7 @@ mod tests {
             native: Native::Off,
             tasks: 1,
         };
-        let run = Run::new(&mut host);
+        let run = Run::new(&mut host, limits.max_steps);
         let mut here = run.root();
         let mut m = Machine::new(&ws, entry, Vec::new(), &mut here, limits).unwrap();
         let mut returns = 0;

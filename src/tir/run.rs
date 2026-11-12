@@ -58,9 +58,10 @@ use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, Trap, ValueTarget};
 /// What a run counts, carried in from the caller and back out.
 #[derive(Clone, Copy, Debug)]
 pub struct Counters {
-    /// Steps counted so far, in the whole program.
+    /// Steps the task counted so far, and the steps it took from the run's budget: past
+    /// `limit` it takes more (`vm::more_steps`).
     pub steps: u64,
-    pub max_steps: u64,
+    pub limit: u64,
     /// Frames running, in the whole program, including the function being entered.
     pub depth: usize,
 }
@@ -1968,7 +1969,9 @@ fn run_until_error<'w>(
 ) -> Result<(u64, Option<Value>), Failure> {
     let (mut ci, mut wb, mut ob, mut lb, mut pc) = (ci, wb, ob, lb, pc);
     let mut code = &codes[ci as usize];
-    let max_steps = env.counters.max_steps;
+    // The limit of the task's steps, kept here and in `env.counters`, where machine code
+    // a call runs may raise it.
+    let mut limit = env.counters.limit;
     // A run-time error at the instruction before `pc` with `$message`, or the error
     // `$inner` of machine code called there or of a task at a `wait`.
     macro_rules! fail {
@@ -1992,6 +1995,20 @@ fn run_until_error<'w>(
                 Err(m) => stop!(m.to_string()),
             }
         };
+    }
+    // Counts a step, and past the limit takes more steps or stops.
+    macro_rules! step {
+        () => {{
+            env.counters.steps += 1;
+            if env.counters.steps > limit {
+                limit = check!(vm::more_steps(
+                    env.counters.steps,
+                    env.counters.limit,
+                    &mut *env.host
+                ));
+                env.counters.limit = limit;
+            }
+        }};
     }
     // The frame as a read sees it.
     macro_rules! here {
@@ -2047,7 +2064,7 @@ fn run_until_error<'w>(
                 let arg = value(builtin.param(), w[a as usize]);
                 w[d as usize] = word(&check!(vm::number_builtin(builtin, &arg)));
             }
-            Ins::Step => check!(vm::take_step(&mut env.counters.steps, max_steps)),
+            Ins::Step => step!(),
             Ins::Check { cond, message } => {
                 if w[cond as usize] == 0 {
                     stop!(code.messages[message as usize].to_string());
@@ -2062,7 +2079,7 @@ fn run_until_error<'w>(
                 parallel,
             } => {
                 if step {
-                    check!(vm::take_step(&mut env.counters.steps, max_steps));
+                    step!();
                 }
                 let moves = &code.moves[moves as usize..moves as usize + len as usize];
                 if parallel {
@@ -2124,6 +2141,7 @@ fn run_until_error<'w>(
                             counters,
                             &mut *env.host,
                         ) {
+                            limit = env.counters.limit;
                             match r {
                                 Ok(result) => {
                                     env.counters.depth -= 1;
@@ -2711,7 +2729,7 @@ fn fail(
     inner: Option<Stop>,
 ) -> Result<(u32, usize, usize, usize, usize), Stop> {
     let mark = st.spawns.pop();
-    let held = env.counters.steps <= env.counters.max_steps && !env.host.ended();
+    let held = !env.host.ended();
     let Some(m) = mark.filter(|_| held) else {
         return Err(stop(codes, &st.frames, ci, pc, message, inner, false));
     };

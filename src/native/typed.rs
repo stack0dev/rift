@@ -199,6 +199,34 @@ const RESULT: X = X(8);
 const FP: X = X(29);
 const LR: X = X(30);
 
+/// The pairs of general registers and of `F64` registers that `FnGen::keeping_registers`
+/// keeps around a runtime call, and the bytes of stack they take.
+const KEPT_X: &[(u8, u8)] = &[
+    (0, 1),
+    (2, 3),
+    (4, 5),
+    (6, 7),
+    (8, 9),
+    (10, 11),
+    (12, 13),
+    (14, 15),
+];
+const KEPT_D: &[(u8, u8)] = &[
+    (0, 1),
+    (2, 3),
+    (4, 5),
+    (6, 7),
+    (16, 17),
+    (18, 19),
+    (20, 21),
+    (22, 23),
+    (24, 25),
+    (26, 27),
+    (28, 29),
+    (30, 31),
+];
+const KEPT_BYTES: u32 = 16 * (KEPT_X.len() + KEPT_D.len()) as u32;
+
 /// Room on the stack for the runtime functions that the code calls, which run built-ins
 /// and effects: as much as a main thread has. The stack's memory is only touched as it is
 /// used.
@@ -456,6 +484,8 @@ struct CodeTables {
 /// whose target is in its reach once the batch's address is known (`far`).
 struct Linker {
     labels: HashMap<Key, Label>,
+    /// The batch's `steps_trampoline`.
+    steps: Label,
     outside: HashMap<SymbolId, u64>,
     veneers: Vec<(SymbolId, Label)>,
     far: Vec<(usize, u64)>,
@@ -548,8 +578,12 @@ pub(super) fn generate(
         .sum();
     let mut a = Asm::with_capacity(32 * insts + 1024);
     stub(&mut a);
+    let steps = a.label();
+    a.bind(steps);
+    steps_trampoline(&mut a);
     let mut link = Linker {
         labels: HashMap::new(),
+        steps,
         outside: outside.clone(),
         veneers: Vec::new(),
         far: Vec::new(),
@@ -953,6 +987,45 @@ pub fn stub(a: &mut Asm) {
     a.ret();
 }
 
+/// Pushes the registers that `KEPT_X` and `KEPT_D` name.
+fn push_kept(a: &mut Asm) {
+    for &(x, y) in KEPT_X {
+        a.push_x(X(x), X(y));
+    }
+    for &(x, y) in KEPT_D {
+        a.push_d(D(x), D(y));
+    }
+}
+
+/// Pops what `push_kept` pushed.
+fn pop_kept(a: &mut Asm) {
+    for &(x, y) in KEPT_D.iter().rev() {
+        a.pop_d(D(x), D(y));
+    }
+    for &(x, y) in KEPT_X.iter().rev() {
+        a.pop_x(X(x), X(y));
+    }
+}
+
+/// The code a `Step` with no steps left in `x20` calls with `bl`, once in each batch: with
+/// the site in `x17`, it calls `rt_steps` with every register that can hold a value kept,
+/// loads the steps left into `x20`, and returns with `rt_steps`' status in `x16`. A step
+/// site's cold code is four words or so: the site, the `bl`, the test of the status, and
+/// the jump back.
+fn steps_trampoline(a: &mut Asm) {
+    a.push_x(X(17), LR);
+    push_kept(a);
+    a.mov(X(0), CONTEXT);
+    a.mov(X(1), X(17));
+    a.mov_imm(TARGET, typed_rt::steps_address());
+    a.blr(TARGET);
+    a.mov(TARGET, X(0));
+    pop_kept(a);
+    a.pop_x(X(17), LR);
+    a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+    a.ret();
+}
+
 /// The bytes below the saved `x29` and `x30` of a value entry with `captures` captures:
 /// an owned slot for each, then the words that keep the address of the caller's argument
 /// area and the address for the result.
@@ -1139,6 +1212,9 @@ enum Cold {
     Stop { site: u64, operands: Vec<Val> },
     /// A callee stopped: calls `rt_frame` for the site.
     Frame { site: u64 },
+    /// A `Step` at `site` found no steps left: calls the batch's `steps_trampoline`, which
+    /// takes the next chunk into `x20`, and goes back to `back`, or stops.
+    Steps { site: u64, back: Label },
     /// The call of a `spawn` at `site` returned with the stop flag set: calls
     /// `rt_spawn_failed` with the task's slot at `to`; when it made the task of a
     /// run-time error, clears the flag, loads the calls left from the frame's word at
@@ -1647,33 +1723,27 @@ impl<'g> FnGen<'g> {
         if !cfg!(debug_assertions) {
             return;
         }
-        let x_pairs: Vec<(u8, u8)> = (0..16).step_by(2).map(|r| (r, r + 1)).collect();
-        let d_pairs: Vec<(u8, u8)> = (0..8)
-            .chain(16..32)
-            .step_by(2)
-            .map(|r| (r, r + 1))
-            .collect();
-        for &(a, b) in &x_pairs {
-            self.a.push_x(X(a), X(b));
-        }
-        for &(a, b) in &d_pairs {
-            self.a.push_d(D(a), D(b));
-        }
-        let shift = 16 * (x_pairs.len() + d_pairs.len()) as u32;
-        self.put_args(args, shift);
-        self.a.mov(X(0), CONTEXT);
-        self.a.mov_imm(TARGET, address);
-        self.a.blr(TARGET);
-        // The status waits in `x16`, which holds no value, while the registers come back.
-        self.a.mov(TARGET, X(0));
-        for &(a, b) in d_pairs.iter().rev() {
-            self.a.pop_d(D(a), D(b));
-        }
-        for &(a, b) in x_pairs.iter().rev() {
-            self.a.pop_x(X(a), X(b));
-        }
+        let status = self.keeping_registers(|g| {
+            g.put_args(args, KEPT_BYTES);
+            g.a.mov(X(0), CONTEXT);
+            g.a.mov_imm(TARGET, address);
+            g.a.blr(TARGET);
+        });
         let stopped = self.stopped();
-        self.a.cbnz(TARGET, stopped);
+        self.a.cbnz(status, stopped);
+    }
+
+    /// Emits `call`, a call of a runtime function, with every register that can hold a
+    /// value kept on the stack around it: `x0` to `x15`, and `d0` to `d7` and `d16` to
+    /// `d31`, whose low halves are the only part of `d8` to `d15` the callee keeps. The
+    /// stack is `KEPT_BYTES` lower while `call` runs. Returns `x16`, which holds no value
+    /// and in which the status in `x0` waits while the registers come back.
+    fn keeping_registers(&mut self, call: impl FnOnce(&mut Self)) -> X {
+        push_kept(self.a);
+        call(self);
+        self.a.mov(TARGET, X(0));
+        pop_kept(self.a);
+        TARGET
     }
 
     /// Drops every owned slot of the frame, as a stop leaves it.
@@ -1924,6 +1994,14 @@ impl<'g> FnGen<'g> {
             Cold::Frame { site } => {
                 self.call_runtime(typed_rt::frame_address(), site);
                 self.drop_frame();
+            }
+            Cold::Steps { site, back } => {
+                self.a.mov_imm(X(17), site);
+                self.a.bl(self.link.steps);
+                let stopped = self.stopped();
+                self.a.cbnz(TARGET, stopped);
+                self.a.b(back);
+                return;
             }
             Cold::SpawnFailed {
                 site,
@@ -2226,7 +2304,13 @@ impl<'g> FnGen<'g> {
             Op::Leave => self.a.add_imm(CALLS, CALLS, 1),
             Op::CallBuiltin { builtin, args } => self.builtin(span, out(), *builtin, args[0]),
             Op::Step => {
-                let l = self.stop_at(span, SiteKind::Steps, Vec::new());
+                // With no steps left in `x20`, the cold code takes the next chunk and
+                // comes back to count the step, or stops.
+                let back = self.a.label();
+                self.a.bind(back);
+                let site = self.site(span, SiteKind::Steps);
+                let l = self.a.label();
+                self.cold.push((l, Cold::Steps { site, back }));
                 self.a.cbz(STEPS, l);
                 self.a.sub_imm(STEPS, STEPS, 1);
             }
@@ -4021,6 +4105,20 @@ function fib(n: I64) -> I64 {
         w & 0xFC00_0000 == 0x9400_0000
     }
 
+    /// How many `bl`s of `words`, which start at word `start` of their batch, call the
+    /// batch's `steps_trampoline`, which follows the entry stub.
+    fn step_calls(words: &[u32], start: usize) -> usize {
+        let mut a = Asm::new();
+        stub(&mut a);
+        let trampoline = a.finish().unwrap().len() as i64;
+        (words.iter().enumerate())
+            .filter(|&(k, &w)| {
+                let offset = ((w << 6) as i32 >> 6) as i64;
+                is_bl(w) && (start + k) as i64 + offset == trampoline
+            })
+            .count()
+    }
+
     fn is_blr(w: u32) -> bool {
         w & 0xFFFF_FC1F == 0xD63F_0000
     }
@@ -4250,12 +4348,15 @@ function fib(n: I64) -> I64 {
             println!("{f}");
             let g = generate(&[f], &[], false).expect("the function has machine code");
             println!("// {file}.{name}");
-            let words = &g.words[g.funcs[&(f.symbol, None)].word..];
+            let start = g.funcs[&(f.symbol, None)].word;
+            let words = &g.words[start..];
             for w in words {
                 println!("  .inst 0x{w:08x}");
             }
             let count = |p: fn(u32) -> bool| words.iter().filter(|&&w| p(w)).count();
-            calls.insert(name, (count(is_bl), count(is_blr)));
+            // The calls of functions, not those of the step trampoline.
+            let bl = count(is_bl) - step_calls(words, start);
+            calls.insert(name, (bl, count(is_blr)));
         }
         // `check` and `make` each call themselves twice. On a `Node`, `check` calls the
         // runtime for the two values and the drop of its argument, and `make` for the
@@ -4293,6 +4394,7 @@ function fib(n: I64) -> I64 {
             (spawn_failed_address(), "spawn_failed"),
             (wait_address(), "wait"),
             (stop_address(), "stop"),
+            (steps_address(), "steps"),
             (frame_address(), "frame"),
             (int_of_f64_address(), "int_of_f64"),
             (f64_rem_address(), "f64_rem"),
@@ -4584,7 +4686,14 @@ function fib(n: I64) -> I64 {
         assert_eq!(words.iter().filter(|&&w| is_ldadd(w)).count(), 0);
         assert_eq!(words.iter().filter(|&&w| is_ldxr(w)).count(), 0);
         let calls = runtime_calls(words);
-        let allowed = ["stop", "frame", "check_part", "check_borrow", "check_lent"];
+        let allowed = [
+            "stop",
+            "steps",
+            "frame",
+            "check_part",
+            "check_borrow",
+            "check_lent",
+        ];
         assert!(calls.iter().all(|c| allowed.contains(c)), "{calls:?}");
     }
 
@@ -4722,14 +4831,18 @@ function reads(s: Text, words: List<Text>, m: Map<Text, I64>, n: I64) -> I64 {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), FIB.into())], 1);
         let id = ws.lookup("t", "fib").unwrap();
         let g = generate(&[ws.typed(id).unwrap()], &[], false).unwrap();
-        let words = &g.words[g.funcs[&(id, None)].word..];
+        let start = g.funcs[&(id, None)].word;
+        let words = &g.words[start..];
         for w in words {
             println!("  .inst 0x{w:08x}");
         }
-        assert_eq!(words.iter().filter(|&&w| is_bl(w)).count(), 2);
-        // Out of line: the overflow of `<`'s operands never stops, but `-`, `-`, `+`,
-        // two steps, two nested-call checks, and two unwinds each call the runtime.
-        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 9);
+        // Two calls of itself, and out of line the two steps' calls of the batch's step
+        // trampoline.
+        assert_eq!(words.iter().filter(|&&w| is_bl(w)).count(), 4);
+        assert_eq!(step_calls(words, start), 2);
+        // Out of line: the overflow of `<`'s operands never stops, but `-`, `-`, `+`, two
+        // nested-call checks, and two unwinds each call the runtime.
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 7);
         // No slot: nothing is loaded from or stored at `sp` but the saved pairs.
         let slot_access = |w: u32| {
             let base = (w >> 5) & 31;
@@ -4927,7 +5040,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         let mut stack = super::super::mem::Stack::new(code.stack_size()).unwrap();
         let mut counters = crate::tir::run::Counters {
             steps: 0,
-            max_steps: 1000,
+            limit: 1000,
             depth,
         };
         let mut entries = 0;
@@ -4935,7 +5048,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         let (ws, _) = Workspace::build(Vec::new(), 1);
         let mut out = Vec::new();
         let mut host = crate::host::LiveHost::new(&mut out, false);
-        let run = crate::tasks::Run::new(&mut host);
+        let run = crate::tasks::Run::new(&mut host, None);
         let mut here = run.root();
         let mut error_path = None;
         let outside = typed_rt::Outside {
@@ -5000,11 +5113,11 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             assert_eq!(run_hand(&round_trip(Kind::Bool), &[b]), b);
         }
         assert_eq!(run_hand(&round_trip(Kind::Unit), &[]), 0);
-        // The calls are the stub's, the out-of-line `Dup` and `Drop` of a map, a function
-        // value, or a last reference, the stop of a count that would overflow, and the
-        // drop of the frame's slots when one of those stops.
+        // The calls are the stub's, the step trampoline's, the out-of-line `Dup` and `Drop`
+        // of a map, a function value, or a last reference, the stop of a count that would
+        // overflow, and the drop of the frame's slots when one of those stops.
         let words = generate(&[&round_trip(I)], &[], false).unwrap().words;
-        let calls = if cfg!(debug_assertions) { 7 } else { 5 };
+        let calls = if cfg!(debug_assertions) { 8 } else { 6 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
     }
 
@@ -5725,10 +5838,10 @@ function run(p: P, steps: I64) -> P {
             Value::Variant(5, None)
         );
         let words = generate(&[&bare], &[], false).unwrap().words;
-        // The stub's call, the out-of-line `Drop` of a value with a count of 1, a map, or a
-        // function value, the drop of the frame's slots after it stops, and in a debug
-        // build the check of the `Drop`.
-        let calls = if cfg!(debug_assertions) { 4 } else { 3 };
+        // The stub's call, the step trampoline's, the out-of-line `Drop` of a value with a
+        // count of 1, a map, or a function value, the drop of the frame's slots after it
+        // stops, and in a debug build the check of the `Drop`.
+        let calls = if cfg!(debug_assertions) { 5 } else { 4 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
         let tag_is = one_block(
             &[V, B],
@@ -5755,10 +5868,10 @@ function run(p: P, steps: I64) -> P {
             let r = run_graph(&[&tag_is], vec![v.clone()], 1).unwrap();
             assert_eq!(r, Value::Bool(want), "{v:?}");
         }
-        // `TagIs` calls nothing: the stub's call, the `Drop`, and the frame's drop, and in a
-        // debug build the check of the `Drop`.
+        // `TagIs` calls nothing: the stub's call, the step trampoline's, the `Drop`, and the
+        // frame's drop, and in a debug build the check of the `Drop`.
         let words = generate(&[&tag_is], &[], false).unwrap().words;
-        let calls = if cfg!(debug_assertions) { 4 } else { 3 };
+        let calls = if cfg!(debug_assertions) { 5 } else { 4 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
         let payload = one_block(
             &[V, V],
@@ -6339,15 +6452,18 @@ function run(p: P, steps: I64) -> P {
     /// function's blocks to the instruction after the one it does the work of. Loops
     /// written in the source nest, so a region that starts inside another and ends past
     /// it is such a jump (the blocks come before the out-of-line code), and so is a `b`
-    /// right after the `cbnz x0` that tests a runtime call's status: a loop's jump back
-    /// comes after its step or the moves of its arguments.
+    /// right after the `cbnz x0` or `cbnz x16` that tests a runtime call's status (`x16`
+    /// after a call that keeps every register): a loop's jump back comes after its step
+    /// or the moves of its arguments.
     fn loops(words: &[u32]) -> Vec<&[u32]> {
         let mut regions = Vec::new();
+        let tests_status =
+            |w: u32| w & 0xFF00_001F == 0xB500_0000 || w & 0xFF00_001F == 0xB500_0010;
         for (k, &w) in words.iter().enumerate() {
             if w & 0xFC00_0000 != 0x1400_0000 {
                 continue;
             }
-            if k > 0 && words[k - 1] & 0xFF00_001F == 0xB500_0000 {
+            if k > 0 && tests_status(words[k - 1]) {
                 continue;
             }
             // The 26-bit offset in words, sign-extended.
