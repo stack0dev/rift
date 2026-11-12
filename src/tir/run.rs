@@ -51,7 +51,7 @@ use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Job, JobCode};
+use crate::tasks::{Effects, Job, JobCode, Spawns};
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value};
 use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, Trap, ValueTarget};
 
@@ -1071,6 +1071,9 @@ fn unit_forms(ws: &Workspace, unit: Unit) -> UnitForms<'_> {
     }
 }
 
+/// The words and owned slots the interpreter's stacks have room for when a call starts.
+const STACK_ROOM: usize = 256;
+
 /// The interpreter's stacks, kept between calls so a run allocates them once.
 #[derive(Default)]
 pub struct Interpreter {
@@ -1095,6 +1098,10 @@ struct Stacks {
     spawns: Vec<Mark>,
     /// The view the run's code is in, which a job keeps (`JobCode`).
     view: Option<Arc<View>>,
+    /// The spawns of `spawns`, as the effects learn of them, and how many tasks ran nested
+    /// on the thread when the call started (`Effects::depth`).
+    spawn_ids: Spawns,
+    spawn_base: usize,
     /// The sources of a parallel move, and the arguments of a built-in call.
     move_words: Vec<u64>,
     move_owned: Vec<Option<Value>>,
@@ -1122,6 +1129,12 @@ impl Interpreter {
         stacks.lent.clear();
         stacks.spawns.clear();
         stacks.view = Some(view.clone());
+        stacks.spawn_ids.clear();
+        stacks.spawn_base = env.host.depth();
+        // Room for many frames at once, so that the words of two runs on two threads,
+        // which every step writes, are never on one cache line.
+        stacks.words.reserve(STACK_ROOM);
+        stacks.owned.reserve(STACK_ROOM);
         let code = &view.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
         // An argument for a parameter the entry borrows goes to a pin, which the run
@@ -2154,6 +2167,10 @@ fn run_until_error<'w>(
                                 }
                             }
                         }
+                        // The machine code's effects carry the id of the task that runs.
+                        if !parallel {
+                            (st.spawn_ids).tell(&mut *env.host, st.spawn_base, st.spawns.len());
+                        }
                         let (args, counters) = (&st.machine_args, &mut env.counters);
                         if let Some(r) = machine(
                             env.numbers.func(callee.symbol),
@@ -2261,8 +2278,8 @@ fn run_until_error<'w>(
                     }
                     // The task holds the result, boxed.
                     Ins::Spawn(site) => {
+                        st.spawn_ids.end(st.spawns.len());
                         st.spawns.pop();
-                        env.host.end_spawn();
                         let v = owned.unwrap_or_else(|| value(ret, result));
                         let task = Value::Task(Task::done(v));
                         st.owned[ob + code.spawns[site as usize].dst as usize] = Some(task);
@@ -2305,6 +2322,9 @@ fn run_until_error<'w>(
                             Place::Word(i) => value(kind, st.words[wb + i as usize]),
                             Place::Owned(i) => take(&mut st.owned, ob + i as usize),
                         });
+                    }
+                    if !parallel {
+                        (st.spawn_ids).tell(&mut *env.host, st.spawn_base, st.spawns.len());
                     }
                     let r = vm::call_extern(
                         env.ws,
@@ -2550,7 +2570,6 @@ fn run_until_error<'w>(
                         _ => unreachable!("an argument has its parameter's kind"),
                     }
                 }
-                env.host.begin_spawn();
                 st.spawns.push(Mark {
                     frame: st.frames.len() + 1,
                     depth: env.counters.depth,
@@ -2596,7 +2615,7 @@ fn run_until_error<'w>(
                                 && Arc::ptr_eq(view, &c.view)
                             {
                                 let waiter = (ci, wb, ob, lb, pc);
-                                (ci, wb, ob, lb, pc) = start_job(codes, st, env, waiter, t, *job);
+                                (ci, wb, ob, lb, pc) = start_job(codes, st, env, waiter, t, job);
                                 code = &codes[ci as usize];
                                 continue;
                             }
@@ -2604,7 +2623,7 @@ fn run_until_error<'w>(
                                 Some(_) => vm::Native::Typed,
                                 None => vm::Native::Tir,
                             };
-                            match vm::run_job(env.ws, native, &mut *env.host, *job) {
+                            match vm::run_job(env.ws, native, &mut *env.host, job) {
                                 vm::Ran::Done(v) => env.host.finished(&t, Outcome::Done(v)),
                                 vm::Ran::Failed(trap) => {
                                     env.host.finished(&t, Outcome::Failed(Box::new(trap)))
@@ -2657,6 +2676,9 @@ fn run_until_error<'w>(
                         let args = &mut st.extern_args;
                         for &a in &site.args {
                             args.push(take(&mut st.owned, ob + a as usize));
+                        }
+                        if !parallel {
+                            (st.spawn_ids).tell(&mut *env.host, st.spawn_base, st.spawns.len());
                         }
                         let r = vm::call_extern(ws, func, kind, args, &[], &mut *env.host);
                         args.clear();
@@ -2847,12 +2869,14 @@ fn fail(
         env.host.finished(&j.task, Outcome::Failed(Box::new(trap)));
         (ci, pc, message) = (waiter.code, waiter.pc as usize, String::new());
     }
-    let mark = st.spawns.pop();
     let held = !env.host.ended();
+    if held && !st.spawns.is_empty() {
+        st.spawn_ids.end(st.spawns.len());
+    }
+    let mark = st.spawns.pop();
     let Some(m) = mark.filter(|_| held) else {
         return Err(stop(codes, &st.frames, ci, pc, message, inner, false));
     };
-    env.host.end_spawn();
     let failed = stop(
         codes,
         &st.frames[m.frame - 1..],

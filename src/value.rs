@@ -407,7 +407,8 @@ pub enum Outcome {
 #[derive(Debug)]
 pub struct TaskData {
     outcome: OnceLock<Outcome>,
-    job: Mutex<Option<Box<crate::tasks::Job>>>,
+    /// `None` for a task made finished, so that one costs no lock to make or to free.
+    job: Option<Box<Mutex<Option<crate::tasks::Job>>>>,
 }
 
 /// A task (`spawn`): a shared handle to its `TaskData`. Cloning it adds a reference; the
@@ -440,7 +441,7 @@ impl Task {
     fn finished(outcome: Outcome) -> Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             outcome: OnceLock::from(outcome),
-            job: Mutex::new(None),
+            job: None,
         })))
     }
 
@@ -448,7 +449,7 @@ impl Task {
     pub fn pending(job: crate::tasks::Job) -> Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             outcome: OnceLock::new(),
-            job: Mutex::new(Some(Box::new(job))),
+            job: Some(Box::new(Mutex::new(Some(job)))),
         })))
     }
 
@@ -458,8 +459,13 @@ impl Task {
     }
 
     /// The task's job, for the thread that runs it, or `None` when it was taken.
-    pub fn take_job(&self) -> Option<Box<crate::tasks::Job>> {
-        let mut job = self.0.job.lock().unwrap_or_else(PoisonError::into_inner);
+    pub fn take_job(&self) -> Option<crate::tasks::Job> {
+        let mut job = self
+            .0
+            .job
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         job.take()
     }
 
@@ -488,6 +494,9 @@ impl Task {
         if let Some(Outcome::Done(v)) = outcome.into_inner() {
             each(v);
         }
+        let Some(job) = job else {
+            return;
+        };
         let job = job.into_inner().unwrap_or_else(PoisonError::into_inner);
         for v in job.into_iter().flat_map(|j| j.args) {
             each(v);

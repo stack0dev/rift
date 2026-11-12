@@ -115,6 +115,8 @@ pub struct Rust<'c> {
     spawn_base: usize,
     /// A `spawn` makes a job (`Effects::parallel`).
     parallel: bool,
+    /// The spawns the code started, as the effects learn of them (`sync_spawns`).
+    ended: crate::tasks::Spawns,
     /// The run's last `Err` path, which `ErrMade` and `ErrPassed` change.
     error_path: &'c mut Option<ErrorPath>,
     /// How each prelude function called by name runs, by symbol, found on its first
@@ -190,6 +192,7 @@ impl<'c> Context<'c> {
                 ws: outside.ws,
                 spawn_base: outside.host.depth(),
                 parallel: outside.host.parallel(),
+                ended: Default::default(),
                 host: outside.host,
                 error_path: outside.error_path,
                 externs: Vec::new(),
@@ -373,14 +376,13 @@ impl Context<'_> {
         if self.rust.parallel {
             return;
         }
-        let depth = self.rust.spawn_base + (SPAWN_ROOM - self.spawns) as usize;
-        self.rust.host.sync_depth(depth);
+        let running = (SPAWN_ROOM - self.spawns) as usize;
+        (self.rust.ended).tell(&mut *self.rust.host, self.rust.spawn_base, running);
     }
 
     /// The call of the innermost `spawn` the code started ended.
     fn end_spawn(&mut self) {
-        self.sync_spawns();
-        self.rust.host.end_spawn();
+        self.rust.ended.end((SPAWN_ROOM - self.spawns) as usize);
         self.spawns += 1;
     }
 
@@ -807,7 +809,7 @@ fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
     cx.steps_left = 0;
     match t.take_job() {
         Some(job) => {
-            let ran = vm::run_job(cx.rust.ws, vm::Native::Typed, &mut *cx.rust.host, *job);
+            let ran = vm::run_job(cx.rust.ws, vm::Native::Typed, &mut *cx.rust.host, job);
             match ran {
                 vm::Ran::Done(v) => cx.rust.host.finished(t, Outcome::Done(v)),
                 vm::Ran::Failed(trap) => cx.rust.host.finished(t, Outcome::Failed(Box::new(trap))),
@@ -2445,6 +2447,10 @@ mod tests {
         }
 
         fn end_spawn(&mut self) {
+            unreachable!("this test spawns nothing")
+        }
+
+        fn begin_spawn_at(&mut self, _: u32) {
             unreachable!("this test spawns nothing")
         }
 

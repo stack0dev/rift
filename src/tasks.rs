@@ -161,13 +161,16 @@ pub trait Effects {
     /// How many tasks run nested on this thread.
     fn depth(&self) -> usize;
 
-    /// Starts spawns (`begin_spawn`) until `depth` tasks run nested, for machine code,
-    /// which counts the spawns it starts in a word of its context and tells only the ends.
+    /// Starts spawns (`begin_spawn`) until `depth` tasks run nested.
     fn sync_depth(&mut self, depth: usize) {
         while self.depth() < depth {
             self.begin_spawn();
         }
     }
+
+    /// Starts the `k`-th spawn of the task that runs, for machine code, which counts its
+    /// spawns itself and tells them before an effect.
+    fn begin_spawn_at(&mut self, k: u32);
 
     /// Ends spawns until `depth` tasks run nested: a stop unwound through the others.
     fn unwind_to(&mut self, depth: usize) {
@@ -217,6 +220,43 @@ pub trait Effects {
     fn finished(&mut self, task: &Task, outcome: Outcome);
 }
 
+/// The spawns that run nested on one thread in a run of an interpreter or of machine
+/// code, counted there, and told to the effects only before an effect (`tell`), so that
+/// a `spawn` and the end of its call on one thread cost no call of the effects. For each
+/// task the spawns run nested in, the first the one the run started in, how many of its
+/// spawns have ended.
+#[derive(Default)]
+pub struct Spawns {
+    ended: Vec<u32>,
+}
+
+impl Spawns {
+    /// The call of the innermost of the `running` spawns ended: the task it ran in has
+    /// one more spawn that ended, and the ended task's own count goes.
+    #[inline]
+    pub fn end(&mut self, running: usize) {
+        self.ended.truncate(running);
+        if self.ended.len() < running {
+            self.ended.resize(running, 0);
+        }
+        self.ended[running - 1] += 1;
+    }
+
+    /// Tells `host`, on which `base` tasks ran nested when the run started, of the
+    /// `running` spawns, before an effect, which carries the id of the innermost task.
+    pub fn tell(&self, host: &mut dyn Effects, base: usize, running: usize) {
+        host.unwind_to(base);
+        for j in 0..running {
+            host.begin_spawn_at(self.ended.get(j).copied().unwrap_or(0) + 1);
+        }
+    }
+
+    /// Forgets every count, for a new run.
+    pub fn clear(&mut self) {
+        self.ended.clear();
+    }
+}
+
 /// The steps a task takes from the budget at a time. Taking a chunk is one atomic
 /// operation on the budget, once per 4,096 steps.
 pub const CHUNK: u64 = 4096;
@@ -232,6 +272,8 @@ struct Holders {
 struct Pool {
     jobs: VecDeque<Task>,
     busy: usize,
+    /// Threads of the pool that wait for a job.
+    idle: usize,
     /// The run is over: the threads of the pool leave.
     closed: bool,
 }
@@ -244,6 +286,10 @@ struct Cause {
     trap: Option<Trap>,
     panic: Option<Box<dyn Any + Send>>,
 }
+
+/// How many rounds `Run::wait_for` checks a task before it blocks: some microseconds,
+/// less than a thread takes to block and be woken.
+const SPINS: u32 = 1 << 12;
 
 /// The token of the entry's task.
 pub const ROOT: u64 = 0;
@@ -304,6 +350,7 @@ impl<'h> Run<'h> {
             pool: Mutex::new(Pool {
                 jobs: VecDeque::new(),
                 busy: 0,
+                idle: 0,
                 closed: false,
             }),
             work: Condvar::new(),
@@ -325,7 +372,7 @@ impl<'h> Run<'h> {
         Here {
             run: self,
             levels: vec![Level {
-                id: TaskId::root(),
+                name: Name::Id(TaskId::root()),
                 spawned: 0,
             }],
             token: ROOT,
@@ -488,11 +535,15 @@ impl<'h> Run<'h> {
     fn push(&self, task: Task) {
         let mut p = lock(&self.pool);
         p.jobs.push_back(task);
-        self.work.notify_one();
+        if p.idle > 0 {
+            self.work.notify_one();
+        }
     }
 
     /// The next task on the queue for a thread of the pool, which counts as busy until it
-    /// calls `job_ended`. Blocks while the queue is empty. `None` when the pool closed or
+    /// calls `job_ended`: the one put on it last, since a task waits for its tasks in the
+    /// order it spawned them most often, and the job of the first a `wait` runs itself.
+    /// Blocks while the queue is empty. `None` when the pool closed or
     /// the run is stopping; the jobs left are dropped then.
     pub fn next_job(&self) -> Option<Task> {
         let mut p = lock(&self.pool);
@@ -503,11 +554,13 @@ impl<'h> Run<'h> {
                 drop(left);
                 return None;
             }
-            if let Some(task) = p.jobs.pop_front() {
+            if let Some(task) = p.jobs.pop_back() {
                 p.busy += 1;
                 return Some(task);
             }
+            p.idle += 1;
             p = self.work.wait(p).unwrap_or_else(PoisonError::into_inner);
+            p.idle -= 1;
         }
     }
 
@@ -551,8 +604,18 @@ impl<'h> Run<'h> {
         self.work.notify_all();
     }
 
-    /// Waits until `task` finished, or the run is stopping (`Err`).
+    /// Waits until `task` finished, or the run is stopping (`Err`). A task's job is often
+    /// short, so this first checks for `SPINS` rounds before it blocks.
     fn wait_for(&self, task: &Task) -> Result<(), ()> {
+        for _ in 0..SPINS {
+            if task.outcome().is_some() {
+                return Ok(());
+            }
+            if self.stopping() {
+                return Err(());
+            }
+            std::hint::spin_loop();
+        }
         let mut p = lock(&self.pool);
         loop {
             if task.outcome().is_some() {
@@ -577,10 +640,18 @@ impl<'h> Run<'h> {
     }
 }
 
-/// A task that runs nested on a thread: its id, and how many spawns it has made.
+/// A task that runs nested on a thread: its name, and how many spawns it has made.
 struct Level {
-    id: TaskId,
+    name: Name,
     spawned: u32,
+}
+
+/// Which task a `Level` is: one with an id of its own (the entry, or a job), or the
+/// `k`-th spawn of the level below it, whose id is made only when an effect needs it, so
+/// a `spawn` on one thread allocates nothing for its id.
+enum Name {
+    Id(TaskId),
+    Spawn(u32),
 }
 
 /// What one thread of a run keeps: the run, and the tasks that run nested on the thread,
@@ -596,16 +667,26 @@ pub struct Here<'r, 'h> {
 
 impl Here<'_, '_> {
     /// The id of the task that runs.
-    pub fn id(&self) -> &TaskId {
-        &self.top().id
+    pub fn id(&self) -> TaskId {
+        let base = (self.levels.iter())
+            .rposition(|l| matches!(l.name, Name::Id(_)))
+            .expect("the first task has an id");
+        let Name::Id(id) = &self.levels[base].name else {
+            unreachable!("`rposition` found an id")
+        };
+        if base + 1 == self.levels.len() {
+            return id.clone();
+        }
+        let mut parts = id.0.to_vec();
+        parts.extend(self.levels[base + 1..].iter().map(|l| match l.name {
+            Name::Spawn(k) => k,
+            Name::Id(_) => unreachable!("the last id is at `base`"),
+        }));
+        TaskId(parts.into())
     }
 
     pub fn token(&self) -> u64 {
         self.token
-    }
-
-    fn top(&self) -> &Level {
-        self.levels.last().expect("a task runs")
     }
 }
 
@@ -620,9 +701,9 @@ impl Effects for Here<'_, '_> {
         if self.run.stopping() {
             return Err("the run stopped before this effect".into());
         }
-        let id = &self.top().id;
+        let id = self.id();
         let (result, ended) = self.run.host(|h| {
-            let r = h.effect(id, name, args);
+            let r = h.effect(&id, name, args);
             (r, h.ended())
         });
         if ended {
@@ -642,13 +723,22 @@ impl Effects for Here<'_, '_> {
     fn begin_spawn(&mut self) {
         let parent = self.levels.last_mut().expect("a task runs");
         parent.spawned += 1;
-        let id = parent.id.child(parent.spawned);
-        self.levels.push(Level { id, spawned: 0 });
+        let name = Name::Spawn(parent.spawned);
+        self.levels.push(Level { name, spawned: 0 });
     }
 
     fn end_spawn(&mut self) {
         debug_assert!(self.levels.len() > 1, "a spawn ends that did not begin");
         self.levels.pop();
+    }
+
+    fn begin_spawn_at(&mut self, k: u32) {
+        let parent = self.levels.last_mut().expect("a task runs");
+        parent.spawned = k;
+        self.levels.push(Level {
+            name: Name::Spawn(k),
+            spawned: 0,
+        });
     }
 
     fn depth(&self) -> usize {
@@ -677,7 +767,8 @@ impl Effects for Here<'_, '_> {
     ) -> Task {
         let parent = self.levels.last_mut().expect("a task runs");
         parent.spawned += 1;
-        let id = parent.id.child(parent.spawned);
+        let k = parent.spawned;
+        let id = self.id().child(k);
         let task = Task::pending(Job {
             func,
             args,
@@ -696,7 +787,8 @@ impl Effects for Here<'_, '_> {
     }
 
     fn enter_job(&mut self, id: TaskId) {
-        self.levels.push(Level { id, spawned: 0 });
+        let name = Name::Id(id);
+        self.levels.push(Level { name, spawned: 0 });
     }
 
     fn leave_job(&mut self) {
@@ -829,6 +921,38 @@ mod tests {
     }
 
     #[test]
+    fn a_task_that_waits_for_a_task_that_waits_for_steps_holds_none_and_the_run_is_over() {
+        // The deadlock this rules out: task B waits for task A, and A waits for steps that
+        // B holds. A task that blocks in a `wait` gives its steps back first and holds
+        // none, so A finds every holder waiting for steps and the run over its limit.
+        let mut host = Quiet;
+        let run = Run::new(&mut host, Some(9), 2);
+        let mut root = run.root();
+        let spawn = (0, Span::default());
+        let a = root.spawn_job(0, Vec::new(), 1, spawn, None);
+        let taken = run.next_job().unwrap();
+        let _job = taken.take_job().unwrap();
+        assert_eq!(run.take(), 9);
+        std::thread::scope(|s| {
+            // Task A runs on another thread, used its steps, and asks for more.
+            let a_thread = s.spawn(|| {
+                let mut h = run.job_here();
+                let r = h.take_steps();
+                drop(h);
+                r
+            });
+            // Task B, the entry, gives back what it did not count and waits for A.
+            root.give_back(0);
+            let waited = root.wait_running(&a);
+            let over = "the program ran more than 9 steps".to_string();
+            assert_eq!(a_thread.join().unwrap(), Err(over));
+            assert!(waited.is_err(), "the wait ends when the run stops");
+        });
+        assert!(run.over());
+        drop(root);
+    }
+
+    #[test]
     fn a_queue_of_jobs_is_taken_by_threads_and_the_entry_waits_until_each_ran() {
         let mut host = Quiet;
         let run = Run::new(&mut host, None, 4);
@@ -878,9 +1002,9 @@ mod tests {
         let run = Run::new(&mut host, None, 2);
         let mut root = run.root();
         let spawn = (0, Span::default());
-        let running = root.spawn_job(0, Vec::new(), 1, spawn, None);
         let left = root.spawn_job(0, vec![Value::text("left")], 1, spawn, None);
-        // A thread took the first job and runs it.
+        let running = root.spawn_job(0, Vec::new(), 1, spawn, None);
+        // A thread took the newest job and runs it.
         let taken = run.next_job().unwrap();
         let _job = taken.take_job().unwrap();
         // The waiter blocks, or finds the run stopping when it starts to wait.

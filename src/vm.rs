@@ -14,7 +14,7 @@ use crate::json_value;
 use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Job, ROOT, Run};
+use crate::tasks::{Effects, Job, ROOT, Run, Spawns};
 use crate::text;
 use crate::tir;
 use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
@@ -1880,7 +1880,7 @@ fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task) {
     };
     let mut here = run.job_here();
     let token = here.token();
-    let ran = catch_unwind(AssertUnwindSafe(|| run_job(ws, native, &mut here, *job)));
+    let ran = catch_unwind(AssertUnwindSafe(|| run_job(ws, native, &mut here, job)));
     drop(here);
     match ran {
         Ok(Ran::Done(v)) => run.finish(&task, Outcome::Done(v)),
@@ -1970,6 +1970,10 @@ pub struct Machine<'w, 'h> {
     finish: bool,
     /// The jobs that a `wait` runs on this thread in frames above it, innermost last.
     jobs: Vec<InlineJob>,
+    /// The spawns of `spawns`, as the effects learn of them, and how many tasks ran nested
+    /// on the thread when the machine started (`Effects::depth`).
+    spawn_ids: Spawns,
+    spawn_base: usize,
 }
 
 /// A job that a `wait` runs on this thread, in frames above the frame that waits: the
@@ -2175,6 +2179,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         typed: Option<Box<Typed<'w>>>,
     ) -> Machine<'w, 'h> {
         let parallel = host.parallel();
+        let spawn_base = host.depth();
         Machine {
             ws,
             host,
@@ -2198,6 +2203,8 @@ impl<'w, 'h> Machine<'w, 'h> {
             parallel,
             finish: true,
             jobs: Vec::new(),
+            spawn_ids: Spawns::default(),
+            spawn_base,
         }
     }
 
@@ -2440,7 +2447,6 @@ impl<'w, 'h> Machine<'w, 'h> {
                         check!(self.spawn_job(func, argc));
                     } else {
                         check!(self.call(func, argc));
-                        self.host.begin_spawn();
                         self.spawns.push(self.frames.len());
                     }
                     pc = self.cur.pc;
@@ -2490,10 +2496,12 @@ impl<'w, 'h> Machine<'w, 'h> {
         }
         let inner = inner.as_deref();
         let held = !self.host.ended();
+        if held && !self.spawns.is_empty() {
+            self.spawn_ids.end(self.spawns.len());
+        }
         let Some(at) = self.spawns.pop().filter(|_| held) else {
             return Err(trap(message, inner, &self.cur, &self.frames, false));
         };
-        self.host.end_spawn();
         let failed = trap(message, inner, &self.cur, &self.frames[at - 1..], true);
         let top = self.frames[at - 1].top;
         self.stack[top..self.cur.top].fill(Value::Unit);
@@ -2550,6 +2558,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// `Op::Wait`: the result of the task on top, or its call stack when its call stopped
     /// with a run-time error. On a run with more than one thread, a task that has not
     /// started runs here first (`wait_pending`).
+    #[inline(always)]
     fn wait(&mut self) -> Result<(), Failure> {
         let v = self.pop();
         let found = match &v {
@@ -2595,7 +2604,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         };
         let task = task.clone();
         if let Some(job) = task.take_job() {
-            self.start_job(task, *job);
+            self.start_job(task, job);
             return Ok(());
         }
         self.give_back_steps();
@@ -2652,8 +2661,36 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// `Op::Spawned`: the call of a `spawn` returned its result, on top, and the task holds
     /// it. Or, in a frame of `job_return`, the call of a job a `wait` ran here returned: the
     /// task holds the result, and the frame that waits has it in place of the task.
+    #[inline(always)]
     fn spawned(&mut self) {
-        if std::ptr::eq(self.cur.chunk, job_return()) {
+        // On more than one thread no `spawn` runs its call here, so the `Spawned` is
+        // `job_return`'s.
+        if self.parallel {
+            self.job_returned();
+            return;
+        }
+        self.spawn_ids.end(self.spawns.len());
+        self.spawns.pop();
+        let result = self.pop();
+        self.push(Value::Task(Task::done(result)));
+    }
+
+    /// The effects of the task that runs, told first of the spawns that run (`Spawns`).
+    fn effects(&mut self) -> &mut dyn Effects {
+        // On more than one thread no `spawn` runs its call here; the jobs a `wait` runs
+        // here tell the effects themselves (`Effects::enter_job`).
+        if !self.parallel {
+            (self.spawn_ids).tell(&mut *self.host, self.spawn_base, self.spawns.len());
+        }
+        &mut *self.host
+    }
+
+    /// `spawned` in a frame of `job_return`.
+    #[cold]
+    #[inline(never)]
+    fn job_returned(&mut self) {
+        debug_assert!(std::ptr::eq(self.cur.chunk, job_return()));
+        {
             let result = self.pop();
             let j = self.jobs.pop().expect("a job runs here");
             self.cur = self.frames.pop().expect("the frame that waits");
@@ -2663,12 +2700,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             self.host.finished(&j.task, Outcome::Done(result.clone()));
             let top = self.cur.top - 1;
             self.stack[top] = result;
-            return;
         }
-        self.spawns.pop();
-        self.host.end_spawn();
-        let result = self.pop();
-        self.push(Value::Task(Task::done(result)));
     }
 
     /// `Op::Spawn` on a run with more than one thread: counts a step and checks the
@@ -2941,7 +2973,10 @@ impl<'w, 'h> Machine<'w, 'h> {
                 self.scratch
                     .extend(self.stack[base..self.cur.top].iter_mut().map(take_unit));
                 self.cur.top = at;
-                let r = call_extern(self.ws, func, kind, &mut self.scratch, &[], &mut *self.host);
+                let ws = self.ws;
+                let mut args = std::mem::take(&mut self.scratch);
+                let r = call_extern(ws, func, kind, &mut args, &[], self.effects());
+                self.scratch = args;
                 self.scratch.clear();
                 self.push(r?);
                 return Ok(());
@@ -3085,14 +3120,13 @@ impl<'w, 'h> Machine<'w, 'h> {
             .types
             .get(types as usize)
             .map_or(&[][..], |t| t);
-        let r = call_extern(
-            self.ws,
-            func,
-            kind,
-            &mut self.scratch,
-            types,
-            &mut *self.host,
-        );
+        let ws = self.ws;
+        let mut args = std::mem::take(&mut self.scratch);
+        let r = match kind {
+            Extern::Effect => call_extern(ws, func, kind, &mut args, types, self.effects()),
+            _ => call_extern(ws, func, kind, &mut args, types, &mut *self.host),
+        };
+        self.scratch = args;
         self.scratch.clear();
         self.push(r?);
         Ok(())
