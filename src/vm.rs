@@ -1781,12 +1781,13 @@ const POOL_STACK: usize = 16 << 20;
 /// depends on how the threads ran.
 const STEPS_ON_THREADS: &str = " (on more than one thread the run stops where a task found no steps left; `--tasks 1` gives the exact place)";
 
-/// `run_all` on more than one thread. The entry's task runs on this thread. The first
-/// `spawn` starts the other threads of the pool, which run the jobs on the queue. When
-/// the entry's call ends, with its result or with a run-time error, this thread runs the
-/// jobs left too, and the run returns when every task the run spawned ran, or, when the
-/// run stops (the step limit, a panic, an ended host), when no thread runs a job; the
-/// threads are joined before it returns. The result is the entry's, unless a task on
+/// `run_all` on more than one thread. The entry's task starts on this thread, on a stack
+/// run like each job when the run has them (`Run::stack_runs`), so that a `wait` of the
+/// entry leaves this thread to other work too and the entry's task may end on another
+/// thread. The first `spawn` starts the other threads of the pool, which run the jobs on
+/// the queue. This thread then runs work too, until every task the run spawned ran, or,
+/// when the run stops (the step limit, a panic, an ended host), until no thread runs work
+/// and no stack run is left; the threads are joined before it returns. The result is the entry's, unless a task on
 /// another thread made the run stop: then it is that task's error, or its panic, raised
 /// here again. The host finishes after every task ran.
 fn run_on_threads(
@@ -1816,24 +1817,45 @@ fn run_on_threads(
                 }
             }
         };
-        let root = catch_unwind(AssertUnwindSafe(|| {
-            let mut here = run.root_with(Some(&start));
-            let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
-                Ok(m) => m,
-                Err(trap) => return (Err(trap), Stats::default(), None),
-            };
-            m.finish = false;
-            let result = m.run();
-            (result, stats_of(&m), m.error_path.take())
-        }));
-        // A run-time error of the entry's call does not stop the run: on one thread every
-        // task spawned before it ran to its end first, so each job spawned runs to its
-        // end too, and then the run reports the entry's error, or the step limit error
-        // when a task went over. A panic stops the run.
-        if root.is_err() {
-            run.stop_by(ROOT);
+        let root = Mutex::new(None);
+        let entry_task = |leave: Option<Leave>| {
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                let mut here = run.root_with(Some(&start));
+                here.on_stack_run(leave);
+                let mut m = match Machine::new(ws, entry, args, &mut here, limits) {
+                    Ok(m) => m,
+                    Err(trap) => return (Err(trap), Stats::default(), None),
+                };
+                m.finish = false;
+                let result = m.run();
+                (result, stats_of(&m), m.error_path.take())
+            }));
+            // A run-time error of the entry's call does not stop the run: on one thread
+            // every task spawned before it ran to its end first, so each job spawned runs
+            // to its end too, and then the run reports the entry's error, or the step
+            // limit error when a task went over. A panic stops the run.
+            if r.is_err() {
+                run.stop_by(ROOT);
+            }
+            *root.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
+        };
+        {
+            let _abort = abort_on_panic();
+            if run.stack_runs() {
+                run.begin_work();
+                // SAFETY: the entry's task borrows `ws`, `run`, `args`'s caller, `start`,
+                // and `root`, which live until `serve` below returned, which is when no
+                // stack run is live (`Run::next_work`); `_abort` keeps a panic from
+                // ending them sooner.
+                unsafe { run.start(Box::new(entry_task)) };
+                run.work_ended();
+            } else {
+                entry_task(None);
+            }
+            serve(ws, native, run, true);
         }
-        serve(ws, native, run, true);
+        let root = (root.into_inner().unwrap_or_else(PoisonError::into_inner))
+            .expect("the entry's task ended before every stack run did");
         run.close();
         // Joined here, not only by the scope, so that each thread has ended, its
         // thread-locals freed, when the run returns.
@@ -1882,18 +1904,7 @@ fn pool_thread(ws: &Workspace, native: Native, run: &Run) {
 /// that a finished task or a stop woke. Until the pool closes, or, with `until_done`
 /// (the thread that called the run), until no work and no stack run is left.
 fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool) {
-    // A panic that left this loop would end the frames that stack runs borrow from while
-    // they live: stop the process instead.
-    struct Abort;
-    impl Drop for Abort {
-        fn drop(&mut self) {
-            if std::thread::panicking() {
-                eprintln!("a thread of a run panicked while it ran its work");
-                std::process::abort();
-            }
-        }
-    }
-    let _abort = Abort;
+    let _abort = abort_on_panic();
     while let Some(work) = run.next_work(until_done) {
         match work {
             Work::Job(task) if run.stack_runs() => {
@@ -1910,6 +1921,23 @@ fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool) {
         }
         run.work_ended();
     }
+}
+
+/// Stops the process when a panic unwinds past the value this returns, which a thread
+/// holds while stack runs may borrow from its frames (`Run::start`): ending those frames
+/// while a stack run lives would leave it with dangling borrows. Each stack run, each job,
+/// and each runtime function catches its own panics, so this guards against bugs only.
+fn abort_on_panic() -> impl Drop {
+    struct Abort;
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("a thread of a run panicked while stack runs could borrow from it");
+                std::process::abort();
+            }
+        }
+    }
+    Abort
 }
 
 /// Runs the job of `task`, which a thread took from the queue, unless a `wait` took it

@@ -460,6 +460,56 @@ pub struct StackRun {
     /// What it runs next, from its start or after it finished the last.
     body: Option<Body<'static>>,
     stack: Stack,
+    /// ThreadSanitizer's fiber for the stack run, and the fiber of the thread that resumed
+    /// it, in a build for ThreadSanitizer only (`tsan`).
+    #[cfg(rift_tsan)]
+    fiber: *mut std::ffi::c_void,
+    #[cfg(rift_tsan)]
+    back_fiber: *mut std::ffi::c_void,
+}
+
+/// ThreadSanitizer keeps a call stack for each thread, and does not know that a thread
+/// left one stack for another. A build for it (`RUSTFLAGS="-Zsanitizer=thread --cfg
+/// rift_tsan"`) tells it of each stack run as a fiber of its own, and of each switch.
+/// Elsewhere these do nothing.
+#[cfg(rift_tsan)]
+mod tsan {
+    unsafe extern "C" {
+        pub fn __tsan_get_current_fiber() -> *mut std::ffi::c_void;
+        pub fn __tsan_create_fiber(flags: u32) -> *mut std::ffi::c_void;
+        pub fn __tsan_destroy_fiber(fiber: *mut std::ffi::c_void);
+        pub fn __tsan_switch_to_fiber(fiber: *mut std::ffi::c_void, flags: u32);
+    }
+}
+
+/// Tells ThreadSanitizer that this thread switches to the stack run `run`.
+///
+/// # Safety
+///
+/// This thread holds `run`, which `StackRun::make` made.
+#[inline(always)]
+unsafe fn tsan_enter(_run: *mut StackRun) {
+    #[cfg(rift_tsan)]
+    // SAFETY: as the caller guarantees; the fiber is the one `make` created for `run`.
+    unsafe {
+        (*_run).back_fiber = tsan::__tsan_get_current_fiber();
+        tsan::__tsan_switch_to_fiber((*_run).fiber, 0);
+    }
+}
+
+/// Tells ThreadSanitizer that the stack run `run` switches back to the thread that
+/// resumed it.
+///
+/// # Safety
+///
+/// `run` runs on this thread, from `tsan_enter`.
+#[inline(always)]
+unsafe fn tsan_leave(_run: *mut StackRun) {
+    #[cfg(rift_tsan)]
+    // SAFETY: as the caller guarantees; `back_fiber` is the resuming thread's fiber.
+    unsafe {
+        tsan::__tsan_switch_to_fiber((*_run).back_fiber, 0);
+    }
 }
 
 /// A stack run as the pool's queues hold it.
@@ -497,7 +547,10 @@ unsafe extern "C" fn stack_run_main(arg: *mut (), _: u64) -> ! {
         // that resumed the stack run gets it back with `FINISHED`.
         // SAFETY: `back` is the `sp` the resuming thread stored in its `switch`, whose
         // frames wait there; a later `Run::start` resumes this frame once with a new body.
-        let m = unsafe { switch::switch(&raw mut (*me).sp, (*me).back, FINISHED) };
+        let m = unsafe {
+            tsan_leave(me);
+            switch::switch(&raw mut (*me).sp, (*me).back, FINISHED)
+        };
         debug_assert_eq!(m, RESUME);
     }
 }
@@ -516,6 +569,11 @@ impl StackRun {
             parked_at: None,
             body: None,
             stack,
+            // SAFETY: creating a fiber has no precondition.
+            #[cfg(rift_tsan)]
+            fiber: unsafe { tsan::__tsan_create_fiber(0) },
+            #[cfg(rift_tsan)]
+            back_fiber: std::ptr::null_mut(),
         }));
         // SAFETY: `top` is the top of the stack the stack run owns, 16-byte aligned, and
         // nothing runs on it; `available()` held for `stack_runs` to be on.
@@ -536,6 +594,11 @@ impl StackRun {
         // SAFETY: as the caller guarantees.
         let run = unsafe { Box::from_raw(run.0.as_ptr()) };
         debug_assert!(run.body.is_none() && run.waits.is_none() && run.parked_at.is_none());
+        // SAFETY: the fiber of a stack run that runs nowhere.
+        #[cfg(rift_tsan)]
+        unsafe {
+            tsan::__tsan_destroy_fiber(run.fiber)
+        };
         drop(run);
     }
 }
@@ -584,7 +647,10 @@ impl Leave {
         //   is `extern "C"`.
         // - `back` is the `sp` the thread that resumed this stack run stored in its
         //   `switch`, on this thread, before it switched here.
-        let m = unsafe { switch::switch(&raw mut (*me).sp, (*me).back, SUSPENDED) };
+        let m = unsafe {
+            tsan_leave(me);
+            switch::switch(&raw mut (*me).sp, (*me).back, SUSPENDED)
+        };
         debug_assert_eq!(m, RESUME);
         // SAFETY: resumed, so this thread holds the stack run alone again; the list that
         // held it was taken (`Task::finish` or `Task::take_waiters`).
@@ -650,7 +716,10 @@ fn resume_switch(run: &RunPtr) -> u64 {
     // one its last `switch` stored, and its stack is alive. The frames of this thread
     // stay as they are until the stack run switches back to `back`, with `SUSPENDED`
     // or `FINISHED`.
-    unsafe { switch::switch(&raw mut (*p).back, (*p).sp, RESUME) }
+    unsafe {
+        tsan_enter(p);
+        switch::switch(&raw mut (*p).back, (*p).sp, RESUME)
+    }
 }
 
 /// Locks `m`; a thread that panicked while it held the lock left what it guards whole,

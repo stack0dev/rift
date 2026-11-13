@@ -19,3 +19,8 @@ codegen-units = 16
 
 [dependencies]
 libc = "0.2"
+
+[lints.rust]
+# `rift_tsan`: a build for ThreadSanitizer, which tells it of each switch of stacks
+# (`tasks::StackRun`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rift_tsan)"] }

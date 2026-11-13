@@ -1230,7 +1230,6 @@ fn a_host_that_panics_while_tasks_wait_on_other_threads_reaches_the_caller_and_l
 }
 
 #[test]
-#[ignore = "plan 080: a waiting task leaves its thread (step 3)"]
 fn a_task_that_waits_for_a_task_on_another_thread_lets_its_thread_run_the_jobs_queued_meanwhile() {
     let _s = serial();
     // On 2 threads: the pool's thread takes `long`, the entry runs `waits` nested in its
