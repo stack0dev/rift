@@ -2447,14 +2447,15 @@ impl<'w, 'h> Machine<'w, 'h> {
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
+                Op::Spawn { func, argc } if self.parallel => {
+                    self.cur.pc = pc;
+                    check!(self.spawn_job(func, argc));
+                    pc = self.cur.pc;
+                }
                 Op::Spawn { func, argc } => {
                     self.cur.pc = pc;
-                    if self.parallel {
-                        check!(self.spawn_job(func, argc));
-                    } else {
-                        check!(self.call(func, argc));
-                        self.spawns.push(self.frames.len());
-                    }
+                    check!(self.call(func, argc));
+                    self.spawns.push(self.frames.len());
                     pc = self.cur.pc;
                     code = &self.cur.chunk.code;
                 }
@@ -2470,13 +2471,18 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Op::Wait => {
                     self.cur.pc = pc;
                     check!(self.count_step());
-                    if let Err(f) = self.wait() {
-                        fail!(f.message, f.inner);
-                    }
-                    // A wait that runs a job here goes on at the job's first instruction.
-                    if self.parallel {
-                        pc = self.cur.pc;
-                        code = &self.cur.chunk.code;
+                    match self.wait() {
+                        Ok(false) => {}
+                        // A wait that runs a job here goes on at the job's first
+                        // instruction.
+                        Ok(true) => {
+                            if let Err(f) = self.wait_pending() {
+                                fail!(f.message, f.inner);
+                            }
+                            pc = self.cur.pc;
+                            code = &self.cur.chunk.code;
+                        }
+                        Err(task) => fail!(String::new(), Some(task)),
                     }
                 }
                 Op::Return => {
@@ -2566,11 +2572,11 @@ impl<'w, 'h> Machine<'w, 'h> {
         }
     }
 
-    /// `Op::Wait`: the result of the task on top, or its call stack when its call stopped
-    /// with a run-time error. On a run with more than one thread, a task that has not
-    /// started runs here first (`wait_pending`).
+    /// `Op::Wait`: the result of the task on top in its place, or the call stack of the
+    /// task when its call stopped with a run-time error. `Ok(true)` when the task has not
+    /// finished, on a run with more than one thread: it stays on top for `wait_pending`.
     #[inline(always)]
-    fn wait(&mut self) -> Result<(), Failure> {
+    fn wait(&mut self) -> Result<bool, Box<Trap>> {
         let v = self.pop();
         let Value::Task(task) = &v else {
             panic!("waited for {v:?}, which is not a task; the checker should prevent this");
@@ -2579,15 +2585,12 @@ impl<'w, 'h> Machine<'w, 'h> {
             Some(Outcome::Done(result)) => {
                 let result = result.clone();
                 self.push(result);
-                Ok(())
+                Ok(false)
             }
-            Some(Outcome::Failed(trap)) => Err(Failure {
-                message: String::new(),
-                inner: Some(trap.clone()),
-            }),
+            Some(Outcome::Failed(trap)) => Err(trap.clone()),
             None => {
                 self.push(v);
-                self.wait_pending()
+                Ok(true)
             }
         }
     }
@@ -2619,7 +2622,16 @@ impl<'w, 'h> Machine<'w, 'h> {
                 inner: None,
             });
         }
-        self.wait()
+        match self.wait() {
+            Ok(pending) => {
+                debug_assert!(!pending, "`wait_running` waited until the task finished");
+                Ok(())
+            }
+            Err(trap) => Err(Failure {
+                message: String::new(),
+                inner: Some(trap),
+            }),
+        }
     }
 
     /// Starts the call of `job`, the job of `task`, in frames above the frame that waits,
