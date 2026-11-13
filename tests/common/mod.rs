@@ -420,6 +420,8 @@ pub fn assert_every_function_of_t_lowers(ws: &Workspace, what: &str) {
 /// must print the same output, end the same way with the same error message and frames,
 /// and count the same steps.
 pub mod modes {
+    use std::collections::BTreeMap;
+
     use super::{build, diags_of, numbers};
     use rift::check::SymbolId;
     use rift::host::LiveHost;
@@ -435,12 +437,14 @@ pub mod modes {
         pub omitted: usize,
     }
 
-    /// What a program printed, how it ended, and how many steps it counted.
+    /// What a program printed, how it ended, how many steps it counted, and the effects of
+    /// each task, by its id (`""` for the entry), in the order the task made them.
     #[derive(Debug, PartialEq)]
     pub struct Outcome {
         pub output: String,
         pub result: Result<String, Failure>,
         pub steps: u64,
+        pub tasks: BTreeMap<String, Vec<String>>,
     }
 
     /// The two modes a check compares. `new` is the mode under test.
@@ -501,13 +505,18 @@ pub mod modes {
         tasks: usize,
     ) -> (Outcome, Stats) {
         let mut out = Vec::new();
-        let mut host = LiveHost::new(&mut out, false);
+        let mut host = LiveHost::new(&mut out, true);
         let limits = Limits {
             max_steps,
             native,
             tasks,
         };
         let (result, stats) = vm::run_with_stats(ws, entry, args, &mut host, limits);
+        let mut by_task: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for e in host.recorded.take().unwrap_or_default() {
+            let shown = format!("{}({:?}) -> {:?}", e.effect, e.args, e.result);
+            by_task.entry(e.task.to_string()).or_default().push(shown);
+        }
         drop(host);
         let result = match result {
             Ok(v) => Ok(format!("{v:?}")),
@@ -517,6 +526,7 @@ pub mod modes {
             output: String::from_utf8(out).unwrap(),
             result,
             steps: stats.steps,
+            tasks: by_task,
         };
         (outcome, stats)
     }
@@ -528,8 +538,9 @@ pub mod modes {
 
     /// Checks that `many`, a run on more than one thread, agrees with `one`, the same run
     /// on one thread: both stop with the step limit, or both end with the same result,
-    /// count the same steps, and print the same lines, in any order. A run-time error,
-    /// also the entry's, does not stop the tasks spawned before it, as on one thread.
+    /// count the same steps, print the same lines, in any order, and make the same effects
+    /// in each task, in the same order with the same results. A run-time error, also the
+    /// entry's, does not stop the tasks spawned before it, on any thread count.
     pub fn assert_parallel_agrees(one: &Outcome, many: &Outcome, what: &str) {
         if by_step_limit(one) {
             assert!(
@@ -546,6 +557,10 @@ pub mod modes {
         a.sort_unstable();
         b.sort_unstable();
         assert_eq!(a, b, "the lines printed differ: {what}");
+        assert_eq!(
+            one.tasks, many.tasks,
+            "the effects of a task differ: {what}"
+        );
     }
 
     /// Runs `entry` with `args` in `native` mode on 2 and on 8 threads and checks that

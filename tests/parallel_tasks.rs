@@ -903,6 +903,48 @@ fn a_chain_of_tasks_that_each_wait_for_the_next_gives_the_result_of_one_thread_a
     }
 }
 
+/// A chain of tasks that each spawn the next and wait for it, `depth` deep below the
+/// entry's own task.
+fn spawned_chain(depth: u32) -> String {
+    program(&format!(
+        "function chain(n: I64) -> I64 {{
+  if n == 0 {{
+    return 0
+  }}
+  const next = spawn chain(n - 1)
+  return wait<I64>(next) + 1
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const t = spawn chain({depth})
+  print(text_of_int(wait<I64>(t)))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_chain_of_waits_reaches_the_nesting_limit_at_one_depth_in_every_mode_and_thread_count() {
+    let _s = serial();
+    // A job counts its calls from its `spawn`, wherever a `wait` runs it: 99,998 levels
+    // fit under the limit of 100,000 nested calls with `main` and the first `chain`.
+    let ws = workspace(&[("t.rift", &spawned_chain(99_998))]);
+    let o = agree(&ws, None, "a chain at the nesting limit");
+    assert_eq!(o.output, "99998\n");
+    // One level more stops every mode on every thread count with the same error and the
+    // same frames (`agree` compares them).
+    let ws = workspace(&[("t.rift", &spawned_chain(99_999))]);
+    let o = agree(&ws, None, "a chain one past the nesting limit");
+    assert_eq!(message(&o), "stack overflow: more than 100000 nested calls");
+    let Err(f) = &o.result else {
+        unreachable!("the run stops")
+    };
+    assert_eq!(f.frames[0].0, "t.chain");
+    assert_eq!(f.frames.last().unwrap().0, "t.main");
+}
+
 /// A chain like `chain`, whose function keeps `locals` texts across its `wait`: each
 /// frame holds that many owned values, several KB for a few hundred.
 fn wide_chain(depth: u32, locals: u32) -> String {

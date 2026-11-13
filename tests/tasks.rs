@@ -874,3 +874,175 @@ fn a_trace_with_a_bad_task_id_is_refused() {
         assert!(e.starts_with("trace line 2: a bad `task`"), "{bad}: {e}");
     }
 }
+
+// Plan 081: one thread is a pool of one. A `spawn` puts the task's job on the queue and
+// goes on; a `wait` for a job that has not started runs it; the jobs nobody waited for
+// run after the entry returns, the oldest first.
+
+const SAY: &str = "function say(text: Text) -> I64
+effects { io }
+{
+  print(text)
+  return 1
+}
+";
+
+#[test]
+#[ignore = "plan 081: on one thread a task runs at its `wait`, not at its `spawn`"]
+fn on_one_thread_a_task_runs_at_its_wait_so_main_prints_first_then_the_task_waited_first() {
+    let src = program(&format!(
+        "{SAY}
+function main() -> Unit
+effects {{ io }}
+{{
+  const a = spawn say(\"A\")
+  const b = spawn say(\"B\")
+  print(\"main\")
+  const n = wait<I64>(b)
+  const m = wait<I64>(a)
+  print(text_of_int(n + m))
+}}
+"
+    ));
+    assert_eq!(output(&src), "main\nB\nA\n2\n");
+}
+
+#[test]
+#[ignore = "plan 081: on one thread a task runs at its `wait`, not at its `spawn`"]
+fn on_one_thread_tasks_nobody_waits_for_run_after_the_entry_returns_the_oldest_first() {
+    let src = program(&format!(
+        "{SAY}
+function fan(text: Text) -> I64
+effects {{ io }}
+{{
+  const t = spawn say(text + \".1\")
+  print(text)
+  return 1
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const a = spawn say(\"A\")
+  const b = spawn fan(\"B\")
+  const c = spawn say(\"C\")
+  const d = spawn say(\"D\")
+  print(text_of_int(wait<I64>(d)))
+  if list_length<Task<I64>>([a, b, c]) == 3 {{
+    print(\"main\")
+  }}
+}}
+"
+    ));
+    // Task 4 runs at its `wait`. Then tasks 1, 2, and 3 run in the order of their spawns,
+    // and task 2.1, which task 2 spawned while it ran, after them.
+    assert_eq!(output(&src), "D\n1\nmain\nA\nB\nC\nB.1\n");
+}
+
+/// Tasks that spawn tasks, are waited for in another order than they were spawned or not
+/// at all, and print and read a file.
+const MIXED_EFFECTS: &str = "function both(a: Text, b: Text) -> I64
+effects { io }
+{
+  const t = spawn say(a)
+  const u = spawn say(b + \"!\")
+  print(b)
+  return wait<I64>(u) + wait<I64>(t)
+}
+
+function read(path: Text) -> Text
+effects { fs }
+{
+  match file_read(path) {
+    Ok(t) => {
+      return t
+    }
+    Err(e) => {
+      return \"error\"
+    }
+  }
+}
+
+function main() -> Unit
+effects { io, fs }
+{
+  print(\"start\")
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 20) {
+    tasks = list_push<Task<I64>>(tasks, spawn both(\"a\" + text_of_int(k), \"b\" + text_of_int(k)))
+  }
+  const f = spawn read(\"/no/such/file/for/rift\")
+  const lost = spawn say(\"never waited\")
+  var s = 0
+  var i = list_length<Task<I64>>(tasks) - 1
+  while i >= 0 {
+    if i % 3 == 0 {
+      s = s + wait<I64>(tasks[i])
+    }
+    i = i - 1
+  }
+  print(wait<Text>(f))
+  print(text_of_int(s))
+  if list_length<Task<I64>>([lost]) == 1 {
+    print(\"end\")
+  }
+}
+";
+
+/// Records a run of `main` of `ws` in `mode` on one thread: the trace text, the output,
+/// and the steps.
+fn recorded_run(ws: &Workspace, mode: Native) -> (String, String, u64) {
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, true);
+    let entry = vm::find_entry(ws, None).unwrap();
+    let limits = vm::Limits {
+        max_steps: None,
+        native: mode,
+        tasks: 1,
+    };
+    let (result, stats) = vm::run_with_stats(ws, entry, Vec::new(), &mut host, limits);
+    assert!(result.is_ok(), "{mode:?}: {result:?}");
+    let trace = Trace {
+        entry: "t.main".into(),
+        program: "p".into(),
+        entries: host.recorded.take().unwrap(),
+        returned: None,
+    };
+    drop(host);
+    (
+        write_trace(&trace),
+        String::from_utf8(out).unwrap(),
+        stats.steps,
+    )
+}
+
+#[test]
+#[ignore = "plan 081: on one thread a task runs at its `wait`, not at its `spawn`"]
+fn on_one_thread_fifty_runs_give_byte_equal_output_traces_and_steps_in_every_mode() {
+    let src = program(&format!("{SAY}\n{MIXED_EFFECTS}"));
+    let ws = workspace(&[("t.rift", &src)]);
+    let first = recorded_run(&ws, Native::Off);
+    // The entry waits for task 19 first, which waits for its second task first.
+    assert!(
+        first.1.starts_with("start\nb18\nb18!\na18\nb15\n"),
+        "{}",
+        first.1
+    );
+    assert!(
+        first.1.contains("\nerror\n14\nend\nb1\nb1!\na1\n"),
+        "{}",
+        first.1
+    );
+    assert!(
+        first.1.ends_with("\nb19\nb19!\na19\nnever waited\n"),
+        "{}",
+        first.1
+    );
+    for mode in MODES {
+        for k in 0..50 {
+            assert_eq!(recorded_run(&ws, mode), first, "{mode:?}, run {k}");
+        }
+    }
+    // The tasks on 2 and 8 threads make the same effects, each in its own order.
+    agree_in_every_mode(&src);
+}
