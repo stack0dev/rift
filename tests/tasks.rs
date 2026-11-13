@@ -682,6 +682,7 @@ fn record(ws: &Workspace, mode: Native) -> (String, Vec<u8>) {
         entry: "t.main".into(),
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
+        waiting: false,
         returned: None,
     };
     drop(host);
@@ -1013,6 +1014,7 @@ fn recorded_run(ws: &Workspace, mode: Native) -> (String, String, u64) {
         entry: "t.main".into(),
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
+        waiting: false,
         returned: None,
     };
     drop(host);

@@ -115,6 +115,10 @@ pub struct Trace {
     /// What the entry returned, when the run ended normally. `None` for a run that
     /// stopped with a run-time error, and for a trace recorded before this was kept.
     pub returned: Option<Returned>,
+    /// The run stopped because every task waited and none could go on. A replay of
+    /// such a run stops the same way; any other replay in which every task waits
+    /// diverged.
+    pub waiting: bool,
 }
 
 /// Performs real effects. Optionally records each one.
@@ -783,6 +787,9 @@ pub fn write_trace(trace: &Trace) -> String {
     if let Some(returned) = &trace.returned {
         header.push(("returned".into(), returned.to_json()));
     }
+    if trace.waiting {
+        header.push(("waiting".into(), Json::Bool(true)));
+    }
     let header = Json::Object(header);
     let mut out = format!("{header}\n");
     for e in &trace.entries {
@@ -826,6 +833,11 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
             .get("returned")
             .map(Returned::from_json)
             .transpose()?,
+        waiting: match header.get("waiting") {
+            None => false,
+            Some(Json::Bool(b)) => *b,
+            Some(other) => return Err(format!("the trace header has a bad `waiting`: {other}")),
+        },
     };
     for (i, line) in lines.enumerate() {
         let j = json::parse(line).map_err(|e| format!("trace line {}: {e}", i + 2))?;

@@ -372,6 +372,7 @@ fn record_traced(mode: Native) -> (String, String) {
         entry: "t.main".into(),
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
+        waiting: false,
         returned: None,
     };
     drop(host);

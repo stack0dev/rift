@@ -2506,6 +2506,7 @@ effects { io, env, fs }
             entry: "t.main".into(),
             program: "p".into(),
             entries: host.recorded.take().unwrap(),
+            waiting: false,
             returned: None,
         };
         drop(host);
@@ -2574,6 +2575,7 @@ effects { io, clock, random }
                 entry: "t.main".into(),
                 program: "p".into(),
                 entries: host.recorded.take().unwrap(),
+                waiting: false,
                 returned: None,
             };
             drop(host);

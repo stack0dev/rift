@@ -1161,6 +1161,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
                     program: ws.program_hash(),
                     entries,
                     returned: result.as_ref().ok().map(Returned::of_value),
+                    waiting: result.as_ref().is_err_and(|t| !t.waiting.is_empty()),
                 };
                 recorded = Some(write_trace(&trace));
             }

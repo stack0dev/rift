@@ -168,6 +168,7 @@ fn invalid_grammar_is_rejected_without_panics() {
 #[test]
 fn strict_reader_accepts_written_traces() {
     let trace = Trace {
+        waiting: false,
         returned: None,
         entry: "t.main".into(),
         program: "review".into(),

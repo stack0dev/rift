@@ -207,6 +207,7 @@ fn record(ws: &Workspace, native: Native) -> (String, Vec<u8>) {
         entry: "t.main".into(),
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
+        waiting: false,
         returned: result.as_ref().ok().map(Returned::of_value),
     };
     drop(host);

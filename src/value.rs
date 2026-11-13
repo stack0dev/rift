@@ -1582,6 +1582,7 @@ mod tests {
             frames: vec![(1, crate::span::Span::new(0, 3)); 3],
             omitted: 0,
             spawns: vec![2],
+            waiting: Vec::new(),
         };
         let task = Task::failed(trap.clone());
         let held = task.clone();

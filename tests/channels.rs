@@ -1,0 +1,1015 @@
+//! Channels (plan 082): `channel<T>(capacity)` makes a channel that holds up to `capacity`
+//! values, `send<T>(c, v)` puts a value at its end and waits while it is full,
+//! `receive<T>(c)` takes the first value and waits while it is empty and open, and gives
+//! `None` once it is closed and empty, and `close<T>(c)` closes it. A task that waits in
+//! `send`, `receive`, or `wait` leaves its thread in every mode and on every thread count.
+//!
+//! Each program runs in the `off`, `tir`, and `typed` modes on 1, 2, and 8 threads. On one
+//! thread the run is one order fixed by the program, so the modes print the same output
+//! and count the same steps. On more threads each run gives the result and the steps of
+//! one thread. A recording on 8 threads replays on 1 and on 8 threads to the output of
+//! the recorded run.
+//!
+//! The tests count the live allocations and the stacks of the whole process, so each
+//! takes `SERIAL` for its whole run.
+
+mod common;
+#[path = "common/counting.rs"]
+mod counting;
+
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use common::codes;
+use common::modes::*;
+use counting::all_live;
+use rift::host::{Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use rift::store::Workspace;
+use rift::value::Value;
+use rift::vm::{self, Limits, Native, Trap};
+
+const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
+const TASKS: [usize; 3] = [1, 2, 8];
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Holds the other tests of this file back while it lives.
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn limits(native: Native, max_steps: Option<u64>, tasks: usize) -> Limits {
+    Limits {
+        max_steps,
+        native,
+        tasks,
+    }
+}
+
+/// Runs `main` of `ws` in every mode on 1, 2, and 8 threads. The runs on one thread must
+/// be the same in every mode; each run on more threads must agree with them
+/// (`assert_parallel_agrees`). Returns the outcome on one thread.
+fn agree_ws(ws: &Workspace, max_steps: Option<u64>, what: &str) -> Outcome {
+    let main = vm::find_entry(ws, None).expect("the program has a main");
+    let (one, _) = run_entry(ws, main, Vec::new(), Native::Off, max_steps);
+    for mode in MODES {
+        let (o, _) = run_entry(ws, main, Vec::new(), mode, max_steps);
+        assert_eq!(one, o, "{mode:?} on one thread differs from off: {what}");
+        for tasks in [2, 8] {
+            let (many, _) = run_entry_tasks(ws, main, Vec::new(), mode, max_steps, tasks);
+            let what = format!("{mode:?} on {tasks} threads: {what}");
+            assert_parallel_agrees(&one, &many, &what);
+        }
+    }
+    one
+}
+
+fn agree_src(src: &str) -> Outcome {
+    let ws = workspace(&[("t.rift", src)]);
+    agree_ws(&ws, None, src)
+}
+
+/// What `main` of `src` prints on every thread count and in every mode, when it ends
+/// normally.
+fn output(src: &str) -> String {
+    let o = agree_src(src);
+    assert_eq!(o.result, Ok("Unit".into()), "{src}\n{}", o.output);
+    o.output
+}
+
+/// The line and column of byte `at` of the first `needle` in `src`, both from 1.
+fn position(src: &str, needle: &str, at: usize) -> (u32, u32) {
+    let start = src
+        .find(needle)
+        .unwrap_or_else(|| panic!("no `{needle}` in the program"))
+        + at;
+    let before = &src[..start];
+    let line = before.matches('\n').count() as u32 + 1;
+    let col = (before.len() - before.rfind('\n').map_or(0, |i| i + 1)) as u32 + 1;
+    (line, col)
+}
+
+const PRODUCE: &str = "function produce(c: Channel<I64>, n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    send<I64>(c, i)
+    i = i + 1
+  }
+  close<I64>(c)
+  return n
+}
+";
+
+/// One producer, one consumer (`main`), `n` values through a channel of `capacity`.
+fn one_to_one(capacity: i64, n: i64) -> String {
+    program(&format!(
+        "{PRODUCE}
+function main() -> Unit
+effects {{ io }}
+{{
+  const c = channel<I64>({capacity})
+  const p = spawn produce(c, {n})
+  var count = 0
+  var sum = 0
+  var in_order = true
+  var going = true
+  while going {{
+    match receive<I64>(c) {{
+      Some(v) => {{
+        if v != count {{
+          in_order = false
+        }}
+        sum = sum + v
+        count = count + 1
+      }}
+      None => {{
+        going = false
+      }}
+    }}
+  }}
+  const order = if in_order {{ \"in order\" }} else {{ \"out of order\" }}
+  print(text_of_int(count) + \" \" + text_of_int(sum) + \" \" + order)
+  print(text_of_int(wait<I64>(p)))
+}}
+"
+    ))
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn one_producer_and_one_consumer_pass_ten_thousand_values_in_order() {
+    let _s = serial();
+    for capacity in [1, 16] {
+        let src = one_to_one(capacity, 10_000);
+        assert_eq!(
+            output(&src),
+            "10000 49995000 in order\n10000\n",
+            "capacity {capacity}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn eight_producers_and_eight_consumers_pass_every_value_exactly_once() {
+    let _s = serial();
+    let src = program(
+        "function produce(c: Channel<I64>, p: I64, n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    send<I64>(c, p * 1000000 + i)
+    i = i + 1
+  }
+  return n
+}
+
+function consume(c: Channel<I64>) -> List<I64> {
+  // A count per producer, then the sum of the values.
+  var counts: List<I64> = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+  var going = true
+  while going {
+    match receive<I64>(c) {
+      Some(v) => {
+        const p = v / 1000000
+        counts = list_set<I64>(counts, p, counts[p] + 1)
+        counts = list_set<I64>(counts, 8, counts[8] + v)
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return counts
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(64)
+  var producers: List<Task<I64>> = []
+  var consumers: List<Task<List<I64>>> = []
+  for p in list_range(0, 8) {
+    producers = list_push<Task<I64>>(producers, spawn produce(c, p, 12500))
+    consumers = list_push<Task<List<I64>>>(consumers, spawn consume(c))
+  }
+  var sent = 0
+  for t in producers {
+    sent = sent + wait<I64>(t)
+  }
+  close<I64>(c)
+  var totals: List<I64> = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for t in consumers {
+    const counts = wait<List<I64>>(t)
+    for i in list_range(0, 9) {
+      totals = list_set<I64>(totals, i, totals[i] + counts[i])
+    }
+  }
+  var shown: List<Text> = []
+  for x in totals {
+    shown = list_push<Text>(shown, text_of_int(x))
+  }
+  print(text_of_int(sent))
+  print(text_join(shown, \",\"))
+}
+",
+    );
+    // Producer p sends p * 1000000 + i for i below 12500: its values sum to
+    // 12500 * p * 1000000 + 12500 * 12499 / 2.
+    let sum: i64 = (0..8)
+        .map(|p| 12_500 * p * 1_000_000 + 12_500 * 12_499 / 2)
+        .sum();
+    let counts = vec!["12500"; 8].join(",");
+    assert_eq!(output(&src), format!("100000\n{counts},{sum}\n"));
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_pipeline_of_five_stages_each_with_its_own_channel_passes_every_value() {
+    let _s = serial();
+    let src = program(
+        "function feed(c: Channel<I64>, n: I64) -> I64 {
+  for i in list_range(1, n + 1) {
+    send<I64>(c, i)
+  }
+  close<I64>(c)
+  return n
+}
+
+function stage(from: Channel<I64>, to: Channel<I64>, k: I64) -> I64 {
+  var passed = 0
+  var going = true
+  while going {
+    match receive<I64>(from) {
+      Some(v) => {
+        send<I64>(to, v * 2 + k)
+        passed = passed + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  close<I64>(to)
+  return passed
+}
+
+function main() -> Unit
+effects { io }
+{
+  var chans: List<Channel<I64>> = []
+  for _ in list_range(0, 6) {
+    chans = list_push<Channel<I64>>(chans, channel<I64>(4))
+  }
+  const f = spawn feed(chans[0], 1000)
+  var stages: List<Task<I64>> = []
+  for k in list_range(0, 5) {
+    stages = list_push<Task<I64>>(stages, spawn stage(chans[k], chans[k + 1], k))
+  }
+  var sum = 0
+  var count = 0
+  var going = true
+  while going {
+    match receive<I64>(chans[5]) {
+      Some(v) => {
+        sum = sum + v
+        count = count + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  var passed = 0
+  for t in stages {
+    passed = passed + wait<I64>(t)
+  }
+  print(text_of_int(wait<I64>(f)) + \" \" + text_of_int(count) + \" \" + text_of_int(sum))
+  print(text_of_int(passed))
+}
+",
+    );
+    // Each stage maps v to 2v + k: five stages map v to 32v + (16*0 + 8*1 + 4*2 + 2*3 + 4).
+    let sum: i64 = (1..=1000).map(|v| 32 * v + 26).sum();
+    assert_eq!(output(&src), format!("1000 1000 {sum}\n5000\n"));
+}
+
+const POOL: &str = "function worker(jobs: Channel<I64>) -> I64 {
+  var done = 0
+  var going = true
+  while going {
+    match receive<I64>(jobs) {
+      Some(_) => {
+        done = done + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return done
+}
+
+function main() -> Unit
+effects { io }
+{
+  const jobs = channel<I64>(16)
+  var workers: List<Task<I64>> = []
+  for _ in list_range(0, 8) {
+    workers = list_push<Task<I64>>(workers, spawn worker(jobs))
+  }
+  for j in list_range(0, 1000) {
+    send<I64>(jobs, j)
+  }
+  close<I64>(jobs)
+  var total = 0
+  for w in workers {
+    total = total + wait<I64>(w)
+  }
+  print(text_of_int(total))
+}
+";
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_worker_pool_of_eight_does_a_thousand_jobs() {
+    let _s = serial();
+    assert_eq!(output(&program(POOL)), "1000\n");
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_closed_channel_gives_the_values_sent_before_the_close_and_then_none() {
+    let _s = serial();
+    let src = program(
+        "function show(o: Option<I64>) -> Text {
+  return match o {
+    Some(v) => text_of_int(v)
+    None => \"none\"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(4)
+  send<I64>(c, 1)
+  send<I64>(c, 2)
+  close<I64>(c)
+  print(show(receive<I64>(c)))
+  print(show(receive<I64>(c)))
+  print(show(receive<I64>(c)))
+  print(show(receive<I64>(c)))
+}
+",
+    );
+    assert_eq!(output(&src), "1\n2\nnone\nnone\n");
+}
+
+/// The message and the position of the innermost frame of the error that stops `main` of
+/// `src`, the same in every mode and on every thread count.
+fn error_at(src: &str) -> (String, Option<(u32, u32)>) {
+    let o = agree_src(src);
+    let f = o.result.expect_err("the program stops");
+    (f.message, f.frames[0].1)
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_send_on_a_closed_channel_a_send_that_waits_when_the_channel_closes_and_a_second_close_stop_the_program()
+ {
+    let _s = serial();
+    let after = program(
+        "function main() -> Unit {
+  const c = channel<I64>(2)
+  close<I64>(c)
+  send<I64>(c, 1)
+}
+",
+    );
+    assert_eq!(
+        error_at(&after),
+        (
+            "send to a closed channel".to_string(),
+            Some(position(&after, "send<I64>(c, 1)", 0))
+        )
+    );
+    let waiting = program(
+        "function closer(c: Channel<I64>) -> I64 {
+  close<I64>(c)
+  return 0
+}
+
+function main() -> Unit {
+  const c = channel<I64>(1)
+  send<I64>(c, 1)
+  const t = spawn closer(c)
+  send<I64>(c, 2)
+  const _ = wait<I64>(t)
+}
+",
+    );
+    assert_eq!(
+        error_at(&waiting),
+        (
+            "send to a closed channel".to_string(),
+            Some(position(&waiting, "send<I64>(c, 2)", 0))
+        )
+    );
+    let twice = program(
+        "function main() -> Unit {
+  const c = channel<I64>(1)
+  close<I64>(c)
+  close<I64>(c)
+}
+",
+    );
+    assert_eq!(
+        error_at(&twice),
+        (
+            "close of a channel that is closed".to_string(),
+            Some(position(&twice, "close<I64>(c)\n}", 0))
+        )
+    );
+    for (n, written) in [
+        (0, "list_length<I64>([])"),
+        (-1, "list_length<I64>([]) - 1"),
+    ] {
+        let src = program(&format!(
+            "function main() -> Unit {{
+  const c = channel<I64>({written})
+  close<I64>(c)
+}}
+"
+        ));
+        assert_eq!(
+            error_at(&src),
+            (
+                format!("a channel needs a capacity of at least 1, not {n}"),
+                Some(position(&src, "channel<I64>(", 0))
+            )
+        );
+    }
+}
+
+/// Each task that waits when every task waits, as text: its id, what it waits for, and
+/// its frames, `spawn` lines marked.
+fn waiting(ws: &Workspace, trap: &Trap) -> Vec<String> {
+    trap.waiting
+        .iter()
+        .map(|w| {
+            let frames: Vec<String> = (w.trap.frames.iter().enumerate())
+                .map(|(i, &(id, span))| {
+                    let at = ws.locate_span(id, span).unwrap();
+                    let what = if w.trap.spawns.contains(&i) {
+                        "spawned at "
+                    } else {
+                        ""
+                    };
+                    format!("{what}{}:{}:{}", ws.qualified_name(id), at.line, at.col)
+                })
+                .collect();
+            format!("{} {} {}", w.task, w.waits, frames.join(" "))
+        })
+        .collect()
+}
+
+/// The error of `main` of `src` and its list of waiting tasks, which must be the same in
+/// every mode and on 1 and 8 threads.
+fn every_task_waits(src: &str) -> Vec<String> {
+    let ws = workspace(&[("t.rift", src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let mut seen: Option<Vec<String>> = None;
+    for mode in MODES {
+        for tasks in [1, 8] {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+            let trap = r.expect_err("every task waits");
+            assert_eq!(trap.message, "every task is waiting", "{mode:?} on {tasks}");
+            let list = waiting(&ws, &trap);
+            match &seen {
+                Some(s) => assert_eq!(&list, s, "{mode:?} on {tasks}"),
+                None => seen = Some(list),
+            }
+        }
+    }
+    seen.unwrap()
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_run_in_which_every_task_waits_stops_and_lists_each_waiting_task() {
+    let _s = serial();
+    let alone = program(
+        "function main() -> Unit {
+  const c = channel<I64>(1)
+  const _ = receive<I64>(c)
+}
+",
+    );
+    let (l, c) = position(&alone, "receive<I64>(c)", 0);
+    assert_eq!(
+        every_task_waits(&alone),
+        [format!(" receive t.main:{l}:{c}")]
+    );
+    let crossed = program(
+        "function swap(mine: Channel<I64>, other: Channel<I64>) -> I64 {
+  const got = receive<I64>(mine)
+  send<I64>(other, 1)
+  return 0
+}
+
+function main() -> Unit {
+  const a = channel<I64>(1)
+  const b = channel<I64>(1)
+  const x = spawn swap(a, b)
+  const y = spawn swap(b, a)
+}
+",
+    );
+    let (l, c) = position(&crossed, "receive<I64>(mine)", 0);
+    let (sl1, sc1) = position(&crossed, "spawn swap(a, b)", 10);
+    let (sl2, sc2) = position(&crossed, "spawn swap(b, a)", 10);
+    assert_eq!(
+        every_task_waits(&crossed),
+        [
+            format!("1 receive t.swap:{l}:{c} spawned at t.main:{sl1}:{sc1}"),
+            format!("2 receive t.swap:{l}:{c} spawned at t.main:{sl2}:{sc2}"),
+        ]
+    );
+    let left = program(
+        "function worker(c: Channel<I64>) -> I64 {
+  var n = 0
+  while n >= 0 {
+    const _ = receive<I64>(c)
+    n = n + 1
+  }
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(2)
+  const w = spawn worker(c)
+  send<I64>(c, 1)
+  print(\"main ends\")
+}
+",
+    );
+    let (l, c) = position(&left, "receive<I64>(c)", 0);
+    let (sl, sc) = position(&left, "spawn worker(c)", 10);
+    assert_eq!(
+        every_task_waits(&left),
+        [format!(
+            "1 receive t.worker:{l}:{c} spawned at t.main:{sl}:{sc}"
+        )]
+    );
+}
+
+/// Four producers each send their number 300 times; `main` prints each value as it gets
+/// it, so what it prints depends on which producer gets its value in first.
+const RACE: &str = "function produce(c: Channel<I64>, p: I64) -> I64 {
+  for _ in list_range(0, 300) {
+    send<I64>(c, p)
+  }
+  return p
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(2)
+  var ps: List<Task<I64>> = []
+  for p in list_range(0, 4) {
+    ps = list_push<Task<I64>>(ps, spawn produce(c, p))
+  }
+  var line = \"\"
+  for _ in list_range(0, 1200) {
+    match receive<I64>(c) {
+      Some(v) => {
+        line = line + text_of_int(v)
+      }
+      None => {
+        line = line + \"-\"
+      }
+    }
+    if text_length(line) == 60 {
+      print(line)
+      line = \"\"
+    }
+  }
+  for t in ps {
+    const _ = wait<I64>(t)
+  }
+}
+";
+
+/// Runs `main` of `ws` in `mode` on `tasks` threads with a recording host: the output,
+/// the trace, and the steps.
+fn record(ws: &Workspace, mode: Native, tasks: usize) -> (Vec<u8>, String, u64) {
+    let main = vm::find_entry(ws, None).unwrap();
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, true);
+    let (r, stats) = vm::run_with_stats(ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+    assert!(r.is_ok(), "{:?}", r.err().map(|t| t.message));
+    let trace = Trace {
+        entry: "t.main".into(),
+        program: "p".into(),
+        entries: host.recorded.take().unwrap(),
+        returned: Some(rift::host::Returned::Ok),
+        waiting: false,
+    };
+    drop(host);
+    (out, write_trace(&trace), stats.steps)
+}
+
+/// Replays `trace` of `ws` in `mode` on `tasks` threads: the output, or the error.
+fn replay_on(ws: &Workspace, mode: Native, tasks: usize, trace: &str) -> Result<Vec<u8>, String> {
+    let main = vm::find_entry(ws, None).unwrap();
+    let trace = read_trace(trace).unwrap();
+    let mut out = Vec::new();
+    let mut host = ReplayHost::new(&mut out, trace);
+    let r = vm::run(ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+    let diverged = host.divergence.is_some();
+    drop(host);
+    match r {
+        Ok(_) if !diverged => Ok(out),
+        Ok(_) => Err("the replay diverged".into()),
+        Err(t) => Err(t.message),
+    }
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn one_thread_gives_the_same_output_trace_and_steps_fifty_times() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(RACE))]);
+    for mode in MODES {
+        let first = record(&ws, mode, 1);
+        for _ in 0..50 {
+            assert_eq!(record(&ws, mode, 1), first, "{mode:?}");
+        }
+    }
+    let pool = workspace(&[("t.rift", &program(POOL))]);
+    for mode in MODES {
+        let first = record(&pool, mode, 1);
+        for _ in 0..50 {
+            assert_eq!(record(&pool, mode, 1), first, "{mode:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_recording_on_eight_threads_replays_on_one_and_on_eight_threads_to_its_output() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(RACE))]);
+    for mode in MODES {
+        let mut orders = BTreeSet::new();
+        for i in 0..100 {
+            let (out, trace, _) = record(&ws, mode, 8);
+            for tasks in [1, 8] {
+                let replayed = replay_on(&ws, mode, tasks, &trace);
+                assert_eq!(
+                    replayed.as_ref(),
+                    Ok(&out),
+                    "{mode:?}, recording {i}, on {tasks}"
+                );
+            }
+            orders.insert(out);
+        }
+        assert!(
+            orders.len() >= 2,
+            "{mode:?}: 100 recordings on 8 threads gave one order, so replay was not tested"
+        );
+    }
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_trace_with_another_number_for_a_receive_diverges_in_replay() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(RACE))]);
+    for mode in MODES {
+        let (_, trace, _) = record(&ws, mode, 8);
+        // The tenth receive of `main` claims to be the eleventh.
+        let mut seen = 0;
+        let edited: Vec<String> = (trace.lines())
+            .map(|line| {
+                if line.contains("\"op\":\"receive\"") && !line.contains("\"task\"") {
+                    seen += 1;
+                    if seen == 10 {
+                        return line.replace("\"n\":10", "\"n\":11");
+                    }
+                }
+                line.to_string()
+            })
+            .collect();
+        assert!(seen > 10, "{trace}");
+        let edited = edited.join("\n") + "\n";
+        assert_ne!(edited, trace);
+        for tasks in [1, 8] {
+            let r = replay_on(&ws, mode, tasks, &edited);
+            let e = r.expect_err("the replay diverges");
+            assert!(e.contains("replay diverged"), "{mode:?} on {tasks}: {e}");
+        }
+    }
+}
+
+/// Checks that `run` leaves no allocation behind: two runs more after two runs leave the
+/// process with no more live allocations than before them, within five pairs.
+fn no_growth(run: impl Fn(), what: &str) {
+    run();
+    run();
+    let mut last = all_live();
+    for _ in 0..5 {
+        run();
+        run();
+        let now = all_live();
+        if now <= last {
+            return;
+        }
+        last = now;
+    }
+    panic!("{what} leaks: the live allocations grew after each of five pairs of runs");
+}
+
+/// Checks that every stack the process mapped is unmapped but for the spares this thread
+/// keeps.
+fn every_stack_unmapped(what: &str) {
+    let live = || rift::native::Stack::mapped() - rift::native::Stack::unmapped();
+    for _ in 0..2000 {
+        if live() == rift::native::spare_stacks() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!(
+        "{what}: {} stacks mapped, {} of them spares of this thread",
+        live(),
+        rift::native::spare_stacks()
+    );
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn the_step_limit_while_tasks_wait_on_channels_stops_the_run_and_leaves_nothing() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(POOL))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let run = || {
+                let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(3_000), tasks);
+                assert!(by_step_limit(&o), "{mode:?} on {tasks}: {:?}", o.result);
+            };
+            no_growth(run, &format!("{mode:?} on {tasks} at the step limit"));
+            every_stack_unmapped("the step limit while tasks wait");
+        }
+    }
+}
+
+/// A host that panics at every effect.
+struct Panics;
+
+impl Host for Panics {
+    fn effect(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        name: &str,
+        _args: &[Value],
+    ) -> Result<Value, String> {
+        panic!("the host cannot perform {name}");
+    }
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_panic_while_tasks_wait_on_channels_reaches_the_caller_and_leaves_nothing() {
+    let _s = serial();
+    // Main prints after it sent the jobs, while the workers wait for more.
+    let src = program(&POOL.replace(
+        "  close<I64>(jobs)\n",
+        "  print(\"sent\")\n  close<I64>(jobs)\n",
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let panic_once = || {
+                let r = catch_unwind(AssertUnwindSafe(|| {
+                    vm::run(
+                        &ws,
+                        main,
+                        Vec::new(),
+                        &mut Panics,
+                        limits(mode, None, tasks),
+                    )
+                }));
+                let payload = r.expect_err("the run panics");
+                let message = payload.downcast::<String>().map(|m| *m).unwrap_or_default();
+                assert_eq!(
+                    message, "the host cannot perform print",
+                    "{mode:?} on {tasks}"
+                );
+            };
+            no_growth(panic_once, &format!("{mode:?} on {tasks} after a panic"));
+            every_stack_unmapped("a panic while tasks wait");
+        }
+    }
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_channel_dropped_with_values_in_it_frees_them() {
+    let _s = serial();
+    let src = program(
+        "function fill(n: I64) -> I64 {
+  const c = channel<List<Text>>(n)
+  for i in list_range(0, n) {
+    send<List<Text>>(c, [text_of_int(i), \"x\"])
+  }
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(fill(100)))
+}
+",
+    );
+    assert_eq!(output(&src), "100\n");
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let run = || {
+                run_entry_tasks(&ws, main, Vec::new(), mode, None, tasks);
+            };
+            no_growth(run, &format!("{mode:?} on {tasks}"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_channel_of_tasks_and_a_channel_of_channels_carry_their_values() {
+    let _s = serial();
+    let src = program(
+        "function square(n: I64) -> I64 {
+  return n * n
+}
+
+function waiter(c: Channel<Task<I64>>) -> I64 {
+  var s = 0
+  var going = true
+  while going {
+    match receive<Task<I64>>(c) {
+      Some(t) => {
+        s = s + wait<I64>(t)
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return s
+}
+
+function answer(cc: Channel<Channel<I64>>) -> I64 {
+  var n = 0
+  var going = true
+  while going {
+    match receive<Channel<I64>>(cc) {
+      Some(reply) => {
+        send<I64>(reply, n)
+        n = n + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  const tasks = channel<Task<I64>>(2)
+  const w = spawn waiter(tasks)
+  for i in list_range(0, 10) {
+    send<Task<I64>>(tasks, spawn square(i))
+  }
+  close<Task<I64>>(tasks)
+  print(text_of_int(wait<I64>(w)))
+  const requests = channel<Channel<I64>>(1)
+  const a = spawn answer(requests)
+  var got: List<Text> = []
+  for _ in list_range(0, 3) {
+    const reply = channel<I64>(1)
+    send<Channel<I64>>(requests, reply)
+    match receive<I64>(reply) {
+      Some(v) => {
+        got = list_push<Text>(got, text_of_int(v))
+      }
+      None => {
+        got = list_push<Text>(got, \"none\")
+      }
+    }
+  }
+  close<Channel<I64>>(requests)
+  print(text_join(got, \",\") + \" \" + text_of_int(wait<I64>(a)))
+}
+",
+    );
+    assert_eq!(output(&src), "285\n0,1,2 3\n");
+}
+
+/// The code of each diagnostic of `body` in module `t`, with the lints.
+fn all_codes(body: &str) -> Vec<&'static str> {
+    codes(&program(body))
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_channel_type_is_refused_where_a_task_would_be() {
+    let refused = [
+        "function f() -> Channel<I64> {\n  return channel<I64>(1)\n}\n",
+        "type R = record {\n  c: Channel<I64>\n}\n",
+        "type U = union {\n  Has(Channel<I64>)\n}\n",
+        "function f(m: Map<Text, Channel<I64>>) -> I64 {\n  return 0\n}\n",
+        "function f(o: Option<Channel<I64>>) -> I64 {\n  return 0\n}\n",
+        "function f(l: List<List<Channel<I64>>>) -> I64 {\n  return 0\n}\n",
+        "function f() -> I64 {\n  const c = channel<I64>(1)\n  const g = fn() -> Unit {\n    close<I64>(c)\n  }\n  return 0\n}\n",
+        "function f(c: Channel<List<Channel<I64>>>) -> I64 {\n  return 0\n}\n",
+    ];
+    for body in refused {
+        let found = all_codes(body);
+        assert!(found.contains(&"CHN001"), "{body}: {found:?}");
+    }
+    let allowed = "function f(c: Channel<I64>, cs: List<Channel<I64>>, t: Channel<Task<I64>>, cc: Channel<Channel<I64>>) -> I64 {
+  var all: List<Channel<I64>> = list_push<Channel<I64>>(cs, c)
+  send<Channel<I64>>(cc, all[0])
+  close<Task<I64>>(t)
+  return list_length<Channel<I64>>(all)
+}
+";
+    assert_eq!(all_codes(allowed), Vec::<&str>::new());
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_channel_with_a_literal_capacity_below_one_is_refused() {
+    for capacity in ["0", "-1", "-20"] {
+        let body = format!(
+            "function f() -> I64 {{\n  const c = channel<I64>({capacity})\n  close<I64>(c)\n  return 0\n}}\n"
+        );
+        assert_eq!(all_codes(&body), ["CHN002"], "{capacity}");
+    }
+    let body = "function f(n: I64) -> I64 {\n  const c = channel<I64>(1)\n  const d = channel<I64>(n)\n  close<I64>(c)\n  close<I64>(d)\n  return 0\n}\n";
+    assert_eq!(all_codes(body), Vec::<&str>::new());
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn a_channel_cannot_be_compared_ordered_or_a_map_key() {
+    let compared = "function f(a: Channel<I64>, b: Channel<I64>) -> Bool {\n  return a == b\n}\n";
+    assert_eq!(all_codes(compared), ["TYP008"]);
+    let sorted = "function f(cs: List<Channel<I64>>) -> List<Channel<I64>> {\n  return list_sort<Channel<I64>>(cs)\n}\n";
+    assert!(all_codes(sorted).contains(&"TYP014"));
+    let key = "function f(m: Map<Channel<I64>, I64>) -> I64 {\n  return 0\n}\n";
+    assert!(all_codes(key).contains(&"TYP013"));
+    let law = "law l(c: Channel<I64>) {\n  return true\n}\n";
+    assert!(all_codes(law).contains(&"LAW004"), "{:?}", all_codes(law));
+}
+
+#[test]
+#[ignore = "channels do not exist yet"]
+fn replay_takes_the_number_of_threads_given_and_one_by_default() {
+    let _s = serial();
+    let dir = common::TestDir::with_files("channels-replay", &[("t.rift", &program(RACE))]);
+    let rift = env!("CARGO_BIN_EXE_rift");
+    let file = dir.join("t.rift");
+    let trace = dir.join("run.trace");
+    let recorded = std::process::Command::new(rift)
+        .args(["run", "--tasks", "8", "--record"])
+        .arg(&trace)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{recorded:?}");
+    for tasks in [None, Some("1"), Some("8")] {
+        let mut cmd = std::process::Command::new(rift);
+        cmd.arg("run");
+        if let Some(n) = tasks {
+            cmd.args(["--tasks", n]);
+        }
+        let replayed = cmd.arg("--replay").arg(&trace).arg(&file).output().unwrap();
+        assert!(replayed.status.success(), "{tasks:?}: {replayed:?}");
+        assert_eq!(replayed.stdout, recorded.stdout, "{tasks:?}");
+    }
+}

@@ -508,6 +508,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             program: hash,
             entries,
             returned: result.as_ref().ok().map(|(_, returned)| returned.clone()),
+            waiting: result.as_ref().is_err_and(|t| !t.waiting.is_empty()),
         };
         std::fs::write(path, write_trace(&trace))
             .map_err(|e| format!("cannot write `{path}`: {e}"))?;

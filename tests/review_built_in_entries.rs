@@ -547,6 +547,7 @@ fn record_traced(mode: Native) -> (String, String) {
         entry: "t.main".into(),
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
+        waiting: false,
         returned: None,
     };
     drop(host);
@@ -584,6 +585,7 @@ fn an_effect_the_host_refuses_stops_at_the_same_site_in_every_mode() {
             entry: "t.main".into(),
             program: "p".into(),
             entries: Vec::new(),
+            waiting: false,
             returned: None,
         };
         let mut out = Vec::new();

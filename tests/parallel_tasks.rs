@@ -598,6 +598,7 @@ fn record(ws: &Workspace, mode: Native, tasks: usize) -> (String, String) {
         entry: "t.main".into(),
         program: "p".into(),
         entries: host.recorded.take().unwrap(),
+        waiting: false,
         returned: None,
     };
     drop(host);

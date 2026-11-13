@@ -41,6 +41,46 @@ pub struct Trap {
     pub omitted: usize,
     /// The positions in `frames` of the lines of a spawn, in order.
     pub spawns: Vec<usize>,
+    /// When every task waits and none can go on: each task that waits, by its id. Empty
+    /// for every other error.
+    pub waiting: Vec<Waiting>,
+}
+
+/// A task that waits when every task of the run waits: its id, what it waits for, and
+/// its call stack, from the `send`, `receive`, or `wait` it waits in to the lines of its
+/// spawns.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Waiting {
+    pub task: crate::tasks::TaskId,
+    pub waits: Waits,
+    pub trap: Trap,
+}
+
+/// What a waiting task waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waits {
+    /// Room in a channel, in `send`.
+    Send,
+    /// A value in a channel, or its close, in `receive`.
+    Receive,
+    /// Another task, in `wait`.
+    Wait,
+}
+
+impl Waits {
+    pub fn name(self) -> &'static str {
+        match self {
+            Waits::Send => "send",
+            Waits::Receive => "receive",
+            Waits::Wait => "wait",
+        }
+    }
+}
+
+impl std::fmt::Display for Waits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 impl Trap {
@@ -1247,6 +1287,7 @@ pub(crate) fn shortened_trap(
         frames,
         omitted,
         spawns: spawns.into_iter().filter_map(kept).collect(),
+        waiting: Vec::new(),
     }
 }
 
@@ -2177,6 +2218,7 @@ fn no_frames(message: String) -> Trap {
         frames: Vec::new(),
         omitted: 0,
         spawns: Vec::new(),
+        waiting: Vec::new(),
     }
 }
 
