@@ -1313,3 +1313,194 @@ fn replay_takes_the_number_of_threads_given_and_one_by_default() {
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("--tasks needs at least 1 thread"), "{said}");
 }
+
+/// 1,000 tasks, each a short burst of channel operations: 500 producers that send 3
+/// values each and 500 consumers that receive 3 each, on one channel of 4, and a task
+/// that prints in the middle of its burst (for a host that panics at an effect).
+const BURSTS: &str = "function produce(c: Channel<I64>, k: I64) -> I64
+effects { io }
+{
+  for i in list_range(0, 3) {
+    send<I64>(c, k * 3 + i)
+    if k == 250 && i == 1 {
+      print(\"half\")
+    }
+  }
+  return 3
+}
+
+function consume(c: Channel<I64>) -> I64 {
+  var sum = 0
+  for _ in list_range(0, 3) {
+    match receive<I64>(c) {
+      Some(v) => {
+        sum = sum + v
+      }
+      None => {
+        sum = sum - 1000000
+      }
+    }
+  }
+  return sum
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(4)
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 500) {
+    tasks = list_push<Task<I64>>(tasks, spawn produce(c, k))
+    tasks = list_push<Task<I64>>(tasks, spawn consume(c))
+  }
+  var total = 0
+  for t in tasks {
+    total = total + wait<I64>(t)
+  }
+  print(text_of_int(total))
+}
+";
+
+#[test]
+fn a_thousand_tasks_of_short_bursts_on_28_threads_meet_a_step_limit_equal_to_their_steps() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(BURSTS))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for (mode, runs) in [(Native::Typed, 200), (Native::Tir, 20), (Native::Off, 20)] {
+        let (one, _) = run_entry(&ws, main, Vec::new(), mode, None);
+        assert_eq!(one.result, Ok("Unit".into()), "{mode:?}");
+        assert_eq!(one.output, "half\n1125750\n", "{mode:?}");
+        for _ in 0..runs {
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(one.steps), 28);
+            assert_eq!(o.result, Ok("Unit".into()), "{mode:?} at {}", one.steps);
+            assert_eq!(o.steps, one.steps, "{mode:?}");
+            assert_parallel_agrees(&one, &o, &format!("{mode:?} on 28 threads"));
+        }
+    }
+}
+
+#[test]
+fn a_stop_at_any_point_of_a_thousand_tasks_on_28_threads_unmaps_every_stack_and_joins_every_thread()
+{
+    let _s = serial();
+    // The step limits fall all over the run, so the stop finds stack runs parked, ready
+    // on a thread's queue, kept by a thread for itself, and running; a host that panics
+    // stops the run at the print in the middle.
+    let ws = workspace(&[("t.rift", &program(BURSTS))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let (one, _) = run_entry(&ws, main, Vec::new(), mode, None);
+        let limits_at: Vec<u64> = (1..=12).map(|i| one.steps * i / 13).collect();
+        let before = threads();
+        let run = || {
+            for &limit in &limits_at {
+                let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(limit), 28);
+                assert!(by_step_limit(&o), "{mode:?} at {limit}: {:?}", o.result);
+            }
+        };
+        no_growth(run, &format!("{mode:?} at the step limits"));
+        let panic_once = || {
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                vm::run(&ws, main, Vec::new(), &mut Panics, limits(mode, None, 28))
+            }));
+            let payload = r.expect_err("the run panics");
+            let message = payload.downcast::<String>().map(|m| *m).unwrap_or_default();
+            assert_eq!(message, "the host cannot perform print", "{mode:?}");
+        };
+        no_growth(panic_once, &format!("{mode:?} after a panic"));
+        no_thread_left(before, "a stop of a thousand tasks");
+        every_stack_unmapped("a stop of a thousand tasks");
+    }
+}
+
+#[test]
+fn every_task_waits_on_28_threads_gives_the_same_list_each_of_500_times() {
+    let _s = serial();
+    // No task waits for a task: whether a `wait` runs a job nested or waits for it on
+    // another thread changes the frames of the list, and that depends on timing.
+    let src = program(
+        "function hold(c: Channel<I64>, k: I64) -> I64 {
+  if k > 0 {
+    const _ = spawn hold(c, k - 1)
+  }
+  const _ = receive<I64>(c)
+  return 0
+}
+
+function main() -> Unit {
+  const c = channel<I64>(1)
+  for k in list_range(0, 6) {
+    const _ = spawn hold(c, k)
+  }
+  const _ = receive<I64>(c)
+}
+",
+    );
+    let expected = every_task_waits(&src);
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for (mode, runs) in [(Native::Typed, 500), (Native::Tir, 50), (Native::Off, 50)] {
+        for _ in 0..runs {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 28));
+            let trap = r.expect_err("every task waits");
+            assert_eq!(trap.message, "every task is waiting", "{mode:?}");
+            assert_eq!(waiting(&ws, &trap), expected, "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn a_run_whose_last_sender_is_slow_never_reports_every_task_waiting_on_28_threads() {
+    let _s = serial();
+    // Every task but one waits for most of the run: receivers on a channel and the
+    // entry, which waits for them. The one sender counts first, and sends at the end.
+    let src = program(
+        "function slow(c: Channel<I64>, n: I64) -> I64 {
+  var i = 0
+  var s = 0
+  while i < 20000 {
+    s = (s + i) % 7
+    i = i + 1
+  }
+  for k in list_range(0, n) {
+    send<I64>(c, k + s - s)
+  }
+  return n
+}
+
+function take(c: Channel<I64>) -> I64 {
+  return match receive<I64>(c) {
+    Some(v) => v
+    None => -1
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(1)
+  var takers: List<Task<I64>> = []
+  for _ in list_range(0, 30) {
+    takers = list_push<Task<I64>>(takers, spawn take(c))
+  }
+  const s = spawn slow(c, 30)
+  var sum = 0
+  for t in takers {
+    sum = sum + wait<I64>(t)
+  }
+  print(text_of_int(sum + wait<I64>(s)))
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for (mode, runs) in [(Native::Typed, 500), (Native::Tir, 30), (Native::Off, 30)] {
+        for _ in 0..runs {
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, None, 28);
+            assert_eq!(o.result, Ok("Unit".into()), "{mode:?}");
+            assert_eq!(o.output, "465\n", "{mode:?}");
+        }
+    }
+}
