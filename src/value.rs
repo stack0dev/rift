@@ -10,7 +10,7 @@ use std::cell::UnsafeCell;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 pub use crate::items::Items;
 pub use crate::map::MapData;
@@ -425,9 +425,15 @@ pub struct TaskData {
     /// `SETTING` and `SET`, as bits.
     state: AtomicU8,
     outcome: UnsafeCell<MaybeUninit<Outcome>>,
-    /// The job, the list of waiters, or `CLOSED` (see above). One atomic operation takes
+    /// The job, the list of waiters, or `CLOSED` (see above), as a pointer, so that the
+    /// job's and the nodes' addresses keep their provenance. One atomic operation takes
     /// the job, pushes a waiter, or takes the list.
-    slot: AtomicUsize,
+    slot: AtomicPtr<u8>,
+}
+
+/// The `slot` of a task that finished: an address no allocation has.
+fn closed() -> *mut u8 {
+    std::ptr::without_provenance_mut(CLOSED)
 }
 
 /// A thread writes `TaskData::outcome`.
@@ -489,11 +495,13 @@ impl TaskData {
     #[inline]
     fn new(job: Option<crate::tasks::Job>, outcome: Option<Outcome>) -> TaskData {
         let state = outcome.is_some() as u8 * (SETTING | SET);
-        let slot = job.map_or(0, |j| Box::into_raw(Box::new(j)) as usize | JOB);
+        let slot = job.map_or(std::ptr::null_mut(), |j| {
+            (Box::into_raw(Box::new(j)) as *mut u8).map_addr(|a| a | JOB)
+        });
         TaskData {
             state: AtomicU8::new(state),
             outcome: UnsafeCell::new(outcome.map_or(MaybeUninit::uninit(), MaybeUninit::new)),
-            slot: AtomicUsize::new(slot),
+            slot: AtomicPtr::new(slot),
         }
     }
 
@@ -510,19 +518,22 @@ impl TaskData {
     fn take_job(&self) -> Option<crate::tasks::Job> {
         // A task made finished never has a job: one load, no atomic write.
         let p = self.slot.load(Ordering::Acquire);
-        if p & JOB == 0 {
+        if p.addr() & JOB == 0 {
             return None;
         }
         // A compare-and-swap, not a swap: once the job is taken, the word holds the list
         // of waiters, which a second taker must leave as it is.
-        let taken = self
-            .slot
-            .compare_exchange(p, 0, Ordering::AcqRel, Ordering::Acquire);
+        let taken = (self.slot).compare_exchange(
+            p,
+            std::ptr::null_mut(),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         // SAFETY: a word with `JOB` set came from `Box::into_raw` in `new`, and the
         // compare-and-swap gives it to one thread only, which takes the box back once.
-        taken
-            .ok()
-            .map(|p| *unsafe { Box::from_raw((p & !JOB) as *mut crate::tasks::Job) })
+        taken.ok().map(|p| *unsafe {
+            Box::from_raw(p.map_addr(|a| a & !JOB).cast::<crate::tasks::Job>())
+        })
     }
 
     /// Sets the outcome, then closes the list of waiters and returns its first node, or
@@ -545,10 +556,13 @@ impl TaskData {
         // none reads it before `SET` below.
         unsafe { (*self.outcome.get()).write(outcome) };
         self.state.fetch_or(SET, Ordering::Release);
-        let head = self.slot.swap(CLOSED, Ordering::AcqRel);
-        debug_assert!(head & JOB == 0, "a task finished whose job did not start");
-        debug_assert!(head != CLOSED, "a task's list closed twice");
-        head as *mut WaitNode
+        let head = self.slot.swap(closed(), Ordering::AcqRel);
+        debug_assert!(
+            head.addr() & JOB == 0,
+            "a task finished whose job did not start"
+        );
+        debug_assert!(head.addr() != CLOSED, "a task's list closed twice");
+        head.cast()
     }
 
     /// Pushes `node` on the list of waiters. False when the list is closed: the task
@@ -563,24 +577,24 @@ impl TaskData {
     /// no list; it stays alive until the list is taken.
     unsafe fn push_waiter(&self, node: *mut WaitNode) -> bool {
         debug_assert!(
-            (node as usize) & (JOB | CLOSED) == 0,
+            node.addr() & (JOB | CLOSED) == 0,
             "a node is 8-byte aligned"
         );
         let mut head = self.slot.load(Ordering::Acquire);
         loop {
-            if head == CLOSED {
+            if head.addr() == CLOSED {
                 return false;
             }
             debug_assert!(
-                head & JOB == 0,
+                head.addr() & JOB == 0,
                 "a stack run waits for a task whose job did not start"
             );
             // SAFETY: the caller owns `node`, which no list holds, so no other thread
             // reads `next` until the push below publishes it with release order.
-            unsafe { (*node).next = head as *mut WaitNode };
+            unsafe { (*node).next = head.cast() };
             match self.slot.compare_exchange_weak(
                 head,
-                node as usize,
+                node.cast(),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
@@ -597,14 +611,17 @@ impl TaskData {
     fn take_waiters(&self) -> *mut WaitNode {
         let mut head = self.slot.load(Ordering::Acquire);
         loop {
-            if head == 0 || head == CLOSED || head & JOB != 0 {
+            if head.is_null() || head.addr() == CLOSED || head.addr() & JOB != 0 {
                 return std::ptr::null_mut();
             }
-            match self
-                .slot
-                .compare_exchange_weak(head, 0, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return head as *mut WaitNode,
+            let empty = std::ptr::null_mut();
+            match (self.slot).compare_exchange_weak(
+                head,
+                empty,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return head.cast(),
                 Err(now) => head = now,
             }
         }
@@ -618,15 +635,16 @@ impl TaskData {
         // is not read or dropped again.
         let outcome =
             (state & SET != 0).then(|| unsafe { self.outcome.get_mut().assume_init_read() });
-        let slot = std::mem::replace(self.slot.get_mut(), 0);
+        let slot = std::mem::replace(self.slot.get_mut(), std::ptr::null_mut());
         // A stack run that waits holds the task, so no waiter is left when it is freed.
         debug_assert!(
-            slot == 0 || slot == CLOSED || slot & JOB != 0,
+            slot.is_null() || slot.addr() == CLOSED || slot.addr() & JOB != 0,
             "a task is freed while stack runs wait for it"
         );
         // SAFETY: as in `take_job`; no other thread holds the data.
-        let job = (slot & JOB != 0)
-            .then(|| *unsafe { Box::from_raw((slot & !JOB) as *mut crate::tasks::Job) });
+        let job = (slot.addr() & JOB != 0).then(|| *unsafe {
+            Box::from_raw(slot.map_addr(|a| a & !JOB).cast::<crate::tasks::Job>())
+        });
         (outcome, job)
     }
 }
@@ -639,7 +657,7 @@ impl Drop for TaskData {
 
 impl std::fmt::Debug for TaskData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let has_job = self.slot.load(Ordering::Acquire) & JOB != 0;
+        let has_job = self.slot.load(Ordering::Acquire).addr() & JOB != 0;
         (f.debug_struct("TaskData"))
             .field("outcome", &self.outcome())
             .field("has_job", &has_job)
@@ -679,7 +697,7 @@ impl Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             state: AtomicU8::new(SETTING | SET),
             outcome: UnsafeCell::new(MaybeUninit::new(outcome)),
-            slot: AtomicUsize::new(0),
+            slot: AtomicPtr::new(std::ptr::null_mut()),
         })))
     }
 
@@ -1762,7 +1780,7 @@ mod tests {
     fn nodes(mut node: *mut WaitNode) -> Vec<usize> {
         let mut out = Vec::new();
         while !node.is_null() {
-            out.push(node as usize);
+            out.push(node.addr());
             // SAFETY: the test took the list, and no other thread holds its nodes.
             node = unsafe { WaitNode::next(node) };
         }
@@ -1774,19 +1792,24 @@ mod tests {
         for _ in 0..20 {
             let task = Task::pending(job(Vec::new()));
             assert!(task.take_job().is_some());
+            /// A node's address, which the test hands to the thread that pushes it.
+            #[derive(Clone, Copy)]
+            struct Node(*mut WaitNode);
+            // SAFETY: each node is used by one thread at a time: the one that pushes it,
+            // then the one that takes its list, after the push.
+            unsafe impl Send for Node {}
             let mut own: Vec<Box<WaitNode>> = (0..4).map(|_| Box::default()).collect();
-            let addrs: Vec<usize> = own
-                .iter_mut()
-                .map(|n| &mut **n as *mut WaitNode as usize)
-                .collect();
+            let ptrs: Vec<Node> = own.iter_mut().map(|n| Node(&mut **n)).collect();
+            let addrs: Vec<usize> = ptrs.iter().map(|n| n.0.addr()).collect();
             let (taken, refused) = std::thread::scope(|s| {
-                let pushers: Vec<_> = (addrs.iter())
-                    .map(|&a| {
+                let pushers: Vec<_> = (ptrs.iter())
+                    .map(|&n| {
                         let task = &task;
                         // SAFETY: each node is pushed once, lives until the scope ends,
                         // and no other code touches it until its list is taken.
                         s.spawn(move || {
-                            (!unsafe { task.push_waiter(a as *mut WaitNode) }).then_some(a)
+                            let node = n;
+                            (!unsafe { task.push_waiter(node.0) }).then_some(node.0.addr())
                         })
                     })
                     .collect();
@@ -1807,7 +1830,7 @@ mod tests {
             );
             // The list stays closed.
             // SAFETY: the node is in no list.
-            assert!(!unsafe { task.push_waiter(addrs[0] as *mut WaitNode) });
+            assert!(!unsafe { task.push_waiter(ptrs[0].0) });
             assert!(task.take_waiters().is_null());
         }
     }
@@ -1824,14 +1847,11 @@ mod tests {
             assert!(task.push_waiter(pa));
             assert!(task.push_waiter(pb));
         }
-        assert_eq!(nodes(task.take_waiters()), [pb as usize, pa as usize]);
+        assert_eq!(nodes(task.take_waiters()), [pb.addr(), pa.addr()]);
         assert!(task.take_waiters().is_null());
         // SAFETY: as above.
         assert!(unsafe { task.push_waiter(pa) });
-        assert_eq!(
-            nodes(task.finish(Outcome::Done(Value::Unit))),
-            [pa as usize]
-        );
+        assert_eq!(nodes(task.finish(Outcome::Done(Value::Unit))), [pa.addr()]);
     }
 
     #[test]
