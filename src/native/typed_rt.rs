@@ -557,7 +557,11 @@ impl SlotPtr {
         if cfg!(debug_assertions) {
             // SAFETY: as for `SlotPtr`.
             let tag = unsafe { self.tag() };
-            assert!(tag <= layout::TAG_TASK, "slot {:?} holds tag {tag}", self.0);
+            assert!(
+                tag <= layout::TAG_CHANNEL,
+                "slot {:?} holds tag {tag}",
+                self.0
+            );
         }
     }
 
@@ -1515,6 +1519,7 @@ fn tag_byte(v: &Value) -> u8 {
         Value::Map(_) => layout::TAG_MAP,
         Value::Func(_) => layout::TAG_FUNC,
         Value::Task(_) => layout::TAG_TASK,
+        Value::Channel(_) => layout::TAG_CHANNEL,
     }
 }
 
@@ -1609,6 +1614,7 @@ fn allocation(v: &Value) -> Option<*const u8> {
         Value::Map(m) => Some(std::ptr::from_ref(&**m).cast()),
         Value::Func(f) => Some(Arc::as_ptr(&f.0).cast()),
         Value::Task(t) => Some(t.as_ptr()),
+        Value::Channel(c) => Some(c.as_ptr()),
         Value::Unit | Value::Bool(_) | Value::Int(_) | Value::F64(_) | Value::Variant(_, None) => {
             None
         }

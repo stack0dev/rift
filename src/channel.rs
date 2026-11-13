@@ -1,0 +1,724 @@
+//! Channels (plan 082): `channel<T>(capacity)`, `send`, `receive`, and `close`.
+//!
+//! A channel is one allocation (`ChannelData`) behind a counted handle (`Channel`, the
+//! payload of `Value::Channel`): its capacity, its id, and, behind one lock, the values
+//! it holds, whether it is closed, two counters, and two lists of waiters.
+//!
+//! The counters give each operation its place in the channel's order: `sends` counts the
+//! sends accepted and the close (a close takes a place among the sends), and `receives`
+//! the receives answered, a `None` included. A recording writes each operation with its
+//! number, and a replay makes each operation wait for its turn (`Turn`), so the channel
+//! sees the recorded order on any thread count.
+//!
+//! The waiters are the stack runs (`tasks::StackRun`) suspended in a `send` that found
+//! the channel full or a `receive` that found it empty and open, or, in a replay, in an
+//! operation whose turn has not come. Each list is linked through the `WaitNode` that is
+//! the first field of a stack run, first in first out, so a wait allocates nothing. Only
+//! the thread that holds the channel's lock reads or writes a node while it is in a list.
+//!
+//! The suspend order (the comment of `Leave::suspend` in `tasks.rs` has the rest): a task
+//! tries its operation under the lock (`Channel::attempt`). When it cannot go on, it
+//! leaves the lock, its stack run switches to the thread that resumed it, and only then,
+//! on that thread's own stack, `Channel::park` takes the lock again, checks again whether
+//! the operation can go on, and either links the node or answers that it can, in which
+//! case the stack run goes back on the queue at once. So no thread can resume a stack run
+//! whose registers are still being saved.
+//!
+//! Why a wakeup is not lost: the check in `park` and the link of the node are under the
+//! same lock as every change that lets an operation go on (a value sent, room made, the
+//! close, a counter that grows). Either the change came first, and `park` sees it and
+//! does not link the node, or the node is in its list when the change happens, and the
+//! change unlinks it (`Woken`). A send wakes the first waiting receiver, a receive the
+//! first waiting sender, and a close every waiter: exactly the waiters that can go on, as
+//! each send makes one value and each receive one place. A woken task tries its
+//! operation again; when another task took the value or the place first, it is that
+//! task that went on, and the woken one finds the channel as a waiter would and parks
+//! again. In a replay a waiter may wait for its turn too, so each accepted operation wakes
+//! every waiter, and each tries again.
+
+use std::collections::VecDeque;
+use std::mem::ManuallyDrop;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use crate::tasks::TaskId;
+use crate::value::{Value, WaitNode};
+
+/// The id of a channel: the task that made it, and how many channels that task made
+/// before it, plus one. It depends only on the program, not on timing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ChannelId {
+    pub maker: TaskId,
+    pub k: u32,
+}
+
+impl std::fmt::Display for ChannelId {
+    /// `2.1#3`: the third channel task 2.1 made; `#1` for the entry's first.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}#{}", self.maker, self.k)
+    }
+}
+
+impl ChannelId {
+    /// The id that `text` writes (`Display`), or `None`.
+    pub fn parse(text: &str) -> Option<ChannelId> {
+        let (maker, k) = text.rsplit_once('#')?;
+        let digits = !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) && !k.starts_with('0');
+        let k: u32 = k.parse().ok().filter(|_| digits)?;
+        Some(ChannelId {
+            maker: TaskId::parse(maker)?,
+            k,
+        })
+    }
+}
+
+/// The kind of a channel operation, as a trace line names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Send,
+    Receive,
+    Close,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Send => "send",
+            Kind::Receive => "receive",
+            Kind::Close => "close",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Kind> {
+        match text {
+            "send" => Some(Kind::Send),
+            "receive" => Some(Kind::Receive),
+            "close" => Some(Kind::Close),
+            _ => None,
+        }
+    }
+}
+
+/// When an operation may go on, in a replay: when the channel has accepted `n - 1`
+/// operations of its order (the sends and the close for `Kind::Send` and `Kind::Close`,
+/// the receives for `Kind::Receive`). `Never` for an operation the recorded run never
+/// finished: it waited when every task waited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Any,
+    At(u64),
+    Never,
+}
+
+/// An operation, with the value of a send.
+#[derive(Debug)]
+pub enum Op {
+    Send(Value),
+    Receive,
+    Close,
+}
+
+impl Op {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Op::Send(_) => Kind::Send,
+            Op::Receive => Kind::Receive,
+            Op::Close => Kind::Close,
+        }
+    }
+}
+
+/// What an operation that went on did: its number in the channel's order, and the value
+/// a receive got.
+#[derive(Debug)]
+pub struct Done {
+    pub n: u64,
+    pub received: Option<Value>,
+}
+
+/// The run-time errors of the operations.
+pub const SEND_CLOSED: &str = "send to a closed channel";
+pub const CLOSE_CLOSED: &str = "close of a channel that is closed";
+
+/// How an attempt ended.
+#[derive(Debug)]
+pub enum Attempt {
+    /// It went on.
+    Done(Done),
+    /// It stopped with a run-time error (`SEND_CLOSED`, `CLOSE_CLOSED`); `n` is the place
+    /// the next operation of its order would have.
+    Failed(&'static str, u64),
+    /// It cannot go on yet: the caller waits and tries again. The operation comes back.
+    Waits(Op),
+    /// In a replay: the operation would go on, but with another number than the one the
+    /// trace has (`Turn::At`).
+    Diverged { n: u64 },
+}
+
+/// The waiters an operation woke: a list linked through the nodes' `next`, which the
+/// caller puts on the run queue (`tasks::Run::wake_list`). Null when it woke none.
+#[must_use = "the stack runs woken go back on the run queue"]
+pub struct Woken(pub *mut WaitNode);
+
+/// A list of waiters, first in first out.
+struct Waiters {
+    head: *mut WaitNode,
+    tail: *mut WaitNode,
+}
+
+impl Waiters {
+    const fn new() -> Waiters {
+        Waiters {
+            head: std::ptr::null_mut(),
+            tail: std::ptr::null_mut(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.head.is_null()
+    }
+
+    /// Links `node` last.
+    ///
+    /// # Safety
+    ///
+    /// `node` is in no list and stays alive until it is unlinked; the caller holds the
+    /// channel's lock.
+    unsafe fn push(&mut self, node: *mut WaitNode) {
+        // SAFETY: as the caller guarantees; `tail`, when set, is a node of this list.
+        unsafe {
+            WaitNode::set_next(node, std::ptr::null_mut());
+            if self.tail.is_null() {
+                self.head = node;
+            } else {
+                WaitNode::set_next(self.tail, node);
+            }
+        }
+        self.tail = node;
+    }
+
+    /// Unlinks the first node, alone: its `next` is null.
+    fn pop(&mut self) -> *mut WaitNode {
+        let node = self.head;
+        if !node.is_null() {
+            // SAFETY: the node is in this list, which the caller's lock guards.
+            unsafe {
+                self.head = WaitNode::next(node);
+                WaitNode::set_next(node, std::ptr::null_mut());
+            }
+            if self.head.is_null() {
+                self.tail = std::ptr::null_mut();
+            }
+        }
+        node
+    }
+
+    /// Unlinks every node: the list's first node, linked to the next as before.
+    fn take(&mut self) -> *mut WaitNode {
+        let head = self.head;
+        *self = Waiters::new();
+        head
+    }
+
+    /// Unlinks `node` if it is in the list.
+    fn remove(&mut self, node: *mut WaitNode) -> bool {
+        let mut prev: *mut WaitNode = std::ptr::null_mut();
+        let mut at = self.head;
+        while !at.is_null() {
+            // SAFETY: `at` is a node of this list, which the caller's lock guards.
+            let next = unsafe { WaitNode::next(at) };
+            if at == node {
+                if prev.is_null() {
+                    self.head = next;
+                } else {
+                    // SAFETY: as above, for `prev`.
+                    unsafe { WaitNode::set_next(prev, next) };
+                }
+                if self.tail == node {
+                    self.tail = prev;
+                }
+                // SAFETY: as above.
+                unsafe { WaitNode::set_next(node, std::ptr::null_mut()) };
+                return true;
+            }
+            prev = at;
+            at = next;
+        }
+        false
+    }
+}
+
+/// Joins list `b` after list `a`, both linked through `next` and taken from their lists.
+fn join(a: *mut WaitNode, b: *mut WaitNode) -> *mut WaitNode {
+    if a.is_null() {
+        return b;
+    }
+    let mut last = a;
+    // SAFETY: the caller took both lists, so no other thread reads or writes their nodes.
+    unsafe {
+        loop {
+            let next = WaitNode::next(last);
+            if next.is_null() {
+                break;
+            }
+            last = next;
+        }
+        WaitNode::set_next(last, b);
+    }
+    a
+}
+
+/// What the lock guards.
+struct State {
+    values: VecDeque<Value>,
+    closed: bool,
+    /// Sends accepted, and the close.
+    sends: u64,
+    /// Receives answered, `None` included.
+    receives: u64,
+    senders: Waiters,
+    receivers: Waiters,
+}
+
+// SAFETY: the lists hold the nodes of suspended stack runs, which no thread reads or
+// writes while they are in a list but the one that holds the channel's lock; the values
+// are `Send`.
+unsafe impl Send for State {}
+
+impl State {
+    /// The counter of `kind`'s order.
+    fn counter(&self, kind: Kind) -> u64 {
+        match kind {
+            Kind::Send | Kind::Close => self.sends,
+            Kind::Receive => self.receives,
+        }
+    }
+
+    /// Whether an operation of `kind` at `turn` could go on now, to a result or to its
+    /// error.
+    fn can_go(&self, kind: Kind, turn: Turn, capacity: usize) -> bool {
+        let turn_came = match turn {
+            Turn::Any => true,
+            Turn::At(n) => self.counter(kind) + 1 >= n,
+            Turn::Never => false,
+        };
+        turn_came
+            && match kind {
+                Kind::Send => self.closed || self.values.len() < capacity,
+                Kind::Receive => self.closed || !self.values.is_empty(),
+                Kind::Close => true,
+            }
+    }
+}
+
+/// A channel's allocation.
+pub struct ChannelData {
+    id: ChannelId,
+    capacity: usize,
+    state: Mutex<State>,
+}
+
+/// A channel: a counted handle to its `ChannelData`. A copy is another handle to the same
+/// channel. In a `ManuallyDrop`, as `Task`'s, so that its drop gives the values it holds
+/// to the bounded drop of `value.rs`.
+#[derive(Clone)]
+pub struct Channel(pub(crate) ManuallyDrop<Arc<ChannelData>>);
+
+impl std::fmt::Debug for Channel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Channel({}, {})", self.0.id, self.0.capacity)
+    }
+}
+
+/// The error of `channel` with a capacity below 1.
+pub fn bad_capacity(capacity: i64) -> String {
+    format!("a channel needs a capacity of at least 1, not {capacity}")
+}
+
+impl Channel {
+    /// A new, empty, open channel with room for `capacity` values, at least 1.
+    pub fn new(id: ChannelId, capacity: usize) -> Channel {
+        assert!(capacity >= 1, "a channel has room for a value");
+        Channel(ManuallyDrop::new(Arc::new(ChannelData {
+            id,
+            capacity,
+            state: Mutex::new(State {
+                // A small channel gets its room at once; a large one grows as it fills.
+                values: VecDeque::with_capacity(capacity.min(64)),
+                closed: false,
+                sends: 0,
+                receives: 0,
+                senders: Waiters::new(),
+                receivers: Waiters::new(),
+            }),
+        })))
+    }
+
+    pub fn id(&self) -> &ChannelId {
+        &self.0.id
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.0.capacity
+    }
+
+    /// How many handles the channel has, for the tests that count references.
+    pub fn count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
+    pub fn as_ptr(&self) -> *const u8 {
+        Arc::as_ptr(&self.0).cast()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        // A panic while the lock was held left the state whole: each change is a few
+        // writes that cannot panic between them.
+        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Tries `op` once, under the lock, at `turn`, and wakes the waiters it lets go on.
+    /// `ordered` says the run replays (every operation has a turn), so that every waiter
+    /// is woken to check its turn.
+    pub fn attempt(&self, op: Op, turn: Turn, ordered: bool) -> (Attempt, Woken) {
+        let capacity = self.0.capacity;
+        let mut s = self.lock();
+        let kind = op.kind();
+        if !s.can_go(kind, turn, capacity) {
+            return (Attempt::Waits(op), Woken(std::ptr::null_mut()));
+        }
+        let n = s.counter(kind) + 1;
+        let fails = match kind {
+            Kind::Send | Kind::Close => s.closed,
+            Kind::Receive => false,
+        };
+        if fails {
+            let message = match kind {
+                Kind::Send => SEND_CLOSED,
+                _ => CLOSE_CLOSED,
+            };
+            return (Attempt::Failed(message, n), Woken(std::ptr::null_mut()));
+        }
+        if let Turn::At(at) = turn
+            && at != n
+        {
+            return (Attempt::Diverged { n }, Woken(std::ptr::null_mut()));
+        }
+        let (received, woken) = match op {
+            Op::Send(v) => {
+                s.values.push_back(v);
+                s.sends = n;
+                (None, s.receivers.pop())
+            }
+            Op::Receive => {
+                let v = s.values.pop_front();
+                s.receives = n;
+                // A value taken makes a place; `None` makes none.
+                let woken = match v {
+                    Some(_) => s.senders.pop(),
+                    None => std::ptr::null_mut(),
+                };
+                (v, woken)
+            }
+            Op::Close => {
+                s.closed = true;
+                s.sends = n;
+                let senders = s.senders.take();
+                (None, join(senders, s.receivers.take()))
+            }
+        };
+        let woken = match ordered {
+            // In a replay each waiter may wait for its turn: each one checks.
+            true => join(woken, join(s.senders.take(), s.receivers.take())),
+            false => woken,
+        };
+        (Attempt::Done(Done { n, received }), Woken(woken))
+    }
+
+    /// Links `node`, the node of a stack run suspended in an operation of `kind` at
+    /// `turn`, in the list of its kind, unless the operation can go on now. False when
+    /// it can: the caller puts the stack run back on the queue.
+    ///
+    /// # Safety
+    ///
+    /// `node` is the node of a suspended stack run in no list, which stays alive until it
+    /// is unlinked (`attempt` or `remove`).
+    pub unsafe fn park(&self, node: *mut WaitNode, kind: Kind, turn: Turn) -> bool {
+        let mut s = self.lock();
+        if s.can_go(kind, turn, self.0.capacity) {
+            return false;
+        }
+        // SAFETY: as the caller guarantees; the lock is held.
+        unsafe {
+            match kind {
+                Kind::Send | Kind::Close => s.senders.push(node),
+                Kind::Receive => s.receivers.push(node),
+            }
+        }
+        true
+    }
+
+    /// Unlinks `node` when it is in one of the lists, for a run that stops: true when it
+    /// was, and the caller now holds its stack run.
+    pub fn remove(&self, node: *mut WaitNode) -> bool {
+        let mut s = self.lock();
+        s.senders.remove(node) || s.receivers.remove(node)
+    }
+
+    /// Gives up this handle. When it was the last, moves each value the channel holds
+    /// into `each`, in order, and frees the channel.
+    pub(crate) fn release_each(self, mut each: impl FnMut(Value)) {
+        let mut this = ManuallyDrop::new(self);
+        // SAFETY: `this` is never dropped, so `Channel::drop` does not run for it, and its
+        // handle is taken once here and not used again.
+        let arc = unsafe { ManuallyDrop::take(&mut this.0) };
+        if let Some(data) = Arc::into_inner(arc) {
+            let s = data
+                .state
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner);
+            // A waiter holds the channel, so none is left when it is freed.
+            debug_assert!(
+                s.senders.is_empty() && s.receivers.is_empty(),
+                "a channel is freed while stack runs wait for it"
+            );
+            for v in s.values {
+                each(v);
+            }
+        }
+    }
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        // SAFETY: `drop` runs once, and `self.0` is not used after it.
+        let arc = unsafe { ManuallyDrop::take(&mut self.0) };
+        let this = Channel(ManuallyDrop::new(arc));
+        crate::value::drop_contents(|below| this.release_each(|v| below.drop(v)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(k: u32) -> ChannelId {
+        ChannelId {
+            maker: TaskId::root().child(2),
+            k,
+        }
+    }
+
+    fn done(a: Attempt) -> Done {
+        match a {
+            Attempt::Done(d) => d,
+            other => panic!("the operation did not go on: {other:?}"),
+        }
+    }
+
+    /// The nodes of a list of woken waiters, by address.
+    fn nodes(w: Woken) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut node = w.0;
+        while !node.is_null() {
+            out.push(node.addr());
+            // SAFETY: the test took the list and owns its nodes.
+            node = unsafe { WaitNode::next(node) };
+        }
+        out
+    }
+
+    #[test]
+    fn an_id_is_written_as_its_maker_and_number_and_read_back() {
+        assert_eq!(id(3).to_string(), "2#3");
+        assert_eq!(ChannelId::parse("2#3"), Some(id(3)));
+        let root = ChannelId {
+            maker: TaskId::root(),
+            k: 1,
+        };
+        assert_eq!(root.to_string(), "#1");
+        assert_eq!(ChannelId::parse("#1"), Some(root));
+        for bad in ["", "#", "#0", "1", "1#", "1#01", "x#1", "1.#2"] {
+            assert_eq!(ChannelId::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn values_come_out_in_the_order_they_went_in_and_a_full_channel_makes_a_send_wait() {
+        let c = Channel::new(id(1), 2);
+        for (i, v) in [10, 11].into_iter().enumerate() {
+            let (a, w) = c.attempt(Op::Send(Value::Int(v)), Turn::Any, false);
+            assert_eq!(done(a).n, i as u64 + 1);
+            assert!(nodes(w).is_empty());
+        }
+        let (a, _) = c.attempt(Op::Send(Value::Int(12)), Turn::Any, false);
+        let Attempt::Waits(Op::Send(Value::Int(12))) = a else {
+            panic!("a send to a full channel waits, with its value: {a:?}");
+        };
+        let (a, _) = c.attempt(Op::Receive, Turn::Any, false);
+        let d = done(a);
+        assert_eq!((d.n, d.received), (1, Some(Value::Int(10))));
+        let (a, _) = c.attempt(Op::Send(Value::Int(12)), Turn::Any, false);
+        assert_eq!(done(a).n, 3);
+        let got: Vec<i64> = (0..2)
+            .map(|_| {
+                done(c.attempt(Op::Receive, Turn::Any, false).0)
+                    .received
+                    .unwrap()
+                    .as_int()
+            })
+            .collect();
+        assert_eq!(got, [11, 12]);
+        let (a, _) = c.attempt(Op::Receive, Turn::Any, false);
+        assert!(matches!(a, Attempt::Waits(Op::Receive)), "{a:?}");
+    }
+
+    #[test]
+    fn a_close_lets_the_values_out_then_gives_none_and_refuses_a_send_and_a_second_close() {
+        let c = Channel::new(id(1), 4);
+        let _ = done(c.attempt(Op::Send(Value::text("a")), Turn::Any, false).0);
+        assert_eq!(done(c.attempt(Op::Close, Turn::Any, false).0).n, 2);
+        let (a, _) = c.attempt(Op::Send(Value::text("b")), Turn::Any, false);
+        assert!(matches!(a, Attempt::Failed(SEND_CLOSED, 3)), "{a:?}");
+        let (a, _) = c.attempt(Op::Close, Turn::Any, false);
+        assert!(matches!(a, Attempt::Failed(CLOSE_CLOSED, 3)), "{a:?}");
+        let first = done(c.attempt(Op::Receive, Turn::Any, false).0);
+        assert_eq!(first.received, Some(Value::text("a")));
+        for n in 2..5 {
+            let d = done(c.attempt(Op::Receive, Turn::Any, false).0);
+            assert_eq!((d.n, d.received), (n, None));
+        }
+    }
+
+    #[test]
+    fn a_send_wakes_the_first_receiver_a_receive_the_first_sender_and_a_close_every_waiter() {
+        let c = Channel::new(id(1), 1);
+        let mut own: Vec<Box<WaitNode>> = (0..5).map(|_| Box::default()).collect();
+        let p: Vec<*mut WaitNode> = own.iter_mut().map(|b| &mut **b as *mut WaitNode).collect();
+        // Two receivers wait on the empty channel; a third finds it can go on later.
+        // SAFETY: the nodes live in `own` until the end of the test, each in one list.
+        unsafe {
+            assert!(c.park(p[0], Kind::Receive, Turn::Any));
+            assert!(c.park(p[1], Kind::Receive, Turn::Any));
+        }
+        let (a, w) = c.attempt(Op::Send(Value::Int(1)), Turn::Any, false);
+        let _ = done(a);
+        assert_eq!(nodes(w), [p[0].addr()]);
+        // The channel is full: a sender can park, and one that would find room cannot.
+        // SAFETY: as above.
+        unsafe {
+            assert!(!c.park(p[0], Kind::Receive, Turn::Any), "a value is there");
+            assert!(c.park(p[2], Kind::Send, Turn::Any));
+            assert!(c.park(p[3], Kind::Send, Turn::Any));
+        }
+        let (a, w) = c.attempt(Op::Receive, Turn::Any, false);
+        assert_eq!(done(a).received, Some(Value::Int(1)));
+        assert_eq!(nodes(w), [p[2].addr()]);
+        assert!(c.remove(p[3]));
+        assert!(!c.remove(p[3]));
+        // SAFETY: as above.
+        unsafe {
+            assert!(c.park(p[3], Kind::Receive, Turn::Any));
+        }
+        // The close wakes the senders first, then the receivers.
+        let (a, w) = c.attempt(Op::Close, Turn::Any, false);
+        let _ = done(a);
+        assert_eq!(nodes(w), [p[1].addr(), p[3].addr()]);
+        drop(own);
+    }
+
+    #[test]
+    fn in_a_replay_each_operation_waits_for_its_turn_and_a_wrong_number_diverges() {
+        let c = Channel::new(id(1), 4);
+        let (a, _) = c.attempt(Op::Send(Value::Int(2)), Turn::At(2), true);
+        assert!(
+            matches!(a, Attempt::Waits(_)),
+            "send #2 waits for send #1: {a:?}"
+        );
+        let mut node = WaitNode::default();
+        let p = &mut node as *mut WaitNode;
+        // SAFETY: the node lives until the end of the test.
+        unsafe { assert!(c.park(p, Kind::Send, Turn::At(2))) };
+        let (a, w) = c.attempt(Op::Send(Value::Int(1)), Turn::At(1), true);
+        assert_eq!(done(a).n, 1);
+        assert_eq!(nodes(w), [p.addr()], "a replay wakes every waiter");
+        assert_eq!(
+            done(c.attempt(Op::Send(Value::Int(2)), Turn::At(2), true).0).n,
+            2
+        );
+        let (a, _) = c.attempt(Op::Receive, Turn::At(1), true);
+        assert_eq!(done(a).received, Some(Value::Int(1)));
+        let (a, _) = c.attempt(Op::Receive, Turn::At(1), true);
+        assert!(matches!(a, Attempt::Diverged { n: 2 }), "{a:?}");
+        let (a, _) = c.attempt(Op::Receive, Turn::Never, true);
+        assert!(matches!(a, Attempt::Waits(_)), "{a:?}");
+    }
+
+    #[test]
+    fn a_channel_dropped_with_values_in_it_frees_them() {
+        let c = Channel::new(id(1), 8);
+        let held = Value::Record(crate::value::Fields::from(vec![Value::text("x")]));
+        for _ in 0..3 {
+            let _ = done(c.attempt(Op::Send(held.clone()), Turn::Any, false).0);
+        }
+        let copy = c.clone();
+        drop(c);
+        assert_eq!(held.count(), Some(4));
+        drop(copy);
+        assert_eq!(held.count(), Some(1));
+    }
+
+    #[test]
+    fn senders_and_receivers_on_several_threads_pass_every_value_once_and_a_close_ends_them() {
+        // Threads that find the channel full or empty try again: what a woken stack run
+        // does. Miri checks the lock and the values under it.
+        let n = if cfg!(miri) { 50 } else { 20_000 };
+        let c = Channel::new(id(1), 3);
+        let total = std::thread::scope(|s| {
+            let senders: Vec<_> = (0..2)
+                .map(|t| {
+                    let c = c.clone();
+                    s.spawn(move || {
+                        for i in 0..n {
+                            let mut op = Op::Send(Value::Int(t * n + i));
+                            loop {
+                                match c.attempt(op, Turn::Any, false).0 {
+                                    Attempt::Done(_) => break,
+                                    Attempt::Waits(back) => op = back,
+                                    other => panic!("{other:?}"),
+                                }
+                                std::thread::yield_now();
+                            }
+                        }
+                    })
+                })
+                .collect();
+            let receivers: Vec<_> = (0..2)
+                .map(|_| {
+                    let c = c.clone();
+                    s.spawn(move || {
+                        let mut sum = 0;
+                        loop {
+                            match c.attempt(Op::Receive, Turn::Any, false).0 {
+                                Attempt::Done(Done {
+                                    received: Some(v), ..
+                                }) => sum += v.as_int(),
+                                Attempt::Done(Done { received: None, .. }) => return sum,
+                                Attempt::Waits(_) => std::thread::yield_now(),
+                                other => panic!("{other:?}"),
+                            }
+                        }
+                    })
+                })
+                .collect();
+            for t in senders {
+                t.join().unwrap();
+            }
+            let _ = done(c.attempt(Op::Close, Turn::Any, false).0);
+            receivers
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .sum::<i64>()
+        });
+        assert_eq!(total, (0..2 * n).sum::<i64>());
+    }
+}

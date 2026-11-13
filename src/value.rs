@@ -331,6 +331,7 @@ fn is_container(v: &Value) -> bool {
             | Value::Map(_)
             | Value::Func(_)
             | Value::Task(_)
+            | Value::Channel(_)
     )
 }
 
@@ -476,6 +477,18 @@ impl WaitNode {
         // SAFETY: as the caller guarantees; the push that linked `node` wrote `next`
         // before its release, and the take that gave it to this thread acquired it.
         unsafe { (*node).next }
+    }
+
+    /// Links `node` to `next`, in a list of a channel's waiters (`channel.rs`), or after
+    /// the last node of a list taken whole.
+    ///
+    /// # Safety
+    ///
+    /// No other thread reads or writes `node` meanwhile: the caller holds the lock of the
+    /// channel whose list holds it, or took the list it is in.
+    pub unsafe fn set_next(node: *mut WaitNode, next: *mut WaitNode) {
+        // SAFETY: as the caller guarantees.
+        unsafe { (*node).next = next }
     }
 }
 
@@ -922,6 +935,7 @@ fn free<const L: u32>(v: Value, depth: u32, work: &mut Vec<Value>) {
         Value::Map(m) => free_map::<L>(m, depth, work),
         Value::Func(f) => free_func::<L>(f, depth, work),
         Value::Task(t) => free_task::<L>(t, depth, work),
+        Value::Channel(c) => free_channel::<L>(c, depth, work),
         _ => {}
     }
 }
@@ -948,6 +962,11 @@ fn free_func<const L: u32>(f: Func, depth: u32, work: &mut Vec<Value>) {
 #[inline(never)]
 fn free_task<const L: u32>(t: Task, depth: u32, work: &mut Vec<Value>) {
     t.release_each(|c| Below::<L> { depth, work }.drop(c));
+}
+
+#[inline(never)]
+fn free_channel<const L: u32>(c: crate::channel::Channel, depth: u32, work: &mut Vec<Value>) {
+    c.release_each(|v| Below::<L> { depth, work }.drop(v));
 }
 
 /// Frees the values of a container whose last reference a `Drop` impl gave up: `free`
@@ -994,6 +1013,7 @@ pub enum Value {
     Map(Map) = 8,
     Func(Func) = 9,
     Task(Task) = 10,
+    Channel(crate::channel::Channel) = 11,
 }
 
 /// Byte offsets inside a `Value`, which is `SIZE` bytes with 8-byte alignment.
@@ -1020,6 +1040,7 @@ pub mod layout {
     pub const TAG_MAP: u8 = 8;
     pub const TAG_FUNC: u8 = 9;
     pub const TAG_TASK: u8 = 10;
+    pub const TAG_CHANNEL: u8 = 11;
     pub const BOOL: usize = 1;
     pub const VARIANT_TAG: usize = 2;
     pub const PAYLOAD: usize = 8;
@@ -1076,6 +1097,7 @@ impl Clone for Value {
             Value::Map(m) => Value::Map(m.clone()),
             Value::Func(f) => Value::Func(f.clone()),
             Value::Task(t) => Value::Task(t.clone()),
+            Value::Channel(c) => Value::Channel(c.clone()),
         }
     }
 }
@@ -1141,6 +1163,7 @@ impl Value {
             Value::Map(m) => Some(Arc::strong_count(&m.0)),
             Value::Func(f) => Some(Arc::strong_count(&f.0)),
             Value::Task(t) => Some(Arc::strong_count(&t.0)),
+            Value::Channel(c) => Some(c.count()),
             _ => None,
         }
     }

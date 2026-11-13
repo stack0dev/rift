@@ -117,14 +117,14 @@ const PLAIN_TAG: u8 = layout::TAG_F64;
 const _: () = {
     // The counts that `count_up` and `count_down` change are at offset 0 of their
     // allocations, and the tags fall in the order their comparisons assume: the plain
-    // tags, then `Text` and `Record`, `Variant`, `List`, and last `Map`, `Func`, and
-    // `Task`, which go to the runtime.
+    // tags, then `Text` and `Record`, `Variant`, `List`, and last `Map`, `Func`, `Task`,
+    // and `Channel`, which go to the runtime.
     assert!(layout::THIN_COUNT == 0 && layout::LIST_COUNT == 0);
     assert!(layout::TAG_TEXT == PLAIN_TAG + 1 && layout::TAG_RECORD == PLAIN_TAG + 2);
     assert!(layout::TAG_VARIANT == layout::TAG_RECORD + 1);
     assert!(layout::TAG_LIST == layout::TAG_VARIANT + 1);
     assert!(layout::TAG_MAP > layout::TAG_LIST && layout::TAG_FUNC > layout::TAG_LIST);
-    assert!(layout::TAG_TASK > layout::TAG_LIST);
+    assert!(layout::TAG_TASK > layout::TAG_LIST && layout::TAG_CHANNEL > layout::TAG_LIST);
     // The values of fields start aligned for `ldr` and `str`, and a value's tag, its
     // `bool`, and its payload are within its 16 bytes.
     assert!(layout::THIN_DATA.is_multiple_of(16) && layout::THIN_DATA < 4096);
@@ -180,7 +180,7 @@ const _: () = {
     assert!(layout::TAG_TEXT > PLAIN_TAG && layout::TAG_RECORD > PLAIN_TAG);
     assert!(layout::TAG_VARIANT > PLAIN_TAG && layout::TAG_LIST > PLAIN_TAG);
     assert!(layout::TAG_MAP > PLAIN_TAG && layout::TAG_FUNC > PLAIN_TAG);
-    assert!(layout::TAG_TASK > PLAIN_TAG);
+    assert!(layout::TAG_TASK > PLAIN_TAG && layout::TAG_CHANNEL > PLAIN_TAG);
 };
 
 /// The context pointer.
