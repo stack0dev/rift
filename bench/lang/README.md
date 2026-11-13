@@ -67,6 +67,28 @@ sh bench/lang/rs/build.sh
 
 `run.rift` does not run these programs.
 
+## Channels
+
+One program measures channels, in Rift (`rift/channels.rift`) and Go
+(`go/channels/main.go`), with the same algorithm and sizes. Its first argument names
+the part, and each part prints the part and a checksum:
+
+- `a`: one producer task and one consumer (the entry) pass 10 million `I64` values
+  through a channel of capacity 64. Prints `a 994650007`.
+- `b`: 8 producer tasks and 8 consumer tasks pass 10 million values in all through one
+  channel of capacity 64. Prints `b 994650007`.
+- `c`: a ring of 100 tasks (the entry and 99 spawned), each with a channel of capacity 1
+  to the next, passes one token around the ring 100,000 times. Prints `c 19900000`.
+
+```
+cargo build --release
+for p in a b c; do for n in 1 2 8 28; do /usr/bin/time -l target/release/rift run --tasks $n bench/lang/rift/channels.rift -- $p; done; done
+(cd bench/lang/go && go build -o ../../../target/langbench-go-channels ./channels)
+for p in a b c; do for n in 1 2 8 28; do GOMAXPROCS=$n /usr/bin/time -l target/langbench-go-channels $p; done; done
+```
+
+`run.rift` does not run this program.
+
 ## Rust
 
 `bench/lang/rs/` has the same ten programs in Rust, one file per program, built with

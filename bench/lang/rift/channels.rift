@@ -1,0 +1,130 @@
+module channels
+
+/// Sends `count` values, `from` and up, to `out`.
+function produce(out: Channel<I64>, from: I64, count: I64) -> I64 {
+  var i = 0
+  while i < count {
+    send<I64>(out, from + i)
+    i = i + 1
+  }
+  return count
+}
+
+/// Sends `count` values to `out`, then closes it.
+function produce_and_close(out: Channel<I64>, count: I64) -> I64 {
+  const n = produce(out, 0, count)
+  close<I64>(out)
+  return n
+}
+
+/// The sum of the values received from `from` until it is closed, modulo 1000000007.
+function consume(from: Channel<I64>) -> I64 {
+  var sum = 0
+  var going = true
+  while going {
+    match receive<I64>(from) {
+      Some(v) => {
+        sum = (sum + v) % 1000000007
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return sum
+}
+
+/// (a) One producer, one consumer: 10 million values through a channel of 64.
+function one_to_one() -> I64 {
+  const c = channel<I64>(64)
+  const p = spawn produce_and_close(c, 10000000)
+  const sum = consume(c)
+  const _ = wait<I64>(p)
+  return sum
+}
+
+/// (b) 8 producers and 8 consumers on one channel of 64: 10 million values in all.
+function many_to_many() -> I64 {
+  const c = channel<I64>(64)
+  var producers: List<Task<I64>> = []
+  var consumers: List<Task<I64>> = []
+  for k in list_range(0, 8) {
+    producers = list_push<Task<I64>>(producers, spawn produce(c, k * 1250000, 1250000))
+    consumers = list_push<Task<I64>>(consumers, spawn consume(c))
+  }
+  for t in producers {
+    const _ = wait<I64>(t)
+  }
+  close<I64>(c)
+  var sum = 0
+  for t in consumers {
+    sum = (sum + wait<I64>(t)) % 1000000007
+  }
+  return sum
+}
+
+/// Passes each value from `from` to `to`, one more, until `from` closes; then closes
+/// `to`.
+function forward(from: Channel<I64>, to: Channel<I64>) -> I64 {
+  var passed = 0
+  var going = true
+  while going {
+    match receive<I64>(from) {
+      Some(v) => {
+        send<I64>(to, v + 1)
+        passed = passed + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  close<I64>(to)
+  return passed
+}
+
+/// (c) A ring of 100 tasks, the caller and 99 spawned, each with a channel of 1 to the
+/// next: one token goes around the ring 100,000 times.
+function ring() -> I64 {
+  var chans: List<Channel<I64>> = []
+  for _ in list_range(0, 100) {
+    chans = list_push<Channel<I64>>(chans, channel<I64>(1))
+  }
+  var nodes: List<Task<I64>> = []
+  for k in list_range(1, 100) {
+    nodes = list_push<Task<I64>>(nodes, spawn forward(chans[k], chans[(k + 1) % 100]))
+  }
+  var token = 0
+  for _ in list_range(0, 100000) {
+    send<I64>(chans[1], token + 1)
+    match receive<I64>(chans[0]) {
+      Some(v) => {
+        token = v
+      }
+      None => {
+        token = -1
+      }
+    }
+  }
+  close<I64>(chans[1])
+  const _ = receive<I64>(chans[0])
+  var passed = 0
+  for t in nodes {
+    passed = passed + wait<I64>(t)
+  }
+  return token + passed
+}
+
+/// Runs the part the first argument names: `a`, `b`, or `c`.
+function main() -> Unit
+effects { io, env }
+{
+  const args = program_args()
+  const part = if list_length<Text>(args) > 0 { args[0] } else { "a" }
+  const result = match part {
+    "a" => one_to_one()
+    "b" => many_to_many()
+    _ => ring()
+  }
+  print(part + " " + text_of_int(result))
+}
