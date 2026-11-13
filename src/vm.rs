@@ -1836,7 +1836,7 @@ fn run_alone(
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
     let native = limits.native;
     let home = tasks::StackRun::home();
-    let serve_all = || serve(ws, native, run, true);
+    let serve_all = || serve(ws, native, run, true, 0);
     let mut here = run.root_alone(&home, &serve_all);
     // A panic on this stack while other stack runs wait would end frames they borrow:
     // the run stops and its stack runs end first.
@@ -1982,11 +1982,11 @@ fn run_on_threads(
     let root = std::thread::scope(|scope| {
         let threads = Mutex::new(Vec::new());
         let start = || {
-            for _ in 1..limits.tasks {
+            for me in 1..limits.tasks {
                 let thread = std::thread::Builder::new()
                     .name("rift-task".into())
                     .stack_size(POOL_STACK)
-                    .spawn_scoped(scope, move || pool_thread(ws, native, run));
+                    .spawn_scoped(scope, move || serve(ws, native, run, false, me));
                 match thread {
                     Ok(t) => threads
                         .lock()
@@ -2031,12 +2031,12 @@ fn run_on_threads(
                 // and `root`, which live until `serve` below returned, which is when no
                 // stack run is live (`Run::next_work`); `_abort` keeps a panic from
                 // ending them sooner.
-                unsafe { run.start(Box::new(entry_task)) };
-                run.work_ended();
+                unsafe { run.start(Box::new(entry_task), 0) };
+                run.work_ended(0);
             } else {
                 entry_task(None);
             }
-            serve(ws, native, run, true);
+            serve(ws, native, run, true, 0);
         }
         let root = (root.into_inner().unwrap_or_else(PoisonError::into_inner))
             .expect("the entry's task ended before every stack run did");
@@ -2058,18 +2058,14 @@ fn run_on_threads(
     (end_run(run, result, lost), stats, path)
 }
 
-/// A thread of a run's pool: runs the work it takes from the queue until the pool closes.
-fn pool_thread(ws: &Workspace, native: Native, run: &Run) {
-    serve(ws, native, run, false);
-}
-
-/// Runs the work this thread takes from the queue (`Run::next_work`): jobs, each on a
-/// stack run of its own when the run has them (`Run::stack_runs`), and the stack runs
-/// that a finished task or a stop woke. Until the pool closes, or, with `until_done`
-/// (the thread that called the run), until no work and no stack run is left.
-fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool) {
+/// Runs the work this thread, thread `me` of the pool, takes from the queues
+/// (`Run::next_work`): jobs, each on a stack run of its own when the run has them
+/// (`Run::stack_runs`), and the stack runs that a finished task, a channel operation, or
+/// a stop woke. Until the pool closes, or, with `until_done` (the thread that called the
+/// run, thread 0), until no work and no stack run is left.
+fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool, me: usize) {
     let _abort = abort_on_panic();
-    let mut next = run.next_work(until_done);
+    let mut next = run.next_work(me, until_done);
     while let Some(work) = next {
         match work {
             Work::Job(task) if run.stack_runs() => {
@@ -2079,12 +2075,12 @@ fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool) {
                 // ended on its thread with `until_done`, which is when no stack run is
                 // live (`Run::next_work`), and `_abort` keeps a panic from ending it
                 // sooner.
-                unsafe { run.start(body) };
+                unsafe { run.start(body, me) };
             }
             Work::Job(task) => run_queued(ws, native, run, task, None),
-            Work::Resume(stack_run) => run.resume(stack_run),
+            Work::Resume(stack_run) => run.resume(stack_run, me),
         }
-        next = run.end_and_next_work(until_done);
+        next = run.end_and_next_work(me, until_done);
     }
 }
 
@@ -2119,9 +2115,11 @@ fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task, leave: Opti
     let ran = catch_unwind(AssertUnwindSafe(|| run_job(ws, native, &mut here, job)));
     let waited = here.waited();
     drop(here);
+    // The thread the stack run is on now, which may not be the one it started on.
+    let at = leave.map_or(0, Leave::thread);
     match ran {
-        Ok(Ran::Done(v)) => run.finish(&task, Outcome::Done(v)),
-        Ok(Ran::Failed(trap)) => run.finish(&task, Outcome::Failed(Box::new(trap))),
+        Ok(Ran::Done(v)) => run.finish(&task, Outcome::Done(v), at),
+        Ok(Ran::Failed(trap)) => run.finish(&task, Outcome::Failed(Box::new(trap)), at),
         Ok(Ran::Stopped(trap)) => match waited {
             Some(waited) => add_waiting(run, waited, trap),
             None => run.set_trap(token, trap),
