@@ -880,6 +880,7 @@ impl Items {
             layout: Layout,
         }
         impl Drop for Free {
+            #[inline]
             fn drop(&mut self) {
                 // SAFETY: `raw` was allocated with `layout`, and no handle remains.
                 unsafe { alloc::dealloc(self.raw, self.layout) };

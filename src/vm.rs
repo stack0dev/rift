@@ -321,6 +321,7 @@ pub(crate) fn int_arith(op: Arith, n: Num, a: i64, b: i64) -> Result<i64, String
 }
 
 /// Checked negation of an integer of kind `n`, shared like `int_arith`.
+#[inline]
 pub(crate) fn int_neg(n: Num, a: i64) -> Result<i64, String> {
     let v = -wide(n, a);
     if !fits(n, v) {
@@ -933,8 +934,8 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
 // function takes by shared reference is `Param::Read` in `BUILTINS`.
 
 pub(crate) fn text_of_int(n: i64) -> Value {
-    let digits = text::Formatted::new(format_args!("{n}"));
-    Value::Text(Text::new(digits.as_str(), true))
+    let mut buf = [0; 20];
+    Value::Text(Text::new(text::int_digits(n, &mut buf), true))
 }
 
 pub(crate) fn text_length(s: &Value) -> i64 {
@@ -1005,10 +1006,12 @@ pub(crate) fn text_of_codes(codes: &Value) -> Result<Value, String> {
     text::of_codes(codes.as_list())
 }
 
+#[inline]
 pub(crate) fn int_of_text(s: &Value) -> Value {
     text::parse_int(s.as_text())
 }
 
+#[inline]
 pub(crate) fn f64_of_text(s: &Value) -> Value {
     text::parse_f64(s.as_text())
 }
@@ -1062,6 +1065,7 @@ pub(crate) fn text_of_f64_fixed(x: f64, decimals: i64) -> Result<Value, String> 
     }))
 }
 
+#[inline]
 pub(crate) fn list_length(items: &Value) -> i64 {
     items.as_list().len() as i64
 }
@@ -1111,6 +1115,7 @@ pub(crate) fn list_sort_by_keys(
     ))
 }
 
+#[inline]
 pub(crate) fn list_contains(items: &Value, item: &Value) -> bool {
     position(items.as_list(), item).is_some()
 }
@@ -1175,6 +1180,7 @@ pub(crate) fn map_empty() -> Value {
     Value::Map(Map::default())
 }
 
+#[inline]
 pub(crate) fn map_size(map: &Value) -> i64 {
     map.as_map().len() as i64
 }
@@ -1190,6 +1196,7 @@ pub(crate) fn map_has(map: &Value, key: &Value) -> bool {
     map.as_map().value_of(key).is_some()
 }
 
+#[inline]
 pub(crate) fn map_set(map: Value, key: Value, value: Value) -> Value {
     let mut map = map.into_map();
     map.make_mut().insert(Key(key), value);
@@ -1205,6 +1212,7 @@ pub(crate) fn map_remove(map: Value, key: Value) -> Value {
 }
 
 /// The value for `key`, a copy with a reference added, or `default`. No `Option` is made.
+#[inline]
 pub(crate) fn map_get_or(map: &Value, key: &Value, default: Value) -> Value {
     match map.as_map().value_of(key) {
         Some(v) => v.clone(),

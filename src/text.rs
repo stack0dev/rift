@@ -54,6 +54,7 @@ pub fn find(s: &str, ascii: bool, part: &str) -> Value {
     }
 }
 
+#[inline]
 pub fn split(s: &str, ascii: bool, separator: &str) -> Result<Value, String> {
     if separator.is_empty() {
         return Err("text_split needs a separator that is not empty".into());
@@ -169,6 +170,26 @@ pub fn part(p: &str, ascii: bool) -> Value {
     Value::Text(Text::new(p, ascii || p.is_ascii()))
 }
 
+/// The decimal digits of `n`, after a `-` when it is negative, written at the end of
+/// `buf`: what `format!("{n}")` writes, without the formatting machinery.
+pub fn int_digits(n: i64, buf: &mut [u8; 20]) -> &str {
+    let mut at = buf.len();
+    let mut u = n.unsigned_abs();
+    loop {
+        at -= 1;
+        buf[at] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    std::str::from_utf8(&buf[at..]).expect("digits and `-` are ASCII")
+}
+
 /// Text written by `format_args!`, kept on the stack when it fits, so that the `Text`
 /// made from it is the only allocation. Longer text goes to a `String`.
 pub struct Formatted {
@@ -231,4 +252,33 @@ fn some(v: Value) -> Value {
 
 fn none() -> Value {
     Value::variant(1, [])
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_digits_of_an_integer_are_what_format_writes() {
+        let mut values = vec![
+            0,
+            1,
+            -1,
+            9,
+            10,
+            -10,
+            99,
+            100,
+            i64::MAX,
+            i64::MIN,
+            i64::MIN + 1,
+        ];
+        let mut x: i64 = 1;
+        for _ in 0..18 {
+            values.extend([x - 1, x, x + 1, -x]);
+            x *= 10;
+        }
+        for n in values {
+            let mut buf = [0; 20];
+            assert_eq!(super::int_digits(n, &mut buf), format!("{n}"));
+        }
+    }
 }

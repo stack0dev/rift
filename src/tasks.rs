@@ -774,6 +774,9 @@ pub struct Run<'h> {
     /// On one thread: a task waited, so the queue is the pool's and the stack runs are on
     /// (`Here::suspend`). Only the run's one thread reads and writes it.
     switched: AtomicBool,
+    /// The run has one thread and no task waited (`alone`): one flag for the paths that
+    /// test both.
+    alone: AtomicBool,
     /// On one thread, after `switched`: the stack run that runs the queue while the home
     /// run is suspended, or null.
     scheduler: AtomicPtr<StackRun>,
@@ -840,6 +843,7 @@ impl<'h> Run<'h> {
             deadlocked: AtomicBool::new(false),
             waiting: Mutex::new(Vec::new()),
             switched: AtomicBool::new(false),
+            alone: AtomicBool::new(tasks == 1),
             scheduler: AtomicPtr::new(std::ptr::null_mut()),
         }
     }
@@ -862,6 +866,13 @@ impl<'h> Run<'h> {
     /// On one thread: whether a task waited, so the queue is the pool's (`Here::suspend`).
     pub fn switched(&self) -> bool {
         self.switched.load(Ordering::Relaxed)
+    }
+
+    /// Whether the run has one thread and no task waited yet (`switched`): no other
+    /// thread or stack run reaches a task, and the queue is the entry's `Here`'s.
+    #[inline]
+    fn alone(&self) -> bool {
+        self.alone.load(Ordering::Relaxed)
     }
 
     /// Whether the run stopped because every task waited.
@@ -1065,7 +1076,7 @@ impl<'h> Run<'h> {
             c.owner.get_or_insert(token);
         }
         // On one thread no other task waits until one did (`switched`).
-        if self.tasks == 1 && !self.switched() {
+        if self.alone() {
             self.stopping.store(true, Ordering::Release);
             return;
         }
@@ -1429,7 +1440,7 @@ impl<'h> Run<'h> {
     /// On one thread no task blocks, and until a task waited (`switched`) no stack run
     /// waits, so it only sets the outcome, with plain stores (`Task::finish_alone`).
     pub fn finish(&self, task: &Task, outcome: Outcome) {
-        if self.tasks == 1 && !self.switched() {
+        if self.alone() {
             // SAFETY: the run has one thread, this one, and a task never leaves the run
             // that made it (`TSK001`), so no other thread reaches the task.
             unsafe { task.finish_alone(outcome) };
@@ -1642,7 +1653,7 @@ impl Here<'_, '_> {
     /// Puts `task` on the queue: on more than one thread the run's, which wakes a thread
     /// of the pool; on one thread this thread's own, until a task waited.
     fn enqueue(&mut self, task: Task) {
-        if self.run.tasks == 1 && !self.run.switched() {
+        if self.run.alone() {
             self.queue.push_back(task);
         } else {
             self.run.push(task);
@@ -1677,6 +1688,7 @@ impl Here<'_, '_> {
             p.jobs.extend(self.queue.drain(..));
         }
         self.run.switched.store(true, Ordering::Relaxed);
+        self.run.alone.store(false, Ordering::Relaxed);
         // SAFETY: as the caller guarantees; `serve` lives until the caller of the run
         // calls `hand_over` (`vm::run_alone`).
         match unsafe { self.run.start_scheduler(leave, waits, serve) } {

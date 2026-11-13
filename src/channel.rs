@@ -495,6 +495,9 @@ impl Channel {
 }
 
 impl Drop for Channel {
+    /// Out of line, so that the drop of a `Value`, which every value of another kind
+    /// takes too, does not grow by the drop of a channel.
+    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
         let arc = unsafe { ManuallyDrop::take(&mut self.0) };

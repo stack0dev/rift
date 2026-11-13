@@ -560,6 +560,7 @@ impl Drop for Free {
 }
 
 impl<T> Drop for Thin<T> {
+    #[inline]
     fn drop(&mut self) {
         if self.head().count.fetch_sub(1, Ordering::Release) != 1 {
             return;
