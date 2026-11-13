@@ -1788,8 +1788,7 @@ fn run_all(
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
     let tasks = limits.tasks;
-    let run =
-        Run::new(host, limits.max_steps, tasks).with_stack_runs(limits.native == Native::Typed);
+    let run = Run::new(host, limits.max_steps, tasks).with_stack_runs();
     let (result, mut stats, path) = if tasks > 1 {
         run_on_threads(ws, entry, args, &run, limits)
     } else {

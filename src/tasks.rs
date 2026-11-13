@@ -278,22 +278,16 @@ pub trait Effects {
     /// thread took it.
     fn take_job(&mut self, task: &Task) -> Option<Job>;
 
-    /// Waits for `task`, whose job runs on another thread, until it finishes. The task
-    /// that waits holds no steps meanwhile: it gave them back. `Err` when the run stopped
-    /// first.
+    /// Waits for `task`, whose job runs elsewhere, until it finishes. The task that waits
+    /// holds no steps meanwhile: it gave them back. A task on a stack run of its own
+    /// (`StackRun`) is suspended, and its thread runs other work meanwhile; without stack
+    /// runs (a platform without stack switching) the thread blocks. `Err` when the run
+    /// stopped first.
     fn wait_running(&mut self, task: &Task) -> Result<(), String>;
 
     /// Sets how the call of `task`, whose job ran on this thread, ended, and wakes the
     /// tasks that wait for it.
     fn finished(&mut self, task: &Task, outcome: Outcome);
-
-    /// `wait_running` for machine code, whose frames may leave the thread: a task that
-    /// runs on a stack run of its own (`StackRun`) is suspended until `task` finishes or
-    /// the run stops, and its thread runs other work meanwhile. Else it blocks, as
-    /// `wait_running` does.
-    fn wait_leaving(&mut self, task: &Task) -> Result<(), String> {
-        self.wait_running(task)
-    }
 }
 
 /// The steps a task takes from the budget at a time. Taking a chunk is one atomic
@@ -536,13 +530,17 @@ impl Leave {
         unsafe { (*me).waits = Some(task.clone()) };
         // SAFETY: what is live across this switch, in the frames of the stack run from
         // this one down to `stack_run_main` (in typed mode, the frames `rt_wait` and
-        // `nested_run` are in: `Here::wait_leaving`, `typed_rt::wait_pending`,
+        // `nested_run` are in: `Here::wait_running`, `typed_rt::wait_pending`,
         // `wait_then_outcome`, the closure of `with_context` and its `catch_unwind`,
         // `rt_wait`, the machine code's frames and the entry stub's, `typed_rt::call`,
         // `run_on`, `nested_run` and the job's frames again for each job a `wait` runs
         // nested, then `vm::Machine::typed_call`, `run_typed_entry`, `Machine::run`,
         // `vm::run_job`, the `catch_unwind` of `vm::run_queued` or of the entry, and the
-        // body), and why none is tied to this thread:
+        // body; in `tir` mode, `Here::wait_running`, the loop of `tir::run` with its
+        // `State` and `Env`, `Interpreter::call`, and `Machine::typed_call` down to the
+        // body; in `off` mode, `Here::wait_running`, `Machine::wait_pending`,
+        // `run_until_error`, `interpret`, and `Machine::run` down to the body), and why
+        // none is tied to this thread:
         //
         // - `&Run`, `&Workspace`, `&Tables`, and `&EntryCode` name data that outlives the
         //   pool and that threads share (`Sync`); `Run` takes its locks only inside its
@@ -684,10 +682,12 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// This run with its jobs on stack runs when `on` holds and this process can switch
-    /// stacks (`switch::available`): a run of machine code on more than one thread.
-    pub fn with_stack_runs(mut self, on: bool) -> Run<'h> {
-        self.stack_runs = on && self.tasks > 1 && switch::available();
+    /// This run with its jobs on stack runs when it has more than one thread and this
+    /// process can switch stacks (`switch::available`), in every mode. This is the one
+    /// place that decides it: a run without stack runs blocks a thread in a `wait` for a
+    /// task that runs on another (`Here::wait_blocking`).
+    pub fn with_stack_runs(mut self) -> Run<'h> {
+        self.stack_runs = self.tasks > 1 && switch::available();
         self
     }
 
@@ -1183,7 +1183,7 @@ pub struct Here<'r, 'h> {
     /// the pool was woken for it (`Effects::spawn_job`).
     next: Option<Task>,
     /// The stack run the task runs on, which a `wait` in machine code suspends
-    /// (`Effects::wait_leaving`).
+    /// (`Effects::wait_running`).
     leave: Option<Leave>,
     /// On one thread, the run's queue: the tasks spawned before `next`, oldest first.
     /// Only this thread reads it, so it takes no lock (`next_queued`).
@@ -1245,6 +1245,25 @@ impl Here<'_, '_> {
         if let Some(task) = self.next.take() {
             self.enqueue(task);
         }
+    }
+
+    /// `wait_running` on a thread that has no stack run to suspend: the thread blocks
+    /// until `task` finishes. Only a run without stack runs (`Run::stack_runs`) gets here,
+    /// on a platform without stack switching (`switch::available`); this goes when the
+    /// switch is ported there.
+    fn wait_blocking(&mut self, task: &Task) -> Result<(), String> {
+        // On one thread a task runs only nested in the tasks that wait for it, and a task
+        // gets the handle of another only after that one was spawned, so without channels
+        // (which need stack runs) no task waits for one that runs.
+        assert!(
+            self.run.tasks > 1,
+            "a task on one thread waited for a task that runs"
+        );
+        self.publish();
+        self.run.release();
+        let r = self.run.wait_for(task);
+        lock(&self.run.holders).holding += 1;
+        r.map_err(|()| "the run stopped while the task waited".to_string())
     }
 
     /// On one thread, the oldest task on the queue, whose job the thread runs unless a
@@ -1364,29 +1383,10 @@ impl Effects for Here<'_, '_> {
     }
 
     fn wait_running(&mut self, task: &Task) -> Result<(), String> {
-        // On one thread a task runs only nested in the tasks that wait for it, and a task
-        // gets the handle of another only after that one was spawned, so no task waits
-        // for one that runs.
-        assert!(
-            self.run.tasks > 1,
-            "a task on one thread waited for a task that runs"
-        );
-        self.publish();
-        self.run.release();
-        let r = self.run.wait_for(task);
-        lock(&self.run.holders).holding += 1;
-        r.map_err(|()| "the run stopped while the task waited".to_string())
-    }
-
-    fn finished(&mut self, task: &Task, outcome: Outcome) {
-        self.run.finish(task, outcome);
-    }
-
-    fn wait_leaving(&mut self, task: &Task) -> Result<(), String> {
         let Some(leave) = self.leave else {
-            return self.wait_running(task);
+            return self.wait_blocking(task);
         };
-        // As `wait_running`: a task that waits holds no steps.
+        // As `wait_blocking`: a task that waits holds no steps.
         self.publish();
         self.run.release();
         let r = loop {
@@ -1402,6 +1402,10 @@ impl Effects for Here<'_, '_> {
         };
         lock(&self.run.holders).holding += 1;
         r.map_err(|()| "the run stopped while the task waited".to_string())
+    }
+
+    fn finished(&mut self, task: &Task, outcome: Outcome) {
+        self.run.finish(task, outcome);
     }
 }
 
