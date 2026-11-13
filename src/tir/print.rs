@@ -149,6 +149,8 @@ impl Func {
                 chan,
                 value: None,
             } => format!("{} {chan}", channel_name(*op)),
+            Op::Receive { chan } => format!("receive.value {chan}"),
+            Op::Received => "received".to_string(),
             Op::CallExtern {
                 func,
                 types,

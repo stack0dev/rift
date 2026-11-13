@@ -510,6 +510,148 @@ effects { io }
     assert_eq!(output(&src), "1\n2\nnone\nnone\n");
 }
 
+/// A `receive` whose result goes straight to a `match` that only tests its case and reads
+/// the value of `Some` builds no `Option` in the typed form (plan 083); every other
+/// `receive` builds one. Both give the same values, steps, and output in every mode.
+const RECEIVES: &str = "function show(o: Option<I64>) -> Text {
+  return match o {
+    Some(v) => text_of_int(v)
+    None => \"none\"
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(8)
+  for i in list_range(1, 8) {
+    send<I64>(c, i)
+  }
+  close<I64>(c)
+  match receive<I64>(c) {
+    Some(v) => print(\"match \" + text_of_int(v))
+    None => print(\"match none\")
+  }
+  match receive<I64>(c) {
+    None => print(\"none first: none\")
+    Some(v) => print(\"none first: \" + text_of_int(v))
+  }
+  match receive<I64>(c) {
+    Some(2) | Some(3) => print(\"two or three\")
+    _ => print(\"other\")
+  }
+  match receive<I64>(c) {
+    Some(_) => print(\"some\")
+    None => print(\"none\")
+  }
+  const kept = receive<I64>(c)
+  print(\"kept \" + show(kept) + \" \" + show(kept))
+  print(\"passed \" + show(receive<I64>(c)))
+  match receive<I64>(c) {
+    whole => print(\"whole \" + show(whole))
+  }
+  const label = match receive<I64>(c) {
+    Some(v) => \"value \" + text_of_int(v)
+    None => \"value none\"
+  }
+  print(label)
+  match receive<I64>(c) {
+    Some(v) => print(\"closed \" + text_of_int(v))
+    None => print(\"closed none\")
+  }
+  print(\"closed kept \" + show(receive<I64>(c)))
+  const texts = channel<Text>(2)
+  send<Text>(texts, \"a\")
+  close<Text>(texts)
+  for _ in list_range(0, 2) {
+    match receive<Text>(texts) {
+      Some(t) => print(\"text \" + t + t)
+      None => print(\"text none\")
+    }
+  }
+  const nested = channel<Option<I64>>(4)
+  send<Option<I64>>(nested, Some(5))
+  send<Option<I64>>(nested, None)
+  close<Option<I64>>(nested)
+  for _ in list_range(0, 3) {
+    match receive<Option<I64>>(nested) {
+      Some(Some(v)) => print(\"nested \" + text_of_int(v))
+      Some(None) => print(\"nested inner none\")
+      None => print(\"nested none\")
+    }
+  }
+}
+";
+
+#[test]
+fn a_receive_in_a_match_kept_as_a_value_passed_to_a_function_and_on_a_closed_channel_agree_in_every_mode()
+ {
+    let _s = serial();
+    assert_eq!(
+        output(&program(RECEIVES)),
+        "match 1\nnone first: 2\ntwo or three\nsome\nkept 5 5\npassed 6\nwhole 7\n\
+         value none\nclosed none\nclosed kept none\ntext aa\ntext none\nnested 5\n\
+         nested inner none\nnested none\n"
+    );
+}
+
+/// A consumer that receives `n` values in a `match` from a producer on one thread.
+fn consumed(n: i64) -> String {
+    program(&format!(
+        "{PRODUCE}
+function main() -> Unit
+effects {{ io }}
+{{
+  const c = channel<I64>(16)
+  const p = spawn produce(c, {n})
+  var sum = 0
+  var going = true
+  while going {{
+    match receive<I64>(c) {{
+      Some(v) => {{
+        sum = sum + v
+      }}
+      None => {{
+        going = false
+      }}
+    }}
+  }}
+  print(text_of_int(sum + wait<I64>(p)))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_receive_in_a_match_allocates_nothing_per_value_in_the_typed_form() {
+    let _s = serial();
+    // Counted with a host that does not record, as a recording makes a trace line of each
+    // operation.
+    let made = |n: i64, mode: Native| {
+        let ws = workspace(&[("t.rift", &consumed(n))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        let run = || {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false);
+            vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 1)).unwrap();
+        };
+        // The first run builds the code; the second is counted.
+        run();
+        counting::made_by(run).1
+    };
+    for mode in [Native::Tir, Native::Typed] {
+        let (small, large) = (made(1_000, mode), made(4_000, mode));
+        assert!(
+            large < small + 100,
+            "{mode:?}: 3,000 values more made {} allocations more",
+            large as i64 - small as i64
+        );
+    }
+    // Bytecode builds the `Option` of each value it receives.
+    let (small, large) = (made(1_000, Native::Off), made(4_000, Native::Off));
+    assert!(large >= small + 3_000, "off: {small} and {large}");
+}
+
 /// The message and the position of the innermost frame of the error that stops `main` of
 /// `src`, the same in every mode and on every thread count.
 fn error_at(src: &str) -> (String, Option<(u32, u32)>) {

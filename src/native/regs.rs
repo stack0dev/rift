@@ -140,6 +140,7 @@ fn calls(op: &Op) -> bool {
             | Op::Wait { .. }
             | Op::MakeChannel { .. }
             | Op::Channel { .. }
+            | Op::Receive { .. }
     )
 }
 

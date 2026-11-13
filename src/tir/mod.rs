@@ -531,6 +531,17 @@ pub enum Op {
         chan: Val,
         value: Option<Val>,
     },
+    /// A `receive` on the channel `chan`, which it borrows, whose result goes straight to
+    /// a `match` that only tests its case and reads the value of `Some` (`Lowerer::
+    /// match_on`): defines the value received, owned, or `Unit` when the channel is closed
+    /// and empty, and builds no `Option`. Whether it received a value is the result of the
+    /// `Received` right after it, with only `Dup` and `Drop` between (`verify`). It waits
+    /// and stops as `Channel` does. A `Step` comes before it.
+    Receive {
+        chan: Val,
+    },
+    /// Defines a `Bool`: whether the `Receive` before it received a value.
+    Received,
     /// The first half of `list_update`: defines the element of `list` at `index`, moved
     /// out, which leaves `Unit` in its place, as the bytecode's `ListTakeAt` does. Stops
     /// the program when the index is outside the list. `list` changes in place when it
@@ -768,7 +779,8 @@ impl Op {
             | Op::FuncRef(_)
             | Op::Step
             | Op::Enter
-            | Op::Leave => {}
+            | Op::Leave
+            | Op::Received => {}
             Op::IntArith { a, b, .. }
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
@@ -834,7 +846,7 @@ impl Op {
                     f(a, Take);
                 }
             }
-            Op::Wait { task } => f(*task, Borrow),
+            Op::Wait { task } | Op::Receive { chan: task } => f(*task, Borrow),
             Op::MakeChannel { capacity } => f(*capacity, Take),
             Op::Channel { chan, value, .. } => {
                 f(*chan, Borrow);
@@ -887,7 +899,8 @@ impl Op {
             | Op::FuncRef(_)
             | Op::Step
             | Op::Enter
-            | Op::Leave => {}
+            | Op::Leave
+            | Op::Received => {}
             Op::IntArith { a, b, .. }
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
@@ -915,6 +928,7 @@ impl Op {
             | Op::Drop { a }
             | Op::Unbox { a, .. }
             | Op::Wait { task: a }
+            | Op::Receive { chan: a }
             | Op::MakeChannel { capacity: a } => f(a),
             Op::Channel { chan, value, .. } => {
                 f(chan);
@@ -984,6 +998,7 @@ impl Op {
             Op::Borrow { .. }
                 | Op::Wait { .. }
                 | Op::Channel { .. }
+                | Op::Receive { .. }
                 | Op::Call { .. }
                 | Op::CallLambda { .. }
                 | Op::CallExtern { .. }

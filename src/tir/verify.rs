@@ -1,7 +1,7 @@
 //! Checks that a function in the typed form is well formed. Lowering runs it on every
 //! function it builds; a failure is a bug in the compiler, not in the program.
 
-use super::{Builtin, Const, End, Func, Kind, Op, Part, Target, Use, Val};
+use super::{Block, Builtin, Const, End, Func, Kind, Op, Part, Target, Use, Val};
 use crate::check::IntKind;
 use crate::compile::{ChannelOp, Rel};
 
@@ -37,6 +37,26 @@ struct Def {
 ///   callee reads that argument until it returns.
 ///
 /// Every block ends by construction: `Block::end` is not optional.
+/// Each `Received` reads what the `Receive` before it in the block kept, with only `Dup`
+/// and `Drop` between them, which receive nothing.
+fn check_received(b: &Block) -> Result<(), String> {
+    let mut kept = false;
+    for (ii, inst) in b.insts.iter().enumerate() {
+        match inst.op {
+            Op::Receive { .. } => kept = true,
+            Op::Received if !kept => {
+                return Err(format!(
+                    "instruction {ii}: `received` without a `receive.value` before it"
+                ));
+            }
+            Op::Received => kept = false,
+            Op::Dup { .. } | Op::Drop { .. } => {}
+            _ => kept = false,
+        }
+    }
+    Ok(())
+}
+
 pub fn verify(func: &Func) -> Result<(), String> {
     if func.blocks.is_empty() {
         return Err("the function has no blocks".into());
@@ -81,6 +101,7 @@ pub fn verify(func: &Func) -> Result<(), String> {
                 check_reached(&defs, &idom, v, bi, ii + 1).map_err(at)?;
             }
         }
+        check_received(b).map_err(here)?;
         operands.clear();
         b.end.each_operand(|v, how| operands.push((v, how)));
         for &(v, _) in &operands {
@@ -775,6 +796,12 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
                 }
             }
         }
+        Op::Receive { chan } => {
+            expect(*chan, Kind::Value)?;
+            Some(Kind::Value)
+        }
+        // Its place after a `Receive` is checked for the whole block (`check_received`).
+        Op::Received => Some(Kind::Bool),
         Op::ConstValue(i) => {
             if *i as usize >= func.values.len() {
                 return Err(format!("there is no constant value {i}"));

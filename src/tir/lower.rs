@@ -584,6 +584,15 @@ enum ArmBody<'a> {
     Value(ExprId),
 }
 
+/// The scrutinee of a `match`: a value, or a `receive` received without an `Option`
+/// (`Lowerer::received`): whether it got a value (`Some`), and the value, `Unit` when
+/// it got none.
+#[derive(Clone, Copy)]
+enum Scrut {
+    Value(Val),
+    Received { found: Val, value: Val },
+}
+
 impl<'a> Lowerer<'a> {
     fn new(
         ws: &'a Workspace,
@@ -1903,7 +1912,7 @@ impl<'a> Lowerer<'a> {
         }
         self.ret(v);
         self.enter(then);
-        self.path_kind(v, &[0], kind, span)
+        self.path_kind(Scrut::Value(v), &[0], kind, span)
     }
 
     /// A `match` statement or value, as `match_stmt` and `match_expr` in
@@ -1917,7 +1926,10 @@ impl<'a> Lowerer<'a> {
         value: Option<Kind>,
         span: Span,
     ) -> Option<Val> {
-        let s = self.expr(scrut);
+        let s = match self.received(scrut, arms) {
+            Some(s) => s,
+            None => Scrut::Value(self.expr(scrut)),
+        };
         let mut end = Join {
             vars: self.vars.len(),
             extra: value.into_iter().collect(),
@@ -1961,10 +1973,48 @@ impl<'a> Lowerer<'a> {
         self.finish(end).first().copied()
     }
 
+    /// The scrutinee of a `match` on `receive<T>(c)` whose patterns only test its case and
+    /// read the value of `Some` (no pattern names the `Option` itself), received without
+    /// an `Option` (`Op::Receive`): the channel, then a step and the operation, as `call`
+    /// lowers a `receive`. `None` for any other `match`.
+    fn received(&mut self, scrut: ExprId, arms: &[(&'a Pattern, ArmBody<'a>)]) -> Option<Scrut> {
+        let e = self.ex(scrut);
+        let (ExprKind::Call { args, .. }, Res::Call(func)) =
+            (&e.kind, &self.ann.res[scrut.0 as usize])
+        else {
+            return None;
+        };
+        fn names_whole(p: &Pattern) -> bool {
+            match &p.kind {
+                PatKind::Bind(_) => true,
+                PatKind::Or(alts) => alts.iter().any(names_whole),
+                _ => false,
+            }
+        }
+        let (&[chan], span) = (&args[..], e.span) else {
+            return None;
+        };
+        if self.ws.call_kind(*func) != CallKind::Channel(ChannelOp::Receive)
+            || arms.iter().any(|(p, _)| names_whole(p))
+        {
+            return None;
+        }
+        let chan = self.expr(chan);
+        self.emit(Op::Step, None, span);
+        let value = self.value(Op::Receive { chan }, Kind::Value, span);
+        let found = self.value(Op::Received, Kind::Bool, span);
+        Some(Scrut::Received { found, value })
+    }
+
     /// The value at `path` inside the scrutinee `s`: each step reads one value of a case,
-    /// from `s` again each time, as `load_path` in `src/compile.rs` does.
-    fn path_value(&mut self, s: Val, path: &[u16], span: Span) -> Val {
-        let mut v = s;
+    /// from `s` again each time, as `load_path` in `src/compile.rs` does. The first step
+    /// into a value received without an `Option` is the value itself.
+    fn path_value(&mut self, s: Scrut, path: &[u16], span: Span) -> Val {
+        let (mut v, path) = match (s, path) {
+            (Scrut::Value(v), _) => (v, path),
+            (Scrut::Received { value, .. }, [0, rest @ ..]) => (value, rest),
+            (Scrut::Received { .. }, _) => self.bug("a path into a received value not in `Some`"),
+        };
         for &index in path {
             v = self.value(Op::Payload { a: v, index }, Kind::Value, span);
         }
@@ -1974,8 +2024,12 @@ impl<'a> Lowerer<'a> {
     /// The value at `path` inside the scrutinee `s`, of kind `kind`: the last step reads a
     /// number, `Bool`, or `Unit` as itself (`PayloadNumber`). With an empty path, the
     /// scrutinee itself, unboxed to `kind`.
-    fn path_kind(&mut self, s: Val, path: &[u16], kind: Kind, span: Span) -> Val {
+    fn path_kind(&mut self, s: Scrut, path: &[u16], kind: Kind, span: Span) -> Val {
         match path.split_last() {
+            Some((_, [])) if matches!(s, Scrut::Received { .. }) => {
+                let v = self.path_value(s, path, span);
+                self.unboxed(v, kind, span)
+            }
             Some((&index, outer)) if kind != Kind::Value => {
                 let a = self.path_value(s, outer, span);
                 self.value(Op::PayloadNumber { a, index }, kind, span)
@@ -1989,7 +2043,7 @@ impl<'a> Lowerer<'a> {
 
     /// The tests of `pat` on the value at `path`, outer cases first, in the order of
     /// `pattern_tests` in `src/compile.rs`. Each failed test goes to `fails`.
-    fn pattern_tests(&mut self, pat: &'a Pattern, s: Val, path: &mut Vec<u16>, fails: &mut Join) {
+    fn pattern_tests(&mut self, pat: &'a Pattern, s: Scrut, path: &mut Vec<u16>, fails: &mut Join) {
         let span = pat.span;
         let cond = match &pat.kind {
             PatKind::Wild | PatKind::Bind(_) => return,
@@ -2029,8 +2083,17 @@ impl<'a> Lowerer<'a> {
                 let Some(&tag) = self.ann.patterns.get(&span.start) else {
                     self.bug("a case pattern the checker did not resolve");
                 };
-                let v = self.path_value(s, path, span);
-                let is = self.value(Op::TagIs { a: v, tag }, Kind::Bool, span);
+                let is = match (s, &path[..]) {
+                    // `Some` is tag 0 and `None` tag 1.
+                    (Scrut::Received { found, .. }, []) => match tag {
+                        0 => found,
+                        _ => self.value(Op::Not { a: found }, Kind::Bool, span),
+                    },
+                    _ => {
+                        let v = self.path_value(s, path, span);
+                        self.value(Op::TagIs { a: v, tag }, Kind::Bool, span)
+                    }
+                };
                 self.branch_to(is, fails, 1, Vec::new());
                 for (i, a) in args.iter().enumerate() {
                     path.push(i as u16);
@@ -2069,9 +2132,11 @@ impl<'a> Lowerer<'a> {
     /// Whether the value at `path` equals the integer or `Bool` literal: compared as a
     /// number when it is the scrutinee itself, else as an owned value, as the bytecode's
     /// `Eq` compares it.
-    fn literal_test(&mut self, s: Val, path: &[u16], c: Const, v: Value, span: Span) -> Val {
-        let kind = self.kinds[s.0 as usize];
-        if path.is_empty() && kind != Kind::Value {
+    fn literal_test(&mut self, s: Scrut, path: &[u16], c: Const, v: Value, span: Span) -> Val {
+        if let (Scrut::Value(s), []) = (s, path)
+            && self.kinds[s.0 as usize] != Kind::Value
+        {
+            let kind = self.kinds[s.0 as usize];
             let b = self.value(Op::Const(c), kind, span);
             return self.value(
                 Op::Compare {
@@ -2092,7 +2157,7 @@ impl<'a> Lowerer<'a> {
     /// The bindings of `pat`, as `pattern_binds` in `src/compile.rs` makes them: each
     /// name gets the value at its path. A name for the whole scrutinee is the scrutinee
     /// itself.
-    fn pattern_binds(&mut self, pat: &'a Pattern, s: Val, path: &mut Vec<u16>) {
+    fn pattern_binds(&mut self, pat: &'a Pattern, s: Scrut, path: &mut Vec<u16>) {
         match &pat.kind {
             PatKind::Bind(n) => {
                 let Some(ty) = self.ann.bindings.get(&n.span.start) else {

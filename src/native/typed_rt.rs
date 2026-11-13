@@ -96,6 +96,9 @@ pub struct Context<'c> {
     /// How many calls entered a graph of number functions from a function whose graph
     /// holds owned values, as `Stats::typed_entries` counts them.
     pub entries: u64,
+    /// Whether the last `receive` without an `Option` (`Op::Receive`, `RECEIVE_VALUE`)
+    /// received a value: 1 or 0, for the `Op::Received` after it.
+    pub received: u64,
     /// The rest is read and written only by Rust code.
     pub rust: Rust<'c>,
 }
@@ -151,6 +154,11 @@ pub const STACK_FLOOR: u32 = word_of(std::mem::offset_of!(Context, stack_floor))
 pub const NO_ROOM: u64 = 2;
 pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
+pub const RECEIVED: u32 = word_of(std::mem::offset_of!(Context, received));
+
+/// The `op` of `rt_channel` for `Op::Receive`: a `receive` that writes the value
+/// received, or `Unit`, and sets `Context::received`.
+pub const RECEIVE_VALUE: u64 = 1 << 8;
 
 /// What a call into machine code uses from outside it: the run's workspace and host,
 /// which built-in calls use, and the run's last `Err` path (`Machine::error_path`).
@@ -180,6 +188,7 @@ impl<'c> Context<'c> {
             stack_floor: 0,
             operands: [0; 2],
             entries: 0,
+            received: 0,
             rust: Rust {
                 tables,
                 ws: outside.ws,
@@ -976,10 +985,11 @@ pub fn make_channel_address() -> u64 {
     rt_make_channel as *const () as u64
 }
 
-/// `send`, `receive`, or `close` (`op`, a `ChannelOp` as a number) at `site` on the
-/// channel in `chan`, which the code keeps; a `send` takes the value in `value`; a
-/// `receive` writes its `Option` to `out`. Returns 0, or records the operation's error
-/// and returns 1, as after a panic.
+/// `send`, `receive`, or `close` (`op`, a `ChannelOp` as a number, or `RECEIVE_VALUE`)
+/// at `site` on the channel in `chan`, which the code keeps; a `send` takes the value in
+/// `value`; a `receive` writes its `Option` to `out`, and one with `RECEIVE_VALUE` the
+/// value received, or `Unit`, with whether it got one in `Context::received`. Returns 0,
+/// or records the operation's error and returns 1, as after a panic.
 ///
 /// An operation that cannot go on waits, as `rt_wait` does for a task that runs: the code
 /// stored `x20` in `Context::steps_left` before the call and loads it after, this task
@@ -1003,9 +1013,10 @@ unsafe extern "C" fn rt_channel(
     let r = unsafe {
         with_context(raw, |cx| {
             let c = vm::as_channel(chan.borrow());
+            let split = op == RECEIVE_VALUE;
             let op = match op {
                 x if x == ChannelOp::Send as u64 => crate::channel::Op::Send(value.take()),
-                x if x == ChannelOp::Receive as u64 => crate::channel::Op::Receive,
+                x if x == ChannelOp::Receive as u64 || split => crate::channel::Op::Receive,
                 x if x == ChannelOp::Close as u64 => crate::channel::Op::Close,
                 _ => unreachable!("the code passes a channel operation, not {op}"),
             };
@@ -1020,7 +1031,10 @@ unsafe extern "C" fn rt_channel(
             };
             match r {
                 Ok(got) => {
-                    if receives {
+                    if split {
+                        cx.received = got.is_some() as u64;
+                        out.put(got.unwrap_or(Value::Unit));
+                    } else if receives {
                         out.put(vm::option_of(got));
                     }
                     0

@@ -552,12 +552,19 @@ enum Ins {
         capacity: u32,
     },
     /// `Op::Channel`: `op` on the channel in owned slot `chan`, with the value in owned
-    /// slot `value` for a `send`; the `Option` of a `receive`, or `Unit`, to `d`.
+    /// slot `value` for a `send`; the `Option` of a `receive`, or `Unit`, to `d`. With
+    /// `split` (`Op::Receive`), the value received, or `Unit`, to `d`, and whether there
+    /// was one to `Stacks::received`.
     Channel {
         op: crate::compile::ChannelOp,
         d: Place,
         chan: u32,
         value: u32,
+        split: bool,
+    },
+    /// `Op::Received`: `Stacks::received` to word slot `d`.
+    Received {
+        d: u32,
     },
     /// `Op::Enter`: checks the nesting and counts one call more.
     Enter,
@@ -1108,6 +1115,8 @@ struct Stacks {
     move_owned: Vec<Option<Value>>,
     extern_args: Vec<Value>,
     machine_args: Vec<u64>,
+    /// Whether the last `Op::Receive` received a value, for the `Op::Received` after it.
+    received: bool,
     /// How each prelude function called as a function value runs, by symbol, found on
     /// its first call.
     value_externs: Vec<Option<Extern>>,
@@ -1642,7 +1651,16 @@ fn translate<'f>(
                     d: places[d().0 as usize],
                     chan: owned_of(*chan),
                     value: value.map_or(u32::MAX, owned_of),
+                    split: false,
                 },
+                Op::Receive { chan } => Ins::Channel {
+                    op: crate::compile::ChannelOp::Receive,
+                    d: places[d().0 as usize],
+                    chan: owned_of(*chan),
+                    value: u32::MAX,
+                    split: true,
+                },
+                Op::Received => Ins::Received { d: word_of(d()) },
                 Op::ListTakeAt { list, index } => Ins::ListTakeAt {
                     d: owned_of(d()),
                     list: owned_of(*list),
@@ -2584,7 +2602,13 @@ fn run_until_error<'w>(
                     Err(m) => stop!(m),
                 }
             }
-            Ins::Channel { op, d, chan, value } => {
+            Ins::Channel {
+                op,
+                d,
+                chan,
+                value,
+                split,
+            } => {
                 use crate::compile::ChannelOp;
                 let c = vm::as_channel(&read!(chan)).clone();
                 let op = match op {
@@ -2612,11 +2636,18 @@ fn run_until_error<'w>(
                     Ok(got) => got,
                     Err(m) => stop!(m),
                 };
-                match d {
-                    Place::Word(i) => st.words[wb + i as usize] = 0,
-                    Place::Owned(i) => st.owned[ob + i as usize] = Some(vm::option_of(got)),
+                match (d, split) {
+                    (Place::Word(i), _) => st.words[wb + i as usize] = 0,
+                    (Place::Owned(i), false) => {
+                        st.owned[ob + i as usize] = Some(vm::option_of(got))
+                    }
+                    (Place::Owned(i), true) => {
+                        st.received = got.is_some();
+                        st.owned[ob + i as usize] = Some(got.unwrap_or(Value::Unit));
+                    }
                 }
             }
+            Ins::Received { d } => st.words[wb + d as usize] = st.received as u64,
             Ins::Enter => {
                 if let Err(m) = vm::check_nesting(env.counters.depth) {
                     stop!(m);
