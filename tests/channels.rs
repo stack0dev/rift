@@ -219,7 +219,7 @@ effects { io }
     let sum: i64 = (0..8)
         .map(|p| 12_500 * p * 1_000_000 + 12_500 * 12_499 / 2)
         .sum();
-    let counts = vec!["12500"; 8].join(",");
+    let counts = ["12500"; 8].join(",");
     assert_eq!(output(&src), format!("100000\n{counts},{sum}\n"));
 }
 
