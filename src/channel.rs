@@ -329,6 +329,12 @@ impl std::fmt::Debug for Channel {
     }
 }
 
+/// Locks `m`. A panic while the lock was held left what it guards whole: each change is a
+/// few writes that cannot panic between them, so the guard comes back.
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The error of `channel` with a capacity below 1.
 pub fn bad_capacity(capacity: i64) -> String {
     format!("a channel needs a capacity of at least 1, not {capacity}")
@@ -373,7 +379,7 @@ impl Channel {
     fn lock(&self) -> MutexGuard<'_, State> {
         // A panic while the lock was held left the state whole: each change is a few
         // writes that cannot panic between them.
-        self.0.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.0.state)
     }
 
     /// Tries `op` once, under the lock, at `turn`, and wakes the waiters it lets go on.

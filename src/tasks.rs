@@ -340,9 +340,16 @@ pub const CHUNK: u64 = 4096;
 
 /// How many tasks hold steps of the run: they run, and may hold steps they have not
 /// counted. Of those, how many wait for steps; a task that waits holds none.
+///
+/// Both are atomics, so that a task that starts or stops holding steps takes no lock:
+/// a task that waits for steps counts itself in `waiting` and then looks at the budget,
+/// and one that gives steps back or stops holding changes the count and then looks at
+/// `waiting`, each with a fence between, so of the two one sees the other; the one that
+/// sees a waiter takes `Run::steps_lock` to wake it, which the waiter holds from before
+/// it counts itself until it waits.
 struct Holders {
-    holding: usize,
-    waiting: usize,
+    holding: AtomicUsize,
+    waiting: AtomicUsize,
 }
 
 /// The tasks on the queue, the stack runs, and how many threads run work they took.
@@ -413,6 +420,11 @@ pub struct StackRun {
     waits: Option<Wait>,
     /// Its index in `Pool::parked`, while it is there.
     parked_at: Option<usize>,
+    /// A stack run that a channel operation of this one made ready, on more than one
+    /// thread: the thread that resumed this one resumes it next, when this one is
+    /// suspended or finishes (`Run::resume`), with no lock taken and no thread woken
+    /// (`Here::ready_next`).
+    handoff: Option<RunPtr>,
     /// What it runs next, from its start or after it finished the last.
     body: Option<Body<'static>>,
     /// Its stack; `None` for the home run (`StackRun::home`), whose stack is the thread's.
@@ -537,6 +549,7 @@ impl StackRun {
             back: 0,
             waits: None,
             parked_at: None,
+            handoff: None,
             body: None,
             stack: Some(stack),
             // SAFETY: creating a fiber has no precondition.
@@ -567,6 +580,7 @@ impl StackRun {
             back: 0,
             waits: None,
             parked_at: None,
+            handoff: None,
             body: None,
             stack: None,
             // SAFETY: reading this thread's fiber has no precondition.
@@ -723,7 +737,9 @@ pub struct Run<'h> {
     budget: AtomicU64,
     /// The step limit, or `u64::MAX` for none.
     max_steps: u64,
-    holders: Mutex<Holders>,
+    holders: Holders,
+    /// The lock of `changed`.
+    steps_lock: Mutex<()>,
     /// Steps came back, a task stopped holding steps, or the run is stopping.
     changed: Condvar,
     /// A task found the run over its limit.
@@ -780,7 +796,7 @@ fn resume_switch(run: &RunPtr) -> u64 {
 /// Locks `m`; a thread that panicked while it held the lock left what it guards whole,
 /// and the panic reaches the caller of the run.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::channel::lock(m)
 }
 
 impl<'h> Run<'h> {
@@ -794,10 +810,11 @@ impl<'h> Run<'h> {
             host: Mutex::new(host),
             budget: AtomicU64::new(max_steps),
             max_steps,
-            holders: Mutex::new(Holders {
-                holding: 1,
-                waiting: 0,
-            }),
+            holders: Holders {
+                holding: AtomicUsize::new(1),
+                waiting: AtomicUsize::new(0),
+            },
+            steps_lock: Mutex::new(()),
             changed: Condvar::new(),
             over: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -886,6 +903,7 @@ impl<'h> Run<'h> {
             queue: VecDeque::new(),
             serve: None,
             waited: None,
+            ready_next: None,
         }
     }
 
@@ -903,7 +921,7 @@ impl<'h> Run<'h> {
     /// The `Here` of a thread that runs a job it took from the queue: it holds steps
     /// until it is dropped. `run_job` gives it the job's id.
     pub fn job_here(&self) -> Here<'_, 'h> {
-        lock(&self.holders).holding += 1;
+        self.holders.holding.fetch_add(1, Ordering::SeqCst);
         Here {
             run: self,
             levels: Vec::new(),
@@ -914,6 +932,7 @@ impl<'h> Run<'h> {
             queue: VecDeque::new(),
             serve: None,
             waited: None,
+            ready_next: None,
         }
     }
 
@@ -981,8 +1000,10 @@ impl<'h> Run<'h> {
                 return Err(self.limit_error());
             }
         }
-        let mut h = lock(&self.holders);
-        h.waiting += 1;
+        let mut g = lock(&self.steps_lock);
+        let h = &self.holders;
+        h.waiting.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         let result = loop {
             if self.stopping() {
                 break Err(self.limit_error());
@@ -991,16 +1012,16 @@ impl<'h> Run<'h> {
             if n > 0 {
                 break Ok(n);
             }
-            if h.waiting == h.holding {
+            if h.waiting.load(Ordering::SeqCst) == h.holding.load(Ordering::SeqCst) {
                 self.over.store(true, Ordering::Release);
-                h.waiting -= 1;
-                drop(h);
+                h.waiting.fetch_sub(1, Ordering::SeqCst);
+                drop(g);
                 self.stop_by(token);
                 return Err(self.limit_error());
             }
-            h = self.changed.wait(h).unwrap_or_else(PoisonError::into_inner);
+            g = self.changed.wait(g).unwrap_or_else(PoisonError::into_inner);
         };
-        h.waiting -= 1;
+        h.waiting.fetch_sub(1, Ordering::SeqCst);
         result
     }
 
@@ -1014,10 +1035,12 @@ impl<'h> Run<'h> {
         if self.tasks == 1 {
             return;
         }
-        // Under the lock, so a task that found the budget empty and is about to wait
-        // sees the steps or is woken.
-        let _h = lock(&self.holders);
-        self.changed.notify_all();
+        // A task that waits for steps counted itself, or sees the steps (`Holders`).
+        fence(Ordering::SeqCst);
+        if self.holders.waiting.load(Ordering::SeqCst) > 0 {
+            let _g = lock(&self.steps_lock);
+            self.changed.notify_all();
+        }
     }
 
     /// A task stopped holding steps: it waits for another task, or it ended. On one
@@ -1026,9 +1049,13 @@ impl<'h> Run<'h> {
         if self.tasks == 1 {
             return;
         }
-        let mut h = lock(&self.holders);
-        h.holding -= 1;
-        self.changed.notify_all();
+        self.holders.holding.fetch_sub(1, Ordering::SeqCst);
+        // As in `give_back`.
+        fence(Ordering::SeqCst);
+        if self.holders.waiting.load(Ordering::SeqCst) > 0 {
+            let _g = lock(&self.steps_lock);
+            self.changed.notify_all();
+        }
     }
 
     /// Makes the run stop, for the task with token `token` if no task did before.
@@ -1046,7 +1073,7 @@ impl<'h> Run<'h> {
         // Each lock is taken before its condition is told, so a thread that saw the run
         // not stopping and is about to wait is woken.
         {
-            let _h = lock(&self.holders);
+            let _h = lock(&self.steps_lock);
             self.changed.notify_all();
         }
         let mut p = lock(&self.pool);
@@ -1168,7 +1195,7 @@ impl<'h> Run<'h> {
         }
         self.stopping.store(true, Ordering::Release);
         {
-            let _h = lock(&self.holders);
+            let _h = lock(&self.steps_lock);
             self.changed.notify_all();
         }
         self.wake_parked(p);
@@ -1217,11 +1244,24 @@ impl<'h> Run<'h> {
     /// Resumes `run` on this thread, a stack run this thread took (`next_work` or
     /// `start`), until it finishes or is suspended again; then frees it for the next job,
     /// or puts it in the list of waiters of the task it waits for (`park`).
+    ///
+    /// Then it resumes the stack run that one handed off (`StackRun::handoff`), and so on.
     pub fn resume(&self, run: RunPtr) {
-        match resume_switch(&run) {
-            SUSPENDED => self.park(run),
-            FINISHED => self.retire(run),
-            m => unreachable!("a stack run switched back with {m}"),
+        let mut run = run;
+        loop {
+            let m = resume_switch(&run);
+            // SAFETY: the stack run switched back, so this thread holds it until it is
+            // parked or retired below.
+            let next = unsafe { (*run.0.as_ptr()).handoff.take() };
+            match m {
+                SUSPENDED => self.park(run),
+                FINISHED => self.retire(run),
+                m => unreachable!("a stack run switched back with {m}"),
+            }
+            match next {
+                Some(n) => run = n,
+                None => return,
+            }
         }
     }
 
@@ -1291,8 +1331,20 @@ impl<'h> Run<'h> {
     /// Takes `run`, a parked stack run this thread took out of its task's list, out of
     /// `parked`, and puts it on the queue.
     fn make_ready(&self, p: &mut Pool, run: *mut StackRun) {
-        // SAFETY: the stack run is suspended, this thread holds it, and the pool's lock,
-        // which the caller holds, guards `parked_at` and `parked`.
+        // SAFETY: as `unpark` needs, which the caller guarantees.
+        unsafe { self.unpark(p, run) };
+        // SAFETY: `run` is not null: it came from a `RunPtr` or a node of a list.
+        self.push_ready(p, RunPtr(unsafe { NonNull::new_unchecked(run) }));
+    }
+
+    /// Takes `run` out of `parked`.
+    ///
+    /// # Safety
+    ///
+    /// The stack run is suspended and this thread holds it: it took it out of a list of
+    /// waiters. The caller holds the pool's lock (`p`), which guards `parked_at`.
+    unsafe fn unpark(&self, p: &mut Pool, run: *mut StackRun) {
+        // SAFETY: as the caller guarantees.
         if let Some(i) = unsafe { (*run).parked_at.take() } {
             p.parked.swap_remove(i);
             if let Some(moved) = p.parked.get(i) {
@@ -1300,9 +1352,12 @@ impl<'h> Run<'h> {
                 unsafe { (*moved.0.as_ptr()).parked_at = Some(i) };
             }
         }
-        // SAFETY: `run` is not null: it came from a `RunPtr` or a node of a list.
-        p.ready
-            .push_back(RunPtr(unsafe { NonNull::new_unchecked(run) }));
+    }
+
+    /// Puts `run`, a suspended stack run out of `parked` that this thread holds, on the
+    /// queue of ready stack runs, and wakes a thread that waits for work.
+    fn push_ready(&self, p: &mut Pool, run: RunPtr) {
+        p.ready.push_back(run);
         if p.idle > 0 {
             self.work.notify_one();
         }
@@ -1530,6 +1585,12 @@ pub struct Here<'r, 'h> {
     /// The task that waited and what it waited for, when every task waited: its call
     /// stack goes to the run's error (`Run::add_waiting`).
     waited: Option<(TaskId, Waits)>,
+    /// On more than one thread, the stack run the last channel operation of this task
+    /// woke, out of `Pool::parked` and on no queue yet: the thread runs it when this
+    /// task is suspended or ends (`StackRun::handoff`), as a thread hands a blocked
+    /// goroutine's partner to itself; it goes on the run's queue when this task takes
+    /// steps, makes an effect, or wakes another.
+    ready_next: Option<RunPtr>,
 }
 
 /// A `Here` moves between threads with the stack run whose frames hold it.
@@ -1600,6 +1661,10 @@ impl Here<'_, '_> {
     unsafe fn suspend(&mut self, leave: Leave, waits: Wait) -> Result<(), ()> {
         if leave.was_resumed() {
             // SAFETY: as the caller guarantees.
+            if let Some(r) = self.ready_next.take() {
+                // SAFETY: this task runs on `leave`, so this thread holds it.
+                unsafe { (*leave.0.as_ptr()).handoff = Some(r) };
+            }
             unsafe { leave.suspend(waits) };
             return Ok(());
         }
@@ -1641,7 +1706,7 @@ impl Here<'_, '_> {
     fn attempt(&mut self, c: &Channel, op: Op, turn: Turn) -> Tried {
         let kind = op.kind();
         let (a, woken) = c.attempt(op, turn, self.run.orders && turn != Turn::Any);
-        self.run.wake(woken);
+        self.wake(woken);
         match a {
             Attempt::Done(d) => {
                 if self.run.orders {
@@ -1667,6 +1732,41 @@ impl Here<'_, '_> {
                 self.run.stop_by(self.token);
                 Tried::Failed(message)
             }
+        }
+    }
+
+    /// Puts the stack runs a channel operation woke on the queue. On more than one
+    /// thread, the first of them is kept in `ready_next` instead, and the one kept before
+    /// goes on the queue.
+    fn wake(&mut self, woken: Woken) {
+        if woken.0.is_null() {
+            return;
+        }
+        if self.run.tasks == 1 || self.leave.is_none() {
+            self.run.wake(woken);
+            return;
+        }
+        let mut p = lock(&self.run.pool);
+        // SAFETY: the operation unlinked the nodes and gave them to this thread; the
+        // first one's `next` is read before any of them is on the queue.
+        let rest = unsafe { WaitNode::next(woken.0) };
+        self.run.wake_list(&mut p, rest);
+        let first: *mut StackRun = woken.0.cast();
+        // SAFETY: the stack run is suspended and this thread holds it; the pool's lock is
+        // held for `parked_at`.
+        unsafe { self.run.unpark(&mut p, first) };
+        // SAFETY: `first` is not null.
+        let first = RunPtr(unsafe { NonNull::new_unchecked(first) });
+        if let Some(before) = self.ready_next.replace(first) {
+            self.run.push_ready(&mut p, before);
+        }
+    }
+
+    /// Puts the stack run kept in `ready_next` on the run's queue.
+    fn publish_ready(&mut self) {
+        if let Some(r) = self.ready_next.take() {
+            let mut p = lock(&self.run.pool);
+            self.run.push_ready(&mut p, r);
         }
     }
 
@@ -1703,7 +1803,7 @@ impl Here<'_, '_> {
         self.publish();
         self.run.release();
         let r = self.run.wait_for(task);
-        lock(&self.run.holders).holding += 1;
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
         r.map_err(|()| "the run stopped while the task waited".to_string())
     }
 
@@ -1723,6 +1823,17 @@ impl Drop for Here<'_, '_> {
     /// run stopped.
     fn drop(&mut self) {
         self.publish();
+        if let Some(r) = self.ready_next.take() {
+            match self.leave {
+                // SAFETY: this task runs on `leave`, so this thread holds it; it is about
+                // to finish, and the thread resumes `r` next.
+                Some(leave) => unsafe { (*leave.0.as_ptr()).handoff = Some(r) },
+                None => {
+                    let mut p = lock(&self.run.pool);
+                    self.run.push_ready(&mut p, r);
+                }
+            }
+        }
         self.run.release();
     }
 }
@@ -1732,6 +1843,7 @@ impl Effects for Here<'_, '_> {
         if self.run.stopping() {
             return Err("the run stopped before this effect".into());
         }
+        self.publish_ready();
         let id = self.kept_id();
         let (result, ended) = self.run.host(|h| {
             let r = h.effect(&id, name, args);
@@ -1752,9 +1864,10 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
-        // A task that keeps working after a `spawn` gets a thread for the job within a
-        // chunk of steps.
+        // A task that keeps working after a `spawn`, or after it woke a task, gets a
+        // thread for the job or the task within a chunk of steps.
         self.publish();
+        self.publish_ready();
         self.run.take_steps(self.token)
     }
 
@@ -1847,7 +1960,7 @@ impl Effects for Here<'_, '_> {
                 break Err(NO_STACK.into());
             }
         };
-        lock(&self.run.holders).holding += 1;
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
         r
     }
 
@@ -1924,7 +2037,7 @@ impl Effects for Here<'_, '_> {
                 Tried::Waits(p) => op = p.op,
             }
         };
-        lock(&self.run.holders).holding += 1;
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
         r
     }
 
@@ -2025,7 +2138,7 @@ mod tests {
         assert_eq!(run.take(), 100);
         std::thread::scope(|s| {
             let waiter = s.spawn(|| run.take_steps(ROOT));
-            while lock(&run.holders).waiting == 0 {
+            while run.holders.waiting.load(Ordering::SeqCst) == 0 {
                 std::thread::yield_now();
             }
             // The other task counted 40 of its 100 steps and gives back the rest.
@@ -2063,7 +2176,7 @@ mod tests {
         assert_eq!(run.take(), 5);
         std::thread::scope(|s| {
             let waiter = s.spawn(|| run.take_steps(ROOT));
-            while lock(&run.holders).waiting == 0 {
+            while run.holders.waiting.load(Ordering::SeqCst) == 0 {
                 std::thread::yield_now();
             }
             // The other task ends having counted all it took.
