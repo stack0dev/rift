@@ -1540,6 +1540,7 @@ pub fn take_field(record: &mut Value, index: u16) -> Value {
 
 /// `UpdateRecord`: `base` with each of `values` written at its field in `positions`.
 /// The record changes in place when nothing else refers to it; else a copy changes.
+#[inline]
 pub fn update_record(base: Value, values: impl Iterator<Item = Value>, positions: &[u16]) -> Value {
     let Value::Record(mut fields) = base else {
         panic!("record update of {base:?}; the checker should prevent this");
