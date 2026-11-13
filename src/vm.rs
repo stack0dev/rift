@@ -2666,7 +2666,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// `Op::Spawned` on one thread: the call of a `spawn` returned its result, on top, and
     /// the task holds it. On more than one thread `run_until_error` runs it
     /// (`job_returned`).
-    #[inline(always)]
+    #[inline(never)]
     fn spawned(&mut self) {
         debug_assert!(!self.parallel, "a `spawn` ran its call here");
         self.spawn_ids.end(self.spawns.len());
@@ -2676,6 +2676,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     /// The effects of the task that runs, told first of the spawns that run (`Spawns`).
+    #[inline(never)]
     fn effects(&mut self) -> &mut dyn Effects {
         // On more than one thread no `spawn` runs its call here; the jobs a `wait` runs
         // here tell the effects themselves (`Effects::enter_job`).

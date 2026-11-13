@@ -537,10 +537,11 @@ impl Task {
 
     #[inline]
     fn finished(outcome: Outcome) -> Task {
-        Task(ManuallyDrop::new(Arc::new(TaskData::new(
-            None,
-            Some(outcome),
-        ))))
+        Task(ManuallyDrop::new(Arc::new(TaskData {
+            state: AtomicU8::new(SETTING | SET),
+            outcome: UnsafeCell::new(MaybeUninit::new(outcome)),
+            job: AtomicPtr::new(std::ptr::null_mut()),
+        })))
     }
 
     /// A task whose call has not started: `job` runs it.

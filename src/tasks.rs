@@ -202,7 +202,7 @@ pub struct Job {
 
 /// The id of a job's task, made only when it is read: the `k`-th spawn of the task with
 /// id `parent`. A `spawn` then allocates nothing for the id of its task.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct JobId {
     pub parent: TaskId,
     pub k: u32,
@@ -935,6 +935,10 @@ impl Effects for Here<'_, '_> {
             parent: self.id(),
             k,
         };
+        // A spawn on more than one thread allocates three times: the `args` vector (the
+        // caller's), the task, and the boxed job in it (`TaskData::job`). In typed mode,
+        // a `wait` that runs the job here also builds a `Context` for its nested run
+        // (`typed_rt::nested_run`), on the stack.
         let task = Task::pending(Job {
             func,
             args,

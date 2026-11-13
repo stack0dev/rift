@@ -88,6 +88,9 @@ pub struct Context<'c> {
     pub result_d: u64,
     /// The thread's `sp` while the code runs on its own stack.
     pub saved_sp: u64,
+    /// For a run on the stack the stub was entered on: the lowest `sp` at which the code
+    /// fits, the stack's lowest usable byte plus `EntryCode::stack_size`.
+    pub stack_floor: u64,
     /// The operands of the integer instruction that stopped the program.
     pub operands: [u64; 2],
     /// How many calls entered a graph of number functions from a function whose graph
@@ -153,6 +156,11 @@ pub const CALLS_LEFT: u32 = word_of(std::mem::offset_of!(Context, calls_left));
 pub const RESULT_X: u32 = word_of(std::mem::offset_of!(Context, result_x));
 pub const RESULT_D: u32 = word_of(std::mem::offset_of!(Context, result_d));
 pub const SAVED_SP: u32 = word_of(std::mem::offset_of!(Context, saved_sp));
+pub const STACK_FLOOR: u32 = word_of(std::mem::offset_of!(Context, stack_floor));
+
+/// What the entry stub returns, in place of the stop flag, when the stack it was entered
+/// on has no room for the code (see `typed::stub`). The code did not run.
+pub const NO_ROOM: u64 = 2;
 pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
 pub const SPAWNS: u32 = word_of(std::mem::offset_of!(Context, spawns));
@@ -185,6 +193,7 @@ impl<'c> Context<'c> {
             result_x: 0,
             result_d: 0,
             saved_sp: 0,
+            stack_floor: 0,
             operands: [0; 2],
             entries: 0,
             spawns: match outside.host.parallel() {
@@ -777,30 +786,49 @@ unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out
             let Value::Task(t) = task.borrow() else {
                 panic!("waited for a value that is not a task; the checker should prevent this");
             };
-            if t.outcome().is_none() {
-                let t = t.clone();
-                if let Err(mut stop) = wait_pending(cx, &t) {
-                    stop.push_site(cx.rust.tables.site(site));
-                    cx.rust.stop = Some(stop);
-                    return 1;
-                }
-            }
             match t.outcome() {
-                Some(Outcome::Done(v)) => {
-                    out.put(v.clone());
-                    0
-                }
-                Some(Outcome::Failed(trap)) => {
-                    let mut stop = Stopped::of_trap(trap);
-                    stop.push_site(cx.rust.tables.site(site));
-                    cx.rust.stop = Some(stop);
-                    1
-                }
-                None => unreachable!("`wait_pending` waited until the task finished"),
+                Some(outcome) => outcome_to(cx, site, outcome, out),
+                None => wait_then_outcome(cx, site, t, out),
             }
         })
     };
     r.unwrap_or(1)
+}
+
+/// What `rt_wait` returns for a task that finished with `outcome`: writes a copy of the
+/// result to `out` and returns 0, or records the error and returns 1.
+#[inline(always)]
+fn outcome_to(cx: &mut Context, site: u64, outcome: &Outcome, out: SlotPtr) -> u64 {
+    match outcome {
+        Outcome::Done(v) => {
+            // SAFETY: as in `rt_wait`.
+            unsafe { out.put(v.clone()) };
+            0
+        }
+        Outcome::Failed(trap) => {
+            let mut stop = Stopped::of_trap(trap);
+            stop.push_site(cx.rust.tables.site(site));
+            cx.rust.stop = Some(stop);
+            1
+        }
+    }
+}
+
+/// `rt_wait` for `t`, which has not finished: on more than one thread only, out of the
+/// path of a `wait` on one thread.
+#[cold]
+#[inline(never)]
+fn wait_then_outcome(cx: &mut Context, site: u64, t: &Task, out: SlotPtr) -> u64 {
+    let t = t.clone();
+    if let Err(mut stop) = wait_pending(cx, &t) {
+        stop.push_site(cx.rust.tables.site(site));
+        cx.rust.stop = Some(stop);
+        return 1;
+    }
+    let outcome = t
+        .outcome()
+        .expect("`wait_pending` waited until the task finished");
+    outcome_to(cx, site, outcome, out)
 }
 
 /// `rt_wait` for `t`, which has not finished, on more than one thread (see `rt_wait`).
@@ -844,19 +872,18 @@ fn give_back_steps(cx: &mut Context) {
     cx.steps_left = 0;
 }
 
-/// The bytes a nested run leaves below its stack's lowest usable byte for the frames of
-/// the runtime functions between here and `run_on`.
-const NESTED_ROOM: usize = 64 << 10;
-
-/// Room a stack mapped for a job that a `wait` runs keeps for the jobs nested in it, each
-/// of which runs below the frame of its `wait`: about 3 KB a job for the frames of the
-/// runtime functions in between, and as many jobs as can nest (`MAX_FRAMES`).
+/// Room a stack mapped for a job that a `wait` runs keeps, beyond the code's stack size,
+/// for the jobs nested in it, each of which runs below the frame of its `wait`: about
+/// 3 KB a job in a release build for the frames in between, and as many jobs as can
+/// nest (`MAX_FRAMES`). Only the pages a run touches cost memory. When the room runs
+/// out, the stub finds no room and the next nested job maps another stack.
 const NESTED_STACKS: usize = 384 << 20;
 
 /// Runs `job` on this thread from `rt_wait`, as machine code with a context of its own:
-/// the job's function from its entry, on the bytes below this frame on the stack this
-/// code runs on when they are enough, else on a stack mapped with room for more jobs
-/// nested in it; with the steps the code took and did not count, which come back after;
+/// the job's function from its entry, on this thread's stack below the entry stub's frame
+/// when the stub finds room there (`typed::stub`), else on a stack mapped with room for
+/// more jobs nested in it; with the steps the code took and did not count, which come
+/// back after;
 /// with a last `Err` of its own and its depth from the job's. `Err(job)` when the
 /// function has no machine code; the caller runs it another way.
 ///
@@ -897,21 +924,34 @@ fn nested_run(cx: &mut Context, job: crate::tasks::Job) -> Result<vm::Ran, crate
     };
     cx.rust.limit -= cx.steps_left;
     cx.steps_left = 0;
-    let here = 0u8;
-    let free = (&here as *const u8 as usize).saturating_sub(cx.rust.stack_low + NESTED_ROOM);
+    let low = cx.rust.stack_low;
+    let kept = id.clone();
+    let host = &mut *cx.rust.host;
+    host.enter_job(id);
+    let mut error_path = None;
+    let mut run = |on: RunOn<'_>, args: &mut [Value], counters: &mut Counters| {
+        let outside = Outside {
+            ws,
+            host: &mut *host,
+            error_path: &mut error_path,
+        };
+        run_on(&code, start.func, args, on, counters, &mut 0, outside)
+    };
     let mut own = super::RunStack::default();
-    let on = match free >= code.stack_size() {
-        true => RunOn::Below(cx.rust.stack_low),
-        false => match own.get(code.stack_size() + NESTED_STACKS) {
-            Some(stack) => RunOn::Stack(stack),
+    let r = match run(RunOn::Below(low), &mut args, &mut counters) {
+        Some(r) => r,
+        None => match own.get(code.stack_size() + NESTED_STACKS) {
+            Some(stack) => run(RunOn::Stack(stack), &mut args, &mut counters)
+                .expect("a stack of its own has room"),
             None => {
                 // No stack: the job runs in the typed interpreter.
+                host.leave_job();
                 cx.steps_left = counters.limit;
                 cx.rust.limit += counters.limit;
                 let job = crate::tasks::Job {
                     func: start.func.symbol,
                     args,
-                    id,
+                    id: kept,
                     depth,
                     spawn,
                     code: None,
@@ -920,23 +960,6 @@ fn nested_run(cx: &mut Context, job: crate::tasks::Job) -> Result<vm::Ran, crate
             }
         },
     };
-    let host = &mut *cx.rust.host;
-    host.enter_job(id);
-    let mut error_path = None;
-    let outside = Outside {
-        ws,
-        host: &mut *host,
-        error_path: &mut error_path,
-    };
-    let r = run_on(
-        &code,
-        start.func,
-        &mut args,
-        on,
-        &mut counters,
-        &mut 0,
-        outside,
-    );
     drop(args);
     // Whether the run is over matters, and costs a lock, only when the job failed.
     let ended = r.is_err() && host.ended();
@@ -2403,38 +2426,37 @@ pub fn map_put_at_address() -> u64 {
     rt_map_put_at as *const () as u64
 }
 
-/// Calls the function at `at` through the entry stub `enter` on the stack that ends at
-/// `top`, with the arguments and counters in `cx`. Returns the stop flag: 0 when the
-/// function returned, else 1.
+/// Calls the function at `at` through the entry stub `enter`, with the arguments and
+/// counters in `cx`: on the stack that ends at `top`, or, with `top` null, on this
+/// thread's stack below the stub's frame when the stub's `sp` there is at least
+/// `cx.stack_floor`. Returns the stop flag, 0 when the function returned and 1 when it
+/// stopped, or `NO_ROOM`, when the code did not run.
 ///
 /// # Safety
 ///
 /// `enter` and `at` are code that `typed.rs` generated, from a mapping that stays alive
-/// for the call, and the bytes below `top` are a stack at least as large as that code
-/// needs, which nothing else uses during the call.
+/// for the call. With `top` not null, the bytes below `top` are a stack at least as large
+/// as that code needs, which nothing else uses during the call. With `top` null, every
+/// byte of this thread's stack from `cx.stack_floor` less the code's stack size up to
+/// the stub's frame is usable and unused.
 unsafe fn call(enter: TypedEnter, at: *const u8, cx: &mut Context, top: *mut u8) -> u64 {
     let raw = cx as *mut Context as *mut RawContext;
     // SAFETY: `raw` comes from `cx`, which this function holds and does not use until
     // the code returns, as `RawContext` requires. The caller guarantees the rest: the
     // stub saves and restores every callee-saved register it changes, switches `sp` to
-    // `top` and back, and returns the stop flag; the functions it calls keep the arm64
-    // calling convention, keep `sp` 16-byte aligned, call only each other and the
-    // runtime functions in this file, and fit in the stack below `top`.
+    // `top` and back or stays on this stack, and returns the stop flag; the functions it
+    // calls keep the arm64 calling convention, keep `sp` 16-byte aligned, call only each
+    // other and the runtime functions in this file, and fit in the code's stack size.
     unsafe { enter(raw, at, top) }
 }
 
-/// Where a call of machine code runs: on a stack of its own, or below the frame of the
-/// runtime function that makes the call, on the stack whose lowest usable byte is at
-/// `low` (a job a `wait` runs, `nested_run`).
+/// Where a call of machine code runs: on a stack of its own, or on this thread's stack
+/// below the entry stub's frame, on the stack whose lowest usable byte is at `low` (a job
+/// a `wait` runs, `nested_run`).
 pub enum RunOn<'s> {
     Stack(&'s mut Stack),
     Below(usize),
 }
-
-/// The bytes between the frame of `run_on` and the stack its nested call starts on:
-/// room for the frame of `call` and the registers the entry stub saves before it
-/// switches stacks.
-const CALL_ROOM: usize = 1024;
 
 /// Calls the code of `code`, whose form is `f`, with `args`, one value per parameter, on
 /// `stack`, and returns the result. The function takes each owned argument and leaves
@@ -2453,11 +2475,11 @@ pub fn run<'c>(
     outside: Outside<'c>,
 ) -> Result<Value, Stopped> {
     let on = RunOn::Stack(stack);
-    run_on(code, f, args, on, counters, entries, outside)
+    run_on(code, f, args, on, counters, entries, outside).expect("a stack of its own has room")
 }
 
-/// `run` on `on`.
-#[inline(never)]
+/// `run` on `on`. `None`, with nothing run and `args` and `counters` as they were, when
+/// `on` is `Below` and the stack has no room for the code below the stub's frame.
 fn run_on<'c>(
     code: &'c EntryCode,
     f: &Func,
@@ -2466,20 +2488,19 @@ fn run_on<'c>(
     counters: &mut Counters,
     entries: &mut u64,
     outside: Outside<'c>,
-) -> Result<Value, Stopped> {
-    // The stack ends at `top`, and its lowest usable byte is at `low`.
-    let here = 0u8;
+) -> Option<Result<Value, Stopped>> {
+    // The stack ends at `top`, or below the stub's frame when `top` is null, and its
+    // lowest usable byte is at `low`.
     let (top, low) = match on {
-        RunOn::Stack(stack) => (stack.top(), stack.top() as usize - stack.size()),
-        RunOn::Below(low) => {
-            let below = (&here as *const u8 as usize - CALL_ROOM) & !15;
-            (below as *mut u8, low)
+        RunOn::Stack(stack) => {
+            assert!(
+                stack.size() >= code.stack_size(),
+                "the stack is smaller than the code needs"
+            );
+            (stack.top(), stack.top() as usize - stack.size())
         }
+        RunOn::Below(low) => (std::ptr::null_mut(), low),
     };
-    assert!(
-        top as usize - low >= code.stack_size(),
-        "the stack is smaller than the code needs"
-    );
     assert_eq!(f.params.len(), args.len(), "one argument per parameter");
     let mut regs = [0u64; 16];
     let (mut x, mut d) = (0, 8);
@@ -2513,17 +2534,25 @@ fn run_on<'c>(
     );
     cx.result_address = &mut result as *mut Value as u64;
     cx.rust.stack_low = low;
+    cx.stack_floor = low.saturating_add(code.stack_size()) as u64;
     // SAFETY: `typed.rs` generated the stub and the function, `code` keeps their mapping
-    // and every mapping the code can reach alive for the call (see `RawContext`), and
-    // the stack holds at least `code.stack_size()` bytes, checked above: a stack of its
-    // own, or the bytes below this frame on the stack of a runtime function that runs a
-    // job, which the code that called that function does not use until it returns (see
-    // `rt_wait`). The addresses
+    // and every mapping the code can reach alive for the call (see `RawContext`). The
+    // code writes only below the `sp` it is entered with, and at most
+    // `code.stack_size()` bytes below it, the runtime functions it calls included. On a
+    // stack of its own that `sp` is `top`, and the stack holds that many bytes, checked
+    // above. Below, it is the stub's own `sp` after it saved its registers: every live
+    // byte of this thread (this frame, `call`'s, the stub's saves, and the frames of the
+    // waiting code and of the runtime functions between) is above it, and the stub runs
+    // the code only when that `sp` less `code.stack_size()` is at or above `low`, the
+    // stack's lowest usable byte, above its guard page (`stack_floor`). The addresses
     // of owned arguments and of the result are of `Value`s this function holds and does
     // not use until the call returns, as `SlotPtr` requires: `result` is `Unit`, and each
     // argument is the caller's.
     let at = code.address as *const u8;
     let stopped = unsafe { call(code.batch.enter(), at, &mut cx, top) };
+    if stopped == NO_ROOM {
+        return None;
+    }
     *entries += cx.entries;
     // A stop unwound through the spawns the code started; a return ended each.
     debug_assert!(
@@ -2544,13 +2573,13 @@ fn run_on<'c>(
             .take()
             .expect("the code stops only after recording the error");
         counters.steps += stop.past_limit as u64;
-        return Err(stop);
+        return Some(Err(stop));
     }
-    Ok(match f.ret {
+    Some(Ok(match f.ret {
         Kind::Value => result,
         Kind::F64 => value(Kind::F64, cx.result_d),
         kind => value(kind, cx.result_x),
-    })
+    }))
 }
 
 #[cfg(test)]

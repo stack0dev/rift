@@ -92,7 +92,7 @@ use super::regs::{self, Assignment, Held, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
-    SPAWNS, STEPS_LEFT, Site, SiteKind,
+    SPAWNS, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
@@ -953,7 +953,13 @@ impl Frame {
 /// `sp` to `top`, loads the counters, the arguments, and the address for an owned result
 /// from the context, calls `at`, stores the results and the counters, switches back, and
 /// returns the stop flag.
+///
+/// With `top` 0 the code runs on the stack the stub was entered on, from the stub's own
+/// `sp` after it saved its registers: every live byte of the caller is above that `sp`.
+/// The stub first compares that `sp` with `Context::stack_floor`, the lowest `sp` at
+/// which the code fits, and returns `NO_ROOM` without calling `at` when it is lower.
 pub fn stub(a: &mut Asm) {
+    let (switch, no_room, back) = (a.label(), a.label(), a.label());
     a.push_x(FP, LR);
     a.mov_from_sp(FP);
     a.push_x(CONTEXT, STEPS);
@@ -962,6 +968,13 @@ pub fn stub(a: &mut Asm) {
     a.mov(TARGET, X(1));
     a.mov_from_sp(SCRATCH);
     a.str_x(SCRATCH, CONTEXT, SAVED_SP);
+    a.cbnz(X(2), switch);
+    // `sp` is 16-byte aligned: the caller's was, and the stub pushed 48 bytes.
+    a.mov(X(2), SCRATCH);
+    a.ldr_x(X(3), CONTEXT, STACK_FLOOR);
+    a.cmp(X(2), X(3));
+    a.b_cond(Cond::Lo, no_room);
+    a.bind(switch);
     a.mov_to_sp(X(2));
     a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
     a.ldr_x(CALLS, CONTEXT, CALLS_LEFT);
@@ -981,10 +994,14 @@ pub fn stub(a: &mut Asm) {
     a.ldr_x(SCRATCH, CONTEXT, SAVED_SP);
     a.mov_to_sp(SCRATCH);
     a.mov(X(0), STOP);
+    a.bind(back);
     a.pop_x(CALLS, STOP);
     a.pop_x(CONTEXT, STEPS);
     a.pop_x(FP, LR);
     a.ret();
+    a.bind(no_room);
+    a.movz(X(0), typed_rt::NO_ROOM as u16, 0);
+    a.b(back);
 }
 
 /// Pushes the registers that `KEPT_X` and `KEPT_D` name.

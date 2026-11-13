@@ -902,3 +902,40 @@ fn a_chain_of_tasks_that_each_wait_for_the_next_gives_the_result_of_one_thread_a
         }
     }
 }
+
+/// A chain like `chain`, whose function keeps `locals` texts across its `wait`: each
+/// frame holds that many owned values, several KB for a few hundred.
+fn wide_chain(depth: u32, locals: u32) -> String {
+    let made: String = (0..locals)
+        .map(|k| format!("  const t{k} = text_of_int(n + {k})\n"))
+        .collect();
+    let used: String = (0..locals)
+        .map(|k| format!(" + text_length(t{k})"))
+        .collect();
+    program(&format!(
+        "function f(n: I64) -> I64 {{
+  if n == 0 {{
+    return 0
+  }}
+{made}  const r = wait<I64>(spawn f(n - 1))
+  return r{used}
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(f({depth})))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_chain_of_tasks_whose_frames_hold_hundreds_of_values_across_the_wait_agrees_with_one_thread() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &wide_chain(2_000, 300))]);
+    agree(&ws, None, "a chain of wide frames");
+    for tasks in TASKS {
+        no_leak(&ws, Native::Typed, None, tasks, "a chain of wide frames");
+    }
+}
