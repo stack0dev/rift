@@ -40,6 +40,7 @@ use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::lock::{Guard, Lock};
 use crate::tasks::TaskId;
 use crate::value::{Value, WaitNode};
 
@@ -314,7 +315,9 @@ impl State {
 pub struct ChannelData {
     id: ChannelId,
     capacity: usize,
-    state: Mutex<State>,
+    /// Held for a few dozen instructions by each operation: a lock that spins before it
+    /// sleeps (`crate::lock`).
+    state: Lock<State>,
 }
 
 /// A channel: a counted handle to its `ChannelData`. A copy is another handle to the same
@@ -347,7 +350,7 @@ impl Channel {
         Channel(ManuallyDrop::new(Arc::new(ChannelData {
             id,
             capacity,
-            state: Mutex::new(State {
+            state: Lock::new(State {
                 // A small channel gets its room at once; a large one grows as it fills.
                 values: VecDeque::with_capacity(capacity.min(64)),
                 closed: false,
@@ -376,10 +379,8 @@ impl Channel {
         Arc::as_ptr(&self.0).cast()
     }
 
-    fn lock(&self) -> MutexGuard<'_, State> {
-        // A panic while the lock was held left the state whole: each change is a few
-        // writes that cannot panic between them.
-        lock(&self.0.state)
+    fn lock(&self) -> Guard<'_, State> {
+        self.0.state.lock()
     }
 
     /// Tries `op` once, under the lock, at `turn`, and wakes the waiters it lets go on.
@@ -478,10 +479,7 @@ impl Channel {
         // handle is taken once here and not used again.
         let arc = unsafe { ManuallyDrop::take(&mut this.0) };
         if let Some(data) = Arc::into_inner(arc) {
-            let s = data
-                .state
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner);
+            let s = data.state.into_inner();
             // A waiter holds the channel, so none is left when it is freed.
             debug_assert!(
                 s.senders.is_empty() && s.receivers.is_empty(),

@@ -41,7 +41,7 @@ fi
 # Miri checks the unsafe code in src/items.rs, src/thin.rs, and src/search.rs. It needs the nightly toolchain:
 #   rustup toolchain install nightly --component miri
 if cargo +nightly miri --version >/dev/null 2>&1; then
-  cargo +nightly miri test --lib -- items:: thin:: value:: search:: tasks:: channel::
+  cargo +nightly miri test --lib -- items:: thin:: value:: search:: tasks:: channel:: lock::
 else
   echo "verify: skipped Miri (the nightly toolchain with miri is not installed)" >&2
 fi
