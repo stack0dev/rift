@@ -28,16 +28,44 @@ output differs from Rift's. Run it on an idle machine; other programs inflate th
 
 ## Tasks
 
-`rift/tasks.rift` is in Rift only: 64 tasks, each a loop of 16 million integer steps,
-which it spawns and waits for. It measures how tasks spread over threads:
+Two programs measure how tasks spread over threads. Each is in Rift, Go, and Rust, with
+the same algorithm and sizes, and prints the same checksum line.
+
+- `tasks`: 64 tasks, each a loop of 16 million integer steps, which the program spawns
+  and waits for. Prints `14594044`.
+- `tree`: sums a tree 12 levels deep. Each node spawns its two halves and waits for
+  both, and each of the 4,096 leaves is a loop of 250,000 steps. Tasks spawn tasks, and
+  most of them wait. Prints `434891804`.
+
+The Rift programs are `rift/tasks.rift` and `rift/tree.rift`. `--tasks N` sets the
+number of threads:
 
 ```
-for n in 1 2 4 8 16; do /usr/bin/time -p target/release/rift run --tasks $n bench/lang/rift/tasks.rift; done
+cargo build --release
+for n in 1 2 4 8 16; do /usr/bin/time -l target/release/rift run --tasks $n bench/lang/rift/tasks.rift; done
 ```
 
-`rift/tree.rift` sums a tree 12 levels deep: each node spawns its two halves and waits
-for both, and each of the 4,096 leaves is a loop of 250,000 steps. Tasks spawn tasks, and
-most of them wait. Run it the same way.
+The Go programs are `go/tasks/main.go` and `go/tree/main.go`, in the same module as the
+ten programs. Each task is a goroutine that sends its result on a channel. `GOMAXPROCS`
+sets the number of threads:
+
+```
+(cd bench/lang/go && go build -o ../../../target/langbench-go-tasks ./tasks && go build -o ../../../target/langbench-go-tree ./tree)
+for n in 1 2 4 8 16; do GOMAXPROCS=$n /usr/bin/time -l target/langbench-go-tasks; done
+```
+
+The Rust programs are `rs/tasks.rs` and `rs/tree.rs`, standard library only. Each task
+is an OS thread started with `std::thread::scope` and joined. They have no setting for
+the number of threads: `tasks` runs 64 threads at once, and `tree` runs up to 8,190.
+`build.sh` builds them with the other Rust programs:
+
+```
+sh bench/lang/rs/build.sh
+/usr/bin/time -l target/langbench-rs/tasks
+/usr/bin/time -l target/langbench-rs/tree
+```
+
+`run.rift` does not run these programs.
 
 ## Rust
 
@@ -50,7 +78,8 @@ parser, because the Rust standard library has none.
 sh bench/lang/rs/build.sh
 ```
 
-This builds twenty binaries into `target/langbench-rs/`: `NAME` with
+This builds twenty-four binaries (the ten programs, and `tasks` and `tree`) into
+`target/langbench-rs/`: `NAME` with
 `-C opt-level=3 -C target-cpu=native`, and `NAME-checked` with
 `-C overflow-checks=on` as well. Rust always checks list indexes, so `NAME-checked`
 keeps two of Rift's run-time checks: integer overflow and index range. `run.rift` does
