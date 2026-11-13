@@ -12,13 +12,17 @@
 //! A `spawn` puts a `Job` in a task that has not finished and on the queue
 //! (`Effects::spawn_job`), on every thread count. A `wait` for a task whose job has not
 //! started takes the job and runs it on the waiting thread, nested in the task that
-//! waits; a `wait` for a task that runs on another thread blocks (`Effects::wait_running`)
-//! until the task finishes or the run stops. A job that nobody takes for a `wait` is run
-//! by a thread with no other work. On one thread (`Run::tasks` is 1) the queue is the
-//! entry's `Here`'s own, and the thread that called the run takes its jobs oldest first
-//! after the entry returns (`Here::next_queued`); no thread is started, and no `wait`
-//! finds a task that runs elsewhere, so the run is in one order fixed by the program.
-//! On more threads the jobs go on the run's queue (`Pool`) for the threads of the pool.
+//! waits; a `wait` for a task that runs elsewhere suspends the waiting task's stack run
+//! (`Effects::wait_running`, `StackRun`) until the task finishes or the run stops, and the
+//! thread runs other work. A channel operation that cannot go on suspends its task the
+//! same way (`Effects::channel_wait`, `crate::channel`). A job that nobody takes for a
+//! `wait` is run by a thread with no other work. On one thread (`Run::tasks` is 1) the
+//! queue is the entry's `Here`'s own, and the thread that called the run takes its jobs
+//! oldest first after the entry returns (`Here::next_queued`); no thread is started, and
+//! until a task waits in a channel operation no `wait` finds a task that runs elsewhere.
+//! When one does, the run moves to stack runs on the same thread (`Here::suspend`,
+//! `Run::start_scheduler`), in one order fixed by the program. On more threads the jobs
+//! go on the run's queue (`Pool`) for the threads of the pool.
 //!
 //! Steps: the run has one budget, held in an atomic. A task takes steps from it in chunks
 //! of `CHUNK` and counts them where it runs (machine code in `x20`, the interpreters in
