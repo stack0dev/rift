@@ -270,15 +270,17 @@ pub enum Op {
     },
     /// Pops `argc` arguments and a function value, and calls it.
     CallValue(u16),
-    /// `spawn`: calls `func` as `Call` does, and marks the call as a task's. `Spawned`
-    /// follows. When a run-time error stops the call, the interpreter drops what the call
-    /// left on the stack, pushes a task that holds the error, and goes on after `Spawned`.
+    /// `spawn`: pops `argc` arguments, makes a task whose job calls `func` with them, puts
+    /// it on the run's queue, and pushes the task. It counts a step and checks the nesting
+    /// as `Call` does.
     Spawn {
         func: SymbolId,
         argc: u16,
     },
-    /// Pops the result of the call of the `Spawn` before, and pushes a task that holds it.
-    Spawned,
+    /// The one instruction of the frame that the call of a job a `wait` runs returns into
+    /// (`vm::job_return`): the task holds the result on top, and the frame that waits gets
+    /// it. The compiler never writes it.
+    JobReturned,
     /// `wait`: pops a task and pushes its result, or stops the program with its error.
     Wait,
     /// The stack holds a list, an index, and a function value. Stops the program when
@@ -1617,7 +1619,6 @@ impl<'a> Gen<'a> {
                     },
                     span,
                 );
-                self.emit(Op::Spawned, span);
             }
             ExprKind::Try(inner) => {
                 // `Ok` and `Some` are tag 0. An `Err` or `None` value is returned as it

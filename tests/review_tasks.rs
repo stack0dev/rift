@@ -667,17 +667,48 @@ fn a_replay_that_diverges_inside_a_task_stops_the_run_at_the_effect_in_every_mod
     for mode in MODES {
         let (out, r, at) = replayed(&ws, &trace, mode);
         assert_eq!((r.is_none(), at), (true, None), "{mode:?}");
-        assert_eq!(out, "start\nA\nB\nC\n2\n1\nend\nafter\n", "{mode:?}");
+        // Task 1 runs at its `wait`; tasks 2 and 3, which nobody waits for, run after the
+        // entry returns, the oldest first.
+        assert_eq!(out, "start\n2\nA\n1\nend\nafter\nB\nC\n", "{mode:?}");
     }
     // In a task waited for, a task never waited, and a task that a function leaves before
-    // it returns normally, the divergence stops the run at the effect, with the frames of
-    // every caller and no line of a spawn: a task does not hold it.
+    // it returns normally, the divergence stops the run at the effect: a task does not
+    // hold it, and nothing runs after it. The error has the frames of the task, the line
+    // of its spawn, and, for the task a `wait` runs, the frames of the task that waits.
+    let at = |name: &str, needle: &str| {
+        let src = program(PRINTS);
+        let start = src.find(needle).unwrap();
+        let before = &src[..start];
+        let line = before.matches('\n').count() as u32 + 1;
+        let col = (before.len() - before.rfind('\n').map_or(0, |i| i + 1)) as u32 + 1;
+        (name.to_string(), Some((line, col)))
+    };
+    let print = at("t.say", "print(text)");
     let cases = [
-        ("\"A\"", 2, "start\n"),
-        ("\"B\"", 3, "start\nA\n"),
-        ("\"C\"", 4, "start\nA\nB\n"),
+        (
+            "\"A\"",
+            3,
+            "start\n2\n",
+            vec![
+                print.clone(),
+                at("t.main", "spawn say(\"A\")"),
+                at("t.main", "wait<I64>(a)"),
+            ],
+        ),
+        (
+            "\"B\"",
+            7,
+            "start\n2\nA\n1\nend\nafter\n",
+            vec![print.clone(), at("t.main", "spawn say(\"B\")")],
+        ),
+        (
+            "\"C\"",
+            8,
+            "start\n2\nA\n1\nend\nafter\nB\n",
+            vec![print.clone(), at("t.leave", "spawn say(text)")],
+        ),
     ];
-    for (changed, at, printed) in cases {
+    for (changed, at, printed, frames) in cases {
         let src = program(&PRINTS.replace(changed, "\"X\""));
         let other = workspace(&[("t.rift", &src)]);
         let runs: Vec<Replayed> = MODES.iter().map(|&m| replayed(&other, &trace, m)).collect();
@@ -693,9 +724,8 @@ fn a_replay_that_diverges_inside_a_task_stops_the_run_at_the_effect_in_every_mod
             "{}",
             f.message
         );
-        assert_eq!(f.frames[0].0, "t.say", "{changed}");
-        assert_eq!(f.frames.last().unwrap().0, "t.main", "{changed}");
-        assert!(spawns.is_empty(), "{changed}: {spawns:?}");
+        assert_eq!(f.frames, frames, "{changed}");
+        assert_eq!(*spawns, [1], "{changed}");
     }
 }
 

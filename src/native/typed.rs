@@ -92,7 +92,7 @@ use super::regs::{self, Assignment, Held, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
-    SPAWNS, STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
+    STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, Rel, Src};
@@ -854,11 +854,6 @@ struct Frame {
     /// The offset of the word that keeps the address for an owned result, when the
     /// function returns one.
     result: Option<u32>,
-    /// The offset of the word that keeps the calls left (`x21`) during the call of a
-    /// `spawn`, when the function has one: a stop in the call can leave fewer (an
-    /// `Enter` whose `Leave` does not run), and a task that holds the error puts them
-    /// back.
-    calls: Option<u32>,
     /// The bytes from `sp` to the saved registers, a multiple of 16.
     room: u32,
 }
@@ -900,14 +895,7 @@ impl Frame {
         let all = slots.checked_add(asg.borrowed)?;
         let end = region.checked_add(all.checked_mul(layout::SIZE as u32)?)?;
         let result = (f.ret == Kind::Value).then_some(end);
-        let spawns =
-            (f.blocks.iter().flat_map(|b| &b.insts)).any(|i| matches!(i.op, Op::Spawn { .. }));
-        let mut room = end + if result.is_some() { 8 } else { 0 };
-        let calls = spawns.then(|| {
-            room += 8;
-            room - 8
-        });
-        let room = room.next_multiple_of(16);
+        let room = (end + if result.is_some() { 8 } else { 0 }).next_multiple_of(16);
         // The last word of the frame is within reach of `ldr` and `str`.
         if room / 8 >= INDEX_LIMIT {
             return None;
@@ -920,7 +908,6 @@ impl Frame {
             slots,
             borrowed: asg.borrowed,
             result,
-            calls,
             room,
         })
     }
@@ -1232,21 +1219,6 @@ enum Cold {
     /// A `Step` at `site` found no steps left: calls the batch's `steps_trampoline`, which
     /// takes the next chunk into `x20`, and goes back to `back`, or stops.
     Steps { site: u64, back: Label },
-    /// The call of a `spawn` at `site` returned with the stop flag set: calls
-    /// `rt_spawn_failed` with the task's slot at `to`; when it made the task of a
-    /// run-time error, clears the flag, loads the calls left from the frame's word at
-    /// `calls`, and goes back to `back`, else goes on stopping at `unwind`.
-    SpawnFailed {
-        site: u64,
-        to: u32,
-        calls: u32,
-        unwind: Label,
-        back: Label,
-    },
-    /// A `spawn` at `site` on more than one thread: puts the calls left back, stores the
-    /// arguments in the context, calls `rt_spawn_job` with the task's slot at `to`, and
-    /// goes back to `back`, or stops.
-    SpawnJob { site: u64, to: u32, back: Label },
     /// A runtime function recorded the stop already.
     Stopped,
     /// A reference count went above `isize::MAX`: calls `rt_count_overflow`, which stops
@@ -2024,38 +1996,6 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
-            Cold::SpawnFailed {
-                site,
-                to,
-                calls,
-                unwind,
-                back,
-            } => {
-                self.a.mov(X(0), CONTEXT);
-                self.a.mov_imm(X(1), site);
-                self.address(X(2), to);
-                self.a.mov_imm(TARGET, typed_rt::spawn_failed_address());
-                self.a.blr(TARGET);
-                self.a.cbnz(X(0), unwind);
-                self.a.movz(STOP, 0, 0);
-                self.a.ldr_x(CALLS, SP, calls / 8);
-                self.a.b(back);
-                return;
-            }
-            Cold::SpawnJob { site, to, back } => {
-                self.a.add_imm(CALLS, CALLS, 1);
-                for i in 0..8 {
-                    self.a.str_x(X(i), CONTEXT, ARGS + i as u32);
-                    self.a.str_d(D(i), CONTEXT, ARGS + 8 + i as u32);
-                }
-                self.a.mov(X(0), CONTEXT);
-                self.a.mov_imm(X(1), site);
-                self.address(X(2), to);
-                self.a.mov(X(3), CALLS);
-                self.call_status(typed_rt::spawn_job_address());
-                self.a.b(back);
-                return;
-            }
             Cold::Stopped => {
                 self.drop_frame();
                 self.a.movz(STOP, 1, 0);
@@ -2329,7 +2269,7 @@ impl<'g> FnGen<'g> {
             }
             // The start and the end of a function value's body lowered in place of its
             // call: the nesting check and the count of `call`, without the call.
-            Op::Spawn { func, args, ret } => self.spawn(span, out(), *func, args, *ret),
+            Op::Spawn { func, args, .. } => self.spawn(span, out(), *func, args),
             Op::Wait { task } => self.wait(span, out(), *task),
             Op::Enter => {
                 let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
@@ -3818,28 +3758,19 @@ impl<'g> FnGen<'g> {
         }
     }
 
-    /// `spawn` at `span` of `func` with `args`, which defines the task `v`; the callee's
-    /// result has kind `ret`. The call is the call of `Op::Call`, with the calls left kept
-    /// in the frame's word first and the spawn counted in `Context::spawns`. The callee writes an owned result to the task's slot, and
-    /// a number, `Bool`, or `Unit` result is boxed there; `rt_spawned` turns it into the
-    /// task. When the call returns with the stop flag set, `rt_spawn_failed` makes the task
-    /// of a run-time error, and the code clears the flag and puts the calls left back; for
-    /// the step limit or a panic it gives the stop back, and the frame stops as after any
-    /// call. Either way the call took every argument: the callee empties the slot of each
-    /// it takes, and the slot of each it borrows is given up after the call.
-    fn spawn(&mut self, span: crate::span::Span, v: Val, func: SymbolId, args: &[Val], ret: Kind) {
+    /// `spawn` at `span` of `func` with `args`, which defines the task `v`. Checks the
+    /// nesting as `Op::Call` does, puts the arguments where a call passes them and stores
+    /// those registers in `Context::args`, and calls `rt_spawn_job`, which takes every
+    /// owned argument out of its slot, makes the task with its job, its depth from the
+    /// calls left, and writes the task to `v`'s slot.
+    fn spawn(&mut self, span: crate::span::Span, v: Val, func: SymbolId, args: &[Val]) {
         let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
         self.a.cbz(CALLS, nesting);
-        let calls = self
-            .frame
-            .calls
-            .expect("a function with a spawn keeps the calls left");
-        self.a.str_x(CALLS, SP, calls / 8);
-        self.a.sub_imm(CALLS, CALLS, 1);
         let kinds: Vec<Kind> = args.iter().map(|&a| self.f.kind(a)).collect();
+        let regs = arg_regs(&kinds);
         let mut moves = Vec::new();
         let mut addresses = Vec::new();
-        for (&a, reg) in args.iter().zip(arg_regs(&kinds)) {
+        for (&a, &reg) in args.iter().zip(&regs) {
             match (reg, self.loc(a)) {
                 (Some(Loc::X(r)), Some(Loc::Owned(_))) => addresses.push((X(r), self.owned(a))),
                 (_, Some(Loc::Borrowed(_))) => {
@@ -3855,79 +3786,26 @@ impl<'g> FnGen<'g> {
         for (r, at) in addresses {
             self.address(r, at);
         }
-        let to = self.owned(v);
-        if ret == Kind::Value {
-            self.address(RESULT, to);
+        for reg in regs.into_iter().flatten() {
+            match reg {
+                Loc::X(r) => self.a.str_x(X(r), CONTEXT, ARGS + r as u32),
+                Loc::D(r) => self.a.str_d(D(r), CONTEXT, ARGS + 8 + r as u32),
+                _ => unreachable!("an argument goes in a register"),
+            }
         }
-        // One more spawn runs, which `rt_spawned` or `rt_spawn_failed` ends; on more than
-        // one thread the word is 0 and the cold code makes a job. The arguments are in
-        // their registers, and `T0` holds none of them.
-        let job = self.a.label();
-        let job_site = self.site(
+        let site = self.site(
             span,
             SiteKind::Spawn {
                 func,
-                kinds: kinds.clone().into(),
+                kinds: kinds.into(),
             },
         );
-        self.a.ldr_x(T0, CONTEXT, SPAWNS);
-        self.a.cbz(T0, job);
-        self.a.sub_imm(T0, T0, 1);
-        self.a.str_x(T0, CONTEXT, SPAWNS);
-        self.link.call(self.a, func);
-        self.a.add_imm(CALLS, CALLS, 1);
-        let site = self.site(span, SiteKind::Frame);
-        let (failed, unwind, given_up) = (self.a.label(), self.a.label(), self.a.label());
-        self.cold.push((
-            failed,
-            Cold::SpawnFailed {
-                site,
-                to,
-                calls,
-                unwind,
-                back: given_up,
-            },
-        ));
-        self.cold.push((unwind, Cold::Frame { site }));
-        self.a.cbnz(STOP, failed);
-        // The slot holds `Unit`, or the owned result.
-        let tag_word = to / 8 + TAG_WORD;
-        match ret {
-            Kind::Int(_) => {
-                self.a.movz(T0, layout::TAG_INT as u16, 0);
-                self.a.str_x(T0, SP, tag_word);
-                self.a.str_x(X(0), SP, to / 8 + PAYLOAD_WORD);
-            }
-            Kind::F64 => {
-                self.a.movz(T0, layout::TAG_F64 as u16, 0);
-                self.a.str_x(T0, SP, tag_word);
-                self.a.str_d(D(0), SP, to / 8 + PAYLOAD_WORD);
-            }
-            Kind::Bool => {
-                self.a.movz(T0, layout::TAG_BOOL as u16, 0);
-                self.a.orr_lsl(T0, T0, X(0), BOOL_SHIFT);
-                self.a.str_x(T0, SP, tag_word);
-            }
-            Kind::Unit | Kind::Value => {}
-        }
-        self.call_with_slots(&[to], typed_rt::spawned_address());
-        self.cold.push((
-            job,
-            Cold::SpawnJob {
-                site: job_site,
-                to,
-                back: given_up,
-            },
-        ));
-        self.a.bind(given_up);
-        for &a in args {
-            if self.f.kind(a) == Kind::Value {
-                let at = self.owned(a);
-                let slow = self.a.label();
-                self.count_down(at, slow);
-                self.slow_call(slow, typed_rt::drop_address(), vec![Arg::Slot(at)]);
-            }
-        }
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        let to = self.owned(v);
+        self.address(X(2), to);
+        self.a.mov(X(3), CALLS);
+        self.call_status(typed_rt::spawn_job_address());
     }
 
     /// `wait` at `span` for the task `task`, which defines `v`: `rt_wait` writes a copy of
@@ -4227,8 +4105,6 @@ function fib(n: I64) -> I64 {
             (dup_address(), "dup"),
             (drop_address(), "drop"),
             (drop_slots_address(), "drop_slots"),
-            (spawned_address(), "spawned"),
-            (spawn_failed_address(), "spawn_failed"),
             (wait_address(), "wait"),
             (compare_value_address(), "compare_value"),
             (make_record_address(), "make_record"),
@@ -4455,8 +4331,6 @@ function fib(n: I64) -> I64 {
             (dup_address(), "dup"),
             (drop_address(), "drop"),
             (drop_slots_address(), "drop_slots"),
-            (spawned_address(), "spawned"),
-            (spawn_failed_address(), "spawn_failed"),
             (spawn_job_address(), "spawn_job"),
             (wait_address(), "wait"),
             (stop_address(), "stop"),

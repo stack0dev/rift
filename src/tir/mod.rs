@@ -495,14 +495,14 @@ pub enum Op {
     Enter,
     /// The end of such a body, where its `return`s join: counts one call fewer.
     Leave,
-    /// `spawn`: calls the function with a typed form `func` with `args`, as `Call` does,
-    /// and defines a task (`Value::Task`) that holds its result, boxed. A `Step` comes
-    /// before it, and it stops the program when the call would nest too deeply, as `Call`
-    /// does. It takes every argument, also where the callee borrows its parameter: the
-    /// task's call owns its arguments, and gives up the ones the callee borrows when it
-    /// ends. When a run-time error stops the call, the task holds the error and the frames
-    /// of the call, and the program goes on; when the steps run out in the call, the
-    /// program stops.
+    /// `spawn`: defines a task (`Value::Task`) whose job calls the function with a typed
+    /// form `func` with `args`, and puts it on the run's queue; the call runs at a `wait`
+    /// for the task or when a thread has no other work, and the task holds its result,
+    /// boxed. A `Step` comes before it, and it stops the program when the call would nest
+    /// too deeply, as `Call` does. It takes every argument, also where the callee borrows
+    /// its parameter: the job owns its arguments, and gives up the ones the callee borrows
+    /// when the call ends. When a run-time error stops the call, the task holds the error
+    /// and the frames of the call; when the steps run out in the call, the program stops.
     Spawn {
         func: SymbolId,
         args: Vec<Val>,

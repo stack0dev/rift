@@ -519,8 +519,13 @@ fn a_host_that_ends_inside_a_task_stops_the_run_and_leaves_nothing() {
                 let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
                 let trap = r.expect_err("the run stops");
                 assert_eq!(trap.message, "the host has ended at `print`", "{mode:?}");
-                // The host ended, so the task does not hold the error.
-                assert!(trap.spawns.is_empty() || tasks > 1, "{:?}", trap.spawns);
+                // The host ended, so the task does not hold the error: the run stops with
+                // the task's frames and the line of its spawn, on every thread count.
+                assert_eq!(trap.spawns, [1], "{mode:?} on {tasks}");
+                let names: Vec<String> = (trap.frames.iter().take(2))
+                    .map(|f| ws.qualified_name(f.0))
+                    .collect();
+                assert_eq!(names, ["t.say", "t.main"], "{mode:?} on {tasks}");
             };
             no_growth(
                 end_once,

@@ -7,15 +7,18 @@
 //! steps it takes from the budget, and the tasks it spawns and waits for.
 //!
 //! Every task has an id (`TaskId`): the entry's is empty, and the `k`-th spawn made by a
-//! task with id `p` has id `p.k` (`1`, `2`, `2.1`). Ids depend only on the program. On one
-//! thread a task runs to its end at its `spawn`, nested in the task that spawned it, so a
-//! `Here` keeps the ids of the nested tasks that run, innermost last.
+//! task with id `p` has id `p.k` (`1`, `2`, `2.1`). Ids depend only on the program.
 //!
-//! On more than one thread (`Run::tasks` above 1), a `spawn` puts a `Job` in a task that
-//! has not finished and on the queue (`Effects::spawn_job`). A thread of the pool takes
-//! it and runs it as a run of its own. A `wait` for a task that has not started takes
-//! its job and runs it on the waiting thread; a `wait` for a task that runs on another
-//! thread blocks (`Effects::wait_running`) until the task finishes or the run stops.
+//! A `spawn` puts a `Job` in a task that has not finished and on the queue
+//! (`Effects::spawn_job`), on every thread count. A `wait` for a task whose job has not
+//! started takes the job and runs it on the waiting thread, nested in the task that
+//! waits; a `wait` for a task that runs on another thread blocks (`Effects::wait_running`)
+//! until the task finishes or the run stops. A job that nobody takes for a `wait` is run
+//! by a thread with no other work. On one thread (`Run::tasks` is 1) the queue is the
+//! entry's `Here`'s own, and the thread that called the run takes its jobs oldest first
+//! after the entry returns (`Here::next_queued`); no thread is started, and no `wait`
+//! finds a task that runs elsewhere, so the run is in one order fixed by the program.
+//! On more threads the jobs go on the run's queue (`Pool`) for the threads of the pool.
 //!
 //! Steps: the run has one budget, held in an atomic. A task takes steps from it in chunks
 //! of `CHUNK` and counts them where it runs (machine code in `x20`, the interpreters in
@@ -31,11 +34,11 @@
 //!
 //! Stopping: the run stops when it is over its limit, a runtime function or the host
 //! panicked, or the host ended (`Host::ended`). A run-time error does not stop the run,
-//! not even the entry's: on one thread every task spawned before the error ran to its end
-//! first, so here every job spawned runs to its end too. One flag says so (`Run::stopping`). A task sees it when it takes steps, before each
-//! effect, and when it would block in a `wait`, and stops there through its own stop
-//! path. Jobs not started are dropped with their arguments. The first task that made the
-//! run stop is its cause (`Cause`): its error, or its panic, is the run's.
+//! not even the entry's: every job spawned runs to its end first. One flag says so
+//! (`Run::stopping`). A task sees it when it takes steps, before each effect, and when it
+//! would block in a `wait`, and stops there through its own stop path. Jobs not started
+//! are dropped with their arguments. The first task that made the run stop is its cause
+//! (`Cause`): its error, or its panic, is the run's.
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -182,8 +185,8 @@ impl std::fmt::Display for TaskId {
     }
 }
 
-/// The call of a task that has not started, on a run with more than one thread: what a
-/// thread needs to run it. Everything in it is owned: a `spawn` takes its arguments.
+/// The call of a task that has not started: what a thread needs to run it. Everything in
+/// it is owned: a `spawn` takes its arguments.
 #[derive(Debug)]
 pub struct Job {
     /// The function the `spawn` calls.
@@ -191,8 +194,8 @@ pub struct Job {
     /// One value per parameter; a number is boxed.
     pub args: Vec<Value>,
     pub id: JobId,
-    /// How deep the call starts, as the mode counts nested calls: where the call would
-    /// start on one thread, nested in its spawner.
+    /// How deep the call starts, as the mode counts nested calls: one deeper than the
+    /// `spawn`, wherever the job runs.
     pub depth: usize,
     /// The function and the position of the `spawn`: the line of the spawn in the call
     /// stack of the task's error.
@@ -230,9 +233,8 @@ impl std::fmt::Debug for JobCode {
 }
 
 /// What the interpreters and machine code ask of the run for the task that runs on this
-/// thread: its effects, which go to the run's host with the task's id, the ids of the
-/// tasks that a `spawn` starts, its steps, and the tasks it spawns and waits for on more
-/// than one thread.
+/// thread: its effects, which go to the run's host with the task's id, its steps, and the
+/// tasks it spawns and waits for.
 pub trait Effects {
     /// Performs one effect of the task that runs. An `Err` stops the program with that
     /// message.
@@ -246,34 +248,6 @@ pub trait Effects {
     /// Called when the entry returns: the host's `finish`.
     fn finish(&mut self) -> Result<(), String>;
 
-    /// A `spawn` started its call on this thread: the task it makes runs until
-    /// `end_spawn`, and its effects carry its id.
-    fn begin_spawn(&mut self);
-
-    /// The call of the innermost `spawn` that runs ended.
-    fn end_spawn(&mut self);
-
-    /// How many tasks run nested on this thread.
-    fn depth(&self) -> usize;
-
-    /// Starts spawns (`begin_spawn`) until `depth` tasks run nested.
-    fn sync_depth(&mut self, depth: usize) {
-        while self.depth() < depth {
-            self.begin_spawn();
-        }
-    }
-
-    /// Starts the `k`-th spawn of the task that runs, for machine code, which counts its
-    /// spawns itself and tells them before an effect.
-    fn begin_spawn_at(&mut self, k: u32);
-
-    /// Ends spawns until `depth` tasks run nested: a stop unwound through the others.
-    fn unwind_to(&mut self, depth: usize) {
-        while self.depth() > depth {
-            self.end_spawn();
-        }
-    }
-
     /// The next chunk of steps for the task that runs, at least 1, after it counted every
     /// step it took. `Err` with the step limit error when the run is over its limit or
     /// stopping.
@@ -282,13 +256,8 @@ pub trait Effects {
     /// Gives back `steps` that the task took and did not count.
     fn give_back(&mut self, steps: u64);
 
-    /// Whether a `spawn` makes a job (`spawn_job`) instead of running its call at once:
-    /// the run may use more than one thread.
-    fn parallel(&self) -> bool;
-
-    /// A `spawn` of `func` with `args`, whose call starts at `depth`, at `spawn`, on a
-    /// run with more than one thread: the task, which has not started, and is on the
-    /// run's queue.
+    /// A `spawn` of `func` with `args`, whose call starts at `depth`, at `spawn`: the
+    /// task, which has not started, and is on the run's queue.
     fn spawn_job(
         &mut self,
         func: SymbolId,
@@ -324,57 +293,6 @@ pub trait Effects {
     /// `wait_running` does.
     fn wait_leaving(&mut self, task: &Task) -> Result<(), String> {
         self.wait_running(task)
-    }
-}
-
-/// The spawns that run nested on one thread in a run of an interpreter or of machine
-/// code, counted there, and told to the effects only before an effect (`tell`), so that
-/// a `spawn` and the end of its call on one thread cost no call of the effects. For each
-/// task the spawns run nested in, the first the one the run started in, how many of its
-/// spawns have ended.
-#[derive(Default)]
-pub struct Spawns {
-    ended: Vec<u32>,
-}
-
-impl Spawns {
-    /// The call of the innermost of the `running` spawns ended: the task it ran in has
-    /// one more spawn that ended, and the ended task's own count goes.
-    #[inline(always)]
-    pub fn end(&mut self, running: usize) {
-        // A loop that spawns from one task ends each spawn with the counts as long as
-        // `running`: one compare and one add.
-        if self.ended.len() == running
-            && let Some(last) = self.ended.last_mut()
-        {
-            *last += 1;
-            return;
-        }
-        self.end_at_other_depth(running);
-    }
-
-    /// `end` when the counts are longer or shorter than `running`.
-    #[inline(never)]
-    fn end_at_other_depth(&mut self, running: usize) {
-        self.ended.truncate(running);
-        if self.ended.len() < running {
-            self.ended.resize(running, 0);
-        }
-        self.ended[running - 1] += 1;
-    }
-
-    /// Tells `host`, on which `base` tasks ran nested when the run started, of the
-    /// `running` spawns, before an effect, which carries the id of the innermost task.
-    pub fn tell(&self, host: &mut dyn Effects, base: usize, running: usize) {
-        host.unwind_to(base);
-        for j in 0..running {
-            host.begin_spawn_at(self.ended.get(j).copied().unwrap_or(0) + 1);
-        }
-    }
-
-    /// Forgets every count, for a new run.
-    pub fn clear(&mut self) {
-        self.ended.clear();
     }
 }
 
@@ -631,10 +549,10 @@ impl Leave {
         //   methods, and no method is on these frames.
         // - The `Here` (`&mut dyn Effects` in each `Context` and `Machine`), the
         //   `Context`s, the `Machine`, its `Typed` and its `RunStack`s, the `Vec`s of
-        //   arguments, the result slots, the counters, the `Spawns`, the last `Err`, the
-        //   frames of machine code and their `SlotPtr`s are on this stack run's stacks or
-        //   owned by its frames: no other thread reaches them while it is suspended, so
-        //   each `&mut` stays unique.
+        //   arguments, the result slots, the counters, the last `Err`, the frames of
+        //   machine code and their `SlotPtr`s are on this stack run's stacks or owned by
+        //   its frames: no other thread reaches them while it is suspended, so each
+        //   `&mut` stays unique.
         // - `Task`s, `Value`s, `TaskId`s, `EntryCode`s, and `Stack`s are `Send`.
         // - No lock is held: `Mutex`es and `RwLock`s are taken only inside calls that
         //   return before this one, and no frame here holds a `RefCell` borrow.
@@ -796,6 +714,7 @@ impl<'h> Run<'h> {
             start,
             next: None,
             leave: None,
+            queue: VecDeque::new(),
         }
     }
 
@@ -810,6 +729,7 @@ impl<'h> Run<'h> {
             start: None,
             next: None,
             leave: None,
+            queue: VecDeque::new(),
         }
     }
 
@@ -1193,7 +1113,16 @@ impl<'h> Run<'h> {
     ///
     /// Then it puts the stack runs that waited for `task` on the queue: `Task::finish`
     /// closed the task's list of waiters and gave this thread every node in it.
+    ///
+    /// On one thread no task blocks and no stack run waits, so it only sets the outcome,
+    /// with plain stores (`Task::finish_alone`).
     pub fn finish(&self, task: &Task, outcome: Outcome) {
+        if self.tasks == 1 {
+            // SAFETY: the run has one thread, this one, and a task never leaves the run
+            // that made it (`TSK001`), so no other thread reaches the task.
+            unsafe { task.finish_alone(outcome) };
+            return;
+        }
         let waiters = task.finish(outcome);
         fence(Ordering::SeqCst);
         if self.blocked.load(Ordering::SeqCst) > 0 {
@@ -1226,20 +1155,19 @@ impl Drop for Run<'_> {
     }
 }
 
-/// A task that runs nested on a thread: its name, and how many spawns it has made.
+/// A task that runs on a thread, the one it started with or one nested in the task below
+/// it by a `wait` that runs its job: its name, and how many spawns it has made.
 struct Level {
     name: Name,
     spawned: u32,
 }
 
-/// Which task a `Level` is: one with an id of its own (the entry, or a job), or the
-/// `k`-th spawn of the level below it, whose id is made only when an effect needs it, so
-/// a `spawn` on one thread allocates nothing for its id.
+/// Which task a `Level` is: one whose id is made (the entry, or a job whose id was read),
+/// or a job's task, whose id is made only when an effect or a `spawn` reads it, so a job
+/// that does neither allocates nothing for its id.
 enum Name {
     Id(TaskId),
-    /// A job's task, whose id is made when an effect or a job needs it.
     Job(JobId),
-    Spawn(u32),
 }
 
 /// What one thread of a run keeps: the run, and the tasks that run nested on the thread,
@@ -1257,6 +1185,9 @@ pub struct Here<'r, 'h> {
     /// The stack run the task runs on, which a `wait` in machine code suspends
     /// (`Effects::wait_leaving`).
     leave: Option<Leave>,
+    /// On one thread, the run's queue: the tasks spawned before `next`, oldest first.
+    /// Only this thread reads it, so it takes no lock (`next_queued`).
+    queue: VecDeque<Task>,
 }
 
 /// A `Here` moves between threads with the stack run whose frames hold it.
@@ -1273,18 +1204,22 @@ const _: () = {
 impl Here<'_, '_> {
     /// The id of the task that runs.
     pub fn id(&self) -> TaskId {
-        let base = (self.levels.iter())
-            .rposition(|l| !matches!(l.name, Name::Spawn(_)))
-            .expect("the first task has an id");
-        let id = match &self.levels[base].name {
+        match &self.levels.last().expect("a task runs").name {
             Name::Id(id) => id.clone(),
             Name::Job(j) => j.id(),
-            Name::Spawn(_) => unreachable!("`rposition` found an id"),
-        };
-        (self.levels[base + 1..].iter()).fold(id, |id, l| match l.name {
-            Name::Spawn(k) => id.child(k),
-            _ => unreachable!("the last id is at `base`"),
-        })
+        }
+    }
+
+    /// `id`, which a job's task makes once and keeps.
+    fn kept_id(&mut self) -> TaskId {
+        let level = self.levels.last_mut().expect("a task runs");
+        if let Name::Job(j) = &level.name {
+            level.name = Name::Id(j.id());
+        }
+        match &level.name {
+            Name::Id(id) => id.clone(),
+            Name::Job(_) => unreachable!("the id was made above"),
+        }
     }
 
     pub fn token(&self) -> u64 {
@@ -1295,19 +1230,37 @@ impl Here<'_, '_> {
     pub fn on_stack_run(&mut self, leave: Option<Leave>) {
         self.leave = leave;
     }
-}
 
-impl Here<'_, '_> {
-    /// Puts the job kept in `next` on the queue, which wakes a thread of the pool.
+    /// Puts `task` on the queue: on more than one thread the run's, which wakes a thread
+    /// of the pool; on one thread this thread's own.
+    fn enqueue(&mut self, task: Task) {
+        match self.run.tasks {
+            1 => self.queue.push_back(task),
+            _ => self.run.push(task),
+        }
+    }
+
+    /// Puts the job kept in `next` on the queue.
     fn publish(&mut self) {
         if let Some(task) = self.next.take() {
-            self.run.push(task);
+            self.enqueue(task);
         }
+    }
+
+    /// On one thread, the oldest task on the queue, whose job the thread runs unless a
+    /// `wait` took it: the jobs left when the entry returned, then the jobs those spawn,
+    /// in the order of their spawns.
+    pub fn next_queued(&mut self) -> Option<Task> {
+        debug_assert_eq!(self.run.tasks, 1, "a run on one thread has its queue here");
+        self.publish();
+        self.queue.pop_front()
     }
 }
 
 impl Drop for Here<'_, '_> {
     /// The job kept in `next` goes on the queue: a job that nothing waits for still runs.
+    /// On one thread the queue is this one's, and the jobs left on it are dropped: the
+    /// run stopped.
     fn drop(&mut self) {
         self.publish();
         self.run.release();
@@ -1319,7 +1272,7 @@ impl Effects for Here<'_, '_> {
         if self.run.stopping() {
             return Err("the run stopped before this effect".into());
         }
-        let id = self.id();
+        let id = self.kept_id();
         let (result, ended) = self.run.host(|h| {
             let r = h.effect(&id, name, args);
             (r, h.ended())
@@ -1338,31 +1291,6 @@ impl Effects for Here<'_, '_> {
         self.run.host(|h| h.finish())
     }
 
-    fn begin_spawn(&mut self) {
-        let parent = self.levels.last_mut().expect("a task runs");
-        parent.spawned += 1;
-        let name = Name::Spawn(parent.spawned);
-        self.levels.push(Level { name, spawned: 0 });
-    }
-
-    fn end_spawn(&mut self) {
-        debug_assert!(self.levels.len() > 1, "a spawn ends that did not begin");
-        self.levels.pop();
-    }
-
-    fn begin_spawn_at(&mut self, k: u32) {
-        let parent = self.levels.last_mut().expect("a task runs");
-        parent.spawned = k;
-        self.levels.push(Level {
-            name: Name::Spawn(k),
-            spawned: 0,
-        });
-    }
-
-    fn depth(&self) -> usize {
-        self.levels.len()
-    }
-
     fn take_steps(&mut self) -> Result<u64, String> {
         // A task that keeps working after a `spawn` gets a thread for the job within a
         // chunk of steps.
@@ -1372,10 +1300,6 @@ impl Effects for Here<'_, '_> {
 
     fn give_back(&mut self, steps: u64) {
         self.run.give_back(steps)
-    }
-
-    fn parallel(&self) -> bool {
-        self.run.tasks > 1
     }
 
     fn spawn_job(
@@ -1390,13 +1314,13 @@ impl Effects for Here<'_, '_> {
         parent.spawned += 1;
         let k = parent.spawned;
         let id = JobId {
-            parent: self.id(),
+            parent: self.kept_id(),
             k,
         };
-        // A spawn on more than one thread allocates three times: the `args` vector (the
-        // caller's), the task, and the boxed job in it (`TaskData::job`). In typed mode,
-        // a `wait` that runs the job here also builds a `Context` for its nested run
-        // (`typed_rt::nested_run`), on the stack.
+        // A spawn allocates three times: the `args` vector (the caller's), the task, and
+        // the boxed job in it (`TaskData::job`). In typed mode, a `wait` that runs the job
+        // here also builds a `Context` for its nested run (`typed_rt::nested_run`), on the
+        // stack.
         let task = Task::pending(Job {
             func,
             args,
@@ -1408,7 +1332,7 @@ impl Effects for Here<'_, '_> {
         // The newest job waits in `next`, so that `wait(spawn f(x))` takes it back with
         // no thread woken and no lock but the job's own; the one before goes on the queue.
         if let Some(before) = self.next.replace(task.clone()) {
-            self.run.push(before);
+            self.enqueue(before);
         }
         if let Some(start) = self.start
             && !self.run.started.swap(true, Ordering::AcqRel)
@@ -1419,14 +1343,15 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_job(&mut self, task: &Task) -> Option<Job> {
-        if self
-            .next
-            .as_ref()
-            .is_some_and(|t| t.as_ptr() == task.as_ptr())
-        {
+        if (self.next.as_ref()).is_some_and(|t| t.as_ptr() == task.as_ptr()) {
             self.next = None;
         }
-        task.take_job()
+        match self.run.tasks {
+            // SAFETY: the run has one thread, this one, and a task never leaves the run
+            // that made it (`TSK001`), so no other thread reaches the task.
+            1 => unsafe { task.take_job_alone() },
+            _ => task.take_job(),
+        }
     }
 
     fn enter_job(&mut self, id: JobId) {
@@ -1439,6 +1364,13 @@ impl Effects for Here<'_, '_> {
     }
 
     fn wait_running(&mut self, task: &Task) -> Result<(), String> {
+        // On one thread a task runs only nested in the tasks that wait for it, and a task
+        // gets the handle of another only after that one was spawned, so no task waits
+        // for one that runs.
+        assert!(
+            self.run.tasks > 1,
+            "a task on one thread waited for a task that runs"
+        );
         self.publish();
         self.run.release();
         let r = self.run.wait_for(task);
@@ -1505,20 +1437,39 @@ mod tests {
     }
 
     #[test]
-    fn spawns_on_one_thread_number_each_task_among_its_parents_spawns() {
+    fn spawns_number_each_task_among_its_parents_spawns_and_one_thread_queues_them_oldest_first() {
         let mut host = Quiet;
         let run = Run::new(&mut host, None, 1);
         let mut here = run.root();
-        here.begin_spawn();
-        assert_eq!(here.id().to_string(), "1");
-        here.end_spawn();
-        here.sync_depth(3);
-        assert_eq!(here.id().to_string(), "2.1");
-        here.unwind_to(2);
-        here.begin_spawn();
-        assert_eq!(here.id().to_string(), "2.2");
-        here.unwind_to(1);
+        let spawn = (0, Span::default());
+        let a = here.spawn_job(0, vec![Value::text("a")], 1, spawn, None);
+        let b = here.spawn_job(0, Vec::new(), 1, spawn, None);
+        // A `wait` for task 2 runs its job nested in the entry; the job spawns task 2.1.
+        let job = here
+            .take_job(&b)
+            .expect("the job of task 2 has not started");
+        assert_eq!(job.id.id().to_string(), "2");
+        here.enter_job(job.id);
+        assert_eq!(here.id().to_string(), "2");
+        let c = here.spawn_job(0, Vec::new(), 2, spawn, None);
+        here.leave_job();
         assert!(here.id().is_root());
+        here.finished(&b, Outcome::Done(Value::Unit));
+        assert!(matches!(b.outcome(), Some(Outcome::Done(Value::Unit))));
+        assert!(here.take_job(&b).is_none());
+        // Tasks 1 and 2.1 are left on the queue, the oldest first.
+        let first = here.next_queued().unwrap();
+        assert_eq!(first.as_ptr(), a.as_ptr());
+        let job = here.take_job(&first).unwrap();
+        assert_eq!((job.id.id().to_string(), job.args.len()), ("1".into(), 1));
+        let second = here.next_queued().unwrap();
+        assert_eq!(second.as_ptr(), c.as_ptr());
+        assert_eq!(here.take_job(&second).unwrap().id.id().to_string(), "2.1");
+        assert!(here.next_queued().is_none());
+        here.finished(&a, Outcome::Done(Value::Int(1)));
+        here.finished(&c, Outcome::Done(Value::Int(2)));
+        drop(here);
+        assert!(!run.stopping() && !run.started());
     }
 
     #[test]

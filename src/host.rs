@@ -456,7 +456,7 @@ enum Written {
 /// Returns recorded results instead of performing effects. `print` and `eprint` write the
 /// recorded text so the replay shows the same output; nothing else touches the world.
 ///
-/// A replay runs on one thread, where each task runs at its `spawn`, but the trace may
+/// A replay runs on one thread, in the order the program fixes there, but the trace may
 /// come from a run on several threads, whose tasks' effects are in the order they
 /// happened. So each call is matched against the next line of the task that calls, not
 /// the next line of the file, and what a matched line writes waits until every line

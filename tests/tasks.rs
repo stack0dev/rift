@@ -1,4 +1,5 @@
-//! Tasks (plan 075): `spawn f(args)` runs `f(args)` to its end where it is written, and
+//! Tasks (plan 075): `spawn f(args)` makes a task whose call `f(args)` runs at the first
+//! `wait` for it, or after the entry returns when nobody waits for it (plan 081), and
 //! `wait<T>(task)` gives its result or stops the run with its error. Each program runs in
 //! the `off`, `tir`, and `typed` modes, which must print the same output, end the same
 //! way with the same message and frames, and count the same steps. A run-time error in a
@@ -694,8 +695,11 @@ fn tasks_with_effects_record_the_same_trace_in_every_mode_and_replay_in_the_othe
     let runs: Vec<(String, Vec<u8>)> = MODES.iter().map(|&m| record(&ws, m)).collect();
     for (m, run) in MODES.iter().zip(&runs) {
         let text = String::from_utf8(run.1.clone()).unwrap();
+        // Each task runs at its `wait`: `a`, then `b`, then `f`.
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 5, "{m:?}: {text}");
         assert!(
-            text.starts_with('a') && text.contains("\nspawned\n"),
+            lines[0] == "spawned" && lines[1].starts_with('a') && lines[2].starts_with('b'),
             "{m:?}: {text}"
         );
         assert!(text.ends_with("\nerror\n"), "{m:?}: {text}");
@@ -785,10 +789,10 @@ fn each_effect_of_a_task_records_the_id_of_the_task_and_the_entry_records_none()
             tasks_and_texts(&trace),
             pairs(&[
                 ("", "start"),
-                ("1", "one"),
-                ("2.1", "two-a"),
-                ("2", "two-b"),
                 ("", "middle"),
+                ("1", "one"),
+                ("2", "two-b"),
+                ("2.1", "two-a"),
                 ("", "2"),
             ]),
             "{mode:?}"
@@ -796,7 +800,7 @@ fn each_effect_of_a_task_records_the_id_of_the_task_and_the_entry_records_none()
         let text = write_trace(&trace);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            lines[3],
+            lines[5],
             "{\"effect\":\"print\",\"args\":[\"two-a\"],\"result\":null,\"task\":\"2.1\"}"
         );
         assert_eq!(
@@ -810,9 +814,9 @@ fn each_effect_of_a_task_records_the_id_of_the_task_and_the_entry_records_none()
 fn a_trace_whose_tasks_made_their_effects_in_another_order_replays_in_the_order_of_the_file() {
     let ws = workspace(&[("t.rift", &program(IDS))]);
     let mut trace = recorded_trace(&ws, Native::Typed);
-    // An order a run on several threads can record: task 2 prints before task 2.1, and
-    // task 1 after the entry's "middle".
-    let order = [0, 3, 4, 2, 1, 5];
+    // An order a run on several threads can record: task 2 prints before the entry's
+    // "middle", and task 2.1 and task 1 after it.
+    let order = [0, 3, 1, 4, 2, 5];
     trace.entries = order.iter().map(|&i| trace.entries[i].clone()).collect();
     let text = write_trace(&trace);
     for mode in MODES {
@@ -841,7 +845,12 @@ fn a_trace_whose_tasks_made_their_effects_in_another_order_replays_in_the_order_
         assert_eq!((d.at, d.task.to_string(), d.task_at), (4, "2.1".into(), 1));
         drop(host);
         // What the lines before the first line not matched wrote is out; the rest waits.
-        assert_eq!(String::from_utf8(out).unwrap(), "start\n", "{mode:?}");
+        // The entry's "middle", task 1, and task 2 ran before task 2.1 diverged.
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "start\ntwo-b\nmiddle\n",
+            "{mode:?}"
+        );
     }
 }
 
@@ -860,7 +869,7 @@ fn a_trace_without_task_ids_replays_line_by_line_in_the_order_of_the_file() {
     assert!(!text.contains("task"), "{text}");
     for mode in MODES {
         let out = String::from_utf8(replay(&ws, mode, &text)).unwrap();
-        assert_eq!(out, "start\none\ntwo-a\ntwo-b\nmiddle\n2\n", "{mode:?}");
+        assert_eq!(out, "start\nmiddle\none\ntwo-b\ntwo-a\n2\n", "{mode:?}");
     }
 }
 
@@ -888,7 +897,6 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "plan 081: on one thread a task runs at its `wait`, not at its `spawn`"]
 fn on_one_thread_a_task_runs_at_its_wait_so_main_prints_first_then_the_task_waited_first() {
     let src = program(&format!(
         "{SAY}
@@ -908,7 +916,6 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "plan 081: on one thread a task runs at its `wait`, not at its `spawn`"]
 fn on_one_thread_tasks_nobody_waits_for_run_after_the_entry_returns_the_oldest_first() {
     let src = program(&format!(
         "{SAY}
@@ -1017,7 +1024,6 @@ fn recorded_run(ws: &Workspace, mode: Native) -> (String, String, u64) {
 }
 
 #[test]
-#[ignore = "plan 081: on one thread a task runs at its `wait`, not at its `spawn`"]
 fn on_one_thread_fifty_runs_give_byte_equal_output_traces_and_steps_in_every_mode() {
     let src = program(&format!("{SAY}\n{MIXED_EFFECTS}"));
     let ws = workspace(&[("t.rift", &src)]);

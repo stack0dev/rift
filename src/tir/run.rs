@@ -51,7 +51,7 @@ use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Job, JobCode, Spawns};
+use crate::tasks::{Effects, Job, JobCode};
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value};
 use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, Trap, ValueTarget};
 
@@ -303,25 +303,17 @@ struct SpawnSite {
     dst: u32,
 }
 
-/// A `spawn` whose call is running: the length of `Stacks::frames` when the call
-/// started, so the frame that spawned the task is the last of those; the depth before the
-/// call (`Counters::depth`); and where the call's word slots, owned slots (its pins
-/// first), and borrowed parameters start.
-struct Mark {
+/// A job a `wait` runs in the frames above it: the length of `Stacks::frames` when its
+/// call started, so the frame that waits is the last of those; the depth of the frame
+/// that waits (`Counters::depth`); where the call's word slots, owned slots (its pins
+/// first), and borrowed parameters start; the task, the line of its spawn, and the last
+/// `Err` of the task that waits, which comes back when the call ends.
+struct JobMark {
     frame: usize,
     depth: usize,
     words: usize,
     owned: usize,
     lent: usize,
-    /// The mark of the call of a job a `wait` runs here, whose task, and what comes back
-    /// when the call ends, are the last of `Stacks::jobs`. The frame that waits is the
-    /// last of the frames before the call.
-    job: bool,
-}
-
-/// The task of a job a `wait` runs in the frames above it, the line of its spawn, and the
-/// last `Err` of the task that waits, which comes back when the call ends.
-struct JobMark {
     task: Task,
     spawn: (SymbolId, Span),
     error_path: Option<ErrorPath>,
@@ -1094,17 +1086,10 @@ struct Stacks {
     owned: Vec<Option<Value>>,
     /// Every frame's borrowed parameters, the outermost first.
     lent: Vec<Lent>,
-    /// The `spawn`s whose calls are running, and the jobs a `wait` runs here, the
-    /// innermost last.
-    spawns: Vec<Mark>,
-    /// For each mark of `spawns` of a job a `wait` runs here, innermost last.
+    /// The jobs a `wait` runs here, the innermost last.
     jobs: Vec<JobMark>,
     /// The view the run's code is in, which a job keeps (`JobCode`).
     view: Option<Arc<View>>,
-    /// The spawns of `spawns`, as the effects learn of them, and how many tasks ran nested
-    /// on the thread when the call started (`Effects::depth`).
-    spawn_ids: Spawns,
-    spawn_base: usize,
     /// The sources of a parallel move, and the arguments of a built-in call.
     move_words: Vec<u64>,
     move_owned: Vec<Option<Value>>,
@@ -1130,17 +1115,12 @@ impl Interpreter {
         stacks.words.clear();
         stacks.owned.clear();
         stacks.lent.clear();
-        stacks.spawns.clear();
         stacks.jobs.clear();
         stacks.view = Some(view.clone());
-        stacks.spawn_ids.clear();
-        stacks.spawn_base = env.host.depth();
-        // On more than one thread, room for many frames at once, so that the words of two
-        // runs on two threads, which every step writes, are never on one cache line.
-        if env.host.parallel() {
-            stacks.words.reserve(STACK_ROOM);
-            stacks.owned.reserve(STACK_ROOM);
-        }
+        // Room for many frames at once, so that the words of two runs on two threads,
+        // which every step writes, are never on one cache line.
+        stacks.words.reserve(STACK_ROOM);
+        stacks.owned.reserve(STACK_ROOM);
         let code = &view.codes[entry as usize];
         stacks.words.extend_from_slice(&code.template);
         // An argument for a parameter the entry borrows goes to a pin, which the run
@@ -1974,16 +1954,12 @@ fn run<'w>(
     base: usize,
     env: &mut Env<'_, 'w>,
 ) -> Result<(u64, Option<Value>), Stop> {
-    // A run-time error ends `run_until_error`: the task whose call it stops holds it, and
-    // its spawner goes on after the `spawn`; or the run stops with the frames of the
-    // callers (`fail`). The loop that runs instructions has no other way out, so a
-    // `spawn` costs it nothing.
-    let mut at = (entry, 0, base, 0, 0);
-    loop {
-        match run_until_error(codes, st, entries, at, env) {
-            Ok(result) => return Ok(result),
-            Err(f) => at = fail(codes.0, st, env, f.at, f.message, f.inner)?,
-        }
+    // A run-time error ends `run_until_error`, and the run stops with the frames of the
+    // callers (`fail`). The loop that runs instructions has no other way out, so a job
+    // costs it nothing.
+    match run_until_error(codes, st, entries, (entry, 0, base, 0, 0), env) {
+        Ok(result) => Ok(result),
+        Err(f) => Err(fail(codes.0, st, env, f.at, f.message, f.inner)),
     }
 }
 
@@ -2010,7 +1986,6 @@ fn run_until_error<'w>(
     // The limit of the task's steps, kept here and in `env.counters`, where machine code
     // a call runs may raise it.
     let mut limit = env.counters.limit;
-    let parallel = env.host.parallel();
     // A run-time error at the instruction before `pc` with `$message`, or the error
     // `$inner` of machine code called there or of a task at a `wait`.
     macro_rules! fail {
@@ -2173,10 +2148,6 @@ fn run_until_error<'w>(
                                 }
                             }
                         }
-                        // The machine code's effects carry the id of the task that runs.
-                        if !parallel {
-                            (st.spawn_ids).tell(&mut *env.host, st.spawn_base, st.spawns.len());
-                        }
                         let (args, counters) = (&st.machine_args, &mut env.counters);
                         if let Some(r) = machine(
                             env.numbers.func(callee.symbol),
@@ -2270,10 +2241,8 @@ fn run_until_error<'w>(
                     // The call of a job a `wait` ran here returned: the task holds the
                     // result, and the `wait` gives it.
                     Ins::Wait { d, .. } => {
-                        let m = st.spawns.pop().expect("a job runs here");
-                        debug_assert!(m.job, "the call of a job returns to its `wait`");
                         let j = st.jobs.pop().expect("a job runs here");
-                        env.counters.depth = m.depth;
+                        env.counters.depth = j.depth;
                         *env.error_path = j.error_path;
                         env.host.leave_job();
                         let v = owned.unwrap_or_else(|| value(ret, result));
@@ -2282,14 +2251,6 @@ fn run_until_error<'w>(
                             Place::Word(i) => st.words[wb + i as usize] = word(&v),
                             Place::Owned(i) => st.owned[ob + i as usize] = Some(v),
                         }
-                    }
-                    // The task holds the result, boxed.
-                    Ins::Spawn(site) => {
-                        st.spawn_ids.end(st.spawns.len());
-                        st.spawns.pop();
-                        let v = owned.unwrap_or_else(|| value(ret, result));
-                        let task = Value::Task(Task::done(v));
-                        st.owned[ob + code.spawns[site as usize].dst as usize] = Some(task);
                     }
                     _ => unreachable!("a frame waits at a call"),
                 }
@@ -2329,9 +2290,6 @@ fn run_until_error<'w>(
                             Place::Word(i) => value(kind, st.words[wb + i as usize]),
                             Place::Owned(i) => take(&mut st.owned, ob + i as usize),
                         });
-                    }
-                    if !parallel {
-                        (st.spawn_ids).tell(&mut *env.host, st.spawn_base, st.spawns.len());
                     }
                     let r = vm::call_extern(
                         env.ws,
@@ -2516,7 +2474,7 @@ fn run_until_error<'w>(
                 };
                 st.owned[ob + d as usize] = Some(Value::Func(FuncValue::new(callee, held)));
             }
-            Ins::Spawn(site) if parallel => {
+            Ins::Spawn(site) => {
                 let site = &code.spawns[site as usize];
                 if let Err(m) = vm::check_nesting(env.counters.depth) {
                     stop!(m);
@@ -2536,67 +2494,6 @@ fn run_until_error<'w>(
                 let task = env.host.spawn_job(site.func, args, depth, spawn, job_code);
                 st.owned[ob + site.dst as usize] = Some(Value::Task(task));
             }
-            Ins::Spawn(site) => {
-                let site = &code.spawns[site as usize];
-                if let Err(m) = vm::check_nesting(env.counters.depth) {
-                    stop!(m);
-                }
-                let callee = &codes[site.callee as usize];
-                let (top, nlb) = (st.owned.len(), st.lent.len());
-                // As for `CallValue`: the call takes every argument, and one for a
-                // parameter the callee borrows goes to a pin, which the call drops when it
-                // ends.
-                st.move_owned.clear();
-                for (&a, &p) in site.args.iter().zip(&callee.params) {
-                    let v = match a {
-                        Place::Owned(a) => Some(take(&mut st.owned, ob + a as usize)),
-                        Place::Word(_) => None,
-                    };
-                    match (v, p) {
-                        (Some(v), Place::Owned(o)) if o & VIEW != 0 => {
-                            st.owned.push(Some(v));
-                            st.lent.push(Lent::slot(st.owned.len() - 1));
-                            st.move_owned.push(None);
-                        }
-                        (v, _) => st.move_owned.push(v),
-                    }
-                }
-                let (nwb, nob) = (st.words.len(), st.owned.len());
-                st.words.extend_from_slice(&callee.template);
-                st.owned.resize(nob + callee.owned as usize, None);
-                for (i, (&a, &p)) in site.args.iter().zip(&callee.params).enumerate() {
-                    match (a, p) {
-                        (Place::Word(a), Place::Word(p)) => {
-                            st.words[nwb + p as usize] = st.words[wb + a as usize];
-                        }
-                        (Place::Owned(_), Place::Owned(o)) => {
-                            if let Some(v) = st.move_owned[i].take() {
-                                st.owned[nob + o as usize] = Some(v);
-                            }
-                        }
-                        _ => unreachable!("an argument has its parameter's kind"),
-                    }
-                }
-                st.spawns.push(Mark {
-                    frame: st.frames.len() + 1,
-                    depth: env.counters.depth,
-                    words: nwb,
-                    owned: top,
-                    lent: nlb,
-                    job: false,
-                });
-                env.counters.depth += 1;
-                st.frames.push(Frame {
-                    code: ci,
-                    pc: pc as u32,
-                    words: wb,
-                    owned: ob,
-                    lent: lb,
-                    top,
-                });
-                (ci, wb, ob, lb, pc) = (site.callee, nwb, nob, nlb, 0);
-                code = callee;
-            }
             Ins::Wait { d, task } => {
                 let mut result = finished(&read!(task));
                 if result.is_none() {
@@ -2604,10 +2501,6 @@ fn run_until_error<'w>(
                         unreachable!("`finished` found a task")
                     };
                     let t = t.clone();
-                    assert!(
-                        parallel,
-                        "a task had not finished; a task runs to its end at its `spawn`"
-                    );
                     // This task holds no steps while the job runs nested in a run of its
                     // own, or on another thread; a job run in this task's frames counts
                     // on its steps.
@@ -2690,9 +2583,6 @@ fn run_until_error<'w>(
                         let args = &mut st.extern_args;
                         for &a in &site.args {
                             args.push(take(&mut st.owned, ob + a as usize));
-                        }
-                        if !parallel {
-                            (st.spawn_ids).tell(&mut *env.host, st.spawn_base, st.spawns.len());
                         }
                         let r = vm::call_extern(ws, func, kind, args, &[], &mut *env.host);
                         args.clear();
@@ -2840,14 +2730,15 @@ fn move_parallel(st: &mut Stacks, wb: usize, ob: usize, moves: &[Move]) {
     }
 }
 
-/// After a run-time error `message` at the instruction before `pc` of code `ci`, or the
-/// error `inner` of machine code called there or of a task at a `wait`: when the error
-/// stops the call of a `spawn`, the frames, slots, and pins of the call are dropped, the
-/// task that holds the error, with its call stack to the line of the spawn, goes to the
-/// spawn's slot, and the frame that spawned it goes on after the `spawn`: its code, its
-/// word, owned, and borrowed bases, and the instruction come back. Otherwise, or when the
-/// run is out of steps or its host has ended (`Host::ended`), the run stops with the error
-/// and the frames of every caller.
+/// The error that stops the run, after a run-time error `message` at the instruction
+/// before `pc` of code `ci`, or the error `inner` of machine code called there or of a
+/// task at a `wait`. When the error stops the call of a job a `wait` runs here, the
+/// frames, slots, and pins of the call are dropped, the error gets the line of the job's
+/// spawn, the task holds it, and the `wait` fails with it in turn, until the error stops
+/// a call that is no job's; the error has the frames of every caller. When the run is out
+/// of steps or its host has ended (`Host::ended`), no task holds the error, and the frames
+/// of each task that waits come after the frames of the task it waits for, as for an
+/// error a task holds.
 #[cold]
 #[inline(never)]
 fn fail(
@@ -2857,77 +2748,34 @@ fn fail(
     (ci, pc): (u32, usize),
     message: String,
     inner: Option<Stop>,
-) -> Result<(u32, usize, usize, usize, usize), Stop> {
+) -> Stop {
     let (mut ci, mut pc, mut message, mut inner) = (ci, pc, message, inner);
-    // The call of a job a `wait` runs here: the task holds the error, with its frames and
-    // the line of its spawn, and the `wait` fails with it in turn. When the run is over,
-    // the run stops with the error and the frames of the job.
-    while st.spawns.last().is_some_and(|m| m.job) {
-        let m = st.spawns.pop().expect("the mark of the job");
-        let j = st.jobs.pop().expect("a job runs here");
-        let mut failed = stop(codes, &st.frames[m.frame..], ci, pc, message, inner, false);
+    let mut ended = None;
+    while let Some(j) = st.jobs.pop() {
+        let mut failed = stop(codes, &st.frames[j.frame..], ci, pc, message, inner);
         failed.spawns.push(failed.count());
         failed.frames.push(j.spawn);
-        if env.host.ended() {
-            return Err(failed);
-        }
-        st.words.truncate(m.words);
-        st.owned.truncate(m.owned);
-        st.lent.truncate(m.lent);
-        st.frames.truncate(m.frame);
+        st.words.truncate(j.words);
+        st.owned.truncate(j.owned);
+        st.lent.truncate(j.lent);
+        st.frames.truncate(j.frame);
         let waiter = st.frames.pop().expect("the frame that waits");
-        env.counters.depth = m.depth;
+        env.counters.depth = j.depth;
         *env.error_path = j.error_path;
         env.host.leave_job();
         let trap = failed.trap();
         inner = Some(Stop::of_trap(&trap));
-        env.host.finished(&j.task, Outcome::Failed(Box::new(trap)));
+        if !*ended.get_or_insert_with(|| env.host.ended()) {
+            env.host.finished(&j.task, Outcome::Failed(Box::new(trap)));
+        }
         (ci, pc, message) = (waiter.code, waiter.pc as usize, String::new());
     }
-    let held = !env.host.ended();
-    if held && !st.spawns.is_empty() {
-        st.spawn_ids.end(st.spawns.len());
-    }
-    let mark = st.spawns.pop();
-    let Some(m) = mark.filter(|_| held) else {
-        return Err(stop(codes, &st.frames, ci, pc, message, inner, false));
-    };
-    let failed = stop(
-        codes,
-        &st.frames[m.frame - 1..],
-        ci,
-        pc,
-        message,
-        inner,
-        true,
-    );
-    st.words.truncate(m.words);
-    st.owned.truncate(m.owned);
-    st.lent.truncate(m.lent);
-    st.frames.truncate(m.frame);
-    let spawner = st.frames.pop().expect("the frame that spawned the task");
-    env.counters.depth = m.depth;
-    let code = &codes[spawner.code as usize];
-    let Ins::Spawn(site) = code.ins[spawner.pc as usize - 1] else {
-        unreachable!("the frame that spawned a task waits at its `spawn`");
-    };
-    let task = Value::Task(Task::failed(failed.trap()));
-    st.owned[spawner.owned + code.spawns[site as usize].dst as usize] = Some(task);
-    Ok((
-        spawner.code,
-        spawner.words,
-        spawner.owned,
-        spawner.lent,
-        spawner.pc as usize,
-    ))
+    stop(codes, &st.frames, ci, pc, message, inner)
 }
 
 /// The error `message` at the instruction before `pc` of code `ci`, with the frames of
 /// the callers. With `inner`, the error happened in machine code called there, or is the
-/// error of a task at a `wait`: its message and frames come first. When `spawned`, the
-/// outermost of `frames` is the frame that spawned the task the error stops, at the
-/// `spawn`: a line of a spawn, with none of the calls around it, which are frames of the
-/// function that waits for the task.
+/// error of a task at a `wait`: its message and frames come first.
 fn stop(
     codes: &[Arc<Code>],
     frames: &[Frame],
@@ -2935,7 +2783,6 @@ fn stop(
     pc: usize,
     message: String,
     inner: Option<Stop>,
-    spawned: bool,
 ) -> Stop {
     // The frame of the instruction, then those of the calls of function values it is
     // lowered in place of.
@@ -2952,24 +2799,15 @@ fn stop(
         spawns: Vec::new(),
     });
     at(&mut out.frames, ci, pc);
-    let (spawner, callers) = match frames.split_first() {
-        Some((first, rest)) if spawned => (Some(first), rest),
-        _ => (None, frames),
-    };
-    for f in callers.iter().rev() {
+    for f in frames.iter().rev() {
         at(&mut out.frames, f.code, f.pc as usize);
-    }
-    if let Some(f) = spawner {
-        let c = &codes[f.code as usize];
-        out.spawns.push(out.count());
-        out.frames.push((c.symbol, c.spans[f.pc as usize - 1]));
     }
     out
 }
 
 /// Starts the call of `job`, the job of task `t`, in frames above the frame `waiter`,
-/// which waits at the `wait` before its `pc`, in the view the run's code is in: as a
-/// `spawn` starts its call, with the job's arguments, its depth, and a last `Err` of its
+/// which waits at the `wait` before its `pc`, in the view the run's code is in: as a call
+/// starts, with the job's arguments, its depth, and a last `Err` of its
 /// own. Returns where the callee starts.
 fn start_job(
     codes: &[Arc<Code>],
@@ -2990,7 +2828,7 @@ fn start_job(
     let index = code.expect("the job runs in this view").index;
     let callee = &codes[index as usize];
     let (top, nlb) = (st.owned.len(), st.lent.len());
-    // An argument for a parameter the callee borrows goes to a pin, as for a `spawn`.
+    // An argument for a parameter the callee borrows goes to a pin, as for `CallValue`.
     let mut args: Vec<Option<Value>> = args.into_iter().map(Some).collect();
     for (&p, v) in callee.params.iter().zip(&mut args) {
         if let Place::Owned(o) = p
@@ -3010,15 +2848,12 @@ fn start_job(
             Place::Owned(i) => st.owned[nob + i as usize] = Some(v),
         }
     }
-    st.spawns.push(Mark {
+    st.jobs.push(JobMark {
         frame: st.frames.len() + 1,
         depth: env.counters.depth,
         words: nwb,
         owned: top,
         lent: nlb,
-        job: true,
-    });
-    st.jobs.push(JobMark {
         task: t,
         spawn,
         error_path: env.error_path.take(),

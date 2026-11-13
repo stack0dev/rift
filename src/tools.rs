@@ -1119,7 +1119,7 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         Ok(entry) => entry,
         Err(e) => return run_failure(e),
     };
-    // A replay runs on one thread, where each task runs at its `spawn`.
+    // A replay runs on one thread, in the order the program fixes there (`ReplayHost`).
     let limits = Limits {
         max_steps: Some(req.max_steps),
         tasks: match req.replay {

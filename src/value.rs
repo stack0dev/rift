@@ -403,13 +403,14 @@ pub enum Outcome {
 }
 
 /// What a task holds: its outcome, set once when its call ends. Until then the task is
-/// not finished. On one thread a task runs to its end at its `spawn`, so it is finished
-/// when it is made. On more than one thread a task starts with its call's job
-/// (`tasks::Job`), which the first thread that takes it runs.
+/// not finished. A task starts with its call's job (`tasks::Job`), which the first thread
+/// that takes it runs; a task made finished (`Task::done`, `Task::failed`) has none.
 ///
 /// The outcome is stored in the task, and `state` says whether it is there, so a task
-/// costs no lock to make, finish, or free. The job is boxed so that a task made finished,
-/// as each is on one thread, stays small.
+/// costs no lock to make, finish, or free. The job is boxed so that a task stays small.
+/// On a run with one thread, no other thread reaches a task, and `Task::take_job_alone`
+/// and `Task::finish_alone` do with plain loads and stores what `take_job` and `finish`
+/// do with read-modify-writes.
 ///
 /// One word, `slot`, holds the job until a thread takes it, then the list of the stack
 /// runs that wait for the task (`tasks::StackRun`, plan 080), until `finish` closes the
@@ -534,6 +535,46 @@ impl TaskData {
         taken.ok().map(|p| *unsafe {
             Box::from_raw(p.map_addr(|a| a & !JOB).cast::<crate::tasks::Job>())
         })
+    }
+
+    /// `take_job` with a plain load and store.
+    ///
+    /// # Safety
+    ///
+    /// No other thread reads or writes this task while the call runs.
+    #[inline]
+    unsafe fn take_job_alone(&self) -> Option<crate::tasks::Job> {
+        let p = self.slot.load(Ordering::Relaxed);
+        if p.addr() & JOB == 0 {
+            return None;
+        }
+        self.slot.store(std::ptr::null_mut(), Ordering::Relaxed);
+        // SAFETY: a word with `JOB` set came from `Box::into_raw` in `new`. No other
+        // thread takes it (the caller guarantees it), and the store above leaves no job for
+        // this thread to take again.
+        Some(*unsafe { Box::from_raw(p.map_addr(|a| a & !JOB).cast::<crate::tasks::Job>()) })
+    }
+
+    /// `finish` with plain loads and stores, for a task no stack run waits for: on one
+    /// thread no stack run exists.
+    ///
+    /// # Safety
+    ///
+    /// No other thread reads or writes this task while the call runs.
+    #[inline]
+    unsafe fn finish_alone(&self, outcome: Outcome) {
+        let was = self.state.load(Ordering::Relaxed);
+        assert!(was & SETTING == 0, "a task finished twice");
+        // SAFETY: `SETTING` is clear, so the outcome was never written and no reference to
+        // it exists; no other thread reads it (the caller guarantees it), and this thread
+        // reads it only after `SET` below.
+        unsafe { (*self.outcome.get()).write(outcome) };
+        self.state.store(SETTING | SET, Ordering::Relaxed);
+        debug_assert!(
+            self.slot.load(Ordering::Relaxed).is_null(),
+            "a task finished whose job did not start, or that a stack run waits for"
+        );
+        self.slot.store(closed(), Ordering::Relaxed);
     }
 
     /// Sets the outcome, then closes the list of waiters and returns its first node, or
@@ -716,6 +757,27 @@ impl Task {
         self.0.take_job()
     }
 
+    /// `take_job` for a run on one thread, with no read-modify-write.
+    ///
+    /// # Safety
+    ///
+    /// No other thread reads or writes this task while the call runs.
+    pub unsafe fn take_job_alone(&self) -> Option<crate::tasks::Job> {
+        // SAFETY: as the caller guarantees.
+        unsafe { self.0.take_job_alone() }
+    }
+
+    /// `finish` for a run on one thread, where no stack run waits, with no
+    /// read-modify-write.
+    ///
+    /// # Safety
+    ///
+    /// No other thread reads or writes this task while the call runs.
+    pub unsafe fn finish_alone(&self, outcome: Outcome) {
+        // SAFETY: as the caller guarantees.
+        unsafe { self.0.finish_alone(outcome) }
+    }
+
     /// Sets how the task's call ended, once, and closes its list of waiters: the first
     /// node of the list, or null. `tasks::Run::finish` puts each on the run queue.
     #[must_use = "the stack runs that waited go back on the run queue"]
@@ -766,7 +828,7 @@ impl Task {
     }
 }
 
-/// Moves the arguments of a job that never ran into `each`: on more than one thread only.
+/// Moves the arguments of a job that never ran into `each`: the run stopped first.
 #[cold]
 fn release_job(job: crate::tasks::Job, each: impl FnMut(Value)) {
     job.args.into_iter().for_each(each);
