@@ -205,8 +205,16 @@ pub struct Stack {
     len: usize,
 }
 
-/// How many stacks `Stack::new` mapped.
+/// How many stacks `Stack::new` mapped, how many `Stack::drop` unmapped, and the most that
+/// were mapped at once since `Stack::reset_peak`.
 static MAPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static UNMAPPED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+// SAFETY: a `Stack` owns its mapping alone, and nothing in it is tied to the thread that
+// mapped it: any thread may run code on it, one at a time, and unmap it. A stack run
+// (`tasks::StackRun`) is suspended on one thread and resumed or freed on another.
+unsafe impl Send for Stack {}
 
 impl Stack {
     /// A stack with at least `size` usable bytes above its guard page. `None` when the
@@ -235,6 +243,12 @@ impl Stack {
             ptr: ptr as *mut u8,
             len,
         };
+        // Counted here, as `Drop` counts each unmapping. The two counts are read one after
+        // the other, so another thread may change one between them: the peak is a
+        // measure, not a bound.
+        let mapped = MAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let live = mapped.saturating_sub(UNMAPPED.load(std::sync::atomic::Ordering::Relaxed));
+        PEAK.fetch_max(live, std::sync::atomic::Ordering::Relaxed);
         // SAFETY: the first page is inside the mapping made above, which nothing else
         // uses. Code that runs past the stack's end faults on it instead of writing
         // other memory.
@@ -242,13 +256,28 @@ impl Stack {
         if r != 0 {
             return None;
         }
-        MAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Some(stack)
     }
 
     /// How many stacks this process has mapped, for the tests that bound it.
     pub fn mapped() -> usize {
         MAPPED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// How many stacks this process has unmapped.
+    pub fn unmapped() -> usize {
+        UNMAPPED.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The most stacks mapped at once since the last `reset_peak`.
+    pub fn peak() -> usize {
+        PEAK.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Starts the count of `peak` again from the stacks mapped now.
+    pub fn reset_peak() {
+        let live = Stack::mapped().saturating_sub(Stack::unmapped());
+        PEAK.store(live, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The usable bytes, above the guard page.
@@ -269,6 +298,7 @@ impl Drop for Stack {
         // after its owner is dropped: the entry stub switches back before it returns,
         // and callers hold the owner while they call.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.len) };
+        UNMAPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

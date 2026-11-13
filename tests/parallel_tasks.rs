@@ -939,3 +939,391 @@ fn a_chain_of_tasks_whose_frames_hold_hundreds_of_values_across_the_wait_agrees_
         no_leak(&ws, Native::Typed, None, tasks, "a chain of wide frames");
     }
 }
+
+// Plan 080: a task that waits for a task running on another thread leaves its thread
+// (typed mode). The tests below make such waits happen and check that a run gives the
+// output and the step count of one thread, that a stop or a panic while stack runs wait
+// leaves no stack mapped, and that a waiting task does not hold its thread.
+
+/// Checks that every stack the process mapped is unmapped but for the spares this thread
+/// keeps, waiting up to 20 seconds for the threads of an earlier test to free theirs.
+fn every_stack_unmapped(what: &str) {
+    let live = || rift::native::Stack::mapped() - rift::native::Stack::unmapped();
+    for _ in 0..2000 {
+        if live() == rift::native::spare_stacks() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!(
+        "{what}: {} stacks mapped, {} of them spares of this thread",
+        live(),
+        rift::native::spare_stacks()
+    );
+}
+
+/// Runs `entry` of `ws` with `args` in typed mode on one thread, then `times` times on 2
+/// and on 8 threads, and checks that each run prints the same lines, ends the same way,
+/// and counts the same steps.
+fn typed_agrees_many_times(ws: &Workspace, entry: &str, args: &[Value], times: usize) -> Outcome {
+    let name = entry;
+    let entry = ws.lookup("t", entry).unwrap();
+    let typed = |tasks| run_entry_tasks(ws, entry, args.to_vec(), Native::Typed, None, tasks).0;
+    let one = typed(1);
+    let (off, _) = run_entry(ws, entry, args.to_vec(), Native::Off, None);
+    assert_eq!(one, off, "typed on one thread differs from off");
+    for k in 0..times {
+        for tasks in [2, 8] {
+            let many = typed(tasks);
+            assert_parallel_agrees(&one, &many, &format!("run {k} on {tasks} threads"));
+        }
+    }
+    every_stack_unmapped(&format!("t.{name}"));
+    one
+}
+
+/// Work of uneven length: `work(seed, n)` counts `n` steps of a loop.
+const WORK: &str = "function work(seed: I64, n: I64) -> I64 {
+  var total = seed
+  var i = 0
+  while i < n {
+    total = (total + i * 7) % 1000000007
+    i = i + 1
+  }
+  return total
+}
+";
+
+#[test]
+fn sixty_four_tasks_of_uneven_length_waited_for_last_to_first_agree_with_one_thread_many_times() {
+    let _s = serial();
+    let src = program(&format!(
+        "{WORK}
+function main() -> Unit
+effects {{ io }}
+{{
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, 64) {{
+    tasks = list_push<Task<I64>>(tasks, spawn work(k, 2000 + (k * 7919) % 30000))
+  }}
+  var total = 0
+  var k = 63
+  while k >= 0 {{
+    total = (total + wait<I64>(tasks[k])) % 1000000007
+    k = k - 1
+  }}
+  print(text_of_int(total))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    typed_agrees_many_times(&ws, "main", &[], 200);
+}
+
+/// `bench/lang/rift/tree.rift` at a small size: each node spawns its two halves and waits
+/// for both.
+fn small_tree(depth: u32, n: u32) -> String {
+    program(&format!(
+        "{WORK}
+function sum(seed: I64, depth: I64, n: I64) -> I64 {{
+  if depth == 0 {{
+    return work(seed, n)
+  }}
+  const left = spawn sum(seed * 2, depth - 1, n)
+  const right = spawn sum(seed * 2 + 1, depth - 1, n)
+  return (wait<I64>(left) + wait<I64>(right)) % 1000000007
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(sum(1, {depth}, {n})))
+}}
+"
+    ))
+}
+
+#[test]
+fn the_tree_of_the_benchmark_at_a_small_size_agrees_with_one_thread_two_hundred_times() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &small_tree(6, 3000))]);
+    typed_agrees_many_times(&ws, "main", &[], 200);
+}
+
+/// A task that fails after `n` steps of work, and a task that waits for a task.
+const FAILS: &str = "function fails(n: I64) -> I64 {
+  const w = work(1, n)
+  return w / (w - w)
+}
+
+function waiter(t: Task<I64>) -> I64 {
+  return wait<I64>(t)
+}
+";
+
+#[test]
+fn a_task_that_fails_while_its_waiter_waits_on_another_thread_gives_the_error_of_one_thread() {
+    let _s = serial();
+    let src = program(&format!(
+        "{WORK}
+{FAILS}
+function main() -> Unit
+effects {{ io }}
+{{
+  const t = spawn fails(60000)
+  const w = spawn waiter(t)
+  print(text_of_int(work(2, 20000)))
+  print(text_of_int(wait<I64>(w)))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    let one = typed_agrees_many_times(&ws, "main", &[], 50);
+    assert_eq!(message(&one), "division by zero");
+    let names = frame_names(&one);
+    assert!(
+        names.contains(&"t.fails") && names.contains(&"t.waiter"),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn a_task_copied_and_waited_for_by_two_tasks_agrees_with_one_thread_two_hundred_times() {
+    let _s = serial();
+    let src = program(&format!(
+        "{WORK}
+{FAILS}
+function main() -> Unit
+effects {{ io }}
+{{
+  const t = spawn work(3, 40000)
+  const u = t
+  const a = spawn waiter(t)
+  const b = spawn waiter(u)
+  print(text_of_int(wait<I64>(a) + wait<I64>(b)))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    typed_agrees_many_times(&ws, "main", &[], 200);
+}
+
+/// Sixteen tasks that wait for one long task, `long`, of which the entry `check(k)` waits
+/// for the `k`-th, or for every one when `k` is below 0.
+fn sixteen_waiters(long: &str) -> String {
+    program(&format!(
+        "{WORK}
+{FAILS}
+function check(k: I64) -> I64 {{
+  const t = spawn {long}
+  var waiters: List<Task<I64>> = []
+  for i in list_range(0, 16) {{
+    waiters = list_push<Task<I64>>(waiters, spawn waiter(t))
+  }}
+  var total = 0
+  var i = 0
+  while i < 16 {{
+    if i == k || k < 0 {{
+      total = total + wait<I64>(waiters[i])
+    }}
+    i = i + 1
+  }}
+  return total
+}}
+"
+    ))
+}
+
+#[test]
+fn sixteen_tasks_that_wait_for_one_long_task_agree_with_one_thread_two_hundred_times() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &sixteen_waiters("work(5, 60000)"))]);
+    typed_agrees_many_times(&ws, "check", &[Value::Int(-1)], 200);
+}
+
+#[test]
+fn every_one_of_sixteen_waiters_of_a_task_that_fails_reports_its_error() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &sixteen_waiters("fails(60000)"))]);
+    for k in 0..16 {
+        let one = typed_agrees_many_times(&ws, "check", &[Value::Int(k)], 10);
+        assert_eq!(message(&one), "division by zero", "waiter {k}");
+        let names = frame_names(&one);
+        assert!(
+            names.contains(&"t.fails") && names.contains(&"t.waiter"),
+            "{names:?}"
+        );
+    }
+}
+
+/// Checks that a run of the `main` of `ws` in typed mode on 2 and 8 threads stops with the
+/// step limit `limit` and leaves no thread, no allocation, and no stack behind.
+fn stops_at_the_limit_and_leaves_nothing(ws: &Workspace, limit: u64, what: &str) {
+    let main = vm::find_entry(ws, None).unwrap();
+    for tasks in [2, 8] {
+        let before = threads();
+        let (o, _) = run_entry_tasks(ws, main, Vec::new(), Native::Typed, Some(limit), tasks);
+        assert!(by_step_limit(&o), "{what} on {tasks}: {:?}", o.result);
+        no_thread_left(before, what);
+        no_leak(ws, Native::Typed, Some(limit), tasks, what);
+        every_stack_unmapped(what);
+        the_next_run_works(Native::Typed, tasks, what);
+    }
+}
+
+#[test]
+fn the_step_limit_reached_while_tasks_wait_on_other_threads_leaves_no_stack_and_no_leak() {
+    let _s = serial();
+    // The leaves loop far past the limit while the nodes above them wait.
+    let ws = workspace(&[("t.rift", &small_tree(5, 1_000_000_000))]);
+    stops_at_the_limit_and_leaves_nothing(&ws, 5_000_000, "a tree past the step limit");
+}
+
+#[test]
+fn the_step_limit_reached_while_sixteen_tasks_wait_for_one_leaves_no_stack_and_no_leak() {
+    let _s = serial();
+    let src = sixteen_waiters("work(5, 1000000000)").replace(
+        "function check(k: I64) -> I64 {",
+        "function main() -> Unit
+effects { io }
+{
+  print(text_of_int(check(-1)))
+}
+
+function check(k: I64) -> I64 {",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let what = "sixteen waiters past the step limit";
+    stops_at_the_limit_and_leaves_nothing(&ws, 5_000_000, what);
+}
+
+#[test]
+fn a_host_that_panics_while_tasks_wait_on_other_threads_reaches_the_caller_and_leaves_no_stack() {
+    let _s = serial();
+    // Each leaf prints after its work, so the host panics while the nodes above wait.
+    let src = small_tree(5, 200_000).replace(
+        "    return work(seed, n)\n",
+        "    const w = work(seed, n)\n    print(text_of_int(w))\n    return w\n",
+    );
+    let src = src.replace(
+        "function sum(seed: I64, depth: I64, n: I64) -> I64 {",
+        "function sum(seed: I64, depth: I64, n: I64) -> I64\neffects { io }\n{",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for tasks in [2, 8] {
+        let before = threads();
+        let panic_once = || {
+            let limits = limits(Native::Typed, None, tasks);
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                vm::run(&ws, main, Vec::new(), &mut Panics, limits)
+            }));
+            let payload = r.expect_err("the run panics");
+            let message = payload.downcast::<String>().map(|m| *m).unwrap_or_default();
+            assert_eq!(message, "the host cannot perform print", "on {tasks}");
+        };
+        no_growth(panic_once, &format!("on {tasks} after a panic"));
+        no_thread_left(before, "a panic");
+        every_stack_unmapped("a panic while tasks wait");
+        the_next_run_works(Native::Typed, tasks, "after a panic");
+    }
+}
+
+#[test]
+#[ignore = "plan 080: a waiting task leaves its thread (step 3)"]
+fn a_task_that_waits_for_a_task_on_another_thread_lets_its_thread_run_the_jobs_queued_meanwhile() {
+    let _s = serial();
+    // On 2 threads: the pool's thread takes `long`, the entry runs `waits` nested in its
+    // own `wait`, and `waits` waits for `long`. The six short jobs are queued behind them.
+    // A waiting task that holds its thread leaves them until `long` ends; one that leaves
+    // its thread runs them meanwhile, so they print before `long` does.
+    let src = program(&format!(
+        "{WORK}
+function long() -> I64
+effects {{ io }}
+{{
+  const w = work(1, 200000000)
+  print(\"long\")
+  return w
+}}
+
+function short(k: I64) -> I64
+effects {{ io }}
+{{
+  print(\"short \" + text_of_int(k))
+  return k
+}}
+
+function waits(t: Task<I64>) -> I64 {{
+  return wait<I64>(t)
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const l = spawn long()
+  print(text_of_int(work(2, 100000)))
+  const a = spawn waits(l)
+  var shorts: List<Task<I64>> = []
+  for k in list_range(0, 6) {{
+    shorts = list_push<Task<I64>>(shorts, spawn short(k))
+  }}
+  var total = wait<I64>(a)
+  for s in shorts {{
+    total = total + wait<I64>(s)
+  }}
+  print(text_of_int(total))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let (one, _) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    for k in 0..5 {
+        let (two, _) = run_entry_tasks(&ws, main, Vec::new(), Native::Typed, None, 2);
+        assert_parallel_agrees(&one, &two, &format!("run {k}"));
+        let lines: Vec<&str> = two.output.lines().collect();
+        let long = lines.iter().position(|l| *l == "long").unwrap();
+        let shorts = lines.iter().filter(|l| l.starts_with("short")).count();
+        let before = (lines[..long].iter())
+            .filter(|l| l.starts_with("short"))
+            .count();
+        assert_eq!((before, shorts), (6, 6), "run {k}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_chain_two_thousand_deep_whose_every_level_waits_on_another_thread_agrees_with_one_thread() {
+    let _s = serial();
+    // Each level spawns the next and works for some chunks of steps, in which a thread of
+    // the pool takes the next level's job, then waits for it.
+    let src = program(&format!(
+        "{WORK}
+function f(n: I64) -> I64 {{
+  if n == 0 {{
+    return 0
+  }}
+  const next = spawn f(n - 1)
+  const w = work(n, 20000)
+  return (wait<I64>(next) + w) % 1000000007
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  print(text_of_int(f(2000)))
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let (one, _) = run_entry(&ws, main, Vec::new(), Native::Typed, None);
+    rift::native::Stack::reset_peak();
+    let (eight, _) = run_entry_tasks(&ws, main, Vec::new(), Native::Typed, None, 8);
+    assert_parallel_agrees(&one, &eight, "a chain on 8 threads");
+    eprintln!(
+        "a chain 2,000 deep on 8 threads: {} stacks mapped at once",
+        rift::native::Stack::peak()
+    );
+    every_stack_unmapped("a chain on 8 threads");
+}

@@ -27,6 +27,12 @@ impl RunStack {
     /// The run's stack, with at least `size` usable bytes: the one it has when that is
     /// large enough, else the largest of the thread's spares when that is, else a new
     /// one. `None` when the system refuses a new stack.
+    ///
+    /// Not inlined, as `give_back` is not: a run on a stack run (`tasks::StackRun`) may be
+    /// suspended on one thread and resumed on another between two calls, and each call
+    /// must find the spares of the thread it runs on, not an address of the thread-local
+    /// that the compiler kept from an earlier call in the same function.
+    #[inline(never)]
     pub fn get(&mut self, size: usize) -> Option<&mut Stack> {
         if self.0.as_ref().is_none_or(|s| s.size() < size) {
             let spare = SPARE_STACKS
@@ -47,7 +53,9 @@ impl RunStack {
     }
 }
 
-/// Keeps `stack` among the thread's spares, unless it keeps `SPARES` larger ones.
+/// Keeps `stack` among the thread's spares, unless it keeps `SPARES` larger ones. Not
+/// inlined (see `RunStack::get`).
+#[inline(never)]
 fn give_back(stack: Option<Stack>) {
     let Some(mine) = stack else {
         return;
@@ -62,6 +70,12 @@ fn give_back(stack: Option<Stack>) {
             }
         }
     });
+}
+
+/// How many spare stacks this thread keeps, for the tests that count the stacks mapped.
+#[inline(never)]
+pub fn spare_stacks() -> usize {
+    SPARE_STACKS.try_with(|s| s.borrow().len()).unwrap_or(0)
 }
 
 impl Drop for RunStack {
@@ -136,6 +150,16 @@ mod none {
         pub fn mapped() -> usize {
             0
         }
+
+        pub fn unmapped() -> usize {
+            0
+        }
+
+        pub fn peak() -> usize {
+            0
+        }
+
+        pub fn reset_peak() {}
 
         pub fn size(&self) -> usize {
             match self.never {}
