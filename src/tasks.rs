@@ -1478,22 +1478,32 @@ impl<'h> Run<'h> {
         }
     }
 
+    /// On one thread, the stack run that will run the queue (`start_scheduler`): a spare
+    /// or a new one, or `None` when no stack could be mapped.
+    fn scheduler_stack(&self) -> Option<RunPtr> {
+        let spare = lock(&self.pool).spares.pop();
+        spare.or_else(StackRun::make)
+    }
+
     /// On one thread: the home run `home`, which runs on this thread's own stack, must
-    /// wait. The queue becomes the pool's, a stack run starts that runs the queue with
-    /// `serve`, which first parks the home run, and this thread switches to it. Returns
-    /// when the scheduler resumes the home run. `false` when no stack could be mapped.
+    /// wait. The stack run `s` (`scheduler_stack`) starts to run the queue with `serve`,
+    /// which first parks the home run, and this thread switches to it. Returns when the
+    /// scheduler resumes the home run.
     ///
     /// # Safety
     ///
     /// Called by the task that runs on the home run, from a frame on this thread's stack,
-    /// as for `Leave::suspend`. `serve` and everything it borrows live until the run's
-    /// caller called `hand_over`, which returns only when no stack run is live.
-    unsafe fn start_scheduler(&self, home: Leave, waits: Wait, serve: &(dyn Fn() + Sync)) -> bool {
+    /// as for `Leave::suspend`, after the queue became the pool's (`Here::suspend`).
+    /// `serve` and everything it borrows live until the run's caller called `hand_over`,
+    /// which returns only when no stack run is live.
+    unsafe fn start_scheduler(
+        &self,
+        s: RunPtr,
+        home: Leave,
+        waits: Wait,
+        serve: &(dyn Fn() + Sync),
+    ) {
         debug_assert!(self.tasks == 1 && home.is_home() && !home.was_resumed());
-        let spare = lock(&self.pool).spares.pop();
-        let Some(s) = spare.or_else(StackRun::make) else {
-            return false;
-        };
         let me = home.0.as_ptr();
         // SAFETY: the home run runs, so this thread holds it.
         unsafe { (*me).waits = Some(waits) };
@@ -1521,7 +1531,6 @@ impl<'h> Run<'h> {
         debug_assert_eq!(m, RESUME);
         // SAFETY: resumed, so this thread holds the home run again.
         unsafe { (*me).waits = None };
-        true
     }
 
     /// On one thread: the home run `home` finished what it ran on the thread's own stack
@@ -1704,6 +1713,8 @@ impl Here<'_, '_> {
         let serve = self
             .serve
             .expect("the home run of a run on one thread can start the scheduler");
+        // The stack first: without one the run stays as it is.
+        let s = self.run.scheduler_stack().ok_or(())?;
         self.publish();
         {
             let mut p = lock(&self.run.pool);
@@ -1711,12 +1722,10 @@ impl Here<'_, '_> {
         }
         self.run.switched.store(true, Ordering::Relaxed);
         self.run.alone.store(false, Ordering::Relaxed);
-        // SAFETY: as the caller guarantees; `serve` lives until the caller of the run
-        // calls `hand_over` (`vm::run_alone`).
-        match unsafe { self.run.start_scheduler(leave, waits, serve) } {
-            true => Ok(()),
-            false => Err(()),
-        }
+        // SAFETY: as the caller guarantees; the queue is the pool's; `serve` lives until
+        // the caller of the run calls `hand_over` (`vm::run_alone`).
+        unsafe { self.run.start_scheduler(s, leave, waits, serve) };
+        Ok(())
     }
 
     /// Notes what this task waited for when the run stopped because every task waited.
