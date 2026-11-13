@@ -1756,6 +1756,84 @@ mod tests {
         drop(done);
     }
 
+    use super::WaitNode;
+
+    /// The nodes of a list of waiters, from its first.
+    fn nodes(mut node: *mut WaitNode) -> Vec<usize> {
+        let mut out = Vec::new();
+        while !node.is_null() {
+            out.push(node as usize);
+            // SAFETY: the test took the list, and no other thread holds its nodes.
+            node = unsafe { WaitNode::next(node) };
+        }
+        out
+    }
+
+    #[test]
+    fn every_waiter_pushed_while_a_task_finishes_is_taken_once_or_finds_the_list_closed() {
+        for _ in 0..20 {
+            let task = Task::pending(job(Vec::new()));
+            assert!(task.take_job().is_some());
+            let mut own: Vec<Box<WaitNode>> = (0..4).map(|_| Box::default()).collect();
+            let addrs: Vec<usize> = own
+                .iter_mut()
+                .map(|n| &mut **n as *mut WaitNode as usize)
+                .collect();
+            let (taken, refused) = std::thread::scope(|s| {
+                let pushers: Vec<_> = (addrs.iter())
+                    .map(|&a| {
+                        let task = &task;
+                        // SAFETY: each node is pushed once, lives until the scope ends,
+                        // and no other code touches it until its list is taken.
+                        s.spawn(move || {
+                            (!unsafe { task.push_waiter(a as *mut WaitNode) }).then_some(a)
+                        })
+                    })
+                    .collect();
+                let finisher = s.spawn(|| nodes(task.finish(Outcome::Done(Value::Unit))));
+                let refused: Vec<usize> = pushers
+                    .into_iter()
+                    .filter_map(|t| t.join().unwrap())
+                    .collect();
+                (finisher.join().unwrap(), refused)
+            });
+            let mut all: Vec<usize> = taken.into_iter().chain(refused).collect();
+            all.sort_unstable();
+            let mut want = addrs.clone();
+            want.sort_unstable();
+            assert_eq!(
+                all, want,
+                "each waiter is taken by the finish or refused once"
+            );
+            // The list stays closed.
+            // SAFETY: the node is in no list.
+            assert!(!unsafe { task.push_waiter(addrs[0] as *mut WaitNode) });
+            assert!(task.take_waiters().is_null());
+        }
+    }
+
+    #[test]
+    fn a_stop_takes_the_waiters_of_a_task_and_leaves_its_list_open() {
+        let task = Task::pending(job(Vec::new()));
+        assert!(task.take_job().is_some());
+        let mut a = WaitNode::default();
+        let mut b = WaitNode::default();
+        let (pa, pb) = (&mut a as *mut WaitNode, &mut b as *mut WaitNode);
+        // SAFETY: each node is in no list and lives to the end of the test.
+        unsafe {
+            assert!(task.push_waiter(pa));
+            assert!(task.push_waiter(pb));
+        }
+        assert_eq!(nodes(task.take_waiters()), [pb as usize, pa as usize]);
+        assert!(task.take_waiters().is_null());
+        // SAFETY: as above.
+        assert!(unsafe { task.push_waiter(pa) });
+        assert_eq!(
+            nodes(task.finish(Outcome::Done(Value::Unit))),
+            [pa as usize]
+        );
+    }
+
     #[test]
     #[should_panic(expected = "a task finished twice")]
     fn a_task_finishes_once() {

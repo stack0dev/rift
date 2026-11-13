@@ -763,7 +763,12 @@ unsafe extern "C" fn rt_spawn_failed(raw: *mut RawContext, site: u64, out: SlotP
 /// stored `x20` in `Context::steps_left` before the call and loads it after, and this task
 /// takes those steps for a job it runs, or gives them back while it waits. A task whose
 /// job has not started runs here, nested (`nested_run`, else `vm::run_job`); one whose
-/// job runs on another thread is waited for (`Effects::wait_running`).
+/// job runs on another thread is waited for (`Effects::wait_leaving`): a task on a stack
+/// run of its own (`tasks::StackRun`) is suspended there, with this frame and every frame
+/// below it, and resumed on any thread of the run when the task finishes; this call then
+/// returns on that thread. The frames hold nothing tied to a thread across the switch
+/// (`tasks::Leave::suspend`). The rule of `RawContext` holds: while the stack run is
+/// suspended, no code runs on its stacks, so no one uses the context.
 ///
 /// The nested run and the rule of `RawContext`: while it runs, two contexts are live on
 /// this thread, this call's (`cx`, from the pointer the outer code passed) and the one
@@ -855,7 +860,7 @@ fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
         }
         None => {
             give_back_steps(cx);
-            if let Err(message) = cx.rust.host.wait_running(t) {
+            if let Err(message) = cx.rust.host.wait_leaving(t) {
                 return Err(Stopped::new(message, false));
             }
         }
