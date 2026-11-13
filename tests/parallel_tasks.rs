@@ -1326,3 +1326,23 @@ effects {{ io }}
     );
     every_stack_unmapped("a chain on 8 threads");
 }
+
+/// A measure for plan 080, not a check: the stacks the benchmark's tree maps at once on 8
+/// threads, 12 and 16 levels deep. Run it alone with `--ignored --nocapture`.
+#[test]
+#[ignore = "a measure; prints the stacks mapped at once"]
+fn the_tree_of_the_benchmark_twelve_and_sixteen_deep_reports_the_stacks_it_maps_at_once() {
+    let _s = serial();
+    for depth in [12, 16] {
+        let ws = workspace(&[("t.rift", &small_tree(depth, 250_000))]);
+        let main = vm::find_entry(&ws, None).unwrap();
+        rift::native::Stack::reset_peak();
+        let (o, _) = run_entry_tasks(&ws, main, Vec::new(), Native::Typed, None, 8);
+        assert!(o.result.is_ok(), "{:?}", o.result);
+        eprintln!(
+            "tree {depth} deep on 8 threads: {} stacks mapped at once",
+            rift::native::Stack::peak()
+        );
+        every_stack_unmapped("the tree");
+    }
+}
