@@ -10,7 +10,7 @@ use std::cell::UnsafeCell;
 use std::mem::{ManuallyDrop, MaybeUninit};
 use std::ops::Deref;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
 pub use crate::items::Items;
 pub use crate::map::MapData;
@@ -410,23 +410,73 @@ pub enum Outcome {
 /// The outcome is stored in the task, and `state` says whether it is there, so a task
 /// costs no lock to make, finish, or free. The job is boxed so that a task made finished,
 /// as each is on one thread, stays small.
+///
+/// One word, `slot`, holds the job until a thread takes it, then the list of the stack
+/// runs that wait for the task (`tasks::StackRun`, plan 080), until `finish` closes the
+/// list. A stack run waits only for a task whose job a thread took, so the two never
+/// share the word. The values of `slot`:
+///
+/// - the address of the boxed job with `JOB` set: the job has not started;
+/// - 0: no job, and no stack run waits;
+/// - the address of a `WaitNode`: the first of the stack runs that wait, each linked to
+///   the next (a node is 8-byte aligned, so its address has neither `JOB` nor `CLOSED`);
+/// - `CLOSED`: the task finished, and `finish` took every waiter.
 pub struct TaskData {
     /// `SETTING` and `SET`, as bits.
     state: AtomicU8,
     outcome: UnsafeCell<MaybeUninit<Outcome>>,
-    /// The job of a task that has not started, owned through the pointer, or null: one
-    /// atomic swap takes it.
-    job: AtomicPtr<crate::tasks::Job>,
+    /// The job, the list of waiters, or `CLOSED` (see above). One atomic operation takes
+    /// the job, pushes a waiter, or takes the list.
+    slot: AtomicUsize,
 }
 
 /// A thread writes `TaskData::outcome`.
 const SETTING: u8 = 2;
 /// `TaskData::outcome` holds the outcome, which no thread writes again.
 const SET: u8 = 4;
+/// The bit of `TaskData::slot` that marks the address of a job.
+const JOB: usize = 1;
+/// `TaskData::slot` of a task that finished: no waiter may join the list.
+const CLOSED: usize = 2;
+
+/// A node of the list of the stack runs that wait for a task: the first field of a stack
+/// run (`tasks::StackRun`). A stack run waits for one task at a time, so a wait allocates
+/// nothing. Many threads push to a list, one node at a time, and a list is taken whole
+/// (`TaskData::finish`, `Task::take_waiters`); a node is never popped alone, so a node
+/// pushed again cannot be mistaken for the one taken before (no ABA).
+#[repr(C)]
+pub struct WaitNode {
+    next: *mut WaitNode,
+}
+
+impl Default for WaitNode {
+    fn default() -> WaitNode {
+        WaitNode {
+            next: std::ptr::null_mut(),
+        }
+    }
+}
+
+impl WaitNode {
+    /// The node after `node` in the list it was taken with, or null after the last.
+    ///
+    /// # Safety
+    ///
+    /// `node` came from a list that `Task::finish` or `Task::take_waiters` gave this
+    /// thread, and its stack run is not back on the run queue yet: no other thread reads
+    /// or writes the node.
+    pub unsafe fn next(node: *mut WaitNode) -> *mut WaitNode {
+        // SAFETY: as the caller guarantees; the push that linked `node` wrote `next`
+        // before its release, and the take that gave it to this thread acquired it.
+        unsafe { (*node).next }
+    }
+}
 
 // SAFETY: the outcome is written once, by the thread that set `SETTING`, and read only
 // after `SET`, which that thread stores with release order after the write; readers load
-// it with acquire order. `Outcome` is `Send` and `Sync`.
+// it with acquire order. `Outcome` is `Send` and `Sync`. The job is owned through `slot`
+// and given to one thread by a compare-and-swap. The nodes of the list belong to the
+// stack runs that wait; the data reads and writes none of them.
 unsafe impl Sync for TaskData {}
 // SAFETY: a `TaskData` owns its job and outcome, which are `Send`.
 unsafe impl Send for TaskData {}
@@ -439,11 +489,11 @@ impl TaskData {
     #[inline]
     fn new(job: Option<crate::tasks::Job>, outcome: Option<Outcome>) -> TaskData {
         let state = outcome.is_some() as u8 * (SETTING | SET);
-        let job = job.map_or(std::ptr::null_mut(), |j| Box::into_raw(Box::new(j)));
+        let slot = job.map_or(0, |j| Box::into_raw(Box::new(j)) as usize | JOB);
         TaskData {
             state: AtomicU8::new(state),
             outcome: UnsafeCell::new(outcome.map_or(MaybeUninit::uninit(), MaybeUninit::new)),
-            job: AtomicPtr::new(job),
+            slot: AtomicUsize::new(slot),
         }
     }
 
@@ -459,22 +509,105 @@ impl TaskData {
     #[inline]
     fn take_job(&self) -> Option<crate::tasks::Job> {
         // A task made finished never has a job: one load, no atomic write.
-        if self.job.load(Ordering::Acquire).is_null() {
+        let p = self.slot.load(Ordering::Acquire);
+        if p & JOB == 0 {
             return None;
         }
-        let p = self.job.swap(std::ptr::null_mut(), Ordering::AcqRel);
-        // SAFETY: a non-null pointer in `job` came from `Box::into_raw` in `new`, and the
-        // swap gives it to one thread only, which takes the box back once.
-        (!p.is_null()).then(|| *unsafe { Box::from_raw(p) })
+        // A compare-and-swap, not a swap: once the job is taken, the word holds the list
+        // of waiters, which a second taker must leave as it is.
+        let taken = self
+            .slot
+            .compare_exchange(p, 0, Ordering::AcqRel, Ordering::Acquire);
+        // SAFETY: a word with `JOB` set came from `Box::into_raw` in `new`, and the
+        // compare-and-swap gives it to one thread only, which takes the box back once.
+        taken
+            .ok()
+            .map(|p| *unsafe { Box::from_raw((p & !JOB) as *mut crate::tasks::Job) })
     }
 
-    fn finish(&self, outcome: Outcome) {
+    /// Sets the outcome, then closes the list of waiters and returns its first node, or
+    /// null when none waits.
+    ///
+    /// The orderings, with `push_waiter`: the outcome is written, then `SET` is stored with
+    /// release order, then `slot` is swapped for `CLOSED` with acquire and release order.
+    /// Each push and the swap are read-modify-writes of the one word `slot`, so they
+    /// happen in one order: a push before the swap is in the list the swap takes, and the
+    /// caller queues its stack run; a push after the swap finds `CLOSED` and fails, and
+    /// its thread queues the stack run. So no waiter is lost and none is queued twice. The
+    /// swap acquires the release of each push, so the caller reads each node's `next` and
+    /// the stack run behind it; a push that finds `CLOSED` acquires the swap's release, so
+    /// the stack run its thread queues sees the outcome.
+    #[must_use = "the stack runs that waited go back on the run queue"]
+    fn finish(&self, outcome: Outcome) -> *mut WaitNode {
         let was = self.state.fetch_or(SETTING, Ordering::AcqRel);
         assert!(was & SETTING == 0, "a task finished twice");
         // SAFETY: this thread set `SETTING`, so no other thread writes the outcome, and
         // none reads it before `SET` below.
         unsafe { (*self.outcome.get()).write(outcome) };
         self.state.fetch_or(SET, Ordering::Release);
+        let head = self.slot.swap(CLOSED, Ordering::AcqRel);
+        debug_assert!(head & JOB == 0, "a task finished whose job did not start");
+        debug_assert!(head != CLOSED, "a task's list closed twice");
+        head as *mut WaitNode
+    }
+
+    /// Pushes `node` on the list of waiters. False when the list is closed: the task
+    /// finished, and the caller queues the stack run itself. See `finish` for the
+    /// orderings: the load and the compare-and-swap acquire, so a push that finds
+    /// `CLOSED` sees the outcome, and the compare-and-swap releases the node's `next`
+    /// and the stack run to the thread that takes the list.
+    ///
+    /// # Safety
+    ///
+    /// `node` is the node of a stack run that is suspended, waits for this task, and is in
+    /// no list; it stays alive until the list is taken.
+    unsafe fn push_waiter(&self, node: *mut WaitNode) -> bool {
+        debug_assert!(
+            (node as usize) & (JOB | CLOSED) == 0,
+            "a node is 8-byte aligned"
+        );
+        let mut head = self.slot.load(Ordering::Acquire);
+        loop {
+            if head == CLOSED {
+                return false;
+            }
+            debug_assert!(
+                head & JOB == 0,
+                "a stack run waits for a task whose job did not start"
+            );
+            // SAFETY: the caller owns `node`, which no list holds, so no other thread
+            // reads `next` until the push below publishes it with release order.
+            unsafe { (*node).next = head as *mut WaitNode };
+            match self.slot.compare_exchange_weak(
+                head,
+                node as usize,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(now) => head = now,
+            }
+        }
+    }
+
+    /// Takes every waiter and leaves the list open and empty, for a run that stops while
+    /// the task has not finished. Null when none waits or the list is closed. A swap of
+    /// the whole list, as `finish` makes, so each node is taken once, by this or by
+    /// `finish`.
+    fn take_waiters(&self) -> *mut WaitNode {
+        let mut head = self.slot.load(Ordering::Acquire);
+        loop {
+            if head == 0 || head == CLOSED || head & JOB != 0 {
+                return std::ptr::null_mut();
+            }
+            match self
+                .slot
+                .compare_exchange_weak(head, 0, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return head as *mut WaitNode,
+                Err(now) => head = now,
+            }
+        }
     }
 
     /// Moves the outcome and the job out of data that no other thread can reach.
@@ -485,9 +618,15 @@ impl TaskData {
         // is not read or dropped again.
         let outcome =
             (state & SET != 0).then(|| unsafe { self.outcome.get_mut().assume_init_read() });
-        let job = std::mem::replace(self.job.get_mut(), std::ptr::null_mut());
+        let slot = std::mem::replace(self.slot.get_mut(), 0);
+        // A stack run that waits holds the task, so no waiter is left when it is freed.
+        debug_assert!(
+            slot == 0 || slot == CLOSED || slot & JOB != 0,
+            "a task is freed while stack runs wait for it"
+        );
         // SAFETY: as in `take_job`; no other thread holds the data.
-        let job = (!job.is_null()).then(|| *unsafe { Box::from_raw(job) });
+        let job = (slot & JOB != 0)
+            .then(|| *unsafe { Box::from_raw((slot & !JOB) as *mut crate::tasks::Job) });
         (outcome, job)
     }
 }
@@ -500,7 +639,7 @@ impl Drop for TaskData {
 
 impl std::fmt::Debug for TaskData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let has_job = !self.job.load(Ordering::Acquire).is_null();
+        let has_job = self.slot.load(Ordering::Acquire) & JOB != 0;
         (f.debug_struct("TaskData"))
             .field("outcome", &self.outcome())
             .field("has_job", &has_job)
@@ -540,7 +679,7 @@ impl Task {
         Task(ManuallyDrop::new(Arc::new(TaskData {
             state: AtomicU8::new(SETTING | SET),
             outcome: UnsafeCell::new(MaybeUninit::new(outcome)),
-            job: AtomicPtr::new(std::ptr::null_mut()),
+            slot: AtomicUsize::new(0),
         })))
     }
 
@@ -559,9 +698,28 @@ impl Task {
         self.0.take_job()
     }
 
-    /// Sets how the task's call ended, once.
-    pub fn finish(&self, outcome: Outcome) {
-        self.0.finish(outcome);
+    /// Sets how the task's call ended, once, and closes its list of waiters: the first
+    /// node of the list, or null. `tasks::Run::finish` puts each on the run queue.
+    #[must_use = "the stack runs that waited go back on the run queue"]
+    pub fn finish(&self, outcome: Outcome) -> *mut WaitNode {
+        self.0.finish(outcome)
+    }
+
+    /// Pushes `node` on the task's list of waiters; false when the task finished and the
+    /// list is closed (`TaskData::finish`).
+    ///
+    /// # Safety
+    ///
+    /// As for `TaskData::push_waiter`.
+    pub unsafe fn push_waiter(&self, node: *mut WaitNode) -> bool {
+        // SAFETY: as the caller guarantees.
+        unsafe { self.0.push_waiter(node) }
+    }
+
+    /// Takes every waiter of a task that has not finished, for a run that stops: the
+    /// first node, or null.
+    pub fn take_waiters(&self) -> *mut WaitNode {
+        self.0.take_waiters()
     }
 
     /// The address of the task's allocation.
@@ -1566,7 +1724,8 @@ mod tests {
                     .map(|_| {
                         s.spawn(|| match task.take_job() {
                             Some(j) => {
-                                task.finish(Outcome::Done(j.args[0].clone()));
+                                let waiters = task.finish(Outcome::Done(j.args[0].clone()));
+                                assert!(waiters.is_null());
                                 true
                             }
                             None => false,
@@ -1601,6 +1760,6 @@ mod tests {
     #[should_panic(expected = "a task finished twice")]
     fn a_task_finishes_once() {
         let task = Task::done(Value::Unit);
-        task.finish(Outcome::Done(Value::Unit));
+        let _ = task.finish(Outcome::Done(Value::Unit));
     }
 }

@@ -4,7 +4,7 @@
 
 use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
@@ -14,7 +14,7 @@ use crate::json_value;
 use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Job, ROOT, Run, Spawns};
+use crate::tasks::{Effects, Job, Leave, ROOT, Run, Spawns, Work};
 use crate::text;
 use crate::tir;
 use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
@@ -1755,7 +1755,8 @@ fn run_all(
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
     let tasks = limits.tasks;
-    let run = Run::new(host, limits.max_steps, tasks);
+    let run =
+        Run::new(host, limits.max_steps, tasks).with_stack_runs(limits.native == Native::Typed);
     let (result, mut stats, path) = if tasks > 1 {
         run_on_threads(ws, entry, args, &run, limits)
     } else {
@@ -1798,7 +1799,7 @@ fn run_on_threads(
     let native = limits.native;
     let mut lost = None;
     let root = std::thread::scope(|scope| {
-        let threads = std::cell::RefCell::new(Vec::new());
+        let threads = Mutex::new(Vec::new());
         let start = || {
             for _ in 1..limits.tasks {
                 let thread = std::thread::Builder::new()
@@ -1806,7 +1807,10 @@ fn run_on_threads(
                     .stack_size(POOL_STACK)
                     .spawn_scoped(scope, move || pool_thread(ws, native, run));
                 match thread {
-                    Ok(t) => threads.borrow_mut().push(t),
+                    Ok(t) => threads
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(t),
                     // With fewer threads, the others run the jobs.
                     Err(_) => break,
                 }
@@ -1829,11 +1833,12 @@ fn run_on_threads(
         if root.is_err() {
             run.stop_by(ROOT);
         }
-        run.quiesce(|task| run_queued(ws, native, run, task));
+        serve(ws, native, run, true);
         run.close();
         // Joined here, not only by the scope, so that each thread has ended, its
         // thread-locals freed, when the run returns.
-        for t in threads.take() {
+        let threads = std::mem::take(&mut *threads.lock().unwrap_or_else(PoisonError::into_inner));
+        for t in threads {
             if let Err(payload) = t.join() {
                 lost.get_or_insert(payload);
             }
@@ -1867,23 +1872,56 @@ fn run_on_threads(
     (result, stats, path)
 }
 
-/// A thread of a run's pool: runs the jobs it takes from the queue until the pool closes
-/// or the run stops.
+/// A thread of a run's pool: runs the work it takes from the queue until the pool closes.
 fn pool_thread(ws: &Workspace, native: Native, run: &Run) {
-    while let Some(task) = run.next_job() {
-        run_queued(ws, native, run, task);
-        run.job_ended();
+    serve(ws, native, run, false);
+}
+
+/// Runs the work this thread takes from the queue (`Run::next_work`): jobs, each on a
+/// stack run of its own when the run has them (`Run::stack_runs`), and the stack runs
+/// that a finished task or a stop woke. Until the pool closes, or, with `until_done`
+/// (the thread that called the run), until no work and no stack run is left.
+fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool) {
+    // A panic that left this loop would end the frames that stack runs borrow from while
+    // they live: stop the process instead.
+    struct Abort;
+    impl Drop for Abort {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                eprintln!("a thread of a run panicked while it ran its work");
+                std::process::abort();
+            }
+        }
+    }
+    let _abort = Abort;
+    while let Some(work) = run.next_work(until_done) {
+        match work {
+            Work::Job(task) if run.stack_runs() => {
+                let body = Box::new(move |leave| run_queued(ws, native, run, task, leave));
+                // SAFETY: the body borrows `ws` and `run`, which the caller of
+                // `run_on_threads` holds until it returns; it returns after this loop
+                // ended on its thread with `until_done`, which is when no stack run is
+                // live (`Run::next_work`), and `_abort` keeps a panic from ending it
+                // sooner.
+                unsafe { run.start(body) };
+            }
+            Work::Job(task) => run_queued(ws, native, run, task, None),
+            Work::Resume(stack_run) => run.resume(stack_run),
+        }
+        run.work_ended();
     }
 }
 
 /// Runs the job of `task`, which a thread took from the queue, unless a `wait` took it
-/// first, and sets the task's outcome. When the run is over, keeps the error for the run
-/// if this task made it stop (`Run::set_trap`); a panic is kept for the run's caller.
-fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task) {
+/// first, and sets the task's outcome, on the stack run `leave`, or on this thread's stack
+/// with `None`. When the run is over, keeps the error for the run if this task made it
+/// stop (`Run::set_trap`); a panic is kept for the run's caller.
+fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task, leave: Option<Leave>) {
     let Some(job) = task.take_job() else {
         return;
     };
     let mut here = run.job_here();
+    here.on_stack_run(leave);
     let token = here.token();
     let ran = catch_unwind(AssertUnwindSafe(|| run_job(ws, native, &mut here, job)));
     drop(here);

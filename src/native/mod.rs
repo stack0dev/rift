@@ -96,6 +96,8 @@ mod regs;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod store;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+pub mod switch;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod typed;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod typed_rt;
@@ -112,7 +114,7 @@ pub use typed::TypedCode;
 pub use typed_rt::{Outside, Stopped, run as run_typed};
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
-pub use none::{CodeStore, EntryCode, Outside, Stack, Stopped, TypedCode, Unit, run_typed};
+pub use none::{CodeStore, EntryCode, Outside, Stack, Stopped, TypedCode, Unit, run_typed, switch};
 
 /// No native code on this platform: the typed interpreter runs every typed function.
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
@@ -163,6 +165,33 @@ mod none {
 
         pub fn size(&self) -> usize {
             match self.never {}
+        }
+
+        pub fn top(&self) -> *mut u8 {
+            match self.never {}
+        }
+    }
+
+    /// No stack switching: a run never makes a stack run (`switch::available` is false).
+    pub mod switch {
+        pub type Entry = unsafe extern "C" fn(arg: *mut (), message: u64) -> !;
+
+        pub fn available() -> bool {
+            false
+        }
+
+        /// # Safety
+        ///
+        /// Never called: `available` is false.
+        pub unsafe fn prepare(_top: *mut u8, _entry: Entry, _arg: *mut ()) -> u64 {
+            unreachable!("no stack switching on this platform")
+        }
+
+        /// # Safety
+        ///
+        /// Never called: `available` is false.
+        pub unsafe fn switch(_save: *mut u64, _to: u64, _message: u64) -> u64 {
+            unreachable!("no stack switching on this platform")
         }
     }
 

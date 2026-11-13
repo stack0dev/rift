@@ -556,6 +556,11 @@ impl Asm {
     pub fn ret(&mut self) {
         self.put(0xD65F_03C0);
     }
+
+    /// `brk #imm`: traps. Placed where control never arrives.
+    pub fn brk(&mut self, imm: u16) {
+        self.put(0xD420_0000 | (imm as u32) << 5);
+    }
 }
 
 #[cfg(test)]
@@ -738,6 +743,8 @@ mod tests {
         assert_eq!(one(|a| a.fcmp(D(0), D(1))), [0x1e612000]); // fcmp d0, d1
         assert_eq!(one(|a| a.fcmp(D(15), D(31))), [0x1e7f21e0]); // fcmp d15, d31
         assert_eq!(one(|a| a.ret()), [0xd65f03c0]); // ret
+        assert_eq!(one(|a| a.brk(1)), [0xd4200020]); // brk #1
+        assert_eq!(one(|a| a.brk(0xf000)), [0xd43e0000]); // brk #0xf000
     }
 
     /// The same code as this assembly, whose words the assembler gave:
