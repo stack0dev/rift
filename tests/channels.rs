@@ -437,15 +437,17 @@ function main() -> Unit {
             };
             run();
             run();
-            let before = all_live();
-            for _ in 0..10 {
-                run();
-            }
-            let grown = all_live() - before;
-            assert!(
-                grown >= 10,
-                "{mode:?} on {tasks}: {grown} allocations stayed"
-            );
+            // The counts are the whole process's, and other threads free memory at any
+            // time; each run leaves two allocations, so ten runs leave at least ten more
+            // in one of five tries.
+            let grew = (0..5).any(|_| {
+                let before = all_live();
+                for _ in 0..10 {
+                    run();
+                }
+                all_live() - before >= 10
+            });
+            assert!(grew, "{mode:?} on {tasks}: the cycle was freed");
         }
     }
     // The process goes on, and the next run that does not stop frees everything.
