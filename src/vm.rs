@@ -2069,7 +2069,8 @@ fn pool_thread(ws: &Workspace, native: Native, run: &Run) {
 /// (the thread that called the run), until no work and no stack run is left.
 fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool) {
     let _abort = abort_on_panic();
-    while let Some(work) = run.next_work(until_done) {
+    let mut next = run.next_work(until_done);
+    while let Some(work) = next {
         match work {
             Work::Job(task) if run.stack_runs() => {
                 let body = Box::new(move |leave| run_queued(ws, native, run, task, leave));
@@ -2083,7 +2084,7 @@ fn serve(ws: &Workspace, native: Native, run: &Run, until_done: bool) {
             Work::Job(task) => run_queued(ws, native, run, task, None),
             Work::Resume(stack_run) => run.resume(stack_run),
         }
-        run.work_ended();
+        next = run.end_and_next_work(until_done);
     }
 }
 

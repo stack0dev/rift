@@ -915,6 +915,7 @@ impl<'h> Run<'h> {
             serve: None,
             waited: None,
             ready_next: None,
+            ready_aged: false,
         }
     }
 
@@ -944,6 +945,7 @@ impl<'h> Run<'h> {
             serve: None,
             waited: None,
             ready_next: None,
+            ready_aged: false,
         }
     }
 
@@ -1158,7 +1160,25 @@ impl<'h> Run<'h> {
     /// closed, or, with `until_done`, when no thread runs work and no stack run is left:
     /// every task the run spawned ran, or the run stopped.
     pub fn next_work(&self, until_done: bool) -> Option<Work> {
+        let p = lock(&self.pool);
+        self.next_work_locked(p, until_done)
+    }
+
+    /// `work_ended`, then `next_work`, under one lock.
+    pub fn end_and_next_work(&self, until_done: bool) -> Option<Work> {
         let mut p = lock(&self.pool);
+        p.busy -= 1;
+        if p.busy == 0 && p.live == 0 {
+            self.work.notify_all();
+        }
+        self.next_work_locked(p, until_done)
+    }
+
+    fn next_work_locked<'p>(
+        &'p self,
+        mut p: MutexGuard<'p, Pool>,
+        until_done: bool,
+    ) -> Option<Work> {
         loop {
             if self.stopping() && !p.jobs.is_empty() {
                 let left = std::mem::take(&mut p.jobs);
@@ -1602,6 +1622,8 @@ pub struct Here<'r, 'h> {
     /// goroutine's partner to itself; it goes on the run's queue when this task takes
     /// steps, makes an effect, or wakes another.
     ready_next: Option<RunPtr>,
+    /// `ready_next` was set before the last chunk of steps this task took.
+    ready_aged: bool,
 }
 
 /// A `Here` moves between threads with the stack run whose frames hold it.
@@ -1772,6 +1794,7 @@ impl Here<'_, '_> {
         if let Some(before) = self.ready_next.replace(first) {
             self.run.push_ready(&mut p, before);
         }
+        self.ready_aged = false;
     }
 
     /// Puts the stack run kept in `ready_next` on the run's queue.
@@ -1876,10 +1899,17 @@ impl Effects for Here<'_, '_> {
     }
 
     fn take_steps(&mut self) -> Result<u64, String> {
-        // A task that keeps working after a `spawn`, or after it woke a task, gets a
-        // thread for the job or the task within a chunk of steps.
+        // A task that keeps working after a `spawn` gets a thread for the job within a
+        // chunk of steps, and the task it woke within two: at the first chunk after the
+        // wake the task most often is about to wait, and the two go on on one thread.
         self.publish();
-        self.publish_ready();
+        if self.ready_next.is_some() {
+            if self.ready_aged {
+                self.publish_ready();
+            } else {
+                self.ready_aged = true;
+            }
+        }
         self.run.take_steps(self.token)
     }
 
