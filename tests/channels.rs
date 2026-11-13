@@ -400,6 +400,86 @@ fn a_worker_pool_of_eight_does_a_thousand_jobs() {
 }
 
 #[test]
+fn a_channel_that_holds_a_task_whose_job_holds_the_channel_leaks_only_memory_when_the_run_stops() {
+    let _s = serial();
+    // No named type can hold a channel (`CHN001`), and `Channel<T>` cannot hold itself,
+    // so the one cycle is through a task that has not started: the channel holds the
+    // task, and the task's job holds the channel. A run that ends runs every job, which
+    // gives up its arguments; a run that stops first drops the queue but not this cycle,
+    // so its two allocations stay. That is the known limit `no_leak` does not cover.
+    let src = program(
+        "function f(c: Channel<Task<I64>>) -> I64 {
+  return 1
+}
+
+function main() -> Unit {
+  const c = channel<Task<I64>>(1)
+  const t = spawn f(c)
+  send<Task<I64>>(c, t)
+  var i = 0
+  while i >= 0 {
+    i = i + 1
+  }
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    // On one thread the job waits in the queue until the entry returns, which it never
+    // does; on more threads another thread most often runs it first, so it leaks only
+    // when the run stops before then.
+    for mode in MODES {
+        {
+            let tasks = 1;
+            let run = || {
+                let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(10_000), tasks);
+                assert!(by_step_limit(&o), "{mode:?} on {tasks}: {:?}", o.result);
+            };
+            run();
+            run();
+            let before = all_live();
+            for _ in 0..10 {
+                run();
+            }
+            let grown = all_live() - before;
+            assert!(
+                grown >= 10,
+                "{mode:?} on {tasks}: {grown} allocations stayed"
+            );
+        }
+    }
+    // The process goes on, and the next run that does not stop frees everything.
+    assert_eq!(output(&program(POOL)), "1000\n");
+}
+
+#[test]
+fn a_step_limit_equal_to_the_steps_of_one_thread_is_never_reached_on_eight_threads() {
+    let _s = serial();
+    // Each wait in a channel operation gives back the task's steps and stops holding
+    // steps; a task that finds the budget empty meanwhile must not take the run as over.
+    let ws = workspace(&[("t.rift", &program(POOL))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let (one, _) = run_entry(&ws, main, Vec::new(), mode, None);
+        assert_eq!(one.result, Ok("Unit".into()), "{mode:?}");
+        for _ in 0..200 {
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(one.steps), 8);
+            assert_eq!(o.result, Ok("Unit".into()), "{mode:?} at {}", one.steps);
+            assert_eq!(o.steps, one.steps, "{mode:?}");
+        }
+        for _ in 0..20 {
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(one.steps - 1), 8);
+            assert!(
+                by_step_limit(&o),
+                "{mode:?} at {}: {:?}",
+                one.steps - 1,
+                o.result
+            );
+        }
+    }
+}
+
+#[test]
 
 fn a_closed_channel_gives_the_values_sent_before_the_close_and_then_none() {
     let _s = serial();

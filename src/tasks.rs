@@ -345,12 +345,24 @@ pub const CHUNK: u64 = 4096;
 /// How many tasks hold steps of the run: they run, and may hold steps they have not
 /// counted. Of those, how many wait for steps; a task that waits holds none.
 ///
-/// Both are atomics, so that a task that starts or stops holding steps takes no lock:
-/// a task that waits for steps counts itself in `waiting` and then looks at the budget,
-/// and one that gives steps back or stops holding changes the count and then looks at
-/// `waiting`, each with a fence between, so of the two one sees the other; the one that
-/// sees a waiter takes `Run::steps_lock` to wake it, which the waiter holds from before
-/// it counts itself until it waits.
+/// Both are atomics, so that a task that starts or stops holding steps takes no lock.
+///
+/// The wakeup: a task that waits for steps counts itself in `waiting` and then looks at
+/// the budget, and one that gives steps back or stops holding changes the budget or the
+/// count and then looks at `waiting`, each with a fence between, so of the two one sees
+/// the other; the one that sees a waiter takes `Run::steps_lock` to wake it, which the
+/// waiter holds from before it counts itself until it waits.
+///
+/// Why `waiting == holding` and then an empty budget means the run is over: a task gives
+/// back the steps it did not count before it stops holding (`give_back`, then `release`,
+/// in `wait_running`, `channel_wait`, and the end of a job), so a waiter whose load of
+/// `holding` sees the lower count acquires that `fetch_sub` and sees the steps given back
+/// before it; `Run::take_steps` takes from the budget once more after the comparison, so
+/// it finds them. With the budget then empty, every task that holds steps waits for steps
+/// and holds none, and a task that holds none holds no steps it could give back: every
+/// step the limit allows was counted. A task that starts holding again (`holding`
+/// grows after a resume, or `job_here`) holds no steps yet and takes them from the budget
+/// itself, so it does not change that.
 struct Holders {
     holding: AtomicUsize,
     waiting: AtomicUsize,
@@ -744,6 +756,10 @@ pub struct Run<'h> {
     holders: Holders,
     /// The lock of `changed`.
     steps_lock: Mutex<()>,
+    /// For a test: runs in `take_steps` between a take that found the budget empty and
+    /// the comparison of the counts of `Holders`.
+    #[cfg(test)]
+    between_take_and_count: Mutex<Option<fn(&Run<'_>)>>,
     /// Steps came back, a task stopped holding steps, or the run is stopping.
     changed: Condvar,
     /// A task found the run over its limit.
@@ -822,6 +838,8 @@ impl<'h> Run<'h> {
                 waiting: AtomicUsize::new(0),
             },
             steps_lock: Mutex::new(()),
+            #[cfg(test)]
+            between_take_and_count: Mutex::new(None),
             changed: Condvar::new(),
             over: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -1029,7 +1047,21 @@ impl<'h> Run<'h> {
             if n > 0 {
                 break Ok(n);
             }
+            #[cfg(test)]
+            let hook = *lock(&self.between_take_and_count);
+            #[cfg(test)]
+            if let Some(hook) = hook {
+                // The other task's wakeup takes the lock this one holds.
+                drop(g);
+                hook(self);
+                g = lock(&self.steps_lock);
+            }
             if h.waiting.load(Ordering::SeqCst) == h.holding.load(Ordering::SeqCst) {
+                // The steps a task gave back before it stopped holding (`Holders`).
+                let n = self.take();
+                if n > 0 {
+                    break Ok(n);
+                }
                 self.over.store(true, Ordering::Release);
                 h.waiting.fetch_sub(1, Ordering::SeqCst);
                 drop(g);
@@ -2203,6 +2235,27 @@ mod tests {
         drop(other);
         assert!(!run.stopping());
         assert_eq!(run.counted(), 100);
+    }
+
+    #[test]
+    fn a_task_that_gives_back_its_steps_and_stops_holding_while_another_waits_leaves_it_the_steps()
+    {
+        // The waiter found the budget empty; before it compares the counts, the other
+        // task gives back 5 steps and stops holding, as a task that waits in a channel
+        // operation does. The counts are then equal, and the steps are in the budget.
+        let mut host = Quiet;
+        let run = Run::new(&mut host, Some(10), 2);
+        let other = run.job_here();
+        std::mem::forget(other);
+        assert_eq!(run.take(), 10);
+        fn give_back_and_release(run: &Run<'_>) {
+            *lock(&run.between_take_and_count) = None;
+            run.give_back(5);
+            run.release();
+        }
+        *lock(&run.between_take_and_count) = Some(give_back_and_release);
+        assert_eq!(run.take_steps(ROOT), Ok(5));
+        assert!(!run.over() && !run.stopping());
     }
 
     #[test]

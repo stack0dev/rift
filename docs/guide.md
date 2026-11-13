@@ -579,7 +579,11 @@ extern function close<T>(channel: Channel<T>) -> Unit
 - Channels cannot be compared, ordered, or used as map keys, and a law cannot take one.
 - The channel functions need no effect, as `wait` needs none. Each `send`, `receive`, and
   `close` counts one step, and so does `channel`.
-- A channel that no value refers to is freed with the values in it.
+- A channel that no value refers to is freed with the values in it. One case is not
+  freed: a channel that holds a task whose call has not started and takes that channel
+  as an argument, when the run stops (the step limit, an ended host) before the call
+  starts. The memory of the two stays allocated until the process ends; nothing else
+  is affected.
 - A type named `Channel` in a module hides the built-in type in that module.
 - On a platform without stack switching (machine code runs only on arm64 macOS),
   `channel` is a run-time error that says so.
