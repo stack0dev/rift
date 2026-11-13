@@ -39,6 +39,68 @@ fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+unsafe extern "C" {
+    /// This task's port.
+    static mach_task_self_: libc::mach_port_t;
+    /// Gives up a right to a Mach port: here, to a thread `task_threads` named.
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
+}
+
+/// How many threads of a run's pool the process has: the threads named `rift-task`. Other
+/// tests of this file wait on `SERIAL` in threads of their own, which the test harness
+/// starts at any time, so the count of all the process's threads says nothing.
+fn threads() -> i32 {
+    // SAFETY: the system sets this task's port before `main` and never changes it.
+    let task = unsafe { mach_task_self_ };
+    let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+    let mut count: libc::mach_msg_type_number_t = 0;
+    // SAFETY: `task_threads` fills `list` with `count` thread ports of this task, in
+    // memory it allocated, which is given back below.
+    let kr = unsafe { libc::task_threads(task, &mut list, &mut count) };
+    assert_eq!(kr, libc::KERN_SUCCESS, "task_threads failed");
+    let mut named = 0;
+    for i in 0..count as usize {
+        // SAFETY: `list` holds `count` ports.
+        let thread = unsafe { *list.add(i) };
+        // SAFETY: `thread_extended_info` is a C struct of integers and bytes, for which all
+        // zeros is a value; `thread_info` fills at most `n` of its words.
+        let mut info: libc::thread_extended_info = unsafe { std::mem::zeroed() };
+        let mut n = libc::THREAD_EXTENDED_INFO_COUNT;
+        let kr = unsafe {
+            libc::thread_info(
+                thread,
+                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
+                (&mut info as *mut libc::thread_extended_info).cast(),
+                &mut n,
+            )
+        };
+        let name = info.pth_name;
+        // SAFETY: the name is a C string within its array, which `zeroed` ends with 0.
+        let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+        if kr == libc::KERN_SUCCESS && name.to_bytes() == b"rift-task" {
+            named += 1;
+        }
+        // SAFETY: the port is one `task_threads` gave this task a right to.
+        unsafe { mach_port_deallocate(task, thread) };
+    }
+    let bytes = count as usize * std::mem::size_of::<libc::thread_act_t>();
+    // SAFETY: `list` is the memory `task_threads` allocated, of `bytes` bytes.
+    unsafe { libc::vm_deallocate(task, list as libc::vm_address_t, bytes) };
+    named
+}
+
+/// Checks that the process has no more threads of a run's pool than `before`, waiting up
+/// to 20 seconds for threads that were joined to leave the system's list.
+fn no_thread_left(before: i32, what: &str) {
+    for _ in 0..2000 {
+        if threads() <= before {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{what}: {} threads remain of {before}", threads());
+}
+
 fn limits(native: Native, max_steps: Option<u64>, tasks: usize) -> Limits {
     Limits {
         max_steps,
@@ -765,7 +827,9 @@ fn the_step_limit_while_tasks_wait_on_channels_stops_the_run_and_leaves_nothing(
                 let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(3_000), tasks);
                 assert!(by_step_limit(&o), "{mode:?} on {tasks}: {:?}", o.result);
             };
+            let before = threads();
             no_growth(run, &format!("{mode:?} on {tasks} at the step limit"));
+            no_thread_left(before, "the step limit while tasks wait");
             every_stack_unmapped("the step limit while tasks wait");
         }
     }
@@ -815,7 +879,9 @@ fn a_panic_while_tasks_wait_on_channels_reaches_the_caller_and_leaves_nothing() 
                     "{mode:?} on {tasks}"
                 );
             };
+            let before = threads();
             no_growth(panic_once, &format!("{mode:?} on {tasks} after a panic"));
+            no_thread_left(before, "a panic while tasks wait");
             every_stack_unmapped("a panic while tasks wait");
         }
     }
@@ -1012,4 +1078,14 @@ fn replay_takes_the_number_of_threads_given_and_one_by_default() {
         assert!(replayed.status.success(), "{tasks:?}: {replayed:?}");
         assert_eq!(replayed.stdout, recorded.stdout, "{tasks:?}");
     }
+    // A replay reads `--tasks`: 0 threads is refused there as everywhere.
+    let refused = std::process::Command::new(rift)
+        .args(["run", "--tasks", "0", "--replay"])
+        .arg(&trace)
+        .arg(&file)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("--tasks needs at least 1 thread"), "{said}");
 }
