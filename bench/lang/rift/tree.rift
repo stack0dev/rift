@@ -10,8 +10,8 @@ function work(seed: I64, n: I64) -> I64 {
   return total
 }
 
-// The sum of `work` over the leaves of a tree `depth` deep: each node spawns its two
-// halves and waits for both.
+/// The sum of `work` over the leaves of a tree `depth` deep: each node spawns its two
+/// halves and waits for both.
 function sum(seed: I64, depth: I64, n: I64) -> I64 {
   if depth == 0 {
     return work(seed, n)
