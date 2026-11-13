@@ -156,12 +156,14 @@ fn replay_read_line_flushes_the_prompt() {
             program: String::new(),
             entries: vec![
                 TraceEntry {
+                    channel: None,
                     task: TaskId::root(),
                     effect: "print".into(),
                     args: vec![Value::text("prompt")],
                     result: Ok(Value::Unit),
                 },
                 TraceEntry {
+                    channel: None,
                     task: TaskId::root(),
                     effect: "read_line".into(),
                     args: vec![],

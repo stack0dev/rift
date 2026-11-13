@@ -63,6 +63,7 @@ fn trace_text_flags_match_the_decoded_contents() {
         entries: samples
             .iter()
             .map(|s| TraceEntry {
+                channel: None,
                 task: TaskId::root(),
                 effect: "sample".into(),
                 args: vec![Value::text(s)],

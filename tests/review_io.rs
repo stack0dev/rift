@@ -77,6 +77,7 @@ fn eprint_write_failure_is_a_runtime_error_in_live_and_replay() {
             entry: "t.main".into(),
             program: ws.program_hash(),
             entries: vec![TraceEntry {
+                channel: None,
                 task: TaskId::root(),
                 effect: "eprint".into(),
                 args: vec![Value::text("message")],

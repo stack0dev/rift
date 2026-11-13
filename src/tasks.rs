@@ -43,16 +43,17 @@
 use std::any::Any;
 use std::collections::VecDeque;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+use crate::channel::{self, Attempt, Channel, ChannelId, Kind, Op, Turn, Woken};
 use crate::check::SymbolId;
 use crate::host::Host;
 use crate::native::{Stack, switch};
 use crate::span::Span;
 use crate::tir::run::View;
 use crate::value::{Outcome, Task, Value, WaitNode};
-use crate::vm::Trap;
+use crate::vm::{Trap, Waiting, Waits};
 
 /// The id of a task: the numbers of the spawns from the entry to the task, each counted
 /// from 1 among the spawns of the task that made it. The entry's id is empty.
@@ -288,7 +289,50 @@ pub trait Effects {
     /// Sets how the call of `task`, whose job ran on this thread, ended, and wakes the
     /// tasks that wait for it.
     fn finished(&mut self, task: &Task, outcome: Outcome);
+
+    /// `channel<T>(capacity)`: a new channel, made by the task that runs. `Err` with the
+    /// run-time error for a capacity below 1, or on a platform without stack switching.
+    fn make_channel(&mut self, capacity: i64) -> Result<Channel, String>;
+
+    /// Tries `op` on `c` once, without waiting. `Tried::Waits` when it cannot go on yet:
+    /// the caller gives back the steps it took and did not count, then calls
+    /// `channel_wait`.
+    fn channel(&mut self, c: &Channel, op: Op) -> Tried;
+
+    /// Waits until `pending`, which `channel` gave, goes on: the value a `receive` got,
+    /// or `None`. The task that waits holds no steps meanwhile, and its stack run is
+    /// suspended. `Err` with the run-time error of the operation, or when the run stopped
+    /// first.
+    fn channel_wait(&mut self, c: &Channel, pending: Pending) -> Result<Option<Value>, String>;
 }
+
+/// How `Effects::channel` ended.
+#[derive(Debug)]
+pub enum Tried {
+    /// It went on: the value a `receive` got, or `None` (also for `send` and `close`).
+    Done(Option<Value>),
+    /// It stopped with this run-time error.
+    Failed(String),
+    /// It waits: `Effects::channel_wait` goes on with it.
+    Waits(Pending),
+}
+
+/// An operation that waits, with its turn in a replay.
+#[derive(Debug)]
+pub struct Pending {
+    op: Op,
+    turn: Turn,
+}
+
+/// The error of a channel operation on a platform where a task cannot be suspended.
+pub const NO_SWITCH: &str = "channels need stack switching, which this platform does not have yet";
+
+/// The error of a wait in a task that runs on no stack run of its own: the system gave
+/// no stack for it.
+pub const NO_STACK: &str = "the system gave no stack for a task that waits";
+
+/// The error of the operation each waiting task is in when every task waits.
+pub const EVERY_TASK_WAITS: &str = "every task is waiting";
 
 /// The steps a task takes from the budget at a time. Taking a chunk is one atomic
 /// operation on the budget, once per 4,096 steps.
@@ -365,19 +409,33 @@ pub struct StackRun {
     sp: u64,
     /// The `sp` of the thread that resumed it, where it switches back to.
     back: u64,
-    /// The task it waits for while it is suspended.
-    waits: Option<Task>,
+    /// What it waits for while it is suspended.
+    waits: Option<Wait>,
     /// Its index in `Pool::parked`, while it is there.
     parked_at: Option<usize>,
     /// What it runs next, from its start or after it finished the last.
     body: Option<Body<'static>>,
-    stack: Stack,
+    /// Its stack; `None` for the home run (`StackRun::home`), whose stack is the thread's.
+    stack: Option<Stack>,
     /// ThreadSanitizer's fiber for the stack run, and the fiber of the thread that resumed
     /// it, in a build for ThreadSanitizer only (`tsan`).
     #[cfg(rift_tsan)]
     fiber: *mut std::ffi::c_void,
     #[cfg(rift_tsan)]
     back_fiber: *mut std::ffi::c_void,
+}
+
+/// What a suspended stack run waits for.
+enum Wait {
+    /// A task to finish: the stack run is in the task's list of waiters.
+    Task(Task),
+    /// An operation on a channel to be able to go on: the stack run is in one of the
+    /// channel's lists (`channel.rs`).
+    Channel {
+        chan: Channel,
+        kind: Kind,
+        turn: Turn,
+    },
 }
 
 /// ThreadSanitizer keeps a call stack for each thread, and does not know that a thread
@@ -480,7 +538,7 @@ impl StackRun {
             waits: None,
             parked_at: None,
             body: None,
-            stack,
+            stack: Some(stack),
             // SAFETY: creating a fiber has no precondition.
             #[cfg(rift_tsan)]
             fiber: unsafe { tsan::__tsan_create_fiber(0) },
@@ -494,6 +552,30 @@ impl StackRun {
         unsafe { (*run).sp = sp };
         // SAFETY: `Box::into_raw` never returns null.
         Some(RunPtr(unsafe { NonNull::new_unchecked(run) }))
+    }
+
+    /// The home run of a run on one thread: what runs on the stack of the thread that
+    /// called the run, the entry and the jobs left when it returned (`vm::run_alone`). It
+    /// has no stack of its own. While no task waits it is never suspended; when it must
+    /// wait, it switches to a stack run that runs the run's queue (`Here::suspend`), and
+    /// it is a stack run like any other from then on, until it finishes
+    /// (`Run::hand_over`).
+    pub fn home() -> HomeRun {
+        let run = Box::new(StackRun {
+            node: WaitNode::default(),
+            sp: 0,
+            back: 0,
+            waits: None,
+            parked_at: None,
+            body: None,
+            stack: None,
+            // SAFETY: reading this thread's fiber has no precondition.
+            #[cfg(rift_tsan)]
+            fiber: unsafe { tsan::__tsan_get_current_fiber() },
+            #[cfg(rift_tsan)]
+            back_fiber: std::ptr::null_mut(),
+        });
+        HomeRun(NonNull::from(Box::leak(run)))
     }
 
     /// Frees a stack run that is not running and holds no body: one that finished, so the
@@ -515,22 +597,60 @@ impl StackRun {
     }
 }
 
+/// The home run of a run on one thread (`StackRun::home`), which the run's caller holds
+/// and frees after the run.
+pub struct HomeRun(NonNull<StackRun>);
+
+impl HomeRun {
+    /// The home run, as the `Here` of the thread that called the run holds it.
+    pub fn leave(&self) -> Leave {
+        Leave(self.0)
+    }
+}
+
+impl Drop for HomeRun {
+    fn drop(&mut self) {
+        // SAFETY: `home` leaked the box, and the run that used the home run returned:
+        // it is in no list and runs nowhere.
+        let run = unsafe { Box::from_raw(self.0.as_ptr()) };
+        debug_assert!(run.waits.is_none() && run.parked_at.is_none());
+        drop(run);
+    }
+}
+
 impl Leave {
-    /// Suspends the stack run this task runs on until `task` finishes or the run stops:
-    /// switches to the thread that resumed it, which puts it in the task's list of
-    /// waiters (`Run::park`). Returns on the thread that resumes it.
+    /// Whether this is the home run of a run on one thread (`StackRun::home`).
+    fn is_home(self) -> bool {
+        // SAFETY: the task that runs on the stack run holds it.
+        unsafe { (*self.0.as_ptr()).stack.is_none() }
+    }
+
+    /// Whether a thread resumed this stack run: false only for a home run that never
+    /// waited.
+    fn was_resumed(self) -> bool {
+        // SAFETY: as in `is_home`.
+        unsafe { (*self.0.as_ptr()).back != 0 }
+    }
+
+    /// Suspends the stack run this task runs on until what it waits for (`waits`) can go
+    /// on or the run stops: switches to the thread that resumed it, which puts it in the
+    /// list of waiters of the task or the channel (`Run::park`). Returns on the thread
+    /// that resumes it.
     ///
     /// # Safety
     ///
     /// Called by the task that runs on this stack run, from a frame on its stack, which
     /// holds nothing tied to a thread across the switch (see the comment at the switch).
-    unsafe fn suspend(self, task: &Task) {
+    /// A thread resumed it before (`was_resumed`).
+    unsafe fn suspend(self, waits: Wait) {
         let me = self.0.as_ptr();
         // SAFETY: the stack run runs, so this thread holds it alone.
-        unsafe { (*me).waits = Some(task.clone()) };
+        unsafe { (*me).waits = Some(waits) };
         // SAFETY: what is live across this switch, in the frames of the stack run from
-        // this one down to `stack_run_main` (in typed mode, the frames `rt_wait` and
-        // `nested_run` are in: `Here::wait_running`, `typed_rt::wait_pending`,
+        // this one down to `stack_run_main`, or to the caller of the run for the home run
+        // (in typed mode, the frames `rt_wait` and `nested_run` are in, or those of
+        // `rt_channel`: `Here::wait_running` or `Here::channel_wait`,
+        // `typed_rt::wait_pending`,
         // `wait_then_outcome`, the closure of `with_context` and its `catch_unwind`,
         // `rt_wait`, the machine code's frames and the entry stub's, `typed_rt::call`,
         // `run_on`, `nested_run` and the job's frames again for each job a `wait` runs
@@ -551,7 +671,8 @@ impl Leave {
         //   machine code and their `SlotPtr`s are on this stack run's stacks or owned by
         //   its frames: no other thread reaches them while it is suspended, so each
         //   `&mut` stays unique.
-        // - `Task`s, `Value`s, `TaskId`s, `EntryCode`s, and `Stack`s are `Send`.
+        // - `Task`s, `Channel`s, `Value`s, `TaskId`s, `EntryCode`s, and `Stack`s are
+        //   `Send`.
         // - No lock is held: `Mutex`es and `RwLock`s are taken only inside calls that
         //   return before this one, and no frame here holds a `RefCell` borrow.
         // - No thread-local: the only one these frames reach is the spare stacks of
@@ -561,6 +682,9 @@ impl Leave {
         // - A panic does not cross the switch: each runtime function catches its own, the
         //   job's and the entry's `catch_unwind` are on this stack, and `stack_run_main`
         //   is `extern "C"`.
+        // - The home run's frames below the run (the caller's) wait in the call of the
+        //   run, which returns only after the home run finished (`Run::hand_over`); a run
+        //   on one thread never leaves the thread, so they are resumed on it.
         // - `back` is the `sp` the thread that resumed this stack run stored in its
         //   `switch`, on this thread, before it switched here.
         let m = unsafe {
@@ -569,7 +693,8 @@ impl Leave {
         };
         debug_assert_eq!(m, RESUME);
         // SAFETY: resumed, so this thread holds the stack run alone again; the list that
-        // held it was taken (`Task::finish` or `Task::take_waiters`).
+        // held it was taken (`Task::finish`, `Task::take_waiters`, a channel operation, or
+        // `Channel::remove`).
         unsafe { (*me).waits = None };
     }
 }
@@ -619,9 +744,23 @@ pub struct Run<'h> {
     next_token: AtomicU64,
     /// How many tasks block in `wait_for`.
     blocked: AtomicUsize,
-    /// Jobs run on stack runs of their own, and a `wait` in machine code leaves its
-    /// thread (`Run::with_stack_runs`).
+    /// Jobs run on stack runs of their own, and a `wait` leaves its thread
+    /// (`Run::with_stack_runs`).
     stack_runs: bool,
+    /// The host records or replays the order of channel operations
+    /// (`Host::orders_channels`): each operation goes to it.
+    orders: bool,
+    /// Every task waited and none could go on: the run stops, and each waiting task
+    /// leaves with `EVERY_TASK_WAITS`.
+    deadlocked: AtomicBool,
+    /// The tasks that waited when every task waited, each with its call stack.
+    waiting: Mutex<Vec<Waiting>>,
+    /// On one thread: a task waited, so the queue is the pool's and the stack runs are on
+    /// (`Here::suspend`). Only the run's one thread reads and writes it.
+    switched: AtomicBool,
+    /// On one thread, after `switched`: the stack run that runs the queue while the home
+    /// run is suspended, or null.
+    scheduler: AtomicPtr<StackRun>,
 }
 
 /// Sends a thread back to a stack run it took from the queue, or starts one.
@@ -650,6 +789,7 @@ impl<'h> Run<'h> {
     pub fn new(host: &'h mut dyn Host, max_steps: Option<u64>, tasks: usize) -> Run<'h> {
         assert!(tasks >= 1, "a run uses at least one thread");
         let max_steps = max_steps.unwrap_or(u64::MAX);
+        let orders = host.orders_channels();
         Run {
             host: Mutex::new(host),
             budget: AtomicU64::new(max_steps),
@@ -679,6 +819,11 @@ impl<'h> Run<'h> {
             next_token: AtomicU64::new(ROOT + 1),
             blocked: AtomicUsize::new(0),
             stack_runs: false,
+            orders,
+            deadlocked: AtomicBool::new(false),
+            waiting: Mutex::new(Vec::new()),
+            switched: AtomicBool::new(false),
+            scheduler: AtomicPtr::new(std::ptr::null_mut()),
         }
     }
 
@@ -691,9 +836,32 @@ impl<'h> Run<'h> {
         self
     }
 
-    /// Whether jobs run on stack runs (`with_stack_runs`).
+    /// Whether jobs run on stack runs (`with_stack_runs`), or, on one thread, a task
+    /// waited (`switched`).
     pub fn stack_runs(&self) -> bool {
-        self.stack_runs
+        self.stack_runs || self.switched()
+    }
+
+    /// On one thread: whether a task waited, so the queue is the pool's (`Here::suspend`).
+    pub fn switched(&self) -> bool {
+        self.switched.load(Ordering::Relaxed)
+    }
+
+    /// Whether the run stopped because every task waited.
+    pub fn deadlocked(&self) -> bool {
+        self.deadlocked.load(Ordering::Acquire)
+    }
+
+    /// Keeps a task that waited when every task waited.
+    pub fn add_waiting(&self, w: Waiting) {
+        lock(&self.waiting).push(w);
+    }
+
+    /// The tasks that waited when every task waited, by their ids.
+    pub fn take_waiting(&self) -> Vec<Waiting> {
+        let mut all = std::mem::take(&mut *lock(&self.waiting));
+        all.sort_by(|a, b| a.task.cmp(&b.task));
+        all
     }
 
     /// The `Here` of the entry's task, on the thread that runs it.
@@ -709,13 +877,27 @@ impl<'h> Run<'h> {
             levels: vec![Level {
                 name: Name::Id(TaskId::root()),
                 spawned: 0,
+                channels: 0,
             }],
             token: ROOT,
             start,
             next: None,
             leave: None,
             queue: VecDeque::new(),
+            serve: None,
+            waited: None,
         }
+    }
+
+    /// The `Here` of the entry's task on one thread, on `home` (`StackRun::home`), which
+    /// runs the queue with `serve` when a task first waits.
+    pub fn root_alone<'r>(&'r self, home: &HomeRun, serve: &'r (dyn Fn() + Sync)) -> Here<'r, 'h> {
+        let mut here = self.root_with(None);
+        if switch::available() {
+            here.leave = Some(home.leave());
+            here.serve = Some(serve);
+        }
+        here
     }
 
     /// The `Here` of a thread that runs a job it took from the queue: it holds steps
@@ -730,6 +912,8 @@ impl<'h> Run<'h> {
             next: None,
             leave: None,
             queue: VecDeque::new(),
+            serve: None,
+            waited: None,
         }
     }
 
@@ -853,8 +1037,8 @@ impl<'h> Run<'h> {
             let mut c = lock(&self.cause);
             c.owner.get_or_insert(token);
         }
-        // On one thread no other task waits.
-        if self.tasks == 1 {
+        // On one thread no other task waits until one did (`switched`).
+        if self.tasks == 1 && !self.switched() {
             self.stopping.store(true, Ordering::Release);
             return;
         }
@@ -866,20 +1050,37 @@ impl<'h> Run<'h> {
             self.changed.notify_all();
         }
         let mut p = lock(&self.pool);
-        // Every stack run that waits goes back on the queue and leaves through its own
-        // stop path. A stack run parked after this sees the run stopping (`park`).
+        self.wake_parked(&mut p);
+        self.work.notify_all();
+        self.settled.notify_all();
+    }
+
+    /// Puts every stack run that waits back on the queue, for a run that stops: each
+    /// leaves through its own stop path. A stack run parked after this sees the run
+    /// stopping (`park`).
+    fn wake_parked(&self, p: &mut Pool) {
         let parked: Vec<NonNull<StackRun>> = p.parked.iter().map(|r| r.0).collect();
         for run in parked {
             let run = run.as_ptr();
             // SAFETY: the stack runs in `parked` are suspended, and the pool's lock, held
-            // here, guards `parked_at`; one still parked holds its task in `waits`.
-            let task = unsafe { (*run).parked_at.is_some().then(|| (*run).waits.clone()) };
-            if let Some(Some(task)) = task {
-                self.wake_list(&mut p, task.take_waiters());
+            // here, guards `parked_at`; one still parked holds what it waits for in
+            // `waits`, which nothing else reads or writes while it is parked.
+            let waits = unsafe { (*run).parked_at.is_some().then(|| (*run).waits.as_ref()) };
+            match waits {
+                Some(Some(Wait::Task(task))) => {
+                    let task = task.clone();
+                    self.wake_list(p, task.take_waiters());
+                }
+                Some(Some(Wait::Channel { chan, .. })) => {
+                    // A channel operation that unlinked the node first puts it on the
+                    // queue itself, after this lock.
+                    if chan.remove(run.cast()) {
+                        self.make_ready(p, run);
+                    }
+                }
+                _ => {}
             }
         }
-        self.work.notify_all();
-        self.settled.notify_all();
     }
 
     /// Keeps `trap`, the error that stopped the job of the task with token `token`, when
@@ -942,6 +1143,13 @@ impl<'h> Run<'h> {
                 p.busy += 1;
                 return Some(Work::Job(task));
             }
+            if p.busy == 0 && p.live > 0 && !self.stopping() {
+                // No thread runs work, none is queued, and every stack run left is parked:
+                // every task waits, and none can go on.
+                debug_assert_eq!(p.parked.len(), p.live, "every live stack run is parked");
+                self.every_task_waits(&mut p);
+                continue;
+            }
             if p.closed || (until_done && p.busy == 0 && p.live == 0) {
                 return None;
             }
@@ -949,6 +1157,25 @@ impl<'h> Run<'h> {
             p = self.work.wait(p).unwrap_or_else(PoisonError::into_inner);
             p.idle -= 1;
         }
+    }
+
+    /// Every task waits and none can go on: the run stops, each waiting task leaves with
+    /// `EVERY_TASK_WAITS`, and the run's error lists them (`add_waiting`).
+    #[cold]
+    fn every_task_waits(&self, p: &mut Pool) {
+        self.deadlocked.store(true, Ordering::Release);
+        {
+            let mut c = lock(&self.cause);
+            c.owner.get_or_insert(ROOT);
+        }
+        self.stopping.store(true, Ordering::Release);
+        {
+            let _h = lock(&self.holders);
+            self.changed.notify_all();
+        }
+        self.wake_parked(p);
+        self.work.notify_all();
+        self.settled.notify_all();
     }
 
     /// The thread that called the run runs the entry's task: it counts as busy until it
@@ -1008,19 +1235,46 @@ impl<'h> Run<'h> {
     fn park(&self, run: RunPtr) {
         let r = run.0.as_ptr();
         let mut p = lock(&self.pool);
-        // SAFETY: the stack run is suspended and this thread holds it until the push
-        // below; `waits` is the task it waits for (`Leave::suspend`).
-        let task = unsafe { (*r).waits.clone() }.expect("a stack run waits for a task");
         // SAFETY: as above; the pool's lock, held here, guards `parked_at`.
         unsafe { (*r).parked_at = Some(p.parked.len()) };
         p.parked.push(run);
-        // SAFETY: the node of a suspended stack run that waits for `task` and is in no
-        // list. It stays alive until the list is taken: a stack run is freed only after it
-        // finished.
-        if !unsafe { task.push_waiter(r.cast()) } {
-            self.make_ready(&mut p, r);
-        } else if self.stopping() {
-            self.wake_list(&mut p, task.take_waiters());
+        // SAFETY: the stack run is suspended and this thread holds it until the push
+        // below; `waits` is what it waits for (`Leave::suspend`), which nothing changes
+        // while it is suspended.
+        let waits = unsafe { (*r).waits.as_ref() }.expect("a stack run waits");
+        match waits {
+            Wait::Task(task) => {
+                let task = task.clone();
+                // SAFETY: the node of a suspended stack run that waits for `task` and is
+                // in no list. It stays alive until the list is taken: a stack run is freed
+                // only after it finished.
+                if !unsafe { task.push_waiter(r.cast()) } {
+                    self.make_ready(&mut p, r);
+                } else if self.stopping() {
+                    self.wake_list(&mut p, task.take_waiters());
+                }
+            }
+            &Wait::Channel {
+                ref chan,
+                kind,
+                turn,
+            } => {
+                // SAFETY: as for a task: the node is in no list, and the stack run lives
+                // until it is unlinked (by an operation of the channel or `remove`).
+                if !unsafe { chan.park(r.cast(), kind, turn) } {
+                    self.make_ready(&mut p, r);
+                } else if self.stopping() && chan.remove(r.cast()) {
+                    self.make_ready(&mut p, r);
+                }
+            }
+        }
+    }
+
+    /// Puts the stack runs a channel operation woke on the queue.
+    fn wake(&self, woken: Woken) {
+        if !woken.0.is_null() {
+            let mut p = lock(&self.pool);
+            self.wake_list(&mut p, woken.0);
         }
     }
 
@@ -1056,10 +1310,15 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// A stack run finished its body: kept for the next job, or freed.
+    /// A stack run finished its body: kept for the next job, or freed. The home run
+    /// (`StackRun::home`), whose caller holds it, is neither.
     fn retire(&self, run: RunPtr) {
         let mut p = lock(&self.pool);
         p.live -= 1;
+        // SAFETY: the stack run finished and this thread holds it.
+        if unsafe { (*run.0.as_ptr()).stack.is_none() } {
+            return;
+        }
         if p.spares.len() < self.tasks {
             p.spares.push(run);
             return;
@@ -1114,10 +1373,10 @@ impl<'h> Run<'h> {
     /// Then it puts the stack runs that waited for `task` on the queue: `Task::finish`
     /// closed the task's list of waiters and gave this thread every node in it.
     ///
-    /// On one thread no task blocks and no stack run waits, so it only sets the outcome,
-    /// with plain stores (`Task::finish_alone`).
+    /// On one thread no task blocks, and until a task waited (`switched`) no stack run
+    /// waits, so it only sets the outcome, with plain stores (`Task::finish_alone`).
     pub fn finish(&self, task: &Task, outcome: Outcome) {
-        if self.tasks == 1 {
+        if self.tasks == 1 && !self.switched() {
             // SAFETY: the run has one thread, this one, and a task never leaves the run
             // that made it (`TSK001`), so no other thread reaches the task.
             unsafe { task.finish_alone(outcome) };
@@ -1135,6 +1394,79 @@ impl<'h> Run<'h> {
         }
     }
 
+    /// On one thread: the home run `home`, which runs on this thread's own stack, must
+    /// wait. The queue becomes the pool's, a stack run starts that runs the queue with
+    /// `serve`, which first parks the home run, and this thread switches to it. Returns
+    /// when the scheduler resumes the home run. `false` when no stack could be mapped.
+    ///
+    /// # Safety
+    ///
+    /// Called by the task that runs on the home run, from a frame on this thread's stack,
+    /// as for `Leave::suspend`. `serve` and everything it borrows live until the run's
+    /// caller called `hand_over`, which returns only when no stack run is live.
+    unsafe fn start_scheduler(&self, home: Leave, waits: Wait, serve: &(dyn Fn() + Sync)) -> bool {
+        debug_assert!(self.tasks == 1 && home.is_home() && !home.was_resumed());
+        let spare = lock(&self.pool).spares.pop();
+        let Some(s) = spare.or_else(StackRun::make) else {
+            return false;
+        };
+        let me = home.0.as_ptr();
+        // SAFETY: the home run runs, so this thread holds it.
+        unsafe { (*me).waits = Some(waits) };
+        let home_ptr = RunPtr(home.0);
+        let body: Body<'_> = Box::new(move |_| {
+            self.park(home_ptr);
+            serve();
+        });
+        // SAFETY: only the lifetime changes; the caller guarantees that `body` runs and
+        // is dropped while what it borrows lives.
+        let body = unsafe { std::mem::transmute::<Body<'_>, Body<'static>>(body) };
+        let sp = s.0.as_ptr();
+        // SAFETY: a spare or a new stack run is held by this thread alone.
+        unsafe { (*sp).body = Some(body) };
+        self.scheduler.store(sp, Ordering::Relaxed);
+        lock(&self.pool).live += 1;
+        // SAFETY: as for `Leave::suspend`; the scheduler's `sp` is the one `prepare` made
+        // or its last `switch` stored, and it starts its body, which parks the home run
+        // and resumes it (`Run::resume`, which stores its own `sp` in the home run's
+        // `back`) when what it waits for can go on.
+        let m = unsafe {
+            tsan_enter(sp);
+            switch::switch(&raw mut (*me).sp, (*sp).sp, RESUME)
+        };
+        debug_assert_eq!(m, RESUME);
+        // SAFETY: resumed, so this thread holds the home run again.
+        unsafe { (*me).waits = None };
+        true
+    }
+
+    /// On one thread: the home run `home` finished what it ran on the thread's own stack
+    /// (the entry, or a job left when the entry returned). When a task waited and the
+    /// scheduler runs the queue, this switches back to it, which runs the queue to its end,
+    /// and returns when it did; then no stack run is live.
+    pub fn hand_over(&self, home: &HomeRun) {
+        let s = self.scheduler.swap(std::ptr::null_mut(), Ordering::Relaxed);
+        if s.is_null() {
+            return;
+        }
+        let me = home.0.as_ptr();
+        // SAFETY: the scheduler resumed the home run (`Run::resume` stored its `sp` in
+        // the home run's `back`) and waits there; it gets `FINISHED`, retires the home
+        // run, and runs the queue until no work and no stack run is left, then its body
+        // ends and `stack_run_main` switches to the `sp` this stores in its `back`.
+        let m = unsafe {
+            debug_assert!((*me).back != 0, "the scheduler resumed the home run");
+            tsan_leave(me);
+            switch::switch(&raw mut (*s).back, (*me).back, FINISHED)
+        };
+        debug_assert_eq!(m, FINISHED);
+        // SAFETY: the scheduler finished its body, and this thread holds it.
+        unsafe { (*me).back = 0 };
+        let mut p = lock(&self.pool);
+        // SAFETY: as above, `s` came from `make` or the spares.
+        p.spares.push(RunPtr(unsafe { NonNull::new_unchecked(s) }));
+    }
+
     fn limit_error(&self) -> String {
         format!("the program ran more than {} steps", self.max_steps)
     }
@@ -1145,7 +1477,10 @@ impl Drop for Run<'_> {
     fn drop(&mut self) {
         let p = self.pool.get_mut().unwrap_or_else(PoisonError::into_inner);
         assert!(
-            p.live == 0 && p.parked.is_empty() && p.ready.is_empty(),
+            p.live == 0
+                && p.parked.is_empty()
+                && p.ready.is_empty()
+                && self.scheduler.get_mut().is_null(),
             "a stack run outlived its run"
         );
         for run in std::mem::take(&mut p.spares) {
@@ -1160,6 +1495,8 @@ impl Drop for Run<'_> {
 struct Level {
     name: Name,
     spawned: u32,
+    /// How many channels it made.
+    channels: u32,
 }
 
 /// Which task a `Level` is: one whose id is made (the entry, or a job whose id was read),
@@ -1186,8 +1523,15 @@ pub struct Here<'r, 'h> {
     /// (`Effects::wait_running`).
     leave: Option<Leave>,
     /// On one thread, the run's queue: the tasks spawned before `next`, oldest first.
-    /// Only this thread reads it, so it takes no lock (`next_queued`).
+    /// Only this thread reads it, so it takes no lock (`next_queued`), until a task waits
+    /// (`Run::switched`).
     queue: VecDeque<Task>,
+    /// On one thread, for the `Here` of the thread that called the run: runs the queue on
+    /// a stack run when a task first waits (`Run::start_scheduler`).
+    serve: Option<&'r (dyn Fn() + Sync)>,
+    /// The task that waited and what it waited for, when every task waited: its call
+    /// stack goes to the run's error (`Run::add_waiting`).
+    waited: Option<(TaskId, Waits)>,
 }
 
 /// A `Here` moves between threads with the stack run whose frames hold it.
@@ -1231,12 +1575,112 @@ impl Here<'_, '_> {
         self.leave = leave;
     }
 
+    /// The task that waited when every task waited, and what it waited for.
+    pub fn waited(&mut self) -> Option<(TaskId, Waits)> {
+        self.waited.take()
+    }
+
     /// Puts `task` on the queue: on more than one thread the run's, which wakes a thread
-    /// of the pool; on one thread this thread's own.
+    /// of the pool; on one thread this thread's own, until a task waited.
     fn enqueue(&mut self, task: Task) {
-        match self.run.tasks {
-            1 => self.queue.push_back(task),
-            _ => self.run.push(task),
+        if self.run.tasks == 1 && !self.run.switched() {
+            self.queue.push_back(task);
+        } else {
+            self.run.push(task);
+        }
+    }
+
+    /// Suspends the stack run of this task until what it waits for can go on (`waits`),
+    /// or the run stops. On one thread, the home run's first wait starts the scheduler
+    /// first (`Run::start_scheduler`): the tasks this thread queued move to the pool's
+    /// queue, oldest first. `Err` when no stack could be mapped for that.
+    ///
+    /// # Safety
+    ///
+    /// As for `Leave::suspend`: this task runs on `leave`, and the caller's frame is on
+    /// its stack.
+    unsafe fn suspend(&mut self, leave: Leave, waits: Wait) -> Result<(), ()> {
+        if leave.was_resumed() {
+            // SAFETY: as the caller guarantees.
+            unsafe { leave.suspend(waits) };
+            return Ok(());
+        }
+        let serve = self
+            .serve
+            .expect("the home run of a run on one thread can start the scheduler");
+        self.publish();
+        {
+            let mut p = lock(&self.run.pool);
+            p.jobs.extend(self.queue.drain(..));
+        }
+        self.run.switched.store(true, Ordering::Relaxed);
+        // SAFETY: as the caller guarantees; `serve` lives until the caller of the run
+        // calls `hand_over` (`vm::run_alone`).
+        match unsafe { self.run.start_scheduler(leave, waits, serve) } {
+            true => Ok(()),
+            false => Err(()),
+        }
+    }
+
+    /// Notes what this task waited for when the run stopped because every task waited.
+    fn note_waiting(&mut self, waits: Waits) {
+        if self.run.deadlocked() {
+            self.waited = Some((self.id(), waits));
+        }
+    }
+
+    /// The error of a wait that ended because the run stopped.
+    fn stopped_waiting(&mut self, waits: Waits) -> String {
+        self.note_waiting(waits);
+        match self.run.deadlocked() {
+            true => EVERY_TASK_WAITS.into(),
+            false => "the run stopped while the task waited".into(),
+        }
+    }
+
+    /// Tries `op` on `c` at `turn`, and wakes the waiters it lets go on. Records the
+    /// operation when the run records.
+    fn attempt(&mut self, c: &Channel, op: Op, turn: Turn) -> Tried {
+        let kind = op.kind();
+        let (a, woken) = c.attempt(op, turn, self.run.orders && turn != Turn::Any);
+        self.run.wake(woken);
+        match a {
+            Attempt::Done(d) => {
+                if self.run.orders {
+                    self.record(c, kind, d.n);
+                }
+                Tried::Done(d.received)
+            }
+            Attempt::Failed(message, n) => {
+                if self.run.orders {
+                    self.record(c, kind, n);
+                }
+                Tried::Failed(message.into())
+            }
+            Attempt::Waits(op) => Tried::Waits(Pending { op, turn }),
+            Attempt::Diverged { n } => {
+                let id = self.kept_id();
+                let Turn::At(recorded) = turn else {
+                    unreachable!("only an operation with a turn diverges")
+                };
+                let message = self
+                    .run
+                    .host(|h| h.channel_diverged(&id, c.id(), kind, recorded, n));
+                self.run.stop_by(self.token);
+                Tried::Failed(message)
+            }
+        }
+    }
+
+    /// Writes operation `kind` with number `n` of `c` to the host, which records it.
+    fn record(&mut self, c: &Channel, kind: Kind, n: u64) {
+        let id = self.kept_id();
+        let ended = self.run.host(|h| {
+            h.channel_done(&id, c.id(), kind, n);
+            h.ended()
+        });
+        if ended {
+            self.run.stop_by(self.token);
         }
     }
 
@@ -1252,13 +1696,12 @@ impl Here<'_, '_> {
     /// on a platform without stack switching (`switch::available`); this goes when the
     /// switch is ported there.
     fn wait_blocking(&mut self, task: &Task) -> Result<(), String> {
-        // On one thread a task runs only nested in the tasks that wait for it, and a task
-        // gets the handle of another only after that one was spawned, so without channels
-        // (which need stack runs) no task waits for one that runs.
-        assert!(
-            self.run.tasks > 1,
-            "a task on one thread waited for a task that runs"
-        );
+        // On one thread a task waits for one that runs only after a task waited in a
+        // channel operation, which needs stack runs; a job then runs on its own stack
+        // run unless the system gave no stack for it.
+        if self.run.tasks == 1 {
+            return Err(NO_STACK.into());
+        }
         self.publish();
         self.run.release();
         let r = self.run.wait_for(task);
@@ -1375,7 +1818,11 @@ impl Effects for Here<'_, '_> {
 
     fn enter_job(&mut self, id: JobId) {
         let name = Name::Job(id);
-        self.levels.push(Level { name, spawned: 0 });
+        self.levels.push(Level {
+            name,
+            spawned: 0,
+            channels: 0,
+        });
     }
 
     fn leave_job(&mut self) {
@@ -1394,14 +1841,93 @@ impl Effects for Here<'_, '_> {
                 break Ok(());
             }
             if self.run.stopping() {
-                break Err(());
+                break Err(self.stopped_waiting(Waits::Wait));
             }
             // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
-            // comment in `suspend` for what is live across the switch.
-            unsafe { leave.suspend(task) };
+            // comment in `Leave::suspend` for what is live across the switch.
+            if unsafe { self.suspend(leave, Wait::Task(task.clone())) }.is_err() {
+                break Err(NO_STACK.into());
+            }
         };
         lock(&self.run.holders).holding += 1;
-        r.map_err(|()| "the run stopped while the task waited".to_string())
+        r
+    }
+
+    fn make_channel(&mut self, capacity: i64) -> Result<Channel, String> {
+        if capacity < 1 {
+            return Err(channel::bad_capacity(capacity));
+        }
+        if !switch::available() {
+            return Err(NO_SWITCH.into());
+        }
+        let maker = self.kept_id();
+        let level = self.levels.last_mut().expect("a task runs");
+        level.channels += 1;
+        let id = ChannelId {
+            maker,
+            k: level.channels,
+        };
+        Ok(Channel::new(id, capacity as usize))
+    }
+
+    fn channel(&mut self, c: &Channel, op: Op) -> Tried {
+        let turn = match self.run.orders {
+            false => Turn::Any,
+            true => {
+                if self.run.stopping() {
+                    return Tried::Failed("the run stopped before this operation".into());
+                }
+                let id = self.kept_id();
+                let kind = op.kind();
+                let (turn, ended) = self
+                    .run
+                    .host(|h| (h.channel_turn(&id, c.id(), kind), h.ended()));
+                if ended {
+                    self.run.stop_by(self.token);
+                }
+                match turn {
+                    Ok(t) => t,
+                    Err(message) => return Tried::Failed(message),
+                }
+            }
+        };
+        self.attempt(c, op, turn)
+    }
+
+    fn channel_wait(&mut self, c: &Channel, pending: Pending) -> Result<Option<Value>, String> {
+        let Some(leave) = self.leave else {
+            return Err(NO_STACK.into());
+        };
+        let Pending { mut op, turn } = pending;
+        let waits = match op.kind() {
+            Kind::Receive => Waits::Receive,
+            Kind::Send | Kind::Close => Waits::Send,
+        };
+        // As `wait_running`: a task that waits holds no steps.
+        self.publish();
+        self.run.release();
+        let r = loop {
+            if self.run.stopping() {
+                break Err(self.stopped_waiting(waits));
+            }
+            let wait = Wait::Channel {
+                chan: c.clone(),
+                kind: op.kind(),
+                turn,
+            };
+            // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
+            // comment in `Leave::suspend` for what is live across the switch.
+            if unsafe { self.suspend(leave, wait) }.is_err() {
+                break Err(NO_STACK.into());
+            }
+            match self.attempt(c, op, turn) {
+                Tried::Done(v) => break Ok(v),
+                Tried::Failed(message) => break Err(message),
+                Tried::Waits(p) => op = p.op,
+            }
+        };
+        lock(&self.run.holders).holding += 1;
+        r
     }
 
     fn finished(&mut self, task: &Task, outcome: Outcome) {

@@ -175,6 +175,7 @@ fn strict_reader_accepts_written_traces() {
         entries: [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.0]
             .into_iter()
             .map(|f| TraceEntry {
+                channel: None,
                 task: TaskId::root(),
                 effect: "sample".into(),
                 args: vec![Value::F64(f), Value::text("\0\n\té😀")],

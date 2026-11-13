@@ -13,12 +13,20 @@
 //! no `task`, so a trace of a program without tasks is what it was before tasks had ids:
 //! `{"effect":"print","args":["a"],"result":null,"task":"2.1"}`. The lines are in the
 //! order the effects happened.
+//!
+//! A channel operation (plan 082) is a line with the channel's id, the operation, and its
+//! number in the channel's order (`channel.rs`), and the task's id as for an effect:
+//! `{"channel":"#1","op":"send","n":3,"task":"2"}`. It has no value: the program computes
+//! the value again. Replay matches it with the next line of the task, as an effect, and
+//! the operation waits for its turn. A trace of a run that stopped because every task
+//! waited has `"waiting":true` in its header.
 
 use std::io::Write;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
+use crate::channel::{ChannelId, Kind, Turn};
 use crate::json::{self, Json};
 use crate::tasks::TaskId;
 use crate::value::{Items, Key, Map, Value};
@@ -51,16 +59,75 @@ pub trait Host: Send {
     fn ended(&self) -> bool {
         false
     }
+
+    /// Whether the run tells the host of each channel operation (`channel_turn`,
+    /// `channel_done`): the host records or replays. When it does not, an operation costs
+    /// the run one test of a flag.
+    fn orders_channels(&self) -> bool {
+        false
+    }
+
+    /// In a replay: the turn of the next operation of `task`, an operation `kind` on
+    /// `channel`, from the task's next line. `Err` with the message of a divergence when
+    /// the line is not such an operation; the host has then ended.
+    fn channel_turn(
+        &mut self,
+        _task: &TaskId,
+        _channel: &ChannelId,
+        _kind: Kind,
+    ) -> Result<Turn, String> {
+        Ok(Turn::Any)
+    }
+
+    /// In a recording: `task` made operation `kind` on `channel`, with number `n` in its
+    /// order.
+    fn channel_done(&mut self, _task: &TaskId, _channel: &ChannelId, _kind: Kind, _n: u64) {}
+
+    /// In a replay: the operation of `task` whose turn came would have number `n`, not
+    /// `recorded`. The message of the divergence; the host has ended.
+    fn channel_diverged(
+        &mut self,
+        task: &TaskId,
+        channel: &ChannelId,
+        kind: Kind,
+        recorded: u64,
+        n: u64,
+    ) -> String {
+        format!(
+            "replay diverged: task `{task}` made {} #{n} on channel {channel}, but the trace has #{recorded}",
+            kind.name()
+        )
+    }
+
+    /// Every task waited and none could go on. A replay of a run that did not end that
+    /// way diverged: the message, and the host has ended. `None` otherwise.
+    fn every_task_waits(&mut self) -> Option<String> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceEntry {
     /// The task that made the effect.
     pub task: TaskId,
+    /// The effect, or for a channel operation its name (`Kind::name`).
     pub effect: String,
     pub args: Vec<Value>,
-    /// The value the effect returned, or the error that stopped the program.
+    /// The value the effect returned, or the error that stopped the program. `Unit` for a
+    /// channel operation.
     pub result: Result<Value, String>,
+    /// For a channel operation: the channel and the operation's number in its order.
+    pub channel: Option<(ChannelId, u64)>,
+}
+
+impl TraceEntry {
+    /// The line as replay shows it in a divergence.
+    fn shown(&self) -> String {
+        match &self.channel {
+            Some((id, n)) => format!("{} #{n} on channel {id}", self.effect),
+            None => show_call(&self.effect, &self.args),
+        }
+    }
 }
 
 /// What an entry returned: `Unit` or `Ok`, or `Err` with its text.
@@ -415,9 +482,26 @@ impl<W: Write + Send> Host for LiveHost<W> {
                 effect: name.to_string(),
                 args: args.to_vec(),
                 result: result.clone(),
+                channel: None,
             });
         }
         result
+    }
+
+    fn orders_channels(&self) -> bool {
+        self.recorded.is_some()
+    }
+
+    fn channel_done(&mut self, task: &TaskId, channel: &ChannelId, kind: Kind, n: u64) {
+        if let Some(rec) = &mut self.recorded {
+            rec.push(TraceEntry {
+                task: task.clone(),
+                effect: kind.name().to_string(),
+                args: Vec::new(),
+                result: Ok(Value::Unit),
+                channel: Some((channel.clone(), n)),
+            });
+        }
     }
 
     fn exit_status(&self) -> u8 {
@@ -486,10 +570,13 @@ pub struct ReplayHost<W: Write> {
     exit_status: u8,
     /// Set when the replay stops because the program and the trace differ.
     pub divergence: Option<Divergence>,
+    /// The recorded run stopped because every task waited (`Trace::waiting`).
+    waiting: bool,
 }
 
 impl<W: Write> ReplayHost<W> {
     pub fn new(out: W, trace: Trace) -> ReplayHost<W> {
+        let waiting = trace.waiting;
         let entries = trace.entries;
         let in_order = entries.iter().all(|e| e.task.is_root());
         let mut by_task: HashMap<TaskId, (VecDeque<usize>, usize)> = HashMap::new();
@@ -509,6 +596,7 @@ impl<W: Write> ReplayHost<W> {
             in_order,
             exit_status: 0,
             divergence: None,
+            waiting,
         }
     }
 
@@ -605,12 +693,12 @@ impl<W: Write + Send> Host for ReplayHost<W> {
             return Err(self.diverged(d));
         };
         let e = &self.entries[at];
-        if e.effect != name || e.args != args {
+        if e.channel.is_some() || e.effect != name || e.args != args {
             let d = Divergence {
                 at: at + 1,
                 task: task.clone(),
                 task_at,
-                recorded: Some(show_call(&e.effect, &e.args)),
+                recorded: Some(e.shown()),
                 called: Some(show_call(name, args)),
             };
             return Err(self.diverged(d));
@@ -642,6 +730,90 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         self.divergence.is_some()
     }
 
+    fn orders_channels(&self) -> bool {
+        true
+    }
+
+    fn channel_turn(
+        &mut self,
+        task: &TaskId,
+        channel: &ChannelId,
+        kind: Kind,
+    ) -> Result<Turn, String> {
+        let called = format!("{} on channel {channel}", kind.name());
+        let (at, task_at) = self.next_of(task);
+        let Some(at) = at else {
+            // The recorded run stopped with this operation waiting, when every task
+            // waited: it never goes on.
+            if self.waiting {
+                return Ok(Turn::Never);
+            }
+            let d = Divergence {
+                at: self.entries.len() + 1,
+                task: task.clone(),
+                task_at,
+                recorded: None,
+                called: Some(called),
+            };
+            return Err(self.diverged(d));
+        };
+        let e = &self.entries[at];
+        let n = match &e.channel {
+            Some((id, n)) if id == channel && e.effect == kind.name() => *n,
+            _ => {
+                let d = Divergence {
+                    at: at + 1,
+                    task: task.clone(),
+                    task_at,
+                    recorded: Some(e.shown()),
+                    called: Some(called),
+                };
+                return Err(self.diverged(d));
+            }
+        };
+        self.matched_line(at, task, None)?;
+        Ok(Turn::At(n))
+    }
+
+    fn channel_diverged(
+        &mut self,
+        task: &TaskId,
+        channel: &ChannelId,
+        kind: Kind,
+        recorded: u64,
+        n: u64,
+    ) -> String {
+        let d = Divergence {
+            at: self.count,
+            task: task.clone(),
+            task_at: 0,
+            recorded: Some(format!("{} #{recorded} on channel {channel}", kind.name())),
+            called: Some(format!("{} #{n} on channel {channel}", kind.name())),
+        };
+        let place = d.recorded.clone().unwrap_or_default();
+        self.divergence = Some(d);
+        format!(
+            "replay diverged: task `{task}` made {} #{n} on channel {channel}, but the trace has {place}",
+            kind.name()
+        )
+    }
+
+    fn every_task_waits(&mut self) -> Option<String> {
+        if self.waiting || self.divergence.is_some() {
+            return None;
+        }
+        self.divergence = Some(Divergence {
+            at: self.next + 1,
+            task: TaskId::root(),
+            task_at: 0,
+            recorded: (self.next < self.entries.len()).then(|| self.entries[self.next].shown()),
+            called: None,
+        });
+        Some(
+            "replay diverged: every task waited, but the recorded run did not stop that way".into(),
+        )
+    }
+
     fn finish(&mut self) -> Result<(), String> {
         let left = self.entries.len() - self.count;
         if left > 0 {
@@ -655,7 +827,7 @@ impl<W: Write + Send> Host for ReplayHost<W> {
                 at: first + 1,
                 task: next.task.clone(),
                 task_at,
-                recorded: Some(show_call(&next.effect, &next.args)),
+                recorded: Some(next.shown()),
                 called: None,
             });
             return Err(format!(
@@ -796,6 +968,18 @@ pub fn write_trace(trace: &Trace) -> String {
     let header = Json::Object(header);
     let mut out = format!("{header}\n");
     for e in &trace.entries {
+        if let Some((id, n)) = &e.channel {
+            let mut fields = vec![
+                ("channel".into(), Json::Str(id.to_string())),
+                ("op".into(), Json::Str(e.effect.clone())),
+                ("n".into(), Json::Num(n.to_string())),
+            ];
+            if !e.task.is_root() {
+                fields.push(("task".into(), Json::Str(e.task.to_string())));
+            }
+            out.push_str(&format!("{}\n", Json::Object(fields)));
+            continue;
+        }
         let mut fields = vec![
             ("effect".into(), Json::Str(e.effect.clone())),
             (
@@ -844,6 +1028,40 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
     };
     for (i, line) in lines.enumerate() {
         let j = json::parse(line).map_err(|e| format!("trace line {}: {e}", i + 2))?;
+        let task = match j.get("task") {
+            None => TaskId::root(),
+            Some(Json::Str(t)) => TaskId::parse(t)
+                .filter(|id| !id.is_root())
+                .ok_or_else(|| format!("trace line {}: a bad `task`: {t:?}", i + 2))?,
+            Some(other) => return Err(format!("trace line {}: a bad `task`: {other}", i + 2)),
+        };
+        if let Some(c) = j.get("channel") {
+            let bad = |what: &str| format!("trace line {}: a bad `{what}`", i + 2);
+            let id = match c {
+                Json::Str(s) => ChannelId::parse(s).ok_or_else(|| bad("channel"))?,
+                _ => return Err(bad("channel")),
+            };
+            let kind = match j.get("op") {
+                Some(Json::Str(s)) => Kind::parse(s).ok_or_else(|| bad("op"))?,
+                _ => return Err(bad("op")),
+            };
+            let n = match j.get("n") {
+                Some(Json::Num(s)) => s
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| bad("n"))?,
+                _ => return Err(bad("n")),
+            };
+            trace.entries.push(TraceEntry {
+                task,
+                effect: kind.name().to_string(),
+                args: Vec::new(),
+                result: Ok(Value::Unit),
+                channel: Some((id, n)),
+            });
+            continue;
+        }
         let effect = match j.get("effect") {
             Some(Json::Str(s)) => s.clone(),
             _ => return Err(format!("trace line {}: no `effect`", i + 2)),
@@ -862,18 +1080,12 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
                 ));
             }
         };
-        let task = match j.get("task") {
-            None => TaskId::root(),
-            Some(Json::Str(t)) => TaskId::parse(t)
-                .filter(|id| !id.is_root())
-                .ok_or_else(|| format!("trace line {}: a bad `task`: {t:?}", i + 2))?,
-            Some(other) => return Err(format!("trace line {}: a bad `task`: {other}", i + 2)),
-        };
         trace.entries.push(TraceEntry {
             task,
             effect,
             args,
             result,
+            channel: None,
         });
     }
     Ok(trace)

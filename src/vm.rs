@@ -14,7 +14,7 @@ use crate::json_value;
 use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Here, Job, Leave, ROOT, Run, Work};
+use crate::tasks::{self, Effects, Here, Job, Leave, ROOT, Run, Work};
 use crate::text;
 use crate::tir;
 use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
@@ -1803,9 +1803,17 @@ fn run_all(
 /// more threads. When the entry's call returns, the jobs left on the queue run, the oldest
 /// first, and with them the jobs they spawn (`Here::next_queued`), until none is left or
 /// the run stops. The result is the entry's, unless a job made the run stop: then it is
-/// that job's error. The host finishes after every task ran. One `Here` serves the whole
-/// run, so its queue takes no lock, and no stack run is needed: a `wait` never finds a
-/// task that runs elsewhere.
+/// that job's error. The host finishes after every task ran. One `Here` serves the run
+/// while no task waits, so its queue takes no lock, and no stack run is needed.
+///
+/// The entry and the jobs left when it returned run on this thread's stack, the home run
+/// (`StackRun::home`). When a task must wait in a channel operation, or in a `wait` for a
+/// task that does, the home run's first wait starts a stack run that runs the queue
+/// (`Run::start_scheduler`), as a thread of the pool does, and from then on the home run
+/// is suspended and resumed as any stack run. When what it runs ends, it hands the thread
+/// back to that stack run (`Run::hand_over`), which runs the queue to its end. On one
+/// thread this is one order fixed by the program: work made ready goes to the end of the
+/// queue of ready work, which runs first in, first out, before the jobs not started.
 fn run_alone(
     ws: &Workspace,
     entry: SymbolId,
@@ -1813,30 +1821,100 @@ fn run_alone(
     run: &Run,
     limits: Limits,
 ) -> (Result<Value, Trap>, Stats, Option<ErrorPath>) {
-    let mut here = run.root();
-    let (mut result, stats, path) = match Machine::new(ws, entry, args, &mut here, limits) {
-        Ok(mut m) => {
-            m.finish = false;
-            let result = m.run();
-            (result, stats_of(&m), m.error_path.take())
+    let native = limits.native;
+    let home = tasks::StackRun::home();
+    let serve_all = || serve(ws, native, run, true);
+    let mut here = run.root_alone(&home, &serve_all);
+    // A panic on this stack while other stack runs wait would end frames they borrow:
+    // the run stops and its stack runs end first.
+    let ran = catch_unwind(AssertUnwindSafe(|| {
+        let (mut result, stats, path) = match Machine::new(ws, entry, args, &mut here, limits) {
+            Ok(mut m) => {
+                m.finish = false;
+                let result = m.run();
+                (result, stats_of(&m), m.error_path.take())
+            }
+            Err(trap) => return (Err(trap), Stats::default(), None),
+        };
+        if let (Some(waited), Err(trap)) = (here.waited(), &result) {
+            add_waiting(run, waited, trap.clone());
         }
-        Err(trap) => return (Err(trap), Stats::default(), None),
+        if !run.switched()
+            && let Err(trap) = run_queued_alone(ws, native, run, &mut here)
+        {
+            result = Err(trap);
+        }
+        (result, stats, path)
+    }));
+    let (result, stats, path) = match ran {
+        Ok(r) => r,
+        Err(payload) => {
+            run.stop_by(ROOT);
+            run.hand_over(&home);
+            drop(here);
+            resume_unwind(payload);
+        }
     };
-    if let Err(trap) = run_queued_alone(ws, limits.native, run, &mut here) {
+    run.hand_over(&home);
+    drop(here);
+    drop(home);
+    (end_run(run, result, None), stats, path)
+}
+
+/// Keeps the task that waited when every task waited, `waited`, with `trap`, its call
+/// stack, for the run's error.
+fn add_waiting(run: &Run, waited: (tasks::TaskId, Waits), trap: Trap) {
+    let (task, waits) = waited;
+    run.add_waiting(Waiting { task, waits, trap });
+}
+
+/// The end of a run after every task ran or the run stopped, on any thread count: a
+/// panic of a task (or `lost`, one of a thread of the pool) is raised again; when every
+/// task waited, the error lists them; else the error of a task that made the run stop,
+/// if any, replaces `result`, which is the entry's. The host finishes when the run ended
+/// normally.
+fn end_run(
+    run: &Run,
+    mut result: Result<Value, Trap>,
+    lost: Option<Box<dyn std::any::Any + Send>>,
+) -> Result<Value, Trap> {
+    let (owner, trap, panic) = run.take_cause();
+    if let Some(payload) = panic.or(lost) {
+        resume_unwind(payload);
+    }
+    if run.deadlocked() {
+        let waiting = run.take_waiting();
+        return Err(match run.host(|h| h.every_task_waits()) {
+            Some(diverged) => no_frames(diverged),
+            None => Trap {
+                waiting,
+                ..no_frames(tasks::EVERY_TASK_WAITS.into())
+            },
+        });
+    }
+    if let (Some(owner), Some(trap)) = (owner, trap)
+        && owner != ROOT
+    {
         result = Err(trap);
     }
-    drop(here);
     if result.is_ok()
         && let Err(message) = run.host(|h| h.finish())
     {
         result = Err(no_frames(message));
     }
-    (result, stats, path)
+    if run.over()
+        && run.started()
+        && let Err(t) = &mut result
+    {
+        t.message.push_str(STEPS_ON_THREADS);
+    }
+    result
 }
 
 /// Runs the jobs on the queue of `here`, the one `Here` of a run on one thread, the oldest
-/// first, until none is left. `Err` with the error of the job that made the run stop; the
-/// jobs left on the queue are dropped with `here`.
+/// first, until none is left or a task waited (`Run::switched`): from then on the stack
+/// run that runs the queue runs the rest (`Run::hand_over`). `Err` with the error of the
+/// job that made the run stop; the jobs left on the queue are dropped with `here`.
 fn run_queued_alone(
     ws: &Workspace,
     native: Native,
@@ -1844,6 +1922,7 @@ fn run_queued_alone(
     here: &mut Here,
 ) -> Result<(), Trap> {
     while !run.stopping()
+        && !run.switched()
         && let Some(task) = here.next_queued()
     {
         let Some(job) = here.take_job(&task) else {
@@ -1852,7 +1931,10 @@ fn run_queued_alone(
         match run_job(ws, native, here, job) {
             Ran::Done(v) => here.finished(&task, Outcome::Done(v)),
             Ran::Failed(trap) => here.finished(&task, Outcome::Failed(Box::new(trap))),
-            Ran::Stopped(trap) => return Err(trap),
+            Ran::Stopped(trap) => match here.waited() {
+                Some(waited) => add_waiting(run, waited, trap),
+                None => return Err(trap),
+            },
         }
     }
     Ok(())
@@ -1913,7 +1995,12 @@ fn run_on_threads(
                 };
                 m.finish = false;
                 let result = m.run();
-                (result, stats_of(&m), m.error_path.take())
+                let r = (result, stats_of(&m), m.error_path.take());
+                drop(m);
+                if let (Some(waited), Err(trap)) = (here.waited(), &r.0) {
+                    add_waiting(run, waited, trap.clone());
+                }
+                r
             }));
             // A run-time error of the entry's call does not stop the run: each job spawned
             // runs to its end, and then the run reports the entry's error, or the step
@@ -1951,31 +2038,11 @@ fn run_on_threads(
         }
         root
     });
-    let (owner, trap, panic) = run.take_cause();
-    let (mut result, stats, path) = match root {
+    let (result, stats, path) = match root {
         Ok(r) => r,
         Err(payload) => resume_unwind(payload),
     };
-    if let Some(payload) = panic.or(lost) {
-        resume_unwind(payload);
-    }
-    if let (Some(owner), Some(trap)) = (owner, trap)
-        && owner != ROOT
-    {
-        result = Err(trap);
-    }
-    if result.is_ok()
-        && let Err(message) = run.host(|h| h.finish())
-    {
-        result = Err(no_frames(message));
-    }
-    if run.over()
-        && run.started()
-        && let Err(t) = &mut result
-    {
-        t.message.push_str(STEPS_ON_THREADS);
-    }
-    (result, stats, path)
+    (end_run(run, result, lost), stats, path)
 }
 
 /// A thread of a run's pool: runs the work it takes from the queue until the pool closes.
@@ -2036,11 +2103,15 @@ fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task, leave: Opti
     here.on_stack_run(leave);
     let token = here.token();
     let ran = catch_unwind(AssertUnwindSafe(|| run_job(ws, native, &mut here, job)));
+    let waited = here.waited();
     drop(here);
     match ran {
         Ok(Ran::Done(v)) => run.finish(&task, Outcome::Done(v)),
         Ok(Ran::Failed(trap)) => run.finish(&task, Outcome::Failed(Box::new(trap))),
-        Ok(Ran::Stopped(trap)) => run.set_trap(token, trap),
+        Ok(Ran::Stopped(trap)) => match waited {
+            Some(waited) => add_waiting(run, waited, trap),
+            None => run.set_trap(token, trap),
+        },
         Err(payload) => run.panicked(token, payload),
     }
 }

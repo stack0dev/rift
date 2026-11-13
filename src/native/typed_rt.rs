@@ -40,7 +40,7 @@ use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::Effects;
+use crate::tasks::{Effects, Pending, Tried};
 use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
 use crate::tir::{Builtin, Func, Kind};
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value, layout};
@@ -2584,6 +2584,22 @@ mod tests {
 
         fn finished(&mut self, _: &Task, _: Outcome) {
             unreachable!("this test runs no job")
+        }
+
+        fn make_channel(&mut self, _: i64) -> Result<crate::channel::Channel, String> {
+            unreachable!("this test makes no channel")
+        }
+
+        fn channel(&mut self, _: &crate::channel::Channel, _: crate::channel::Op) -> Tried {
+            unreachable!("this test makes no channel")
+        }
+
+        fn channel_wait(
+            &mut self,
+            _: &crate::channel::Channel,
+            _: Pending,
+        ) -> Result<Option<Value>, String> {
+            unreachable!("this test makes no channel")
         }
     }
 
