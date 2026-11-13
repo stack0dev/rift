@@ -115,6 +115,31 @@ pub enum CallKind {
     MapUpdate { get_or: SymbolId, set: SymbolId },
     /// `wait`: `Op::Wait`.
     Wait,
+    /// `channel`, `send`, `receive`, and `close`: `Op::Channel`.
+    Channel(ChannelOp),
+}
+
+/// A channel built-in, as an instruction runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChannelOp {
+    /// `channel<T>(capacity)`: pops the capacity and pushes the new channel.
+    Make,
+    /// `send<T>(c, v)`: pops the value and the channel, and pushes `()`.
+    Send,
+    /// `receive<T>(c)`: pops the channel and pushes the `Option` it got.
+    Receive,
+    /// `close<T>(c)`: pops the channel and pushes `()`.
+    Close,
+}
+
+impl ChannelOp {
+    /// How many operands the instruction pops.
+    pub fn args(self) -> usize {
+        match self {
+            ChannelOp::Send => 2,
+            _ => 1,
+        }
+    }
 }
 
 /// Switches for the compiler. The default is what programs run with.
@@ -283,6 +308,9 @@ pub enum Op {
     JobReturned,
     /// `wait`: pops a task and pushes its result, or stops the program with its error.
     Wait,
+    /// A channel built-in (`ChannelOp`): pops its operands and pushes its result, after
+    /// it waits when the channel is full or empty. It counts a step, as a built-in does.
+    Channel(ChannelOp),
     /// The stack holds a list, an index, and a function value. Stops the program when
     /// the index is outside the list. Otherwise it moves the element out of the list,
     /// which keeps a `Unit` in its place, and pushes it. The first half of
@@ -1575,6 +1603,14 @@ impl<'a> Gen<'a> {
                         };
                         self.expr(*task);
                         self.emit(Op::Wait, span);
+                        return;
+                    }
+                    CallKind::Channel(op) => {
+                        assert_eq!(args.len(), op.args(), "`{op:?}` with another arity");
+                        for &a in args {
+                            self.expr(a);
+                        }
+                        self.emit(Op::Channel(op), span);
                         return;
                     }
                     CallKind::Body | CallKind::Extern => {}

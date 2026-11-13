@@ -84,6 +84,7 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         // `Wait` takes a task and gives its result; `JobReturned` takes the result of a
         // job and gives it to the frame that waits.
         Op::JobReturned | Op::Wait => (1, 1),
+        Op::Channel(op) => (op.args() as u32, 1),
         // The function value is below the arguments.
         Op::CallValue(argc) => (argc as u32 + 1, 1),
         Op::Return => (1, 0),

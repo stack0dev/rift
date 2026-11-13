@@ -18,7 +18,7 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift run --max-steps N` stops a program after N loop passes and calls.
 - `rift run --tasks N` runs tasks on up to N threads, the main thread included. The
   default is the number of cores. With 1, the tasks run in one order that the program
-  fixes (see "Tasks"). A replay always uses 1.
+  fixes (see "Tasks"). A replay uses 1 unless `--tasks` is given.
 - `rift run --native off|tir|typed` picks the code that runs the program. `typed` is
   the default: every function runs as machine code (on arm64 macOS; elsewhere in the
   typed interpreter). `tir` runs every function in the
@@ -448,9 +448,10 @@ its end before the program ends, also the tasks that are never waited for.
 
 With `--tasks 1` the tasks run in one order. A task runs at the first `wait` for it, and
 when `main` returns, the tasks that nobody waited for run in the order of their
-`spawn`s, each followed in the queue by the tasks it spawns. So two runs of a program
-whose effects give the same results print the same output, record the same trace, and
-count the same steps.
+`spawn`s, each followed in the queue by the tasks it spawns. A task that must wait in a
+channel operation leaves the thread (see "Channels" for the full order). So two runs of
+a program whose effects give the same results print the same output, record the same
+trace, and count the same steps.
 
 ```rift
 function say(text: Text) -> I64
@@ -474,12 +475,14 @@ effects { io }
 On one thread this prints `main`, `B`, `A`, and `2`, then `C` after `main` returns
 (`LNT006` warns that `c` is never waited).
 
-With more threads (the default), tasks run on up to that many threads at once. Each task
-makes the same effects in the same order, gets the same results, and ends with the same
-value or the same error as on one thread, and the program counts the same steps. Only
-the order of effects between tasks can differ: the output of tasks that print can come
-in another order. Effects run one at a time. A trace records the order of the run, and
-a replay of it writes the output in that order.
+With more threads (the default), tasks run on up to that many threads at once. A task
+that waits leaves its thread, which runs other tasks meanwhile. When the tasks do not
+use channels, each task makes the same effects in the same order, gets the same results,
+and ends with the same value or the same error as on one thread, and the program counts
+the same steps. Only the order of effects between tasks can differ: the output of tasks
+that print can come in another order. With channels, which task gets a value can also
+depend on how the threads ran. Effects run one at a time. A trace records the order of
+the run, and a replay of it writes the output in that order.
 
 A run-time error in a task does not stop the program. The `wait` for the task stops it
 with that error (see "Run-time errors"). The error of a task that is never waited is
@@ -491,6 +494,123 @@ inside a task, the program stops there, with the task's frames, the line of its
 one thread the error names the task that found no steps left, and `--tasks 1` gives the
 exact place. A replay whose program no longer matches its trace stops at the effect
 where it differs, with the same frames.
+
+## Channels
+
+A channel passes values from tasks to tasks, first in, first out.
+
+```rift
+function feed(jobs: Channel<I64>, n: I64) -> I64 {
+  for i in list_range(1, n + 1) {
+    send<I64>(jobs, i)
+  }
+  close<I64>(jobs)
+  return n
+}
+
+function worker(jobs: Channel<I64>, results: Channel<I64>) -> I64 {
+  var done = 0
+  var going = true
+  while going {
+    match receive<I64>(jobs) {
+      Some(n) => {
+        send<I64>(results, n * n)
+        done = done + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return done
+}
+
+function main() -> Unit
+effects { io }
+{
+  const jobs = channel<I64>(16)
+  const results = channel<I64>(16)
+  const fed = spawn feed(jobs, 100)
+  var workers: List<Task<I64>> = []
+  for _ in list_range(0, 4) {
+    workers = list_push<Task<I64>>(workers, spawn worker(jobs, results))
+  }
+  var sum = 0
+  for _ in list_range(0, 100) {
+    match receive<I64>(results) {
+      Some(r) => {
+        sum = sum + r
+      }
+      None => {
+        print("results closed")
+      }
+    }
+  }
+  var done = 0
+  for w in workers {
+    done = done + wait<I64>(w)
+  }
+  print(text_of_int(wait<I64>(fed)) + " jobs, " + text_of_int(done) + " done, sum " + text_of_int(sum))
+}
+```
+
+This prints `100 jobs, 100 done, sum 338350` on any number of threads.
+
+```rift
+extern function channel<T>(capacity: I64) -> Channel<T>
+extern function send<T>(channel: Channel<T>, value: T) -> Unit
+extern function receive<T>(channel: Channel<T>) -> Option<T>
+extern function close<T>(channel: Channel<T>) -> Unit
+```
+
+- `channel<T>(capacity)` makes an empty channel that holds up to `capacity` values. A
+  capacity below 1 is a run-time error, and `CHN002` when it is a literal.
+- `send<T>(c, v)` puts `v` at the end. It waits while the channel holds `capacity`
+  values. A `send` to a closed channel is a run-time error, also a `send` that waits
+  when the channel closes.
+- `receive<T>(c)` takes the first value, as `Some(v)`. It waits while the channel is
+  empty and open. On a channel that is closed and empty it gives `None`.
+- `close<T>(c)` closes the channel. The values already in it can still be received.
+  Closing a closed channel is a run-time error.
+- A channel is a handle: copying it, or passing it to a `spawn`, gives the same channel.
+  A channel can be where a task can be: the type of a local or a parameter, or the
+  element of a `List` that one holds. Anywhere else it is `CHN001`. `T` can be any type
+  a list element can be, also `Task<U>` and `Channel<U>`.
+- Channels cannot be compared, ordered, or used as map keys, and a law cannot take one.
+- The channel functions need no effect, as `wait` needs none. Each `send`, `receive`, and
+  `close` counts one step, and so does `channel`.
+- A channel that no value refers to is freed with the values in it.
+- A type named `Channel` in a module hides the built-in type in that module.
+- On a platform without stack switching (machine code runs only on arm64 macOS),
+  `channel` is a run-time error that says so.
+
+A task that waits in `send`, `receive`, or `wait` leaves its thread, on any number of
+threads, and the thread runs other tasks. The task goes on when a `receive` made room, a
+`send` put a value in, the channel closed, or the task it waited for finished.
+
+With `--tasks 1` the order is fixed by the program. A `spawn` puts its task at the end of
+the queue of tasks that have not started. A `wait` for a task that has not started runs
+it at once. When the task that runs must wait, the thread takes the first task of the
+queue of ready tasks, and when that queue is empty, the oldest task that has not
+started. A task becomes ready, at the end of the ready queue, when what it waits for can
+go on; the task that made it ready goes on running. When `main` returns, the thread runs
+the queues in the same way until no task is left.
+
+When every task waits and none can go on, the program stops with the run-time error
+`every task is waiting`, also when `main` returned and tasks still wait. The error lists
+each waiting task by its id, with what it waits for (`send`, `receive`, or `wait`) and
+its call stack, which ends with the lines of its spawns:
+
+```
+rift: run-time error: every task is waiting
+  task 1 waits to receive
+    at app.worker (app.rift:5:11)
+    task spawned at app.main (app.rift:12:13)
+```
+
+The entry's task is listed as `the entry`. With `--json` and in `rift_run`, the error
+has `waiting`: one object per task with `task` (the id, `""` for the entry), `waits`,
+and `trace`.
 
 ## Laws
 
@@ -1006,6 +1126,8 @@ These stop the program and print the call stack, innermost call first:
 - A list index outside the list, in `items[i]`, `list_set`, or `list_update`, and a `list_slice` range
   outside the list, and a `list_insert` or `list_remove` position outside the list.
 - `list_sort_by_keys` with a different number of keys and items.
+- `channel` with a capacity below 1, a `send` to a closed channel, closing a closed
+  channel, and every task waiting (see "Channels").
 - A `text_slice` range outside the text, an empty separator in `text_split` or
   `text_replace`, an invalid code in `text_of_codes`, and `int_of_f64` with NaN or a
   number outside `I64`, and `text_of_f64_fixed` with decimals outside 0 to 17.
@@ -1111,6 +1233,17 @@ the built-in prelude. The same
 project gives the same hash wherever it is on disk and however its path is written
 on the command line. When the hash differs from the program's, `rift run` prints a
 note and `rift_run` returns `program_changed: true`; the replay still runs.
+A trace also records each `send`, `receive`, and `close`: the channel, the operation, and
+its number in the channel's order (`{"channel":"#1","op":"send","n":3,"task":"2"}`), not
+the value. A channel's id is the id of the task that made it and its number among the
+channels that task made: `#1` is the entry's first, `2#3` the third of task 2. In a
+replay each operation waits until the channel has done the operations recorded before
+it, so every channel sees the recorded order, on any number of threads, and a run whose
+output depended on which task got a value first replays to the same output. An
+operation that the trace does not have next for its task, or has with another channel,
+operation, or number, is a divergence, as for an effect. A trace of a run that stopped
+because every task waited has `"waiting":true`; replay of any other trace in which every
+task waits diverges.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
 
@@ -1229,12 +1362,14 @@ a trace of a program that read a secret.
 | TSK002 | `spawn` of a function value or a constructor; spawn a named function |
 | TSK003 | `spawn` of a prelude function of the runtime |
 | TSK004 | `spawn` of a function with `..name` in its effects |
+| CHN001 | A `Channel` is where it may not be: anywhere a `Task` may not be |
+| CHN002 | `channel` with a literal capacity below 1 |
 
 ## Not in v0
 
 These do not exist yet. Do not write them:
 
-- Channels
+- `select` over channels, timeouts, and channels without room (capacity 0)
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers

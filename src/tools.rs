@@ -374,6 +374,7 @@ pub fn type_text(ws: &Workspace, t: &Ty, tparams: &[Box<str>]) -> String {
         ),
         Ty::List(x) => format!("List<{}>", type_text(ws, x, tparams)),
         Ty::Task(x) => format!("Task<{}>", type_text(ws, x, tparams)),
+        Ty::Channel(x) => format!("Channel<{}>", type_text(ws, x, tparams)),
         Ty::Fn(f) => {
             let params: Vec<String> = f.params.iter().map(|p| type_text(ws, p, tparams)).collect();
             let mut out = format!(
@@ -1182,6 +1183,9 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         f.push(("trace", report::trace(&ws, trap)));
         if trap.omitted > 0 {
             f.push(("trace_omitted", n(trap.omitted)));
+        }
+        if !trap.waiting.is_empty() {
+            f.push(("waiting", report::waiting(&ws, trap)));
         }
     }
     // An entry that returns `Err` ends with status 1 unless the program set one.

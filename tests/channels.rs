@@ -137,7 +137,7 @@ effects {{ io }}
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn one_producer_and_one_consumer_pass_ten_thousand_values_in_order() {
     let _s = serial();
     for capacity in [1, 16] {
@@ -151,7 +151,7 @@ fn one_producer_and_one_consumer_pass_ten_thousand_values_in_order() {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn eight_producers_and_eight_consumers_pass_every_value_exactly_once() {
     let _s = serial();
     let src = program(
@@ -224,7 +224,7 @@ effects { io }
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_pipeline_of_five_stages_each_with_its_own_channel_passes_every_value() {
     let _s = serial();
     let src = program(
@@ -331,14 +331,14 @@ effects { io }
 ";
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_worker_pool_of_eight_does_a_thousand_jobs() {
     let _s = serial();
     assert_eq!(output(&program(POOL)), "1000\n");
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_closed_channel_gives_the_values_sent_before_the_close_and_then_none() {
     let _s = serial();
     let src = program(
@@ -375,7 +375,7 @@ fn error_at(src: &str) -> (String, Option<(u32, u32)>) {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_send_on_a_closed_channel_a_send_that_waits_when_the_channel_closes_and_a_second_close_stop_the_program()
  {
     let _s = serial();
@@ -498,7 +498,7 @@ fn every_task_waits(src: &str) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_run_in_which_every_task_waits_stops_and_lists_each_waiting_task() {
     let _s = serial();
     let alone = program(
@@ -529,8 +529,8 @@ function main() -> Unit {
 ",
     );
     let (l, c) = position(&crossed, "receive<I64>(mine)", 0);
-    let (sl1, sc1) = position(&crossed, "spawn swap(a, b)", 10);
-    let (sl2, sc2) = position(&crossed, "spawn swap(b, a)", 10);
+    let (sl1, sc1) = position(&crossed, "spawn swap(a, b)", 0);
+    let (sl2, sc2) = position(&crossed, "spawn swap(b, a)", 0);
     assert_eq!(
         every_task_waits(&crossed),
         [
@@ -559,7 +559,7 @@ effects { io }
 ",
     );
     let (l, c) = position(&left, "receive<I64>(c)", 0);
-    let (sl, sc) = position(&left, "spawn worker(c)", 10);
+    let (sl, sc) = position(&left, "spawn worker(c)", 0);
     assert_eq!(
         every_task_waits(&left),
         [format!(
@@ -642,7 +642,7 @@ fn replay_on(ws: &Workspace, mode: Native, tasks: usize, trace: &str) -> Result<
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn one_thread_gives_the_same_output_trace_and_steps_fifty_times() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(RACE))]);
@@ -662,7 +662,7 @@ fn one_thread_gives_the_same_output_trace_and_steps_fifty_times() {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_recording_on_eight_threads_replays_on_one_and_on_eight_threads_to_its_output() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(RACE))]);
@@ -688,7 +688,7 @@ fn a_recording_on_eight_threads_replays_on_one_and_on_eight_threads_to_its_outpu
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_trace_with_another_number_for_a_receive_diverges_in_replay() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(RACE))]);
@@ -754,7 +754,7 @@ fn every_stack_unmapped(what: &str) {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn the_step_limit_while_tasks_wait_on_channels_stops_the_run_and_leaves_nothing() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(POOL))]);
@@ -786,7 +786,7 @@ impl Host for Panics {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_panic_while_tasks_wait_on_channels_reaches_the_caller_and_leaves_nothing() {
     let _s = serial();
     // Main prints after it sent the jobs, while the workers wait for more.
@@ -822,7 +822,7 @@ fn a_panic_while_tasks_wait_on_channels_reaches_the_caller_and_leaves_nothing() 
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_channel_dropped_with_values_in_it_frees_them() {
     let _s = serial();
     let src = program(
@@ -855,7 +855,7 @@ effects { io }
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_channel_of_tasks_and_a_channel_of_channels_carry_their_values() {
     let _s = serial();
     let src = program(
@@ -935,7 +935,7 @@ fn all_codes(body: &str) -> Vec<&'static str> {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_channel_type_is_refused_where_a_task_would_be() {
     let refused = [
         "function f() -> Channel<I64> {\n  return channel<I64>(1)\n}\n",
@@ -952,7 +952,7 @@ fn a_channel_type_is_refused_where_a_task_would_be() {
         assert!(found.contains(&"CHN001"), "{body}: {found:?}");
     }
     let allowed = "function f(c: Channel<I64>, cs: List<Channel<I64>>, t: Channel<Task<I64>>, cc: Channel<Channel<I64>>) -> I64 {
-  var all: List<Channel<I64>> = list_push<Channel<I64>>(cs, c)
+  const all: List<Channel<I64>> = list_push<Channel<I64>>(cs, c)
   send<Channel<I64>>(cc, all[0])
   close<Task<I64>>(t)
   return list_length<Channel<I64>>(all)
@@ -962,7 +962,7 @@ fn a_channel_type_is_refused_where_a_task_would_be() {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_channel_with_a_literal_capacity_below_one_is_refused() {
     for capacity in ["0", "-1", "-20"] {
         let body = format!(
@@ -975,7 +975,7 @@ fn a_channel_with_a_literal_capacity_below_one_is_refused() {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn a_channel_cannot_be_compared_ordered_or_a_map_key() {
     let compared = "function f(a: Channel<I64>, b: Channel<I64>) -> Bool {\n  return a == b\n}\n";
     assert_eq!(all_codes(compared), ["TYP008"]);
@@ -988,7 +988,7 @@ fn a_channel_cannot_be_compared_ordered_or_a_map_key() {
 }
 
 #[test]
-#[ignore = "channels do not exist yet"]
+
 fn replay_takes_the_number_of_threads_given_and_one_by_default() {
     let _s = serial();
     let dir = common::TestDir::with_files("channels-replay", &[("t.rift", &program(RACE))]);

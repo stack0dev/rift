@@ -1071,12 +1071,10 @@ impl<'h> Run<'h> {
                     let task = task.clone();
                     self.wake_list(p, task.take_waiters());
                 }
-                Some(Some(Wait::Channel { chan, .. })) => {
-                    // A channel operation that unlinked the node first puts it on the
-                    // queue itself, after this lock.
-                    if chan.remove(run.cast()) {
-                        self.make_ready(p, run);
-                    }
+                // A channel operation that unlinked the node first puts it on the queue
+                // itself, after this lock.
+                Some(Some(Wait::Channel { chan, .. })) if chan.remove(run.cast()) => {
+                    self.make_ready(p, run);
                 }
                 _ => {}
             }
@@ -1260,10 +1258,10 @@ impl<'h> Run<'h> {
                 turn,
             } => {
                 // SAFETY: as for a task: the node is in no list, and the stack run lives
-                // until it is unlinked (by an operation of the channel or `remove`).
-                if !unsafe { chan.park(r.cast(), kind, turn) } {
-                    self.make_ready(&mut p, r);
-                } else if self.stopping() && chan.remove(r.cast()) {
+                // until it is unlinked (by an operation of the channel or `remove`). It
+                // goes on the queue when it can go on, or when the run stops.
+                let linked = unsafe { chan.park(r.cast(), kind, turn) };
+                if !linked || (self.stopping() && chan.remove(r.cast())) {
                     self.make_ready(&mut p, r);
                 }
             }

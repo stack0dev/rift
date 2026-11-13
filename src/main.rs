@@ -66,7 +66,7 @@ Commands:
       --replay FILE   Replay a trace: effects return recorded results
       --max-steps N   Stop after N loop passes and calls
       --tasks N       Run tasks on up to N threads (the default is the number
-                      of cores; a replay uses 1)
+                      of cores; a replay uses 1 unless --tasks is given)
       --native MODE   Pick the code that runs the program: typed (the
                       default; every function as machine code), tir
                       (every function in the typed interpreter), or off
@@ -327,11 +327,6 @@ fn user_diagnostics(ws: &Workspace) -> Vec<Located> {
 }
 
 fn print_trap(ws: &Workspace, trap: &Trap, path: Option<&ErrorPath>, as_json: bool) {
-    let frames: Vec<(String, Option<rift::store::Location>)> = trap
-        .frames
-        .iter()
-        .map(|(id, span)| (ws.qualified_name(*id), ws.locate_span(*id, *span)))
-        .collect();
     if as_json {
         let mut out = String::from("{");
         let mut first = true;
@@ -343,6 +338,10 @@ fn print_trap(ws: &Workspace, trap: &Trap, path: Option<&ErrorPath>, as_json: bo
         if trap.omitted > 0 {
             json::field_num(&mut out, &mut first, "trace_omitted", trap.omitted);
         }
+        if !trap.waiting.is_empty() {
+            json::key(&mut out, &mut first, "waiting");
+            out.push_str(&rift::report::waiting(ws, trap).to_string());
+        }
         if let Some(path) = path {
             json::key(&mut out, &mut first, "last_error");
             out.push_str(&rift::report::last_error(ws, path).to_string());
@@ -351,19 +350,11 @@ fn print_trap(ws: &Workspace, trap: &Trap, path: Option<&ErrorPath>, as_json: bo
         report!("{out}");
     } else {
         report!("rift: run-time error: {}", trap.message);
-        for (i, (name, at)) in frames.iter().enumerate() {
-            if trap.omitted > 0 && i == rift::vm::TRAP_INNER_FRAMES {
-                report!("  ... {} more calls ...", trap.omitted);
-            }
-            let what = if trap.spawns.contains(&i) {
-                "task spawned at"
-            } else {
-                "at"
-            };
-            match at {
-                Some(at) => report!("  {what} {name} ({}:{}:{})", at.file, at.line, at.col),
-                None => report!("  {what} {name}"),
-            }
+        for line in rift::report::frame_lines(ws, trap) {
+            report!("{line}");
+        }
+        for line in rift::report::waiting_lines(ws, trap) {
+            report!("{line}");
         }
         if let Some(path) = path {
             print_last_error(ws, path);
@@ -443,9 +434,10 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
                 .ok_or_else(|| format!("--native takes off, tir, or typed, not `{name}`"))?,
             None => Native::from_env(),
         },
-        tasks: match args.value("replay") {
-            Some(_) => 1,
-            None => match args.num("tasks", default_threads())? {
+        // A replay runs on one thread unless `--tasks` says otherwise.
+        tasks: match (args.value("replay"), args.value("tasks")) {
+            (Some(_), None) => 1,
+            _ => match args.num("tasks", default_threads())? {
                 0 => return Err("--tasks needs at least 1 thread".into()),
                 n => n,
             },

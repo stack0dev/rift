@@ -6,15 +6,16 @@ use std::borrow::Cow;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use crate::channel;
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
-use crate::compile::{Arith, Chunk, Num, Op, Rel, Src};
+use crate::compile::{Arith, ChannelOp, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
 use crate::items::{View, ViewMut};
 use crate::json_value;
 use crate::native;
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{self, Effects, Here, Job, Leave, ROOT, Run, Work};
+use crate::tasks::{self, Effects, Here, Job, Leave, ROOT, Run, Tried, Work};
 use crate::text;
 use crate::tir;
 use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
@@ -558,7 +559,7 @@ pub(crate) enum Runs {
     /// The run's host. The function has effects.
     Host,
     /// The compiler writes each call out in other instructions (`CallKind::ListUpdate`,
-    /// `CallKind::MapUpdate`, and `CallKind::Wait`).
+    /// `CallKind::MapUpdate`, `CallKind::Wait`, and `CallKind::Channel`).
     Compiler,
 }
 
@@ -727,6 +728,10 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("json_parse", B::JsonParse, &[R], VALUE, OK),
         rust("json_text", B::JsonText, &[R], VALUE, OK),
         compiler("wait", &[R], VALUE),
+        compiler("channel", &[I], VALUE),
+        compiler("send", &[R, T], UNIT),
+        compiler("receive", &[R], VALUE),
+        compiler("close", &[R], UNIT),
     ]
 };
 
@@ -2151,6 +2156,22 @@ pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job:
     }
 }
 
+/// The channel `v` holds.
+pub(crate) fn as_channel(v: &Value) -> &channel::Channel {
+    match v {
+        Value::Channel(c) => c,
+        other => panic!("expected a channel, found {other:?}; the checker should prevent this"),
+    }
+}
+
+/// The `Option` a `receive` gives: `Some(v)` or `None`.
+pub(crate) fn option_of(got: Option<Value>) -> Value {
+    match got {
+        Some(v) => Value::variant(0, [v]),
+        None => Value::Variant(1, None),
+    }
+}
+
 /// `trap` with `line`, the line of a spawn, added as its outermost frame: the call stack
 /// of a task whose job stopped with `trap`.
 pub(crate) fn with_spawn_line(trap: Trap, line: (SymbolId, Span)) -> Trap {
@@ -2681,6 +2702,10 @@ impl<'w, 'h> Machine<'w, 'h> {
                         Err(task) => fail!(String::new(), Some(task)),
                     }
                 }
+                Op::Channel(op) => {
+                    self.cur.pc = pc;
+                    check!(self.channel(op));
+                }
                 Op::Return => {
                     self.cur.pc = pc;
                     if let Some(v) = check!(self.ret()) {
@@ -2846,6 +2871,50 @@ impl<'w, 'h> Machine<'w, 'h> {
             self.host.finished(&j.task, Outcome::Done(result.clone()));
             let top = self.cur.top - 1;
             self.stack[top] = result;
+        }
+    }
+
+    /// `Op::Channel`: counts a step, pops the operands of `op`, runs it (`run_channel`),
+    /// and pushes its result.
+    #[inline(never)]
+    fn channel(&mut self, op: ChannelOp) -> Result<(), String> {
+        self.count_step()?;
+        let result = match op {
+            ChannelOp::Make => {
+                let capacity = self.pop().as_int();
+                Value::Channel(self.host.make_channel(capacity)?)
+            }
+            ChannelOp::Send => {
+                let v = self.pop();
+                let c = self.pop();
+                self.run_channel(&c, channel::Op::Send(v))?;
+                Value::Unit
+            }
+            ChannelOp::Receive => {
+                let c = self.pop();
+                option_of(self.run_channel(&c, channel::Op::Receive)?)
+            }
+            ChannelOp::Close => {
+                let c = self.pop();
+                self.run_channel(&c, channel::Op::Close)?;
+                Value::Unit
+            }
+        };
+        self.push(result);
+        Ok(())
+    }
+
+    /// Runs `op` on the channel `c`: at once, or, when it must wait, after this task gave
+    /// back the steps it took and did not count (`Effects::channel_wait`).
+    fn run_channel(&mut self, c: &Value, op: channel::Op) -> Result<Option<Value>, String> {
+        let c = as_channel(c);
+        match self.host.channel(c, op) {
+            Tried::Done(v) => Ok(v),
+            Tried::Failed(message) => Err(message),
+            Tried::Waits(pending) => {
+                self.give_back_steps();
+                self.host.channel_wait(c, pending)
+            }
         }
     }
 
@@ -3560,6 +3629,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             | Op::Spawn { .. }
             | Op::JobReturned
             | Op::Wait
+            | Op::Channel(_)
             | Op::Return => unreachable!("{op:?} changes control flow; do_op does not run it"),
         }
         Ok(())
@@ -3694,6 +3764,7 @@ mod tests {
                         crate::compile::CallKind::ListUpdate { .. }
                             | crate::compile::CallKind::MapUpdate { .. }
                             | crate::compile::CallKind::Wait
+                            | crate::compile::CallKind::Channel(_)
                     ),
                     "{}",
                     h.name

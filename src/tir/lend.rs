@@ -198,7 +198,8 @@ fn reason(op: &Op, how: Use, at: u32) -> Taken {
                 Taken::Stored
             }
         }
-        Op::MapTakeAt { .. } => Taken::Stored,
+        // A `send` keeps its value in the channel.
+        Op::MapTakeAt { .. } | Op::Channel { .. } => Taken::Stored,
         Op::MakeClosure { .. } => Taken::Captured,
         Op::CallExtern { .. }
         | Op::CallValue { .. }

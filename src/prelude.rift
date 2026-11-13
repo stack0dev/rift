@@ -311,6 +311,22 @@ extern function json_text(value: Json) -> Text
 /// with a run-time error, the program stops here with that error.
 extern function wait<T>(task: Task<T>) -> T
 
+/// A new, empty channel with room for `capacity` values. A capacity below 1 stops the
+/// program.
+extern function channel<T>(capacity: I64) -> Channel<T>
+
+/// Puts `value` at the end of `channel`. Waits while the channel holds as many values as
+/// its capacity. Stops the program when the channel is closed, also while it waits.
+extern function send<T>(channel: Channel<T>, value: T) -> Unit
+
+/// Takes the first value of `channel`. Waits while the channel is empty and open. Gives
+/// `None` when the channel is closed and empty.
+extern function receive<T>(channel: Channel<T>) -> Option<T>
+
+/// Closes `channel`. The values in it can still be received. Closing a closed channel
+/// stops the program.
+extern function close<T>(channel: Channel<T>) -> Unit
+
 /// The result of `f` for each element, in order.
 function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U>
 effects { ..f }

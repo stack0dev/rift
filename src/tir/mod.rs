@@ -61,7 +61,7 @@ pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
 pub use verify::verify;
 
 use crate::check::{IntKind, SymbolId, Ty};
-use crate::compile::{Arith, Rel};
+use crate::compile::{Arith, ChannelOp, Rel};
 use crate::span::Span;
 use crate::value::Value;
 use crate::vm;
@@ -515,6 +515,22 @@ pub enum Op {
     Wait {
         task: Val,
     },
+    /// `channel<T>(capacity)`: defines a new, empty channel with room for `capacity`
+    /// values (an `I64`), made by the task that runs, or stops the program for a capacity
+    /// below 1. A `Step` comes before it.
+    MakeChannel {
+        capacity: Val,
+    },
+    /// `send`, `receive`, or `close` (`op`, never `ChannelOp::Make`) on the channel
+    /// `chan`, which it borrows; a `send` takes `value`, owned (boxed). It waits while the
+    /// operation cannot go on (`tasks::Effects::channel_wait`), and stops the program with
+    /// the operation's run-time error. Defines `Unit` for `send` and `close`, and the
+    /// `Option` a `receive` got, owned. A `Step` comes before it.
+    Channel {
+        op: ChannelOp,
+        chan: Val,
+        value: Option<Val>,
+    },
     /// The first half of `list_update`: defines the element of `list` at `index`, moved
     /// out, which leaves `Unit` in its place, as the bytecode's `ListTakeAt` does. Stops
     /// the program when the index is outside the list. `list` changes in place when it
@@ -819,6 +835,13 @@ impl Op {
                 }
             }
             Op::Wait { task } => f(*task, Borrow),
+            Op::MakeChannel { capacity } => f(*capacity, Take),
+            Op::Channel { chan, value, .. } => {
+                f(*chan, Borrow);
+                if let Some(v) = value {
+                    f(*v, Take);
+                }
+            }
             Op::UpdateRecord { base, values, .. } => {
                 f(*base, Take);
                 for &a in values {
@@ -891,7 +914,14 @@ impl Op {
             | Op::ListLen { list: a }
             | Op::Drop { a }
             | Op::Unbox { a, .. }
-            | Op::Wait { task: a } => f(a),
+            | Op::Wait { task: a }
+            | Op::MakeChannel { capacity: a } => f(a),
+            Op::Channel { chan, value, .. } => {
+                f(chan);
+                if let Some(v) = value {
+                    f(v);
+                }
+            }
             Op::Borrow { holder, part } => {
                 f(holder);
                 if let Part::Element(index) = part {
@@ -953,6 +983,7 @@ impl Op {
             self,
             Op::Borrow { .. }
                 | Op::Wait { .. }
+                | Op::Channel { .. }
                 | Op::Call { .. }
                 | Op::CallLambda { .. }
                 | Op::CallExtern { .. }

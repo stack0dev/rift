@@ -138,6 +138,17 @@ impl Func {
                 format!("spawn {}({})", self.callee_name(*func), list(args))
             }
             Op::Wait { task } => format!("wait {task}"),
+            Op::MakeChannel { capacity } => format!("channel {capacity}"),
+            Op::Channel {
+                op,
+                chan,
+                value: Some(v),
+            } => format!("{} {chan}, {v}", channel_name(*op)),
+            Op::Channel {
+                op,
+                chan,
+                value: None,
+            } => format!("{} {chan}", channel_name(*op)),
             Op::CallExtern {
                 func,
                 types,
@@ -317,5 +328,15 @@ fn end(e: &End) -> String {
         }
         End::Return(v) => format!("return {v}"),
         End::Stop { message, .. } => format!("stop {message:?}"),
+    }
+}
+
+/// The name of a channel instruction as the printed form writes it.
+fn channel_name(op: crate::compile::ChannelOp) -> &'static str {
+    match op {
+        crate::compile::ChannelOp::Make => "channel",
+        crate::compile::ChannelOp::Send => "send",
+        crate::compile::ChannelOp::Receive => "receive",
+        crate::compile::ChannelOp::Close => "close",
     }
 }

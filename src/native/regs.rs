@@ -138,6 +138,8 @@ fn calls(op: &Op) -> bool {
             | Op::MapPutAt { .. }
             | Op::Spawn { .. }
             | Op::Wait { .. }
+            | Op::MakeChannel { .. }
+            | Op::Channel { .. }
     )
 }
 

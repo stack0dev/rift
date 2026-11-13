@@ -73,6 +73,8 @@ pub enum Ty {
     Fn(Box<FnTy>),
     /// A task that gives a value of this type: `Task<T>`, the type of `spawn f(args)`.
     Task(Box<Ty>),
+    /// A channel of values of this type: `Channel<T>`, made by `channel<T>(capacity)`.
+    Channel(Box<Ty>),
     /// The n-th type parameter of the enclosing definition.
     Param(u32),
     /// A type that failed to resolve. It matches everything, so one mistake gives one error.
@@ -93,7 +95,7 @@ impl Ty {
         let inner = limit - 1;
         match self {
             Ty::Named(_, args) => args.iter().any(|t| t.deeper_than(inner)),
-            Ty::Option(t) | Ty::List(t) | Ty::Task(t) => t.deeper_than(inner),
+            Ty::Option(t) | Ty::List(t) | Ty::Task(t) | Ty::Channel(t) => t.deeper_than(inner),
             Ty::Result(a, b) | Ty::Map(a, b) => a.deeper_than(inner) || b.deeper_than(inner),
             Ty::Fn(f) => f.params.iter().any(|t| t.deeper_than(inner)) || f.ret.deeper_than(inner),
             Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => {
@@ -123,6 +125,7 @@ pub fn subst(t: &Ty, args: &[Ty]) -> Ty {
         Ty::Result(a, b) => Ty::Result(Box::new(subst(a, args)), Box::new(subst(b, args))),
         Ty::List(x) => Ty::List(Box::new(subst(x, args))),
         Ty::Task(x) => Ty::Task(Box::new(subst(x, args))),
+        Ty::Channel(x) => Ty::Channel(Box::new(subst(x, args))),
         Ty::Map(k, v) => Ty::Map(Box::new(subst(k, args)), Box::new(subst(v, args))),
         Ty::Fn(f) => Ty::Fn(Box::new(FnTy {
             params: f.params.iter().map(|p| subst(p, args)).collect(),
@@ -161,6 +164,8 @@ pub fn compatible(a: &Ty, b: &Ty) -> bool {
         (Ty::Option(x), Ty::Option(y))
         | (Ty::List(x), Ty::List(y))
         | (Ty::Task(x), Ty::Task(y)) => compatible(x, y),
+        // A channel is written by some and read by others: its element type is exact.
+        (Ty::Channel(x), Ty::Channel(y)) => compatible(x, y) && compatible(y, x),
         (Ty::Result(a1, b1), Ty::Result(a2, b2)) | (Ty::Map(a1, b1), Ty::Map(a2, b2)) => {
             compatible(a1, a2) && compatible(b1, b2)
         }
@@ -447,9 +452,9 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
-const BUILTIN_TYPES: [&str; 14] = [
+const BUILTIN_TYPES: [&str; 15] = [
     "Unit", "Bool", "Text", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result", "List",
-    "Map", "Task",
+    "Map", "Task", "Channel",
 ];
 
 /// Whether `t` can be a map key as far as the type alone shows. A nominal type is
@@ -505,10 +510,11 @@ fn not_a_key(span: Span) -> Diag {
     )
 }
 
-/// Whether a `Task` type is anywhere in `t`.
+/// Whether a `Task` or a `Channel` type is anywhere in `t`: a channel may be only where a
+/// task may be.
 pub fn holds_task(t: &Ty) -> bool {
     match t {
-        Ty::Task(_) => true,
+        Ty::Task(_) | Ty::Channel(_) => true,
         Ty::Named(_, args) => args.iter().any(holds_task),
         Ty::Option(t) | Ty::List(t) => holds_task(t),
         Ty::Result(a, b) | Ty::Map(a, b) => holds_task(a) || holds_task(b),
@@ -528,12 +534,35 @@ fn task_may_be_local(t: &Ty) -> bool {
 }
 
 /// Whether `t` may be the element of a list that a local or a parameter holds, or a type
-/// argument of a prelude list function: a type without a task, or a task whose result
-/// holds none.
+/// argument of a prelude list or channel function: a type without a task or a channel, a
+/// task whose result holds neither, or a channel whose element may be an element.
 fn task_may_be_element(t: &Ty) -> bool {
     match t {
         Ty::Task(x) => !holds_task(x),
+        Ty::Channel(x) => task_may_be_element(x),
         t => !holds_task(t),
+    }
+}
+
+/// Whether a `Channel` type is anywhere in `t`.
+fn holds_channel(t: &Ty) -> bool {
+    match t {
+        Ty::Channel(_) => true,
+        Ty::Task(x) | Ty::Option(x) | Ty::List(x) => holds_channel(x),
+        Ty::Named(_, args) => args.iter().any(holds_channel),
+        Ty::Result(a, b) | Ty::Map(a, b) => holds_channel(a) || holds_channel(b),
+        Ty::Fn(f) => f.params.iter().any(holds_channel) || holds_channel(&f.ret),
+        Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => false,
+    }
+}
+
+/// What `t` holds that may be only where a task may be, as the messages name it: "a
+/// channel" when it holds one, else "a task".
+fn handle_in(t: &Ty) -> &'static str {
+    if holds_channel(t) {
+        "a channel"
+    } else {
+        "a task"
     }
 }
 
@@ -543,6 +572,19 @@ fn task_misplaced(message: String, span: Span) -> Diag {
         "a task can be the type of a local or a parameter, or the element of a `List` that one holds",
     )
 }
+
+/// `CHN001` for a type `t` that holds a channel where it may not be, else `TSK001`.
+fn misplaced(t: &Ty, message: String, span: Span) -> Diag {
+    if !holds_channel(t) {
+        return task_misplaced(message, span);
+    }
+    Diag::error("CHN001", message, span).note(
+        "a channel can be where a task can be: the type of a local or a parameter, or the element of a `List` that one holds; pass it to the tasks that use it as an argument of `spawn`",
+    )
+}
+
+/// The prelude's channel functions, which take a task or a channel as their element type.
+const CHANNEL_FUNCTIONS: [&str; 4] = ["channel", "send", "receive", "close"];
 
 /// Where a definition's text names another definition: the name's span and the symbol.
 pub type Refs = Vec<(Span, SymbolId)>;
@@ -815,7 +857,7 @@ impl<'a> Resolver<'a> {
             let n = &*te.name.text;
             // A definition of the module named `Task` hides the built-in type, as a name
             // of the module hides a name of the prelude.
-            let task = n == "Task" && {
+            let task = (n == "Task" || n == "Channel") && {
                 let defined = self.env.modules.lookup(self.scope.module, n).is_some();
                 if !defined {
                     self.deps.missing.push((self.scope.module, n.into()));
@@ -833,7 +875,7 @@ impl<'a> Resolver<'a> {
                 "U32" => Some((Ty::Int(IntKind::U32), 0)),
                 "U64" => Some((Ty::Int(IntKind::U64), 0)),
                 "Option" | "List" => Some((Ty::Error, 1)),
-                "Task" if task => Some((Ty::Error, 1)),
+                "Task" | "Channel" if task => Some((Ty::Error, 1)),
                 "Result" | "Map" => Some((Ty::Error, 2)),
                 _ => None,
             };
@@ -858,6 +900,7 @@ impl<'a> Resolver<'a> {
                     "Option" => Ty::Option(Box::new(args.remove(0))),
                     "List" => Ty::List(Box::new(args.remove(0))),
                     "Task" => Ty::Task(Box::new(args.remove(0))),
+                    "Channel" => Ty::Channel(Box::new(args.remove(0))),
                     "Result" => {
                         let ok = args.remove(0);
                         Ty::Result(Box::new(ok), Box::new(args.remove(0)))
@@ -1040,8 +1083,8 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
             } else {
                 let inner_ty = r.resolve_type(inner, &[]);
                 if holds_task(&inner_ty) {
-                    let msg = "a nominal type cannot hold a task".to_string();
-                    r.err(task_misplaced(msg, inner.span));
+                    let msg = format!("a nominal type cannot hold {}", handle_in(&inner_ty));
+                    r.err(misplaced(&inner_ty, msg, inner.span));
                 }
                 Iface::Nominal { inner: inner_ty }
             }
@@ -1061,8 +1104,8 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 }
                 let ty = r.resolve_type(t, &ps);
                 if holds_task(&ty) {
-                    let msg = format!("record field `{}` cannot hold a task", n.text);
-                    r.err(task_misplaced(msg, t.span));
+                    let msg = format!("record field `{}` cannot hold {}", n.text, handle_in(&ty));
+                    r.err(misplaced(&ty, msg, t.span));
                 }
                 out.push((n.text.clone(), ty));
             }
@@ -1087,8 +1130,8 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                 let tys: Vec<Ty> = payload.iter().map(|t| r.resolve_type(t, &ps)).collect();
                 for (t, ty) in payload.iter().zip(&tys) {
                     if holds_task(ty) {
-                        let msg = format!("case `{}` cannot hold a task", n.text);
-                        r.err(task_misplaced(msg, t.span));
+                        let msg = format!("case `{}` cannot hold {}", n.text, handle_in(ty));
+                        r.err(misplaced(ty, msg, t.span));
                     }
                 }
                 out.push((n.text.clone(), tys));
@@ -1119,13 +1162,22 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
             let ret = r.resolve_type(&f.ret, &tps);
             for ((_, te), (n, ty)) in f.params.iter().zip(&params) {
                 if !task_may_be_local(ty) {
-                    let msg = format!("parameter `{n}` holds a task inside another type");
-                    r.err(task_misplaced(msg, te.span));
+                    let msg = format!(
+                        "parameter `{n}` holds {} inside another type",
+                        handle_in(ty)
+                    );
+                    r.err(misplaced(ty, msg, te.span));
                 }
             }
-            if holds_task(&ret) {
-                let msg = "a function cannot return a task; wait for it and return its result";
-                r.err(task_misplaced(msg.into(), f.ret.span));
+            // The prelude's `channel` returns the channel it makes.
+            if holds_task(&ret) && !(f.is_extern && Some(scope.module) == env.prelude) {
+                let msg = match holds_channel(&ret) {
+                    true => {
+                        "a function cannot return a channel; make it in the caller and pass it as an argument"
+                    }
+                    false => "a function cannot return a task; wait for it and return its result",
+                };
+                r.err(misplaced(&ret, msg.into(), f.ret.span));
             }
             let effects = r.resolve_effects(&f.effects, !f.effect_spreads.is_empty());
             let replaced_by = f
@@ -1649,6 +1701,7 @@ impl<'a> BodyCk<'a> {
             Ty::Result(a, b) => format!("Result<{}, {}>", self.written(a)?, self.written(b)?),
             Ty::List(x) => format!("List<{}>", self.written(x)?),
             Ty::Task(x) => format!("Task<{}>", self.written(x)?),
+            Ty::Channel(x) => format!("Channel<{}>", self.written(x)?),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.written(k)?, self.written(v)?),
             Ty::Fn(f) => {
                 if f.effects.contains(Effects::SPREAD) {
@@ -1756,6 +1809,7 @@ impl<'a> BodyCk<'a> {
             Ty::Result(a, b) => format!("Result<{}, {}>", self.show(a), self.show(b)),
             Ty::List(x) => format!("List<{}>", self.show(x)),
             Ty::Task(x) => format!("Task<{}>", self.show(x)),
+            Ty::Channel(x) => format!("Channel<{}>", self.show(x)),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.show(k), self.show(v)),
             Ty::Fn(f) => {
                 let params: Vec<String> = f.params.iter().map(|p| self.show(p)).collect();
@@ -1847,6 +1901,14 @@ impl<'a> BodyCk<'a> {
                     "LAW004",
                     format!(
                         "a law cannot take a task; parameter `{}` has type `{written}`",
+                        name.text
+                    ),
+                    te.span,
+                ),
+                Some(Problem::Channel) => Diag::error(
+                    "LAW004",
+                    format!(
+                        "a law cannot take a channel; parameter `{}` has type `{written}`",
                         name.text
                     ),
                     te.span,
@@ -2021,6 +2083,19 @@ impl<'a> BodyCk<'a> {
                 vec![Edit::def(span, replacement.clone())],
             )),
         );
+    }
+
+    /// The value of an integer literal, `-` before one included, or `None` for any other
+    /// expression and a literal outside `I64`.
+    fn int_literal(&self, id: ExprId) -> Option<i64> {
+        match &self.ex(id).kind {
+            ExprKind::Int(v) => i64::try_from(*v).ok(),
+            ExprKind::Unary(UnOp::Neg, x) => match &self.ex(*x).kind {
+                ExprKind::Int(v) => 0i64.checked_sub_unsigned(*v),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn is_literal(&self, id: ExprId) -> bool {
@@ -2319,8 +2394,9 @@ impl<'a> BodyCk<'a> {
             self.expect_expr(item, &elem);
         }
         if expected.is_none() && !task_may_be_element(&elem) {
-            let msg = format!("a task cannot be inside `List<{}>`", self.show(&elem));
-            self.err(task_misplaced(msg, span));
+            let what = handle_in(&elem);
+            let msg = format!("{what} cannot be inside `List<{}>`", self.show(&elem));
+            self.err(misplaced(&elem, msg, span));
         }
         Ty::List(Box::new(elem))
     }
@@ -2404,11 +2480,18 @@ impl<'a> BodyCk<'a> {
             Some(Iface::Function(sig))
                 if sig.tparams.is_empty() && sig.params.iter().any(|(_, t)| holds_task(t)) =>
             {
+                let held = sig
+                    .params
+                    .iter()
+                    .find(|(_, t)| holds_task(t))
+                    .map(|(_, t)| t.clone());
+                let held = held.unwrap_or(Ty::Error);
                 let msg = format!(
-                    "`{}` takes a task, so it is not a function value; call it instead",
-                    n.text
+                    "`{}` takes {}, so it is not a function value; call it instead",
+                    n.text,
+                    handle_in(&held)
                 );
-                self.err(task_misplaced(msg, n.span));
+                self.err(misplaced(&held, msg, n.span));
                 Ty::Error
             }
             Some(Iface::Function(sig)) if sig.tparams.is_empty() => {
@@ -2456,8 +2539,8 @@ impl<'a> BodyCk<'a> {
         let spans = l.params.iter().map(|(_, t)| t.span).chain([l.ret.span]);
         for (span, t) in spans.zip(params.iter().chain([&ret])) {
             if holds_task(t) {
-                let msg = "a function value cannot take or return a task".to_string();
-                self.err(task_misplaced(msg, span));
+                let msg = format!("a function value cannot take or return {}", handle_in(t));
+                self.err(misplaced(t, msg, span));
             }
         }
         let effects = self.r.resolve_effects(&l.effects, false);
@@ -2505,11 +2588,18 @@ impl<'a> BodyCk<'a> {
         let frame = self.lambdas.pop().expect("pushed above");
         self.report_var_reads(&frame);
         for name in &frame.captures {
-            if self.local(name).is_some_and(|l| holds_task(&l.ty)) {
-                let msg = format!(
-                    "a function value cannot capture `{name}`, which holds a task; wait for the task first and capture its result"
-                );
-                self.err(task_misplaced(msg, self.ex(at).span));
+            if let Some(t) = self.local(name).map(|l| l.ty.clone())
+                && holds_task(&t)
+            {
+                let msg = match holds_channel(&t) {
+                    true => format!(
+                        "a function value cannot capture `{name}`, which holds a channel; write a named function that takes it as a parameter"
+                    ),
+                    false => format!(
+                        "a function value cannot capture `{name}`, which holds a task; wait for the task first and capture its result"
+                    ),
+                };
+                self.err(misplaced(&t, msg, self.ex(at).span));
             }
         }
         self.ann.captures.insert(at.0, frame.captures);
@@ -2900,15 +2990,34 @@ impl<'a> BodyCk<'a> {
                     .iter()
                     .map(|t| self.r.resolve_type(t, self.tparams()))
                     .collect();
-                // Only the prelude's list functions take a task, as their element type.
-                let list_function = self.r.header(id).is_some_and(|h| {
-                    Some(h.module) == self.env.prelude && h.name.starts_with("list_")
+                // Only the prelude's list and channel functions take a task or a channel, as
+                // their element type.
+                let prelude = self
+                    .r
+                    .header(id)
+                    .filter(|h| Some(h.module) == self.env.prelude);
+                let list_function = prelude.is_some_and(|h| {
+                    h.name.starts_with("list_") || CHANNEL_FUNCTIONS.contains(&&*h.name)
                 });
                 for (te, t) in targs.iter().zip(&tys) {
                     if holds_task(t) && !(list_function && task_may_be_element(t)) {
-                        let msg = format!("a task cannot be a type argument of `{}`", name.text);
-                        self.err(task_misplaced(msg, te.span));
+                        let msg = format!(
+                            "{} cannot be a type argument of `{}`",
+                            handle_in(t),
+                            name.text
+                        );
+                        self.err(misplaced(t, msg, te.span));
                     }
+                }
+                if prelude.is_some_and(|h| &*h.name == "channel")
+                    && let [capacity] = args
+                    && let Some(n) = self.int_literal(*capacity)
+                    && n < 1
+                {
+                    let msg = format!("a channel needs a capacity of at least 1, not {n}");
+                    let d = Diag::error("CHN002", msg, self.ex(*capacity).span)
+                        .note("a channel holds up to its capacity of values; `send` waits while it is full");
+                    self.err(d);
                 }
                 if args.len() != sig.params.len() {
                     let params: Vec<String> = sig
@@ -3050,8 +3159,9 @@ impl<'a> BodyCk<'a> {
                 self.resolved(at, Res::Variant(0));
                 let t = self.expr(a, None);
                 if holds_task(&t) {
-                    let msg = format!("a task cannot be inside `Option<{}>`", self.show(&t));
-                    self.err(task_misplaced(msg, span));
+                    let what = handle_in(&t);
+                    let msg = format!("{what} cannot be inside `Option<{}>`", self.show(&t));
+                    self.err(misplaced(&t, msg, span));
                 }
                 Ty::Option(Box::new(t))
             }
@@ -3189,8 +3299,8 @@ impl<'a> BodyCk<'a> {
     ) -> Ty {
         let t = self.r.resolve_type(ty, self.tparams());
         if holds_task(&t) {
-            let msg = format!("a task cannot be inside `{}`", self.show(&t));
-            self.err(task_misplaced(msg, ty.span));
+            let msg = format!("{} cannot be inside `{}`", handle_in(&t), self.show(&t));
+            self.err(misplaced(&t, msg, ty.span));
         }
         // The record to copy is evaluated first, before the written fields.
         if let Some(b) = base {
@@ -3410,8 +3520,8 @@ impl<'a> BodyCk<'a> {
                 if let (Some(d), Some(te)) = (&declared, ty)
                     && !task_may_be_local(d)
                 {
-                    let msg = format!("a task cannot be inside `{}`", self.show(d));
-                    self.err(task_misplaced(msg, te.span));
+                    let msg = format!("{} cannot be inside `{}`", handle_in(d), self.show(d));
+                    self.err(misplaced(d, msg, te.span));
                 }
                 let vt = self.expr(*value, declared.as_ref());
                 let ty = match declared {

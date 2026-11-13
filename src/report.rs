@@ -90,6 +90,67 @@ pub fn trace(ws: &Workspace, trap: &Trap) -> Json {
     Json::Array(frames)
 }
 
+/// The `waiting` field of a run in which every task waited: for each waiting task its
+/// id (`""` for the entry), what it waits for, and its call stack as `trace` shows it.
+pub fn waiting(ws: &Workspace, trap: &Trap) -> Json {
+    let tasks = (trap.waiting.iter())
+        .map(|w| {
+            Json::Object(vec![
+                ("task".into(), Json::Str(w.task.to_string())),
+                ("waits".into(), Json::Str(w.waits.name().into())),
+                ("trace".into(), trace(ws, &w.trap)),
+            ])
+        })
+        .collect();
+    Json::Array(tasks)
+}
+
+/// The lines `rift run` prints for each task of a run in which every task waited: who
+/// waits for what, then its call stack, as the frames of an error are printed.
+pub fn waiting_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
+    let mut lines = Vec::new();
+    for w in &trap.waiting {
+        let who = match w.task.is_root() {
+            true => "the entry".to_string(),
+            false => format!("task {}", w.task),
+        };
+        let what = match w.waits {
+            crate::vm::Waits::Send => "waits to send",
+            crate::vm::Waits::Receive => "waits to receive",
+            crate::vm::Waits::Wait => "waits for a task",
+        };
+        lines.push(format!("  {who} {what}"));
+        lines.extend(
+            frame_lines(ws, &w.trap)
+                .into_iter()
+                .map(|l| format!("  {l}")),
+        );
+    }
+    lines
+}
+
+/// The lines of the call stack of `trap`, innermost first, as `rift run` prints them:
+/// `at` a frame, `task spawned at` the line of a spawn.
+pub fn frame_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, &(id, span)) in trap.frames.iter().enumerate() {
+        if trap.omitted > 0 && i == crate::vm::TRAP_INNER_FRAMES {
+            lines.push(format!("  ... {} more calls ...", trap.omitted));
+        }
+        let what = if trap.spawns.contains(&i) {
+            "task spawned at"
+        } else {
+            "at"
+        };
+        let name = ws.qualified_name(id);
+        lines.push(match ws.locate_span(id, span) {
+            Some(at) => format!("  {what} {name} ({}:{}:{})", at.file, at.line, at.col),
+            None => format!("  {what} {name}"),
+        });
+    }
+    lines
+}
+
 /// The `last_error` field of a failed run: where the last `Err` was made (`null` when a
 /// built-in function made it) and the `?` it passed.
 pub fn last_error(ws: &Workspace, path: &ErrorPath) -> Json {

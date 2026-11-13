@@ -2271,6 +2271,8 @@ impl<'g> FnGen<'g> {
             // call: the nesting check and the count of `call`, without the call.
             Op::Spawn { func, args, .. } => self.spawn(span, out(), *func, args),
             Op::Wait { task } => self.wait(span, out(), *task),
+            Op::MakeChannel { capacity } => self.make_channel(span, out(), *capacity),
+            Op::Channel { op, chan, value } => self.channel(span, out(), *op, *chan, *value),
             Op::Enter => {
                 let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
                 self.a.cbz(CALLS, nesting);
@@ -3834,6 +3836,60 @@ impl<'g> FnGen<'g> {
         }
     }
 
+    /// `channel<T>(capacity)` at `span`, which defines `v`: `rt_make_channel` writes the
+    /// new channel to `v`'s slot, or stops for a capacity below 1.
+    fn make_channel(&mut self, span: crate::span::Span, v: Val, capacity: Val) {
+        let site = self.site(span, SiteKind::Channel);
+        let r = self.read_x(capacity, X(2));
+        if r != X(2) {
+            self.a.mov(X(2), r);
+        }
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        let to = self.owned(v);
+        self.address(X(3), to);
+        self.call_status(typed_rt::make_channel_address());
+    }
+
+    /// `send`, `receive`, or `close` (`op`) at `span` on the channel `chan`, with `value`
+    /// for a `send`, which defines `v`: `rt_channel` takes the value, writes the `Option`
+    /// of a `receive` to `v`'s slot, and stops with the operation's error. It may wait,
+    /// as `rt_wait` does: `x20` goes to the context around the call.
+    fn channel(
+        &mut self,
+        span: crate::span::Span,
+        v: Val,
+        op: crate::compile::ChannelOp,
+        chan: Val,
+        value: Option<Val>,
+    ) {
+        let site = self.site(span, SiteKind::Channel);
+        let from = self.owned(chan);
+        self.a.str_x(STEPS, CONTEXT, STEPS_LEFT);
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        self.a.mov_imm(X(2), op as u64);
+        self.address(X(3), from);
+        match value {
+            Some(value) => {
+                let at = self.owned(value);
+                self.address(X(4), at);
+            }
+            None => self.a.mov_imm(X(4), 0),
+        }
+        match self.f.kind(v) {
+            Kind::Value => {
+                let to = self.owned(v);
+                self.address(X(5), to);
+            }
+            _ => self.a.mov_imm(X(5), 0),
+        }
+        self.call_runtime_status(typed_rt::channel_address());
+        self.a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+        let stopped = self.stopped();
+        self.a.cbnz(X(0), stopped);
+    }
+
     fn builtin(&mut self, span: crate::span::Span, v: Val, builtin: Builtin, arg: Val) {
         match builtin {
             Builtin::IntOfF64 => {
@@ -4106,6 +4162,8 @@ function fib(n: I64) -> I64 {
             (drop_address(), "drop"),
             (drop_slots_address(), "drop_slots"),
             (wait_address(), "wait"),
+            (make_channel_address(), "make_channel"),
+            (channel_address(), "channel"),
             (compare_value_address(), "compare_value"),
             (make_record_address(), "make_record"),
             (field_address(), "field"),
@@ -4333,6 +4391,8 @@ function fib(n: I64) -> I64 {
             (drop_slots_address(), "drop_slots"),
             (spawn_job_address(), "spawn_job"),
             (wait_address(), "wait"),
+            (make_channel_address(), "make_channel"),
+            (channel_address(), "channel"),
             (stop_address(), "stop"),
             (steps_address(), "steps"),
             (frame_address(), "frame"),

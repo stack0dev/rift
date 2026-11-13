@@ -156,3 +156,48 @@ fn the_guide_names_every_effect() {
         "effects in the guide and in EFFECT_NAMES differ"
     );
 }
+
+/// The first `rift` code block after the heading `heading`.
+fn first_block_after(heading: &str) -> String {
+    let after = (rift::GUIDE.split_once(&format!("\n{heading}\n")))
+        .unwrap_or_else(|| panic!("the guide has no `{heading}`"))
+        .1;
+    let block = after.split_once("```rift\n").unwrap().1;
+    block.split_once("```").unwrap().0.to_string()
+}
+
+#[test]
+fn the_worker_pool_of_the_channels_section_prints_what_the_guide_says_on_one_and_eight_threads() {
+    let src = format!("module app\n\n{}", first_block_after("## Channels"));
+    let (ws, _) = rift::store::Workspace::build(vec![("app.rift".into(), src)], 1);
+    let errors: Vec<_> = (ws.diagnostics().into_iter())
+        .filter(|d| !rift::diag::is_lint(d.code) && d.at.file == "app.rift")
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let main = rift::vm::find_entry(&ws, None).unwrap();
+    let said = "This prints `100 jobs, 100 done, sum 338350` on any number of threads.";
+    assert!(rift::GUIDE.contains(said));
+    for native in [
+        rift::vm::Native::Off,
+        rift::vm::Native::Tir,
+        rift::vm::Native::Typed,
+    ] {
+        for tasks in [1, 8] {
+            let mut out = Vec::new();
+            let mut host = rift::host::LiveHost::new(&mut out, false);
+            let limits = rift::vm::Limits {
+                max_steps: None,
+                native,
+                tasks,
+            };
+            let r = rift::vm::run(&ws, main, Vec::new(), &mut host, limits);
+            assert!(r.is_ok(), "{native:?} on {tasks}: {:?}", r.err());
+            drop(host);
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                "100 jobs, 100 done, sum 338350\n",
+                "{native:?} on {tasks}"
+            );
+        }
+    }
+}

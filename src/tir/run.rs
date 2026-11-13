@@ -51,7 +51,7 @@ use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Job, JobCode};
+use crate::tasks::{Effects, Job, JobCode, Tried};
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value};
 use crate::vm::{self, ErrorPath, Extern, TRAP_INNER_FRAMES, Trap, ValueTarget};
 
@@ -545,6 +545,19 @@ enum Ins {
     Wait {
         d: Place,
         task: u32,
+    },
+    /// `Op::MakeChannel`: a channel with the capacity in word slot `capacity` to `d`.
+    MakeChannel {
+        d: u32,
+        capacity: u32,
+    },
+    /// `Op::Channel`: `op` on the channel in owned slot `chan`, with the value in owned
+    /// slot `value` for a `send`; the `Option` of a `receive`, or `Unit`, to `d`.
+    Channel {
+        op: crate::compile::ChannelOp,
+        d: Place,
+        chan: u32,
+        value: u32,
     },
     /// `Op::Enter`: checks the nesting and counts one call more.
     Enter,
@@ -1620,6 +1633,16 @@ fn translate<'f>(
                     d: places[d().0 as usize],
                     task: owned_of(*task),
                 },
+                Op::MakeChannel { capacity } => Ins::MakeChannel {
+                    d: owned_of(d()),
+                    capacity: word_of(*capacity),
+                },
+                Op::Channel { op, chan, value } => Ins::Channel {
+                    op: *op,
+                    d: places[d().0 as usize],
+                    chan: owned_of(*chan),
+                    value: value.map_or(u32::MAX, owned_of),
+                },
                 Op::ListTakeAt { list, index } => Ins::ListTakeAt {
                     d: owned_of(d()),
                     list: owned_of(*list),
@@ -2552,6 +2575,46 @@ fn run_until_error<'w>(
                     (Ok(v), Place::Word(i)) => st.words[wb + i as usize] = word(&v),
                     (Ok(v), Place::Owned(i)) => st.owned[ob + i as usize] = Some(v),
                     (Err(inner), _) => fail!(String::new(), Some(inner)),
+                }
+            }
+            Ins::MakeChannel { d, capacity } => {
+                let capacity = st.words[wb + capacity as usize] as i64;
+                match env.host.make_channel(capacity) {
+                    Ok(c) => st.owned[ob + d as usize] = Some(Value::Channel(c)),
+                    Err(m) => stop!(m),
+                }
+            }
+            Ins::Channel { op, d, chan, value } => {
+                use crate::compile::ChannelOp;
+                let c = vm::as_channel(&read!(chan)).clone();
+                let op = match op {
+                    ChannelOp::Send => {
+                        crate::channel::Op::Send(take(&mut st.owned, ob + value as usize))
+                    }
+                    ChannelOp::Receive => crate::channel::Op::Receive,
+                    ChannelOp::Close => crate::channel::Op::Close,
+                    ChannelOp::Make => unreachable!("`MakeChannel` makes a channel"),
+                };
+                let r = match env.host.channel(&c, op) {
+                    Tried::Done(v) => Ok(v),
+                    Tried::Failed(m) => Err(m),
+                    Tried::Waits(pending) => {
+                        // This task holds no steps while it waits.
+                        if env.counters.limit > env.counters.steps {
+                            env.host.give_back(env.counters.limit - env.counters.steps);
+                            env.counters.limit = env.counters.steps;
+                            limit = env.counters.limit;
+                        }
+                        env.host.channel_wait(&c, pending)
+                    }
+                };
+                let got = match r {
+                    Ok(got) => got,
+                    Err(m) => stop!(m),
+                };
+                match d {
+                    Place::Word(i) => st.words[wb + i as usize] = 0,
+                    Place::Owned(i) => st.owned[ob + i as usize] = Some(vm::option_of(got)),
                 }
             }
             Ins::Enter => {

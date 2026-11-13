@@ -14,7 +14,7 @@ use crate::check::{
     self, Annotations, BodyOut, Deps, Env, Header, Iface, IfaceOut, IntKind, ModuleId, Modules,
     Refs, Scope, SymbolId, Ty,
 };
-use crate::compile::{CallKind, Chunk, Options, compile, compile_law};
+use crate::compile::{CallKind, ChannelOp, Chunk, Options, compile, compile_law};
 use crate::diag::{Diag, Edit, Repair, is_error, is_lint};
 use crate::exhaust::DefBudget;
 use crate::r#gen::Generator;
@@ -1319,7 +1319,7 @@ impl Workspace {
 
     /// How a call of `id` compiles. `list_update` and `map_update` are prelude functions
     /// that the compiler expands; their plain forms use other prelude functions. `wait`
-    /// is an instruction of its own.
+    /// and the channel functions are instructions of their own.
     pub(crate) fn call_kind(&self, id: SymbolId) -> CallKind {
         let parsed = self.defs[id as usize]
             .as_ref()
@@ -1340,6 +1340,10 @@ impl Workspace {
                     _ => CallKind::Extern,
                 },
                 "wait" => CallKind::Wait,
+                "channel" => CallKind::Channel(ChannelOp::Make),
+                "send" => CallKind::Channel(ChannelOp::Send),
+                "receive" => CallKind::Channel(ChannelOp::Receive),
+                "close" => CallKind::Channel(ChannelOp::Close),
                 _ => CallKind::Extern,
             },
             _ => CallKind::Extern,
@@ -2001,7 +2005,7 @@ impl Workspace {
                     _ => out.push('?'),
                 }
             }
-            Ty::Fn(_) | Ty::Task(_) | Ty::Param(_) | Ty::Error => out.push('?'),
+            Ty::Fn(_) | Ty::Task(_) | Ty::Channel(_) | Ty::Param(_) | Ty::Error => out.push('?'),
         }
     }
 
@@ -2021,6 +2025,7 @@ impl Workspace {
             Ty::Option(x) => format!("Option<{}>", list(&[x])),
             Ty::List(x) => format!("List<{}>", list(&[x])),
             Ty::Task(x) => format!("Task<{}>", list(&[x])),
+            Ty::Channel(x) => format!("Channel<{}>", list(&[x])),
             Ty::Result(a, b) => format!("Result<{}>", list(&[a, b])),
             Ty::Map(k, v) => format!("Map<{}>", list(&[k, v])),
             Ty::Named(id, args) => {

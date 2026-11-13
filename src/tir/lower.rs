@@ -51,7 +51,7 @@ use super::{
 };
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
-use crate::compile::{Arith, CallKind, Rel};
+use crate::compile::{Arith, CallKind, ChannelOp, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::value::Value;
@@ -405,7 +405,7 @@ fn shows_sides(t: &Ty) -> bool {
 
 /// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
 /// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, a function
-/// value, a task, a type parameter, or a nominal type over one of those. This is the one
+/// value, a task, a channel, a type parameter, or a nominal type over one of those. This is the one
 /// list of the owned types. A generic function has one typed form, so a value of a type parameter is an
 /// owned value whatever type a call gives it.
 pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
@@ -417,6 +417,7 @@ pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
         | Ty::Result(..)
         | Ty::Fn(_)
         | Ty::Task(_)
+        | Ty::Channel(_)
         | Ty::Param(_) => true,
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Record { .. } | Iface::Union { .. }) => true,
@@ -2177,6 +2178,34 @@ impl<'a> Lowerer<'a> {
                 let task = self.expr(*task);
                 self.emit(Op::Step, None, span);
                 return self.value(Op::Wait { task }, kind, span);
+            }
+            CallKind::Channel(op) => {
+                let mut vals = Vec::with_capacity(args.len());
+                for &a in args {
+                    vals.push(self.expr(a));
+                }
+                let op = match (op, &vals[..]) {
+                    (ChannelOp::Make, &[capacity]) => Op::MakeChannel { capacity },
+                    (ChannelOp::Send, &[chan, v]) => {
+                        // The value is of the type parameter: owned, as a generic call
+                        // passes it.
+                        let value = self.boxed(v, span);
+                        Op::Channel {
+                            op,
+                            chan,
+                            value: Some(value),
+                        }
+                    }
+                    (ChannelOp::Receive | ChannelOp::Close, &[chan]) => Op::Channel {
+                        op,
+                        chan,
+                        value: None,
+                    },
+                    // `TYP002`.
+                    _ => self.bug("a channel function with another number of arguments"),
+                };
+                self.emit(Op::Step, None, span);
+                return self.value(op, kind, span);
             }
             CallKind::Body | CallKind::Extern => {}
         }

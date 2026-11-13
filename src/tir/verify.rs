@@ -3,7 +3,7 @@
 
 use super::{Builtin, Const, End, Func, Kind, Op, Part, Target, Use, Val};
 use crate::check::IntKind;
-use crate::compile::Rel;
+use crate::compile::{ChannelOp, Rel};
 
 /// Where a value is defined: its block, and 0 for a parameter or `i + 1` for the
 /// instruction at index `i`.
@@ -753,6 +753,26 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             match dst {
                 Some(d) => Some(kind(d)),
                 None => return Err("a wait defines no value".into()),
+            }
+        }
+        Op::MakeChannel { capacity } => {
+            expect(*capacity, Kind::Int(IntKind::I64))?;
+            Some(Kind::Value)
+        }
+        Op::Channel { op, chan, value } => {
+            expect(*chan, Kind::Value)?;
+            match (op, value) {
+                (ChannelOp::Send, Some(v)) => {
+                    expect(*v, Kind::Value)?;
+                    Some(Kind::Unit)
+                }
+                (ChannelOp::Close, None) => Some(Kind::Unit),
+                (ChannelOp::Receive, None) => Some(Kind::Value),
+                _ => {
+                    return Err(format!(
+                        "a channel instruction {op:?} with the wrong operands"
+                    ));
+                }
             }
         }
         Op::ConstValue(i) => {

@@ -40,7 +40,7 @@ use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
-use crate::tasks::{Effects, Pending, Tried};
+use crate::tasks::{Effects, Tried};
 use crate::tir::run::{Counters, make_list, no_typed_target, value, word};
 use crate::tir::{Builtin, Func, Kind};
 use crate::value::{Callee, Func as FuncValue, Key, Outcome, Task, Value, layout};
@@ -250,6 +250,9 @@ pub enum SiteKind {
     /// `Wait`, which stops when the task's call stopped. Its runtime function records the
     /// stop.
     Wait,
+    /// `MakeChannel` or `Channel`, which stop with the run-time error of the operation.
+    /// Their runtime functions record the stop.
+    Channel,
     /// A `spawn` of `func`, whose arguments have `kinds`: its runtime function makes the
     /// job.
     Spawn { func: SymbolId, kinds: Box<[Kind]> },
@@ -407,6 +410,7 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 | SiteKind::CallValue
                 | SiteKind::ListTakeAt
                 | SiteKind::Wait
+                | SiteKind::Channel
                 | SiteKind::Spawn { .. } => {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
@@ -942,6 +946,97 @@ unsafe extern "C" fn rt_spawn_job(raw: *mut RawContext, site: u64, to: SlotPtr, 
 
 pub fn spawn_job_address() -> u64 {
     rt_spawn_job as *const () as u64
+}
+
+/// `channel<T>(capacity)` at `site`: writes the new channel to `out` and returns 0, or
+/// records the error of a capacity below 1 and returns 1, as after a panic.
+unsafe extern "C" fn rt_make_channel(
+    raw: *mut RawContext,
+    site: u64,
+    capacity: i64,
+    out: SlotPtr,
+) -> u64 {
+    // SAFETY: as in `rt_dup`; `out` is a slot of the frame that holds `Unit`.
+    let r = unsafe {
+        with_context(raw, |cx| match cx.rust.host.make_channel(capacity) {
+            Ok(c) => {
+                out.put(Value::Channel(c));
+                0
+            }
+            Err(message) => {
+                cx.stop_at(site, message);
+                1
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+pub fn make_channel_address() -> u64 {
+    rt_make_channel as *const () as u64
+}
+
+/// `send`, `receive`, or `close` (`op`, a `ChannelOp` as a number) at `site` on the
+/// channel in `chan`, which the code keeps; a `send` takes the value in `value`; a
+/// `receive` writes its `Option` to `out`. Returns 0, or records the operation's error
+/// and returns 1, as after a panic.
+///
+/// An operation that cannot go on waits, as `rt_wait` does for a task that runs: the code
+/// stored `x20` in `Context::steps_left` before the call and loads it after, this task
+/// gives those steps back, and its stack run is suspended with this frame and every frame
+/// below it (`Effects::channel_wait`), and resumed on any thread of the run. The frames
+/// hold nothing tied to a thread across the switch (`tasks::Leave::suspend`), and while
+/// the stack run is suspended no code runs on its stacks, so no one uses the context.
+unsafe extern "C" fn rt_channel(
+    raw: *mut RawContext,
+    site: u64,
+    op: u64,
+    chan: SlotPtr,
+    value: SlotPtr,
+    out: SlotPtr,
+) -> u64 {
+    use crate::compile::ChannelOp;
+    // SAFETY: as in `rt_dup`; `chan` is an owned or a borrowed slot of the frame that
+    // holds the channel, `value` an owned slot the send takes, and `out` a slot of the
+    // frame that holds `Unit`; the code passes a null `value` or `out` where the
+    // operation has none.
+    let r = unsafe {
+        with_context(raw, |cx| {
+            let c = vm::as_channel(chan.borrow());
+            let op = match op {
+                x if x == ChannelOp::Send as u64 => crate::channel::Op::Send(value.take()),
+                x if x == ChannelOp::Receive as u64 => crate::channel::Op::Receive,
+                x if x == ChannelOp::Close as u64 => crate::channel::Op::Close,
+                _ => unreachable!("the code passes a channel operation, not {op}"),
+            };
+            let receives = matches!(op, crate::channel::Op::Receive);
+            let r = match cx.rust.host.channel(c, op) {
+                Tried::Done(v) => Ok(v),
+                Tried::Failed(message) => Err(message),
+                Tried::Waits(pending) => {
+                    give_back_steps(cx);
+                    cx.rust.host.channel_wait(c, pending)
+                }
+            };
+            match r {
+                Ok(got) => {
+                    if receives {
+                        out.put(vm::option_of(got));
+                    }
+                    0
+                }
+                Err(message) => {
+                    cx.stop_at(site, message);
+                    1
+                }
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+pub fn channel_address() -> u64 {
+    rt_channel as *const () as u64
 }
 
 /// Writes a copy of constant `index` (`Tables::value`) to `out`. Returns 0, or 1
@@ -2597,7 +2692,7 @@ mod tests {
         fn channel_wait(
             &mut self,
             _: &crate::channel::Channel,
-            _: Pending,
+            _: crate::tasks::Pending,
         ) -> Result<Option<Value>, String> {
             unreachable!("this test makes no channel")
         }

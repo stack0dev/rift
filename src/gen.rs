@@ -43,6 +43,8 @@ pub enum Problem {
     Infinite,
     /// A task is somewhere inside it: a task exists only where a `spawn` makes it.
     Task,
+    /// A channel is somewhere inside it: a channel exists only where `channel` makes it.
+    Channel,
 }
 
 /// Finds the smallest value of a type: `0`, `false`, `""`, an empty list or map, `None`,
@@ -110,7 +112,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Smallest<'a, F> {
                 self.memo.insert(key, found.clone());
                 found
             }
-            Ty::Fn(_) | Ty::Task(_) | Ty::Param(_) | Ty::Error => None,
+            Ty::Fn(_) | Ty::Task(_) | Ty::Channel(_) | Ty::Param(_) | Ty::Error => None,
         }
     }
 }
@@ -148,6 +150,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Walk<'a, F> {
             Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => None,
             Ty::Fn(_) => Some(Problem::Function),
             Ty::Task(_) => Some(Problem::Task),
+            Ty::Channel(_) => Some(Problem::Channel),
             Ty::Param(_) | Ty::Error => {
                 self.error = true;
                 None
@@ -323,7 +326,7 @@ impl<'w> Generator<'w> {
                 }
                 _ => panic!("{ty:?} is not a type with values; the checker should prevent this"),
             },
-            Ty::Fn(_) | Ty::Task(_) | Ty::Param(_) | Ty::Error => {
+            Ty::Fn(_) | Ty::Task(_) | Ty::Channel(_) | Ty::Param(_) | Ty::Error => {
                 panic!("{ty:?} cannot be generated; the checker should prevent this")
             }
         }

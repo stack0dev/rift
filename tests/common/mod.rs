@@ -513,7 +513,12 @@ pub mod modes {
         };
         let (result, stats) = vm::run_with_stats(ws, entry, args, &mut host, limits);
         let mut by_task: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        // The effects: a channel operation is a line of the trace too, whose number depends
+        // on timing on more than one thread.
         for e in host.recorded.take().unwrap_or_default() {
+            if e.channel.is_some() {
+                continue;
+            }
             let shown = format!("{}({:?}) -> {:?}", e.effect, e.args, e.result);
             by_task.entry(e.task.to_string()).or_default().push(shown);
         }
