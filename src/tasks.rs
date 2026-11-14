@@ -50,14 +50,33 @@
 //! run starts or finishes, and a thread sleeps for work:
 //!
 //! - Each thread of the pool has a queue of ready stack runs (`Run::queues`, each behind
-//!   a `crate::lock::Lock`), first in first out. A stack run that a task wakes goes on the
-//!   queue of the thread that runs the task (`StackRun::thread`), and the first stack run
-//!   a channel operation wakes stays with the thread (`Here::ready_next`,
-//!   `StackRun::handoff`), with no lock taken. A thread takes from its own queue first,
+//!   a `crate::lock::Lock`), first in first out. A thread takes from its own queue first,
 //!   then from the others' (it steals), then a job. A thread that finds no work looks for
 //!   it a short while (`Run::spin`; at most `SPINNERS` threads at once), then sleeps on
-//!   `Run::work`; a thread that puts a stack run on a queue wakes one that sleeps when none
-//!   spins.
+//!   `Run::work`.
+//! - A woken stack run stays on the thread that woke it (plan 084). The first stack run a
+//!   channel operation wakes goes to the thread's `next` slot (`Here::ready_next`, which
+//!   becomes `StackRun::handoff` when the task waits or ends), with no lock taken; the run
+//!   it displaces, and every other stack run a task wakes, goes to the end of the queue of
+//!   the thread that runs the task (`StackRun::thread`, `Run::keep_ready`). The thread
+//!   resumes them when its own task waits or ends. So two tasks that pass values through a
+//!   channel run on one thread, as goroutines do on one P in Go, and no other thread comes
+//!   to fight for the channel's lock.
+//! - Another thread is woken only when a thread has more ready work than it starts soon:
+//!   more than one stack run on its queue (`keep_ready`), a job on the queue (`Run::push`),
+//!   or ready work that waited behind its task for two chunks of steps (`Here::take_steps`)
+//!   or before an effect, which may block (`Here::effect`). The `next` slot is the thread's
+//!   own: no other thread takes from it. A stack run that waited there for two chunks of
+//!   steps (some microseconds in machine code, about the 3 µs a Go thread waits before it
+//!   steals another's `runnext`) goes to the queue, and a thread is woken to take it, so a
+//!   stack run behind a long computation is taken by another thread.
+//! - No ready work waits while a thread sleeps for good: a stack run queued without a
+//!   wake is on the queue of a thread that runs work, and that thread looks at every queue
+//!   before it sleeps (`next_work`), or wakes a thread within two chunks of steps, or before
+//!   an effect, or when it queues a second stack run. A thread that wakes another puts the
+//!   work on a queue first and then looks at the spinning and sleeping threads, and a thread
+//!   that sleeps counts itself first and then looks at the queues, each with a fence
+//!   between (`Run::wake_one`, `next_work`): of the two, one sees the other.
 //! - Parked stack runs are in the lists of the task or the channel they wait for, and in
 //!   no list of the pool. `running` counts the threads that run work and the stack runs on
 //!   the queues. When it falls to 0 with no job queued, the run is settled
@@ -413,6 +432,16 @@ struct Ready {
     runs: Lock<VecDeque<RunPtr>>,
     /// How many runs are in it, for a thread that looks for work without its lock.
     len: AtomicUsize,
+    /// How many runs were taken from it, set under its lock: whether the thread of the
+    /// queue took any since it last looked (`Run::queue_waits`).
+    pops: AtomicU64,
+    /// `pops` when the thread of the queue last looked, or `u64::MAX`; only that thread
+    /// reads and writes it.
+    seen: AtomicU64,
+    /// Other threads may take its one run (`stealable`): it waited behind the task of the
+    /// queue's thread, or a thread that may not be the queue's put it there. Set under the
+    /// lock, or by the queue's thread; cleared when the queue is empty.
+    open: AtomicBool,
 }
 
 impl Ready {
@@ -420,13 +449,30 @@ impl Ready {
         Ready {
             runs: Lock::new(VecDeque::new()),
             len: AtomicUsize::new(0),
+            pops: AtomicU64::new(0),
+            seen: AtomicU64::new(u64::MAX),
+            open: AtomicBool::new(false),
         }
     }
 
-    fn push(&self, run: RunPtr) {
+    /// Puts `run` last; `open` when other threads may take it at once.
+    fn push(&self, run: RunPtr, open: bool) {
         let mut q = self.runs.lock();
         q.push_back(run);
         self.len.store(q.len(), Ordering::Relaxed);
+        if open {
+            self.open.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether a thread other than the queue's may take a run from it: when it holds more
+    /// than one, or one that is open (see `Run::keep_ready`).
+    fn stealable(&self) -> bool {
+        match self.len.load(Ordering::Relaxed) {
+            0 => false,
+            1 => self.open.load(Ordering::Relaxed),
+            _ => true,
+        }
     }
 
     fn pop(&self) -> Option<RunPtr> {
@@ -436,6 +482,13 @@ impl Ready {
         let mut q = self.runs.lock();
         let run = q.pop_front();
         self.len.store(q.len(), Ordering::Relaxed);
+        if q.is_empty() {
+            self.open.store(false, Ordering::Relaxed);
+        }
+        if run.is_some() {
+            let pops = self.pops.load(Ordering::Relaxed);
+            self.pops.store(pops + 1, Ordering::Relaxed);
+        }
         run
     }
 }
@@ -1251,7 +1304,7 @@ impl<'h> Run<'h> {
         }
         for run in woken {
             // SAFETY: `run` came from a node or a `RunPtr`, so it is not null.
-            self.queue_ready(at, RunPtr(unsafe { NonNull::new_unchecked(run) }));
+            self.queue_ready(at, RunPtr(unsafe { NonNull::new_unchecked(run) }), true);
         }
         // The pool's lock is held, as `push_ready` takes it to wake a thread.
         self.work.notify_all();
@@ -1307,7 +1360,7 @@ impl<'h> Run<'h> {
             // for this thread yet: it looks for work without it first.
             let quiet = self.jobs_len.load(Ordering::Relaxed) == 0
                 && self.running.load(Ordering::Relaxed) > 0;
-            if quiet && self.tasks > 1 && self.spin() {
+            if quiet && self.tasks > 1 && self.spin(me) {
                 continue;
             }
             let mut p = lock(&self.pool);
@@ -1336,7 +1389,7 @@ impl<'h> Run<'h> {
             }
             if !quiet {
                 drop(p);
-                if self.spin() {
+                if self.spin(me) {
                     continue;
                 }
                 p = lock(&self.pool);
@@ -1347,7 +1400,7 @@ impl<'h> Run<'h> {
             self.idle.fetch_add(1, Ordering::SeqCst);
             fence(Ordering::SeqCst);
             let settled = self.running.load(Ordering::Acquire) == 0;
-            let look_again = self.any_ready()
+            let look_again = self.any_ready(me)
                 || !p.jobs.is_empty()
                 || p.closed
                 || (settled && (until_done || !p.live.is_empty()));
@@ -1365,17 +1418,22 @@ impl<'h> Run<'h> {
     }
 
     /// A stack run that thread `me` can resume: the oldest on its own queue, else the
-    /// oldest on another thread's, the next thread's first.
+    /// oldest on another thread's that it may take (`Ready::stealable`), the next
+    /// thread's first.
     fn take_ready(&self, me: usize) -> Option<RunPtr> {
         let n = self.queues.len();
-        (0..n).find_map(|i| self.queues[(me + i) % n].pop())
+        self.queues[me].pop().or_else(|| {
+            (1..n).find_map(|i| {
+                let q = &self.queues[(me + i) % n];
+                q.stealable().then(|| q.pop()).flatten()
+            })
+        })
     }
 
-    /// Whether a stack run is on a queue.
-    fn any_ready(&self) -> bool {
-        self.queues
-            .iter()
-            .any(|q| q.len.load(Ordering::Relaxed) > 0)
+    /// Whether a stack run is on a queue that thread `me` may take from (`take_ready`).
+    fn any_ready(&self, me: usize) -> bool {
+        self.has_ready(me)
+            || (self.queues.iter().enumerate()).any(|(i, q)| i != me && q.stealable())
     }
 
     /// Looks for work for a short while (`SPIN_ROUNDS`), when fewer than `SPINNERS`
@@ -1383,7 +1441,7 @@ impl<'h> Run<'h> {
     /// sleeping thread while one spins (`push_ready`); after it stops spinning, this
     /// thread looks once more before it sleeps (`next_work`), so no work waits for a
     /// thread while one sleeps.
-    fn spin(&self) -> bool {
+    fn spin(&self, me: usize) -> bool {
         if self.tasks == 1 {
             return false;
         }
@@ -1393,7 +1451,7 @@ impl<'h> Run<'h> {
         }
         let mut found = false;
         for _ in 0..SPIN_ROUNDS {
-            if self.any_ready() || self.jobs_len.load(Ordering::Relaxed) > 0 {
+            if self.any_ready(me) || self.jobs_len.load(Ordering::Relaxed) > 0 {
                 found = true;
                 break;
             }
@@ -1558,7 +1616,7 @@ impl<'h> Run<'h> {
             } => unsafe { chan.park(r.cast(), kind, turn) },
         };
         if !linked {
-            self.push_ready(me, run);
+            self.keep_ready(me, run);
         }
     }
 
@@ -1568,7 +1626,7 @@ impl<'h> Run<'h> {
     }
 
     /// Puts the stack runs of a list of waiters that this thread took on the queue of
-    /// thread `at`.
+    /// thread `at`, which this thread runs work on (`keep_ready`).
     fn wake_list(&self, at: usize, head: *mut WaitNode) {
         let mut node = head;
         while !node.is_null() {
@@ -1576,20 +1634,37 @@ impl<'h> Run<'h> {
             // queue yet; its `next` is read before it is.
             let next = unsafe { WaitNode::next(node) };
             // SAFETY: `node` is not null.
-            self.push_ready(at, RunPtr(unsafe { NonNull::new_unchecked(node.cast()) }));
+            self.keep_ready(at, RunPtr(unsafe { NonNull::new_unchecked(node.cast()) }));
             node = next;
         }
     }
 
     /// Puts `run`, a suspended stack run that this thread holds and that is in no list,
     /// on the queue of thread `at`, counted in `running`, and wakes a thread that sleeps
-    /// for work when none looks for it (`spin`).
+    /// for work when none looks for it (`wake_one`).
     fn push_ready(&self, at: usize, run: RunPtr) {
-        self.queue_ready(at, run);
+        self.queue_ready(at, run, true);
+        self.wake_one();
+    }
+
+    /// Puts `run`, as `push_ready` does, on the queue of thread `at`, which this thread
+    /// is and which runs work: this thread resumes it when its task waits or ends. Wakes
+    /// another thread only when the queue holds more than this one (see the module's
+    /// comment).
+    fn keep_ready(&self, at: usize, run: RunPtr) {
+        self.queue_ready(at, run, false);
+        if self.tasks > 1 && self.queues[at].len.load(Ordering::Relaxed) > 1 {
+            self.wake_one();
+        }
+    }
+
+    /// Wakes a thread that sleeps for work when none looks for it (`spin`), after this
+    /// thread put work on a queue.
+    fn wake_one(&self) {
         if self.tasks == 1 {
             return;
         }
-        // As in `next_work`: this thread put the run on the queue and then looks at the
+        // As in `next_work`: this thread put the work on a queue and then looks at the
         // spinning and sleeping threads, which count themselves and then look at the
         // queues.
         fence(Ordering::SeqCst);
@@ -1599,12 +1674,38 @@ impl<'h> Run<'h> {
         }
     }
 
+    /// Whether the queue of thread `at` holds a stack run.
+    fn has_ready(&self, at: usize) -> bool {
+        self.queues[at].len.load(Ordering::Relaxed) > 0
+    }
+
+    /// Called by thread `at` at each chunk of steps of the task it runs: whether its queue
+    /// held stack runs and none was taken from it since the last call, so they wait behind
+    /// that task.
+    fn queue_waits(&self, at: usize) -> bool {
+        let q = &self.queues[at];
+        if q.len.load(Ordering::Relaxed) == 0 {
+            return false;
+        }
+        let pops = q.pops.load(Ordering::Relaxed);
+        let seen = q.seen.load(Ordering::Relaxed);
+        q.seen.store(pops, Ordering::Relaxed);
+        seen == pops
+    }
+
     /// `push_ready` without waking a thread.
-    fn queue_ready(&self, at: usize, run: RunPtr) {
+    fn queue_ready(&self, at: usize, run: RunPtr, open: bool) {
         // Counted first: this thread runs work, or the run settled and this thread holds
         // the pool's lock, so `running` does not reach 0 meanwhile.
         self.running.fetch_add(1, Ordering::AcqRel);
-        self.queues[at].push(run);
+        self.queues[at].push(run, open);
+    }
+
+    /// Thread `at`, which this thread is, lets other threads take the run on its queue,
+    /// and wakes one: the run waited behind this thread's task.
+    fn open_ready(&self, at: usize) {
+        self.queues[at].open.store(true, Ordering::Relaxed);
+        self.wake_one();
     }
 
     /// A stack run finished its body: out of `Pool::live`, and kept for the next job, or
@@ -2026,9 +2127,32 @@ impl Here<'_, '_> {
         // SAFETY: `woken.0` is not null.
         let first = RunPtr(unsafe { NonNull::new_unchecked(woken.0.cast()) });
         if let Some(before) = self.ready_next.replace(first) {
-            self.run.push_ready(at, before);
+            self.run.keep_ready(at, before);
         }
         self.ready_aged = false;
+    }
+
+    /// At a chunk of steps, on more than one thread: when ready work waited behind this
+    /// task for two chunks (the stack run in `ready_next`, or the runs on the thread's
+    /// queue), the stack run in `ready_next` goes on the queue and a thread is woken to
+    /// take the work.
+    fn age_ready(&mut self) {
+        let at = self.thread();
+        let mut wake = self.run.queue_waits(at);
+        if self.ready_next.is_some() {
+            match self.ready_aged {
+                true => {
+                    if let Some(r) = self.ready_next.take() {
+                        self.run.queue_ready(at, r, true);
+                    }
+                    wake = true;
+                }
+                false => self.ready_aged = true,
+            }
+        }
+        if wake {
+            self.run.open_ready(at);
+        }
     }
 
     /// Puts the stack run kept in `ready_next` on this thread's queue.
@@ -2108,7 +2232,11 @@ impl Effects for Here<'_, '_> {
         if self.run.stopping() {
             return Err("the run stopped before this effect".into());
         }
+        // The effect may block: the ready work on this thread goes to another.
         self.publish_ready();
+        if self.run.tasks > 1 && self.run.has_ready(self.thread()) {
+            self.run.open_ready(self.thread());
+        }
         let id = self.kept_id();
         let (result, ended) = self.run.host(|h| {
             let r = h.effect(&id, name, args);
@@ -2133,12 +2261,8 @@ impl Effects for Here<'_, '_> {
         // chunk of steps, and the task it woke within two: at the first chunk after the
         // wake the task most often is about to wait, and the two go on on one thread.
         self.publish();
-        if self.ready_next.is_some() {
-            if self.ready_aged {
-                self.publish_ready();
-            } else {
-                self.ready_aged = true;
-            }
+        if self.run.tasks > 1 {
+            self.age_ready();
         }
         self.run.take_steps(self.token)
     }
