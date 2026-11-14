@@ -499,7 +499,9 @@ other tasks run and make effects, slow ones too. There are two kinds:
   operation, for a task that waits, or in a waiting effect).
 
 When nothing else could run, as in a program that never spawns, each effect runs on the
-task's own thread. The other effects (`print`, `eprint`, `set_exit_status`,
+task's own thread. Output is not kept back while the program waits for the world: what
+was printed goes out before a waiting effect starts, and before the run sleeps until a
+slow effect ends. The other effects (`print`, `eprint`, `set_exit_status`,
 `program_args`, `env_get`) never wait, and run one at a time. The order in which slow
 effects end is the world's. What stays fixed: each task makes its own effects in its
 order, and a task whose effect ended goes to the end of the queue of ready tasks. With

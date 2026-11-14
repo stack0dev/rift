@@ -1484,6 +1484,8 @@ impl<'h> Run<'h> {
     /// `until_done`, when no thread runs work and no stack run is left: every task the
     /// run spawned ran, or the run stopped.
     pub fn next_work(&self, me: usize, until_done: bool) -> Option<Work> {
+        // Whether this thread flushed the host's output since it last slept.
+        let mut flushed = false;
         loop {
             if let Some(run) = self.take_ready(me) {
                 return Some(Work::Resume(run));
@@ -1526,6 +1528,15 @@ impl<'h> Run<'h> {
                 }
                 p = lock(&self.pool);
             }
+            // About to sleep while effects are in flight: the run may wait for the world
+            // with nothing else to do, so the output tasks wrote goes out first
+            // (`flush_before_sleep`). Once per sleep, then the thread looks again.
+            if !flushed && self.flying.load(Ordering::Relaxed) > 0 {
+                drop(p);
+                self.flush_before_sleep();
+                flushed = true;
+                continue;
+            }
             // Counted before the queues are looked at again, with a fence on both sides:
             // of a thread that puts a stack run on a queue (`push_ready`) and this one,
             // one sees the other.
@@ -1538,9 +1549,30 @@ impl<'h> Run<'h> {
                 || (settled && (until_done || !p.live.is_empty()));
             if !look_again {
                 p = self.work.wait(p).unwrap_or_else(PoisonError::into_inner);
+                flushed = false;
             }
             self.idle.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    /// Writes the host's buffered output, before a thread of the run sleeps while slow
+    /// effects are in flight. Takes the host's lock and no other: the caller holds none.
+    ///
+    /// Why no output stays in the buffer while the run sleeps. Only a thread that runs
+    /// work writes output (an effect of the task it runs), and every thread that stops
+    /// running work goes through `next_work` before it sleeps. A flight starts only on a
+    /// thread that runs work (`Here::in_flight`). So when the run sleeps with an effect in
+    /// flight, take the last thread that went to sleep: every other thread was asleep
+    /// before it looked here, so every line they wrote was in the buffer, behind the
+    /// host's lock, before this thread's flush, and no thread ran work after it to start
+    /// a flight or write a line. That thread saw the flight in flight (a flight that
+    /// started earlier counts in `flying` until its task took its end, which a running
+    /// thread does), so it flushed. A line written after a flush comes from a thread that
+    /// runs work, which looks here again before it sleeps. A failed write is reported by
+    /// the next effect that writes, or by the end of the run.
+    #[cold]
+    fn flush_before_sleep(&self) {
+        let _ = self.host(|h| h.flush());
     }
 
     /// `end_work`, then `next_work`.

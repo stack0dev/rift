@@ -469,14 +469,15 @@ impl<W: Write> LiveHost<W> {
         let Some(&(slow, kind)) = SLOW.iter().find(|&&(s, _)| s == name) else {
             return Begun::Done(self.perform(name, args));
         };
-        if slow == "read_line" {
-            if matches!(self.input, Input::Text(_)) {
-                return Begun::Done(self.perform(name, args));
-            }
-            // The output written before the program reads goes out first, as a prompt.
-            if let Err(e) = self.out.flush() {
-                return Begun::Done(Err(format!("cannot write output: {e}")));
-            }
+        if slow == "read_line" && matches!(self.input, Input::Text(_)) {
+            return Begun::Done(self.perform(name, args));
+        }
+        // The output written before the program waits for the world goes out first: a
+        // prompt before a read, and a log line before a process, which may run long.
+        if kind == Slow::Waits
+            && let Err(e) = self.out.flush()
+        {
+            return Begun::Done(Err(format!("cannot write output: {e}")));
         }
         let reader = match &self.input {
             Input::Reader(r) => Some(Arc::clone(r)),

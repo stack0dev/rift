@@ -993,3 +993,183 @@ effects { io, process }
         }
     }
 }
+
+/// The server of the review of plan 085: the entry reads lines and sends each to a
+/// worker, which prints it. The only output is the worker's.
+const SERVER_LOG: &str = "function worker(c: Channel<Text>) -> I64
+effects { io }
+{
+  var n = 0
+  var going = true
+  while going {
+    match receive<Text>(c) {
+      Some(line) => {
+        n = n + 1
+        print(\"handled \" + text_of_int(n) + \" \" + line)
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<Text>(4)
+  const w = spawn worker(c)
+  var going = true
+  while going {
+    match read_line() {
+      Some(line) => {
+        send<Text>(c, line)
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  close<Text>(c)
+  print(\"end of input, handled \" + text_of_int(wait<I64>(w)))
+}
+";
+
+#[test]
+fn rift_run_writes_a_workers_line_to_a_pipe_before_the_next_input_comes() {
+    use std::io::{BufRead, BufReader};
+    let _s = serial();
+    let dir = TestDir::new("p085-server-log");
+    let src = program(SERVER_LOG).replace("module t", "module srv");
+    std::fs::write(dir.join("srv.rift"), src).unwrap();
+    for mode in ["off", "tir", "typed"] {
+        for tasks in ["1", "8"] {
+            let what = format!("{mode} on {tasks}");
+            let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
+                .args(["run", "srv.rift", "--tasks", tasks])
+                .current_dir(&*dir)
+                .env("RIFT_NATIVE", mode)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut input = child.stdin.take().unwrap();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let (lines, read) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                for line in output.lines() {
+                    if lines.send(line.unwrap()).is_err() {
+                        return;
+                    }
+                }
+            });
+            // The worker's line comes before the next input, not with it: the run writes
+            // its output before it sleeps for the next line. A line that stays in the
+            // buffer would wait for the next input, which this test sends only after it.
+            let mut got = Vec::new();
+            for k in 1..=4 {
+                writeln!(input, "line{k}").unwrap();
+                input.flush().unwrap();
+                match read.recv_timeout(Duration::from_secs(5)) {
+                    Ok(line) => got.push(line),
+                    Err(_) => break,
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            drop(input);
+            if got.len() < 4 {
+                let _ = child.kill();
+            }
+            let out = child.wait_with_output().unwrap();
+            reader.join().unwrap();
+            got.extend(read.try_iter());
+            let expected: Vec<String> = (1..=4)
+                .map(|k| format!("handled {k} line{k}"))
+                .chain(["end of input, handled 4".to_string()])
+                .collect();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(got, expected, "{what}: {stderr}");
+            assert!(out.status.success(), "{what}: {stderr}");
+        }
+    }
+}
+
+/// Output that counts its flushes.
+#[derive(Clone, Default)]
+struct Flushes(std::sync::Arc<Mutex<(Vec<u8>, usize)>>);
+
+impl Write for Flushes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.lock().unwrap().1 += 1;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_run_with_no_slow_effect_flushes_its_output_once_at_its_end() {
+    let _s = serial();
+    // Tasks that print and pass values through a channel, on stack runs and threads that
+    // sleep for work, but make no slow effect: the output is written once, at the end,
+    // as before slow effects overlapped.
+    let src = program(
+        "function say(k: I64, c: Channel<I64>) -> I64
+effects { io }
+{
+  for i in list_range(0, 100) {
+    print(text_of_int(k) + \" \" + text_of_int(i))
+    send<I64>(c, i)
+  }
+  return k
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(1)
+  var ts: List<Task<I64>> = []
+  for k in list_range(0, 8) {
+    ts = list_push<Task<I64>>(ts, spawn say(k, c))
+  }
+  var sum = 0
+  for _ in list_range(0, 800) {
+    match receive<I64>(c) {
+      Some(v) => {
+        sum = sum + v
+      }
+      None => {
+        sum = sum - 1
+      }
+    }
+  }
+  for t in ts {
+    sum = sum + wait<I64>(t)
+  }
+  print(text_of_int(sum))
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let out = Flushes::default();
+            let mut host = LiveHost::new(out.clone(), false);
+            let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+            assert!(r.is_ok(), "{mode:?} on {tasks}");
+            drop(host);
+            let (text, flushes) = &*out.0.lock().unwrap();
+            assert_eq!(text.iter().filter(|&&b| b == b'\n').count(), 801);
+            assert_eq!(
+                *flushes, 1,
+                "{mode:?} on {tasks}: the end of the run flushes once"
+            );
+        }
+    }
+}
