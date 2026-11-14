@@ -1,0 +1,136 @@
+//! Threads for the system calls of slow effects (plan 085).
+//!
+//! A task that makes a slow effect (`host::SLOW`) on a run that can overlap leaves its
+//! thread (`tasks::Here::effect`), and the call goes here: to a thread of this process
+//! that does nothing else, never one of a run's pool, so the `--tasks N` threads stay
+//! free for tasks. The threads belong to the process, not to a run: a call that a stop
+//! left behind (a read of standard input that never returns) keeps its thread and owns
+//! everything it uses, and the run that made it ends without it.
+//!
+//! The threads are made when a call finds none free, kept `KEEP` after their last call
+//! for the next, and at most `MOST` live at once. A call submitted while `MOST` threads
+//! are busy waits on the queue, first in first out, for the first thread that is free.
+
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+/// The most threads for blocking calls that live at once.
+pub const MOST: usize = 64;
+
+/// How long a thread with no call waits for one before it ends.
+pub const KEEP: Duration = Duration::from_secs(1);
+
+/// The name of each thread, which tests count.
+pub const NAME: &str = "rift-effect";
+
+/// The stack of each thread: a call runs a system call and builds its result.
+const STACK: usize = 256 << 10;
+
+/// A call: what a slow effect waits for, and the hand-over of its result.
+pub type Call = Box<dyn FnOnce() + Send>;
+
+struct State {
+    calls: VecDeque<Call>,
+    /// The threads that live.
+    threads: usize,
+    /// Of those, the threads that wait for a call.
+    idle: usize,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    calls: VecDeque::new(),
+    threads: 0,
+    idle: 0,
+});
+
+/// A call came, for a thread that waits.
+static WORK: Condvar = Condvar::new();
+
+/// The most threads that lived at once, and the calls submitted, for tests.
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static SUBMITTED: AtomicU64 = AtomicU64::new(0);
+
+fn lock() -> MutexGuard<'static, State> {
+    STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `call` on a thread for blocking calls: a free one, a new one when none is free
+/// and fewer than `MOST` live, or the first that becomes free. When the system gives no
+/// thread and none lives, the call runs on this thread.
+pub fn submit(call: Call) {
+    SUBMITTED.fetch_add(1, Ordering::Relaxed);
+    let mut s = lock();
+    s.calls.push_back(call);
+    // Each thread that waits takes one call when it is woken.
+    if s.calls.len() <= s.idle {
+        WORK.notify_one();
+        return;
+    }
+    if s.threads == MOST {
+        return;
+    }
+    s.threads += 1;
+    PEAK.fetch_max(s.threads, Ordering::Relaxed);
+    drop(s);
+    let made = std::thread::Builder::new()
+        .name(NAME.into())
+        .stack_size(STACK)
+        .spawn(serve);
+    if made.is_ok() {
+        return;
+    }
+    let mut s = lock();
+    s.threads -= 1;
+    // No thread will take the calls: this one runs them, as a slow effect ran before
+    // there were threads for it.
+    while s.threads == 0
+        && let Some(call) = s.calls.pop_front()
+    {
+        drop(s);
+        call();
+        s = lock();
+    }
+}
+
+/// The loop of a thread for blocking calls: takes calls until none comes for `KEEP`.
+fn serve() {
+    let mut s = lock();
+    loop {
+        if let Some(call) = s.calls.pop_front() {
+            drop(s);
+            // A call hands over its own panics (`tasks::Flight`); one that escapes it
+            // must not end the thread with the count still counting it.
+            let _ = catch_unwind(AssertUnwindSafe(call));
+            s = lock();
+            continue;
+        }
+        s.idle += 1;
+        let (g, waited) = WORK
+            .wait_timeout(s, KEEP)
+            .unwrap_or_else(PoisonError::into_inner);
+        s = g;
+        s.idle -= 1;
+        if waited.timed_out() && s.calls.is_empty() {
+            s.threads -= 1;
+            return;
+        }
+    }
+}
+
+/// How many threads for blocking calls live.
+pub fn threads() -> usize {
+    lock().threads
+}
+
+/// The most threads for blocking calls that lived at once in this process.
+pub fn peak() -> usize {
+    PEAK.load(Ordering::Relaxed)
+}
+
+/// How many calls this process submitted.
+pub fn submitted() -> u64 {
+    SUBMITTED.load(Ordering::Relaxed)
+}

@@ -796,10 +796,16 @@ fn wait_pending(cx: &mut Context, t: &Task) -> Result<(), Stopped> {
 /// Gives back the steps the code took and did not count: it waits, or a run of its own
 /// takes steps for itself. The code loads `x20` from `Context::steps_left` after the call.
 fn give_back_steps(cx: &mut Context) {
-    let unused = cx.steps_left;
+    let unused = unused_steps(&mut cx.steps_left, &mut cx.rust.limit);
     cx.rust.host.give_back(unused);
-    cx.rust.limit -= unused;
-    cx.steps_left = 0;
+}
+
+/// The steps the code took and did not count, `left`, which it keeps no more: the code
+/// stored `x20` in `Context::steps_left` before the call and loads it after.
+fn unused_steps(left: &mut u64, limit: &mut u64) -> u64 {
+    let unused = std::mem::take(left);
+    *limit -= unused;
+    unused
 }
 
 /// Room a stack mapped for a job that a `wait` runs keeps, beyond the code's stack size,
@@ -1065,6 +1071,14 @@ unsafe extern "C" fn rt_const(raw: *mut RawContext, index: u64, out: SlotPtr) ->
 /// runs `vm::call_extern` with the run's workspace and host, and writes the result to
 /// `out`. Returns 0, or 1 when the program stops, after recording the error, or after a
 /// panic.
+///
+/// A slow effect may wait (plan 085), as `rt_wait` does: for a call of a function with
+/// effects the code stores `x20` in `Context::steps_left` before the call and loads it
+/// after, this task gives those steps back, and its stack run is suspended with this
+/// frame and every frame below it until the effect ended (`tasks::Flight`), and resumed
+/// on any thread of the run. The frames hold nothing tied to a thread across the switch
+/// (`tasks::Leave::suspend`), and while the stack run is suspended no code runs on its
+/// stacks, so no one uses the context.
 unsafe extern "C" fn rt_extern(
     raw: *mut RawContext,
     site: u64,
@@ -1089,7 +1103,9 @@ unsafe extern "C" fn rt_extern(
                 *externs[*func as usize].get_or_insert_with(|| vm::resolve_extern(ws, *func));
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
-            let r = vm::call_extern(ws, *func, kind, values, types, &mut *cx.rust.host);
+            let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);
+            let unused = &mut || unused_steps(left, limit);
+            let r = vm::call_extern(ws, *func, kind, values, types, &mut *cx.rust.host, unused);
             values.clear();
             match r {
                 Ok(v) => {
@@ -2106,7 +2122,8 @@ unsafe extern "C" fn rt_captures(
 /// runtime implements: takes the function value at `f` and the `count` arguments from
 /// `args`, runs `vm::call_extern` with no type arguments, and writes the result to
 /// `out`. Returns 0, or 1 when the program stops, after recording the error, or after a
-/// panic.
+/// panic. A slow effect may wait, as in `rt_extern`: the code stores `x20` around every
+/// call.
 unsafe extern "C" fn rt_value_extern(
     raw: *mut RawContext,
     site: u64,
@@ -2131,7 +2148,9 @@ unsafe extern "C" fn rt_value_extern(
             let kind = *externs[func as usize].get_or_insert_with(|| vm::resolve_extern(ws, func));
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
-            let r = vm::call_extern(ws, func, kind, values, &[], &mut *cx.rust.host);
+            let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);
+            let unused = &mut || unused_steps(left, limit);
+            let r = vm::call_extern(ws, func, kind, values, &[], &mut *cx.rust.host, unused);
             values.clear();
             drop(taken);
             match r {
@@ -2644,7 +2663,12 @@ mod tests {
     struct Quiet;
 
     impl Effects for Quiet {
-        fn effect(&mut self, name: &str, _: &[Value]) -> Result<Value, String> {
+        fn effect(
+            &mut self,
+            name: &str,
+            _: &[Value],
+            _: &mut dyn FnMut() -> u64,
+        ) -> Result<Value, String> {
             Err(format!(
                 "this test performs no effect, but `{name}` was called"
             ))

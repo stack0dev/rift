@@ -2332,6 +2332,8 @@ fn run_until_error<'w>(
                             Place::Owned(i) => take(&mut st.owned, ob + i as usize),
                         });
                     }
+                    let counters = &mut env.counters;
+                    let unused = &mut || vm::unused_steps(&mut counters.limit, counters.steps);
                     let r = vm::call_extern(
                         env.ws,
                         site.func,
@@ -2339,7 +2341,10 @@ fn run_until_error<'w>(
                         args,
                         &site.types,
                         &mut *env.host,
+                        unused,
                     );
+                    // A slow effect that waited gave back the steps the task held.
+                    limit = env.counters.limit;
                     args.clear();
                     r
                 };
@@ -2678,7 +2683,11 @@ fn run_until_error<'w>(
                         for &a in &site.args {
                             args.push(take(&mut st.owned, ob + a as usize));
                         }
-                        let r = vm::call_extern(ws, func, kind, args, &[], &mut *env.host);
+                        let counters = &mut env.counters;
+                        let unused = &mut || vm::unused_steps(&mut counters.limit, counters.steps);
+                        let r = vm::call_extern(ws, func, kind, args, &[], &mut *env.host, unused);
+                        // As for a built-in call above.
+                        limit = env.counters.limit;
                         args.clear();
                         let r = check!(r);
                         st.owned[ob + site.dst as usize] = Some(r);

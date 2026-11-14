@@ -70,13 +70,15 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+use crate::blocking;
 use crate::channel::{self, Attempt, Channel, ChannelId, Kind, Op, Turn, Woken};
 use crate::check::SymbolId;
-use crate::host::{Begun, Cancel, Host};
+use crate::host::{Begun, Cancel, Host, Perform};
 use crate::lock::Lock;
 use crate::native::{Stack, switch};
 use crate::span::Span;
@@ -267,8 +269,16 @@ impl std::fmt::Debug for JobCode {
 /// tasks it spawns and waits for.
 pub trait Effects {
     /// Performs one effect of the task that runs. An `Err` stops the program with that
-    /// message.
-    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String>;
+    /// message. A slow effect may suspend the task while it waits for the world
+    /// (`Flight`), in every mode: it first calls `unused`, which gives the steps the task
+    /// took and did not count, as the mode keeps them, and leaves it none, and the task
+    /// holds no steps until it goes on.
+    fn effect(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String>;
 
     /// Whether the run is over: the host can perform no more effects (`Host::ended`), or
     /// the run is stopping. The error that stops a task then stops the run: a task does
@@ -522,6 +532,130 @@ enum Wait {
         kind: Kind,
         turn: Turn,
     },
+    /// A slow effect to end: the stack run is in the flight (`Flight::park`).
+    Effect(Arc<Flight>),
+}
+
+/// A slow effect in flight (plan 085): its system call runs on a thread for blocking calls
+/// (`crate::blocking`) while its task is suspended, and the thread that ends it makes the
+/// task ready, as a channel operation wakes a task.
+///
+/// The state goes `Running`, then `Parked` once the task's stack run is suspended and
+/// parked, then `Ended` when the call ended, or `Abandoned` when the run stopped first; a
+/// call that ends before the park leaves `Ended` for the park to find. Every change is
+/// under `state`. The task takes the end (`take`) under it too, after it was resumed.
+///
+/// The run counts a flight in `Run::running` from its start (`Run::board`, by the thread
+/// that runs the task) until its stack run is on a queue, where that count becomes the
+/// queue's (`Run::deliver`): an effect in flight is work that goes on, so the run does
+/// not settle while one is in flight.
+///
+/// Why the thread that ends the call never reaches a run that is gone: it reaches the run
+/// (`run`) only in the state `Parked`, while it holds `state`. In that state the task's
+/// stack run lives and waits for the call, so the run lives; and the task, once resumed,
+/// takes `state` before it goes on, so the run lives until the thread let `state` go. In
+/// every other state the thread only stores the end or drops it.
+pub struct Flight {
+    state: Mutex<FlightState>,
+    /// A stop of the run kills the child process the call runs (`Run::abandon`).
+    cancel: Cancel,
+    /// The run of the task. Read only in `Parked` (see above), and only for its queues and
+    /// its pool's wakeup (`Run::deliver`), which do not touch the host.
+    run: NonNull<Run<'static>>,
+    /// The flight's place in `Run::flights`, read and written under its lock.
+    slot: AtomicUsize,
+}
+
+// SAFETY: `run` is read only as the comment of `Flight` says, by one thread at a time
+// under `state`; everything else is behind locks or atomics and `Send`.
+unsafe impl Send for Flight {}
+// SAFETY: as for `Send`: every shared access goes through `state`, `cancel`'s lock, or
+// `slot`.
+unsafe impl Sync for Flight {}
+
+enum FlightState {
+    /// The call runs, and the task is not parked yet.
+    Running,
+    /// The call runs, and the task's stack run `run` is parked here, for thread `at`'s
+    /// queue.
+    Parked { run: RunPtr, at: usize },
+    /// The call ended, with its result or its panic.
+    Ended(std::thread::Result<Result<Value, String>>),
+    /// The run stopped before the call ended: its end is dropped.
+    Abandoned,
+    /// The task took the end.
+    Taken,
+}
+
+impl Flight {
+    /// Runs `perform`, the call of the flight, on this thread for blocking calls, and makes
+    /// the task ready when it is parked.
+    fn perform(&self, perform: Perform) {
+        let ended = catch_unwind(AssertUnwindSafe(|| perform.run(&self.cancel)));
+        let mut s = lock(&self.state);
+        match std::mem::replace(&mut *s, FlightState::Taken) {
+            FlightState::Running => *s = FlightState::Ended(ended),
+            FlightState::Parked { run, at } => {
+                *s = FlightState::Ended(ended);
+                // SAFETY: the state was `Parked` and this thread holds `state`, so the run
+                // lives (see `Flight`).
+                unsafe { self.run.as_ref() }.deliver(at, run);
+            }
+            FlightState::Abandoned => {
+                *s = FlightState::Abandoned;
+                drop(s);
+                drop(ended);
+            }
+            FlightState::Ended(_) | FlightState::Taken => {
+                unreachable!("only the call of a flight ends it")
+            }
+        }
+    }
+
+    /// Parks `run`, the task's stack run, which was just suspended, for thread `at`'s
+    /// queue. `Err` with the stack run when the call ended or the run stopped already: it
+    /// goes on a queue at once.
+    fn park(&self, run: RunPtr, at: usize) -> Result<(), RunPtr> {
+        let mut s = lock(&self.state);
+        match &*s {
+            FlightState::Running => {
+                *s = FlightState::Parked { run, at };
+                Ok(())
+            }
+            FlightState::Ended(_) | FlightState::Abandoned => Err(run),
+            FlightState::Parked { .. } | FlightState::Taken => {
+                unreachable!("a flight's task is parked once")
+            }
+        }
+    }
+
+    /// The run stops: kills the call's child process, and when the task is parked, gives
+    /// its stack run back to be made ready.
+    fn abandon(&self) -> Option<(RunPtr, usize)> {
+        self.cancel.stop();
+        let mut s = lock(&self.state);
+        match std::mem::replace(&mut *s, FlightState::Abandoned) {
+            FlightState::Running => None,
+            FlightState::Parked { run, at } => Some((run, at)),
+            // The task takes the end that came first.
+            ended @ FlightState::Ended(_) => {
+                *s = ended;
+                None
+            }
+            FlightState::Abandoned => None,
+            FlightState::Taken => unreachable!("a flight is in the run's list until taken"),
+        }
+    }
+
+    /// The end of the call, for the task that was resumed: `None` when the run stopped
+    /// before it.
+    fn take(&self) -> Option<std::thread::Result<Result<Value, String>>> {
+        match std::mem::replace(&mut *lock(&self.state), FlightState::Taken) {
+            FlightState::Ended(ended) => Some(ended),
+            FlightState::Abandoned => None,
+            _ => unreachable!("a flight's task is resumed when the call ended or the run stopped"),
+        }
+    }
 }
 
 /// ThreadSanitizer keeps a call stack for each thread, and does not know that a thread
@@ -755,8 +889,13 @@ impl Leave {
         // body; in `tir` mode, `Here::wait_running`, the loop of `tir::run` with its
         // `State` and `Env`, `Interpreter::call`, and `Machine::typed_call` down to the
         // body; in `off` mode, `Here::wait_running`, `Machine::wait_pending`,
-        // `run_until_error`, `interpret`, and `Machine::run` down to the body), and why
-        // none is tied to this thread:
+        // `run_until_error`, `interpret`, and `Machine::run` down to the body; for a slow
+        // effect, `Here::in_flight` and `Here::effect` with the effect's arguments and
+        // the closure `unused`, which borrow the caller's frames, `vm::call_extern`,
+        // and then `rt_extern` or `rt_value_extern` with the closure of `with_context`
+        // in typed mode, the loop of `tir::run` in `tir` mode, or
+        // `Machine::call_builtin` or `Machine::call_value` in `off` mode, down to the
+        // body as above), and why none is tied to this thread:
         //
         // - `&Run`, `&Workspace`, `&Tables`, and `&EntryCode` name data that outlives the
         //   pool and that threads share (`Sync`); `Run` takes its locks only inside its
@@ -887,6 +1026,9 @@ pub struct Run<'h> {
     /// On one thread, after `switched`: the stack run that runs the queue while the home
     /// run is suspended, or null.
     scheduler: AtomicPtr<StackRun>,
+    /// The slow effects in flight (`Flight`), from their start until their task took
+    /// their end, for a stop to abandon.
+    flights: Mutex<Vec<Arc<Flight>>>,
 }
 
 /// Sends a thread back to a stack run it took from the queue, or starts one.
@@ -955,6 +1097,7 @@ impl<'h> Run<'h> {
             switched: AtomicBool::new(false),
             alone: AtomicBool::new(tasks == 1),
             scheduler: AtomicPtr::new(std::ptr::null_mut()),
+            flights: Mutex::new(Vec::new()),
         }
     }
 
@@ -1209,6 +1352,7 @@ impl<'h> Run<'h> {
             return;
         }
         self.stopping.store(true, Ordering::Release);
+        self.abandon_flights();
         // Each lock is taken before its condition is told, so a thread that saw the run
         // not stopping and is about to wait is woken.
         {
@@ -1245,6 +1389,10 @@ impl<'h> Run<'h> {
                     if chan.remove(run.cast()) {
                         woken.push(run);
                     }
+                }
+                // A flight counts in `running` until its stack run is on a queue.
+                Some(Wait::Effect(_)) => {
+                    unreachable!("a stack run in a slow effect lives when the run settled")
                 }
                 None => unreachable!("a stack run that lives when the run settled waits"),
             }
@@ -1556,9 +1704,79 @@ impl<'h> Run<'h> {
                 kind,
                 turn,
             } => unsafe { chan.park(r.cast(), kind, turn) },
+            Wait::Effect(flight) => {
+                let flight = Arc::clone(flight);
+                if let Err(run) = flight.park(run, me) {
+                    // The flight's count goes to the queue.
+                    self.deliver(me, run);
+                }
+                return;
+            }
         };
         if !linked {
             self.push_ready(me, run);
+        }
+    }
+
+    /// Whether a slow effect of a task on a stack run leaves its thread while it waits
+    /// (`Here::effect`): once another task can run meanwhile. On one thread that is from
+    /// the first wait on (`switched`), so the one-thread order of a run in which no task
+    /// waited stays the order the program fixes; on more, from the first `spawn` on
+    /// (`started`), so a program that never spawns makes its effects on its own thread.
+    fn overlaps(&self) -> bool {
+        self.switched() || self.started()
+    }
+
+    /// Starts `flight`, counted in `running` (see `Flight`), unless the run is stopping.
+    /// Called by a thread that runs work, which counts in `running` itself meanwhile.
+    fn board(&self, flight: &Arc<Flight>) -> bool {
+        let mut all = lock(&self.flights);
+        // Read under the list's lock, which `stop_by` takes after it set the flag: a
+        // flight in the list is abandoned, one not put in it sees the flag.
+        if self.stopping() {
+            return false;
+        }
+        flight.slot.store(all.len(), Ordering::Relaxed);
+        all.push(Arc::clone(flight));
+        self.running.fetch_add(1, Ordering::AcqRel);
+        true
+    }
+
+    /// Takes `flight`, whose task took its end, out of the list.
+    fn unboard(&self, flight: &Flight) {
+        let mut all = lock(&self.flights);
+        let i = flight.slot.load(Ordering::Relaxed);
+        debug_assert!(std::ptr::eq(&*all[i], flight));
+        all.swap_remove(i);
+        if let Some(moved) = all.get(i) {
+            moved.slot.store(i, Ordering::Relaxed);
+        }
+    }
+
+    /// The run stops: each slow effect in flight is abandoned, and a task parked in one is
+    /// made ready, to leave through its stop path. Its call may go on; it owns what it
+    /// uses, and drops its end.
+    fn abandon_flights(&self) {
+        let all = lock(&self.flights);
+        for flight in all.iter() {
+            if let Some((run, at)) = flight.abandon() {
+                self.deliver(at, run);
+            }
+        }
+    }
+
+    /// Puts `run`, the stack run of a task whose slow effect ended or was abandoned, on
+    /// the queue of thread `at`, where the flight's count in `running` becomes the queue's,
+    /// and wakes a thread that sleeps for work when none looks for it. The thread that
+    /// calls it may be a thread for blocking calls, which runs no work, so it wakes one
+    /// on every thread count.
+    fn deliver(&self, at: usize, run: RunPtr) {
+        self.queues[at].push(run);
+        // As in `push_ready`.
+        fence(Ordering::SeqCst);
+        if self.spinning.load(Ordering::SeqCst) == 0 && self.idle.load(Ordering::SeqCst) > 0 {
+            let _p = lock(&self.pool);
+            self.work.notify_one();
         }
     }
 
@@ -1798,6 +2016,12 @@ impl Drop for Run<'_> {
                     .all(|q| q.len.load(Ordering::Relaxed) == 0)
                 && self.scheduler.get_mut().is_null(),
             "a stack run outlived its run"
+        );
+        debug_assert!(
+            (self.flights.get_mut())
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_empty(),
+            "a slow effect outlived its run's list"
         );
         for run in std::mem::take(&mut p.spares) {
             // SAFETY: a spare finished its last body, and the pool alone held it.
@@ -2103,8 +2327,55 @@ impl Drop for Here<'_, '_> {
     }
 }
 
+impl Here<'_, '_> {
+    /// Runs `perform`, the call of a slow effect, on a thread for blocking calls while
+    /// this task's stack run `leave` is suspended (`Flight`). This task holds no steps
+    /// meanwhile: `unused` gives back the ones it did not count. `None` when the run
+    /// stopped first: the call's end is dropped.
+    fn in_flight(
+        &mut self,
+        leave: Leave,
+        perform: Perform,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Option<Result<Value, String>> {
+        let flight = Arc::new(Flight {
+            state: Mutex::new(FlightState::Running),
+            cancel: Cancel::default(),
+            run: NonNull::from(self.run).cast(),
+            slot: AtomicUsize::new(0),
+        });
+        if !self.run.board(&flight) {
+            return None;
+        }
+        // As `wait_running`: a task that waits holds no steps.
+        self.run.give_back(unused());
+        self.publish();
+        self.run.release();
+        let call = Arc::clone(&flight);
+        blocking::submit(Box::new(move || call.perform(perform)));
+        // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
+        // comment in `Leave::suspend` for what is live across the switch. A thread
+        // resumed `leave` before: the run overlaps (`Run::overlaps`).
+        let suspended = unsafe { self.suspend(leave, Wait::Effect(Arc::clone(&flight))) };
+        debug_assert!(suspended.is_ok(), "a stack run that was resumed suspends");
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        let ended = flight.take();
+        self.run.unboard(&flight);
+        match ended? {
+            Ok(result) => Some(result),
+            // The call panicked: the panic is this task's, as if the call ran here.
+            Err(payload) => resume_unwind(payload),
+        }
+    }
+}
+
 impl Effects for Here<'_, '_> {
-    fn effect(&mut self, name: &str, args: &[Value]) -> Result<Value, String> {
+    fn effect(
+        &mut self,
+        name: &str,
+        args: &[Value],
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
         if self.run.stopping() {
             return Err("the run stopped before this effect".into());
         }
@@ -2121,8 +2392,15 @@ impl Effects for Here<'_, '_> {
             Begun::Done(result) => return result,
             Begun::Perform(p) => p,
         };
-        // Without the host: other tasks make effects meanwhile.
-        let result = perform.run(&Cancel::default());
+        // Without the host: other tasks make effects meanwhile. A task on a stack run
+        // leaves its thread too, once another task can run (`Run::overlaps`).
+        let result = match self.leave {
+            Some(leave) if self.run.overlaps() => match self.in_flight(leave, perform, unused) {
+                Some(result) => result,
+                None => return Err("the run stopped while the task waited for an effect".into()),
+            },
+            _ => perform.run(&Cancel::default()),
+        };
         let ended = self.run.host(|h| {
             h.end(&id, name, args, &result);
             h.ended()

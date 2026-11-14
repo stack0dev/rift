@@ -20,8 +20,12 @@ use std::time::{Duration, Instant};
 
 use common::TestDir;
 use common::modes::*;
-use rift::host::{LiveHost, ReplayHost, Trace, read_trace, write_trace};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use rift::host::{Begun, Host, LiveHost, ReplayHost, Trace, read_trace, write_trace};
 use rift::store::Workspace;
+use rift::tasks::TaskId;
+use rift::value::Value;
 use rift::vm::{self, Limits, Native, Trap};
 
 const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
@@ -49,6 +53,82 @@ fn pipe() -> (File, File) {
     assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe failed");
     // SAFETY: each descriptor is new and owned by nothing else.
     unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) }
+}
+
+unsafe extern "C" {
+    /// This task's port.
+    static mach_task_self_: libc::mach_port_t;
+    /// Gives up a right to a Mach port: here, to a thread `task_threads` named.
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
+}
+
+/// How many threads named `name` the process has: `rift-task` for a run's pool,
+/// `rift::blocking::NAME` for blocking calls.
+fn threads(name: &str) -> i32 {
+    // SAFETY: the system sets this task's port before `main` and never changes it.
+    let task = unsafe { mach_task_self_ };
+    let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+    let mut count: libc::mach_msg_type_number_t = 0;
+    // SAFETY: `task_threads` fills `list` with `count` thread ports of this task, in
+    // memory it allocated, which is given back below.
+    let kr = unsafe { libc::task_threads(task, &mut list, &mut count) };
+    assert_eq!(kr, libc::KERN_SUCCESS, "task_threads failed");
+    let mut named = 0;
+    for i in 0..count as usize {
+        // SAFETY: `list` holds `count` ports.
+        let thread = unsafe { *list.add(i) };
+        // SAFETY: `thread_extended_info` is a C struct of integers and bytes, for which all
+        // zeros is a value; `thread_info` fills at most `n` of its words.
+        let mut info: libc::thread_extended_info = unsafe { std::mem::zeroed() };
+        let mut n = libc::THREAD_EXTENDED_INFO_COUNT;
+        let kr = unsafe {
+            libc::thread_info(
+                thread,
+                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
+                (&mut info as *mut libc::thread_extended_info).cast(),
+                &mut n,
+            )
+        };
+        // SAFETY: the name is a C string within its array, which `zeroed` ends with 0.
+        let shown = unsafe { std::ffi::CStr::from_ptr(info.pth_name.as_ptr()) };
+        if kr == libc::KERN_SUCCESS && shown.to_bytes() == name.as_bytes() {
+            named += 1;
+        }
+        // SAFETY: the port is one `task_threads` gave this task a right to.
+        unsafe { mach_port_deallocate(task, thread) };
+    }
+    let bytes = count as usize * std::mem::size_of::<libc::thread_act_t>();
+    // SAFETY: `list` is the memory `task_threads` allocated, of `bytes` bytes.
+    unsafe { libc::vm_deallocate(task, list as libc::vm_address_t, bytes) };
+    named
+}
+
+/// Checks that the process has no more threads named `name` than `before`, waiting up to
+/// 20 seconds for threads that ended to leave the system's list.
+fn no_thread_left(name: &str, before: i32, what: &str) {
+    for _ in 0..2000 {
+        if threads(name) <= before {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "{what}: {} threads named {name} remain of {before}",
+        threads(name)
+    );
+}
+
+/// Checks that every stack the process mapped is unmapped but for the spares this thread
+/// keeps.
+fn every_stack_unmapped(what: &str) {
+    let live = || rift::native::Stack::mapped() - rift::native::Stack::unmapped();
+    for _ in 0..2000 {
+        if live() == rift::native::spare_stacks() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{what}: {} stacks mapped", live());
 }
 
 /// How many descriptors the process has open.
@@ -143,7 +223,6 @@ fn late(line: &'static str, delay: Duration) -> impl FnOnce(File) + Send {
 }
 
 #[test]
-#[ignore = "a slow effect holds the host and its thread until plan 085 step 3"]
 fn a_task_that_waits_for_a_line_lets_four_tasks_print_and_finish_first() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(READER))]);
@@ -272,7 +351,6 @@ fn every_result(out: &str, n: i64) -> bool {
 }
 
 #[test]
-#[ignore = "a slow effect holds the host and its thread until plan 085 step 3"]
 fn eight_tasks_that_each_run_a_process_of_three_tenths_of_a_second_end_in_under_six_tenths() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &processes(8, "sleep", "[\"0.3\"]"))]);
@@ -289,21 +367,78 @@ fn eight_tasks_that_each_run_a_process_of_three_tenths_of_a_second_end_in_under_
 }
 
 #[test]
-fn two_hundred_tasks_that_each_run_a_process_get_every_result_and_leave_no_descriptor() {
+fn two_hundred_tasks_that_each_run_a_process_get_every_result_and_leave_no_thread_or_descriptor() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &processes(200, "true", "[]"))]);
     for mode in MODES {
         for tasks in TASKS {
-            let before = descriptors();
+            let what = format!("{mode:?} on {tasks}");
+            let (pool, before) = (threads("rift-task"), descriptors());
+            let submitted = rift::blocking::submitted();
             let (out, _, _) = record(&ws, mode, tasks);
-            assert!(every_result(&out, 200), "{mode:?} on {tasks}: {out}");
-            assert_eq!(descriptors(), before, "{mode:?} on {tasks}");
+            assert!(every_result(&out, 200), "{what}: {out}");
+            // Each process ran on a thread for blocking calls, at most `MOST` at once.
+            assert_eq!(rift::blocking::submitted() - submitted, 200, "{what}");
+            assert!(rift::blocking::peak() <= rift::blocking::MOST, "{what}");
+            assert_eq!(descriptors(), before, "{what}");
+            no_thread_left("rift-task", pool, &what);
+            // The threads for blocking calls end `KEEP` after their last call.
+            no_thread_left(rift::blocking::NAME, 0, &what);
+            assert_eq!(rift::blocking::threads(), 0, "{what}");
+        }
+    }
+}
+
+/// A program with no `spawn` that reads `n` files.
+fn reads(dir: &std::path::Path, n: usize) -> String {
+    program(&format!(
+        "function main() -> Unit
+effects {{ io, fs }}
+{{
+  var total = 0
+  for k in list_range(0, {n}) {{
+    match file_read(\"{}/f\" + text_of_int(k % 10)) {{
+      Ok(t) => {{
+        total = total + text_length(t)
+      }}
+      Err(e) => {{
+        print(e)
+      }}
+    }}
+  }}
+  print(text_of_int(total))
+}}
+",
+        dir.display()
+    ))
+}
+
+#[test]
+fn a_program_with_no_spawn_reads_a_thousand_files_on_its_own_thread() {
+    let _s = serial();
+    let files: Vec<(String, String)> = (0..10).map(|k| (format!("f{k}"), "abc".into())).collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let dir = TestDir::with_files("p085-reads", &files);
+    let ws = workspace(&[("t.rift", &reads(&dir, 1000))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let submitted = rift::blocking::submitted();
+            let (out, _, _) = record(&ws, mode, tasks);
+            assert_eq!(out, "3000\n", "{mode:?} on {tasks}");
+            // Nothing else could run: no read went to a thread for blocking calls.
+            assert_eq!(
+                rift::blocking::submitted(),
+                submitted,
+                "{mode:?} on {tasks}"
+            );
         }
     }
 }
 
 #[test]
-#[ignore = "a slow effect holds the host and its thread until plan 085 step 3"]
 fn fifty_recordings_of_a_line_read_late_and_of_eight_processes_replay_byte_equal() {
     let _s = serial();
     let reader = workspace(&[("t.rift", &program(READER))]);
@@ -399,7 +534,15 @@ fn a_task_that_waits_for_a_line_keeps_a_run_whose_other_tasks_wait_going_until_t
             assert!(start.elapsed() >= Duration::from_millis(300), "{what}");
             let trap = r.expect_err("every task waits once the input ended");
             assert_eq!(trap.message, "every task is waiting", "{what}");
-            assert_eq!(trap.waiting.len(), 2, "{what}: {:?}", trap.waiting);
+            // The two waiters wait, and `main` too when it waits for one that runs on
+            // another thread; the reader, task 1, ended.
+            let waiting: Vec<String> = trap.waiting.iter().map(|w| w.task.to_string()).collect();
+            assert!(
+                waiting.contains(&"2".to_string())
+                    && waiting.contains(&"3".to_string())
+                    && !waiting.contains(&"1".to_string()),
+                "{what}: {waiting:?}"
+            );
         }
     }
 }
@@ -460,7 +603,6 @@ fn gone(pid: &std::path::Path, what: &str) {
 }
 
 #[test]
-#[ignore = "a slow effect holds the host and its thread until plan 085 step 3"]
 fn the_step_limit_while_a_process_of_thirty_seconds_runs_ends_the_run_at_once_and_kills_it() {
     let _s = serial();
     let dir = TestDir::new("p085-step-limit");
@@ -470,6 +612,7 @@ fn the_step_limit_while_a_process_of_thirty_seconds_runs_ends_the_run_at_once_an
             let pid = dir.join(format!("{mode:?}-{tasks}"));
             let src = sleeper(pid.to_str().unwrap(), "print(text_of_int(spin()))");
             let ws = workspace(&[("t.rift", &src)]);
+            let pool = threads("rift-task");
             let start = Instant::now();
             let (o, _) = run_entry_tasks(
                 &ws,
@@ -486,6 +629,60 @@ fn the_step_limit_while_a_process_of_thirty_seconds_runs_ends_the_run_at_once_an
                 start.elapsed()
             );
             gone(&pid, &what);
+            no_thread_left("rift-task", pool, &what);
+            every_stack_unmapped(&what);
+        }
+    }
+}
+
+/// A host that performs effects as `LiveHost` does, and panics at `print("boom")`.
+struct PanicsAtBoom<'a>(LiveHost<&'a mut Vec<u8>>);
+
+impl Host for PanicsAtBoom<'_> {
+    fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
+        self.0.effect(task, name, args)
+    }
+
+    fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
+        if name == "print" && args[0].as_text() == "boom" {
+            panic!("boom");
+        }
+        self.0.begin(task, name, args)
+    }
+
+    fn end(&mut self, task: &TaskId, name: &str, args: &[Value], result: &Result<Value, String>) {
+        self.0.end(task, name, args, result)
+    }
+}
+
+#[test]
+fn a_panic_while_a_process_of_thirty_seconds_runs_reaches_the_caller_at_once_and_kills_it() {
+    let _s = serial();
+    let dir = TestDir::new("p085-panic");
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let pid = dir.join(format!("{mode:?}-{tasks}"));
+            let src = sleeper(pid.to_str().unwrap(), "print(\"boom\")");
+            let ws = workspace(&[("t.rift", &src)]);
+            let main = vm::find_entry(&ws, None).unwrap();
+            let pool = threads("rift-task");
+            let start = Instant::now();
+            let mut out = Vec::new();
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                let mut host = PanicsAtBoom(LiveHost::new(&mut out, false));
+                vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+            }));
+            let payload = r.expect_err("the run panics");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"boom"), "{what}");
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{what}: {:?}",
+                start.elapsed()
+            );
+            gone(&pid, &what);
+            no_thread_left("rift-task", pool, &what);
+            every_stack_unmapped(&what);
         }
     }
 }

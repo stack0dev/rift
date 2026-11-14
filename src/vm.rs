@@ -764,7 +764,8 @@ pub(crate) fn resolve_extern(ws: &Workspace, func: SymbolId) -> Extern {
 /// `args` holds the arguments; the call may take them, and the caller clears it after.
 /// The bytecode's `CallExtern`, a call of a prelude function as a function value, and
 /// a call of a function with effects in the typed interpreter and in machine code run
-/// here.
+/// here. `unused` gives back the steps the task took and did not count, for a slow
+/// effect that suspends the task (`Effects::effect`).
 pub(crate) fn call_extern(
     ws: &Workspace,
     func: SymbolId,
@@ -772,6 +773,7 @@ pub(crate) fn call_extern(
     args: &mut [Value],
     types: &[Ty],
     host: &mut dyn Effects,
+    unused: &mut dyn FnMut() -> u64,
 ) -> Result<Value, String> {
     let name = || ws.headers[func as usize].as_ref().map_or("?", |h| &*h.name);
     match kind {
@@ -783,7 +785,7 @@ pub(crate) fn call_extern(
             };
             // A replay trace can hold anything, so check the value before the program
             // uses it.
-            let v = host.effect(name(), args)?;
+            let v = host.effect(name(), args, unused)?;
             if !has_type(ws, &v, &sig.ret, 0) {
                 return Err(format!(
                     "effect `{}` returned a value that does not have its return type",
@@ -793,6 +795,14 @@ pub(crate) fn call_extern(
             Ok(v)
         }
     }
+}
+
+/// The steps a task took to `limit` and did not count, past the `steps` it counted, for
+/// `call_extern`'s `unused`: the task keeps none of them (`limit` falls to `steps`).
+pub(crate) fn unused_steps(limit: &mut u64, steps: u64) -> u64 {
+    let n = limit.saturating_sub(steps);
+    *limit -= n;
+    n
 }
 
 /// The arguments of a built-in call, each at its parameter's position: a value the call
@@ -3204,7 +3214,9 @@ impl<'w, 'h> Machine<'w, 'h> {
                 self.cur.top = at;
                 let ws = self.ws;
                 let mut args = std::mem::take(&mut self.scratch);
-                let r = call_extern(ws, func, kind, &mut args, &[], &mut *self.host);
+                let (limit, steps) = (&mut self.limit, self.steps);
+                let unused = &mut || unused_steps(limit, steps);
+                let r = call_extern(ws, func, kind, &mut args, &[], &mut *self.host, unused);
                 self.scratch = args;
                 self.scratch.clear();
                 self.push(r?);
@@ -3351,9 +3363,13 @@ impl<'w, 'h> Machine<'w, 'h> {
             .map_or(&[][..], |t| t);
         let ws = self.ws;
         let mut args = std::mem::take(&mut self.scratch);
+        let (limit, steps) = (&mut self.limit, self.steps);
+        let unused = &mut || unused_steps(limit, steps);
         let r = match kind {
-            Extern::Effect => call_extern(ws, func, kind, &mut args, types, &mut *self.host),
-            _ => call_extern(ws, func, kind, &mut args, types, &mut *self.host),
+            Extern::Effect => {
+                call_extern(ws, func, kind, &mut args, types, &mut *self.host, unused)
+            }
+            _ => call_extern(ws, func, kind, &mut args, types, &mut *self.host, unused),
         };
         self.scratch = args;
         self.scratch.clear();

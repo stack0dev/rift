@@ -2026,13 +2026,19 @@ impl<'g> FnGen<'g> {
                 out,
                 back,
             } => {
+                // The target may be a slow effect, which gives back the steps left, as
+                // in `call_extern`.
+                self.a.str_x(STEPS, CONTEXT, STEPS_LEFT);
                 self.a.mov(X(0), CONTEXT);
                 self.a.mov_imm(X(1), site);
                 self.address(X(2), f);
                 self.address(X(3), self.frame.region);
                 self.a.mov_imm(X(4), count);
                 self.address(X(5), out);
-                self.call_status(typed_rt::value_extern_address());
+                self.call_runtime_status(typed_rt::value_extern_address());
+                self.a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+                let stopped = self.stopped();
+                self.a.cbnz(X(0), stopped);
                 self.a.b(back);
                 return;
             }
@@ -2343,7 +2349,8 @@ impl<'g> FnGen<'g> {
                 let site = self.site(span, kind);
                 match builtin.and_then(typed_rt::entry) {
                     Some(entry) => self.call_entry(site, entry, args, out()),
-                    None => self.call_extern(site, args, *borrows, out()),
+                    // A call without a built-in is a function with effects.
+                    None => self.call_extern(site, args, *borrows, out(), builtin.is_none()),
                 }
             }
             Op::MakeList { items } => {
@@ -3527,20 +3534,30 @@ impl<'g> FnGen<'g> {
     /// The arguments at the positions of `lent`, which the built-in only reads, are copied
     /// to the area, and `rt_extern` gives the copies up. A result the form holds as a
     /// number comes back as a `Value` in the area's first slot, which the call has
-    /// emptied, and is unboxed from there.
-    fn call_extern(&mut self, site: u64, args: &[Val], lent: Borrows, v: Val) {
+    /// emptied, and is unboxed from there. A call of a function with `effects` may wait
+    /// in a slow effect, which gives back the steps left, as `wait` does: `x20` goes to
+    /// the context around the call.
+    fn call_extern(&mut self, site: u64, args: &[Val], lent: Borrows, v: Val, effects: bool) {
         self.fill_area_lent(args, lent);
         let kind = self.f.kind(v);
         let to = match kind {
             Kind::Value => self.owned(v),
             _ => self.frame.slot(0),
         };
+        if effects {
+            self.a.str_x(STEPS, CONTEXT, STEPS_LEFT);
+        }
         self.a.mov(X(0), CONTEXT);
         self.a.mov_imm(X(1), site);
         self.address(X(2), self.frame.region);
         self.a.mov_imm(X(3), args.len() as u64);
         self.address(X(4), to);
-        self.call_status(typed_rt::extern_address());
+        self.call_runtime_status(typed_rt::extern_address());
+        if effects {
+            self.a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+        }
+        let stopped = self.stopped();
+        self.a.cbnz(X(0), stopped);
         if kind != Kind::Value {
             self.unbox_value(to, v, kind);
         }
