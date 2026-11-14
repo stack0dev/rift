@@ -24,13 +24,15 @@ use std::ops::Deref;
 /// The low bits of a handle's word that hold its kind.
 const MASK: usize = 0b111;
 
-pub const KIND_TASK: usize = 0;
-pub const KIND_CHANNEL: usize = 1;
+/// A channel is kind 0, so the word of a handle of the most frequent operations (`send`,
+/// `receive`) is its pointer as it is.
+pub const KIND_CHANNEL: usize = 0;
+pub const KIND_TASK: usize = 1;
 pub const KIND_SOCKET: usize = 2;
 
 const _: () = {
     assert!(KIND_TASK != KIND_CHANNEL && KIND_CHANNEL != KIND_SOCKET && KIND_TASK != KIND_SOCKET);
-    assert!(KIND_CHANNEL <= MASK && KIND_SOCKET <= MASK);
+    assert!(KIND_TASK <= MASK && KIND_SOCKET <= MASK);
     assert!(<Task as Opaque>::KIND == KIND_TASK);
     assert!(<Channel as Opaque>::KIND == KIND_CHANNEL);
     assert!(<Socket as Opaque>::KIND == KIND_SOCKET);
