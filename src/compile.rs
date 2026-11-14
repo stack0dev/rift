@@ -1537,6 +1537,27 @@ impl<'a> Gen<'a> {
     }
 
     /// Like `match_stmt`, but each arm leaves its value on the stack.
+    /// A value block: its statements, then its value, or `()` after a last statement.
+    /// Out of line, so that the frame of `expr` stays as it was.
+    #[inline(never)]
+    fn value_block(&mut self, b: &'a Block, value: Option<ExprId>, span: Span) {
+        let mark = self.scope.len();
+        self.value_blocks += 1;
+        for s in &b.stmts {
+            self.stmt(s);
+        }
+        self.value_blocks -= 1;
+        match value {
+            Some(v) => self.expr(v),
+            // After a block that returns, this is never reached.
+            None => {
+                self.emit(Op::Unit, span);
+            }
+        }
+        let end = Span::new(b.span.end.saturating_sub(1) as usize, b.span.end as usize);
+        self.end_scope(mark, end);
+    }
+
     fn match_expr(&mut self, scrut: ExprId, arms: &'a [(Pattern, ExprId)], span: Span) {
         let outer = self.scope.len();
         self.expr(scrut);
@@ -1804,23 +1825,7 @@ impl<'a> Gen<'a> {
                 self.emit(Op::MakeRecord(*total), span);
             }
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, span),
-            ExprKind::Block(b, value) => {
-                let mark = self.scope.len();
-                self.value_blocks += 1;
-                for s in &b.stmts {
-                    self.stmt(s);
-                }
-                self.value_blocks -= 1;
-                match value {
-                    Some(v) => self.expr(*v),
-                    // After a block that returns, this is never reached.
-                    None => {
-                        self.emit(Op::Unit, span);
-                    }
-                }
-                let end = Span::new(b.span.end.saturating_sub(1) as usize, b.span.end as usize);
-                self.end_scope(mark, end);
-            }
+            ExprKind::Block(b, value) => self.value_block(b, *value, span),
             ExprKind::If(c, a, b) => {
                 let to_else = self.branch_unless(*c, span);
                 self.expr(*a);

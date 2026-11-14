@@ -2328,15 +2328,7 @@ impl<'a> BodyCk<'a> {
                 args,
             } => self.call(id, e.span, *callee, targs, args, expected),
             ExprKind::Record { ty, base, fields } => self.record(id, e.span, ty, *base, fields),
-            ExprKind::If(c, a, b) => {
-                self.expect_expr(*c, &Ty::Bool);
-                // With an expected type, both branches fit it; a function value with
-                // fewer effects may appear in either branch.
-                let mut types = Arms::new(expected);
-                self.arm(&mut types, *a);
-                self.arm(&mut types, *b);
-                self.arms_type(types, "branch", e.span)
-            }
+            ExprKind::If(c, a, b) => self.if_value(*c, *a, *b, e.span, expected),
             ExprKind::Lambda(l) => self.lambda(id, l),
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, e.span, expected),
             ExprKind::Block(b, value) => self.value_block(id, b, *value, expected),
@@ -3341,6 +3333,30 @@ impl<'a> BodyCk<'a> {
         t
     }
 
+    /// The errors and the lint of `l == r` or `l != r`, whose sides have types `lt` and
+    /// `rt`. Out of line, so that the frame of `binary`, which nests as deep as the
+    /// expression, stays small.
+    #[inline(never)]
+    fn equality(&mut self, lt: &Ty, rt: &Ty, span: Span, op: BinOp, l: ExprId, r: ExprId) {
+        let sym = op.symbol();
+        if let Some(why) = self.no_equality(lt) {
+            let msg = format!(
+                "values of type `{}` cannot be compared with `{sym}`",
+                self.show(lt)
+            );
+            self.err(Diag::error("TYP008", msg, span).note(why.note()));
+        } else if !compatible(lt, rt) {
+            let msg = format!(
+                "cannot compare `{}` with `{}`",
+                self.show(lt),
+                self.show(rt)
+            );
+            self.err(Diag::error("TYP008", msg, span));
+        } else {
+            self.lint_bool_compare(span, op, l, r);
+        }
+    }
+
     fn binary(&mut self, span: Span, op: BinOp, l: ExprId, r: ExprId, expected: Option<&Ty>) -> Ty {
         let sym = op.symbol();
         match op {
@@ -3374,22 +3390,7 @@ impl<'a> BodyCk<'a> {
                 if lt == Ty::Error || rt == Ty::Error {
                     return Ty::Bool;
                 }
-                if let Some(why) = self.no_equality(&lt) {
-                    let msg = format!(
-                        "values of type `{}` cannot be compared with `{sym}`",
-                        self.show(&lt)
-                    );
-                    self.err(Diag::error("TYP008", msg, span).note(why.note()));
-                } else if !compatible(&lt, &rt) {
-                    let msg = format!(
-                        "cannot compare `{}` with `{}`",
-                        self.show(&lt),
-                        self.show(&rt)
-                    );
-                    self.err(Diag::error("TYP008", msg, span));
-                } else {
-                    self.lint_bool_compare(span, op, l, r);
-                }
+                self.equality(&lt, &rt, span, op, l, r);
                 Ty::Bool
             }
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -3545,6 +3546,25 @@ impl<'a> BodyCk<'a> {
         };
         self.drop_locals(mark);
         t
+    }
+
+    /// An `if` value. With an expected type, both branches fit it; a function value with
+    /// fewer effects may appear in either branch. Out of line, so that the frame of
+    /// `expr`, which nests as deep as the expression, stays as it was.
+    #[inline(never)]
+    fn if_value(
+        &mut self,
+        c: ExprId,
+        a: ExprId,
+        b: ExprId,
+        span: Span,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        self.expect_expr(c, &Ty::Bool);
+        let mut types = Arms::new(expected);
+        self.arm(&mut types, a);
+        self.arm(&mut types, b);
+        self.arms_type(types, "branch", span)
     }
 
     /// Checks one arm of a `match` value or one branch of an `if` value against the type

@@ -1397,6 +1397,31 @@ impl<'a> Lowerer<'a> {
         v
     }
 
+    /// An `if` value: each branch's value, or none from a branch that never ends.
+    /// Out of line, so that the frame of `expr` stays as it was.
+    #[inline(never)]
+    fn if_value(&mut self, c: ExprId, a: ExprId, b: ExprId, kind: Kind) -> Val {
+        let cv = self.expr(c);
+        let (t, f) = self.branch(cv);
+        let mut join = Join {
+            vars: self.vars.len(),
+            extra: vec![kind],
+            edges: Vec::new(),
+        };
+        let before = self.snapshot(self.vars.len());
+        self.enter(t);
+        if let Some(av) = self.arm_value(a) {
+            self.jump_to(&mut join, vec![av]);
+        }
+        self.restore(&before);
+        self.enter(f);
+        if let Some(bv) = self.arm_value(b) {
+            self.jump_to(&mut join, vec![bv]);
+        }
+        self.restore(&before);
+        self.finish(join)[0]
+    }
+
     fn stmt(&mut self, s: &'a Stmt) {
         match s {
             Stmt::Let { name, value, .. } => {
@@ -1775,27 +1800,7 @@ impl<'a> Lowerer<'a> {
                 }
             },
             ExprKind::Call { args, .. } => self.call(id, args, kind, span),
-            ExprKind::If(c, a, b) => {
-                let cv = self.expr(*c);
-                let (t, f) = self.branch(cv);
-                let mut join = Join {
-                    vars: self.vars.len(),
-                    extra: vec![kind],
-                    edges: Vec::new(),
-                };
-                let before = self.snapshot(self.vars.len());
-                self.enter(t);
-                if let Some(av) = self.arm_value(*a) {
-                    self.jump_to(&mut join, vec![av]);
-                }
-                self.restore(&before);
-                self.enter(f);
-                if let Some(bv) = self.arm_value(*b) {
-                    self.jump_to(&mut join, vec![bv]);
-                }
-                self.restore(&before);
-                self.finish(join)[0]
-            }
+            ExprKind::If(c, a, b) => self.if_value(*c, *a, *b, kind),
             ExprKind::Block(..) => self
                 .arm_value(id)
                 .unwrap_or_else(|| self.bug("a block that never ends where a value is used")),
