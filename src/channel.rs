@@ -1,7 +1,7 @@
 //! Channels (plan 082): `channel<T>(capacity)`, `send`, `receive`, and `close`.
 //!
 //! A channel is one allocation (`ChannelData`) behind a counted handle (`Channel`, the
-//! payload of `Value::Channel`): its capacity, its id, and, behind one lock, the values
+//! payload of a `Value::Handle` of kind `KIND_CHANNEL`): its capacity, its id, and, behind one lock, the values
 //! it holds, whether it is closed, two counters, and two lists of waiters.
 //!
 //! The counters give each operation its place in the channel's order: `sends` counts the
@@ -325,6 +325,23 @@ pub struct ChannelData {
 /// to the bounded drop of `value.rs`.
 #[derive(Clone)]
 pub struct Channel(pub(crate) ManuallyDrop<Arc<ChannelData>>);
+
+// SAFETY: `into_raw` gives up the channel's reference as the data pointer of its `Arc`,
+// aligned to 8 (`ChannelData` holds a `usize`), and `from_raw` takes that reference back.
+unsafe impl crate::handle::Opaque for Channel {
+    const KIND: usize = crate::handle::KIND_CHANNEL;
+    #[inline(always)]
+    fn into_raw(self) -> *const () {
+        let p = Arc::as_ptr(&self.0).cast();
+        std::mem::forget(self);
+        p
+    }
+    #[inline(always)]
+    unsafe fn from_raw(p: *const ()) -> Channel {
+        // SAFETY: `p` came from `into_raw`, which kept the reference.
+        Channel(ManuallyDrop::new(unsafe { Arc::from_raw(p.cast()) }))
+    }
+}
 
 impl std::fmt::Debug for Channel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

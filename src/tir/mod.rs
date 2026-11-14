@@ -516,7 +516,7 @@ pub enum Op {
     Enter,
     /// The end of such a body, where its `return`s join: counts one call fewer.
     Leave,
-    /// `spawn`: defines a task (`Value::Task`) whose job calls the function with a typed
+    /// `spawn`: defines a task (a `Value::Handle` of kind `KIND_TASK`) whose job calls the function with a typed
     /// form `func` with `args`, and puts it on the run's queue; the call runs at a `wait`
     /// for the task or when a thread has no other work, and the task holds its result,
     /// boxed. A `Step` comes before it, and it stops the program when the call would nest

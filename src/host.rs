@@ -28,6 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::channel::{ChannelId, Kind, Turn};
+use crate::handle;
 use crate::json::{self, Json};
 use crate::net;
 use crate::tasks::TaskId;
@@ -538,8 +539,10 @@ impl<W: Write> LiveHost<W> {
 /// (`net::Socket::recorded`), so that the recording does not hold the socket open after
 /// the program let go of it.
 fn detached(v: &Value) -> Value {
+    if let Some(s) = v.opaque::<net::Socket>() {
+        return Value::handle(net::Socket::recorded(s.id().clone(), s.kind()));
+    }
     match v {
-        Value::Socket(s) => Value::Socket(net::Socket::recorded(s.id().clone(), s.kind())),
         Value::Variant(tag, Some(fields)) if fields.iter().any(holds_socket) => {
             Value::variant(*tag, fields.iter().map(detached).collect::<Vec<_>>())
         }
@@ -551,7 +554,7 @@ fn detached(v: &Value) -> Value {
 /// argument or result holds one (`Result<Conn, Text>`).
 fn holds_socket(v: &Value) -> bool {
     match v {
-        Value::Socket(_) => true,
+        Value::Handle(h) => h.get::<net::Socket>().is_some(),
         Value::Variant(_, Some(fields)) => fields.iter().any(holds_socket),
         _ => false,
     }
@@ -1357,15 +1360,17 @@ pub fn encode_value(v: &Value) -> Json {
         Value::Func(_) => Json::Object(vec![("function".into(), Json::Null)]),
         // A task or a channel is never an argument or a result of an effect: its type
         // cannot be one.
-        Value::Task(_) | Value::Channel(_) => {
-            panic!(
-                "a task or a channel cannot be written to a trace; the checker should prevent this"
-            )
-        }
         // A listener or a connection is written as its id: `{"conn":"2#1"}`.
-        Value::Socket(s) => {
-            Json::Object(vec![(s.kind().key().into(), Json::Str(s.id().to_string()))])
-        }
+        Value::Handle(h) => match h.view() {
+            handle::View::Socket(s) => {
+                Json::Object(vec![(s.kind().key().into(), Json::Str(s.id().to_string()))])
+            }
+            // A task or a channel is never an argument or a result of an effect: its type
+            // cannot be one.
+            handle::View::Task(_) | handle::View::Channel(_) => panic!(
+                "a task or a channel cannot be written to a trace; the checker should prevent this"
+            ),
+        },
         Value::Map(m) => Json::Object(vec![(
             "map".into(),
             Json::Array(
@@ -1409,7 +1414,7 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                 };
                 let id =
                     net::SocketId::parse(id).ok_or_else(|| format!("bad {k} in trace: {j}"))?;
-                Value::Socket(net::Socket::recorded(id, kind))
+                Value::handle(net::Socket::recorded(id, kind))
             }
             [(k, Json::Array(items))] if k == "record" => Value::Record(
                 items

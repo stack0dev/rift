@@ -12,6 +12,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
+use crate::handle::{Handle, Held};
 pub use crate::items::{Bytes, Items};
 pub use crate::map::MapData;
 use crate::thin::{Fill, Grow, Thin};
@@ -326,6 +327,8 @@ impl Drop for Map {
     }
 }
 
+/// Every handle counts as a container, so that the test reads only the tag: a task and a
+/// channel hold values, and `free` gives up a socket, which holds none, at once.
 fn is_container(v: &Value) -> bool {
     matches!(
         v,
@@ -334,8 +337,7 @@ fn is_container(v: &Value) -> bool {
             | Value::List(_)
             | Value::Map(_)
             | Value::Func(_)
-            | Value::Task(_)
-            | Value::Channel(_)
+            | Value::Handle(_)
     )
 }
 
@@ -824,6 +826,11 @@ impl Task {
         Arc::as_ptr(&self.0).cast()
     }
 
+    /// How many handles the task has, for the tests that count references.
+    pub fn count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
     /// Gives up this reference. When it was the last, moves the result of a task that
     /// finished with one, or the arguments of a job that never ran, out into `each`, and
     /// frees the task.
@@ -842,6 +849,23 @@ impl Task {
         if let Some(job) = job {
             release_job(job, each);
         }
+    }
+}
+
+// SAFETY: `into_raw` gives up the task's reference as the data pointer of its `Arc`, aligned
+// to 8 (`TaskData` holds an `AtomicPtr`), and `from_raw` takes that reference back.
+unsafe impl crate::handle::Opaque for Task {
+    const KIND: usize = crate::handle::KIND_TASK;
+    #[inline(always)]
+    fn into_raw(self) -> *const () {
+        let p = Arc::as_ptr(&self.0).cast();
+        std::mem::forget(self);
+        p
+    }
+    #[inline(always)]
+    unsafe fn from_raw(p: *const ()) -> Task {
+        // SAFETY: `p` came from `into_raw`, which kept the reference.
+        Task(ManuallyDrop::new(unsafe { Arc::from_raw(p.cast()) }))
     }
 }
 
@@ -938,8 +962,11 @@ fn free<const L: u32>(v: Value, depth: u32, work: &mut Vec<Value>) {
         Value::List(l) => free_list::<L>(l, depth, work),
         Value::Map(m) => free_map::<L>(m, depth, work),
         Value::Func(f) => free_func::<L>(f, depth, work),
-        Value::Task(t) => free_task::<L>(t, depth, work),
-        Value::Channel(c) => free_channel::<L>(c, depth, work),
+        Value::Handle(h) => match h.into_held() {
+            Held::Task(t) => free_task::<L>(t, depth, work),
+            Held::Channel(c) => free_channel::<L>(c, depth, work),
+            Held::Socket(_) => {}
+        },
         _ => {}
     }
 }
@@ -1033,12 +1060,11 @@ pub enum Value {
     List(Items) = 7,
     Map(Map) = 8,
     Func(Func) = 9,
-    Task(Task) = 10,
-    Channel(crate::channel::Channel) = 11,
+    /// A task, a channel, a listener, or a connection (`crate::handle`). Every opaque kind
+    /// goes here, not in a variant of its own.
+    Handle(Handle) = 10,
     /// A sequence of bytes, laid out as a list (`layout::LIST_*`, `layout::KIND_BYTES`).
-    Bytes(Bytes) = 12,
-    /// A listener or a connection (`crate::net`).
-    Socket(crate::net::Socket) = 13,
+    Bytes(Bytes) = 11,
 }
 
 /// Byte offsets inside a `Value`, which is `SIZE` bytes with 8-byte alignment.
@@ -1046,7 +1072,8 @@ pub enum Value {
 /// Byte `TAG` holds the variant number (`TAG_*`). `Bool` keeps its `bool` at `BOOL`.
 /// `Variant` keeps its `u16` tag at `VARIANT_TAG`. At `PAYLOAD` there is the `i64` of
 /// `Int`, the `f64` of `F64`, or the one-word pointer of `Text`, `Record`, `List`,
-/// `Map`, `Func`, and `Task`. For `Variant` the word at `PAYLOAD` is the pointer to the
+/// `Map`, `Func`, `Bytes`, and the word of `Handle`, which holds its kind in its low
+/// bits (`crate::handle`). For `Variant` the word at `PAYLOAD` is the pointer to the
 /// fields, or zero when there are none. Bytes that a variant does not use are padding.
 ///
 /// A change to the variants or their order changes these constants and the tests
@@ -1064,10 +1091,10 @@ pub mod layout {
     pub const TAG_LIST: u8 = 7;
     pub const TAG_MAP: u8 = 8;
     pub const TAG_FUNC: u8 = 9;
-    pub const TAG_TASK: u8 = 10;
-    pub const TAG_CHANNEL: u8 = 11;
-    pub const TAG_BYTES: u8 = 12;
-    pub const TAG_SOCKET: u8 = 13;
+    pub const TAG_HANDLE: u8 = 10;
+    pub const TAG_BYTES: u8 = 11;
+    /// The highest tag.
+    pub const TAG_LAST: u8 = TAG_BYTES;
     pub const BOOL: usize = 1;
     pub const VARIANT_TAG: usize = 2;
     pub const PAYLOAD: usize = 8;
@@ -1125,10 +1152,8 @@ impl Clone for Value {
             Value::List(l) => Value::List(l.clone()),
             Value::Map(m) => Value::Map(m.clone()),
             Value::Func(f) => Value::Func(f.clone()),
-            Value::Task(t) => Value::Task(t.clone()),
-            Value::Channel(c) => Value::Channel(c.clone()),
+            Value::Handle(h) => Value::Handle(h.clone()),
             Value::Bytes(b) => Value::Bytes(b.clone()),
-            Value::Socket(s) => Value::Socket(s.clone()),
         }
     }
 }
@@ -1146,8 +1171,9 @@ impl PartialEq for Value {
             (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Bytes(a), Value::Bytes(b)) => a == b,
             // The checker does not let programs compare sockets; a replay compares the
-            // arguments of an effect with its trace.
-            (Value::Socket(a), Value::Socket(b)) => a == b,
+            // arguments of an effect with its trace. Tasks and channels are never equal
+            // (`Handle`'s `eq`).
+            (Value::Handle(a), Value::Handle(b)) => a == b,
             // The checker does not let programs compare function values; this serves
             // the runtime's own checks.
             (Value::Func(a), Value::Func(b)) => Arc::ptr_eq(&a.0, &b.0),
@@ -1161,6 +1187,21 @@ impl PartialEq for Value {
 }
 
 impl Value {
+    /// A value of an opaque kind: a task, a channel, or a socket (`Value::Handle`).
+    #[inline(always)]
+    pub fn handle(h: impl Into<Handle>) -> Value {
+        Value::Handle(h.into())
+    }
+
+    /// The task, channel, or socket the value holds, as `T`, read in place.
+    #[inline(always)]
+    pub fn opaque<T: crate::handle::Opaque>(&self) -> Option<crate::handle::Ref<'_, T>> {
+        match self {
+            Value::Handle(h) => h.get::<T>(),
+            _ => None,
+        }
+    }
+
     pub fn text(s: &str) -> Value {
         Value::Text(Text::new(s, s.is_ascii()))
     }
@@ -1197,10 +1238,8 @@ impl Value {
             Value::Record(f) | Value::Variant(_, Some(f)) => Some(f.count()),
             Value::Map(m) => Some(Arc::strong_count(&m.0)),
             Value::Func(f) => Some(Arc::strong_count(&f.0)),
-            Value::Task(t) => Some(Arc::strong_count(&t.0)),
-            Value::Channel(c) => Some(c.count()),
+            Value::Handle(h) => Some(h.count()),
             Value::Bytes(b) => Some(b.count()),
-            Value::Socket(s) => Some(s.count()),
             _ => None,
         }
     }
@@ -1606,7 +1645,7 @@ mod tests {
         let mut v = Value::Unit;
         for _ in 0..n {
             let record = Value::Record(Fields::from(vec![v, leaf.clone()]));
-            v = Value::Task(Task::done(record));
+            v = Value::handle(Task::done(record));
         }
         v
     }
@@ -1776,6 +1815,36 @@ mod tests {
         for (v, tag) in &cases {
             assert_eq!(byte(v, layout::TAG), *tag);
             assert_ne!(word(v, layout::PAYLOAD), 0);
+        }
+    }
+
+    #[test]
+    fn the_layout_of_a_handle_has_its_pointer_and_kind_in_the_word_at_offset_8() {
+        use crate::handle::{KIND_CHANNEL, KIND_SOCKET, KIND_TASK};
+        let id = || crate::tasks::TaskId::default();
+        let cases = [
+            (Value::handle(Task::done(Value::Unit)), KIND_TASK),
+            (
+                Value::handle(crate::channel::Channel::new(
+                    crate::channel::ChannelId { maker: id(), k: 1 },
+                    1,
+                )),
+                KIND_CHANNEL,
+            ),
+            (
+                Value::handle(crate::net::Socket::recorded(
+                    crate::net::SocketId { maker: id(), k: 1 },
+                    crate::net::Kind::Listener,
+                )),
+                KIND_SOCKET,
+            ),
+        ];
+        for (v, kind) in &cases {
+            let Value::Handle(h) = v else {
+                panic!("not a handle")
+            };
+            assert_eq!(byte(v, layout::TAG), layout::TAG_HANDLE);
+            assert_eq!(word(v, layout::PAYLOAD), h.as_ptr() as u64 | *kind as u64);
         }
     }
 

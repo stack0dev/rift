@@ -2197,11 +2197,14 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
         // returns one.
         (Ty::Fn(_), Value::Func(_)) => false,
         // Nor a task, which only a `spawn` makes.
-        (Ty::Task(_), Value::Task(_)) => false,
         // A listener or a connection comes from the network functions, or from a trace
         // that names one.
-        (Ty::Listener, Value::Socket(s)) => s.kind() == crate::net::Kind::Listener,
-        (Ty::Conn, Value::Socket(s)) => s.kind() == crate::net::Kind::Conn,
+        (Ty::Listener, Value::Handle(h)) => h
+            .get::<crate::net::Socket>()
+            .is_some_and(|s| s.kind() == crate::net::Kind::Listener),
+        (Ty::Conn, Value::Handle(h)) => h
+            .get::<crate::net::Socket>()
+            .is_some_and(|s| s.kind() == crate::net::Kind::Conn),
         (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, &v, t, depth + 1)),
         (Ty::Map(k, t), Value::Map(m)) => m
             .iter()
@@ -2861,11 +2864,10 @@ pub(crate) fn run_job(ws: &Workspace, native: Native, fx: &mut dyn Effects, job:
 }
 
 /// The channel `v` holds.
-pub(crate) fn as_channel(v: &Value) -> &channel::Channel {
-    match v {
-        Value::Channel(c) => c,
-        other => panic!("expected a channel, found {other:?}; the checker should prevent this"),
-    }
+pub(crate) fn as_channel(v: &Value) -> crate::handle::Ref<'_, channel::Channel> {
+    v.opaque::<channel::Channel>().unwrap_or_else(|| {
+        panic!("expected a channel, found {v:?}; the checker should prevent this")
+    })
 }
 
 /// The `Option` a `receive` gives: `Some(v)` or `None`.
@@ -3467,7 +3469,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     #[inline(always)]
     fn wait(&mut self) -> Result<bool, Box<Trap>> {
         let v = self.pop();
-        let Value::Task(task) = &v else {
+        let Some(task) = v.opaque::<Task>() else {
             panic!("waited for {v:?}, which is not a task; the checker should prevent this");
         };
         match task.outcome() {
@@ -3491,10 +3493,10 @@ impl<'w, 'h> Machine<'w, 'h> {
     #[cold]
     #[inline(never)]
     fn wait_pending(&mut self) -> Result<(), Failure> {
-        let Value::Task(task) = &self.stack[self.cur.top - 1] else {
+        let Some(task) = self.stack[self.cur.top - 1].opaque::<Task>() else {
             unreachable!("the task is on top");
         };
-        let task = task.clone();
+        let task = Task::clone(&task);
         if let Some(job) = self.host.take_job(&task) {
             self.start_job(task, job);
             return Ok(());
@@ -3586,7 +3588,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         let result = match op {
             ChannelOp::Make => {
                 let capacity = self.pop().as_int();
-                Value::Channel(self.host.make_channel(capacity)?)
+                Value::handle(self.host.make_channel(capacity)?)
             }
             ChannelOp::Send => {
                 let v = self.pop();
@@ -3611,7 +3613,7 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// Runs `op` on the channel `c`: at once, or, when it must wait, after this task gave
     /// back the steps it took and did not count (`Effects::channel_wait`).
     fn run_channel(&mut self, c: &Value, op: channel::Op) -> Result<Option<Value>, String> {
-        let c = as_channel(c);
+        let c = &*as_channel(c);
         match self.host.channel(c, op) {
             Tried::Done(v) => Ok(v),
             Tried::Failed(message) => Err(message),
@@ -3633,7 +3635,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         let spawn = at(&self.cur);
         let args: Vec<Value> = self.take_top(argc as usize).collect();
         let task = self.host.spawn_job(func, args, depth, spawn, None);
-        self.push(Value::Task(task));
+        self.push(Value::handle(task));
         Ok(())
     }
 

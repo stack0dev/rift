@@ -573,7 +573,7 @@ fn a_task_whose_result_is_100_000_records_deep_drops_on_a_128_kb_stack() {
             for i in 0..100_000 {
                 chain = Value::Record(Fields::from(vec![Value::Int(i), chain]));
             }
-            let task = Value::Task(rift::value::Task::done(chain));
+            let task = Value::handle(rift::value::Task::done(chain));
             let shared = task.clone();
             assert_eq!(task.count(), Some(2));
             drop(shared);

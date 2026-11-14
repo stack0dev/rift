@@ -1,6 +1,6 @@
 //! The network effect (plan 087): TCP listeners and connections.
 //!
-//! A `Listener` or a `Conn` is a `Value::Socket`, a counted handle (`Socket`) of one
+//! A `Listener` or a `Conn` is a `Value::Handle` of kind `KIND_SOCKET`, a counted handle (`Socket`) of one
 //! allocation (`SocketData`): its id, its kind, its descriptor, and behind one lock
 //! whether it is closed and, for each direction, who uses it. A socket that a replay
 //! made from its trace has an id and no descriptor: a replay opens nothing.
@@ -138,7 +138,8 @@ pub enum Dir {
     Write = 1,
 }
 
-/// A listener or a connection: the payload of `Value::Socket`, a counted handle.
+/// A listener or a connection, held by a `Value::Handle` of kind `KIND_SOCKET`: a counted
+/// handle.
 #[derive(Clone)]
 pub struct Socket(Arc<SocketData>);
 
@@ -291,6 +292,21 @@ pub fn opened() -> u64 {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// SAFETY: `into_raw` gives up the socket's reference as the data pointer of its `Arc`,
+// aligned to 8 (`SocketData` holds a `Mutex`), and `from_raw` takes that reference back.
+unsafe impl crate::handle::Opaque for Socket {
+    const KIND: usize = crate::handle::KIND_SOCKET;
+    #[inline(always)]
+    fn into_raw(self) -> *const () {
+        Arc::into_raw(self.0).cast()
+    }
+    #[inline(always)]
+    unsafe fn from_raw(p: *const ()) -> Socket {
+        // SAFETY: `p` came from `into_raw`, which kept the reference.
+        Socket(unsafe { Arc::from_raw(p.cast()) })
+    }
 }
 
 impl fmt::Debug for Socket {

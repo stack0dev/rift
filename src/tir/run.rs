@@ -2600,15 +2600,16 @@ fn run_until_error<'w>(
                 let spawn = (code.symbol, code.spans[pc - 1]);
                 let depth = env.counters.depth + 1;
                 let task = env.host.spawn_job(site.func, args, depth, spawn, job_code);
-                st.owned[ob + site.dst as usize] = Some(Value::Task(task));
+                st.owned[ob + site.dst as usize] = Some(Value::handle(task));
             }
             Ins::Wait { d, task } => {
                 let mut result = finished(&read!(task));
                 if result.is_none() {
-                    let Value::Task(t) = &*read!(task) else {
+                    let held = read!(task);
+                    let Some(t) = held.opaque::<Task>() else {
                         unreachable!("`finished` found a task")
                     };
-                    let t = t.clone();
+                    let t = Task::clone(&t);
                     // This task holds no steps while the job runs nested in a run of its
                     // own, or on another thread; a job run in this task's frames counts
                     // on its steps.
@@ -2665,7 +2666,7 @@ fn run_until_error<'w>(
             Ins::MakeChannel { d, capacity } => {
                 let capacity = st.words[wb + capacity as usize] as i64;
                 match env.host.make_channel(capacity) {
-                    Ok(c) => st.owned[ob + d as usize] = Some(Value::Channel(c)),
+                    Ok(c) => st.owned[ob + d as usize] = Some(Value::handle(c)),
                     Err(m) => stop!(m),
                 }
             }
@@ -2677,7 +2678,7 @@ fn run_until_error<'w>(
                 split,
             } => {
                 use crate::compile::ChannelOp;
-                let c = vm::as_channel(&read!(chan)).clone();
+                let c = crate::channel::Channel::clone(&vm::as_channel(&read!(chan)));
                 let op = match op {
                     ChannelOp::Send => {
                         crate::channel::Op::Send(take(&mut st.owned, ob + value as usize))
@@ -3037,7 +3038,7 @@ fn start_job(
 /// How the call of the task `v` ended: its result, or its error as a stop to which the
 /// waiting frames are added; `None` when it has not finished.
 fn finished(v: &Value) -> Option<Result<Value, Stop>> {
-    let Value::Task(t) = v else {
+    let Some(t) = v.opaque::<Task>() else {
         panic!("waited for {v:?}, which is not a task; the checker should prevent this")
     };
     match t.outcome()? {

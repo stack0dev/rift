@@ -2846,12 +2846,12 @@ impl Here<'_, '_> {
             "net_listen" => self.net_listen(args[0].as_text(), unused),
             "net_connect" => self.net_connect(args[0].as_text(), unused),
             "net_accept" => {
-                let l = as_socket(&args[0]);
+                let l = &*as_socket(&args[0]);
                 let id = self.next_socket();
                 match self.socket_op(name, l, Dir::Read, unused, net::accept)? {
                     Ok(fd) => {
                         let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
-                        Ok(ok(Value::Socket(c)))
+                        Ok(ok(Value::handle(c)))
                     }
                     Err(e) => Ok(err(&e)),
                 }
@@ -2861,7 +2861,7 @@ impl Here<'_, '_> {
                 if max < 1 {
                     return Err(net::bad_max(max));
                 }
-                let c = as_socket(&args[0]);
+                let c = &*as_socket(&args[0]);
                 let read = |fd| net::read(fd, max as usize);
                 match self.socket_op(name, c, Dir::Read, unused, read)? {
                     Ok(b) => Ok(ok(Value::Bytes(b))),
@@ -2869,7 +2869,7 @@ impl Here<'_, '_> {
                 }
             }
             "net_write" => {
-                let c = as_socket(&args[0]);
+                let c = &*as_socket(&args[0]);
                 let data = args[1].as_bytes().as_slice();
                 let mut at = 0;
                 let write = |fd| {
@@ -2925,7 +2925,7 @@ impl Here<'_, '_> {
             match net::listen(a) {
                 Ok(fd) => {
                     let l = self.adopt(Socket::new(id, net::Kind::Listener, fd));
-                    return Ok(ok(Value::Socket(l)));
+                    return Ok(ok(Value::handle(l)));
                 }
                 Err(e) => last = e,
             }
@@ -2960,7 +2960,7 @@ impl Here<'_, '_> {
                 false => self.socket_op("net_connect", &c, Dir::Write, unused, net::connected)?,
             };
             match made {
-                Ok(()) => return Ok(ok(Value::Socket(c))),
+                Ok(()) => return Ok(ok(Value::handle(c))),
                 Err(e) => {
                     c.close();
                     last = e;
@@ -3153,11 +3153,10 @@ fn blocking_here(perform: Perform) -> Result<Value, String> {
 }
 
 /// The socket `v` holds.
-fn as_socket(v: &Value) -> &Socket {
-    match v {
-        Value::Socket(s) => s,
-        other => panic!("expected a socket, found {other:?}; the checker should prevent this"),
-    }
+fn as_socket(v: &Value) -> crate::handle::Ref<'_, Socket> {
+    v.opaque::<Socket>().unwrap_or_else(|| {
+        panic!("expected a socket, found {v:?}; the checker should prevent this")
+    })
 }
 
 /// `Ok(v)` of a `Result` value.
