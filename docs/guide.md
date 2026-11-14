@@ -1572,6 +1572,10 @@ with `env_get`, the text of files read with `file_read` or `file_read_bytes`, an
 byte read from or written to the network. Do not commit or share a trace of a program
 that read a secret.
 
+`docs/showcase.md` in the Rift repository shows a recording of an HTTP service with a
+concurrency bug (`examples/kv`) that replays with the same output on 1 and on 8 threads,
+and the trace lines that show the order of the two requests that caused it.
+
 ## Diagnostics
 
 `rift check --json` prints one object:

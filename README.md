@@ -22,6 +22,13 @@ cargo build --release
 sh scripts/verify.sh                          # format check, clippy, tests, fault tests, Miri
 ```
 
+## Showcase
+
+`docs/showcase.md`: a key-value service over HTTP in Rift (`examples/kv`) with a
+concurrency bug, a load client in Rift that finds it, and a recording of the failing run
+that replays with the same output on 1 and on 8 threads, with no network.
+`sh examples/kv/demo.sh` runs it on loopback.
+
 ## Use it from an agent
 
 `rift mcp DIR` is an MCP server over stdio for the project in DIR. It starts one daemon
