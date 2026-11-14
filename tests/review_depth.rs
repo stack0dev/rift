@@ -36,6 +36,8 @@ fn depth(t: &Ty) -> usize {
         | Ty::Bytes
         | Ty::F64
         | Ty::Int(_)
+        | Ty::Listener
+        | Ty::Conn
         | Ty::Param(_)
         | Ty::Error => 0,
     }
