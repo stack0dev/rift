@@ -28,6 +28,8 @@ Print it with `rift guide`. It always matches the installed compiler.
   them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
   after a run-time error, and when the entry returns `Err` and the program set no
   status other than 0.
+- `rift trace PATH --replay FILE` replays a trace and prints what each task did, one
+  event per line (see "Read a trace").
 - `rift guide` prints this guide.
 
 ## Agent tools
@@ -54,6 +56,7 @@ project, so sessions with different `TMPDIR` values share one daemon.
 | `rift_references` | Get every place that names a definition. |
 | `rift_edit` | Apply changes as one transaction. |
 | `rift_run` | Run a function and get its output or run-time error. |
+| `rift_trace_events` | Replay a trace and get what each task did, with filters. |
 | `rift_migrations` | Get old versions of functions and the code that still calls them. |
 
 How to edit:
@@ -1575,6 +1578,68 @@ that read a secret.
 `docs/showcase.md` in the Rift repository shows a recording of an HTTP service with a
 concurrency bug (`examples/kv`) that replays with the same output on 1 and on 8 threads,
 and the trace lines that show the order of the two requests that caused it.
+
+### Read a trace
+
+`rift trace PATH --replay FILE` replays the trace and prints one event per line. The
+replay computes again what the trace does not hold: the value of each channel message,
+the function each task runs, and the place in the source of each operation. The
+program's output is not printed. The format of a trace does not change, and a recording
+is not slower or larger.
+
+Each event has:
+
+- `seq`: its number in the run's order, from 1. Effects and channel operations come in
+  the order of the trace's lines. A spawn, a `wait`, and the end of a task come right
+  after the event of the task before them, and after what they need: the first event of
+  a task comes after its spawn, and a `wait` after the end of the task it waited for.
+- `task`: the task's id (`""` for the entry), and `fn`: the function the task was
+  spawned with (`kv.worker`). `fn_args` has the spawn's arguments that are numbers,
+  texts, or `Bool`s, and `null` for each other argument, so `worker(3, _)` can be told
+  from `worker(4, _)`.
+- `at`: the function, file, line, and column of the call that did it.
+- `kind`: `effect`, `send`, `receive`, `close`, `spawn`, `wait`, `return`, or `error`.
+- For an effect: `effect`, `args`, and `result` or `error`, as the trace has them.
+- For `send`, `receive`, and `close`: `channel`, `n` (the operation's number in the
+  channel's order), and `value`, the message as an example's note writes values
+  (`Op.Count("acct0")`). A send has `to`, the task that received the message, and a
+  receive has `from`, the task that sent it. A receive from a closed channel has no
+  `value`.
+- For `spawn`: `child` and `child_fn`. For `wait`: `waited`, the task waited for. For
+  `return`: `result`, or `failed` with the message of the task's run-time error.
+- For an effect and a channel operation: `trace_line`, its line in the trace file.
+
+A value longer than `--value-bytes` (200 by default) is cut, and the event has
+`"cut":true`; an argument or result of an effect that is cut becomes a text of the first
+bytes of its JSON. A value whose type is a type parameter at the operation is written
+without names: a case as `#tag(...)`, a record as `{...}`. A run that ended badly (a run-time error, a replay that diverged, every
+task waiting, `STRANDED`) gives every event up to its end and then one `error` event
+with `message`, and `waiting`, the tasks that waited and in what, when there are any. A
+trace that does not parse gives the error a replay gives, and no event.
+
+Filters, each of which an event must pass:
+
+- `--task ID` (repeat for more), `--fn NAME` (`module.name` or `name`);
+- `--channel ID`, `--effect NAME`;
+- `--from SEQ`, `--to SEQ`;
+- `--grep TEXT`: the events whose printed line holds the text;
+- `--around SEQ --context N`: the `N` events (5 by default) before and after event
+  `SEQ`, of the tasks that took part in it: its task, the other end of a message, and
+  the task a spawn made or a `wait` waited for;
+- `--message CHANNEL:N`: the send and the receive of one message (`--message '#2:5'`);
+- `--limit N`: at most `N` events.
+
+`--summary` prints no events: per task its function, the count of each kind of event,
+and its first and last `seq`; per channel its element type, sends, receives, and
+whether it was closed. `--format json` prints one JSON object per line, the default
+when standard output is not a terminal; `--format text` prints a line a person can
+read. The replay uses one thread unless `--tasks` is given; the events are the same on
+any number of threads. `--native` works as for `rift run`.
+
+`rift_trace_events` takes the same filters (`task` is a list, `message` is
+`CHANNEL:N`) and returns `events`, `matched`, the count of events that passed, and
+`omitted`, the count left out past `limit` (100 by default). With `summary` it
+returns `summary` instead. It replays in a separate process, as `rift_run` does.
 
 ## Diagnostics
 

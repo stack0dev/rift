@@ -72,6 +72,29 @@ Commands:
                       (every function in the typed interpreter), or off
                       (the bytecode interpreter)
       --json          Print a run-time error as JSON on stderr
+  trace [PATH...] --replay FILE
+                      Replay a trace and print what each task did, one event
+                      per line: effects, channel operations with their values,
+                      spawns, waits, the end of each task, and the error that
+                      ended the run
+      --entry M.F     The function the trace was recorded for
+      --tasks N       Replay on up to N threads (default 1)
+      --native MODE   As for run
+      --task ID       Only the events of this task (repeat for more; the
+                      entry's id is empty)
+      --fn NAME       Only the tasks spawned with this function
+      --channel ID    Only the operations on this channel
+      --effect NAME   Only the calls of this effect
+      --from SEQ      Only the events from this number
+      --to SEQ        Only the events up to this number
+      --grep TEXT     Only the events whose printed line holds TEXT
+      --around SEQ    Only the events near event SEQ of the tasks in it
+      --context N     How many events before and after --around (default 5)
+      --message C:N   Only the send and the receive of message N of channel C
+      --summary       Per task and per channel, counts instead of events
+      --limit N       Print at most N events
+      --value-bytes N Cut each value to N bytes (default 200)
+      --format F      json (the default when stdout is not a terminal) or text
   mcp [DIR]           Serve the agent tools over MCP on stdin and stdout
                       (starts the project's daemon if needed)
   daemon [DIR]        Run the project's daemon in the foreground
@@ -536,6 +559,168 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     }
 }
 
+impl Args {
+    /// Every value given for option `name`, in order.
+    fn values(&self, name: &str) -> Vec<&str> {
+        (self.flags.iter())
+            .filter(|(n, _)| n == name)
+            .filter_map(|(_, v)| v.as_deref())
+            .collect()
+    }
+
+    fn opt_num(&self, name: &str) -> Result<Option<u64>, String> {
+        match self.value(name) {
+            Some(_) => Ok(Some(self.num(name, 0)? as u64)),
+            None => Ok(None),
+        }
+    }
+}
+
+/// The filters of `rift trace`.
+fn trace_query(args: &Args) -> Result<rift::observe::Query, String> {
+    use rift::channel::ChannelId;
+    use rift::tasks::TaskId;
+    let tasks = (args.values("task").into_iter())
+        .map(|t| {
+            TaskId::parse(t)
+                .ok_or_else(|| format!("--task takes a task id such as `2.1`, not `{t}`"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let channel = match args.value("channel") {
+        Some(c) => Some(
+            ChannelId::parse(c)
+                .ok_or_else(|| format!("--channel takes a channel id such as `#2`, not `{c}`"))?,
+        ),
+        None => None,
+    };
+    let message = match args.value("message") {
+        Some(m) => Some(
+            rift::observe::parse_message(m)
+                .ok_or_else(|| format!("--message takes CHANNEL:N, such as `#2:5`, not `{m}`"))?,
+        ),
+        None => None,
+    };
+    Ok(rift::observe::Query {
+        tasks,
+        func: args.value("fn").map(str::to_string),
+        channel,
+        effect: args.value("effect").map(str::to_string),
+        from: args.opt_num("from")?,
+        to: args.opt_num("to")?,
+        grep: args.value("grep").map(str::to_string),
+        around: args.opt_num("around")?,
+        context: args.num("context", rift::observe::CONTEXT)?,
+        message,
+        summary: args.has("summary"),
+        limit: args.opt_num("limit")?.map(|n| n as usize),
+    })
+}
+
+fn cmd_trace(raw: &[String]) -> Result<ExitCode, String> {
+    use rift::observe::Format;
+    use std::io::IsTerminal as _;
+    let Some(args) = parse_args(
+        raw,
+        &[
+            "threads",
+            "entry",
+            "replay",
+            "max-steps",
+            "native",
+            "tasks",
+            "task",
+            "fn",
+            "channel",
+            "effect",
+            "from",
+            "to",
+            "grep",
+            "around",
+            "context",
+            "message",
+            "limit",
+            "value-bytes",
+            "format",
+        ],
+        &["summary"],
+        false,
+    )?
+    else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let path = args.value("replay").ok_or("trace needs --replay FILE")?;
+    let query = trace_query(&args)?;
+    let format = match args.value("format") {
+        Some("json") => Format::Json,
+        Some("text") => Format::Text,
+        Some(other) => return Err(format!("--format takes json or text, not `{other}`")),
+        None if std::io::stdout().is_terminal() => Format::Text,
+        None => Format::Json,
+    };
+    let value_bytes = args.num("value-bytes", rift::observe::VALUE_BYTES)?;
+    if value_bytes == 0 {
+        return Err("--value-bytes needs at least 1".into());
+    }
+    let threads = args.num("threads", default_threads())?;
+    let sources = read_sources(&args.positional)?;
+    let (ws, _) = Workspace::build(named_texts(&sources), threads);
+    let errors: Vec<Located> = user_diagnostics(&ws)
+        .into_iter()
+        .filter(|d| !rift::diag::is_lint(d.code))
+        .collect();
+    if !errors.is_empty() {
+        for d in &errors {
+            report_raw!("{}", human(d));
+        }
+        return Err(format!(
+            "{} error(s); fix them before replaying",
+            errors.len()
+        ));
+    }
+    let entry = vm::find_entry(&ws, args.value("entry"))?;
+    let limits = Limits {
+        max_steps: args.opt_num("max-steps")?,
+        native: match args.value("native") {
+            Some(name) => Native::parse(name)
+                .ok_or_else(|| format!("--native takes off, tir, or typed, not `{name}`"))?,
+            None => Native::from_env(),
+        },
+        tasks: match args.num("tasks", 1)? {
+            0 => return Err("--tasks needs at least 1 thread".into()),
+            n => n,
+        },
+    };
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read `{path}`: {e}"))?;
+    let trace = read_trace(&text).map_err(|e| format!("`{path}`: {e}"))?;
+    drop(text);
+    if trace.entry != ws.qualified_name(entry) {
+        return Err(format!(
+            "`{path}` was recorded for `{}`, not `{}`",
+            trace.entry,
+            ws.qualified_name(entry)
+        ));
+    }
+    if trace.program != program_hash(&sources) {
+        report!("rift: note: the program changed since `{path}` was recorded");
+    }
+    let listing = rift::observe::replay(&ws, entry, trace, limits, value_bytes);
+    if let Some(seq) = query.around
+        && (seq == 0 || seq > listing.items.len() as u64)
+    {
+        return Err(format!(
+            "--around {seq}: the run has events 1 to {}",
+            listing.items.len()
+        ));
+    }
+    let mut out = std::io::BufWriter::new(std::io::stdout());
+    for line in rift::observe::lines(&listing, &query, format) {
+        use std::io::Write as _;
+        writeln!(out, "{line}").map_err(output_error)?;
+    }
+    std::io::Write::flush(&mut out).map_err(output_error)?;
+    Ok(ExitCode::SUCCESS)
+}
+
 fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let Some(args) = parse_args(raw, &["threads"], &["json", "timing"], false)? else {
         return Ok(ExitCode::SUCCESS);
@@ -686,8 +871,30 @@ fn cmd_run_snapshot() -> Result<ExitCode, String> {
     let request = std::io::stdin()
         .read_to_string(&mut text)
         .map_err(|e| format!("cannot read the request: {e}"))
-        .and_then(|_| json::parse(&text))
-        .and_then(|j| rift::tools::RunRequest::from_json(&j));
+        .and_then(|_| json::parse(&text));
+    // A request of `rift_trace_events` has `events`; one that does not parse as one is
+    // reported as a `rift_run` request below.
+    if let Ok(Ok(Some(trace))) = request.as_ref().map(rift::tools::TraceRequest::from_json) {
+        let limit = trace.run.timeout_ms;
+        rift::daemon::stop_group_after(std::time::Duration::from_millis(limit), move || {
+            json::Json::Object(vec![
+                ("ok".into(), json::Json::Bool(false)),
+                (
+                    "error".into(),
+                    json::Json::Str(format!(
+                        "the replay ran longer than {limit} ms and was stopped"
+                    )),
+                ),
+                ("timed_out".into(), json::Json::Bool(true)),
+            ])
+            .to_string()
+        });
+        let result = rift::tools::trace_snapshot(&trace, default_threads());
+        say!("{result}");
+        std::io::Write::flush(&mut std::io::stdout()).map_err(output_error)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let request = request.and_then(|j| rift::tools::RunRequest::from_json(&j));
     let req = match request {
         Ok(req) => req,
         Err(e) => {
@@ -932,6 +1139,7 @@ fn main() -> ExitCode {
     let result = match raw.first().map(String::as_str) {
         Some("check") => cmd_check(rest),
         Some("run") => cmd_run(rest),
+        Some("trace") => cmd_trace(rest),
         Some("mcp") => cmd_mcp(rest),
         Some("daemon") => cmd_daemon(rest),
         // Not in USAGE: the daemon starts this command to run a program, and people do not.

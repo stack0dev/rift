@@ -1887,18 +1887,36 @@ impl Workspace {
     /// map is written with `map_set` and `map_empty`.
     fn shown(&self, v: &Value, t: &Ty, module: ModuleId) -> String {
         let mut text = String::new();
-        self.write_value(&mut text, v, t, module);
+        // A character is at most four bytes, so this many bytes hold more than the cut.
+        self.write_value(&mut text, v, t, module, 4 * EXAMPLE_VALUE_CHARS);
         match text.char_indices().nth(EXAMPLE_VALUE_CHARS) {
             Some((cut, _)) => format!("{}...", &text[..cut]),
             None => text,
         }
     }
 
-    /// Writes `v` as Rift source. It stops early once `out` holds more than the cut.
-    fn write_value(&self, out: &mut String, v: &Value, t: &Ty, module: ModuleId) {
+    /// A value as Rift source in `module`, as an example's note shows it, cut to at most
+    /// `bytes` bytes at a character boundary, and whether it was cut. A listener, a
+    /// connection, and a channel show their ids (`Conn #3`), and a value of a type
+    /// parameter `?`.
+    pub fn value_text(&self, v: &Value, t: &Ty, module: ModuleId, bytes: usize) -> (String, bool) {
+        let mut text = String::new();
+        self.write_value(&mut text, v, t, module, bytes);
+        if text.len() <= bytes {
+            return (text, false);
+        }
+        let mut cut = bytes;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        (text, true)
+    }
+
+    /// Writes `v` as Rift source. It stops early once `out` holds more than `limit` bytes.
+    fn write_value(&self, out: &mut String, v: &Value, t: &Ty, module: ModuleId, limit: usize) {
         use std::fmt::Write;
-        // A character is at most four bytes, so this many bytes hold more than the cut.
-        if out.len() > 4 * EXAMPLE_VALUE_CHARS {
+        if out.len() > limit {
             return;
         }
         let each = |out: &mut String, items: &mut dyn Iterator<Item = (&Value, &Ty)>| {
@@ -1906,7 +1924,7 @@ impl Workspace {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                self.write_value(out, x, t, module);
+                self.write_value(out, x, t, module, limit);
             }
         };
         let payload = |v: &Value| match v {
@@ -1957,7 +1975,7 @@ impl Workspace {
             Ty::Option(e) => match v {
                 Value::Variant(0, Some(f)) => {
                     out.push_str("Some(");
-                    self.write_value(out, &f[0], e, module);
+                    self.write_value(out, &f[0], e, module, limit);
                     out.push(')');
                 }
                 _ => out.push_str("None"),
@@ -1968,7 +1986,7 @@ impl Workspace {
                     _ => ("Err(", err),
                 };
                 out.push_str(name);
-                self.write_value(out, &payload(v)[0], t, module);
+                self.write_value(out, &payload(v)[0], t, module, limit);
                 out.push(')');
             }
             Ty::Named(id, args) => {
@@ -1976,7 +1994,7 @@ impl Workspace {
                 match self.ifaces[*id as usize].as_ref() {
                     Some(Iface::Nominal { inner }) => {
                         let _ = write!(out, "{name}(");
-                        self.write_value(out, v, &check::subst(inner, args), module);
+                        self.write_value(out, v, &check::subst(inner, args), module, limit);
                         out.push(')');
                     }
                     Some(Iface::Record { fields, .. }) => {
@@ -1987,7 +2005,7 @@ impl Workspace {
                         let _ = write!(out, "{} {{", self.type_source(t, module));
                         for (i, ((field, ft), x)) in fields.iter().zip(values.iter()).enumerate() {
                             let _ = write!(out, "{} {field}: ", if i > 0 { "," } else { "" });
-                            self.write_value(out, x, &check::subst(ft, args), module);
+                            self.write_value(out, x, &check::subst(ft, args), module, limit);
                         }
                         out.push_str(if fields.is_empty() { "}" } else { " }" });
                     }
@@ -2012,19 +2030,30 @@ impl Workspace {
                     _ => out.push('?'),
                 }
             }
-            Ty::Fn(_)
-            | Ty::Task(_)
-            | Ty::Channel(_)
-            | Ty::Listener
-            | Ty::Conn
-            | Ty::Param(_)
-            | Ty::Error => out.push('?'),
+            Ty::Channel(_) | Ty::Listener | Ty::Conn => match v {
+                Value::Handle(h) => match h.view() {
+                    crate::handle::View::Channel(c) => {
+                        let _ = write!(out, "Channel {}", c.id());
+                    }
+                    crate::handle::View::Socket(s) => {
+                        let kind = if matches!(t, Ty::Listener) {
+                            "Listener"
+                        } else {
+                            "Conn"
+                        };
+                        let _ = write!(out, "{kind} {}", s.id());
+                    }
+                    crate::handle::View::Task(_) => out.push('?'),
+                },
+                _ => out.push('?'),
+            },
+            Ty::Fn(_) | Ty::Task(_) | Ty::Param(_) | Ty::Error => out.push('?'),
         }
     }
 
     /// A type as Rift source in `module`: a type from another module, except the
     /// prelude, gets its module name.
-    fn type_source(&self, t: &Ty, module: ModuleId) -> String {
+    pub fn type_source(&self, t: &Ty, module: ModuleId) -> String {
         let list = |ts: &[&Ty]| {
             let parts: Vec<String> = ts.iter().map(|t| self.type_source(t, module)).collect();
             parts.join(", ")

@@ -89,6 +89,7 @@ use crate::host::{Begun, Cancel, Host, Perform, Slow, Sockets};
 use crate::lock::Lock;
 use crate::native::{Stack, switch};
 use crate::net::{self, Dir, Io, Socket, SocketId, SocketWait, WeakSocket};
+use crate::observe::Seen;
 use crate::span::Span;
 use crate::tir::run::View;
 use crate::value::{Outcome, Task, Value, WaitNode};
@@ -351,6 +352,16 @@ pub trait Effects {
     /// suspended. `Err` with the run-time error of the operation, or when the run stopped
     /// first.
     fn channel_wait(&mut self, c: &Channel, pending: Pending) -> Result<Option<Value>, String>;
+
+    /// Whether the run's host observes what each task does (`Host::observes`). The
+    /// interpreters and machine code tell it then where each effect and channel operation
+    /// is and which task each `wait` got, through `observe`.
+    fn observes(&self) -> bool {
+        false
+    }
+
+    /// In a run whose host observes: the task that runs did `seen`.
+    fn observe(&mut self, _seen: Seen<'_>) {}
 }
 
 /// How `Effects::channel` ended.
@@ -1084,6 +1095,10 @@ pub struct Run<'h> {
     orders: bool,
     /// How the calls of the `net` effect are made (`Host::sockets`), read once.
     sockets: Sockets,
+    /// The host observes what each task does (`Host::observes`, `rift trace`), read once.
+    /// A run whose host does not tests this flag at a spawn and at the end of a task, and,
+    /// when it records, at each channel operation.
+    observes: bool,
     /// Every task waited and none could go on: the run stops, and each waiting task
     /// leaves with `EVERY_TASK_WAITS`.
     deadlocked: AtomicBool,
@@ -1148,6 +1163,7 @@ impl<'h> Run<'h> {
         let max_steps = max_steps.unwrap_or(u64::MAX);
         let orders = host.orders_channels();
         let sockets = host.sockets();
+        let observes = host.observes();
         Run {
             host: Mutex::new(host),
             budget: AtomicU64::new(max_steps),
@@ -1183,6 +1199,7 @@ impl<'h> Run<'h> {
             stack_runs: false,
             orders,
             sockets,
+            observes,
             deadlocked: AtomicBool::new(false),
             waiting: Mutex::new(Vec::new()),
             switched: AtomicBool::new(false),
@@ -2247,6 +2264,17 @@ impl<'h> Run<'h> {
     /// On one thread no task blocks, and until a task waited (`switched`) no stack run
     /// waits, so it only sets the outcome, with plain stores (`Task::finish_alone`).
     pub fn finish(&self, task: &Task, outcome: Outcome, at: usize) {
+        if self.observes {
+            self.host(|h| {
+                h.observe(
+                    &TaskId::root(),
+                    Seen::Returned {
+                        task,
+                        outcome: &outcome,
+                    },
+                )
+            });
+        }
         if self.alone() {
             // SAFETY: the run has one thread, this one, and a task never leaves the run
             // that made it (`TSK001`), so no other thread reaches the task.
@@ -2574,6 +2602,9 @@ impl Here<'_, '_> {
             Attempt::Done(d) => {
                 if self.run.orders {
                     self.record(c, kind, d.n);
+                    if self.run.observes && kind == Kind::Receive {
+                        self.observe(Seen::Received(d.received.as_ref()));
+                    }
                 }
                 Tried::Done(d.received)
             }
@@ -3255,6 +3286,8 @@ impl Effects for Here<'_, '_> {
         // the boxed job in it (`TaskData::job`). In typed mode, a `wait` that runs the job
         // here also builds a `Context` for its nested run (`typed_rt::nested_run`), on the
         // stack.
+        // The host that observes gets a copy of the arguments, which the job takes.
+        let observed = (self.run.observes).then(|| (id.parent.clone(), id.id(), args.clone()));
         let task = Task::pending(Job {
             func,
             args,
@@ -3263,6 +3296,16 @@ impl Effects for Here<'_, '_> {
             spawn,
             code,
         });
+        if let Some((parent, child, args)) = observed {
+            let seen = Seen::Spawned {
+                task: &task,
+                child,
+                func,
+                args: &args,
+                at: spawn,
+            };
+            self.run.host(|h| h.observe(&parent, seen));
+        }
         // The newest job waits in `next`, so that `wait(spawn f(x))` takes it back with
         // no thread woken and no lock but the job's own; the one before goes on the queue.
         if let Some(before) = self.next.replace(task.clone()) {
@@ -3358,10 +3401,16 @@ impl Effects for Here<'_, '_> {
                 if ended {
                     self.run.stop_by(self.token);
                 }
-                match turn {
+                let turn = match turn {
                     Ok(t) => t,
                     Err(message) => return Tried::Failed(message),
+                };
+                if self.run.observes
+                    && let Op::Send(v) = &op
+                {
+                    self.observe(Seen::Sends(v));
                 }
+                turn
             }
         };
         self.attempt(c, op, turn)
@@ -3405,6 +3454,15 @@ impl Effects for Here<'_, '_> {
 
     fn finished(&mut self, task: &Task, outcome: Outcome) {
         self.run.finish(task, outcome, self.thread());
+    }
+
+    fn observes(&self) -> bool {
+        self.run.observes
+    }
+
+    fn observe(&mut self, seen: Seen<'_>) {
+        let id = self.kept_id();
+        self.run.host(|h| h.observe(&id, seen));
     }
 }
 

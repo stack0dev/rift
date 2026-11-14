@@ -31,6 +31,7 @@ pub mod map;
 pub mod mcp;
 pub mod native;
 pub mod net;
+pub mod observe;
 pub mod par;
 pub mod parser;
 pub mod poller;

@@ -328,3 +328,27 @@ fn a_run_snapshot_outside_its_own_group_stops_only_itself() {
     let result = json::parse(last).unwrap();
     assert_eq!(result.get("timed_out"), Some(&Json::Bool(true)), "{result}");
 }
+
+#[test]
+fn rift_trace_events_replays_through_the_daemon_and_returns_the_events_it_chose() {
+    let src = program("io", "  print(\"one\")\n  print(\"two\")");
+    let dir = project_dir(&[("app.rift", &src)]);
+    let mut s = Session::start(&dir, "agent");
+    let run = s.tool("rift_run", r#"{"record":true}"#);
+    let trace = text_field(&run, "trace_file").to_string();
+    let got = s.tool(
+        "rift_trace_events",
+        &format!(r#"{{"replay":"{trace}","effect":"print","limit":1}}"#),
+    );
+    assert_eq!(got.get("matched"), Some(&Json::Num("2".into())), "{got}");
+    assert_eq!(got.get("omitted"), Some(&Json::Num("1".into())), "{got}");
+    let Some(Json::Array(events)) = got.get("events") else {
+        panic!("{got}")
+    };
+    assert_eq!(
+        events[0].to_string(),
+        r#"{"seq":1,"task":"","fn":"app.main","kind":"effect","at":{"function":"app.main","file":"app.rift","line":6,"column":3},"effect":"print","args":["one"],"result":null,"trace_line":2}"#
+    );
+    let (is_error, text) = s.tool_text("rift_trace_events", r#"{"replay":"none.trace"}"#);
+    assert!(is_error, "{text}");
+}

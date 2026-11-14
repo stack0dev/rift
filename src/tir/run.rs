@@ -49,6 +49,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use super::{Builtin, Const, End, Func, Kind, Op, Part, Qualified, Start, Target, Unit, Val};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, BitOp, Num, Rel};
+use crate::observe::Seen;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::tasks::{Effects, Job, JobCode, Tried};
@@ -2355,6 +2356,10 @@ fn run_until_error<'w>(
                         env.host.leave_job();
                         let v = owned.unwrap_or_else(|| value(ret, result));
                         env.host.finished(&j.task, Outcome::Done(v.clone()));
+                        if env.host.observes() {
+                            let at = (code.symbol, code.spans[pc - 1]);
+                            env.host.observe(Seen::Waited { task: &j.task, at });
+                        }
                         match d {
                             Place::Word(i) => st.words[wb + i as usize] = word(&v),
                             Place::Owned(i) => st.owned[ob + i as usize] = Some(v),
@@ -2398,6 +2403,9 @@ fn run_until_error<'w>(
                             Place::Word(i) => value(kind, st.words[wb + i as usize]),
                             Place::Owned(i) => take(&mut st.owned, ob + i as usize),
                         });
+                    }
+                    if env.host.observes() {
+                        env.host.observe(Seen::At(code.symbol, code.spans[pc - 1]));
                     }
                     let r = call_extern(env, site.func, site.kind, args, &site.types);
                     // A slow effect that waited gave back the steps the task held.
@@ -2657,6 +2665,14 @@ fn run_until_error<'w>(
                     }
                     result = finished(&read!(task));
                 }
+                if result.as_ref().is_some_and(Result::is_ok) && env.host.observes() {
+                    let held = read!(task);
+                    let Some(t) = held.opaque::<Task>() else {
+                        unreachable!("`finished` found a task")
+                    };
+                    let at = (code.symbol, code.spans[pc - 1]);
+                    env.host.observe(Seen::Waited { task: &t, at });
+                }
                 match (result.expect("the task finished"), d) {
                     (Ok(v), Place::Word(i)) => st.words[wb + i as usize] = word(&v),
                     (Ok(v), Place::Owned(i)) => st.owned[ob + i as usize] = Some(v),
@@ -2687,6 +2703,9 @@ fn run_until_error<'w>(
                     ChannelOp::Close => crate::channel::Op::Close,
                     ChannelOp::Make => unreachable!("`MakeChannel` makes a channel"),
                 };
+                if env.host.observes() {
+                    env.host.observe(Seen::At(code.symbol, code.spans[pc - 1]));
+                }
                 let r = match env.host.channel(&c, op) {
                     Tried::Done(v) => Ok(v),
                     Tried::Failed(m) => Err(m),
@@ -2745,6 +2764,9 @@ fn run_until_error<'w>(
                         let args = &mut st.extern_args;
                         for &a in &site.args {
                             args.push(take(&mut st.owned, ob + a as usize));
+                        }
+                        if matches!(kind, Extern::Effect) && env.host.observes() {
+                            env.host.observe(Seen::At(code.symbol, code.spans[pc - 1]));
                         }
                         let r = call_extern(env, func, kind, args, &[]);
                         // As for a built-in call above.

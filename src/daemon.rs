@@ -424,8 +424,21 @@ fn run_tool(shared: &Mutex<Project>, path: &Path, args: &Json) -> Result<Json, S
         p.sync()?;
         Ok((tools::run_request(p, args)?, p.root.clone()))
     })?;
-    let result = run_child(&root, &req)?;
+    let result = run_child(&root, &req.to_json(), req.timeout_ms)?;
     locked(shared, path, "rift_run", |p| tools::finish_run(p, result))
+}
+
+/// Runs `rift_trace_events` as `run_tool` runs `rift_run`: the lock is held to check the
+/// project and take a snapshot, and the replay runs in a child process without it.
+fn trace_tool(shared: &Mutex<Project>, path: &Path, args: &Json) -> Result<Json, String> {
+    if !matches!(args, Json::Object(_)) {
+        return Err("the arguments must be a JSON object".into());
+    }
+    let (req, root) = locked(shared, path, "rift_trace_events", |p| {
+        p.sync()?;
+        Ok((tools::trace_request(p, args)?, p.root.clone()))
+    })?;
+    run_child(&root, &req.to_json(), req.run.timeout_ms)
 }
 
 /// Runs `rift_edit` with `behavior`. The lock is held to dry-run the changes and pick
@@ -445,7 +458,7 @@ fn behavior_edit_tool(
     })?;
     let report = match &preview.request {
         Some(req) => {
-            let answer = run_child(&root, req)?;
+            let answer = run_child(&root, &req.to_json(), req.timeout_ms)?;
             if answer.get("ok") == Some(&Json::Bool(false)) {
                 return Err(match answer.get("error") {
                     Some(Json::Str(e)) => e.clone(),
@@ -475,7 +488,7 @@ fn read_capped(mut reader: impl Read, keep: u64) -> Vec<u8> {
 
 /// Runs a request in a `rift run-snapshot` process with the project root as its
 /// working directory. The process leads its own group, so the group can be stopped.
-fn run_child(root: &Path, req: &tools::RunRequest) -> Result<Json, String> {
+fn run_child(root: &Path, request: &Json, timeout_ms: u64) -> Result<Json, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut child = Command::new(exe)
         .arg("run-snapshot")
@@ -491,7 +504,7 @@ fn run_child(root: &Path, req: &tools::RunRequest) -> Result<Json, String> {
     else {
         return Err("cannot connect to the program's process".into());
     };
-    let request = format!("{}\n", req.to_json());
+    let request = format!("{request}\n");
     // A write error means the process already ended; the missing result is reported below.
     std::thread::spawn(move || {
         let _ = stdin.write_all(request.as_bytes());
@@ -501,7 +514,7 @@ fn run_child(root: &Path, req: &tools::RunRequest) -> Result<Json, String> {
         let _ = tx.send(read_capped(stdout, MAX_CHILD_OUTPUT));
     });
     let stderr_thread = std::thread::spawn(move || read_capped(stderr, MAX_CHILD_STDERR as u64));
-    let grace = Duration::from_millis(req.timeout_ms) + Duration::from_secs(2);
+    let grace = Duration::from_millis(timeout_ms) + Duration::from_secs(2);
     let mut out = rx.recv_timeout(grace);
     if out.is_err() {
         // The process did not stop itself. It leads a group, so `-pid` is the group.
@@ -568,6 +581,8 @@ fn handle(stream: UnixStream, shared: &Mutex<Project>, last_seen: &Mutex<Instant
                     (id, Ok(Json::Str("stopped".into())), true)
                 } else if tool == "rift_run" {
                     (id, run_tool(shared, path, &args), false)
+                } else if tool == "rift_trace_events" {
+                    (id, trace_tool(shared, path, &args), false)
                 } else if tool == "rift_edit" && tools::wants_behavior(&args) == Ok(true) {
                     (id, behavior_edit_tool(shared, path, &args, &client), false)
                 } else {

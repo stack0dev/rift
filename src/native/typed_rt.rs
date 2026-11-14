@@ -38,6 +38,7 @@ use super::mem::{Stack, TypedEnter};
 use super::store::{EntryCode, Tables};
 use crate::check::{IntKind, SymbolId, Ty};
 use crate::compile::{Arith, BitOp, Num, Rel};
+use crate::observe::Seen;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::tasks::{Effects, Tried};
@@ -132,6 +133,9 @@ pub struct Rust<'c> {
     stack_low: usize,
     /// The code of the function of the last job a `wait` ran here, kept for the next.
     job_code: Option<(SymbolId, crate::tir::Start<'c>, EntryCode)>,
+    /// The host observes what each task does (`Effects::observes`, `rift trace`): an
+    /// effect, a channel operation, and a `wait` tell it their site.
+    observes: bool,
 }
 
 /// The offset of a word of `Context`, in the 8-byte units of the load and store forms.
@@ -177,6 +181,7 @@ impl<'c> Context<'c> {
         limit: u64,
         outside: Outside<'c>,
     ) -> Context<'c> {
+        let observes = outside.host.observes();
         Context {
             args,
             result_address: 0,
@@ -202,8 +207,17 @@ impl<'c> Context<'c> {
                 panic: None,
                 stack_low: 0,
                 job_code: None,
+                observes,
             },
         }
+    }
+
+    /// Tells the host that observes where the task is: the function and span of `site`.
+    #[cold]
+    #[inline(never)]
+    fn observe_at(&mut self, site: u64) {
+        let s = self.rust.tables.site(site);
+        self.rust.host.observe(Seen::At(s.func, s.span));
     }
 }
 
@@ -727,7 +741,7 @@ unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out
                 panic!("waited for a value that is not a task; the checker should prevent this");
             };
             match t.outcome() {
-                Some(outcome) => outcome_to(cx, site, outcome, out),
+                Some(outcome) => outcome_to(cx, site, &t, outcome, out),
                 None => wait_then_outcome(cx, site, &t, out),
             }
         })
@@ -735,12 +749,15 @@ unsafe extern "C" fn rt_wait(raw: *mut RawContext, site: u64, task: SlotPtr, out
     r.unwrap_or(1)
 }
 
-/// What `rt_wait` returns for a task that finished with `outcome`: writes a copy of the
-/// result to `out` and returns 0, or records the error and returns 1.
+/// What `rt_wait` returns for the task `t`, which finished with `outcome`: writes a copy
+/// of the result to `out` and returns 0, or records the error and returns 1.
 #[inline(always)]
-fn outcome_to(cx: &mut Context, site: u64, outcome: &Outcome, out: SlotPtr) -> u64 {
+fn outcome_to(cx: &mut Context, site: u64, t: &Task, outcome: &Outcome, out: SlotPtr) -> u64 {
     match outcome {
         Outcome::Done(v) => {
+            if cx.rust.observes {
+                observe_wait(cx, site, t);
+            }
             // SAFETY: as in `rt_wait`.
             unsafe { out.put(v.clone()) };
             0
@@ -752,6 +769,15 @@ fn outcome_to(cx: &mut Context, site: u64, outcome: &Outcome, out: SlotPtr) -> u
             1
         }
     }
+}
+
+/// Tells the host that observes that the `wait` at `site` got the result of `t`.
+#[cold]
+#[inline(never)]
+fn observe_wait(cx: &mut Context, site: u64, t: &Task) {
+    let s = cx.rust.tables.site(site);
+    let at = (s.func, s.span);
+    cx.rust.host.observe(Seen::Waited { task: t, at });
 }
 
 /// `rt_wait` for `t`, which has not finished, out of the path of a `wait` for a task that
@@ -767,7 +793,7 @@ fn wait_then_outcome(cx: &mut Context, site: u64, t: &Task, out: SlotPtr) -> u64
     let outcome = t
         .outcome()
         .expect("`wait_pending` waited until the task finished");
-    outcome_to(cx, site, outcome, out)
+    outcome_to(cx, site, t, outcome, out)
 }
 
 /// `rt_wait` for `t`, which has not finished (see `rt_wait`). `Err` with the stop of the
@@ -1033,6 +1059,9 @@ unsafe extern "C" fn rt_channel(
                 _ => unreachable!("the code passes a channel operation, not {op}"),
             };
             let receives = matches!(op, crate::channel::Op::Receive);
+            if cx.rust.observes {
+                cx.observe_at(site);
+            }
             let r = match cx.rust.host.channel(c, op) {
                 Tried::Done(v) => Ok(v),
                 Tried::Failed(message) => Err(message),
@@ -1107,6 +1136,9 @@ unsafe extern "C" fn rt_extern(
             let ws = cx.rust.ws;
             let kind =
                 *externs[*func as usize].get_or_insert_with(|| vm::resolve_extern(ws, *func));
+            if matches!(kind, Extern::Effect) && cx.rust.observes {
+                cx.observe_at(site);
+            }
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
             let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);
@@ -2226,6 +2258,9 @@ unsafe extern "C" fn rt_value_extern(
                 externs.resize(func as usize + 1, None);
             }
             let kind = *externs[func as usize].get_or_insert_with(|| vm::resolve_extern(ws, func));
+            if matches!(kind, Extern::Effect) && cx.rust.observes {
+                cx.observe_at(site);
+            }
             let values = &mut cx.rust.args;
             values.extend((0..count as usize).map(|i| args.at(i).take()));
             let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);

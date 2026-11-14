@@ -13,6 +13,7 @@ use crate::host::Host;
 use crate::items::{View, ViewMut};
 use crate::json_value;
 use crate::native;
+use crate::observe::Seen;
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::tasks::{self, Effects, Here, Job, Leave, ROOT, Run, Tried, Work};
@@ -2340,12 +2341,17 @@ pub fn err_passed(path: &mut Option<ErrorPath>, err: &Value, at: (SymbolId, Span
 
 /// The function of a frame and the span of the instruction it ran last.
 fn at(f: &Frame) -> (SymbolId, Span) {
-    let i =
-        f.pc.saturating_sub(1)
-            .min(f.chunk.spans.len().saturating_sub(1));
+    at_pc(f.chunk, f.pc)
+}
+
+/// The function of `chunk` and the span of the instruction before `pc`.
+fn at_pc(chunk: &Chunk, pc: usize) -> (SymbolId, Span) {
+    let i = pc
+        .saturating_sub(1)
+        .min(chunk.spans.len().saturating_sub(1));
     (
-        f.chunk.symbol,
-        f.chunk.spans.get(i).copied().unwrap_or_default(),
+        chunk.symbol,
+        chunk.spans.get(i).copied().unwrap_or_default(),
     )
 }
 
@@ -2920,6 +2926,9 @@ pub struct Machine<'w, 'h> {
     finish: bool,
     /// The jobs that a `wait` runs on this thread in frames above it, innermost last.
     jobs: Vec<InlineJob>,
+    /// The host observes what each task does (`Effects::observes`, `rift trace`): an
+    /// effect, a channel operation, and a `wait` tell it where they are.
+    observes: bool,
 }
 
 /// A job that a `wait` runs on this thread, in frames above the frame that waits: the
@@ -3125,6 +3134,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         top: usize,
         typed: Option<Box<Typed<'w>>>,
     ) -> Machine<'w, 'h> {
+        let observes = host.observes();
         Machine {
             ws,
             host,
@@ -3146,6 +3156,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             base: 0,
             finish: true,
             jobs: Vec::new(),
+            observes,
         }
     }
 
@@ -3354,7 +3365,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 Op::Sub(Num::F64) => self.f64_top(Arith::Sub),
                 Op::Index => check!(self.index()),
                 Op::CallExtern { func, argc, types } => {
-                    check!(self.call_builtin(func, argc, types))
+                    check!(self.call_builtin(func, argc, types, pc))
                 }
                 // They record the position of the instruction, which is `pc - 1`, so
                 // `self.cur.pc` is brought up to date first.
@@ -3474,6 +3485,9 @@ impl<'w, 'h> Machine<'w, 'h> {
         };
         match task.outcome() {
             Some(Outcome::Done(result)) => {
+                if self.observes {
+                    self.observe_wait(&task);
+                }
                 let result = result.clone();
                 self.push(result);
                 Ok(false)
@@ -3575,9 +3589,21 @@ impl<'w, 'h> Machine<'w, 'h> {
             self.error_path = j.error_path;
             self.host.leave_job();
             self.host.finished(&j.task, Outcome::Done(result.clone()));
+            if self.observes {
+                self.observe_wait(&j.task);
+            }
             let top = self.cur.top - 1;
             self.stack[top] = result;
         }
+    }
+
+    /// Tells the host that observes that the `wait` before `self.cur.pc` got the result
+    /// of `task`.
+    #[cold]
+    #[inline(never)]
+    fn observe_wait(&mut self, task: &Task) {
+        let at = at(&self.cur);
+        self.host.observe(Seen::Waited { task, at });
     }
 
     /// `Op::Channel`: counts a step, pops the operands of `op`, runs it (`run_channel`),
@@ -3614,6 +3640,10 @@ impl<'w, 'h> Machine<'w, 'h> {
     /// back the steps it took and did not count (`Effects::channel_wait`).
     fn run_channel(&mut self, c: &Value, op: channel::Op) -> Result<Option<Value>, String> {
         let c = &*as_channel(c);
+        if self.observes {
+            let (symbol, span) = at(&self.cur);
+            self.host.observe(Seen::At(symbol, span));
+        }
         match self.host.channel(c, op) {
             Tried::Done(v) => Ok(v),
             Tried::Failed(message) => Err(message),
@@ -3904,7 +3934,7 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let ws = self.ws;
                 let mut args = std::mem::take(&mut self.scratch);
                 let r = match kind {
-                    Extern::Effect => self.call_effect(func, &mut args, &[]),
+                    Extern::Effect => self.call_effect(func, &mut args, &[], self.cur.pc),
                     _ => call_extern(ws, func, kind, &mut args, &[], &mut *self.host, &mut || 0),
                 };
                 self.scratch = args;
@@ -4030,13 +4060,14 @@ impl<'w, 'h> Machine<'w, 'h> {
     }
 
     /// `Op::CallExtern`: counts a step and runs a prelude function on the top `argc`
-    /// operands.
+    /// operands. `pc` is the index of the next instruction.
     #[inline(always)]
     pub(crate) fn call_builtin(
         &mut self,
         func: SymbolId,
         argc: u16,
         types: u32,
+        pc: usize,
     ) -> Result<(), String> {
         self.count_step()?;
         let kind =
@@ -4054,7 +4085,7 @@ impl<'w, 'h> Machine<'w, 'h> {
         let ws = self.ws;
         let mut args = std::mem::take(&mut self.scratch);
         let r = match kind {
-            Extern::Effect => self.call_effect(func, &mut args, types),
+            Extern::Effect => self.call_effect(func, &mut args, types, pc),
             _ => call_extern(ws, func, kind, &mut args, types, &mut *self.host, &mut || 0),
         };
         self.scratch = args;
@@ -4063,16 +4094,22 @@ impl<'w, 'h> Machine<'w, 'h> {
         Ok(())
     }
 
-    /// `call_extern` of `func`, a function with effects: a slow effect that suspends the
-    /// task takes the steps it did not count (`unused_steps`). Out of the path of the
-    /// built-ins, which keep `limit` where they are.
+    /// `call_extern` of `func`, a function with effects, called at the instruction before
+    /// `pc`: a slow effect that suspends the task takes the steps it did not count
+    /// (`unused_steps`). Out of the path of the built-ins, which keep `limit` where they
+    /// are.
     #[inline(never)]
     fn call_effect(
         &mut self,
         func: SymbolId,
         args: &mut [Value],
         types: &[Ty],
+        pc: usize,
     ) -> Result<Value, String> {
+        if self.observes {
+            let (symbol, span) = at_pc(self.cur.chunk, pc);
+            self.host.observe(Seen::At(symbol, span));
+        }
         let (limit, steps) = (&mut self.limit, self.steps);
         let unused = &mut || unused_steps(limit, steps);
         call_extern(
@@ -4317,7 +4354,9 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let key = Key(self.pop());
                 map_put_at(self.last_mut(), key, value);
             }
-            Op::CallExtern { func, argc, types } => self.call_builtin(func, argc, types)?,
+            Op::CallExtern { func, argc, types } => {
+                self.call_builtin(func, argc, types, self.cur.pc)?
+            }
             Op::UpdateRecord { table, base_last } => {
                 let chunk = self.cur.chunk;
                 let positions = &chunk.updates[table as usize];

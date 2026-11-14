@@ -9,6 +9,7 @@ use crate::check::{EFFECT_NAMES, Effects, Iface, SymbolId, Ty};
 use crate::diag::{is_error, is_lint};
 use crate::host::{Host, LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use crate::json::{self, Json};
+use crate::observe;
 use crate::par::default_threads;
 use crate::project::{Op, Project, TxOptions, TxResult, safe_join};
 use crate::report;
@@ -28,7 +29,8 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_edit","description":"Apply changes as one transaction: all of them or none. Each change to an existing definition or file names the revision you read. If a revision is out of date, nothing changes and the result has the current text. Use change_signature to change a function's parameters or return type without breaking its callers.","inputSchema":{"type":"object","properties":{"changes":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["replace","add","remove","rename","write_file","change_signature"]},"symbol":{"type":"string","description":"The definition as module.name. For replace, remove, rename, and change_signature."},"text":{"type":"string","description":"The full new text. For replace, add, write_file, and change_signature."},"expected_revision":{"type":"integer","description":"The revision you read. For replace, remove, rename, change_signature, and write_file on an existing file."},"keep_old":{"type":"boolean","description":"For change_signature. Keep the current function as an old version for its existing callers. The default is true."},"new_name":{"type":"string","description":"For rename. Every reference changes too."},"file":{"type":"string","description":"A file path relative to the project root. For add and write_file."},"module":{"type":"string","description":"For add: add to the first file of this module."},"after":{"type":"string","description":"For add: add after this definition, as module.name."}},"required":["op"]}},"dry_run":{"type":"boolean","description":"Check the changes, report the errors they cause, and roll them back."},"behavior":{"type":"boolean","description":"With dry_run. Replay the recorded runs in .rift/traces against the changes and report how each run differs."},"include_stale":{"type":"boolean","description":"With behavior. Also replay runs recorded on older code. The default is false."},"reject_new_errors":{"type":"boolean","description":"Commit only if the changes add no errors."},"allow_old_versions":{"type":"boolean","description":"Allow new references to old versions of functions. The default is false."},"author":{"type":"string","description":"Who made the change. The journal records it."}},"required":["changes"],"additionalProperties":false}},
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}}
+{"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}},
+{"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}}
 ]"#;
 
 pub fn definitions() -> Json {
@@ -119,6 +121,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_fix" => fix(p, args, client),
         "rift_migrations" => Ok(migrations(p)),
         "rift_run" => run(p, args),
+        "rift_trace_events" => trace_events(p, args),
         other => Err(format!("there is no tool `{other}`")),
     }
 }
@@ -1101,6 +1104,197 @@ pub fn run_request(p: &mut Project, args: &Json) -> Result<RunRequest, String> {
     })
 }
 
+/// The most events `rift_trace_events` returns by default, and at most.
+const TRACE_EVENTS: usize = 100;
+const MAX_TRACE_EVENTS: usize = 10_000;
+
+/// The filters of `rift_trace_events`, and the most bytes of a value.
+fn trace_query(args: &Json) -> Result<(observe::Query, usize), String> {
+    use crate::channel::ChannelId;
+    use crate::tasks::TaskId;
+    let not_tasks = || "`task` must be an array of task ids such as `2.1`".to_string();
+    let tasks = match args.get("task") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(items)) => (items.iter())
+            .map(|t| match t {
+                Json::Str(t) => TaskId::parse(t).ok_or_else(not_tasks),
+                _ => Err(not_tasks()),
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(not_tasks()),
+    };
+    let channel = match arg_str(args, "channel")? {
+        Some(c) => Some(
+            ChannelId::parse(c)
+                .ok_or_else(|| format!("`channel` takes a channel id such as `#2`, not `{c}`"))?,
+        ),
+        None => None,
+    };
+    let message = match arg_str(args, "message")? {
+        Some(m) => Some(
+            observe::parse_message(m)
+                .ok_or_else(|| format!("`message` takes CHANNEL:N, such as `#2:5`, not `{m}`"))?,
+        ),
+        None => None,
+    };
+    let limit = arg_u64(args, "limit")?.map_or(TRACE_EVENTS, |n| n as usize);
+    let value_bytes = match arg_u64(args, "value_bytes")? {
+        Some(0) => return Err("`value_bytes` needs at least 1".into()),
+        Some(n) => n as usize,
+        None => observe::VALUE_BYTES,
+    };
+    let query = observe::Query {
+        tasks,
+        func: arg_str(args, "fn")?.map(str::to_string),
+        channel,
+        effect: arg_str(args, "effect")?.map(str::to_string),
+        from: arg_u64(args, "from")?,
+        to: arg_u64(args, "to")?,
+        grep: arg_str(args, "grep")?.map(str::to_string),
+        around: arg_u64(args, "around")?,
+        context: arg_u64(args, "context")?.map_or(observe::CONTEXT, |n| n as usize),
+        message,
+        summary: arg_bool(args, "summary")?,
+        limit: Some(limit.min(MAX_TRACE_EVENTS)),
+    };
+    Ok((query, value_bytes))
+}
+
+/// A `rift_trace_events` request: the replay, as for `rift_run`, and the tool's
+/// arguments, which choose the events to return.
+pub struct TraceRequest {
+    pub run: RunRequest,
+    pub args: Json,
+}
+
+impl TraceRequest {
+    /// The request as `RunRequest::to_json` writes it, with the arguments in `events`.
+    pub fn to_json(&self) -> Json {
+        let Json::Object(mut fields) = self.run.to_json() else {
+            unreachable!("a request is an object")
+        };
+        fields.push(("events".into(), self.args.clone()));
+        Json::Object(fields)
+    }
+
+    /// The request in `j`, or `None` when `j` has no `events`: it is a `RunRequest`.
+    pub fn from_json(j: &Json) -> Result<Option<TraceRequest>, String> {
+        match j.get("events") {
+            None | Some(Json::Null) => Ok(None),
+            Some(args) => Ok(Some(TraceRequest {
+                run: RunRequest::from_json(j)?,
+                args: args.clone(),
+            })),
+        }
+    }
+}
+
+/// Checks the arguments of `rift_trace_events` and takes a snapshot of the project. The
+/// caller has called `p.sync()`.
+pub fn trace_request(p: &mut Project, args: &Json) -> Result<TraceRequest, String> {
+    let errors = p.errors().len();
+    if errors > 0 {
+        return Err(format!(
+            "the project has {errors} error(s); fix them before replaying"
+        ));
+    }
+    let entry = arg_str(args, "entry")?;
+    vm::find_entry(&p.ws, entry)?;
+    trace_query(args)?;
+    let path = need_str(args, "replay")?;
+    let replay = Some((path.to_string(), p.read_file(path, true)?));
+    let tasks = match arg_u64(args, "tasks")? {
+        Some(0) => return Err("`tasks` needs at least 1 thread".into()),
+        Some(n) => n.min(MAX_TASKS) as usize,
+        None => 1,
+    };
+    let timeout_ms = arg_u64(args, "timeout_ms")?
+        .unwrap_or(DEFAULT_TIMEOUT_MS)
+        .min(MAX_TIMEOUT_MS);
+    let run = RunRequest {
+        files: p.file_texts(),
+        entry: entry.map(str::to_string),
+        max_steps: MAX_STEPS,
+        record: false,
+        replay,
+        stdin: None,
+        timeout_ms,
+        tasks,
+        replays: Vec::new(),
+        behavior: false,
+    };
+    Ok(TraceRequest {
+        run,
+        args: args.clone(),
+    })
+}
+
+/// Replays the trace of a `rift_trace_events` request with an observer and returns the
+/// events its arguments choose. It builds its own workspace from the request's files, as
+/// `run_snapshot` does.
+pub fn trace_snapshot(trace_req: &TraceRequest, threads: usize) -> Json {
+    let req = &trace_req.run;
+    let (ws, entry) = match snapshot_workspace(req, threads) {
+        Ok(found) => found,
+        Err(failure) => return failure,
+    };
+    let ws = &ws;
+    let (query, value_bytes) = match trace_query(&trace_req.args) {
+        Ok(q) => q,
+        Err(e) => return run_failure(e),
+    };
+    let Some((path, text)) = &req.replay else {
+        return run_failure("`replay` is required".into());
+    };
+    let trace = match read_trace(text) {
+        Ok(t) => t,
+        Err(e) => return run_failure(format!("`{path}`: {e}")),
+    };
+    if trace.entry != ws.qualified_name(entry) {
+        return run_failure(format!(
+            "`{path}` was recorded for `{}`, not `{}`",
+            trace.entry,
+            ws.qualified_name(entry)
+        ));
+    }
+    let program_changed = trace.program != ws.program_hash();
+    let limits = Limits {
+        max_steps: Some(req.max_steps),
+        tasks: req.tasks.max(1),
+        ..Limits::default()
+    };
+    let listing = observe::replay(ws, entry, trace, limits, value_bytes);
+    let mut f = vec![("ok", Json::Bool(true))];
+    if program_changed {
+        f.push(("program_changed", Json::Bool(true)));
+    }
+    if query.summary {
+        let parsed = (observe::lines(&listing, &query, observe::Format::Json).iter())
+            .filter_map(|l| json::parse(l).ok())
+            .collect();
+        f.push(("summary", Json::Array(parsed)));
+        return obj(f);
+    }
+    let chosen = listing.select(&query, observe::Format::Json);
+    let limit = query.limit.unwrap_or(TRACE_EVENTS);
+    let events = chosen
+        .iter()
+        .take(limit)
+        .map(|it| listing.json(it))
+        .collect();
+    f.push(("events", Json::Array(events)));
+    f.push(("matched", n(chosen.len())));
+    if chosen.len() > limit {
+        f.push(("omitted", n(chosen.len() - limit)));
+    }
+    obj(f)
+}
+
+fn trace_events(p: &mut Project, args: &Json) -> Result<Json, String> {
+    let req = trace_request(p, args)?;
+    Ok(trace_snapshot(&req, default_threads()))
+}
+
 fn run_failure(message: String) -> Json {
     obj(vec![("ok", Json::Bool(false)), ("error", s(message))])
 }
@@ -1108,20 +1302,9 @@ fn run_failure(message: String) -> Json {
 /// Runs the program in a request. It builds its own workspace from the request's
 /// files and does not touch any project. A recorded trace comes back as `recorded`.
 pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> Json {
-    let ws = Workspace::build(req.files.clone(), threads).0;
-    let errors = ws
-        .errors()
-        .into_iter()
-        .filter(|d| d.at.file != PRELUDE_PATH)
-        .count();
-    if errors > 0 {
-        return run_failure(format!(
-            "the project has {errors} error(s); fix them before running"
-        ));
-    }
-    let entry = match vm::find_entry(&ws, req.entry.as_deref()) {
-        Ok(entry) => entry,
-        Err(e) => return run_failure(e),
+    let (ws, entry) = match snapshot_workspace(req, threads) {
+        Ok(found) => found,
+        Err(failure) => return failure,
     };
     // A replay runs on one thread, in the order the program fixes there (`ReplayHost`).
     let limits = Limits {
@@ -1219,6 +1402,26 @@ pub fn run_snapshot(req: &RunRequest, threads: usize, output: &SharedOutput) -> 
         f.push(("recorded", s(text)));
     }
     obj(f)
+}
+
+/// The workspace of a request's files and its entry, or the failure to answer when the
+/// files have errors or no such entry.
+fn snapshot_workspace(req: &RunRequest, threads: usize) -> Result<(Workspace, SymbolId), Json> {
+    let ws = Workspace::build(req.files.clone(), threads).0;
+    let errors = ws
+        .errors()
+        .into_iter()
+        .filter(|d| d.at.file != PRELUDE_PATH)
+        .count();
+    if errors > 0 {
+        return Err(run_failure(format!(
+            "the project has {errors} error(s); fix them before running"
+        )));
+    }
+    match vm::find_entry(&ws, req.entry.as_deref()) {
+        Ok(entry) => Ok((ws, entry)),
+        Err(e) => Err(run_failure(e)),
+    }
 }
 
 fn frame_json(ws: &Workspace, id: SymbolId, span: Span) -> Json {

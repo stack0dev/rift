@@ -31,6 +31,7 @@ use crate::channel::{ChannelId, Kind, Turn};
 use crate::handle;
 use crate::json::{self, Json};
 use crate::net;
+use crate::observe::Seen;
 use crate::tasks::TaskId;
 use crate::value::{Items, Key, Map, Value};
 
@@ -137,6 +138,15 @@ pub trait Host: Send {
     fn sockets(&self) -> Sockets {
         Sockets::Host
     }
+
+    /// Whether the run tells the host what each task does (`observe`): the host of
+    /// `rift trace` (`crate::observe`). The run reads it once.
+    fn observes(&self) -> bool {
+        false
+    }
+
+    /// In a run whose host observes: `task` did `seen`.
+    fn observe(&mut self, _task: &TaskId, _seen: Seen<'_>) {}
 }
 
 /// How the run makes the calls of the `net` effect.
@@ -1022,6 +1032,8 @@ pub struct ReplayHost<W: Write> {
     held: BTreeMap<usize, Written>,
     /// How many calls matched.
     count: usize,
+    /// The position of the line matched last.
+    last: usize,
     /// No line has a task: match in the order of the file.
     in_order: bool,
     exit_status: u8,
@@ -1054,6 +1066,7 @@ impl<W: Write> ReplayHost<W> {
             next: 0,
             held: BTreeMap::new(),
             count: 0,
+            last: 0,
             in_order,
             exit_status: 0,
             divergence: None,
@@ -1065,6 +1078,21 @@ impl<W: Write> ReplayHost<W> {
     /// How many effect calls have matched the trace so far.
     pub fn matched(&self) -> usize {
         self.count
+    }
+
+    /// The position in `entries` of the line matched last.
+    pub fn last_matched(&self) -> usize {
+        self.last
+    }
+
+    /// The lines of the trace, the header left out.
+    pub fn entries(&self) -> &[TraceEntry] {
+        &self.entries
+    }
+
+    /// The lines of the trace, for a caller done with the replay.
+    pub fn into_entries(self) -> Vec<TraceEntry> {
+        self.entries
     }
 
     /// The position of the next line of `task`, and the 1-based number of the call among
@@ -1089,6 +1117,7 @@ impl<W: Write> ReplayHost<W> {
         written: Option<Written>,
     ) -> Result<(), String> {
         self.count += 1;
+        self.last = at;
         self.matched[at] = true;
         if let Some((left, done)) = self.by_task.get_mut(task) {
             left.pop_front();
