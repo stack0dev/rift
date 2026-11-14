@@ -79,6 +79,10 @@ pub enum Tok {
     Int,
     Float,
     Text,
+    /// `b'%'`: one byte.
+    Byte,
+    /// `b"\r\n"`: a `Bytes`.
+    Bytes,
     Kw(Kw),
     LBrace,
     RBrace,
@@ -173,7 +177,34 @@ fn lex_inner(text: &str, mut comments: Option<&mut Vec<Span>>) -> (Vec<Token>, V
             _ => {}
         }
         let start = i;
-        let tok = if b.is_ascii_alphabetic() || b == b'_' {
+        let tok = if b == b'b' && matches!(bytes.get(i + 1), Some(b'\'' | b'"')) {
+            // `b'%'` and `b"\r\n"`: a byte and a `Bytes`. The parser reads the escapes.
+            let quote = bytes[i + 1];
+            i += 2;
+            let mut closed = false;
+            while i < len {
+                match bytes[i] {
+                    b'\\' => i += 2,
+                    b'\n' => break,
+                    c if c == quote => {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                    _ => i += 1,
+                }
+            }
+            i = i.min(len);
+            if !closed {
+                let msg = if quote == b'"' {
+                    "unterminated bytes literal; close it with `\"` on the same line"
+                } else {
+                    "unterminated byte literal; close it with `'` on the same line"
+                };
+                diags.push(Diag::error("SYN002", msg, Span::new(start, i)));
+            }
+            if quote == b'"' { Tok::Bytes } else { Tok::Byte }
+        } else if b.is_ascii_alphabetic() || b == b'_' {
             while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                 i += 1;
             }
@@ -315,7 +346,10 @@ pub fn hash_tokens(text: &str, toks: &[Token]) -> u64 {
     let mut prev: Option<&Token> = None;
     for t in toks {
         t.tok.hash(&mut h);
-        if matches!(t.tok, Tok::Ident | Tok::Int | Tok::Float | Tok::Text) {
+        if matches!(
+            t.tok,
+            Tok::Ident | Tok::Int | Tok::Float | Tok::Text | Tok::Byte | Tok::Bytes
+        ) {
             h.write(&text.as_bytes()[t.span.start as usize..t.span.end as usize]);
         }
         if prev.is_some_and(|p| apart(p, t)) {

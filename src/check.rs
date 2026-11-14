@@ -2295,6 +2295,8 @@ impl<'a> BodyCk<'a> {
             }
             ExprKind::Float(_) => Ty::F64,
             ExprKind::Text(_) => Ty::Text,
+            ExprKind::Byte(_) => Ty::Int(IntKind::U8),
+            ExprKind::Bytes(_) => Ty::Bytes,
             ExprKind::Bool(_) => Ty::Bool,
             ExprKind::Unit => Ty::Unit,
             ExprKind::Name(n) => self.name_expr(id, n, expected),

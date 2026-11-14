@@ -612,3 +612,26 @@ function main() -> I64 {
     let want = (odd + 7 - 1000) * 10 + 1000;
     assert_eq!(agree(&ws, "main", &[]).result, Ok(format!("Int({want})")));
 }
+
+#[test]
+fn byte_and_bytes_literals_have_their_types_escapes_and_errors() {
+    let body = r#"  const c: U8 = b'%'
+  print(text_of_int(int_of_u8(c)) + " " + text_of_int(int_of_u8(b'\x7f')) + " " + text_of_int(int_of_u8(b'\'')) + " " + show(b"a\r\n\x00\xFF\"é"))
+  print(match b"/x"[0] { b'/' => "slash", _ => "other" })"#;
+    assert_eq!(
+        prints(&main_of(body)),
+        "37 127 39 610d0a00ff22c3a9\nslash\n"
+    );
+    let f = |line: &str| codes(&main_of(&format!("  {line}")));
+    assert_eq!(f("const x: I64 = b'a'"), ["TYP001"]);
+    assert_eq!(f("const x = b'ab'"), ["SYN005"]);
+    assert_eq!(f("const x = b'é'"), ["SYN005"]);
+    assert_eq!(f("const x = b\"\\x1\""), ["SYN005"]);
+    assert_eq!(f("const x = b\"\\q\""), ["SYN005"]);
+    assert_eq!(f("const x = b\"ab"), ["SYN002"]);
+    assert_eq!(f("const x = b'a"), ["SYN002"]);
+    let src = main_of(
+        "  const x = b\"GET \\r\\n\"\n  const y = b'\\t'\n  print(show(x) + text_of_int(int_of_u8(y)))",
+    );
+    assert_eq!(rift::format::format_file(&src), src);
+}

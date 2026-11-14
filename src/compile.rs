@@ -1578,6 +1578,10 @@ impl<'a> Gen<'a> {
             ExprKind::Int(v) => self.constant(Value::Int(*v as i64), span),
             ExprKind::Float(v) => self.constant(Value::F64(*v), span),
             ExprKind::Text(t) => self.constant(Value::text(t), span),
+            ExprKind::Byte(b) => self.constant(Value::Int(i64::from(*b)), span),
+            ExprKind::Bytes(b) => {
+                self.constant(Value::Bytes(crate::value::Bytes::from_slice(b)), span)
+            }
             ExprKind::Bool(true) => {
                 self.emit(Op::True, span);
             }

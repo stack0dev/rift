@@ -18,7 +18,7 @@ example bare(404).status == 404
 
 /// A 200 reply whose body is the number `n`.
 function number(n: I64) -> Reply
-example number(-3).body == bytes_of_text("-3")
+example number(-3).body == b"-3"
 {
   return Reply { status: 200, body: bytes_of_text(text_of_int(n)), stop: false }
 }
@@ -57,7 +57,7 @@ example name_of("") == Err(400)
 
 /// The text of decoded bytes `b` that are not empty and are UTF-8, or `Err(400)`.
 function text_of(b: Option<Bytes>) -> Result<Text, I64>
-example text_of(Some(bytes_of_text("a"))) == Ok("a")
+example text_of(Some(b"a")) == Ok("a")
 example text_of(Some(bytes_empty())) == Err(400)
 example text_of(None) == Err(400)
 {
@@ -78,8 +78,8 @@ example text_of(None) == Err(400)
 /// The value of the query parameter `name` as text, or `Err(400)` when it is missing
 /// or does not decode to UTF-8 that is not empty.
 function text_param(query: Bytes, name: Text) -> Result<Text, I64>
-example text_param(bytes_of_text("from=a%2Fb"), "from") == Ok("a/b")
-example text_param(bytes_of_text("to=a"), "from") == Err(400)
+example text_param(b"from=a%2Fb", "from") == Ok("a/b")
+example text_param(b"to=a", "from") == Err(400)
 {
   return text_of(http.query_value(query, name)?)
 }
@@ -87,9 +87,9 @@ example text_param(bytes_of_text("to=a"), "from") == Err(400)
 /// The value of the query parameter `name` as an `I64`, or `Err(400)` when it is
 /// missing or not a number that fits.
 function int_param(query: Bytes, name: Text) -> Result<I64, I64>
-example int_param(bytes_of_text("n=-5"), "n") == Ok(-5)
-example int_param(bytes_of_text("n=9223372036854775808"), "n") == Err(400)
-example int_param(bytes_of_text("n=1e3"), "n") == Err(400)
+example int_param(b"n=-5", "n") == Ok(-5)
+example int_param(b"n=9223372036854775808", "n") == Err(400)
+example int_param(b"n=1e3", "n") == Err(400)
 {
   return match http.query_value(query, name)? {
     Some(b) => match http.parse_int(b) {

@@ -1076,6 +1076,14 @@ impl<'a> P<'a> {
                 self.bump();
                 return literal(PatKind::Text(unescape(self.src(t), t.span)?));
             }
+            // `b'%'` matches the byte, as the integer `37` does.
+            Tok::Byte => {
+                self.bump();
+                return literal(PatKind::Int {
+                    value: u64::from(byte_value(self.src(t), t.span)?),
+                    negative: false,
+                });
+            }
             Tok::Kw(Kw::True) => {
                 self.bump();
                 return literal(PatKind::Bool(true));
@@ -1514,6 +1522,8 @@ impl<'a> P<'a> {
                 ExprKind::Float(digits.parse::<f64>().unwrap_or(0.0))
             }
             Tok::Text => ExprKind::Text(unescape(self.src(t), t.span)?),
+            Tok::Byte => ExprKind::Byte(byte_value(self.src(t), t.span)?),
+            Tok::Bytes => ExprKind::Bytes(unescape_bytes(self.src(t), t.span)?.into()),
             Tok::Kw(Kw::True) => ExprKind::Bool(true),
             Tok::Kw(Kw::False) => ExprKind::Bool(false),
             Tok::LParen => {
@@ -1547,6 +1557,77 @@ impl<'a> P<'a> {
         };
         self.bump();
         self.push(kind, t.span)
+    }
+}
+
+/// The bytes of a byte literal (`b'%'`) or a bytes literal (`b"\r\n"`), `raw` with its
+/// `b` and quotes: each character as its UTF-8 bytes, and the escapes of text, `\'`,
+/// and `\xNN`, one byte of two hex digits.
+fn unescape_bytes(raw: &str, span: Span) -> PResult<Vec<u8>> {
+    // `b`, the quote, the bytes, and the same quote, which an unterminated literal (an
+    // error of the lexer already) lacks.
+    let quote = if raw.as_bytes().get(1) == Some(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
+    let body = raw.get(2..).unwrap_or("");
+    let inner = body.strip_suffix(quote).unwrap_or(body);
+    let mut out = Vec::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        out.push(match chars.next() {
+            Some('n') => b'\n',
+            Some('t') => b'\t',
+            Some('r') => b'\r',
+            Some('0') => 0,
+            Some('\\') => b'\\',
+            Some('"') => b'"',
+            Some('\'') => b'\'',
+            Some('x') => {
+                let digits: String = chars.by_ref().take(2).collect();
+                match u8::from_str_radix(&digits, 16) {
+                    Ok(b) if digits.len() == 2 => b,
+                    _ => {
+                        return Err(Diag::error(
+                            "SYN005",
+                            format!("`\\x{digits}` is not a byte; write `\\x` and two hex digits, such as `\\x0d` or `\\xFF`"),
+                            span,
+                        ));
+                    }
+                }
+            }
+            other => {
+                let shown = other.map_or(String::new(), |c| c.to_string());
+                return Err(Diag::error(
+                    "SYN005",
+                    format!(
+                        "unknown escape `\\{shown}`; use \\n, \\t, \\r, \\0, \\\\, \\\", \\', or \\x and two hex digits"
+                    ),
+                    span,
+                ));
+            }
+        });
+    }
+    Ok(out)
+}
+
+/// The value of a byte literal: one ASCII character or one escape.
+fn byte_value(raw: &str, span: Span) -> PResult<u8> {
+    match unescape_bytes(raw, span)?.as_slice() {
+        [b] => Ok(*b),
+        _ => Err(Diag::error(
+            "SYN005",
+            format!(
+                "`{raw}` is not one byte; a byte literal holds one ASCII character or one escape, such as `b'%'` or `b'\\xff'`; write more bytes as `b\"...\"`"
+            ),
+            span,
+        )),
     }
 }
 

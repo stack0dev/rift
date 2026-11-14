@@ -1833,6 +1833,10 @@ impl<'a> Lowerer<'a> {
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, *l, *r, kind, span),
             ExprKind::Text(t) => self.const_value(Value::text(t), span),
+            ExprKind::Bytes(b) => {
+                self.const_value(Value::Bytes(crate::value::Bytes::from_slice(b)), span)
+            }
+            ExprKind::Byte(b) => self.value(Op::Const(Const::Int(i64::from(*b))), kind, span),
             ExprKind::List(items) => {
                 let mut vals = Vec::with_capacity(items.len());
                 for &i in items {

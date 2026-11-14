@@ -31,13 +31,13 @@ type Head = record {
 /// last search could not finish, so a head that arrives one byte at a time is searched
 /// once in all.
 function find_head(buf: Bytes, from: I64) -> I64
-example find_head(bytes_of_text("GET / HTTP/1.1\r\n\r\n"), 0) == 18
-example find_head(bytes_of_text("GET / HTTP/1.1\r\n\r"), 0) == -1
-example find_head(bytes_of_text("GET / HTTP/1.1\r\n\r\nGET"), 14) == 18
-example find_head(bytes_of_text("\r\n\r\n"), 9) == -1
+example find_head(b"GET / HTTP/1.1\r\n\r\n", 0) == 18
+example find_head(b"GET / HTTP/1.1\r\n\r", 0) == -1
+example find_head(b"GET / HTTP/1.1\r\n\r\nGET", 14) == 18
+example find_head(b"\r\n\r\n", 9) == -1
 {
   const start = int_max(0, int_min(from, bytes_length(buf)))
-  return match bytes_find(buf, bytes_of_text("\r\n\r\n"), start) {
+  return match bytes_find(buf, b"\r\n\r\n", start) {
     Some(i) => i + 4
     None => -1
   }
@@ -46,8 +46,8 @@ example find_head(bytes_of_text("\r\n\r\n"), 9) == -1
 /// Where the next search for the end of the head starts when `find_head` found none
 /// in `buf`: three bytes before its end, so a blank line split across reads is found.
 function next_search(buf: Bytes) -> I64
-example next_search(bytes_of_text("GET / HT")) == 5
-example next_search(bytes_of_text("\r\n")) == 0
+example next_search(b"GET / HT") == 5
+example next_search(b"\r\n") == 0
 {
   return int_max(0, bytes_length(buf) - 3)
 }
@@ -56,41 +56,41 @@ example next_search(bytes_of_text("\r\n")) == 0
 /// the status to answer with when it is not a request this service reads: 400 when it
 /// does not parse, 413 for a body above `body_limit`, 501 for a `Transfer-Encoding`.
 function parse_head(head: Bytes) -> Result<Head, I64>
-example parse_head(bytes_of_text("GET /kv/a HTTP/1.1\r\nHost: x\r\n\r\n")) == Ok(Head {
+example parse_head(b"GET /kv/a HTTP/1.1\r\nHost: x\r\n\r\n") == Ok(Head {
   method: "GET"
   path: "/kv/a"
   query: bytes_empty()
   length: 0
   close: false
 })
-example parse_head(bytes_of_text("PUT /kv/a?x=1 HTTP/1.1\r\ncOnTeNt-LeNgTh:  12 \r\n\r\n")) == Ok(Head {
+example parse_head(b"PUT /kv/a?x=1 HTTP/1.1\r\ncOnTeNt-LeNgTh:  12 \r\n\r\n") == Ok(Head {
   method: "PUT"
   path: "/kv/a"
-  query: bytes_of_text("x=1")
+  query: b"x=1"
   length: 12
   close: false
 })
-example match parse_head(bytes_of_text("GET / HTTP/1.0\r\n\r\n")) { Ok(h) => h.close, Err(_) => false }
-example match parse_head(bytes_of_text("GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n")) {
+example match parse_head(b"GET / HTTP/1.0\r\n\r\n") { Ok(h) => h.close, Err(_) => false }
+example match parse_head(b"GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n") {
   Ok(h) => !h.close
   Err(_) => false
 }
-example match parse_head(bytes_of_text("GET / HTTP/1.1\r\nConnection: x, close\r\n\r\n")) {
+example match parse_head(b"GET / HTTP/1.1\r\nConnection: x, close\r\n\r\n") {
   Ok(h) => h.close
   Err(_) => false
 }
-example parse_head(bytes_of_text("GET / HTTP/1.1\r\nContent-Length: -1\r\n\r\n")) == Err(400)
-example parse_head(bytes_of_text("GET / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n")) == Err(413)
-example parse_head(bytes_of_text("GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n")) == Err(400)
-example parse_head(bytes_of_text("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n")) == Err(501)
-example parse_head(bytes_of_text("GET / HTTP/1.1\r\n folded\r\n\r\n")) == Err(400)
-example parse_head(bytes_of_text("GET /a b HTTP/1.1\r\n\r\n")) == Err(400)
-example parse_head(bytes_of_text("GET / HTTP/2\r\n\r\n")) == Err(400)
-example parse_head(bytes_of_text("get / HTTP/1.1\r\n\r\n")) == Err(400)
-example parse_head(bytes_of_text("GET /é HTTP/1.1\r\n\r\n")) == Err(400)
-example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(400)
+example parse_head(b"GET / HTTP/1.1\r\nContent-Length: -1\r\n\r\n") == Err(400)
+example parse_head(b"GET / HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n") == Err(413)
+example parse_head(b"GET / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n") == Err(400)
+example parse_head(b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n") == Err(501)
+example parse_head(b"GET / HTTP/1.1\r\n folded\r\n\r\n") == Err(400)
+example parse_head(b"GET /a b HTTP/1.1\r\n\r\n") == Err(400)
+example parse_head(b"GET / HTTP/2\r\n\r\n") == Err(400)
+example parse_head(b"get / HTTP/1.1\r\n\r\n") == Err(400)
+example parse_head(b"GET /é HTTP/1.1\r\n\r\n") == Err(400)
+example parse_head(b"GET / HTTP/1.1\r\nNo-Colon\r\n\r\n") == Err(400)
 {
-  const crlf = bytes_of_text("\r\n")
+  const crlf = b"\r\n"
   const size = bytes_length(head)
   const first = match bytes_find(head, crlf, 0) {
     Some(i) => i
@@ -99,14 +99,14 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
     }
   }
   const line = bytes_slice(head, 0, first)
-  const sp1 = match bytes_find(line, bytes_of_text(" "), 0) {
+  const sp1 = match bytes_find(line, b" ", 0) {
     Some(i) => i
     None => -1
   }
   if sp1 < 1 {
     return Err(400)
   }
-  const sp2 = match bytes_find(line, bytes_of_text(" "), sp1 + 1) {
+  const sp2 = match bytes_find(line, b" ", sp1 + 1) {
     Some(i) => i
     None => {
       return Err(400)
@@ -118,13 +118,13 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
   if !all_upper(method) || bytes_length(method) > 16 {
     return Err(400)
   }
-  if !visible(target) || bytes_length(target) == 0 || target[0] != 47 {
+  if !visible(target) || bytes_length(target) == 0 || target[0] != b'/' {
     return Err(400)
   }
   var close = false
-  if version == bytes_of_text("HTTP/1.0") {
+  if version == b"HTTP/1.0" {
     close = true
-  } else if version != bytes_of_text("HTTP/1.1") {
+  } else if version != b"HTTP/1.1" {
     return Err(400)
   }
   var length = -1
@@ -141,7 +141,7 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
       going = false
     } else {
       const field = bytes_slice(head, at, end)
-      const colon = match bytes_find(field, bytes_of_text(":"), 0) {
+      const colon = match bytes_find(field, b":", 0) {
         Some(i) => i
         None => -1
       }
@@ -156,20 +156,20 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
       if !field_value(value) {
         return Err(400)
       }
-      if name == bytes_of_text("content-length") {
+      if name == b"content-length" {
         const n = parse_length(value)?
         if length >= 0 && length != n {
           return Err(400)
         }
         length = n
-      } else if name == bytes_of_text("transfer-encoding") {
+      } else if name == b"transfer-encoding" {
         return Err(501)
-      } else if name == bytes_of_text("connection") {
-        for option in split(lower(value), 44) {
+      } else if name == b"connection" {
+        for option in split(lower(value), b',') {
           const o = trim(option)
-          if o == bytes_of_text("close") {
+          if o == b"close" {
             close = true
-          } else if o == bytes_of_text("keep-alive") && version == bytes_of_text("HTTP/1.0") {
+          } else if o == b"keep-alive" && version == b"HTTP/1.0" {
             close = false
           }
         }
@@ -180,7 +180,7 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
   if at + 2 != size {
     return Err(400)
   }
-  const q = match bytes_find(target, bytes_of_text("?"), 0) {
+  const q = match bytes_find(target, b"?", 0) {
     Some(i) => i
     None => bytes_length(target)
   }
@@ -205,13 +205,13 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
 /// Reads a `Content-Length` value: decimal digits only. Gives 400 for anything else
 /// and 413 for a number above `body_limit`, however many digits it has.
 function parse_length(b: Bytes) -> Result<I64, I64>
-example parse_length(bytes_of_text("0")) == Ok(0)
-example parse_length(bytes_of_text("1048576")) == Ok(1048576)
-example parse_length(bytes_of_text("1048577")) == Err(413)
-example parse_length(bytes_of_text("99999999999999999999")) == Err(413)
-example parse_length(bytes_of_text("-1")) == Err(400)
-example parse_length(bytes_of_text("+1")) == Err(400)
-example parse_length(bytes_of_text("1 2")) == Err(400)
+example parse_length(b"0") == Ok(0)
+example parse_length(b"1048576") == Ok(1048576)
+example parse_length(b"1048577") == Err(413)
+example parse_length(b"99999999999999999999") == Err(413)
+example parse_length(b"-1") == Err(400)
+example parse_length(b"+1") == Err(400)
+example parse_length(b"1 2") == Err(400)
 example parse_length(bytes_empty()) == Err(400)
 {
   if bytes_length(b) == 0 {
@@ -238,12 +238,12 @@ example parse_length(bytes_empty()) == Err(400)
 /// Reads a decimal integer with an optional `-`: `None` for anything else and for a
 /// number outside `I64`.
 function parse_int(b: Bytes) -> Option<I64>
-example parse_int(bytes_of_text("42")) == Some(42)
-example parse_int(bytes_of_text("-9223372036854775808")) == Some(-9223372036854775808)
-example parse_int(bytes_of_text("9223372036854775807")) == Some(9223372036854775807)
-example parse_int(bytes_of_text("9223372036854775808")) == None
-example parse_int(bytes_of_text("-")) == None
-example parse_int(bytes_of_text("1x")) == None
+example parse_int(b"42") == Some(42)
+example parse_int(b"-9223372036854775808") == Some(-9223372036854775808)
+example parse_int(b"9223372036854775807") == Some(9223372036854775807)
+example parse_int(b"9223372036854775808") == None
+example parse_int(b"-") == None
+example parse_int(b"1x") == None
 example parse_int(bytes_empty()) == None
 {
   const negative = bytes_length(b) > 0 && b[0] == 45
@@ -265,12 +265,12 @@ example parse_int(bytes_empty()) == None
 
 /// The value 0 to 9 of an ASCII digit, or -1.
 function digit(b: U8) -> I64
-example digit(48) == 0
-example digit(57) == 9
-example digit(58) == -1
-example digit(47) == -1
+example digit(b'0') == 0
+example digit(b'9') == 9
+example digit(b':') == -1
+example digit(b'/') == -1
 {
-  if b >= 48 && b <= 57 {
+  if b >= b'0' && b <= b'9' {
     return int_of_u8(b) - 48
   }
   return -1
@@ -278,17 +278,17 @@ example digit(47) == -1
 
 /// The value 0 to 15 of a hex digit in either case, or -1.
 function hex_digit(b: U8) -> I64
-example hex_digit(102) == 15
-example hex_digit(70) == 15
-example hex_digit(103) == -1
+example hex_digit(b'f') == 15
+example hex_digit(b'F') == 15
+example hex_digit(b'g') == -1
 {
-  if b >= 48 && b <= 57 {
+  if b >= b'0' && b <= b'9' {
     return int_of_u8(b) - 48
   }
-  if b >= 97 && b <= 102 {
+  if b >= b'a' && b <= b'f' {
     return int_of_u8(b) - 87
   }
-  if b >= 65 && b <= 70 {
+  if b >= b'A' && b <= b'F' {
     return int_of_u8(b) - 55
   }
   return -1
@@ -296,17 +296,17 @@ example hex_digit(103) == -1
 
 /// Decodes `%XY` escapes. `None` for a `%` not followed by two hex digits.
 function percent_decode(b: Bytes) -> Option<Bytes>
-example percent_decode(bytes_of_text("a%20b%2F")) == Some(bytes_of_text("a b/"))
-example percent_decode(bytes_of_text("%ff")) == Some(bytes_of_list([255]))
-example percent_decode(bytes_of_text("%zz")) == None
-example percent_decode(bytes_of_text("%2")) == None
-example percent_decode(bytes_of_text("a+b")) == Some(bytes_of_text("a+b"))
+example percent_decode(b"a%20b%2F") == Some(b"a b/")
+example percent_decode(b"%ff") == Some(b"\xff")
+example percent_decode(b"%zz") == None
+example percent_decode(b"%2") == None
+example percent_decode(b"a+b") == Some(b"a+b")
 {
   var out = bytes_empty()
   var i = 0
   const n = bytes_length(b)
   while i < n {
-    if b[i] == 37 {
+    if b[i] == b'%' {
       if i + 2 >= n {
         return None
       }
@@ -327,19 +327,19 @@ example percent_decode(bytes_of_text("a+b")) == Some(bytes_of_text("a+b"))
 
 /// Encodes every byte but ASCII letters, digits, and `-._~` as `%XY`.
 function percent_encode(b: Bytes) -> Text
-example percent_encode(bytes_of_text("a b/")) == "a%20b%2F"
-example percent_encode(bytes_of_list([0, 255])) == "%00%FF"
+example percent_encode(b"a b/") == "a%20b%2F"
+example percent_encode(b"\x00\xff") == "%00%FF"
 {
-  const hex = bytes_of_text("0123456789ABCDEF")
+  const hex = b"0123456789ABCDEF"
   var out = bytes_empty()
   for i in list_range(0, bytes_length(b)) {
     const c = b[i]
-    const plain = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) ||
-    c == 45 || c == 46 || c == 95 || c == 126
+    const plain = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') ||
+    c == b'-' || c == b'.' || c == b'_' || c == b'~'
     if plain {
       out = bytes_push(out, c)
     } else {
-      out = bytes_push(out, 37)
+      out = bytes_push(out, b'%')
       out = bytes_push(out, hex[int_of_u8(c >> 4)])
       out = bytes_push(out, hex[int_of_u8(c & 15)])
     }
@@ -350,17 +350,17 @@ example percent_encode(bytes_of_list([0, 255])) == "%00%FF"
 /// The value of the first `name=value` pair of a query whose name is `name`, both
 /// percent-decoded. `Err(400)` when a pair does not decode.
 function query_value(query: Bytes, name: Text) -> Result<Option<Bytes>, I64>
-example query_value(bytes_of_text("from=a&to=b%20c&n=5"), "to") == Ok(Some(bytes_of_text("b c")))
-example query_value(bytes_of_text("n=5&n=6"), "n") == Ok(Some(bytes_of_text("5")))
-example query_value(bytes_of_text("n"), "n") == Ok(Some(bytes_empty()))
-example query_value(bytes_of_text("a=1"), "n") == Ok(None)
-example query_value(bytes_of_text("n=%zz"), "n") == Err(400)
+example query_value(b"from=a&to=b%20c&n=5", "to") == Ok(Some(b"b c"))
+example query_value(b"n=5&n=6", "n") == Ok(Some(b"5"))
+example query_value(b"n", "n") == Ok(Some(bytes_empty()))
+example query_value(b"a=1", "n") == Ok(None)
+example query_value(b"n=%zz", "n") == Err(400)
 example query_value(bytes_empty(), "n") == Ok(None)
 {
   const want = bytes_of_text(name)
-  for pair in split(query, 38) {
+  for pair in split(query, b'&') {
     if bytes_length(pair) > 0 {
-      const eq = match bytes_find(pair, bytes_of_text("="), 0) {
+      const eq = match bytes_find(pair, b"=", 0) {
         Some(i) => i
         None => bytes_length(pair)
       }
@@ -393,8 +393,8 @@ example query_value(bytes_empty(), "n") == Ok(None)
 
 /// The parts of `b` between the bytes `sep`. An empty `b` is one empty part.
 function split(b: Bytes, sep: U8) -> List<Bytes>
-example split(bytes_of_text("a,,b"), 44) == [bytes_of_text("a"), bytes_empty(), bytes_of_text("b")]
-example split(bytes_empty(), 44) == [bytes_empty()]
+example split(b"a,,b", b',') == [b"a", bytes_empty(), b"b"]
+example split(bytes_empty(), b',') == [bytes_empty()]
 {
   var parts: List<Bytes> = []
   var start = 0
@@ -409,15 +409,15 @@ example split(bytes_empty(), 44) == [bytes_empty()]
 
 /// `b` without the spaces and tabs at its start and end.
 function trim(b: Bytes) -> Bytes
-example trim(bytes_of_text(" \ta b\t ")) == bytes_of_text("a b")
-example trim(bytes_of_text("  ")) == bytes_empty()
+example trim(b" \ta b\t ") == b"a b"
+example trim(b"  ") == bytes_empty()
 {
   var start = 0
   var end = bytes_length(b)
-  while start < end && (b[start] == 32 || b[start] == 9) {
+  while start < end && (b[start] == b' ' || b[start] == b'\t') {
     start = start + 1
   }
-  while end > start && (b[end - 1] == 32 || b[end - 1] == 9) {
+  while end > start && (b[end - 1] == b' ' || b[end - 1] == b'\t') {
     end = end - 1
   }
   return bytes_slice(b, start, end)
@@ -425,13 +425,13 @@ example trim(bytes_of_text("  ")) == bytes_empty()
 
 /// `b` with the ASCII letters `A` to `Z` made lower case and every other byte kept.
 function lower(b: Bytes) -> Bytes
-example lower(bytes_of_text("Content-LENGTH")) == bytes_of_text("content-length")
-example lower(bytes_of_list([195, 169])) == bytes_of_list([195, 169])
+example lower(b"Content-LENGTH") == b"content-length"
+example lower(b"\xc3\xa9") == b"\xc3\xa9"
 {
   var out = b
   for i in list_range(0, bytes_length(b)) {
     const c = b[i]
-    if c >= 65 && c <= 90 {
+    if c >= b'A' && c <= b'Z' {
       out = bytes_set(out, i, c + 32)
     }
   }
@@ -440,15 +440,15 @@ example lower(bytes_of_list([195, 169])) == bytes_of_list([195, 169])
 
 /// Whether `b` is one or more ASCII letters `A` to `Z`, as a method is.
 function all_upper(b: Bytes) -> Bool
-example all_upper(bytes_of_text("GET"))
-example !all_upper(bytes_of_text("Get"))
+example all_upper(b"GET")
+example !all_upper(b"Get")
 example !all_upper(bytes_empty())
 {
   if bytes_length(b) == 0 {
     return false
   }
   for i in list_range(0, bytes_length(b)) {
-    if b[i] < 65 || b[i] > 90 {
+    if b[i] < b'A' || b[i] > b'Z' {
       return false
     }
   }
@@ -457,12 +457,12 @@ example !all_upper(bytes_empty())
 
 /// Whether every byte of `b` is a visible ASCII character, as in a request target.
 function visible(b: Bytes) -> Bool
-example visible(bytes_of_text("/kv/a?n=1"))
-example !visible(bytes_of_text("/a b"))
-example !visible(bytes_of_list([47, 255]))
+example visible(b"/kv/a?n=1")
+example !visible(b"/a b")
+example !visible(b"/\xff")
 {
   for i in list_range(0, bytes_length(b)) {
-    if b[i] < 33 || b[i] > 126 {
+    if b[i] < b'!' || b[i] > b'~' {
       return false
     }
   }
@@ -471,17 +471,17 @@ example !visible(bytes_of_list([47, 255]))
 
 /// Whether `b` is a header name: one or more letters, digits, and ``!#$%&'*+-.^_`|~``.
 function token(b: Bytes) -> Bool
-example token(bytes_of_text("content-length"))
-example !token(bytes_of_text("a b"))
+example token(b"content-length")
+example !token(b"a b")
 example !token(bytes_empty())
 {
   if bytes_length(b) == 0 {
     return false
   }
-  const others = bytes_of_text("!#$%&'*+-.^_`|~")
+  const others = b"!#$%&'*+-.^_`|~"
   for i in list_range(0, bytes_length(b)) {
     const c = b[i]
-    const plain = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)
+    const plain = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
     if !plain && !has_byte(others, c) {
       return false
     }
@@ -491,12 +491,12 @@ example !token(bytes_empty())
 
 /// Whether `b` holds no control byte other than a tab, as a header value must.
 function field_value(b: Bytes) -> Bool
-example field_value(bytes_of_text("a\tb"))
-example !field_value(bytes_of_list([97, 1, 98]))
+example field_value(b"a\tb")
+example !field_value(b"a\x01b")
 {
   for i in list_range(0, bytes_length(b)) {
     const c = b[i]
-    if (c < 32 && c != 9) || c == 127 {
+    if (c < b' ' && c != b'\t') || c == b'\x7f' {
       return false
     }
   }
@@ -505,8 +505,8 @@ example !field_value(bytes_of_list([97, 1, 98]))
 
 /// Whether `b` holds the byte `c`.
 function has_byte(b: Bytes, c: U8) -> Bool
-example has_byte(bytes_of_text("ab"), 98)
-example !has_byte(bytes_of_text("ab"), 99)
+example has_byte(b"ab", b'b')
+example !has_byte(b"ab", b'c')
 {
   for i in list_range(0, bytes_length(b)) {
     if b[i] == c {
@@ -537,8 +537,8 @@ example reason(299) == "Unknown"
 /// The bytes of an answer. A 204 has no body and no `Content-Length`; every other
 /// status has both. `close` adds `Connection: close`.
 function response(status: I64, body: Bytes, close: Bool) -> Bytes
-example response(204, bytes_empty(), false) == bytes_of_text("HTTP/1.1 204 No Content\r\n\r\n")
-example response(200, bytes_of_text("7"), true) == bytes_of_text("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n7")
+example response(204, bytes_empty(), false) == b"HTTP/1.1 204 No Content\r\n\r\n"
+example response(200, b"7", true) == b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\nConnection: close\r\n\r\n7"
 {
   var head = "HTTP/1.1 " + text_of_int(status) + " " + reason(status) + "\r\n"
   if status != 204 {

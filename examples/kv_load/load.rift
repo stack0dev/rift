@@ -57,11 +57,11 @@ type Tally = record {
 
 /// `b` with the ASCII letters `A` to `Z` made lower case.
 function lower(b: Bytes) -> Bytes
-example lower(bytes_of_text("Content-Length")) == bytes_of_text("content-length")
+example lower(b"Content-Length") == b"content-length"
 {
   var out = b
   for i in list_range(0, bytes_length(b)) {
-    if b[i] >= 65 && b[i] <= 90 {
+    if b[i] >= b'A' && b[i] <= b'Z' {
       out = bytes_set(out, i, b[i] + 32)
     }
   }
@@ -71,13 +71,13 @@ example lower(bytes_of_text("Content-Length")) == bytes_of_text("content-length"
 /// The number written in decimal digits from `start` in `b`, up to the first byte that
 /// is not a digit, or -1 when there is no digit there or the number has more than 9.
 function digits_at(b: Bytes, start: I64) -> I64
-example digits_at(bytes_of_text("HTTP/1.1 204 No"), 9) == 204
-example digits_at(bytes_of_text("x: 12\r\n"), 3) == 12
-example digits_at(bytes_of_text("x"), 0) == -1
+example digits_at(b"HTTP/1.1 204 No", 9) == 204
+example digits_at(b"x: 12\r\n", 3) == 12
+example digits_at(b"x", 0) == -1
 {
   var n = 0
   var i = start
-  while i < bytes_length(b) && b[i] >= 48 && b[i] <= 57 && i - start < 9 {
+  while i < bytes_length(b) && b[i] >= b'0' && b[i] <= b'9' && i - start < 9 {
     n = n * 10 + int_of_u8(b[i]) - 48
     i = i + 1
   }
@@ -90,14 +90,14 @@ example digits_at(bytes_of_text("x"), 0) == -1
 /// The `Content-Length` of an answer's head, 0 when it has none (a 204), or -1 when it
 /// is not a number.
 function length_of(head: Bytes) -> I64
-example length_of(bytes_of_text("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")) == 5
-example length_of(bytes_of_text("HTTP/1.1 204 No Content\r\n\r\n")) == 0
+example length_of(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n") == 5
+example length_of(b"HTTP/1.1 204 No Content\r\n\r\n") == 0
 {
-  const name = bytes_of_text("\r\ncontent-length:")
+  const name = b"\r\ncontent-length:"
   match bytes_find(lower(head), name, 0) {
     Some(i) => {
       var at = i + bytes_length(name)
-      while at < bytes_length(head) && head[at] == 32 {
+      while at < bytes_length(head) && head[at] == b' ' {
         at = at + 1
       }
       return digits_at(head, at)
@@ -117,7 +117,7 @@ effects { net }
   var length = -1
   while end < 0 || bytes_length(buf) < end + length {
     if end < 0 {
-      match bytes_find(buf, bytes_of_text("\r\n\r\n"), 0) {
+      match bytes_find(buf, b"\r\n\r\n", 0) {
         Some(i) => {
           end = i + 4
           length = length_of(bytes_slice(buf, 0, end))
@@ -171,9 +171,9 @@ example empty_tally().sent == 0
 
 /// The decimal integer, with an optional `-`, that `b` holds.
 function number_of(b: Bytes) -> Option<I64>
-example number_of(bytes_of_text("-12")) == Some(-12)
-example number_of(bytes_of_text("1a")) == None
-example number_of(bytes_of_text("+1")) == None
+example number_of(b"-12") == Some(-12)
+example number_of(b"1a") == None
+example number_of(b"+1") == None
 {
   return match text_of_bytes(b) {
     Some(t) => if text_starts_with(t, "+") { None } else { int_of_text(t) }

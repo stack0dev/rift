@@ -271,6 +271,8 @@ impl<'a> Analysis<'a> {
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Text(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bytes(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit => out,
             ExprKind::Name(n) => {
@@ -555,6 +557,8 @@ impl<'a> TakeScan<'a> {
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Text(_)
+            | ExprKind::Byte(_)
+            | ExprKind::Bytes(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit => {}
             ExprKind::Name(n) => {

@@ -37,7 +37,7 @@ law any_bytes_give_a_request_or_a_status(b: Bytes)
 /// Header names are compared without case: `Content-Length` in any case is read.
 law a_header_name_in_any_case_is_read(bits: U32)
 {
-  const name = bytes_of_text("content-length")
+  const name = b"content-length"
   var written = name
   for i in list_range(0, bytes_length(name)) {
     const flip = (bits >> (i % 32)) & 1
@@ -45,7 +45,7 @@ law a_header_name_in_any_case_is_read(bits: U32)
       written = bytes_set(written, i, name[i] - 32)
     }
   }
-  const head = bytes_concat(bytes_concat(bytes_of_text("PUT /kv/a HTTP/1.1\r\n"), written), bytes_of_text(": 7\r\n\r\n"))
+  const head = bytes_concat(bytes_concat(b"PUT /kv/a HTTP/1.1\r\n", written), b": 7\r\n\r\n")
   return match http.parse_head(head) {
     Ok(h) => h.length == 7
     Err(_) => false

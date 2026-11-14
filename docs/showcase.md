@@ -236,8 +236,8 @@ does instead.
   `parse_length(b) == Err(413)` and `apply(s, op).answer == Answer.Short`; the helpers
   `shown`, `shown_int`, `shown_bytes`, `hex`, `head_status`, and `store.kind` are gone.
   3,043 to 2,911 lines.
-- A byte literal: bytes are written as numbers (`37` for `%`) or as
-  `bytes_of_text("\r\n")`.
+- ~~A byte literal~~ (plan 092): `b'%'` and `b"\r\n"` in place of `37` and
+  `bytes_of_text("\r\n")`; the same 2,885 lines, read without a table of byte values.
 - ~~A block in an arm of a `match` used as a value~~ (plan 092): `parse_head` returns
   from an arm (`None => { return Err(400) }`), and `name_of` and `text_param` share
   `text_of`, whose arm checks and then gives the text. 2,911 to 2,885 lines.

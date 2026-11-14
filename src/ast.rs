@@ -247,6 +247,10 @@ pub enum ExprKind {
     Int(u64),
     Float(f64),
     Text(Box<str>),
+    /// `b'%'`: a `U8`.
+    Byte(u8),
+    /// `b"\r\n"`: a `Bytes`.
+    Bytes(Box<[u8]>),
     Bool(bool),
     Name(Ident),
     Field(ExprId, Ident),

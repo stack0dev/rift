@@ -883,6 +883,7 @@ match command {
   holds function values with more effects inside a list, `Some`, `Ok`, or another
   `if`, write the variable's type.
 - Text: `"line\n"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Join text with `+`.
+- Bytes: `b"\r\n"` is a `Bytes` and `b'%'` a `U8` (see "Bytes").
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
   the bit operators `&` `|` `^` `<<` `>>`, `+` `-`, `*` `/` `%`. Unary: `-`, `!`, `~`.
 - Both sides of an arithmetic or comparison operator have the same type.
@@ -1230,8 +1231,12 @@ function header(size: U32) -> Bytes {
 ```
 
 - A `Bytes` is a sequence of bytes. It cannot change, as a `Text` cannot. The functions
-  return a new value. There is no literal; write `bytes_of_text("GET ")` or
-  `bytes_of_hex("00ff")`.
+  return a new value.
+- `b"GET \r\n"` is a `Bytes` literal: each character gives its UTF-8 bytes, with the
+  escapes of text and `\'`, and `\xNN` gives the byte of two hex digits:
+  `b"\x00\xff"`. `b'%'` is a `U8`, the byte of one ASCII character or one escape
+  (`b'\n'`, `b'\''`, `b'\xff'`), as `b[i]` gives one: `b[0] == b'/'`. A byte literal
+  is also a pattern: `match c { b'a' => 1, _ => 0 }`.
 - `bytes_push`, `bytes_set`, `bytes_concat`, and the `bytes_push_` functions change their
   first argument in place when nothing else refers to it, as `list_push` does. So
   `b = bytes_push(b, x)` in a loop takes time in proportion to the length.

@@ -78,9 +78,9 @@ example after([Op.Add("a", 5), Op.Add("b", 2)]).total == 7
 /// Performs one operation on the state. A counter that was never set holds 0.
 function apply(s: State, op: Op) -> Step
 example apply(empty(), Op.Get("k")).answer == Answer.Missing
-example apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Get("k")).answer == Answer.Value(bytes_of_text("v"))
-example apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Delete("k")).answer == Answer.Done
-example apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Delete("k")).state == empty()
+example apply(after([Op.Put("k", b"v")]), Op.Get("k")).answer == Answer.Value(b"v")
+example apply(after([Op.Put("k", b"v")]), Op.Delete("k")).answer == Answer.Done
+example apply(after([Op.Put("k", b"v")]), Op.Delete("k")).state == empty()
 example apply(empty(), Op.Delete("k")).answer == Answer.Missing
 example apply(after([Op.Add("a", 5)]), Op.Add("a", -2)).answer == Answer.Number(3)
 example apply(after([Op.Add("a", 5)]), Op.Count("a")).answer == Answer.Number(5)
