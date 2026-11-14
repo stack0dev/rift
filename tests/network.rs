@@ -648,13 +648,20 @@ effects {{ io, net }}
 /// machine in `TIME_WAIT`: the tests of this file make about 20,000 connections, more
 /// than the system has ports for in the time `TIME_WAIT` keeps one.
 fn reset_on_close(c: TcpStream) -> TcpStream {
+    assert_eq!(set_linger_zero(&c), 0, "SO_LINGER");
+    c
+}
+
+/// Sets `SO_LINGER` to 0 on `c`: the result of `setsockopt`, which fails on a connection
+/// the other side reset already.
+fn set_linger_zero(c: &TcpStream) -> i32 {
     use std::os::fd::AsRawFd;
     let linger = libc::linger {
         l_onoff: 1,
         l_linger: 0,
     };
     // SAFETY: `linger` lives for the call, and the length says its size.
-    let r = unsafe {
+    unsafe {
         libc::setsockopt(
             c.as_raw_fd(),
             libc::SOL_SOCKET,
@@ -662,9 +669,7 @@ fn reset_on_close(c: TcpStream) -> TcpStream {
             (&raw const linger).cast(),
             std::mem::size_of::<libc::linger>() as libc::socklen_t,
         )
-    };
-    assert_eq!(r, 0, "SO_LINGER");
-    c
+    }
 }
 
 #[test]
@@ -1564,4 +1569,496 @@ effects { net }
     let own =
         "type Conn = record {\n  n: I64\n}\n\nfunction f() -> Conn {\n  return Conn { n: 1 }\n}\n";
     assert_eq!(all_codes(own), Vec::<&str>::new());
+}
+
+/// `record`, with `args` for `program_args`.
+fn record_args(
+    ws: &Workspace,
+    mode: Native,
+    tasks: usize,
+    args: &[&str],
+) -> (String, Result<Value, Trap>, String) {
+    let main = vm::find_entry(ws, None).unwrap();
+    let mut out = Vec::new();
+    let args = args.iter().map(|a| a.to_string()).collect();
+    let mut host = LiveHost::new(&mut out, true).with_args(args);
+    let r = vm::run(ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+    let trace = trace_of(host.recorded.take().unwrap(), &r);
+    drop(host);
+    (String::from_utf8(out).unwrap(), r, trace)
+}
+
+/// `main` spawns a task that waits in `net_accept` and then, by its argument, stops with
+/// an index outside a list, returns `Err`, or returns.
+const ENDS_WHILE_ACCEPTING: &str = "function acceptor(l: Listener) -> Unit
+effects { net }
+{
+  match net_accept(l) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+}
+
+function boom(xs: List<I64>) -> I64 {
+  return xs[5]
+}
+
+function main() -> Result<Unit, Text>
+effects { io, env, net }
+{
+  const l = net_listen(\"127.0.0.1:0\")?
+  const a = spawn acceptor(l)
+  const how = program_args()[0]
+  if how == \"index\" {
+    print(text_of_int(boom([1])))
+  }
+  if how == \"err\" {
+    return Err(\"the entry failed\")
+  }
+  return Ok(())
+}
+";
+
+#[test]
+fn an_error_of_the_entry_while_a_task_waits_on_the_network_is_the_runs_error() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(ENDS_WHILE_ACCEPTING))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            // A run-time error of the entry: its own message and frames.
+            let (_, r, trace) = record_args(&ws, mode, tasks, &["index"]);
+            let trap = r.expect_err("the entry stops");
+            assert_eq!(
+                trap.message, "index 5 is outside the list (length 1)",
+                "{what}"
+            );
+            let frames = failure(&ws, trap.clone()).frames;
+            let names: Vec<&str> = frames.iter().map(|f| f.0.as_str()).collect();
+            assert_eq!(names, ["t.boom", "t.main"], "{what}");
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((String::new(), Some(trap.message.clone()))),
+                    "{what}, replayed on {on}"
+                );
+            }
+            // A returned `Err`: the run's result, as for any run.
+            let (_, r, trace) = record_args(&ws, mode, tasks, &["err"]);
+            let v = r.unwrap_or_else(|t| panic!("{what}: {}", t.message));
+            assert_eq!(
+                rift::host::Returned::of_value(&v),
+                rift::host::Returned::Err("the entry failed".into()),
+                "{what}"
+            );
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((String::new(), None)),
+                    "{what}, replayed on {on}"
+                );
+            }
+            // An entry that ended well: the run does not wait for the task.
+            let (_, r, _) = record_args(&ws, mode, tasks, &["ok"]);
+            let trap = r.expect_err("the run stops");
+            assert_eq!(trap.message, rift::tasks::STRANDED, "{what}");
+        }
+    }
+}
+
+/// A task spins and then prints `boom`, which the host panics at, after `main` returned
+/// while another task waits in `net_accept`.
+const PANICS_AFTER_RETURN: &str = "function acceptor(l: Listener) -> Unit
+effects { net }
+{
+  match net_accept(l) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+}
+
+function late() -> Unit
+effects { io }
+{
+  var i = 0
+  while i < 200000 {
+    i = i + 1
+  }
+  print(\"boom\")
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const a = spawn acceptor(l)
+      const b = spawn late()
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn a_panic_of_a_task_after_the_entry_returned_while_a_task_waits_on_the_network_reaches_the_caller()
+{
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(PANICS_AFTER_RETURN))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let mut out = Vec::new();
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                let mut host = PanicsAtBoom(LiveHost::new(&mut out, false));
+                vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+            }));
+            let payload = r.expect_err("the run panics");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"boom"), "{what}");
+        }
+    }
+}
+
+/// `main` makes 100 connections to its own listener. A task accepts them and one more,
+/// and spawns a reader on the server's end of each, which tells `main` it started, then
+/// reads. `main` gets the 100 notes and then, by its argument, returns, which closes its
+/// ends, or first passes its ends to a task that holds them while it waits in
+/// `net_accept` on a second listener.
+const READERS: &str = "function reader(c: Conn, up: Channel<I64>) -> Unit
+effects { net }
+{
+  send<I64>(up, 1)
+  match net_read(c, 10) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+}
+
+function acceptor(l: Listener, n: I64, up: Channel<I64>) -> Unit
+effects { net }
+{
+  var tasks: List<Task<Unit>> = []
+  for _ in list_range(0, n + 1) {
+    match net_accept(l) {
+      Ok(c) => {
+        tasks = list_push<Task<Unit>>(tasks, spawn reader(c, up))
+      }
+      Err(_) => {}
+    }
+  }
+  for t in tasks {
+    wait<Unit>(t)
+  }
+}
+
+function keeper(held: List<Conn>, l: Listener) -> I64
+effects { net }
+{
+  match net_accept(l) {
+    Ok(_) => {}
+    Err(_) => {}
+  }
+  return list_length<Conn>(held)
+}
+
+function main() -> Unit
+effects { io, env, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const up = channel<I64>(4)
+      const a = spawn acceptor(l, 100, up)
+      var held: List<Conn> = []
+      for _ in list_range(0, 100) {
+        match net_connect(net_listener_address(l)) {
+          Ok(c) => {
+            held = list_push<Conn>(held, c)
+          }
+          Err(e) => {
+            print(e)
+          }
+        }
+      }
+      for _ in list_range(0, 100) {
+        match receive<I64>(up) {
+          Some(_) => {}
+          None => {}
+        }
+      }
+      print(\"connected \" + text_of_int(list_length<Conn>(held)))
+      if program_args()[0] == \"keep\" {
+        match net_listen(\"127.0.0.1:0\") {
+          Ok(l2) => {
+            const k = spawn keeper(held, l2)
+          }
+          Err(e) => {
+            print(e)
+          }
+        }
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn the_end_of_main_lists_every_task_that_waits_on_the_network_in_one_order() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(READERS))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    // Returning closes `main`'s ends, so each reader reads the end of its stream and
+    // ends: only the acceptor waits. Kept by a task, the readers wait too: the acceptor
+    // is task 1, the readers 1.1 to 1.100, and the keeper task 2.
+    let mut kept = vec!["1".to_string()];
+    kept.extend((1..=100).map(|k| format!("1.{k}")));
+    kept.push("2".to_string());
+    for (how, expected) in [("return", vec!["1".to_string()]), ("keep", kept)] {
+        for mode in MODES {
+            for tasks in TASKS {
+                let what = format!("{how}, {mode:?} on {tasks}");
+                for _ in 0..3 {
+                    let before = descriptors();
+                    let (out, r, trace) = record_args(&ws, mode, tasks, &[how]);
+                    assert_eq!(out, "connected 100\n", "{what}");
+                    let trap = r.expect_err("the run stops");
+                    assert_eq!(trap.message, rift::tasks::STRANDED, "{what}");
+                    let waiting: Vec<String> =
+                        trap.waiting.iter().map(|w| w.task.to_string()).collect();
+                    assert_eq!(waiting, expected, "{what}");
+                    descriptors_back(before, &what);
+                    for on in TASKS {
+                        let mut out = Vec::new();
+                        let mut host = ReplayHost::new(&mut out, read_trace(&trace).unwrap());
+                        let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, on));
+                        assert!(host.divergence.is_none(), "{what}, replayed on {on}");
+                        drop(host);
+                        let replayed = r.expect_err("the replay stops");
+                        assert_eq!(replayed.message, trap.message, "{what}, replayed on {on}");
+                        let listed: Vec<String> = replayed
+                            .waiting
+                            .iter()
+                            .map(|w| w.task.to_string())
+                            .collect();
+                        assert_eq!(listed, expected, "{what}, replayed on {on}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Rounds of a listener whose task accepts until the listener is closed, which `main`
+/// does after it connected to the listener itself and some steps, while the test connects
+/// to it without pause.
+const CLOSED_WHILE_ACCEPTING: &str = "function acceptor(l: Listener) -> I64
+effects { net }
+{
+  var n = 0
+  var going = true
+  while going {
+    match net_accept(l) {
+      Ok(_) => {
+        n = n + 1
+      }
+      Err(_) => {
+        going = false
+      }
+    }
+  }
+  return n
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  for _ in list_range(0, 10) {
+    match net_listen(\"127.0.0.1:0\") {
+      Ok(l) => {
+        print(net_listener_address(l))
+        const a = spawn acceptor(l)
+        match net_connect(net_listener_address(l)) {
+          Ok(c) => {
+            var i = 0
+            while i < 200000 {
+              i = i + 1
+            }
+            net_close_listener(l)
+            const _ = wait<I64>(a)
+            net_close(c)
+          }
+          Err(e) => {
+            print(e)
+          }
+        }
+      }
+      Err(e) => {
+        print(e)
+      }
+    }
+  }
+  print(\"done\")
+}
+";
+
+#[test]
+fn a_listener_closed_while_its_task_accepts_leaves_no_descriptor_open() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(CLOSED_WHILE_ACCEPTING))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    // Each accept sleeps after the system gave it its descriptor, so the close of the
+    // listener, which `main` makes meanwhile on another thread, comes while the call is
+    // in the system. The pause ends with the test, also when it fails.
+    struct Pause;
+    impl Drop for Pause {
+        fn drop(&mut self) {
+            rift::net::pause_after_accept(0);
+        }
+    }
+    rift::net::pause_after_accept(50);
+    let _pause = Pause;
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let (out, lines) = Lines::new();
+            let address = Mutex::new(String::new());
+            let r = std::thread::scope(|s| {
+                let run = s.spawn(|| {
+                    let mut host = LiveHost::new(out.clone(), false);
+                    vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+                });
+                // Four threads connect to the latest address without pause until the
+                // run is done; each connection resets as it is dropped.
+                let first = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                *address.lock().unwrap() = first;
+                let address = &address;
+                for _ in 0..4 {
+                    s.spawn(move || {
+                        loop {
+                            let a = address.lock().unwrap().clone();
+                            if a == "done" {
+                                return;
+                            }
+                            if let Ok(c) = TcpStream::connect(&a) {
+                                // The server may have reset it already.
+                                set_linger_zero(&c);
+                                drop(c);
+                            }
+                        }
+                    });
+                }
+                loop {
+                    let next = lines.recv_timeout(Duration::from_secs(60)).unwrap();
+                    let done = next == "done";
+                    *address.lock().unwrap() = next;
+                    if done {
+                        break;
+                    }
+                }
+                run.join().unwrap()
+            });
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            descriptors_back(before, &what);
+        }
+    }
+}
+
+/// `main` accepts two connections, printing after each.
+const ACCEPTS_TWO: &str = "function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      print(net_listener_address(l))
+      for k in list_range(0, 2) {
+        match net_accept(l) {
+          Ok(_) => {
+            print(\"accepted \" + text_of_int(k))
+          }
+          Err(e) => {
+            print(e)
+          }
+        }
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn a_replay_of_a_recording_ended_from_outside_while_the_entry_accepts_says_the_trace_ended() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(ACCEPTS_TWO))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (out, lines) = Lines::new();
+            let entries = std::thread::scope(|s| {
+                let run = s.spawn(|| {
+                    let mut host = LiveHost::new(out.clone(), true);
+                    let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+                    (r, host.recorded.take().unwrap())
+                });
+                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                let a = TcpStream::connect(&address).unwrap();
+                let b = TcpStream::connect(&address).unwrap();
+                let (r, entries) = run.join().unwrap();
+                drop((a, b));
+                assert!(r.is_ok(), "{what}");
+                entries
+            });
+            // The trace as a recording that Ctrl-C ended in the second `net_accept` has
+            // it: no line of that call or after, and no `returned`.
+            let second = (entries.iter())
+                .enumerate()
+                .filter(|(_, e)| e.effect == "net_accept")
+                .nth(1)
+                .map(|(i, _)| i)
+                .unwrap();
+            let trace = Trace {
+                entry: "t.main".into(),
+                program: "p".into(),
+                entries: entries[..second].to_vec(),
+                returned: None,
+                waiting: false,
+            };
+            let trace = write_trace(&trace);
+            for on in TASKS {
+                let mut out = Vec::new();
+                let mut host = ReplayHost::new(&mut out, read_trace(&trace).unwrap());
+                let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, on));
+                assert!(host.divergence.is_none(), "{what}, replayed on {on}");
+                drop(host);
+                let text = String::from_utf8(out).unwrap();
+                assert!(
+                    text.ends_with("\naccepted 0\n"),
+                    "{what}, replayed on {on}: {text}"
+                );
+                let trap = r.expect_err("the replay stops where the trace ended");
+                assert_eq!(
+                    trap.message,
+                    rift::tasks::TRACE_ENDED,
+                    "{what}, replayed on {on}"
+                );
+                let waiting: Vec<(String, &str)> = (trap.waiting.iter())
+                    .map(|w| (w.task.to_string(), w.waits.name()))
+                    .collect();
+                assert_eq!(
+                    waiting,
+                    [(String::new(), "net_accept")],
+                    "{what}, replayed on {on}"
+                );
+            }
+        }
+    }
 }

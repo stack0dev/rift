@@ -333,8 +333,13 @@ impl PartialEq for Socket {
 /// which wakes each parked task, and a socket made after the stop is closed when it is
 /// made. The poller's table holds no socket alive (`crate::poller`).
 impl Socket {
-    /// The socket of descriptor `fd`, which it owns and closes.
-    pub fn new(id: SocketId, kind: Kind, fd: i32) -> Socket {
+    /// The socket of descriptor `fd`, which it takes and closes.
+    pub fn new(id: SocketId, kind: Kind, fd: Fd) -> Socket {
+        Socket::with_fd(id, kind, fd.into_raw())
+    }
+
+    /// The socket of the descriptor `fd`, or of none for -1.
+    fn with_fd(id: SocketId, kind: Kind, fd: i32) -> Socket {
         Socket(Arc::new(SocketData {
             id,
             kind,
@@ -354,7 +359,7 @@ impl Socket {
 
     /// The socket that a trace names: an id and no descriptor.
     pub fn recorded(id: SocketId, kind: Kind) -> Socket {
-        Socket::new(id, kind, -1)
+        Socket::with_fd(id, kind, -1)
     }
 
     pub fn id(&self) -> &SocketId {
@@ -513,6 +518,36 @@ impl Socket {
             self.0.turn.notify_all();
         }
         closed
+    }
+
+    /// The directions in which a task waits for the descriptor, each with its descriptor
+    /// and the events of `poll` that would let it go on (`tasks::Run::strand_unless_ready`).
+    pub fn waited_for(&self) -> Vec<(Dir, libc::pollfd)> {
+        let s = lock(&self.0.state);
+        if s.closed || self.0.fd < 0 {
+            return Vec::new();
+        }
+        [Dir::Read, Dir::Write]
+            .into_iter()
+            .filter(|&d| s.sides[d as usize].ready.is_some())
+            .map(|d| {
+                let events = match d {
+                    Dir::Read => libc::POLLIN,
+                    Dir::Write => libc::POLLOUT,
+                };
+                let p = libc::pollfd {
+                    fd: self.0.fd,
+                    events,
+                    revents: 0,
+                };
+                (d, p)
+            })
+            .collect()
+    }
+
+    /// Direction `dir` may go on, as the poller would say: wakes the task that waits there.
+    pub fn ready(&self, dir: Dir) {
+        crate::poller::Watched::ready(&*self.0, dir);
     }
 
     /// Whether the socket is closed.
@@ -748,8 +783,34 @@ fn from_sockaddr(storage: &libc::sockaddr_storage) -> Option<SocketAddr> {
     }
 }
 
+/// A descriptor that no `Socket` owns yet: it closes it when it is dropped, until
+/// `Socket::new` takes it (`into_raw`). Every descriptor the system gives is held in one
+/// from the call that made it, so no path drops a bare number: an accepted connection
+/// whose listener was closed meanwhile is closed with the result that holds it.
+pub struct Fd(i32);
+
+impl Fd {
+    /// The number, for a system call; this `Fd` still owns it.
+    pub fn raw(&self) -> i32 {
+        self.0
+    }
+
+    /// The number, which the caller owns from now on.
+    fn into_raw(self) -> i32 {
+        let fd = self.0;
+        std::mem::forget(self);
+        fd
+    }
+}
+
+impl Drop for Fd {
+    fn drop(&mut self) {
+        close_fd(self.0);
+    }
+}
+
 /// A new non-blocking TCP socket for `a` (`prepare`).
-fn new_socket(a: &SocketAddr) -> Result<i32, String> {
+fn new_socket(a: &SocketAddr) -> Result<Fd, String> {
     let family = match a {
         SocketAddr::V4(_) => libc::AF_INET,
         SocketAddr::V6(_) => libc::AF_INET6,
@@ -760,10 +821,8 @@ fn new_socket(a: &SocketAddr) -> Result<i32, String> {
         return Err(last_error());
     }
     OPENED.fetch_add(1, Ordering::Relaxed);
-    if let Err(e) = prepare(fd) {
-        close_fd(fd);
-        return Err(e);
-    }
+    let fd = Fd(fd);
+    prepare(fd.raw())?;
     Ok(fd)
 }
 
@@ -806,47 +865,35 @@ fn set_option(fd: i32, level: i32, name: i32, value: libc::c_int) -> Result<(), 
 
 /// A socket that listens on `a`: `SO_REUSEADDR`, bound, listening. `Err` with the
 /// system's message.
-pub fn listen(a: &SocketAddr) -> Result<i32, String> {
+pub fn listen(a: &SocketAddr) -> Result<Fd, String> {
     let fd = new_socket(a)?;
-    let done = (|| {
-        set_option(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
-        let (storage, len) = sockaddr(a);
-        // SAFETY: `storage` holds an address of `len` bytes.
-        if unsafe { libc::bind(fd, (&raw const storage).cast(), len) } < 0 {
-            return Err(last_error());
-        }
-        // SAFETY: `listen` has no memory precondition.
-        if unsafe { libc::listen(fd, libc::SOMAXCONN) } < 0 {
-            return Err(last_error());
-        }
-        Ok(())
-    })();
-    match done {
-        Ok(()) => Ok(fd),
-        Err(e) => {
-            close_fd(fd);
-            Err(e)
-        }
+    set_option(fd.raw(), libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+    let (storage, len) = sockaddr(a);
+    // SAFETY: `storage` holds an address of `len` bytes.
+    if unsafe { libc::bind(fd.raw(), (&raw const storage).cast(), len) } < 0 {
+        return Err(last_error());
     }
+    // SAFETY: `listen` has no memory precondition.
+    if unsafe { libc::listen(fd.raw(), libc::SOMAXCONN) } < 0 {
+        return Err(last_error());
+    }
+    Ok(fd)
 }
 
 /// Starts a connection to `a`: the new socket, and whether it is connected already.
 /// When it is not, the caller waits until the descriptor may be written, then reads the
 /// result with `connected`.
-pub fn connect(a: &SocketAddr) -> Result<(i32, bool), String> {
+pub fn connect(a: &SocketAddr) -> Result<(Fd, bool), String> {
     let fd = new_socket(a)?;
     let (storage, len) = sockaddr(a);
     // SAFETY: `storage` holds an address of `len` bytes.
-    if unsafe { libc::connect(fd, (&raw const storage).cast(), len) } == 0 {
+    if unsafe { libc::connect(fd.raw(), (&raw const storage).cast(), len) } == 0 {
         return Ok((fd, true));
     }
     let e = std::io::Error::last_os_error();
     match e.raw_os_error() {
         Some(libc::EINPROGRESS | libc::EINTR) => Ok((fd, false)),
-        _ => {
-            close_fd(fd);
-            Err(message(&e))
-        }
+        _ => Err(message(&e)),
     }
 }
 
@@ -897,9 +944,21 @@ fn would_wait() -> Option<String> {
     }
 }
 
+/// For a test: how long `accept` sleeps after the system gave it a descriptor, so that a
+/// close of the listener by another task comes while the call is in the system. 0, and
+/// one load of it per accepted connection, outside tests.
+static PAUSE_AFTER_ACCEPT_MS: AtomicU64 = AtomicU64::new(0);
+
+/// For a test: makes each accept sleep `ms` milliseconds after the system gave it a
+/// descriptor (`PAUSE_AFTER_ACCEPT_MS`); 0 ends it.
+#[doc(hidden)]
+pub fn pause_after_accept(ms: u64) {
+    PAUSE_AFTER_ACCEPT_MS.store(ms, Ordering::Relaxed);
+}
+
 /// Accepts a connection on the listener `fd`: the new descriptor, prepared as every
 /// socket is (`prepare`).
-pub fn accept(fd: i32) -> Io<i32> {
+pub fn accept(fd: i32) -> Io<Fd> {
     // SAFETY: a null address asks for none.
     let c = unsafe { libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
     if c < 0 {
@@ -909,12 +968,14 @@ pub fn accept(fd: i32) -> Io<i32> {
         };
     }
     OPENED.fetch_add(1, Ordering::Relaxed);
-    match prepare(c) {
+    let c = Fd(c);
+    let pause = PAUSE_AFTER_ACCEPT_MS.load(Ordering::Relaxed);
+    if pause > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(pause));
+    }
+    match prepare(c.raw()) {
         Ok(()) => Io::Done(c),
-        Err(e) => {
-            close_fd(c);
-            Io::Failed(e)
-        }
+        Err(e) => Io::Failed(e),
     }
 }
 

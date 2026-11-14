@@ -1608,3 +1608,51 @@ fn a_stop_while_a_run_waits_in_a_threads_next_slot_unmaps_every_stack_and_joins_
         every_stack_unmapped("a stop while a run waits in a next slot");
     }
 }
+
+#[test]
+fn a_task_the_entry_spawns_last_after_it_waited_in_a_channel_runs_on_one_thread_too() {
+    let _s = serial();
+    // The entry waits once, so the run on one thread moves to stack runs; the task it
+    // spawns after that, and never waits for, runs before the program ends.
+    let src = program(
+        "function sender(c: Channel<I64>) -> Unit {
+  send<I64>(c, 1)
+}
+
+function say() -> Unit
+effects { io }
+{
+  print(\"the last task ran\")
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(1)
+  const s = spawn sender(c)
+  match receive<I64>(c) {
+    Some(_) => {}
+    None => {}
+  }
+  wait<Unit>(s)
+  const t = spawn say()
+  print(\"main returns\")
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in [1, 8] {
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, None, tasks);
+            assert_eq!(o.result, Ok("Unit".into()), "{mode:?} on {tasks}");
+            let mut lines: Vec<&str> = o.output.lines().collect();
+            lines.sort();
+            assert_eq!(
+                lines,
+                ["main returns", "the last task ran"],
+                "{mode:?} on {tasks}"
+            );
+        }
+    }
+}

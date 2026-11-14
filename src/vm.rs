@@ -2506,7 +2506,7 @@ fn run_alone(
             Ok(mut m) => {
                 m.finish = false;
                 let result = m.run();
-                run.entry_returned();
+                run.entry_returned(ended_well(ws, entry, &result));
                 (result, stats_of(&m), m.error_path.take())
             }
             Err(trap) => return (Err(trap), Stats::default(), None),
@@ -2514,6 +2514,9 @@ fn run_alone(
         if let (Some(waited), Err(trap)) = (here.waited(), &result) {
             add_waiting(run, waited, trap.clone());
         }
+        // The job the entry spawned last waits in the `Here`, which lives until after the
+        // stack run that runs the queue ends (`hand_over`): it goes on the queue now.
+        here.publish_next();
         if !run.switched()
             && let Err(trap) = run_queued_alone(ws, native, run, &mut here)
         {
@@ -2538,6 +2541,21 @@ fn run_alone(
 
 /// Keeps the task that waited when every task waited, `waited`, with `trap`, its call
 /// stack, for the run's error.
+/// Whether the call of `entry` ended well: it returned, and, when it returns a `Result`,
+/// returned `Ok`. A run-time error or a returned `Err` is the run's error even when the
+/// run then stops tasks that wait on the network (`Run::entry_returned`).
+fn ended_well(ws: &Workspace, entry: SymbolId, result: &Result<Value, Trap>) -> bool {
+    let returns_result = matches!(
+        &ws.ifaces[entry as usize],
+        Some(Iface::Function(sig)) if matches!(sig.ret, Ty::Result(..))
+    );
+    match result {
+        Err(_) => false,
+        Ok(Value::Variant(1, _)) if returns_result => false,
+        Ok(_) => true,
+    }
+}
+
 fn add_waiting(run: &Run, waited: (tasks::TaskId, Waits), trap: Trap) {
     let (task, waits) = waited;
     run.add_waiting(Waiting { task, waits, trap });
@@ -2557,11 +2575,16 @@ fn end_run(
     if let Some(payload) = panic.or(lost) {
         resume_unwind(payload);
     }
-    if run.stranded() {
-        return Err(Trap {
-            waiting: run.take_waiting(),
-            ..no_frames(tasks::STRANDED.into())
-        });
+    for (ended, message) in [
+        (run.stranded(), tasks::STRANDED),
+        (run.trace_ended(), tasks::TRACE_ENDED),
+    ] {
+        if ended {
+            return Err(Trap {
+                waiting: run.take_waiting(),
+                ..no_frames(message.into())
+            });
+        }
     }
     if run.deadlocked() {
         let waiting = run.take_waiting();
@@ -2614,6 +2637,9 @@ fn run_queued_alone(
             Ran::Failed(trap) => here.finished(&task, Outcome::Failed(Box::new(trap))),
             Ran::Stopped(trap) => match here.waited() {
                 Some(waited) => add_waiting(run, waited, trap),
+                // The run stopped the tasks that waited on the network after the entry
+                // returned: the entry's result stands.
+                None if run.strand_stopped() => {}
                 None => return Err(trap),
             },
         }
@@ -2676,7 +2702,7 @@ fn run_on_threads(
                 };
                 m.finish = false;
                 let result = m.run();
-                run.entry_returned();
+                run.entry_returned(ended_well(ws, entry, &result));
                 let r = (result, stats_of(&m), m.error_path.take());
                 drop(m);
                 if let (Some(waited), Err(trap)) = (here.waited(), &r.0) {

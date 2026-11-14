@@ -526,11 +526,34 @@ impl<W: Write> LiveHost<W> {
             rec.push(TraceEntry {
                 task: task.clone(),
                 effect: name.to_string(),
-                args: args.to_vec(),
-                result: result.clone(),
+                args: args.iter().map(detached).collect(),
+                result: result.as_ref().map(detached).map_err(String::clone),
                 channel: None,
             });
         }
+    }
+}
+
+/// `v` as a trace keeps it: a listener or a connection as its id and kind only
+/// (`net::Socket::recorded`), so that the recording does not hold the socket open after
+/// the program let go of it.
+fn detached(v: &Value) -> Value {
+    match v {
+        Value::Socket(s) => Value::Socket(net::Socket::recorded(s.id().clone(), s.kind())),
+        Value::Variant(tag, Some(fields)) if fields.iter().any(holds_socket) => {
+            Value::variant(*tag, fields.iter().map(detached).collect::<Vec<_>>())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Whether `v` is a socket or a case that holds one: the only places an effect's
+/// argument or result holds one (`Result<Conn, Text>`).
+fn holds_socket(v: &Value) -> bool {
+    match v {
+        Value::Socket(_) => true,
+        Value::Variant(_, Some(fields)) => fields.iter().any(holds_socket),
+        _ => false,
     }
 }
 
@@ -1003,14 +1026,15 @@ pub struct ReplayHost<W: Write> {
     pub divergence: Option<Divergence>,
     /// The recorded run stopped because every task waited (`Trace::waiting`).
     waiting: bool,
-    /// The recorded run stopped: it has no `returned`.
+    /// The recorded run did not end well: it has no `returned` (it stopped with an
+    /// error, or was ended from outside), or its entry returned `Err`.
     stopped: bool,
 }
 
 impl<W: Write> ReplayHost<W> {
     pub fn new(out: W, trace: Trace) -> ReplayHost<W> {
         let waiting = trace.waiting;
-        let stopped = trace.returned.is_none();
+        let stopped = trace.returned != Some(Returned::Ok);
         let entries = trace.entries;
         let in_order = entries.iter().all(|e| e.task.is_root());
         let mut by_task: HashMap<TaskId, (VecDeque<usize>, usize)> = HashMap::new();
@@ -1157,9 +1181,10 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         result
     }
 
-    /// A call of the `net` effect that has no line left, in a trace of a run that stopped
-    /// (with every task waiting, or with an error), waited on the network when the run
-    /// stopped: it never ends (`Begun::Never`). Any other call is matched by `effect`.
+    /// A call of the `net` effect that has no line left, in a trace of a run that did not
+    /// end well (every task waited, it stopped with an error, its entry returned `Err`,
+    /// or it was ended from outside), waited on the network when the recorded run ended:
+    /// it never ends (`Begun::Never`). Any other call is matched by `effect`.
     fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
         if (self.waiting || self.stopped) && net::is_net(name) && self.next_of(task).0.is_none() {
             return Begun::Never;

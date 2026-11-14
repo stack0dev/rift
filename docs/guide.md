@@ -521,8 +521,13 @@ while tasks wait on the network, as for slow effects.
 When `main` returns while tasks wait on the network and nothing else can go on, the run
 does not wait for them: it stops with the run-time error `the entry returned while tasks
 waited on the network`, which lists each waiting task as `every task is waiting` does
-(`task 1 waits on the network in `net_accept``). A server's `main` waits for its accept
-task, or accepts in `main` itself.
+(`task 1 waits on the network in `net_accept``), by task id. A server's `main` waits for
+its accept task, or accepts in `main` itself. When `main` stopped with a run-time error
+or returned `Err`, the run stops the tasks that wait on the network in the same way and
+ends with `main`'s error. A task whose wait the end of `main` lets go on is not listed:
+when `main`'s return drops the other end of a connection, the task reads the end of the
+stream and runs to its end, and the run waits up to 10 ms for such a change before it
+stops.
 
 When the run stops (the step limit, a panic, a replay that diverged), every socket the
 run made is closed, and each task that waits on the network leaves at once.
@@ -1554,8 +1559,13 @@ take the next number of their task, also when they fail. A replay opens no socke
 returns the recorded results, so a recording of a server replays with no network and
 no client, on any number of threads. Two tasks that use one connection each get their
 own recorded results: the trace needs no order between them. In a trace of a run that
-stopped, a call of the network that has no line left waits until the replay stops, as
-it waited in the recorded run.
+did not end well (it stopped, `main` returned `Err`, or it was ended from outside), a
+call of the network that has no line left waits until the replay stops, as it waited in
+the recorded run. When the trace ended while `main` had not returned, as for a server
+stopped with Ctrl-C, the replay ends with the run-time error `the trace ended while
+tasks waited on the network`, which lists the tasks that waited there. A recording
+keeps only the id of each socket, so a socket the program let go of is closed as in a
+run that does not record.
 
 A trace holds the arguments and the result of every effect, including values read
 with `env_get`, the text of files read with `file_read` or `file_read_bytes`, and every

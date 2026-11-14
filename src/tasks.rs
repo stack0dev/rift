@@ -570,6 +570,15 @@ const LOW: usize = SOCKET - 1;
 /// else could go on.
 pub const STRANDED: &str = "the entry returned while tasks waited on the network";
 
+/// How long, in milliseconds, a run whose entry returned and whose tasks all wait on
+/// sockets waits for a change the system holds and has not reported before it stops
+/// (`Run::strand_unless_ready`).
+const SETTLE_MS: i32 = 10;
+
+/// The error of a replay whose trace ended while tasks waited on the network and the entry
+/// had not returned: the recorded run was ended from outside there, as by Ctrl-C.
+pub const TRACE_ENDED: &str = "the trace ended while tasks waited on the network";
+
 /// A slow effect in flight (plan 085): its system call runs on a thread for blocking calls
 /// (`crate::blocking`) while its task is suspended, and the thread that ends it makes the
 /// task ready, as a channel operation wakes a task.
@@ -1101,6 +1110,11 @@ pub struct Run<'h> {
     sockets_made: Mutex<(Vec<WeakSocket>, usize)>,
     /// The entry's call returned (`entry_returned`).
     returned: AtomicBool,
+    /// The entry returned `Unit` or `Ok` (`entry_returned`).
+    returned_well: AtomicBool,
+    /// A replay stopped because its trace ended while tasks waited on the network
+    /// (`trace_ended`).
+    trace_ended: AtomicBool,
     /// The entry returned while tasks waited on the network and nothing else could go on
     /// (`STRANDED`): the run stopped.
     stranded: AtomicBool,
@@ -1179,6 +1193,8 @@ impl<'h> Run<'h> {
             never: AtomicUsize::new(0),
             sockets_made: Mutex::new((Vec::new(), 0)),
             returned: AtomicBool::new(false),
+            returned_well: AtomicBool::new(false),
+            trace_ended: AtomicBool::new(false),
             stranded: AtomicBool::new(false),
         }
     }
@@ -1572,7 +1588,7 @@ impl<'h> Run<'h> {
             }
             if self.only_sockets(&p) {
                 drop(p);
-                self.strand();
+                self.strand_unless_ready();
                 continue;
             }
             let rest = self.running.load(Ordering::Acquire) == 0 && p.live.is_empty();
@@ -1732,7 +1748,7 @@ impl<'h> Run<'h> {
             let strand = self.only_sockets(&p);
             drop(p);
             if strand {
-                self.strand();
+                self.strand_unless_ready();
             }
         }
     }
@@ -1765,9 +1781,15 @@ impl<'h> Run<'h> {
         if !self.stopping() {
             // In a replay, a task in a call that never ends (`Begun::Never`) waits on the
             // network as it did in the recorded run: after the entry returned, the run
-            // stops as the recorded one did (`strand`).
-            if self.never.load(Ordering::SeqCst) > 0 && self.returned.load(Ordering::SeqCst) {
+            // stops as the recorded one did (`strand`). Before the entry returned, nothing
+            // in the run could have ended the wait: the recording ended there, as when it
+            // was stopped from outside (`trace_ended`).
+            let never = self.never.load(Ordering::SeqCst) > 0;
+            if never && self.returned.load(Ordering::SeqCst) {
                 self.stranded.store(true, Ordering::Release);
+                self.stop_waiting();
+            } else if never {
+                self.trace_ended.store(true, Ordering::Release);
                 self.stop_waiting();
             } else {
                 self.every_task_waits();
@@ -2015,16 +2037,34 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// The entry's call returned. From now on, when nothing but tasks that wait on the
-    /// network is left, the run stops (`strand`).
-    pub fn entry_returned(&self) {
+    /// The entry's call ended: `well` when it returned `Unit` or `Ok`, not when it
+    /// stopped with a run-time error or returned `Err`. From now on, when nothing but
+    /// tasks that wait on the network is left, the run stops (`strand`); its error is
+    /// `STRANDED` only after an entry that ended well (`stranded`), and else the entry's
+    /// own.
+    pub fn entry_returned(&self, well: bool) {
+        self.returned_well.store(well, Ordering::SeqCst);
         self.returned.store(true, Ordering::SeqCst);
     }
 
-    /// Whether the run stopped because its entry returned while tasks waited on the
-    /// network (`STRANDED`).
+    /// Whether the run stopped because its entry returned well while tasks waited on
+    /// the network (`STRANDED`). After an entry that ended with an error, the run stops
+    /// the same way and reports that error.
     pub fn stranded(&self) -> bool {
+        self.stranded.load(Ordering::Acquire) && self.returned_well.load(Ordering::SeqCst)
+    }
+
+    /// Whether the run stopped the tasks that waited on the network after the entry
+    /// returned, well or not (`strand`): their errors are not the run's.
+    pub fn strand_stopped(&self) -> bool {
         self.stranded.load(Ordering::Acquire)
+    }
+
+    /// Whether a replay stopped because its trace ended while tasks waited on the
+    /// network and the entry had not returned (`TRACE_ENDED`): the recorded run was
+    /// ended from outside there.
+    pub fn trace_ended(&self) -> bool {
+        self.trace_ended.load(Ordering::Acquire)
     }
 
     /// Whether only tasks that wait on the network are left after the entry returned:
@@ -2046,6 +2086,43 @@ impl<'h> Run<'h> {
     fn strand(&self) {
         self.stranded.store(true, Ordering::Release);
         self.stop_by(ROOT);
+    }
+
+    /// `strand`, unless a task that waits on a socket can go on already, or within
+    /// `SETTLE`: the system may hold a change the poller has not reported, such as the end
+    /// of a stream whose other end the entry closed as it returned, which reaches the
+    /// other end of a loopback connection a moment later. Each such task is woken, and
+    /// the run goes on; it strands when the last of them waits again with nothing ready.
+    ///
+    /// A descriptor is read here without the socket's lock, after the task that waits on
+    /// it may have been woken and closed it: `poll` of a number the system gave to a new
+    /// file only wakes a task that finds its socket closed, or tries again.
+    #[cold]
+    fn strand_unless_ready(&self) {
+        let made: Vec<Socket> = (lock(&self.sockets_made).0.iter())
+            .filter_map(WeakSocket::upgrade)
+            .collect();
+        let mut waits: Vec<(&Socket, Dir)> = Vec::new();
+        let mut fds: Vec<libc::pollfd> = Vec::new();
+        for s in &made {
+            for (dir, p) in s.waited_for() {
+                waits.push((s, dir));
+                fds.push(p);
+            }
+        }
+        if !fds.is_empty() {
+            // SAFETY: `fds` holds `fds.len()` `pollfd`s, which `poll` writes only.
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, SETTLE_MS) };
+            if n > 0 {
+                for (&(s, dir), p) in waits.iter().zip(&fds) {
+                    if p.revents != 0 {
+                        s.ready(dir);
+                    }
+                }
+                return;
+            }
+        }
+        self.strand();
     }
 
     /// Puts the stack runs a channel operation woke on the queue of thread `at`.
@@ -2473,7 +2550,7 @@ impl Here<'_, '_> {
     /// Notes what this task waited for when the run stopped because every task waited, or
     /// because the entry returned while tasks waited on the network.
     fn note_waiting(&mut self, waits: Waits) {
-        if self.run.deadlocked() || self.run.stranded() {
+        if self.run.deadlocked() || self.run.stranded() || self.run.trace_ended() {
             self.waited = Some((self.id(), waits));
         }
     }
@@ -2574,6 +2651,12 @@ impl Here<'_, '_> {
         if let Some(task) = self.next.take() {
             self.enqueue(task);
         }
+    }
+
+    /// `publish`, for the caller of a run on one thread once the entry returned
+    /// (`vm::run_alone`).
+    pub fn publish_next(&mut self) {
+        self.publish();
     }
 
     /// `wait_running` on a thread that has no stack run to suspend: the thread blocks
