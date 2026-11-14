@@ -2983,8 +2983,12 @@ impl Here<'_, '_> {
                 net::Resumed::Broken(e) => break Ok(Err(e)),
             }
         };
-        socket.release(dir, ticket);
-        done
+        // A close by another task while the call was in the system wins: the call may
+        // have seen its `shutdown` as the end of the stream.
+        match (socket.release(dir, ticket), done) {
+            (true, Ok(Ok(_))) => closed(),
+            (_, done) => done,
+        }
     }
 
     /// Waits for `waiting` in direction `dir` of `socket`. A task on a stack run leaves

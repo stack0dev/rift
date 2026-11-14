@@ -492,8 +492,10 @@ impl Socket {
 
     /// Operation `ticket` gives up direction `dir`: the first task that waits its turn
     /// takes it. When the socket is closed and no direction is used, closes the
-    /// descriptor.
-    pub fn release(&self, dir: Dir, ticket: u64) {
+    /// descriptor. Whether the socket was closed: a close that came while the operation
+    /// was in the system (whose `shutdown` it may have seen as the end of the stream)
+    /// makes the operation fail.
+    pub fn release(&self, dir: Dir, ticket: u64) -> bool {
         let mut s = lock(&self.0.state);
         let closed = s.closed;
         let side = &mut s.sides[dir as usize];
@@ -510,6 +512,7 @@ impl Socket {
         if blocked {
             self.0.turn.notify_all();
         }
+        closed
     }
 
     /// Whether the socket is closed.
