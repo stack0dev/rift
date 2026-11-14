@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most threads for blocking calls that live at once.
 pub const MOST: usize = 64;
@@ -32,19 +32,50 @@ const STACK: usize = 256 << 10;
 /// A call: what a slow effect waits for, and the hand-over of its result.
 pub type Call = Box<dyn FnOnce() + Send>;
 
+/// How many threads look for a call at once before they wait (`spin`).
+const SPINNERS: usize = 2;
+
+/// How long a thread that ended a call looks for the next before it waits: a task whose
+/// effects follow each other submits its next call within this, and a thread that is
+/// looking takes it with no wakeup, which costs some microseconds each way.
+const SPIN: Duration = Duration::from_micros(50);
+
 struct State {
     calls: VecDeque<Call>,
     /// The threads that live.
     threads: usize,
     /// Of those, the threads that wait for a call.
     idle: usize,
+    /// And the threads that look for one (`spin`).
+    spinning: usize,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     calls: VecDeque::new(),
     threads: 0,
     idle: 0,
+    spinning: 0,
 });
+
+/// How many calls are on the queue, for a thread that looks for one without the lock;
+/// set under it.
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
+
+/// Looks for a call for `SPIN`, without the lock.
+fn spin() {
+    let start = Instant::now();
+    loop {
+        for _ in 0..64 {
+            if QUEUED.load(Ordering::Relaxed) > 0 {
+                return;
+            }
+            std::hint::spin_loop();
+        }
+        if start.elapsed() >= SPIN {
+            return;
+        }
+    }
+}
 
 /// A call came, for a thread that waits.
 static WORK: Condvar = Condvar::new();
@@ -64,8 +95,13 @@ pub fn submit(call: Call) {
     SUBMITTED.fetch_add(1, Ordering::Relaxed);
     let mut s = lock();
     s.calls.push_back(call);
-    // Each thread that waits takes one call when it is woken.
-    if s.calls.len() <= s.idle {
+    QUEUED.store(s.calls.len(), Ordering::Relaxed);
+    // A thread that spins takes a call without being woken (and wakes a waiting thread
+    // for the calls left, `serve`); each thread that waits takes one when it is woken.
+    if s.calls.len() <= s.spinning {
+        return;
+    }
+    if s.calls.len() <= s.spinning + s.idle {
         WORK.notify_one();
         return;
     }
@@ -98,13 +134,30 @@ pub fn submit(call: Call) {
 /// The loop of a thread for blocking calls: takes calls until none comes for `KEEP`.
 fn serve() {
     let mut s = lock();
+    // Whether the thread looked for a call since its last one.
+    let mut spun = false;
     loop {
         if let Some(call) = s.calls.pop_front() {
+            spun = false;
+            QUEUED.store(s.calls.len(), Ordering::Relaxed);
+            // Calls left that no spinning thread will take wake a thread that waits.
+            if s.calls.len() > s.spinning && s.idle > 0 {
+                WORK.notify_one();
+            }
             drop(s);
             // A call hands over its own panics (`tasks::Flight`); one that escapes it
             // must not end the thread with the count still counting it.
             let _ = catch_unwind(AssertUnwindSafe(call));
             s = lock();
+            continue;
+        }
+        if !spun && s.spinning < SPINNERS {
+            spun = true;
+            s.spinning += 1;
+            drop(s);
+            spin();
+            s = lock();
+            s.spinning -= 1;
             continue;
         }
         s.idle += 1;

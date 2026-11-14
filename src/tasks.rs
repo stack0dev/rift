@@ -964,6 +964,9 @@ const SPINNERS: usize = 2;
 /// what a thread takes to sleep and be woken.
 const SPIN_ROUNDS: u32 = 1 << 10;
 
+/// How long a thread looks for work while slow effects are in flight (`Run::spin`).
+const FLIGHT_SPIN: std::time::Duration = std::time::Duration::from_micros(50);
+
 /// What a run shares between its tasks: the host, one effect at a time, the budget of
 /// steps, and the queue of jobs.
 pub struct Run<'h> {
@@ -1036,6 +1039,8 @@ pub struct Run<'h> {
     /// The slow effects in flight (`Flight`), from their start until their task took
     /// their end, for a stop to abandon.
     flights: Mutex<Vec<Arc<Flight>>>,
+    /// How many flights are in that list, for a thread that looks for work (`spin`).
+    flying: AtomicUsize,
 }
 
 /// Sends a thread back to a stack run it took from the queue, or starts one.
@@ -1105,6 +1110,7 @@ impl<'h> Run<'h> {
             alone: AtomicBool::new(tasks == 1),
             scheduler: AtomicPtr::new(std::ptr::null_mut()),
             flights: Mutex::new(Vec::new()),
+            flying: AtomicUsize::new(0),
         }
     }
 
@@ -1462,7 +1468,7 @@ impl<'h> Run<'h> {
             // for this thread yet: it looks for work without it first.
             let quiet = self.jobs_len.load(Ordering::Relaxed) == 0
                 && self.running.load(Ordering::Relaxed) > 0;
-            if quiet && self.tasks > 1 && self.spin() {
+            if quiet && self.spin() {
                 continue;
             }
             let mut p = lock(&self.pool);
@@ -1538,24 +1544,42 @@ impl<'h> Run<'h> {
     /// sleeping thread while one spins (`push_ready`); after it stops spinning, this
     /// thread looks once more before it sleeps (`next_work`), so no work waits for a
     /// thread while one sleeps.
+    ///
+    /// While slow effects are in flight it looks for up to `FLIGHT_SPIN`, also on one
+    /// thread: a short system call (a read of a file in the cache) ends within it, and
+    /// the task it makes ready is taken with no wakeup, which costs some microseconds.
     fn spin(&self) -> bool {
-        if self.tasks == 1 {
+        let flying = self.flying.load(Ordering::Relaxed) > 0;
+        if self.tasks == 1 && !flying {
             return false;
         }
         if self.spinning.fetch_add(1, Ordering::SeqCst) >= SPINNERS {
             self.spinning.fetch_sub(1, Ordering::SeqCst);
             return false;
         }
-        let mut found = false;
+        let found = || self.any_ready() || self.jobs_len.load(Ordering::Relaxed) > 0;
+        let mut seen = false;
         for _ in 0..SPIN_ROUNDS {
-            if self.any_ready() || self.jobs_len.load(Ordering::Relaxed) > 0 {
-                found = true;
+            if found() {
+                seen = true;
                 break;
             }
             std::hint::spin_loop();
         }
+        if !seen && flying {
+            let start = std::time::Instant::now();
+            'spin: while start.elapsed() < FLIGHT_SPIN && self.flying.load(Ordering::Relaxed) > 0 {
+                for _ in 0..64 {
+                    if found() {
+                        seen = true;
+                        break 'spin;
+                    }
+                    std::hint::spin_loop();
+                }
+            }
+        }
         self.spinning.fetch_sub(1, Ordering::SeqCst);
-        found
+        seen
     }
 
     /// The thread that called the run runs the entry's task: it counts as running until
@@ -1745,6 +1769,7 @@ impl<'h> Run<'h> {
         }
         flight.slot.store(all.len(), Ordering::Relaxed);
         all.push(Arc::clone(flight));
+        self.flying.store(all.len(), Ordering::Relaxed);
         self.running.fetch_add(1, Ordering::AcqRel);
         true
     }
@@ -1755,6 +1780,7 @@ impl<'h> Run<'h> {
         let i = flight.slot.load(Ordering::Relaxed);
         debug_assert!(std::ptr::eq(&*all[i], flight));
         all.swap_remove(i);
+        self.flying.store(all.len(), Ordering::Relaxed);
         if let Some(moved) = all.get(i) {
             moved.slot.store(i, Ordering::Relaxed);
         }
