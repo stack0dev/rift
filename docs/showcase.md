@@ -187,7 +187,8 @@ bug shows; the run that showed it cannot be run again.
 each with as many workers as connections, measured with `bench/net/go/load run ADDRESS
 CONNECTIONS 10 /counter/x` (10 seconds after 1 second of warm-up). A worker keeps a
 kept-alive connection until it closes, so more connections than workers would leave some
-unserved. Two runs, on a shared machine with load averages between 22 and 32:
+unserved. Three runs, on a shared machine whose load averages went from 7 to 32 (the
+load generator runs on the same machine):
 
 | Server | Workers and connections | Requests per second | p50 | p99 | `uptime` load averages |
 |---|---|---|---|---|---|
@@ -199,9 +200,18 @@ unserved. Two runs, on a shared machine with load averages between 22 and 32:
 | Go | 64 | 43,492 | 1,204 µs | 5,561 µs | 30.23 25.29 18.65 |
 | Rift | 8 | 16,311 | 300 µs | 2,717 µs | 31.87 25.79 18.91 |
 | Go | 8 | 22,965 | 238 µs | 1,622 µs | 32.44 26.10 19.09 |
+| Rift | 64 | 97,704 | 603 µs | 1,419 µs | 7.14 8.42 9.99 |
+| Go | 64 | 73,355 | 631 µs | 5,673 µs | 8.99 8.77 10.10 |
+| Rift | 8 | 75,269 | 102 µs | 182 µs | 16.06 10.28 10.62 |
+| Go | 8 | 74,758 | 103 µs | 185 µs | 15.88 10.53 10.70 |
+
+The other work on the machine changes the numbers more than the language does: under
+load averages above 20 Go served 1.2 to 2 times the requests Rift served, and under
+load averages from 7 to 16 Rift served as many or more, with a lower p99 at 64
+connections.
 
 Where Rift's time goes: `sample` of the Rift service for 5 seconds under the
-64-connection load (27,095 samples on all threads; 12,143 of them threads asleep in
+64-connection load, at load averages of 26.39 23.76 17.67 (27,095 samples on all threads; 12,143 of them threads asleep in
 `__psynch_cvwait` or `semaphore_wait_trap`). Of the other 14,952: 3,618 (24%) in the
 pool's search for work (`Run::spin` and `swtch_pri`), 2,937 (20%) in `recvfrom` and
 `sendto`, 2,637 (18%) in `kevent` (the poller thread), 2,586 (17%) waiting for or
