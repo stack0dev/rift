@@ -2277,7 +2277,8 @@ impl<'h> Run<'h> {
         }
         if self.alone() {
             // SAFETY: the run has one thread, this one, and a task never leaves the run
-            // that made it (`TSK001`), so no other thread reaches the task.
+            // that made it (its entry returns `Unit` or `Result<Unit, Text>`, an example
+            // or a law `Bool`: `vm::find_entry`), so no other thread reaches the task.
             unsafe { task.finish_alone(outcome) };
             return;
         }
@@ -3325,7 +3326,8 @@ impl Effects for Here<'_, '_> {
         }
         match self.run.tasks {
             // SAFETY: the run has one thread, this one, and a task never leaves the run
-            // that made it (`TSK001`), so no other thread reaches the task.
+            // that made it (its entry returns `Unit` or `Result<Unit, Text>`, an example
+            // or a law `Bool`: `vm::find_entry`), so no other thread reaches the task.
             1 => unsafe { task.take_job_alone() },
             _ => task.take_job(),
         }

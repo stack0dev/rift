@@ -405,11 +405,13 @@ fn a_worker_pool_of_eight_does_a_thousand_jobs() {
 #[test]
 fn a_channel_that_holds_a_task_whose_job_holds_the_channel_leaks_only_memory_when_the_run_stops() {
     let _s = serial();
-    // No named type can hold a channel (`CHN001`), and `Channel<T>` cannot hold itself,
-    // so the one cycle is through a task that has not started: the channel holds the
-    // task, and the task's job holds the channel. A run that ends runs every job, which
-    // gives up its arguments; a run that stops first drops the queue but not this cycle,
-    // so its two allocations stay. That is the known limit `no_leak` does not cover.
+    // Values are counted, so a cycle is never freed. Here the cycle is through a task
+    // that has not started: the channel holds the task, and the task's job holds the
+    // channel. A run that ends runs every job, which gives up its arguments; a run that
+    // stops first drops the queue but not this cycle, so its two allocations stay. That
+    // is the known limit `no_leak` does not cover. Since plan 092 a record or a case can
+    // hold a channel too, so a value sent on a channel that holds that channel is a cycle
+    // of the same kind (`a_request_that_holds_its_own_channel_...`).
     let src = program(
         "function f(c: Channel<Task<I64>>) -> I64 {
   return 1
@@ -1222,6 +1224,148 @@ effects { io }
     assert_eq!(output(&src), "285\n0,1,2 3\n");
 }
 
+/// A store task answers requests that each carry their own reply channel (plan 092): 8
+/// clients send `per` requests each, and the store answers each with its count of
+/// requests so far. `main` prints the sum of the answers, which does not depend on the
+/// order, and with `hashes` also a hash of each client's answers in order, which does.
+fn requests(per: i64, hashes: bool) -> String {
+    let shown = if hashes {
+        "    print(text_of_int(r.hash))\n"
+    } else {
+        ""
+    };
+    program(&format!(
+        "type Ask = record {{
+  reply: Channel<I64>
+}}
+
+type Got = record {{
+  sum: I64
+  hash: I64
+}}
+
+function store(asks: Channel<Ask>) -> I64 {{
+  var count = 0
+  var going = true
+  while going {{
+    match receive<Ask>(asks) {{
+      Some(a) => {{
+        count = count + 1
+        send<I64>(a.reply, count)
+      }}
+      None => {{
+        going = false
+      }}
+    }}
+  }}
+  return count
+}}
+
+function ask(asks: Channel<Ask>, reply: Channel<I64>) -> I64 {{
+  send<Ask>(asks, Ask {{ reply: reply }})
+  return match receive<I64>(reply) {{
+    Some(v) => v
+    None => -1
+  }}
+}}
+
+function client(asks: Channel<Ask>) -> Got {{
+  const reply = channel<I64>(1)
+  var sum = 0
+  var hash = 0
+  for _ in list_range(0, {per}) {{
+    const v = ask(asks, reply)
+    sum = sum + v
+    hash = int_add_wrapping(int_mul_wrapping(hash, 31), v)
+  }}
+  return Got {{ sum: sum, hash: hash }}
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const asks = channel<Ask>(16)
+  const s = spawn store(asks)
+  var clients: List<Task<Got>> = []
+  for _ in list_range(0, 8) {{
+    clients = list_push<Task<Got>>(clients, spawn client(asks))
+  }}
+  var total = 0
+  for c in clients {{
+    const r = wait<Got>(c)
+    total = total + r.sum
+{shown}  }}
+  close<Ask>(asks)
+  print(text_of_int(total) + \" in \" + text_of_int(wait<I64>(s)))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_hundred_thousand_requests_that_carry_their_reply_channel_are_each_answered_once() {
+    let _s = serial();
+    let n: i64 = 100_000;
+    let want = format!("{} in {n}\n", n * (n + 1) / 2);
+    assert_eq!(output(&requests(n / 8, false)), want);
+    // Recordings on 8 threads, whose order of answers differs from run to run, replay
+    // byte-equal on 1 and 8 threads.
+    let ws = workspace(&[("t.rift", &requests(n / 8, true))]);
+    for mode in MODES {
+        let (out, trace, _) = record(&ws, mode, 8);
+        assert!(String::from_utf8_lossy(&out).ends_with(&want), "{mode:?}");
+        for tasks in [1, 8] {
+            assert_eq!(
+                replay_on(&ws, mode, tasks, &trace).as_ref(),
+                Ok(&out),
+                "{mode:?} replayed on {tasks}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_request_that_holds_its_own_channel_is_a_cycle_that_leaks_only_its_memory() {
+    let _s = serial();
+    // A message that holds the channel it is sent on is a cycle of counted values, which
+    // is never freed (the known limit of plan 082, wider since plan 092). The run is
+    // right and the next run frees what it made.
+    let src = program(
+        "type Msg = record {
+  n: I64
+  back: Channel<Msg>
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<Msg>(1)
+  send<Msg>(c, Msg { n: 7, back: c })
+  print(\"sent\")
+}
+",
+    );
+    assert_eq!(output(&src), "sent\n");
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let run = || {
+            let (o, _) = run_entry(&ws, main, Vec::new(), mode, None);
+            assert_eq!(o.result, Ok("Unit".into()), "{mode:?}");
+        };
+        run();
+        let grew = (0..5).any(|_| {
+            let before = all_live();
+            for _ in 0..10 {
+                run();
+            }
+            all_live() - before >= 10
+        });
+        assert!(grew, "{mode:?}: the cycle was freed");
+    }
+    assert_eq!(output(&program(POOL)), "1000\n");
+}
+
 /// The code of each diagnostic of `body` in module `t`, with the lints.
 fn all_codes(body: &str) -> Vec<&'static str> {
     codes(&program(body))
@@ -1229,21 +1373,23 @@ fn all_codes(body: &str) -> Vec<&'static str> {
 
 #[test]
 
-fn a_channel_type_is_refused_where_a_task_would_be() {
+fn a_channel_type_is_allowed_wherever_a_value_may_be() {
     let _s = serial();
-    let refused = [
+    // Plan 092: these were `CHN001` before.
+    let allowed = [
         "function f() -> Channel<I64> {\n  return channel<I64>(1)\n}\n",
         "type R = record {\n  c: Channel<I64>\n}\n",
         "type U = union {\n  Has(Channel<I64>)\n}\n",
+        "type N = nominal Channel<I64>\n",
         "function f(m: Map<Text, Channel<I64>>) -> I64 {\n  return 0\n}\n",
         "function f(o: Option<Channel<I64>>) -> I64 {\n  return 0\n}\n",
         "function f(l: List<List<Channel<I64>>>) -> I64 {\n  return 0\n}\n",
-        "function f() -> I64 {\n  const c = channel<I64>(1)\n  const g = fn() -> Unit {\n    close<I64>(c)\n  }\n  return 0\n}\n",
+        "function f() -> I64 {\n  const c = channel<I64>(1)\n  const g = fn() -> Unit {\n    close<I64>(c)\n  }\n  g()\n  return 0\n}\n",
         "function f(c: Channel<List<Channel<I64>>>) -> I64 {\n  return 0\n}\n",
+        "function id<T>(x: T) -> T {\n  return x\n}\n\nfunction f() -> I64 {\n  const c = id<Channel<I64>>(channel<I64>(1))\n  close<I64>(c)\n  return 0\n}\n",
     ];
-    for body in refused {
-        let found = all_codes(body);
-        assert!(found.contains(&"CHN001"), "{body}: {found:?}");
+    for body in allowed {
+        assert_eq!(all_codes(body), Vec::<&str>::new(), "{body}");
     }
     let allowed = "function f(c: Channel<I64>, cs: List<Channel<I64>>, t: Channel<Task<I64>>, cc: Channel<Channel<I64>>) -> I64 {
   const all: List<Channel<I64>> = list_push<Channel<I64>>(cs, c)

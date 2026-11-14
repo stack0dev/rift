@@ -547,25 +547,44 @@ impl<W: Write> LiveHost<W> {
 
 /// `v` as a trace keeps it: a listener or a connection as its id and kind only
 /// (`net::Socket::recorded`), so that the recording does not hold the socket open after
-/// the program let go of it.
-fn detached(v: &Value) -> Value {
+/// the program let go of it. A socket inside a record, a case, a list, or a map value is
+/// kept the same way. The prelude's effects hold a socket only as `Result<Conn, Text>`
+/// and `Result<Listener, Text>`, and the types of their parameters and results are
+/// fixed, so the depth of `v` is bounded by those types.
+pub fn detached(v: &Value) -> Value {
     if let Some(s) = v.opaque::<net::Socket>() {
         return Value::handle(net::Socket::recorded(s.id().clone(), s.kind()));
     }
+    if !holds_socket(v) {
+        return v.clone();
+    }
     match v {
-        Value::Variant(tag, Some(fields)) if fields.iter().any(holds_socket) => {
+        Value::Variant(tag, Some(fields)) => {
             Value::variant(*tag, fields.iter().map(detached).collect::<Vec<_>>())
+        }
+        Value::Record(fields) => {
+            Value::Record(fields.iter().map(detached).collect::<Vec<_>>().into())
+        }
+        Value::List(items) => Value::List(items.iter().map(|x| detached(&x)).collect()),
+        Value::Map(m) => {
+            let mut out = Map::with_capacity(m.len());
+            let data = out.make_mut();
+            for (k, x) in m.iter() {
+                data.insert(Key(k.clone()), detached(x));
+            }
+            Value::Map(out)
         }
         other => other.clone(),
     }
 }
 
-/// Whether `v` is a socket or a case that holds one: the only places an effect's
-/// argument or result holds one (`Result<Conn, Text>`).
+/// Whether `v` is a socket or a value that holds one.
 fn holds_socket(v: &Value) -> bool {
     match v {
         Value::Handle(h) => h.get::<net::Socket>().is_some(),
-        Value::Variant(_, Some(fields)) => fields.iter().any(holds_socket),
+        Value::Variant(_, Some(fields)) | Value::Record(fields) => fields.iter().any(holds_socket),
+        Value::List(items) => items.iter().any(|x| holds_socket(&x)),
+        Value::Map(m) => m.iter().any(|(_, x)| holds_socket(x)),
         _ => false,
     }
 }

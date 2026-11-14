@@ -435,12 +435,10 @@ extern function wait<T>(task: Task<T>) -> T
   value.
 - `spawn f(args)` needs the effects of `f`, as a call does. A function that spawns only
   pure functions is pure.
-- A task can be the type of a local or a parameter, or the element of a `List` that a
-  local or a parameter holds. Anywhere else it is `TSK001`: the result type of a function,
-  a record field, a case's value, a nominal type, a map, an `Option`, a `Result`, a type
-  argument of a function other than the list functions, a parameter or the result of a
-  function value, and a value that a function value captures. So a task never outlives
-  the call that spawned it.
+- A task is a value like any other: a local, a parameter, a function's result, a record
+  field, a case's value, a list element, a map value, a type argument, a message on a
+  channel, and a value that a function value captures. Copying it gives the same task,
+  and every copy can be waited, as many times as you like, from any task.
 - Tasks cannot be compared, ordered, or used as map keys, and a law cannot take one.
 - A task that is never waited is `LNT006`. The repair adds the `wait`. A `spawn` that
   stands alone as a statement is `TYP011`, with the same repair.
@@ -631,17 +629,32 @@ extern function close<T>(channel: Channel<T>) -> Unit
 - `close<T>(c)` closes the channel. The values already in it can still be received.
   Closing a closed channel is a run-time error.
 - A channel is a handle: copying it, or passing it to a `spawn`, gives the same channel.
-  A channel can be where a task can be: the type of a local or a parameter, or the
-  element of a `List` that one holds. Anywhere else it is `CHN001`. `T` can be any type
-  a list element can be, also `Task<U>` and `Channel<U>`.
+  A channel can be anywhere a task can be, so a request can carry the channel for its
+  answer. `T` can be any type, also `Task<U>` and `Channel<U>`.
+
+  ```rift
+  type Ask = record {
+    key: Text
+    reply: Channel<I64>
+  }
+
+  function ask(asks: Channel<Ask>, key: Text) -> Option<I64> {
+    const reply = channel<I64>(1)
+    send<Ask>(asks, Ask { key: key, reply: reply })
+    return receive<I64>(reply)
+  }
+  ```
+
 - Channels cannot be compared, ordered, or used as map keys, and a law cannot take one.
 - The channel functions need no effect, as `wait` needs none. Each `send`, `receive`, and
   `close` counts one step, and so does `channel`.
-- A channel that no value refers to is freed with the values in it. One case is not
-  freed: a channel that holds a task whose call has not started and takes that channel
-  as an argument, when the run stops (the step limit, an ended host) before the call
-  starts. The memory of the two stays allocated until the process ends; nothing else
-  is affected.
+- A channel that no value refers to is freed with the values in it. Values are counted,
+  so values that refer to each other in a cycle are not freed: a value sent on a channel
+  that holds that same channel (`type Msg = record { back: Channel<Msg> }`), a task whose
+  result holds the task, and a channel that holds a task whose call has not started and
+  takes that channel as an argument, when the run stops (the step limit, an ended host)
+  before the call starts. Their memory stays allocated until the process ends, and a
+  `Listener` or a `Conn` in such a cycle stays open. Nothing else is affected.
 - A type named `Channel` in a module hides the built-in type in that module.
 - On a platform without stack switching (machine code runs only on arm64 macOS),
   `channel` is a run-time error that says so.
@@ -1397,11 +1410,10 @@ effects { io, net }
 - A read or an accept waits for as long as the other side stays silent. There are no
   timeouts yet.
 - A `Listener` and a `Conn` are handles, as a channel is: copying one, or passing it to a
-  `spawn`, gives the same socket. They can be where a channel can be: the type of a local
-  or a parameter, the element of a `List` that one holds, and the element of a channel.
-  Anywhere else it is `NET001`. They cannot be compared, ordered, or used as map keys,
-  and a law cannot take one. A type named `Listener` or `Conn` in a module hides the
-  built-in type in that module.
+  `spawn`, gives the same socket. They can be anywhere a channel can be, so a function can
+  open a connection and return it. They cannot be compared, ordered, or used as map
+  keys, and a law cannot take one. A type named `Listener` or `Conn` in a module hides
+  the built-in type in that module.
 - `rift_run` opens real sockets, in the program's own process. Its `timeout_ms` stops a
   server that does not end.
 
@@ -1743,13 +1755,10 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | LNT004 | Lint: a comparison with `true` or `false`. Repair: the simpler expression. |
 | LNT005 | Lint: no definition in the file uses an imported module. Repair: remove the `import` line. Not reported while the file has an error. |
 | LNT006 | Lint: a task is never waited. Repair: add the `wait`. |
-| TSK001 | A `Task` is where it may not be: anywhere but the type of a local or a parameter, or the element of a `List` that one holds |
 | TSK002 | `spawn` of a function value or a constructor; spawn a named function |
 | TSK003 | `spawn` of a prelude function of the runtime |
 | TSK004 | `spawn` of a function with `..name` in its effects |
-| CHN001 | A `Channel` is where it may not be: anywhere a `Task` may not be |
 | CHN002 | `channel` with a literal capacity below 1 |
-| NET001 | A `Listener` or a `Conn` is where it may not be: anywhere a `Channel` may not be |
 
 ## Not in v0
 

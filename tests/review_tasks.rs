@@ -324,8 +324,9 @@ const DIVIDE: &str = "function divide(a: I64, b: I64) -> I64 {
 ";
 
 #[test]
-fn a_task_type_is_refused_everywhere_but_a_local_a_parameter_and_a_list_element() {
-    let refused = [
+fn a_task_type_is_allowed_wherever_a_value_may_be() {
+    // Plan 092: these were `TSK001` before.
+    let allowed_types = [
         // A function's result.
         "function f() -> Task<I64> {\n  return spawn divide(1, 1)\n}\n",
         // A record field, a case's value, and a nominal type.
@@ -345,9 +346,13 @@ fn a_task_type_is_refused_everywhere_but_a_local_a_parameter_and_a_list_element(
         // A local's written type that nests a task.
         "function f() -> I64 {\n  const t: Option<Task<I64>> = None\n  return 0\n}\n",
     ];
-    for body in refused {
+    for body in allowed_types {
         let found = all_codes(&format!("{DIVIDE}{body}"));
-        assert!(found.contains(&"TSK001"), "{body}: {found:?}");
+        let errors: Vec<&str> = found
+            .into_iter()
+            .filter(|c| !c.starts_with("LNT"))
+            .collect();
+        assert_eq!(errors, Vec::<&str>::new(), "{body}");
     }
     let allowed = "function f(t: Task<I64>, ts: List<Task<I64>>) -> I64 {
   var all: List<Task<I64>> = list_push<Task<I64>>(ts, t)
@@ -462,18 +467,14 @@ fn codes_of(src: &str) -> Vec<&'static str> {
 }
 
 #[test]
-fn a_law_and_a_function_value_cannot_take_a_task() {
+fn a_law_cannot_take_a_task_and_a_function_value_can() {
     let law =
         format!("{DIVIDE}law l(t: Task<I64>) {{\n  return wait<I64>(t) == wait<I64>(t)\n}}\n");
     assert!(all_codes(&law).contains(&"LAW004"), "{:?}", all_codes(&law));
     let value = format!(
         "{DIVIDE}function g(t: Task<I64>) -> I64 {{\n  return wait<I64>(t)\n}}\n\nfunction f() -> I64 {{\n  const h = g\n  return h(spawn divide(1, 1))\n}}\n"
     );
-    assert!(
-        all_codes(&value).contains(&"TSK001"),
-        "{:?}",
-        all_codes(&value)
-    );
+    assert_eq!(all_codes(&value), Vec::<&str>::new());
     // An example can spawn a pure function.
     let example = format!(
         "{DIVIDE}function g(t: Task<I64>) -> I64\nexample g(spawn divide(6, 2)) == 3\n{{\n  return wait<I64>(t)\n}}\n"

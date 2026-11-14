@@ -1266,6 +1266,150 @@ fn fifty_recordings_of_the_echo_program_on_one_and_on_eight_threads_replay_byte_
     }
 }
 
+/// Plan 092: a function returns a `Conn`, another a `List<Conn>`, and a record holds a
+/// `Conn`. `main` serves `n` connections that one function opened and returned, and
+/// prints how many of the answers were right.
+fn returned_conns(n: i64) -> String {
+    program(&format!(
+        "type Peer = record {{
+  name: Text
+  conn: Conn
+}}
+
+function serve(c: Conn) -> Unit
+effects {{ net }}
+{{
+  match net_read(c, 4096) {{
+    Ok(b) => {{
+      match net_write(c, b) {{
+        Ok(_) => {{}}
+        Err(_) => {{}}
+      }}
+    }}
+    Err(_) => {{}}
+  }}
+  net_close(c)
+}}
+
+function server(l: Listener, n: I64) -> Unit
+effects {{ net }}
+{{
+  var ts: List<Task<Unit>> = []
+  for _ in list_range(0, n) {{
+    match net_accept(l) {{
+      Ok(c) => {{
+        ts = list_push<Task<Unit>>(ts, spawn serve(c))
+      }}
+      Err(_) => {{}}
+    }}
+  }}
+  for t in ts {{
+    wait<Unit>(t)
+  }}
+}}
+
+function connect(address: Text) -> Result<Conn, Text>
+effects {{ net }}
+{{
+  return net_connect(address)
+}}
+
+function open(address: Text, n: I64) -> Result<List<Peer>, Text>
+effects {{ net }}
+{{
+  var peers: List<Peer> = []
+  for i in list_range(0, n) {{
+    const c = connect(address)?
+    peers = list_push<Peer>(peers, Peer {{ name: \"p\" + text_of_int(i), conn: c }})
+  }}
+  return Ok(peers)
+}}
+
+function conns(peers: List<Peer>) -> List<Conn> {{
+  return list_map<Peer, Conn>(peers, fn(p: Peer) -> Conn {{ return p.conn }})
+}}
+
+function main() -> Result<Unit, Text>
+effects {{ io, net }}
+{{
+  const l = net_listen(\"127.0.0.1:0\")?
+  const s = spawn server(l, {n})
+  const peers = open(net_listener_address(l), {n})?
+  var right = 0
+  var i = 0
+  for c in conns(peers) {{
+    const m = bytes_of_text(peers[i].name)
+    net_write(c, m)?
+    var got = bytes_empty()
+    var going = true
+    while going && bytes_length(got) < bytes_length(m) {{
+      const b = net_read(c, 4096)?
+      going = bytes_length(b) > 0
+      got = bytes_concat(got, b)
+    }}
+    if got == m {{
+      right = right + 1
+    }}
+    net_close(c)
+    i = i + 1
+  }}
+  wait<Unit>(s)
+  print(text_of_int(right))
+  return Ok(())
+}}
+"
+    ))
+}
+
+#[test]
+fn a_list_of_connections_returned_from_a_function_serves_and_replays_byte_equal() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &returned_conns(20))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let (out, r, trace) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert_eq!(out, "20\n", "{what}");
+            descriptors_back(before, &what);
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((out.clone(), None)),
+                    "{what}, replayed on {on}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_trace_writes_a_socket_inside_a_record_a_list_or_a_map_by_its_id() {
+    use rift::host::{decode_value, detached, encode_value};
+    use rift::net::{Kind, Socket, SocketId};
+    let conn = Value::handle(Socket::recorded(
+        SocketId::parse("2#1").unwrap(),
+        Kind::Conn,
+    ));
+    let mut map = rift::value::Map::with_capacity(1);
+    map.make_mut()
+        .insert(rift::value::Key(Value::text("k")), conn.clone());
+    let value = Value::Record(
+        vec![
+            Value::List([conn.clone(), Value::Int(3)].into_iter().collect()),
+            Value::Map(map),
+            Value::variant(0, [conn]),
+        ]
+        .into(),
+    );
+    let kept = detached(&value);
+    let json = encode_value(&kept).to_string();
+    assert_eq!(json.matches(r#"{"conn":"2#1"}"#).count(), 3, "{json}");
+    let back = decode_value(&rift::json::parse(&json).unwrap()).unwrap();
+    assert_eq!(encode_value(&back).to_string(), json);
+}
+
 /// Two tasks read one connection at once, which the test writes 2,000 numbered messages
 /// of 8 bytes to; each prints what it read, read by read.
 const TWO_READERS: &str = "function reader(c: Conn, who: Text) -> I64
@@ -1526,9 +1670,10 @@ fn all_codes(body: &str) -> Vec<&'static str> {
 }
 
 #[test]
-fn a_listener_or_a_connection_is_refused_where_a_channel_would_be() {
+fn a_listener_or_a_connection_is_allowed_wherever_a_value_may_be() {
     let _s = serial();
-    let refused = [
+    // Plan 092: these were `NET001` before.
+    let allowed = [
         "function f(l: Listener) -> Listener {\n  return l\n}\n",
         "function f(c: Conn) -> Result<Conn, Text> {\n  return Ok(c)\n}\n",
         "type R = record {\n  c: Conn\n}\n",
@@ -1536,11 +1681,10 @@ fn a_listener_or_a_connection_is_refused_where_a_channel_would_be() {
         "function f(m: Map<Text, Conn>) -> I64 {\n  return 0\n}\n",
         "function f(o: Option<Conn>) -> I64 {\n  return 0\n}\n",
         "function f(l: List<List<Conn>>) -> I64 {\n  return 0\n}\n",
-        "function f(c: Conn) -> I64 {\n  const g = fn() -> I64 {\n    const d = c\n    return 1\n  }\n  return g()\n}\n",
+        "function f(c: Conn) -> I64 {\n  const g = fn() -> I64 {\n    const _ = c\n    return 1\n  }\n  return g()\n}\n",
     ];
-    for body in refused {
-        let found = all_codes(body);
-        assert!(found.contains(&"NET001"), "{body}: {found:?}");
+    for body in allowed {
+        assert_eq!(all_codes(body), Vec::<&str>::new(), "{body}");
     }
     let allowed = "function use(c: Conn, cs: List<Conn>, l: Listener, ch: Channel<Conn>) -> I64
 effects { net }

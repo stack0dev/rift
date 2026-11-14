@@ -24,8 +24,8 @@ example number(-3).body == bytes_of_text("-3")
 }
 
 /// Sends `op` to the store and waits for the answer on this worker's reply channel.
-function ask(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, op: store.Op) -> store.Answer {
-  send<store.Ask>(asks, store.Ask { worker: me, op: op })
+function ask(asks: Channel<store.Ask>, reply: Channel<store.Answer>, op: store.Op) -> store.Answer {
+  send<store.Ask>(asks, store.Ask { op: op, reply: reply })
   return match receive<store.Answer>(reply) {
     Some(a) => a
     None => store.Answer.Missing
@@ -116,13 +116,13 @@ example match int_param(bytes_of_text("n=1e3"), "n") { Ok(_) => false, Err(s) =>
 /// balance, both pass the check, and both take from it: the counter goes below zero.
 /// `examples/kv_fixed` sends one `Transfer` request, which the store performs in one
 /// step.
-function transfer(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, from: Text, to: Text, n: I64) -> Reply {
-  const balance = store.number(ask(me, asks, reply, store.Op.Count(from)))
+function transfer(asks: Channel<store.Ask>, reply: Channel<store.Answer>, from: Text, to: Text, n: I64) -> Reply {
+  const balance = store.number(ask(asks, reply, store.Op.Count(from)))
   if balance < n {
     return bare(409)
   }
-  const _ = ask(me, asks, reply, store.Op.Add(from, -n))
-  const _ = ask(me, asks, reply, store.Op.Add(to, n))
+  const _ = ask(asks, reply, store.Op.Add(from, -n))
+  const _ = ask(asks, reply, store.Op.Add(to, n))
   return bare(204)
 }
 
@@ -137,24 +137,24 @@ function transfer(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer
 /// - `GET /sum`: the sum of every counter.
 /// - `POST /shutdown`: 204, and the service stops.
 /// Anything else is 404; a key, a name, or a number that does not decode is 400.
-function route(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, h: http.Head, body: Bytes) -> Result<Reply, I64> {
+function route(asks: Channel<store.Ask>, reply: Channel<store.Answer>, h: http.Head, body: Bytes) -> Result<Reply, I64> {
   const parts = text_split(h.path, "/")
   const count = list_length<Text>(parts)
   const m = h.method
   if count == 3 && parts[1] == "kv" {
     const key = name_of(parts[2])?
     if m == "GET" {
-      return match ask(me, asks, reply, store.Op.Get(key)) {
+      return match ask(asks, reply, store.Op.Get(key)) {
         store.Answer.Value(v) => Ok(Reply { status: 200, body: v, stop: false })
         _ => Ok(bare(404))
       }
     }
     if m == "PUT" {
-      const _ = ask(me, asks, reply, store.Op.Put(key, body))
+      const _ = ask(asks, reply, store.Op.Put(key, body))
       return Ok(bare(204))
     }
     if m == "DELETE" {
-      return match ask(me, asks, reply, store.Op.Delete(key)) {
+      return match ask(asks, reply, store.Op.Delete(key)) {
         store.Answer.Done => Ok(bare(204))
         _ => Ok(bare(404))
       }
@@ -163,12 +163,12 @@ function route(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, 
   }
   if count == 3 && parts[1] == "counter" && m == "GET" {
     const name = name_of(parts[2])?
-    return Ok(counted(ask(me, asks, reply, store.Op.Count(name))))
+    return Ok(counted(ask(asks, reply, store.Op.Count(name))))
   }
   if count == 4 && parts[1] == "counter" && parts[3] == "add" && m == "POST" {
     const name = name_of(parts[2])?
     const n = int_param(h.query, "n")?
-    return Ok(counted(ask(me, asks, reply, store.Op.Add(name, n))))
+    return Ok(counted(ask(asks, reply, store.Op.Add(name, n))))
   }
   if h.path == "/transfer" && m == "POST" {
     const from = text_param(h.query, "from")?
@@ -177,10 +177,10 @@ function route(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, 
     if n < 1 {
       return Err(400)
     }
-    return Ok(transfer(me, asks, reply, from, to, n))
+    return Ok(transfer(asks, reply, from, to, n))
   }
   if h.path == "/sum" && m == "GET" {
-    return Ok(counted(ask(me, asks, reply, store.Op.Sum)))
+    return Ok(counted(ask(asks, reply, store.Op.Sum)))
   }
   if h.path == "/shutdown" && m == "POST" {
     return Ok(Reply { status: 204, body: bytes_empty(), stop: true })
@@ -223,7 +223,7 @@ effects { net }
 /// their status and the connection is closed, since the next request cannot be found;
 /// a request whose key, name, or number is wrong gets its 400 and the connection goes
 /// on. Returns true when a request asked the service to stop.
-function serve(me: I64, c: Conn, asks: Channel<store.Ask>, reply: Channel<store.Answer>) -> Bool
+function serve(c: Conn, asks: Channel<store.Ask>, reply: Channel<store.Answer>) -> Bool
 effects { net }
 {
   var buf = bytes_empty()
@@ -258,7 +258,7 @@ effects { net }
           const body = bytes_slice(buf, 0, h.length)
           buf = bytes_slice(buf, h.length, bytes_length(buf))
           head = None
-          const r = match route(me, asks, reply, h, body) {
+          const r = match route(asks, reply, h, body) {
             Ok(routed) => routed
             Err(status) => bare(status)
           }
@@ -298,15 +298,16 @@ effects { net }
 /// A worker: serves one connection at a time, taken from `conns`, until `conns` is
 /// closed. Closes the listener when a request asks the service to stop, which ends
 /// `main`'s accept loop. Returns how many connections it served.
-function worker(me: I64, conns: Channel<Conn>, asks: Channel<store.Ask>, reply: Channel<store.Answer>, l: Listener) -> I64
+function worker(conns: Channel<Conn>, asks: Channel<store.Ask>, l: Listener) -> I64
 effects { net }
 {
+  const reply = channel<store.Answer>(1)
   var served = 0
   var going = true
   while going {
     match receive<Conn>(conns) {
       Some(c) => {
-        if serve(me, c, asks, reply) {
+        if serve(c, asks, reply) {
           net_close_listener(l)
         }
         served = served + 1
@@ -350,14 +351,10 @@ effects { io, env, net }
   print(net_listener_address(l))
   const conns = channel<Conn>(1024)
   const asks = channel<store.Ask>(64)
-  var replies: List<Channel<store.Answer>> = []
-  for _ in list_range(0, count) {
-    replies = list_push<Channel<store.Answer>>(replies, channel<store.Answer>(1))
-  }
-  const keeper = spawn store.serve(asks, replies)
+  const keeper = spawn store.serve(asks)
   var workers: List<Task<I64>> = []
-  for i in list_range(0, count) {
-    workers = list_push<Task<I64>>(workers, spawn worker(i, conns, asks, replies[i], l))
+  for _ in list_range(0, count) {
+    workers = list_push<Task<I64>>(workers, spawn worker(conns, asks, l))
   }
   var accepted = 0
   var going = true

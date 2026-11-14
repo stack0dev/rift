@@ -15,9 +15,8 @@ with the values of the messages.
   from that channel. A worker serves every request of a kept-alive connection, then takes
   the next connection.
 - One store task owns a `Map<Text, Bytes>` and a `Map<Text, I64>`. A worker sends it a
-  request on one channel and reads the answer on its own reply channel. A channel cannot
-  be a record field, so `main` makes a list of reply channels, one per worker, and a
-  request carries the worker's number.
+  request on one channel, and the request carries the worker's own reply channel, on
+  which the store sends the answer.
 - `examples/kv/http.rift` reads requests from `Bytes`: the request line, the headers (names
   compared without case), `Content-Length`, the query string, and percent-encoded keys.
   It has 92 examples, and `examples/kv/laws.rift` has 8 laws.
@@ -44,12 +43,12 @@ The worker asks the store for the balance, checks it, and then sends two adds
 (`examples/kv/kv.rift`):
 
 ```rift
-  const balance = store.number(ask(me, asks, reply, store.Op.Count(from)))
+  const balance = store.number(ask(asks, reply, store.Op.Count(from)))
   if balance < n {
     return bare(409)
   }
-  const _ = ask(me, asks, reply, store.Op.Add(from, -n))
-  const _ = ask(me, asks, reply, store.Op.Add(to, n))
+  const _ = ask(asks, reply, store.Op.Add(from, -n))
+  const _ = ask(asks, reply, store.Op.Add(to, n))
 ```
 
 Between those requests the store serves the other workers. Two transfers from one
@@ -219,10 +218,11 @@ threads, not in the program.
 Each item is something the service wanted and Rift does not have, and what the code
 does instead.
 
-- A channel in a record field: a list of reply channels in `main`, and a worker number
-  in each request.
-- A function that returns a `Conn`: `main` accepts in its own loop; the load's client
-  task opens its connection and passes it to `run_client`.
+- ~~A channel in a record field~~ (plan 092): a request carries its reply channel; the
+  list of reply channels in `main` and the worker number in each request are gone.
+- ~~A function that returns a `Conn`~~ (plan 092): the load's `open` returns its
+  connections, and `main` gives one to each client task. The three directories went
+  from 3,047 to 3,043 lines of Rift with these two.
 - `select`, and a timeout on a read: `/shutdown` closes the listener from the worker, and
   `main` stops when `net_accept` returns `the listener is closed`. A kept-alive
   connection whose client stays silent holds its worker, and the shutdown, until the

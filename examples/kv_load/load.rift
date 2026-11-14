@@ -188,21 +188,22 @@ example list_length<Text>(counter_names()) == 4
   return ["acct0", "acct1", "acct2", "acct3"]
 }
 
-/// One client: opens a connection, sends `requests` requests chosen by the generator
-/// of `seed` and its number `me`, checks every answer that it can check alone, and
-/// closes. The keys it stores are its own (`sSEEDcME kK`, sent percent-encoded), so it
-/// knows what each `GET` must answer.
-function client(address: Text, me: I64, requests: I64, seed: I64) -> Tally
+/// `n` connections to the service at `address`.
+function open(address: Text, n: I64) -> Result<List<Conn>, Text>
 effects { net }
 {
-  return match net_connect(address) {
-    Ok(c) => run_client(c, me, requests, seed)
-    Err(e) => wrong(empty_tally(), "connect: " + e)
+  var conns: List<Conn> = []
+  for _ in list_range(0, n) {
+    conns = list_push<Conn>(conns, net_connect(address)?)
   }
+  return Ok(conns)
 }
 
-/// The requests of `client` on its connection `c`, which it closes.
-function run_client(c: Conn, me: I64, requests: I64, seed: I64) -> Tally
+/// One client on its connection `c`: sends `requests` requests chosen by the generator
+/// of `seed` and its number `me`, checks every answer that it can check alone, and
+/// closes `c`. The keys it stores are its own (`sSEEDcME kK`, sent percent-encoded), so
+/// it knows what each `GET` must answer.
+function client(c: Conn, me: I64, requests: I64, seed: I64) -> Tally
 effects { net }
 {
   var t = empty_tally()
@@ -390,9 +391,10 @@ effects { io, env, net }
     fund(address, 100)?
   }
   const start = get_number(address, "/sum")?
+  const conns = open(address, connections)?
   var clients: List<Task<Tally>> = []
   for me in list_range(0, connections) {
-    clients = list_push<Task<Tally>>(clients, spawn client(address, me, requests, seed))
+    clients = list_push<Task<Tally>>(clients, spawn client(conns[me], me, requests, seed))
   }
   var all = empty_tally()
   for task in clients {

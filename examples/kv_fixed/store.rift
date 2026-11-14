@@ -11,10 +11,10 @@ type Op = union {
   Sum
 }
 
-/// A request to the store: the worker that waits for the answer, and what to do.
+/// A request to the store: what to do, and the channel the answer goes to.
 type Ask = record {
-  worker: I64
   op: Op
+  reply: Channel<Answer>
 }
 
 /// The store's answer.
@@ -184,10 +184,10 @@ example number(apply(after([Op.Add("a", 3), Op.Transfer("a", "a", 3)]), Op.Count
 }
 
 /// The store task: performs each request it receives, in the order it receives them,
-/// and sends the answer on the reply channel of the worker that asked. Prints a line
-/// when a counter goes below zero. Ends when `asks` is closed, and returns how many
-/// requests it performed.
-function serve(asks: Channel<Ask>, replies: List<Channel<Answer>>) -> I64
+/// and sends the answer on the request's reply channel. Prints a line when a counter
+/// goes below zero. Ends when `asks` is closed, and returns how many requests it
+/// performed.
+function serve(asks: Channel<Ask>) -> I64
 effects { io }
 {
   var s = empty()
@@ -207,7 +207,7 @@ effects { io }
           }
           _ => {}
         }
-        send<Answer>(replies[ask.worker], step.answer)
+        send<Answer>(ask.reply, step.answer)
         performed = performed + 1
       }
       None => {
