@@ -600,7 +600,21 @@ pub enum Builtin {
     BytesSlice,
     BytesSet,
     BytesFind,
+    BytesFindByte,
     BytesStartsWith,
+    BytesEndsWith,
+    BytesSplit,
+    BytesTrim,
+    BytesTrimSet,
+    BytesLowerAscii,
+    BytesUpperAscii,
+    BytesEqualIgnoreAsciiCase,
+    IntOfBytes,
+    PercentDecode,
+    PercentEncode,
+    TextLowerAscii,
+    TextUpperAscii,
+    TextEqualIgnoreAsciiCase,
     BytesOfText,
     TextOfBytes,
     TextOfBytesLossy,
@@ -895,6 +909,15 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("text_replace", B::TextReplace, &[R, R, R], VALUE, FAILS),
         rust("text_upper", B::TextUpper, &[R], VALUE, OK),
         rust("text_lower", B::TextLower, &[R], VALUE, OK),
+        rust("text_upper_ascii", B::TextUpperAscii, &[R], VALUE, OK),
+        rust("text_lower_ascii", B::TextLowerAscii, &[R], VALUE, OK),
+        rust(
+            "text_equal_ignore_ascii_case",
+            B::TextEqualIgnoreAsciiCase,
+            &[R, R],
+            BOOL,
+            OK,
+        ),
         rust("text_chars", B::TextChars, &[R], VALUE, OK),
         rust("text_codes", B::TextCodes, &[R], VALUE, OK),
         rust("text_of_codes", B::TextOfCodes, &[R], VALUE, FAILS),
@@ -954,7 +977,30 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("bytes_slice", B::BytesSlice, &[R, I, I], VALUE, FAILS),
         rust("bytes_set", B::BytesSet, &[T, I, I], VALUE, FAILS),
         rust("bytes_find", B::BytesFind, &[R, R, I], VALUE, FAILS),
+        rust(
+            "bytes_find_byte",
+            B::BytesFindByte,
+            &[R, I, I],
+            VALUE,
+            FAILS,
+        ),
         rust("bytes_starts_with", B::BytesStartsWith, &[R, R], BOOL, OK),
+        rust("bytes_ends_with", B::BytesEndsWith, &[R, R], BOOL, OK),
+        rust("bytes_split", B::BytesSplit, &[R, R], VALUE, OK),
+        rust("bytes_trim", B::BytesTrim, &[R], VALUE, OK),
+        rust("bytes_trim_set", B::BytesTrimSet, &[R, R], VALUE, OK),
+        rust("bytes_lower_ascii", B::BytesLowerAscii, &[T], VALUE, OK),
+        rust("bytes_upper_ascii", B::BytesUpperAscii, &[T], VALUE, OK),
+        rust(
+            "bytes_equal_ignore_ascii_case",
+            B::BytesEqualIgnoreAsciiCase,
+            &[R, R],
+            BOOL,
+            OK,
+        ),
+        rust("int_of_bytes", B::IntOfBytes, &[R], VALUE, OK),
+        rust("percent_decode", B::PercentDecode, &[R], VALUE, OK),
+        rust("percent_encode", B::PercentEncode, &[R], VALUE, OK),
         rust("bytes_of_text", B::BytesOfText, &[R], VALUE, OK),
         rust("text_of_bytes", B::TextOfBytes, &[R], VALUE, OK),
         rust("text_of_bytes_lossy", B::TextOfBytesLossy, &[R], VALUE, OK),
@@ -1265,7 +1311,25 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
             bytes_set(args.take(0), index, byte)?
         }
         Builtin::BytesFind => bytes_find(args.read(0), args.read(1), int(args, 2))?,
+        Builtin::BytesFindByte => bytes_find_byte(args.read(0), int(args, 1), int(args, 2))?,
         Builtin::BytesStartsWith => Value::Bool(bytes_starts_with(args.read(0), args.read(1))),
+        Builtin::BytesEndsWith => Value::Bool(bytes_ends_with(args.read(0), args.read(1))),
+        Builtin::BytesSplit => bytes_split(args.read(0), args.read(1)),
+        Builtin::BytesTrim => bytes_trim_set(args.read(0), BLANKS),
+        Builtin::BytesTrimSet => bytes_trim_set(args.read(0), args.read(1).as_bytes().as_slice()),
+        Builtin::BytesLowerAscii => bytes_case_ascii(args.take(0), false),
+        Builtin::BytesUpperAscii => bytes_case_ascii(args.take(0), true),
+        Builtin::BytesEqualIgnoreAsciiCase => {
+            Value::Bool(bytes_equal_ignore_ascii_case(args.read(0), args.read(1)))
+        }
+        Builtin::IntOfBytes => int_of_bytes(args.read(0)),
+        Builtin::PercentDecode => percent_decode(args.read(0)),
+        Builtin::PercentEncode => percent_encode(args.read(0)),
+        Builtin::TextLowerAscii => text_case_ascii(args.read(0), false),
+        Builtin::TextUpperAscii => text_case_ascii(args.read(0), true),
+        Builtin::TextEqualIgnoreAsciiCase => {
+            Value::Bool(text_equal_ignore_ascii_case(args.read(0), args.read(1)))
+        }
         Builtin::BytesOfText => bytes_of_text(args.read(0)),
         Builtin::TextOfBytes => text_of_bytes(args.read(0)),
         Builtin::TextOfBytesLossy => text_of_bytes_lossy(args.read(0)),
@@ -1412,22 +1476,193 @@ pub(crate) fn bytes_find(b: &Value, part: &Value, from: i64) -> Result<Value, St
             "bytes_find from {from} is outside the bytes (length {len})"
         ));
     }
-    let rest = &hay[from as usize..];
-    let found = if needle.is_empty() {
-        Some(0)
-    } else {
-        rest.windows(needle.len()).position(|w| w == needle)
-    };
-    Ok(match found {
-        Some(i) => Value::variant(0, [Value::Int(from + i as i64)]),
+    Ok(option_int(crate::search::find_bytes(
+        hay,
+        needle,
+        from as usize,
+    )))
+}
+
+/// `Some(i)` or `None`.
+fn option_int(found: Option<usize>) -> Value {
+    match found {
+        Some(i) => Value::variant(0, [Value::Int(i as i64)]),
         None => Value::variant(1, []),
-    })
+    }
+}
+
+/// `bytes_find_byte`: the first `byte` at or after `from`.
+pub(crate) fn bytes_find_byte(b: &Value, byte: i64, from: i64) -> Result<Value, String> {
+    let hay = b.as_bytes().as_slice();
+    let len = hay.len() as i64;
+    if from < 0 || from > len {
+        return Err(format!(
+            "bytes_find_byte from {from} is outside the bytes (length {len})"
+        ));
+    }
+    let at = hay[from as usize..].iter().position(|&c| c == byte as u8);
+    Ok(option_int(at.map(|i| from as usize + i)))
 }
 
 pub(crate) fn bytes_starts_with(b: &Value, prefix: &Value) -> bool {
     b.as_bytes()
         .as_slice()
         .starts_with(prefix.as_bytes().as_slice())
+}
+
+pub(crate) fn bytes_ends_with(b: &Value, suffix: &Value) -> bool {
+    b.as_bytes()
+        .as_slice()
+        .ends_with(suffix.as_bytes().as_slice())
+}
+
+/// `bytes_split`: the parts between the matches of `separator`, found as `bytes_find`
+/// finds them, from the end of each match. An empty separator gives one part, `b`.
+pub(crate) fn bytes_split(b: &Value, separator: &Value) -> Value {
+    let (hay, sep) = (b.as_bytes().as_slice(), separator.as_bytes().as_slice());
+    if sep.is_empty() {
+        return Value::List([b.clone()].into_iter().collect());
+    }
+    let mut parts = Items::new();
+    let mut start = 0;
+    while let Some(at) = crate::search::find_bytes(hay, sep, start) {
+        parts.push(Value::Bytes(Bytes::from_slice(&hay[start..at])));
+        start = at + sep.len();
+    }
+    parts.push(Value::Bytes(Bytes::from_slice(&hay[start..])));
+    Value::List(parts)
+}
+
+/// `bytes_trim` and `bytes_trim_set`: `b` without the bytes of `set` at its start and
+/// its end.
+pub(crate) fn bytes_trim_set(b: &Value, set: &[u8]) -> Value {
+    let hay = b.as_bytes().as_slice();
+    let start = hay
+        .iter()
+        .position(|c| !set.contains(c))
+        .unwrap_or(hay.len());
+    let end = hay
+        .iter()
+        .rposition(|c| !set.contains(c))
+        .map_or(start, |i| i + 1);
+    if start == 0 && end == hay.len() {
+        return b.clone();
+    }
+    Value::Bytes(Bytes::from_slice(&hay[start..end]))
+}
+
+/// The bytes `bytes_trim` removes: ASCII space and tab.
+pub(crate) const BLANKS: &[u8] = b" \t";
+
+/// `bytes_lower_ascii` and `bytes_upper_ascii`: in place when `b` has one reference.
+pub(crate) fn bytes_case_ascii(b: Value, upper: bool) -> Value {
+    let mut bytes = b.into_bytes();
+    let changes = |c: &u8| {
+        if upper {
+            c.is_ascii_lowercase()
+        } else {
+            c.is_ascii_uppercase()
+        }
+    };
+    if bytes.as_slice().iter().any(changes) {
+        let out = bytes.make_mut();
+        if upper {
+            out.make_ascii_uppercase();
+        } else {
+            out.make_ascii_lowercase();
+        }
+    }
+    Value::Bytes(bytes)
+}
+
+pub(crate) fn bytes_equal_ignore_ascii_case(a: &Value, b: &Value) -> bool {
+    a.as_bytes()
+        .as_slice()
+        .eq_ignore_ascii_case(b.as_bytes().as_slice())
+}
+
+/// `int_of_bytes`: decimal digits with an optional `-`, as `int_of_text` reads them.
+pub(crate) fn int_of_bytes(b: &Value) -> Value {
+    match text::int_of_digits(b.as_bytes().as_slice()) {
+        Some(n) => Value::variant(0, [Value::Int(n)]),
+        None => Value::variant(1, []),
+    }
+}
+
+/// `percent_decode`: each `%` and two hex digits in either case as its byte, every
+/// other byte as it is; `None` for a `%` without two hex digits after it.
+pub(crate) fn percent_decode(b: &Value) -> Value {
+    let hay = b.as_bytes().as_slice();
+    if !hay.contains(&b'%') {
+        return Value::variant(0, [b.clone()]);
+    }
+    let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out = Bytes::with_capacity(hay.len());
+    let mut i = 0;
+    while i < hay.len() {
+        if hay[i] != b'%' {
+            out.push(hay[i]);
+            i += 1;
+            continue;
+        }
+        match (
+            hay.get(i + 1).copied().and_then(digit),
+            hay.get(i + 2).copied().and_then(digit),
+        ) {
+            (Some(h), Some(l)) => out.push(h * 16 + l),
+            _ => return Value::variant(1, []),
+        }
+        i += 3;
+    }
+    Value::variant(0, [Value::Bytes(out)])
+}
+
+/// `percent_encode`: ASCII letters, digits, and `-._~` as they are, every other byte as
+/// `%` and two upper-case hex digits.
+pub(crate) fn percent_encode(b: &Value) -> Value {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let hay = b.as_bytes().as_slice();
+    let plain = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_' | b'~');
+    let len = hay.iter().map(|&c| if plain(c) { 1 } else { 3 }).sum();
+    Value::Text(Text::build(len, true, |fill| {
+        for &c in hay {
+            let code = [b'%', HEX[usize::from(c >> 4)], HEX[usize::from(c & 15)]];
+            let part: &[u8] = if plain(c) { &[c] } else { &code };
+            fill.push(std::str::from_utf8(part).expect("each part is ASCII"));
+        }
+    }))
+}
+
+/// `text_lower_ascii` and `text_upper_ascii`: only the ASCII letters change.
+pub(crate) fn text_case_ascii(s: &Value, upper: bool) -> Value {
+    let (t, ascii) = s.as_text_ascii();
+    let changes = |c: u8| {
+        if upper {
+            c.is_ascii_lowercase()
+        } else {
+            c.is_ascii_uppercase()
+        }
+    };
+    if !t.bytes().any(changes) {
+        return s.clone();
+    }
+    Value::Text(Text::build(t.len(), ascii, |fill| {
+        // The runs of bytes that stay, and each letter that changes, which is ASCII.
+        let mut run = 0;
+        for (i, c) in t.bytes().enumerate() {
+            if changes(c) {
+                fill.push(&t[run..i]);
+                let other = [c ^ 0x20];
+                fill.push(std::str::from_utf8(&other).expect("an ASCII letter"));
+                run = i + 1;
+            }
+        }
+        fill.push(&t[run..]);
+    }))
+}
+
+pub(crate) fn text_equal_ignore_ascii_case(a: &Value, b: &Value) -> bool {
+    a.as_text().eq_ignore_ascii_case(b.as_text())
 }
 
 pub(crate) fn bytes_of_text(t: &Value) -> Value {

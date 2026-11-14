@@ -61,18 +61,6 @@ law a_length_is_in_range_or_refused(b: Bytes)
   }
 }
 
-/// Percent-decoding gives back the bytes that were percent-encoded.
-law percent_decoding_undoes_percent_encoding(b: Bytes)
-{
-  return http.percent_decode(bytes_of_text(http.percent_encode(b))) == Some(b)
-}
-
-/// `parse_int` reads every `I64` that `text_of_int` writes.
-law parse_int_reads_every_number_written(n: I64)
-{
-  return http.parse_int(bytes_of_text(text_of_int(n))) == Some(n)
-}
-
 /// A transfer in the store keeps the sum and leaves no counter below zero. The
 /// balances are 0 to 999, and the amount 1 to 1000.
 law a_transfer_keeps_the_sum_and_no_counter_below_zero(x: I64, y: I64, z: I64)

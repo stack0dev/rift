@@ -1454,8 +1454,32 @@ entries! {
         vm::bytes_set(b, index, byte);
     BytesFind => rt_bytes_find(|_, _| b: read, part: read, from: int) -> value fails =
         vm::bytes_find(b, part, from);
+    BytesFindByte => rt_bytes_find_byte(|_, _| b: read, byte: int, from: int) -> value fails =
+        vm::bytes_find_byte(b, byte, from);
     BytesStartsWith => rt_bytes_starts_with(|_, _| b: read, prefix: read) -> bool ok =
         vm::bytes_starts_with(b, prefix);
+    BytesEndsWith => rt_bytes_ends_with(|_, _| b: read, suffix: read) -> bool ok =
+        vm::bytes_ends_with(b, suffix);
+    BytesSplit => rt_bytes_split(|_, _| b: read, separator: read) -> value ok =
+        vm::bytes_split(b, separator);
+    BytesTrim => rt_bytes_trim(|_, _| b: read) -> value ok = vm::bytes_trim_set(b, vm::BLANKS);
+    BytesTrimSet => rt_bytes_trim_set(|_, _| b: read, set: read) -> value ok =
+        vm::bytes_trim_set(b, set.as_bytes().as_slice());
+    BytesLowerAscii => rt_bytes_lower_ascii(|_, _| b: take) -> value ok =
+        vm::bytes_case_ascii(b, false);
+    BytesUpperAscii => rt_bytes_upper_ascii(|_, _| b: take) -> value ok =
+        vm::bytes_case_ascii(b, true);
+    BytesEqualIgnoreAsciiCase => rt_bytes_equal_ignore_ascii_case(|_, _| a: read, b: read) -> bool ok =
+        vm::bytes_equal_ignore_ascii_case(a, b);
+    IntOfBytes => rt_int_of_bytes(|_, _| b: read) -> value ok = vm::int_of_bytes(b);
+    PercentDecode => rt_percent_decode(|_, _| b: read) -> value ok = vm::percent_decode(b);
+    PercentEncode => rt_percent_encode(|_, _| b: read) -> value ok = vm::percent_encode(b);
+    TextLowerAscii => rt_text_lower_ascii(|_, _| s: read) -> value ok =
+        vm::text_case_ascii(s, false);
+    TextUpperAscii => rt_text_upper_ascii(|_, _| s: read) -> value ok =
+        vm::text_case_ascii(s, true);
+    TextEqualIgnoreAsciiCase => rt_text_equal_ignore_ascii_case(|_, _| a: read, b: read) -> bool ok =
+        vm::text_equal_ignore_ascii_case(a, b);
     BytesOfText => rt_bytes_of_text(|_, _| t: read) -> value ok = vm::bytes_of_text(t);
     TextOfBytes => rt_text_of_bytes(|_, _| b: read) -> value ok = vm::text_of_bytes(b);
     TextOfBytesLossy => rt_text_of_bytes_lossy(|_, _| b: read) -> value ok =

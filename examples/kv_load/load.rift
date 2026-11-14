@@ -55,19 +55,6 @@ type Tally = record {
   below_zero: I64
 }
 
-/// `b` with the ASCII letters `A` to `Z` made lower case.
-function lower(b: Bytes) -> Bytes
-example lower(b"Content-Length") == b"content-length"
-{
-  var out = b
-  for i in list_range(0, bytes_length(b)) {
-    if b[i] >= b'A' && b[i] <= b'Z' {
-      out = bytes_set(out, i, b[i] + 32)
-    }
-  }
-  return out
-}
-
 /// The number written in decimal digits from `start` in `b`, up to the first byte that
 /// is not a digit, or -1 when there is no digit there or the number has more than 9.
 function digits_at(b: Bytes, start: I64) -> I64
@@ -94,7 +81,7 @@ example length_of(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n") == 5
 example length_of(b"HTTP/1.1 204 No Content\r\n\r\n") == 0
 {
   const name = b"\r\ncontent-length:"
-  match bytes_find(lower(head), name, 0) {
+  match bytes_find(bytes_lower_ascii(head), name, 0) {
     Some(i) => {
       var at = i + bytes_length(name)
       while at < bytes_length(head) && head[at] == b' ' {
@@ -167,18 +154,6 @@ function empty_tally() -> Tally
 example empty_tally().sent == 0
 {
   return Tally { sent: 0, wrong: 0, first_wrong: "", added: 0, moved: 0, short: 0, below_zero: 0 }
-}
-
-/// The decimal integer, with an optional `-`, that `b` holds.
-function number_of(b: Bytes) -> Option<I64>
-example number_of(b"-12") == Some(-12)
-example number_of(b"1a") == None
-example number_of(b"+1") == None
-{
-  return match text_of_bytes(b) {
-    Some(t) => if text_starts_with(t, "+") { None } else { int_of_text(t) }
-    None => None
-  }
 }
 
 /// The counters every client uses.
@@ -272,7 +247,7 @@ effects { net }
             t = wrong(t, what)
           }
         } else if kind < 65 {
-          match number_of(got.body) {
+          match int_of_bytes(got.body) {
             Some(n) => {
               if got.status != 200 {
                 t = wrong(t, what)
@@ -317,7 +292,7 @@ effects { net }
   if g.status != 200 {
     return Err("GET " + path + ": " + text_of_int(g.status))
   }
-  return match number_of(g.body) {
+  return match int_of_bytes(g.body) {
     Some(n) => Ok(n)
     None => Err("GET " + path + ": not a number")
   }

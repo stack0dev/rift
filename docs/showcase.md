@@ -19,7 +19,7 @@ with the values of the messages.
   which the store sends the answer.
 - `examples/kv/http.rift` reads requests from `Bytes`: the request line, the headers (names
   compared without case), `Content-Length`, the query string, and percent-encoded keys.
-  It has 81 examples, and `examples/kv/laws.rift` has 8 laws.
+  It has 56 examples, and `examples/kv/laws.rift` has 6 laws.
 
 | Route | Answer |
 |---|---|
@@ -230,8 +230,11 @@ does instead.
 - A half close of a `Conn` (shutdown of the writing side): after a 4xx that closes the
   connection, the worker reads and drops up to 4 MB until the client closes, so the
   client reads the answer before the close (`drain`, `refuse`: 24 lines).
-- Text and bytes helpers on `Bytes`: split, trim, lower case, find a byte, parse a number,
-  percent-decoding (241 lines in `http.rift`, 45 more in `load.rift`).
+- ~~Text and bytes helpers on `Bytes`~~ (plan 092): `bytes_split`, `bytes_trim`,
+  `bytes_lower_ascii`, `bytes_equal_ignore_ascii_case`, `bytes_find_byte`,
+  `int_of_bytes`, `percent_decode`, and `percent_encode` of the prelude replace eight
+  functions of `http.rift` and two of `load.rift`, with their examples and two laws.
+  2,885 to 2,518 lines.
 - ~~`==` on `Option`, `Result`, and unions~~ (plan 092): the examples say
   `parse_length(b) == Err(413)` and `apply(s, op).answer == Answer.Short`; the helpers
   `shown`, `shown_int`, `shown_bytes`, `hex`, `head_status`, and `store.kind` are gone.

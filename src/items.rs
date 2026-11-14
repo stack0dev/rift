@@ -831,6 +831,15 @@ impl Bytes {
         self.extend_from_slice(other.as_slice());
     }
 
+    /// The bytes to change in place: copied first when another handle shares them.
+    pub fn make_mut(&mut self) -> &mut [u8] {
+        if self.is_empty() {
+            return &mut [];
+        }
+        self.0.reserve(0);
+        self.unique_mut()
+    }
+
     /// Replaces the byte at `i`, which is below the length.
     pub fn set(&mut self, i: usize, byte: u8) {
         let len = self.len();

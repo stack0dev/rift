@@ -229,6 +229,17 @@ extern function text_upper(value: Text) -> Text
 /// The text in small letters.
 extern function text_lower(value: Text) -> Text
 
+/// The text with `a` to `z` made `A` to `Z` and every other character kept:
+/// `text_upper_ascii("é-a")` is `"é-A"`.
+extern function text_upper_ascii(value: Text) -> Text
+
+/// The text with `A` to `Z` made `a` to `z` and every other character kept.
+extern function text_lower_ascii(value: Text) -> Text
+
+/// Whether `a` and `b` are the same text when `A` to `Z` count as `a` to `z`:
+/// `"Content-Length"` and `"content-length"` are.
+extern function text_equal_ignore_ascii_case(a: Text, b: Text) -> Bool
+
 /// Each character as a text of length 1.
 extern function text_chars(value: Text) -> List<Text>
 
@@ -238,7 +249,8 @@ extern function text_codes(value: Text) -> List<I64>
 /// The text with these Unicode character codes. Each code must be a valid character.
 extern function text_of_codes(codes: List<I64>) -> Text
 
-/// The integer in decimal text, with an optional sign, or `None`.
+/// The integer in decimal text: an optional `-` and one or more digits, and nothing
+/// else (no `+`, no spaces), or `None`, also for a number outside `I64`.
 extern function int_of_text(value: Text) -> Option<I64>
 
 /// The number in decimal or exponent text, or `None`.
@@ -385,12 +397,52 @@ extern function bytes_slice(bytes: Bytes, start: I64, end: I64) -> Bytes
 /// The bytes with the byte at `index` replaced by `byte`. `index` must be in the bytes.
 extern function bytes_set(bytes: Bytes, index: I64, byte: U8) -> Bytes
 
-/// The position of the first occurrence of `part` at or after `from`, or `None`.
+/// The position of the first occurrence of `part` at or after `from`, or `None`. An
+/// empty `part` is found at `from`. The work is linear in the length of the bytes.
 /// Requires 0 <= from <= the length.
 extern function bytes_find(bytes: Bytes, part: Bytes, from: I64) -> Option<I64>
 
+/// The position of the first `byte` at or after `from`, or `None`.
+/// Requires 0 <= from <= the length.
+extern function bytes_find_byte(bytes: Bytes, byte: U8, from: I64) -> Option<I64>
+
 /// Whether the bytes begin with `prefix`.
 extern function bytes_starts_with(bytes: Bytes, prefix: Bytes) -> Bool
+
+/// Whether the bytes end with `suffix`.
+extern function bytes_ends_with(bytes: Bytes, suffix: Bytes) -> Bool
+
+/// The parts between the occurrences of `separator`, as `bytes_find` finds them:
+/// `b"a,,b"` split at `b","` is `[b"a", b"", b"b"]`. An empty separator gives one part.
+extern function bytes_split(bytes: Bytes, separator: Bytes) -> List<Bytes>
+
+/// The bytes without the ASCII spaces and tabs at their start and end.
+extern function bytes_trim(bytes: Bytes) -> Bytes
+
+/// The bytes without the bytes of `set` at their start and end.
+extern function bytes_trim_set(bytes: Bytes, set: Bytes) -> Bytes
+
+/// The bytes with `A` to `Z` made `a` to `z`, in place when nothing else refers to them.
+extern function bytes_lower_ascii(bytes: Bytes) -> Bytes
+
+/// The bytes with `a` to `z` made `A` to `Z`, in place when nothing else refers to them.
+extern function bytes_upper_ascii(bytes: Bytes) -> Bytes
+
+/// Whether `a` and `b` are the same bytes when `A` to `Z` count as `a` to `z`.
+extern function bytes_equal_ignore_ascii_case(a: Bytes, b: Bytes) -> Bool
+
+/// The decimal integer the bytes write: an optional `-` and one or more digits, and
+/// nothing else, as `int_of_text` reads it. `None` for other bytes and for a number
+/// outside `I64`.
+extern function int_of_bytes(bytes: Bytes) -> Option<I64>
+
+/// Each `%` and two hex digits, in either case, as the byte they write, and every other
+/// byte as it is; `None` for a `%` without two hex digits after it.
+extern function percent_decode(bytes: Bytes) -> Option<Bytes>
+
+/// The bytes with ASCII letters, digits, and `-._~` as they are and every other byte as
+/// `%` and two upper-case hex digits.
+extern function percent_encode(bytes: Bytes) -> Text
 
 /// The UTF-8 bytes of a text.
 extern function bytes_of_text(text: Text) -> Bytes

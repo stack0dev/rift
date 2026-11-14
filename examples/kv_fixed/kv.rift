@@ -52,7 +52,7 @@ example name_of("%zz") == Err(400)
 example name_of("%ff") == Err(400)
 example name_of("") == Err(400)
 {
-  return text_of(http.percent_decode(bytes_of_text(part)))
+  return text_of(percent_decode(bytes_of_text(part)))
 }
 
 /// The text of decoded bytes `b` that are not empty and are UTF-8, or `Err(400)`.
@@ -92,7 +92,7 @@ example int_param(b"n=9223372036854775808", "n") == Err(400)
 example int_param(b"n=1e3", "n") == Err(400)
 {
   return match http.query_value(query, name)? {
-    Some(b) => match http.parse_int(b) {
+    Some(b) => match int_of_bytes(b) {
       Some(n) => Ok(n)
       None => Err(400)
     }

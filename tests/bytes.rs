@@ -635,3 +635,176 @@ fn byte_and_bytes_literals_have_their_types_escapes_and_errors() {
     );
     assert_eq!(rift::format::format_file(&src), src);
 }
+
+/// `Some(n)` as the number and `None` as `-`, and `Some(b)` in brackets.
+const SHOW_OPTIONS: &str = "function n(o: Option<I64>) -> Text {
+  return match o {
+    Some(v) => text_of_int(v)
+    None => \"-\"
+  }
+}
+
+function d(o: Option<Bytes>) -> Text {
+  return match o {
+    Some(v) => \"[\" + text_of_bytes_lossy(v) + \"]\"
+    None => \"-\"
+  }
+}
+";
+
+#[test]
+fn the_search_trim_case_number_and_percent_functions_of_plan_092_agree_in_every_mode() {
+    let body = r#"  const h = b"GET /a%20b HTTP/1.1\r\n\r\n"
+  print(n(bytes_find(h, b"\r\n\r\n", 0)) + " " + n(bytes_find(h, b"x", 0)) + " " + n(bytes_find(h, b"", 4)) + " " + n(bytes_find(b"ab", b"abc", 0)))
+  print(n(bytes_find_byte(h, b' ', 0)) + " " + n(bytes_find_byte(h, b' ', 4)) + " " + n(bytes_find_byte(h, b'z', 0)) + " " + n(bytes_find_byte(h, b'\n', 22)))
+  print(yes(bytes_ends_with(h, b"\r\n")) + yes(bytes_ends_with(h, b"")) + yes(bytes_ends_with(b"a", b"ba")))
+  var parts: List<Text> = []
+  for p in bytes_split(b"a,,b,", b",") {
+    parts = list_push<Text>(parts, "[" + text_of_bytes_lossy(p) + "]")
+  }
+  for p in bytes_split(b"x--y", b"--") {
+    parts = list_push<Text>(parts, "[" + text_of_bytes_lossy(p) + "]")
+  }
+  for p in bytes_split(b"xy", b"") {
+    parts = list_push<Text>(parts, "[" + text_of_bytes_lossy(p) + "]")
+  }
+  print(text_join(parts, ""))
+  print("[" + text_of_bytes_lossy(bytes_trim(b" \t a b\t ")) + "][" + text_of_bytes_lossy(bytes_trim(b" \t ")) + "][" + text_of_bytes_lossy(bytes_trim_set(b"--a-b--", b"-")) + "]")
+  print(text_of_bytes_lossy(bytes_lower_ascii(b"Content-LENGTH \xc3\x89")) + " " + text_of_bytes_lossy(bytes_upper_ascii(b"keep-alive")))
+  print(yes(bytes_equal_ignore_ascii_case(b"Keep-Alive", b"keep-ALIVE")) + yes(bytes_equal_ignore_ascii_case(b"a", b"ab")))
+  print(n(int_of_bytes(b"42")) + " " + n(int_of_bytes(b"-9223372036854775808")) + " " + n(int_of_bytes(b"9223372036854775808")) + " " + n(int_of_bytes(b"+1")) + " " + n(int_of_bytes(b"-")) + " " + n(int_of_bytes(b"")) + " " + n(int_of_bytes(b" 1")) + " " + n(int_of_bytes(b"99999999999999999999")))
+  print(n(int_of_text("+1")) + " " + n(int_of_text("-12")))
+  print(d(percent_decode(b"a%20b%2f%2F")) + " " + d(percent_decode(b"%")) + " " + d(percent_decode(b"a%2")) + " " + d(percent_decode(b"%zz")) + " " + d(percent_decode(b"plain")))
+  print(percent_encode(b"a b/~\x00\xff") + " " + percent_encode(bytes_empty()))
+  print(text_upper_ascii("é-a") + " " + text_lower_ascii("Ä-B") + " " + yes(text_equal_ignore_ascii_case("Content-Length", "content-length")) + yes(text_equal_ignore_ascii_case("é", "É")))"#;
+    let src = format!("{}\n{SHOW_OPTIONS}", main_of(body));
+    assert_eq!(
+        prints(&src),
+        "19 - 4 -\n3 10 - 22\nyesyesno\n[a][][b][][x][y][xy]\n[a b][][a-b]\ncontent-length \u{c9} KEEP-ALIVE\nyesno\n42 -9223372036854775808 - - - - - -\n- -12\n[a b//] - - - [plain]\na%20b%2F~%00%FF \né-A Ä-b yesno\n"
+    );
+}
+
+#[test]
+fn bytes_find_byte_outside_the_bytes_stops_as_bytes_find_does() {
+    for (call, message) in [
+        (
+            "  const _ = bytes_find_byte(b\"ab\", b'a', 3)",
+            "bytes_find_byte from 3 is outside the bytes (length 2)",
+        ),
+        (
+            "  const _ = bytes_find_byte(b\"ab\", b'a', -1)",
+            "bytes_find_byte from -1 is outside the bytes (length 2)",
+        ),
+    ] {
+        assert_eq!(stops_with(&main_of(call)), message, "{call}");
+    }
+}
+
+#[test]
+fn bytes_find_is_linear_for_every_pattern_and_agrees_with_a_plain_search() {
+    use rift::search::{find_bytes, find_bytes_work};
+    // Bytes that make most positions pass the test of two bytes and fail the full
+    // comparison, as for text, also bytes that are not UTF-8.
+    for (a, b) in [(b'a', b'b'), (0xff, 0xfe)] {
+        common::assert_linear(
+            "bytes charged for a pattern that almost matches",
+            4_000,
+            |n| {
+                let h = [a, b].repeat(n as usize);
+                let mut needle = [a, b].repeat(n as usize / 8);
+                needle.push(b);
+                let (at, work) = find_bytes_work(&h, &needle);
+                assert_eq!(at, None);
+                work.charged + h.len() as u64
+            },
+        );
+    }
+    let mut x: u64 = 7;
+    let mut next = |k: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % k
+    };
+    for _ in 0..2_000 {
+        let h: Vec<u8> = (0..next(200)).map(|_| next(3) as u8).collect();
+        let n: Vec<u8> = (0..next(6)).map(|_| next(3) as u8).collect();
+        let start = next(h.len() as u64 + 1) as usize;
+        let plain = if n.is_empty() {
+            Some(start)
+        } else {
+            (h[start..].windows(n.len()))
+                .position(|w| w == n)
+                .map(|i| start + i)
+        };
+        assert_eq!(
+            find_bytes(&h, &n, start),
+            plain,
+            "{n:?} in {h:?} from {start}"
+        );
+    }
+}
+
+#[test]
+fn laws_hold_for_the_bytes_and_text_functions_of_plan_092() {
+    let src = r#"module laws
+
+law percent_decoding_undoes_percent_encoding(b: Bytes) {
+  return percent_decode(bytes_of_text(percent_encode(b))) == Some(b)
+}
+
+law int_of_bytes_reads_every_number_text_of_int_writes(n: I64) {
+  return int_of_bytes(bytes_of_text(text_of_int(n))) == Some(n) && int_of_text(text_of_int(n)) == Some(n)
+}
+
+law int_of_bytes_and_int_of_text_agree(t: Text) {
+  return int_of_bytes(bytes_of_text(t)) == int_of_text(t)
+}
+
+law the_parts_of_a_split_joined_by_the_separator_are_the_bytes(b: Bytes, s: Bytes)
+requires bytes_length(s) > 0
+{
+  var joined = bytes_empty()
+  var first = true
+  for p in bytes_split(b, s) {
+    if !first {
+      joined = bytes_concat(joined, s)
+    }
+    joined = bytes_concat(joined, p)
+    first = false
+  }
+  return joined == b
+}
+
+law bytes_find_finds_the_first_place_where_the_part_starts(b: Bytes, p: Bytes) {
+  return match bytes_find(b, p, 0) {
+    Some(i) => bytes_slice(b, i, i + bytes_length(p)) == p && (bytes_length(p) == 0 || bytes_find(bytes_slice(b, 0, i + bytes_length(p) - 1), p, 0) == None)
+    None => bytes_length(p) > 0
+  }
+}
+
+law case_changes_agree_with_the_comparison_that_ignores_case(t: Text) {
+  const b = bytes_of_text(t)
+  return bytes_equal_ignore_ascii_case(bytes_lower_ascii(b), bytes_upper_ascii(b)) && text_equal_ignore_ascii_case(text_lower_ascii(t), t) && bytes_of_text(text_upper_ascii(t)) == bytes_upper_ascii(b)
+}
+
+law a_trim_leaves_no_blank_at_either_end(b: Bytes) {
+  const t = bytes_trim(b)
+  const n = bytes_length(t)
+  return n == 0 || (t[0] != b' ' && t[0] != b'\t' && t[n - 1] != b' ' && t[n - 1] != b'\t')
+}
+
+law not_every_bytes_is_empty(b: Bytes) {
+  return bytes_length(b) == 0
+}
+"#;
+    let mut ws = common::build(&[("laws.rift", src)]);
+    ws.run_examples();
+    let found: Vec<(&str, String)> = common::diags_of(&ws)
+        .iter()
+        .map(|d| (d.code, d.message.clone()))
+        .collect();
+    // The laws ran: the one that is false fails, and only it.
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].1.contains("not_every_bytes_is_empty"), "{found:?}");
+}

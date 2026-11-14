@@ -133,8 +133,38 @@ pub fn of_codes(codes: &Items) -> Result<Value, String> {
     })))
 }
 
-/// A decimal integer: an optional `+` or `-`, then digits.
+/// A decimal integer that fits in `I64`: an optional `-`, then one or more digits, and
+/// nothing else, as `int_of_text` and `int_of_bytes` read it.
+pub fn int_of_digits(b: &[u8]) -> Option<i64> {
+    let (negative, digits) = match b {
+        [b'-', rest @ ..] => (true, rest),
+        _ => (false, b),
+    };
+    if digits.is_empty() {
+        return None;
+    }
+    let mut n: i64 = 0;
+    for &d in digits {
+        if !d.is_ascii_digit() {
+            return None;
+        }
+        let v = i64::from(d - b'0');
+        n = n.checked_mul(10)?;
+        n = if negative {
+            n.checked_sub(v)?
+        } else {
+            n.checked_add(v)?
+        };
+    }
+    Some(n)
+}
+
+/// A decimal integer, as `int_of_digits` reads it.
 pub fn parse_int(s: &str) -> Value {
+    // The rule of `int_of_digits`: a leading `+` is not read (plan 092).
+    if s.starts_with('+') {
+        return none();
+    }
     match s.parse::<i64>() {
         Ok(n) => some(Value::Int(n)),
         Err(_) => none(),

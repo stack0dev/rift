@@ -87,19 +87,110 @@ pub fn find(haystack: &str, needle: &str) -> Option<usize> {
     Finder::new(needle).find_from(haystack, 0, &mut Work::default())
 }
 
+/// The position of the first match of `needle` in `haystack` at or after `start`, for
+/// `Bytes` (`bytes_find`, `bytes_split`): the same scan as `find`, which ends with a
+/// search of its own (`prefix_search`) where `find` ends with `str::find`, so its work is
+/// linear for every pattern. An empty pattern matches at `start`. `start` is at most
+/// the length.
+pub fn find_bytes(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if let Some(found) = without_scan(haystack, needle, start) {
+        return found;
+    }
+    Finder::new(needle).find_from(haystack, start, &mut Work::default())
+}
+
+/// `find_bytes` from 0, and its work, for tests of its bound.
+pub fn find_bytes_work(haystack: &[u8], needle: &[u8]) -> (Option<usize>, Work) {
+    let mut work = Work::default();
+    let at = Finder::new(needle).find_from(haystack, 0, &mut work);
+    (at, work)
+}
+
+/// What the scan searches: a text, whose matches start at character boundaries and
+/// whose search ends with `str::find`, or bytes, whose search ends with `prefix_search`.
+trait Hay {
+    fn bytes(&self) -> &[u8];
+    /// The first match of `needle` at or after `at`, by a search whose work is linear in
+    /// the length of `self`, after every earlier position failed.
+    fn find_after(&self, needle: &Self, at: usize) -> Option<usize>;
+}
+
+impl Hay for str {
+    #[inline(always)]
+    fn bytes(&self) -> &[u8] {
+        self.as_bytes()
+    }
+
+    fn find_after(&self, needle: &str, at: usize) -> Option<usize> {
+        // A match starts at a character boundary, so none is skipped.
+        let from = (at..=self.len())
+            .find(|&b| self.is_char_boundary(b))
+            .unwrap_or(self.len());
+        self[from..].find(needle).map(|p| from + p)
+    }
+}
+
+impl Hay for [u8] {
+    #[inline(always)]
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn find_after(&self, needle: &[u8], at: usize) -> Option<usize> {
+        prefix_search(&self[at..], needle).map(|p| at + p)
+    }
+}
+
+/// The first position of `needle`, which is not empty, in `h`, by the search of Knuth,
+/// Morris, and Pratt: each byte of `h` is read once and each step back is paid by a step
+/// forward, so the work is at most twice the length of `h` after a table of `needle`
+/// as long as `needle`.
+fn prefix_search(h: &[u8], needle: &[u8]) -> Option<usize> {
+    let m = needle.len();
+    if m > h.len() {
+        return None;
+    }
+    // `back[i]`: the length of the longest proper prefix of `needle[..=i]` that is also
+    // its suffix.
+    let mut back = vec![0usize; m];
+    let mut k = 0;
+    for i in 1..m {
+        while k > 0 && needle[i] != needle[k] {
+            k = back[k - 1];
+        }
+        if needle[i] == needle[k] {
+            k += 1;
+        }
+        back[i] = k;
+    }
+    let mut q = 0;
+    for (i, &c) in h.iter().enumerate() {
+        while q > 0 && c != needle[q] {
+            q = back[q - 1];
+        }
+        if c == needle[q] {
+            q += 1;
+        }
+        if q == m {
+            return Some(i + 1 - m);
+        }
+    }
+    None
+}
+
 /// The result of `find_from` when it needs no scan: an empty pattern, a pattern as long
 /// as the rest of the text or longer, or a pattern of one byte and a text of fewer than
 /// 16 positions. `None` otherwise.
 #[inline]
-fn without_scan(haystack: &str, needle: &str, start: usize) -> Option<Option<usize>> {
-    let rest = haystack.len() - start;
-    let n = needle.as_bytes();
+fn without_scan<H: Hay + ?Sized>(haystack: &H, needle: &H, start: usize) -> Option<Option<usize>> {
+    let (h, n) = (haystack.bytes(), needle.bytes());
+    let rest = h.len() - start;
     if n.is_empty() {
         Some(Some(start))
     } else if rest <= n.len() {
-        Some((&haystack[start..] == needle).then_some(start))
+        Some((&h[start..] == n).then_some(start))
     } else if n.len() == 1 && rest < 16 {
-        let h = &haystack.as_bytes()[start..];
+        let h = &h[start..];
         Some(h.iter().position(|&b| b == n[0]).map(|at| start + at))
     } else {
         None
@@ -174,8 +265,8 @@ pub fn replace(haystack: &str, from: &str, to: &str) -> String {
 }
 
 /// A pattern and the positions in it of the two bytes the scan compares first.
-struct Finder<'n> {
-    needle: &'n str,
+struct Finder<'n, H: Hay + ?Sized> {
+    needle: &'n H,
     /// The position of the rarest byte, the first if several are as rare.
     first: usize,
     /// The position of the rarest byte that is not equal to the byte at `first`, the
@@ -184,10 +275,10 @@ struct Finder<'n> {
     second: usize,
 }
 
-impl<'n> Finder<'n> {
+impl<'n, H: Hay + ?Sized> Finder<'n, H> {
     #[inline]
-    fn new(needle: &'n str) -> Finder<'n> {
-        let bytes = needle.as_bytes();
+    fn new(needle: &'n H) -> Finder<'n, H> {
+        let bytes = needle.bytes();
         let rank = |i: usize| RANK[bytes[i] as usize];
         // One pass: `first` is the rarest so far, and `second` the rarest so far whose
         // byte is not `first`'s, or `None`. A rarer byte is a different byte, so the old
@@ -212,7 +303,7 @@ impl<'n> Finder<'n> {
     /// The first match at or after `start`, a character boundary of `haystack`. Adds
     /// its work to `work`.
     #[inline]
-    fn find_from(&self, haystack: &str, start: usize, work: &mut Work) -> Option<usize> {
+    fn find_from(&self, haystack: &H, start: usize, work: &mut Work) -> Option<usize> {
         if let Some(found) = without_scan(haystack, self.needle, start) {
             return found;
         }
@@ -223,16 +314,16 @@ impl<'n> Finder<'n> {
         #[cfg(not(target_arch = "aarch64"))]
         {
             let _ = work;
-            haystack[start..].find(self.needle).map(|at| start + at)
+            haystack.find_after(self.needle, start)
         }
     }
 
     /// `find_from` for a pattern of one byte or more that is shorter than the text
     /// after `start`.
     #[cfg(target_arch = "aarch64")]
-    fn scan(&self, haystack: &str, start: usize, work: &mut Work) -> Option<usize> {
-        let h = haystack.as_bytes();
-        let n = self.needle.as_bytes();
+    fn scan(&self, haystack: &H, start: usize, work: &mut Work) -> Option<usize> {
+        let h = haystack.bytes();
+        let n = self.needle.bytes();
         let (first, second) = (self.first, self.second);
         let (x, y) = (n[first], n[second]);
         // The last position where the pattern fits. A step covers the `16 B` positions
@@ -285,13 +376,13 @@ impl<'n> Finder<'n> {
     #[inline(never)]
     fn hits_in_64(
         &self,
-        haystack: &str,
+        haystack: &H,
         start: usize,
         i: usize,
         work: &mut Work,
     ) -> Option<Option<usize>> {
-        let h = haystack.as_bytes();
-        let n = self.needle.as_bytes();
+        let h = haystack.bytes();
+        let n = self.needle.bytes();
         let (first, second) = (self.first, self.second);
         for at in (i..i + 64).step_by(16) {
             let lanes = equal_lanes::<1>(
@@ -313,7 +404,7 @@ impl<'n> Finder<'n> {
     #[inline(always)]
     fn lanes(
         &self,
-        haystack: &str,
+        haystack: &H,
         start: usize,
         i: usize,
         lanes: u64,
@@ -339,18 +430,18 @@ impl<'n> Finder<'n> {
     #[inline]
     fn check(
         &self,
-        haystack: &str,
+        haystack: &H,
         start: usize,
         at: usize,
         work: &mut Work,
     ) -> Option<Option<usize>> {
-        let n = self.needle.as_bytes();
+        let n = self.needle.bytes();
         let m = n.len() as u64;
         work.charged += m;
         if work.charged > CHARGE_PER_BYTE * (at - start + 1) as u64 + CHARGE_AT_START * m {
             return Some(self.finish(haystack, at, work));
         }
-        let here = &haystack.as_bytes()[at..at + n.len()];
+        let here = &haystack.bytes()[at..at + n.len()];
         // A loop for a short pattern, because a call of `memcmp` costs more than the
         // comparison.
         let equal = if n.len() < 16 {
@@ -361,17 +452,13 @@ impl<'n> Finder<'n> {
         equal.then_some(Some(at))
     }
 
-    /// The first match at or after `at` by `str::find`, after every earlier position
-    /// failed.
+    /// The first match at or after `at` by `str::find` or `prefix_search` (`Hay::find_after`),
+    /// after every earlier position failed.
     #[cfg(target_arch = "aarch64")]
     #[cold]
-    fn finish(&self, haystack: &str, at: usize, work: &mut Work) -> Option<usize> {
+    fn finish(&self, haystack: &H, at: usize, work: &mut Work) -> Option<usize> {
         work.changed = true;
-        // A match starts at a character boundary, so none is skipped.
-        let from = (at..=haystack.len())
-            .find(|&b| haystack.is_char_boundary(b))
-            .unwrap_or(haystack.len());
-        haystack[from..].find(self.needle).map(|p| from + p)
+        haystack.find_after(self.needle, at)
     }
 }
 

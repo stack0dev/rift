@@ -148,25 +148,25 @@ example parse_head(b"GET / HTTP/1.1\r\nNo-Colon\r\n\r\n") == Err(400)
       if colon < 1 {
         return Err(400)
       }
-      const name = lower(bytes_slice(field, 0, colon))
+      const name = bytes_slice(field, 0, colon)
       if !token(name) {
         return Err(400)
       }
-      const value = trim(bytes_slice(field, colon + 1, bytes_length(field)))
+      const value = bytes_trim(bytes_slice(field, colon + 1, bytes_length(field)))
       if !field_value(value) {
         return Err(400)
       }
-      if name == b"content-length" {
+      if bytes_equal_ignore_ascii_case(name, b"content-length") {
         const n = parse_length(value)?
         if length >= 0 && length != n {
           return Err(400)
         }
         length = n
-      } else if name == b"transfer-encoding" {
+      } else if bytes_equal_ignore_ascii_case(name, b"transfer-encoding") {
         return Err(501)
-      } else if name == b"connection" {
-        for option in split(lower(value), b',') {
-          const o = trim(option)
+      } else if bytes_equal_ignore_ascii_case(name, b"connection") {
+        for option in bytes_split(bytes_lower_ascii(value), b",") {
+          const o = bytes_trim(option)
           if o == b"close" {
             close = true
           } else if o == b"keep-alive" && version == b"HTTP/1.0" {
@@ -235,34 +235,6 @@ example parse_length(bytes_empty()) == Err(400)
   return Ok(n)
 }
 
-/// Reads a decimal integer with an optional `-`: `None` for anything else and for a
-/// number outside `I64`.
-function parse_int(b: Bytes) -> Option<I64>
-example parse_int(b"42") == Some(42)
-example parse_int(b"-9223372036854775808") == Some(-9223372036854775808)
-example parse_int(b"9223372036854775807") == Some(9223372036854775807)
-example parse_int(b"9223372036854775808") == None
-example parse_int(b"-") == None
-example parse_int(b"1x") == None
-example parse_int(bytes_empty()) == None
-{
-  const negative = bytes_length(b) > 0 && b[0] == 45
-  const start = if negative { 1 } else { 0 }
-  if bytes_length(b) == start {
-    return None
-  }
-  var n = 0
-  for i in list_range(start, bytes_length(b)) {
-    const d = digit(b[i])
-    if d < 0 {
-      return None
-    }
-    const times = int_mul_checked(n, 10)?
-    n = if negative { int_sub_checked(times, d)? } else { int_add_checked(times, d)? }
-  }
-  return Some(n)
-}
-
 /// The value 0 to 9 of an ASCII digit, or -1.
 function digit(b: U8) -> I64
 example digit(b'0') == 0
@@ -276,77 +248,6 @@ example digit(b'/') == -1
   return -1
 }
 
-/// The value 0 to 15 of a hex digit in either case, or -1.
-function hex_digit(b: U8) -> I64
-example hex_digit(b'f') == 15
-example hex_digit(b'F') == 15
-example hex_digit(b'g') == -1
-{
-  if b >= b'0' && b <= b'9' {
-    return int_of_u8(b) - 48
-  }
-  if b >= b'a' && b <= b'f' {
-    return int_of_u8(b) - 87
-  }
-  if b >= b'A' && b <= b'F' {
-    return int_of_u8(b) - 55
-  }
-  return -1
-}
-
-/// Decodes `%XY` escapes. `None` for a `%` not followed by two hex digits.
-function percent_decode(b: Bytes) -> Option<Bytes>
-example percent_decode(b"a%20b%2F") == Some(b"a b/")
-example percent_decode(b"%ff") == Some(b"\xff")
-example percent_decode(b"%zz") == None
-example percent_decode(b"%2") == None
-example percent_decode(b"a+b") == Some(b"a+b")
-{
-  var out = bytes_empty()
-  var i = 0
-  const n = bytes_length(b)
-  while i < n {
-    if b[i] == b'%' {
-      if i + 2 >= n {
-        return None
-      }
-      const high = hex_digit(b[i + 1])
-      const low = hex_digit(b[i + 2])
-      if high < 0 || low < 0 {
-        return None
-      }
-      out = bytes_push(out, u8_wrap(high * 16 + low))
-      i = i + 3
-    } else {
-      out = bytes_push(out, b[i])
-      i = i + 1
-    }
-  }
-  return Some(out)
-}
-
-/// Encodes every byte but ASCII letters, digits, and `-._~` as `%XY`.
-function percent_encode(b: Bytes) -> Text
-example percent_encode(b"a b/") == "a%20b%2F"
-example percent_encode(b"\x00\xff") == "%00%FF"
-{
-  const hex = b"0123456789ABCDEF"
-  var out = bytes_empty()
-  for i in list_range(0, bytes_length(b)) {
-    const c = b[i]
-    const plain = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') ||
-    c == b'-' || c == b'.' || c == b'_' || c == b'~'
-    if plain {
-      out = bytes_push(out, c)
-    } else {
-      out = bytes_push(out, b'%')
-      out = bytes_push(out, hex[int_of_u8(c >> 4)])
-      out = bytes_push(out, hex[int_of_u8(c & 15)])
-    }
-  }
-  return text_of_bytes_lossy(out)
-}
-
 /// The value of the first `name=value` pair of a query whose name is `name`, both
 /// percent-decoded. `Err(400)` when a pair does not decode.
 function query_value(query: Bytes, name: Text) -> Result<Option<Bytes>, I64>
@@ -358,7 +259,7 @@ example query_value(b"n=%zz", "n") == Err(400)
 example query_value(bytes_empty(), "n") == Ok(None)
 {
   const want = bytes_of_text(name)
-  for pair in split(query, b'&') {
+  for pair in bytes_split(query, b"&") {
     if bytes_length(pair) > 0 {
       const eq = match bytes_find(pair, b"=", 0) {
         Some(i) => i
@@ -389,53 +290,6 @@ example query_value(bytes_empty(), "n") == Ok(None)
     }
   }
   return Ok(None)
-}
-
-/// The parts of `b` between the bytes `sep`. An empty `b` is one empty part.
-function split(b: Bytes, sep: U8) -> List<Bytes>
-example split(b"a,,b", b',') == [b"a", bytes_empty(), b"b"]
-example split(bytes_empty(), b',') == [bytes_empty()]
-{
-  var parts: List<Bytes> = []
-  var start = 0
-  for i in list_range(0, bytes_length(b)) {
-    if b[i] == sep {
-      parts = list_push<Bytes>(parts, bytes_slice(b, start, i))
-      start = i + 1
-    }
-  }
-  return list_push<Bytes>(parts, bytes_slice(b, start, bytes_length(b)))
-}
-
-/// `b` without the spaces and tabs at its start and end.
-function trim(b: Bytes) -> Bytes
-example trim(b" \ta b\t ") == b"a b"
-example trim(b"  ") == bytes_empty()
-{
-  var start = 0
-  var end = bytes_length(b)
-  while start < end && (b[start] == b' ' || b[start] == b'\t') {
-    start = start + 1
-  }
-  while end > start && (b[end - 1] == b' ' || b[end - 1] == b'\t') {
-    end = end - 1
-  }
-  return bytes_slice(b, start, end)
-}
-
-/// `b` with the ASCII letters `A` to `Z` made lower case and every other byte kept.
-function lower(b: Bytes) -> Bytes
-example lower(b"Content-LENGTH") == b"content-length"
-example lower(b"\xc3\xa9") == b"\xc3\xa9"
-{
-  var out = b
-  for i in list_range(0, bytes_length(b)) {
-    const c = b[i]
-    if c >= b'A' && c <= b'Z' {
-      out = bytes_set(out, i, c + 32)
-    }
-  }
-  return out
 }
 
 /// Whether `b` is one or more ASCII letters `A` to `Z`, as a method is.
@@ -482,7 +336,7 @@ example !token(bytes_empty())
   for i in list_range(0, bytes_length(b)) {
     const c = b[i]
     const plain = (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9')
-    if !plain && !has_byte(others, c) {
+    if !plain && bytes_find_byte(others, c, 0) == None {
       return false
     }
   }
@@ -501,19 +355,6 @@ example !field_value(b"a\x01b")
     }
   }
   return true
-}
-
-/// Whether `b` holds the byte `c`.
-function has_byte(b: Bytes, c: U8) -> Bool
-example has_byte(b"ab", b'b')
-example !has_byte(b"ab", b'c')
-{
-  for i in list_range(0, bytes_length(b)) {
-    if b[i] == c {
-      return true
-    }
-  }
-  return false
 }
 
 /// The reason phrase of each status this service answers with.

@@ -984,6 +984,9 @@ extern function text_trim(value: Text) -> Text
 extern function text_replace(value: Text, from: Text, to: Text) -> Text
 extern function text_upper(value: Text) -> Text
 extern function text_lower(value: Text) -> Text
+extern function text_upper_ascii(value: Text) -> Text
+extern function text_lower_ascii(value: Text) -> Text
+extern function text_equal_ignore_ascii_case(a: Text, b: Text) -> Bool
 extern function text_chars(value: Text) -> List<Text>
 extern function text_codes(value: Text) -> List<I64>
 extern function text_of_codes(codes: List<I64>) -> Text
@@ -998,7 +1001,10 @@ extern function text_of_codes(codes: List<I64>) -> Text
 - `text_split("a,,b", ",")` is `["a", "", "b"]`. The separator in `text_split` and
   the `from` text in `text_replace` must not be empty.
 - `text_trim` removes Unicode whitespace. `text_upper` and `text_lower` use the
-  Unicode case rules, so `text_upper("ß")` is `"SS"`.
+  Unicode case rules, so `text_upper("ß")` is `"SS"`. `text_upper_ascii` and
+  `text_lower_ascii` change only `a` to `z` and `A` to `Z`, as HTTP header names need:
+  `text_upper_ascii("é-a")` is `"é-A"`. `text_equal_ignore_ascii_case` compares that
+  way: `"Content-Length"` and `"content-length"` are equal, `"é"` and `"É"` are not.
 - `text_codes` and `text_of_codes` convert between text and Unicode code points.
 - `a + b` copies both texts. To build a long text, push the parts to a list and call
   `text_join` once.
@@ -1068,8 +1074,9 @@ extern function text_of_f64_fixed(value: F64, decimals: I64) -> Text
 extern function int_of_f64(value: F64) -> I64
 ```
 
-- `int_of_text` accepts an optional `+` or `-` and decimal digits, and nothing else.
-  It returns `None` for other text and for numbers outside `I64`.
+- `int_of_text` and `int_of_bytes` accept an optional `-` and one or more decimal
+  digits, and nothing else: no `+`, no spaces. They return `None` for anything else and
+  for a number outside `I64`, however many digits it has: `int_of_text("+1")` is `None`.
 - `f64_of_text` accepts decimal and exponent notation (`1e3`), and `inf`, `infinity`,
   and `NaN` in any case.
 - `text_of_f64` returns the fewest digits that `f64_of_text` reads back as the same
@@ -1200,7 +1207,18 @@ extern function bytes_concat(first: Bytes, second: Bytes) -> Bytes
 extern function bytes_slice(bytes: Bytes, start: I64, end: I64) -> Bytes
 extern function bytes_set(bytes: Bytes, index: I64, byte: U8) -> Bytes
 extern function bytes_find(bytes: Bytes, part: Bytes, from: I64) -> Option<I64>
+extern function bytes_find_byte(bytes: Bytes, byte: U8, from: I64) -> Option<I64>
 extern function bytes_starts_with(bytes: Bytes, prefix: Bytes) -> Bool
+extern function bytes_ends_with(bytes: Bytes, suffix: Bytes) -> Bool
+extern function bytes_split(bytes: Bytes, separator: Bytes) -> List<Bytes>
+extern function bytes_trim(bytes: Bytes) -> Bytes
+extern function bytes_trim_set(bytes: Bytes, set: Bytes) -> Bytes
+extern function bytes_lower_ascii(bytes: Bytes) -> Bytes
+extern function bytes_upper_ascii(bytes: Bytes) -> Bytes
+extern function bytes_equal_ignore_ascii_case(a: Bytes, b: Bytes) -> Bool
+extern function int_of_bytes(bytes: Bytes) -> Option<I64>
+extern function percent_decode(bytes: Bytes) -> Option<Bytes>
+extern function percent_encode(bytes: Bytes) -> Text
 extern function bytes_of_text(text: Text) -> Bytes
 extern function text_of_bytes(bytes: Bytes) -> Option<Text>
 extern function text_of_bytes_lossy(bytes: Bytes) -> Text
@@ -1242,7 +1260,21 @@ function header(size: U32) -> Bytes {
   `b = bytes_push(b, x)` in a loop takes time in proportion to the length.
 - `bytes_slice` copies the bytes from `start` up to, but not including, `end`.
 - `bytes_find` returns the position of the first match at or after `from`. An empty
-  `part` matches at `from`.
+  `part` matches at `from`. Its work is linear in the length of the bytes for every
+  `part`, as `text_find`'s is. `bytes_find_byte(b, b' ', from)` finds one byte.
+- `bytes_split(b"a,,b", b",")` is `[b"a", b"", b"b"]`, and an empty separator gives one
+  part, `[b]`. `bytes_trim` removes ASCII spaces and tabs from both ends;
+  `bytes_trim_set(b, b"-/")` removes the bytes of its set.
+- `bytes_lower_ascii` and `bytes_upper_ascii` change only `A` to `Z` and `a` to `z`, in
+  place when nothing else refers to the bytes. `bytes_equal_ignore_ascii_case` compares
+  that way.
+- `int_of_bytes(b"-12")` is `Some(-12)`; it reads as `int_of_text` does (see the
+  numbers above).
+- `percent_decode(b"a%20b")` is `Some(b"a b")`: each `%` and two hex digits in either
+  case is one byte, and every other byte, `+` too, stays. A `%` without two hex digits
+  after it gives `None`. `percent_encode` keeps ASCII letters, digits, and `-._~`, and
+  writes every other byte as `%` and two upper-case digits: `percent_encode(b"a b")` is
+  `"a%20b"`.
 - `text_of_bytes` returns `None` when the bytes are not UTF-8. `text_of_bytes_lossy`
   writes U+FFFD for each part that is not.
 - `hex_of_bytes` writes two lower-case digits for each byte. `bytes_of_hex` reads upper
@@ -1463,7 +1495,7 @@ These stop the program and print the call stack, innermost call first:
 - A list index outside the list, in `items[i]`, `list_set`, or `list_update`, and a `list_slice` range
   outside the list, and a `list_insert` or `list_remove` position outside the list.
 - A byte index outside the bytes, in `b[i]` or `bytes_set`, a `bytes_slice` range or a
-  `bytes_find` start outside the bytes, a `bytes_u16_le` (or another reading function)
+  `bytes_find` or `bytes_find_byte` start outside the bytes, a `bytes_u16_le` (or another reading function)
   position whose bytes are not all in the bytes, and a value outside 0 to 65535 in
   `bytes_push_u16_le` or `bytes_push_u16_be`.
 - `list_sort_by_keys` with a different number of keys and items.
