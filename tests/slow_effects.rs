@@ -797,7 +797,7 @@ fn rift_run_of_a_task_spawned_before_a_process_stops_at_once_and_no_thread_panic
             let start = Instant::now();
             let out = std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
                 .args(["run", "stop.rift", "--tasks", tasks])
-                .args(["--max-steps", "50000000"])
+                .args(["--max-steps", "5000000"])
                 .current_dir(&*dir)
                 .env("RIFT_NATIVE", mode)
                 .output()
@@ -805,11 +805,12 @@ fn rift_run_of_a_task_spawned_before_a_process_stops_at_once_and_no_thread_panic
             let took = start.elapsed();
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert!(
-                stderr.contains("the program ran more than 50000000 steps"),
+                stderr.contains("the program ran more than 5000000 steps"),
                 "{what}: {stderr}"
             );
             assert!(!stderr.contains("panicked"), "{what}: {stderr}");
-            // The interpreters take most of it to count the steps.
+            // The interpreters take most of it to count the steps, ten times more in a
+            // build for ThreadSanitizer.
             assert!(took < Duration::from_secs(5), "{what}: {took:?}");
             if pid.exists() {
                 gone(&pid, &what);
