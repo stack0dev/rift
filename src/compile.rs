@@ -60,13 +60,48 @@ pub enum Rel {
 }
 
 /// The arithmetic operator of `Op::I64Bin` and `Op::F64Bin`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Arith {
     Add,
     Sub,
     Mul,
     Div,
     Rem,
+}
+
+/// A bit operator on integers: `&`, `|`, `^`, `<<`, and `>>`. A shift's count is an
+/// `I64`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BitOp {
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+}
+
+impl BitOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BitOp::And => "&",
+            BitOp::Or => "|",
+            BitOp::Xor => "^",
+            BitOp::Shl => "<<",
+            BitOp::Shr => ">>",
+        }
+    }
+
+    /// The operator of a bit expression.
+    pub fn of(op: BinOp) -> Option<BitOp> {
+        Some(match op {
+            BinOp::BitAnd => BitOp::And,
+            BinOp::BitOr => BitOp::Or,
+            BinOp::BitXor => BitOp::Xor,
+            BinOp::Shl => BitOp::Shl,
+            BinOp::Shr => BitOp::Shr,
+            _ => return None,
+        })
+    }
 }
 
 /// Where a typed instruction reads a number: a local slot, or a constant of the chunk.
@@ -185,6 +220,11 @@ pub enum Op {
     Div(Num),
     Rem(Num),
     Neg(Num),
+    /// Pops two integers of the kind and pushes `a op b`. A shift pops an `I64` count
+    /// and stops the program when it is below 0 or not below the kind's width.
+    Bit(BitOp, IntKind),
+    /// Pops an integer of the kind and pushes it with every bit flipped.
+    BitNot(IntKind),
     Lt(Num),
     Le(Num),
     Gt(Num),
@@ -1777,6 +1817,13 @@ impl<'a> Gen<'a> {
                 self.expr(*x);
                 self.emit(Op::Not, span);
             }
+            ExprKind::Unary(UnOp::BitNot, x) => {
+                self.expr(*x);
+                let Ty::Int(kind) = self.ty(id) else {
+                    panic!("`~` of {:?}; the checker should prevent this", self.ty(id));
+                };
+                self.emit(Op::BitNot(*kind), span);
+            }
             ExprKind::Binary(op, l, r) => self.binary(*op, *l, *r, span),
         }
     }
@@ -2001,10 +2048,11 @@ impl<'a> Gen<'a> {
             BinOp::Mul => Op::Mul(Num::of(lt)),
             BinOp::Div => Op::Div(Num::of(lt)),
             BinOp::Rem => Op::Rem(Num::of(lt)),
-            BinOp::Lt if *lt == Ty::Text => Op::CompareText(Rel::Lt),
-            BinOp::Le if *lt == Ty::Text => Op::CompareText(Rel::Le),
-            BinOp::Gt if *lt == Ty::Text => Op::CompareText(Rel::Gt),
-            BinOp::Ge if *lt == Ty::Text => Op::CompareText(Rel::Ge),
+            // Bytes order by byte, as texts do by their UTF-8 bytes.
+            BinOp::Lt if matches!(lt, Ty::Text | Ty::Bytes) => Op::CompareText(Rel::Lt),
+            BinOp::Le if matches!(lt, Ty::Text | Ty::Bytes) => Op::CompareText(Rel::Le),
+            BinOp::Gt if matches!(lt, Ty::Text | Ty::Bytes) => Op::CompareText(Rel::Gt),
+            BinOp::Ge if matches!(lt, Ty::Text | Ty::Bytes) => Op::CompareText(Rel::Ge),
             BinOp::Lt => Op::Lt(Num::of(lt)),
             BinOp::Le => Op::Le(Num::of(lt)),
             BinOp::Gt => Op::Gt(Num::of(lt)),
@@ -2014,6 +2062,15 @@ impl<'a> Gen<'a> {
             BinOp::Ne if matches!(lt, Ty::Int(_)) => Op::NeInt,
             BinOp::Eq => Op::Eq,
             BinOp::Ne => Op::Ne,
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                let Ty::Int(kind) = lt else {
+                    panic!(
+                        "`{}` on {lt:?}; the checker should prevent this",
+                        op.symbol()
+                    );
+                };
+                Op::Bit(BitOp::of(op).expect("a bit operator"), *kind)
+            }
             BinOp::And | BinOp::Or => unreachable!("handled above"),
         };
         self.emit(instr, span);

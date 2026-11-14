@@ -58,9 +58,16 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         | Op::CompareText(_)
         | Op::EqInt
         | Op::NeInt
+        | Op::Bit(..)
         | Op::Index => (2, 1),
         // One operand in, one out.
-        Op::Neg(_) | Op::Not | Op::Field(_) | Op::TagIs(_) | Op::Payload(_) | Op::ListLen => (1, 1),
+        Op::Neg(_)
+        | Op::BitNot(_)
+        | Op::Not
+        | Op::Field(_)
+        | Op::TagIs(_)
+        | Op::Payload(_)
+        | Op::ListLen => (1, 1),
         // Jumps and the typed number instructions work on locals only.
         Op::Jump(_)
         | Op::JumpUnlessTag { .. }

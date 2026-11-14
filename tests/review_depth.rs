@@ -30,7 +30,14 @@ fn depth(t: &Ty) -> usize {
             .map(depth)
             .max()
             .unwrap_or(0),
-        Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => 0,
+        Ty::Unit
+        | Ty::Bool
+        | Ty::Text
+        | Ty::Bytes
+        | Ty::F64
+        | Ty::Int(_)
+        | Ty::Param(_)
+        | Ty::Error => 0,
     }
 }
 

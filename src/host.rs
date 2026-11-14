@@ -142,6 +142,9 @@ pub const SLOW: &[(&str, Slow)] = &[
     ("file_read", Slow::Fs),
     ("file_write", Slow::Fs),
     ("file_append", Slow::Fs),
+    ("file_read_bytes", Slow::Fs),
+    ("file_write_bytes", Slow::Fs),
+    ("file_append_bytes", Slow::Fs),
     ("file_exists", Slow::Fs),
     ("file_remove", Slow::Fs),
     ("dir_list", Slow::Fs),
@@ -548,6 +551,27 @@ fn perform_slow(
                 .create(true)
                 .open(path)
                 .and_then(|mut f| f.write_all(args[1].as_text().as_bytes()));
+            fs_unit(appended, "append to", path)
+        }
+        "file_read_bytes" => {
+            let path = args[0].as_text();
+            io_result(match std::fs::read(path) {
+                Err(e) => Err(failed("read", path, e)),
+                Ok(bytes) => Ok(Value::Bytes(crate::value::Bytes::from_slice(&bytes))),
+            })
+        }
+        "file_write_bytes" => {
+            let path = args[0].as_text();
+            let content = args[1].as_bytes().as_slice();
+            fs_unit(std::fs::write(path, content), "write", path)
+        }
+        "file_append_bytes" => {
+            let path = args[0].as_text();
+            let appended = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+                .and_then(|mut f| f.write_all(args[1].as_bytes().as_slice()));
             fs_unit(appended, "append to", path)
         }
         "file_exists" => Value::Bool(std::path::Path::new(args[0].as_text()).exists()),
@@ -1222,6 +1246,29 @@ impl<W: Write + Send> Host for ReplayHost<W> {
     }
 }
 
+/// The JSON form of a `Bytes`: a string with one character per byte, the character whose
+/// code is the byte, so ASCII stays readable and every byte is exact.
+pub fn bytes_text(b: &crate::value::Bytes) -> String {
+    b.as_slice().iter().map(|&x| char::from(x)).collect()
+}
+
+/// The `Bytes` of the JSON form `bytes_text` writes. A character above 255 is an error.
+pub fn text_bytes(t: &str) -> Result<crate::value::Bytes, String> {
+    let mut out = Vec::with_capacity(t.len());
+    for c in t.chars() {
+        match u8::try_from(u32::from(c)) {
+            Ok(x) => out.push(x),
+            Err(_) => {
+                return Err(format!(
+                    "bad bytes in trace: the character U+{:04X} is above 255",
+                    u32::from(c)
+                ));
+            }
+        }
+    }
+    Ok(crate::value::Bytes::from_slice(&out))
+}
+
 pub fn encode_value(v: &Value) -> Json {
     match v {
         Value::Unit => Json::Null,
@@ -1229,6 +1276,7 @@ pub fn encode_value(v: &Value) -> Json {
         Value::Int(i) => Json::Num(i.to_string()),
         Value::F64(f) => Json::Object(vec![("f64".into(), Json::Str(f.to_string()))]),
         Value::Text(t) => Json::Str(t.as_str().to_string()),
+        Value::Bytes(b) => Json::Object(vec![("bytes".into(), Json::Str(bytes_text(b)))]),
         Value::Record(fields) => Json::Object(vec![(
             "record".into(),
             Json::Array(fields.iter().map(encode_value).collect()),
@@ -1281,6 +1329,7 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
             [(k, Json::Str(f))] if k == "f64" => {
                 Value::F64(f.parse().map_err(|_| format!("bad F64 `{f}`"))?)
             }
+            [(k, Json::Str(t))] if k == "bytes" => Value::Bytes(text_bytes(t)?),
             [(k, Json::Array(items))] if k == "record" => Value::Record(
                 items
                     .iter()

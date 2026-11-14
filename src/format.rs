@@ -10,7 +10,7 @@
 //! breaks, the same comments. If anything differs, the input is returned unchanged, so a
 //! bug in the formatter cannot change a program.
 
-use crate::lexer::{Kw, Tok, Token, lex_with_comments};
+use crate::lexer::{Kw, Tok, Token, apart, lex_with_comments};
 use crate::par::par_map;
 use crate::parser::split_file;
 use crate::span::Span;
@@ -252,7 +252,7 @@ fn generic_angles(text: &str, toks: &[Token]) -> Vec<bool> {
 /// Whether `-` or `!` at `i` is a prefix operator.
 fn is_prefix(toks: &[Token], generic: &[bool], i: usize) -> bool {
     match toks[i].tok {
-        Tok::Bang => true,
+        Tok::Bang | Tok::Tilde => true,
         Tok::Minus => {
             if i == 0 || toks[i].nl_before {
                 return true;
@@ -286,6 +286,11 @@ fn space_between(toks: &[Token], generic: &[bool], p: usize, n: usize) -> bool {
     }
     if is_prefix(toks, generic, p) {
         return false;
+    }
+    // `a << b` and `a >> b`: two `<` or two `>` that touch stay together, and two apart
+    // stay apart.
+    if a == b && matches!(a, Tok::Lt | Tok::Gt) && !generic[p] && !generic[n] {
+        return apart(&toks[p], &toks[n]);
     }
     // `Item { ..item, ... }` and `effects { io, ..f }`
     if matches!(a, Tok::LBrace | Tok::Comma) && b == Tok::Dot {
@@ -332,6 +337,7 @@ fn same_program(before: &str, after: &str) -> bool {
         x.tok == y.tok
             && word(before, x.span) == word(after, y.span)
             && (i == 0 || x.nl_before == y.nl_before)
+            && (i == 0 || apart(&t1[i - 1], x) == apart(&t2[i - 1], y))
     });
     let comments_same = c1
         .iter()

@@ -118,6 +118,8 @@ impl Func {
             Op::Const(c) => format!("const {}", constant(*c)),
             Op::IntArith { kind, op, a, b } => format!("{}.{} {a}, {b}", arith(*op), kind.name()),
             Op::IntNeg { kind, a } => format!("neg.{} {a}", kind.name()),
+            Op::IntBit { kind, op, a, b } => format!("{}.{} {a}, {b}", bit(*op), kind.name()),
+            Op::IntNot { kind, a } => format!("bitnot.{} {a}", kind.name()),
             Op::F64Arith { op, a, b } => format!("{}.F64 {a}, {b}", arith(*op)),
             Op::F64Neg { a } => format!("neg.F64 {a}"),
             Op::Compare { kind, rel, a, b } => format!("{}.{kind} {a}, {b}", relation(*rel)),
@@ -186,6 +188,7 @@ impl Func {
             Op::MakeList { items } => format!("list [{}]", list(items)),
             Op::Index { list, index } => format!("index {list}, {index}"),
             Op::ListLen { list } => format!("len {list}"),
+            Op::BytesGet { bytes, index } => format!("byte {bytes}[{index}]"),
             // The element's kind, as `unbox` shows it.
             Op::ListGet { list, index } => {
                 let kind = inst.dst.map_or("?", |d| self.kind(d).name());
@@ -340,5 +343,16 @@ fn channel_name(op: crate::compile::ChannelOp) -> &'static str {
         crate::compile::ChannelOp::Send => "send",
         crate::compile::ChannelOp::Receive => "receive",
         crate::compile::ChannelOp::Close => "close",
+    }
+}
+
+fn bit(op: crate::compile::BitOp) -> &'static str {
+    use crate::compile::BitOp;
+    match op {
+        BitOp::And => "and",
+        BitOp::Or => "or",
+        BitOp::Xor => "xor",
+        BitOp::Shl => "shl",
+        BitOp::Shr => "shr",
     }
 }

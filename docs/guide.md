@@ -178,10 +178,10 @@ uses `extern function`; `extern` is an error anywhere else (`EXT001`).
 
 ## Types
 
-Built-in types: `Unit`, `Bool`, `Text`, `F64`, `I32`, `I64`, `U8`, `U32`, `U64`,
-`Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`, `Task<T>` (see "Tasks").
+Built-in types: `Unit`, `Bool`, `Text`, `Bytes` (see "Bytes"), `F64`, `I32`, `I64`, `U8`,
+`U32`, `U64`, `Option<T>`, `Result<T, E>`, `List<T>`, `Map<K, V>`, `Task<T>` (see "Tasks").
 
-A map key type is `Bool`, `Text`, an integer type, or a nominal type over one of
+A map key type is `Bool`, `Text`, `Bytes`, an integer type, or a nominal type over one of
 those. A type parameter can be a key type in a signature, but `map_empty` needs a
 concrete key type. A nominal key type is checked where a map is created, at
 `map_empty`, not in signatures or type declarations.
@@ -494,7 +494,8 @@ other tasks run and make effects, slow ones too. There are two kinds:
   spawned and has not started runs while `main` waits for a line or a process. A server
   whose `main` waits for input and spawns a task per request therefore serves on one
   thread too.
-- The `fs` effects. Their task leaves its thread with more than one thread from the
+- The `fs` effects, `file_read_bytes`, `file_write_bytes`, and `file_append_bytes`
+  among them. Their task leaves its thread with more than one thread from the
   first `spawn`, and with `--tasks 1` from the first time a task waits (in a channel
   operation, for a task that waits, or in a waiting effect).
 
@@ -668,7 +669,7 @@ a test, not a proof: a law that passes held for the inputs that Rift tried.
 - A law's name is in its module, like a function's name. Nothing can call a law or use it
   as a value (`LAW005`).
 - A law cannot use effects (`LAW003`).
-- A parameter type is `Bool`, `Unit`, an integer type, `F64`, `Text`, `List`, `Map`,
+- A parameter type is `Bool`, `Unit`, an integer type, `F64`, `Text`, `Bytes`, `List`, `Map`,
   `Option`, `Result`, or a record, union, or nominal type made of those. A function type
   inside it is `LAW004`, and so is a type with no finite value, such as a record that
   holds itself.
@@ -822,15 +823,28 @@ match command {
   `if`, write the variable's type.
 - Text: `"line\n"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`. Join text with `+`.
 - Operators, from loosest to tightest: `||`, `&&`, `==` `!=`, `<` `<=` `>` `>=`,
-  `+` `-`, `*` `/` `%`. Unary: `-`, `!`.
+  the bit operators `&` `|` `^` `<<` `>>`, `+` `-`, `*` `/` `%`. Unary: `-`, `!`, `~`.
 - Both sides of an arithmetic or comparison operator have the same type.
-- `<` `<=` `>` `>=` work on numbers and on `Text`. Text orders by Unicode code point,
-  so `"Z" < "a"`.
-- `==` works on `Bool`, `Text`, numbers, `Unit`, nominal types over those, and lists
-  and maps of those.
+- `&`, `|`, and `^` take two integers of the same type and give that type. `~x` flips
+  every bit of an integer.
+- `x << n` and `x >> n` shift an integer of any type by `n`, an `I64`. The result has the
+  type of `x`. `<<` drops the bits that leave the type and never overflows. `>>` copies
+  the sign bit for `I32` and `I64` and fills with zeros for `U8`, `U32`, and `U64`. A
+  count below 0, or not below the width of the type (8, 32, or 64), stops the program.
+- A bit operator next to a different bit operator, or next to `+` `-` `*` `/` `%`,
+  needs parentheses (`SYN009`): write `(a & b) | c`, not `a & b | c`, and `(a + b) << 2`,
+  not `a + b << 2`. A chain of one operator, such as `a & b & c` or `a << 1 << 2`, needs
+  none. A bit operator binds tighter than a comparison: `x & 1 == 0` is `(x & 1) == 0`.
+- `>>` is two `>` with no space between them. `List<List<I64>>` still closes two lists
+  of type arguments, and `|` still separates the alternatives of a pattern.
+- `<` `<=` `>` `>=` work on numbers, on `Text`, and on `Bytes`. Text orders by Unicode
+  code point, so `"Z" < "a"`. `Bytes` order by byte, and a prefix comes first.
+- `==` works on `Bool`, `Text`, `Bytes`, numbers, `Unit`, nominal types over those, and
+  lists and maps of those.
 - Lists: `[1, 2, 3]`. The element type comes from the context, or from the first
   element. An empty list needs a context: `const items: List<I64> = []`.
-- `items[i]` reads element `i`, counting from 0. `i` is an `I64`.
+- `items[i]` reads element `i`, counting from 0. `i` is an `I64`. On a `Bytes`, `b[i]`
+  reads byte `i` as a `U8`.
 - A list cannot change. The list functions in the prelude return a new list. Write
   `items = list_push<I64>(items, 4)` to add to a `var`; this does not copy the list.
 - The list and map functions change their argument in place, without a copy, when
@@ -936,6 +950,41 @@ extern function int_rem_checked(a: I64, b: I64) -> Option<I64>
 - `int_abs` stops the program for the smallest I64.
 
 ```rift
+extern function int_of_u8(value: U8) -> I64
+extern function int_of_i32(value: I32) -> I64
+extern function int_of_u32(value: U32) -> I64
+function int_of_u64(value: U64) -> Option<I64>
+function u8_of_int(value: I64) -> Option<U8>
+function i32_of_int(value: I64) -> Option<I32>
+function u32_of_int(value: I64) -> Option<U32>
+function u64_of_int(value: I64) -> Option<U64>
+extern function u8_wrap(value: I64) -> U8
+extern function i32_wrap(value: I64) -> I32
+extern function u32_wrap(value: I64) -> U32
+extern function u64_bits(value: I64) -> U64
+extern function int_bits(value: U64) -> I64
+extern function int_add_wrapping(a: I64, b: I64) -> I64
+extern function int_sub_wrapping(a: I64, b: I64) -> I64
+extern function int_mul_wrapping(a: I64, b: I64) -> I64
+extern function u64_add_wrapping(a: U64, b: U64) -> U64
+extern function u64_sub_wrapping(a: U64, b: U64) -> U64
+extern function u64_mul_wrapping(a: U64, b: U64) -> U64
+extern function u32_add_wrapping(a: U32, b: U32) -> U32
+extern function u32_sub_wrapping(a: U32, b: U32) -> U32
+extern function u32_mul_wrapping(a: U32, b: U32) -> U32
+```
+
+- Every integer type converts through `I64`. `int_of_u8`, `int_of_i32`, and
+  `int_of_u32` always fit. `int_of_u64` returns `None` above the largest `I64`, and
+  `u8_of_int`, `i32_of_int`, `u32_of_int`, and `u64_of_int` return `None` when the number
+  is outside the target type.
+- `u8_wrap`, `i32_wrap`, and `u32_wrap` keep the low 8 or 32 bits: `u8_wrap(257)` is 1,
+  and `u8_wrap(-1)` is 255. `u64_bits` and `int_bits` keep the same 64 bits:
+  `u64_bits(-1)` is the largest `U64`.
+- The `_wrapping` functions drop the bits above the width of the type instead of
+  stopping the program. Use them for hashes.
+
+```rift
 extern function int_of_text(value: Text) -> Option<I64>
 extern function f64_of_text(value: Text) -> Option<F64>
 extern function text_of_f64(value: F64) -> Text
@@ -1011,7 +1060,7 @@ Write the type argument in each call: `list_length<Text>(names)`.
   })
   ```
 
-- `list_sort` sorts in ascending order. `T` must be `Bool`, `Text`, a number type, or
+- `list_sort` sorts in ascending order. `T` must be `Bool`, `Text`, `Bytes`, a number type, or
   a nominal type over one of those. For other types, use `list_sort_by`. Text sorts by Unicode code point. `F64` sorts
   `-0.0` before `0.0` and NaN after infinity.
 - `list_contains` and `list_index_of` compare with `==`, so `T` must be a type that
@@ -1071,6 +1120,66 @@ extern function map_values<K, V>(map: Map<K, V>) -> List<V>
 - `==` on maps compares the keys and values, not the order.
 - Go through a map with `for key in map_keys<K, V>(map)`.
 
+### Bytes
+
+```rift
+extern function bytes_empty() -> Bytes
+extern function bytes_length(bytes: Bytes) -> I64
+extern function bytes_push(bytes: Bytes, byte: U8) -> Bytes
+extern function bytes_concat(first: Bytes, second: Bytes) -> Bytes
+extern function bytes_slice(bytes: Bytes, start: I64, end: I64) -> Bytes
+extern function bytes_set(bytes: Bytes, index: I64, byte: U8) -> Bytes
+extern function bytes_find(bytes: Bytes, part: Bytes, from: I64) -> Option<I64>
+extern function bytes_starts_with(bytes: Bytes, prefix: Bytes) -> Bool
+extern function bytes_of_text(text: Text) -> Bytes
+extern function text_of_bytes(bytes: Bytes) -> Option<Text>
+extern function text_of_bytes_lossy(bytes: Bytes) -> Text
+extern function bytes_of_list(items: List<U8>) -> Bytes
+extern function list_of_bytes(bytes: Bytes) -> List<U8>
+extern function bytes_of_hex(text: Text) -> Option<Bytes>
+extern function hex_of_bytes(bytes: Bytes) -> Text
+extern function bytes_u16_le(bytes: Bytes, at: I64) -> I64
+extern function bytes_u16_be(bytes: Bytes, at: I64) -> I64
+extern function bytes_u32_le(bytes: Bytes, at: I64) -> U32
+extern function bytes_u32_be(bytes: Bytes, at: I64) -> U32
+extern function bytes_u64_le(bytes: Bytes, at: I64) -> U64
+extern function bytes_u64_be(bytes: Bytes, at: I64) -> U64
+extern function bytes_push_u16_le(bytes: Bytes, value: I64) -> Bytes
+extern function bytes_push_u16_be(bytes: Bytes, value: I64) -> Bytes
+extern function bytes_push_u32_le(bytes: Bytes, value: U32) -> Bytes
+extern function bytes_push_u32_be(bytes: Bytes, value: U32) -> Bytes
+extern function bytes_push_u64_le(bytes: Bytes, value: U64) -> Bytes
+extern function bytes_push_u64_be(bytes: Bytes, value: U64) -> Bytes
+```
+
+```rift
+function header(size: U32) -> Bytes {
+  var b = bytes_of_text("RIFF")
+  b = bytes_push_u32_le(b, size)
+  return bytes_concat(b, bytes_of_text("WAVE"))
+}
+```
+
+- A `Bytes` is a sequence of bytes. It cannot change, as a `Text` cannot. The functions
+  return a new value. There is no literal; write `bytes_of_text("GET ")` or
+  `bytes_of_hex("00ff")`.
+- `bytes_push`, `bytes_set`, `bytes_concat`, and the `bytes_push_` functions change their
+  first argument in place when nothing else refers to it, as `list_push` does. So
+  `b = bytes_push(b, x)` in a loop takes time in proportion to the length.
+- `bytes_slice` copies the bytes from `start` up to, but not including, `end`.
+- `bytes_find` returns the position of the first match at or after `from`. An empty
+  `part` matches at `from`.
+- `text_of_bytes` returns `None` when the bytes are not UTF-8. `text_of_bytes_lossy`
+  writes U+FFFD for each part that is not.
+- `hex_of_bytes` writes two lower-case digits for each byte. `bytes_of_hex` reads upper
+  or lower case, and returns `None` for an odd number of digits or any other character.
+- `_le` reads or writes the least significant byte first, `_be` the most significant
+  byte first. `bytes_u16_le` and `bytes_u16_be` return an `I64` from 0 to 65535, and the
+  `bytes_push_u16_` functions take one.
+- Where a value is shown as JSON (a trace, `rift_run`), a `Bytes` is `{"bytes":"..."}`: a
+  string with one character for each byte, the character whose code is the byte (0 to
+  255).
+
 ### JSON
 
 ```rift
@@ -1117,6 +1226,12 @@ extern function file_write(path: Text, content: Text) -> Result<Unit, Text>
 effects { fs }
 extern function file_append(path: Text, content: Text) -> Result<Unit, Text>
 effects { fs }
+extern function file_read_bytes(path: Text) -> Result<Bytes, Text>
+effects { fs }
+extern function file_write_bytes(path: Text, content: Bytes) -> Result<Unit, Text>
+effects { fs }
+extern function file_append_bytes(path: Text, content: Bytes) -> Result<Unit, Text>
+effects { fs }
 extern function file_exists(path: Text) -> Bool
 effects { fs }
 extern function file_remove(path: Text) -> Result<Unit, Text>
@@ -1140,7 +1255,8 @@ effects { process }
 - A failed file or process operation returns `Err` with a message, such as
   ``cannot read `notes.txt`: No such file or directory``. It does not stop the
   program.
-- `file_read` needs UTF-8 text. `dir_list` returns names, not paths, sorted.
+- `file_read` needs UTF-8 text. `file_read_bytes` reads any file. `dir_list` returns
+  names, not paths, sorted.
 - `read_line` returns a line without its line ending, and `None` at the end of the
   input.
 - `process_run` finds `program` on `PATH`, runs it without standard input, and waits.
@@ -1155,12 +1271,17 @@ effects { process }
 These stop the program and print the call stack, innermost call first:
 
 - Integer overflow in `+`, `-`, `*`, `/`, `%`, or `-x`. Each integer type has its own range.
+- A shift count below 0 or not below the width of the type, in `<<` or `>>`.
 - Division by zero for integers. `F64` follows IEEE rules instead.
 - A false `requires` or `ensures` condition.
 - More than 100,000 nested calls.
 - `random_below` with a limit of 0 or less, and `set_exit_status` outside 0 to 255.
 - A list index outside the list, in `items[i]`, `list_set`, or `list_update`, and a `list_slice` range
   outside the list, and a `list_insert` or `list_remove` position outside the list.
+- A byte index outside the bytes, in `b[i]` or `bytes_set`, a `bytes_slice` range or a
+  `bytes_find` start outside the bytes, a `bytes_u16_le` (or another reading function)
+  position whose bytes are not all in the bytes, and a value outside 0 to 65535 in
+  `bytes_push_u16_le` or `bytes_push_u16_be`.
 - `list_sort_by_keys` with a different number of keys and items.
 - `channel` with a capacity below 1, a `send` to a closed channel, closing a closed
   channel, and every task waiting (see "Channels").
@@ -1295,7 +1416,7 @@ A trace without `returned` (a run that stopped with a run-time error, or a trace
 from an older version) is never compared for the result.
 
 A trace holds the arguments and the result of every effect, including values read
-with `env_get` and the text of files read with `file_read`. Do not commit or share
+with `env_get` and the text of files read with `file_read` or `file_read_bytes`. Do not commit or share
 a trace of a program that read a secret.
 
 ## Diagnostics
@@ -1342,6 +1463,7 @@ a trace of a program that read a secret.
 | Code | Meaning |
 |---|---|
 | SYN001–SYN007 | Syntax error. Only the definition that has it is affected. |
+| SYN009 | A bit operator next to a different bit operator or next to `+ - * / %` without parentheses. The message gives both readings |
 | NAM001 | Unknown name |
 | NAM002 | Defined or listed twice |
 | NAM003 | Unknown type, or not a type |
@@ -1360,7 +1482,7 @@ a trace of a program that read a secret.
 | TYP010 | Number literal does not fit its type |
 | TYP011 | Unused value, or a statement that does nothing |
 | TYP012 | Union without variants |
-| TYP013 | Map key type is not `Bool`, `Text`, an integer type, or a nominal type over one |
+| TYP013 | Map key type is not `Bool`, `Text`, `Bytes`, an integer type, or a nominal type over one |
 | TYP014 | Type argument has no order, or cannot be compared with `==`, where the function needs it |
 | TYP015 | `?` does not fit: not a `Result` or `Option`, a different error type, or a function that returns something else |
 | EFF001 | Missing effect |

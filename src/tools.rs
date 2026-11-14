@@ -359,6 +359,7 @@ pub fn type_text(ws: &Workspace, t: &Ty, tparams: &[Box<str>]) -> String {
         Ty::Unit => "Unit".into(),
         Ty::Bool => "Bool".into(),
         Ty::Text => "Text".into(),
+        Ty::Bytes => "Bytes".into(),
         Ty::F64 => "F64".into(),
         Ty::Int(k) => k.name().into(),
         Ty::Named(id, args) if args.is_empty() => name(*id),

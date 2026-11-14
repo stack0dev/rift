@@ -61,7 +61,7 @@ pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
 pub use verify::verify;
 
 use crate::check::{IntKind, SymbolId, Ty};
-use crate::compile::{Arith, ChannelOp, Rel};
+use crate::compile::{Arith, BitOp, ChannelOp, Rel};
 use crate::span::Span;
 use crate::value::Value;
 use crate::vm;
@@ -252,6 +252,20 @@ pub enum Op {
         a: Val,
         b: Val,
     },
+    /// A bit operator on integers of one kind (`vm::int_bit`). A shift's `b` is an `I64`
+    /// count; a count below 0 or not below the kind's width stops the program. `&`, `|`,
+    /// and `^` never stop it.
+    IntBit {
+        kind: IntKind,
+        op: BitOp,
+        a: Val,
+        b: Val,
+    },
+    /// `~a`: every bit of an integer of the kind flipped. Never stops the program.
+    IntNot {
+        kind: IntKind,
+        a: Val,
+    },
     /// Integer negation of a signed kind. Stops the program on overflow.
     IntNeg {
         kind: IntKind,
@@ -338,6 +352,12 @@ pub enum Op {
         list: Val,
         index: Val,
     },
+    /// Defines byte `index` of `bytes`, a `U8`: `b[i]` of a `Bytes`. Stops the program
+    /// when the index is outside the bytes.
+    BytesGet {
+        bytes: Val,
+        index: Val,
+    },
     /// Defines the length of `list`, an `I64`: `list_length` of a list of any element
     /// type, and the bound of a `for` loop.
     ListLen {
@@ -373,7 +393,8 @@ pub enum Op {
         a: Val,
         b: Val,
     },
-    /// Defines whether `a rel b` holds on two texts, by Unicode code point.
+    /// Defines whether `a rel b` holds on two texts, by Unicode code point, or on two
+    /// `Bytes`, by byte (`vm::compare_text`).
     CompareText {
         rel: Rel,
         a: Val,
@@ -673,18 +694,51 @@ pub enum Builtin {
     F64OfInt,
     /// Stops the program when the number does not fit in `I64`.
     IntOfF64,
+    /// An integer of kind `from` as one of kind `to`, with the low bits of its 64-bit
+    /// word (`vm::int_wrap`): `int_of_u8`, `u8_wrap`, `u64_bits`, and the others.
+    Convert {
+        from: IntKind,
+        to: IntKind,
+    },
+    /// `+`, `-`, or `*` on two integers of the kind, keeping the low bits of the result:
+    /// `int_add_wrapping`, `u32_mul_wrapping`, and the others.
+    Wrapping {
+        kind: IntKind,
+        op: crate::compile::Arith,
+    },
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 7] = [
-        Builtin::F64Round,
-        Builtin::F64Floor,
-        Builtin::F64Ceil,
-        Builtin::F64Abs,
-        Builtin::F64Sqrt,
-        Builtin::F64OfInt,
-        Builtin::IntOfF64,
-    ];
+    pub const ALL: [Builtin; 24] = {
+        use crate::compile::Arith::{Add, Mul, Sub};
+        use IntKind::{I32, I64, U8, U32, U64};
+        [
+            Builtin::F64Round,
+            Builtin::F64Floor,
+            Builtin::F64Ceil,
+            Builtin::F64Abs,
+            Builtin::F64Sqrt,
+            Builtin::F64OfInt,
+            Builtin::IntOfF64,
+            Builtin::Convert { from: U8, to: I64 },
+            Builtin::Convert { from: I32, to: I64 },
+            Builtin::Convert { from: U32, to: I64 },
+            Builtin::Convert { from: I64, to: U8 },
+            Builtin::Convert { from: I64, to: I32 },
+            Builtin::Convert { from: I64, to: U32 },
+            Builtin::Convert { from: I64, to: U64 },
+            Builtin::Convert { from: U64, to: I64 },
+            Builtin::Wrapping { kind: I64, op: Add },
+            Builtin::Wrapping { kind: I64, op: Sub },
+            Builtin::Wrapping { kind: I64, op: Mul },
+            Builtin::Wrapping { kind: U64, op: Add },
+            Builtin::Wrapping { kind: U64, op: Sub },
+            Builtin::Wrapping { kind: U64, op: Mul },
+            Builtin::Wrapping { kind: U32, op: Add },
+            Builtin::Wrapping { kind: U32, op: Sub },
+            Builtin::Wrapping { kind: U32, op: Mul },
+        ]
+    };
 
     /// The built-in with this prelude name.
     pub fn of(name: &str) -> Option<Builtin> {
@@ -692,6 +746,8 @@ impl Builtin {
     }
 
     pub fn name(self) -> &'static str {
+        use crate::compile::Arith::{Add, Mul, Sub};
+        use IntKind::{I32, I64, U8, U32, U64};
         match self {
             Builtin::F64Round => "f64_round",
             Builtin::F64Floor => "f64_floor",
@@ -700,20 +756,57 @@ impl Builtin {
             Builtin::F64Sqrt => "f64_sqrt",
             Builtin::F64OfInt => "f64_of_int",
             Builtin::IntOfF64 => "int_of_f64",
+            Builtin::Convert { from: U8, to: I64 } => "int_of_u8",
+            Builtin::Convert { from: I32, to: I64 } => "int_of_i32",
+            Builtin::Convert { from: U32, to: I64 } => "int_of_u32",
+            Builtin::Convert { from: I64, to: U8 } => "u8_wrap",
+            Builtin::Convert { from: I64, to: I32 } => "i32_wrap",
+            Builtin::Convert { from: I64, to: U32 } => "u32_wrap",
+            Builtin::Convert { from: I64, to: U64 } => "u64_bits",
+            Builtin::Convert { from: U64, to: I64 } => "int_bits",
+            Builtin::Wrapping { kind: I64, op: Add } => "int_add_wrapping",
+            Builtin::Wrapping { kind: I64, op: Sub } => "int_sub_wrapping",
+            Builtin::Wrapping { kind: I64, op: Mul } => "int_mul_wrapping",
+            Builtin::Wrapping { kind: U64, op: Add } => "u64_add_wrapping",
+            Builtin::Wrapping { kind: U64, op: Sub } => "u64_sub_wrapping",
+            Builtin::Wrapping { kind: U64, op: Mul } => "u64_mul_wrapping",
+            Builtin::Wrapping { kind: U32, op: Add } => "u32_add_wrapping",
+            Builtin::Wrapping { kind: U32, op: Sub } => "u32_sub_wrapping",
+            Builtin::Wrapping { kind: U32, op: Mul } => "u32_mul_wrapping",
+            Builtin::Convert { .. } | Builtin::Wrapping { .. } => {
+                unreachable!("{self:?} is not in `Builtin::ALL`")
+            }
         }
     }
 
-    /// The kind of the one parameter.
-    pub fn param(self) -> Kind {
+    /// The kinds of the parameters.
+    pub fn params(self) -> &'static [Kind] {
+        use IntKind::{I32, I64, U8, U32, U64};
         match self {
-            Builtin::F64OfInt => Kind::Int(IntKind::I64),
-            _ => Kind::F64,
+            Builtin::F64OfInt => &[Kind::Int(I64)],
+            Builtin::Convert { from, .. } => match from {
+                I64 => &[Kind::Int(I64)],
+                I32 => &[Kind::Int(I32)],
+                U8 => &[Kind::Int(U8)],
+                U32 => &[Kind::Int(U32)],
+                U64 => &[Kind::Int(U64)],
+            },
+            Builtin::Wrapping { kind, .. } => match kind {
+                I64 => &[Kind::Int(I64), Kind::Int(I64)],
+                U64 => &[Kind::Int(U64), Kind::Int(U64)],
+                U32 => &[Kind::Int(U32), Kind::Int(U32)],
+                I32 => &[Kind::Int(I32), Kind::Int(I32)],
+                U8 => &[Kind::Int(U8), Kind::Int(U8)],
+            },
+            _ => &[Kind::F64],
         }
     }
 
     pub fn ret(self) -> Kind {
         match self {
             Builtin::IntOfF64 => Kind::Int(IntKind::I64),
+            Builtin::Convert { to, .. } => Kind::Int(to),
+            Builtin::Wrapping { kind, .. } => Kind::Int(kind),
             _ => Kind::F64,
         }
     }
@@ -782,6 +875,7 @@ impl Op {
             | Op::Leave
             | Op::Received => {}
             Op::IntArith { a, b, .. }
+            | Op::IntBit { a, b, .. }
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
             | Op::Concat { a, b }
@@ -791,6 +885,7 @@ impl Op {
                 f(*b, Borrow);
             }
             Op::IntNeg { a, .. }
+            | Op::IntNot { a, .. }
             | Op::F64Neg { a }
             | Op::Not { a }
             | Op::Dup { a }
@@ -815,6 +910,10 @@ impl Op {
                 f(*index, Borrow);
             }
             Op::ListLen { list } => f(*list, Borrow),
+            Op::BytesGet { bytes, index } => {
+                f(*bytes, Borrow);
+                f(*index, Borrow);
+            }
             Op::ListGet { list, index } => {
                 f(*list, Borrow);
                 f(*index, Borrow);
@@ -902,6 +1001,7 @@ impl Op {
             | Op::Leave
             | Op::Received => {}
             Op::IntArith { a, b, .. }
+            | Op::IntBit { a, b, .. }
             | Op::F64Arith { a, b, .. }
             | Op::Compare { a, b, .. }
             | Op::Concat { a, b }
@@ -911,6 +1011,7 @@ impl Op {
                 f(b);
             }
             Op::IntNeg { a, .. }
+            | Op::IntNot { a, .. }
             | Op::F64Neg { a }
             | Op::Not { a }
             | Op::Dup { a }
@@ -944,6 +1045,7 @@ impl Op {
             }
             Op::Index { list, index }
             | Op::ListGet { list, index }
+            | Op::BytesGet { bytes: list, index }
             | Op::ListTakeAt { list, index } => {
                 f(list);
                 f(index);
@@ -1005,6 +1107,7 @@ impl Op {
                 | Op::Index { .. }
                 | Op::ListLen { .. }
                 | Op::ListGet { .. }
+                | Op::BytesGet { .. }
                 | Op::Field { .. }
                 | Op::FieldNumber { .. }
                 | Op::Payload { .. }

@@ -466,6 +466,64 @@ impl Asm {
         self.put(0xD240_0000 | x(rn) << 5 | x(rd));
     }
 
+    /// `and rd, rn, rm`.
+    pub fn and(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x8A00_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `eor rd, rn, rm`.
+    pub fn eor(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0xCA00_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `mvn rd, rm`, which is `orn rd, xzr, rm`: every bit of `rm` flipped.
+    pub fn mvn(&mut self, rd: X, rm: X) {
+        self.put(0xAA20_03E0 | x(rm) << 16 | x(rd));
+    }
+
+    /// `lsl rd, rn, rm`: `rn` shifted left by `rm` modulo 64.
+    pub fn lslv(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x9AC0_2000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `lsr rd, rn, rm`: `rn` shifted right by `rm` modulo 64, with zeros.
+    pub fn lsrv(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x9AC0_2400 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `asr rd, rn, rm`: `rn` shifted right by `rm` modulo 64, with copies of bit 63.
+    pub fn asrv(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x9AC0_2800 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `lsl rd, rn, #shift`, which is `ubfm rd, rn, #(-shift % 64), #(63 - shift)`.
+    pub fn lsl(&mut self, rd: X, rn: X, shift: u32) {
+        assert!(shift < 64);
+        let immr = (64 - shift) % 64;
+        self.put(0xD340_0000 | immr << 16 | (63 - shift) << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `lsr rd, rn, #shift`, which is `ubfm rd, rn, #shift, #63`.
+    pub fn lsr(&mut self, rd: X, rn: X, shift: u32) {
+        assert!(shift < 64);
+        self.put(0xD340_FC00 | shift << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `sxtw rd, wn`: the low 32 bits of `rn`, with copies of bit 31 above.
+    pub fn sxtw(&mut self, rd: X, rn: X) {
+        self.put(0x9340_7C00 | x(rn) << 5 | x(rd));
+    }
+
+    /// `mov wd, wn`: the low 32 bits of `rn`, with zeros above.
+    pub fn uxtw(&mut self, rd: X, rn: X) {
+        self.put(0x2A00_03E0 | x(rn) << 16 | x(rd));
+    }
+
+    /// `and wd, wn, #0xff`: the low 8 bits of `rn`, with zeros above.
+    pub fn uxtb(&mut self, rd: X, rn: X) {
+        self.and_w_mask(rd, rn, 0, 7);
+    }
+
     // ---- Floating-point arithmetic ----
 
     pub fn fadd(&mut self, dd: D, dn: D, dm: D) {
@@ -660,6 +718,31 @@ mod tests {
         assert_eq!(one(|a| a.msub(X(11), X(11), X(10), X(9))), [0x9b0aa56b]);
         assert_eq!(one(|a| a.asr(X(13), X(11), 63)), [0x937ffd6d]); // asr x13, x11, #63
         assert_eq!(one(|a| a.asr(X(1), X(28), 1)), [0x9341ff81]); // asr x1, x28, #1
+    }
+
+    #[test]
+    fn bit_operations_encode() {
+        assert_eq!(one(|a| a.and(X(11), X(9), X(10))), [0x8a0a012b]); // and x11, x9, x10
+        assert_eq!(one(|a| a.and(X(0), X(28), X(1))), [0x8a010380]); // and x0, x28, x1
+        assert_eq!(one(|a| a.eor(X(11), X(9), X(10))), [0xca0a012b]); // eor x11, x9, x10
+        assert_eq!(one(|a| a.eor(X(0), X(28), X(1))), [0xca010380]); // eor x0, x28, x1
+        assert_eq!(one(|a| a.mvn(X(11), X(9))), [0xaa2903eb]); // mvn x11, x9
+        assert_eq!(one(|a| a.mvn(X(0), X(28))), [0xaa3c03e0]); // mvn x0, x28
+        assert_eq!(one(|a| a.lslv(X(11), X(9), X(10))), [0x9aca212b]); // lsl x11, x9, x10
+        assert_eq!(one(|a| a.lslv(X(0), X(28), X(1))), [0x9ac12380]); // lsl x0, x28, x1
+        assert_eq!(one(|a| a.lsrv(X(11), X(9), X(10))), [0x9aca252b]); // lsr x11, x9, x10
+        assert_eq!(one(|a| a.lsrv(X(0), X(28), X(1))), [0x9ac12780]); // lsr x0, x28, x1
+        assert_eq!(one(|a| a.asrv(X(11), X(9), X(10))), [0x9aca292b]); // asr x11, x9, x10
+        assert_eq!(one(|a| a.asrv(X(0), X(28), X(1))), [0x9ac12b80]); // asr x0, x28, x1
+        assert_eq!(one(|a| a.lsl(X(11), X(9), 3)), [0xd37df12b]); // lsl x11, x9, #3
+        assert_eq!(one(|a| a.lsl(X(0), X(28), 63)), [0xd3410380]); // lsl x0, x28, #63
+        assert_eq!(one(|a| a.lsr(X(11), X(9), 3)), [0xd343fd2b]); // lsr x11, x9, #3
+        assert_eq!(one(|a| a.lsr(X(0), X(28), 63)), [0xd37fff80]); // lsr x0, x28, #63
+        assert_eq!(one(|a| a.sxtw(X(11), X(9))), [0x93407d2b]); // sxtw x11, w9
+        assert_eq!(one(|a| a.sxtw(X(0), X(28))), [0x93407f80]); // sxtw x0, w28
+        assert_eq!(one(|a| a.uxtw(X(11), X(9))), [0x2a0903eb]); // mov w11, w9
+        assert_eq!(one(|a| a.uxtw(X(0), X(28))), [0x2a1c03e0]); // mov w0, w28
+        assert_eq!(one(|a| a.uxtb(X(11), X(9))), [0x12001d2b]); // and w11, w9, #0xff
     }
 
     #[test]

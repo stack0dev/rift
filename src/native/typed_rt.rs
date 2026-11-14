@@ -37,7 +37,7 @@ use std::sync::Arc;
 use super::mem::{Stack, TypedEnter};
 use super::store::{EntryCode, Tables};
 use crate::check::{IntKind, SymbolId, Ty};
-use crate::compile::{Arith, Num, Rel};
+use crate::compile::{Arith, BitOp, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::tasks::{Effects, Tried};
@@ -234,6 +234,10 @@ pub enum SiteKind {
     /// Integer negation of a signed kind that fails on its operand in
     /// `Context::operands`.
     Neg(IntKind),
+    /// A shift of a kind whose count in `Context::operands` is outside the kind's width.
+    Bit(IntKind, BitOp),
+    /// `BytesGet`, whose index and the length of the bytes are in `Context::operands`.
+    BytesIndex,
     /// A `requires` or `ensures` check with this message.
     Check(Box<str>),
     /// `int_of_f64`, which stops when its runtime function fails.
@@ -408,6 +412,11 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                     let m = vm::int_neg(num(*kind), a);
                     (m.expect_err("the negation fails"), false)
                 }
+                SiteKind::Bit(kind, op) => {
+                    let m = vm::int_bit(*op, *kind, a, b);
+                    (m.expect_err("the shift fails"), false)
+                }
+                SiteKind::BytesIndex => (vm::bytes_index_error(a, b), false),
                 SiteKind::Check(message) | SiteKind::Stop(message) => (message.to_string(), false),
                 SiteKind::Frame
                 | SiteKind::Steps
@@ -497,7 +506,7 @@ unsafe extern "C" fn rt_int_of_f64(raw: *mut RawContext, site: u64, x: f64) -> O
     // SAFETY: as in `rt_stop`.
     let out = unsafe {
         with_context(raw, |cx| {
-            match vm::number_builtin(Builtin::IntOfF64, &Value::F64(x)) {
+            match vm::number_builtin(Builtin::IntOfF64, &[&Value::F64(x)]) {
                 Ok(v) => Out {
                     status: 0,
                     value: word(&v),
@@ -571,7 +580,7 @@ impl SlotPtr {
             // SAFETY: as for `SlotPtr`.
             let tag = unsafe { self.tag() };
             assert!(
-                tag <= layout::TAG_CHANNEL,
+                tag <= layout::TAG_BYTES,
                 "slot {:?} holds tag {tag}",
                 self.0
             );
@@ -1243,6 +1252,8 @@ macro_rules! entries {
     };
     (@kind value) => { Kind::Value };
     (@kind int) => { Kind::Int(IntKind::I64) };
+    (@kind u32) => { Kind::Int(IntKind::U32) };
+    (@kind u64) => { Kind::Int(IntKind::U64) };
     (@kind bool) => { Kind::Bool };
     (@one $name:ident(|$cx:pat_param, $site:pat_param| $($arg:ident: $kind:ident),*)
         -> value $fails:ident = $body:expr) => {
@@ -1399,6 +1410,51 @@ entries! {
         vm::map_get_or(map, key, default);
     MapKeys => rt_map_keys(|_, _| map: read) -> value ok = vm::map_keys(map);
     MapValues => rt_map_values(|_, _| map: read) -> value ok = vm::map_values(map);
+    BytesEmpty => rt_bytes_empty(|_, _|) -> value ok = vm::bytes_empty();
+    BytesLength => rt_bytes_length(|_, _| b: read) -> int ok = vm::bytes_length(b);
+    BytesPush => rt_bytes_push(|_, _| b: take, byte: int) -> value ok = vm::bytes_push(b, byte);
+    BytesConcat => rt_bytes_concat(|_, _| first: take, second: read) -> value ok =
+        vm::bytes_concat(first, second);
+    BytesSlice => rt_bytes_slice(|_, _| b: read, start: int, end: int) -> value fails =
+        vm::bytes_slice(b, start, end);
+    BytesSet => rt_bytes_set(|_, _| b: take, index: int, byte: int) -> value fails =
+        vm::bytes_set(b, index, byte);
+    BytesFind => rt_bytes_find(|_, _| b: read, part: read, from: int) -> value fails =
+        vm::bytes_find(b, part, from);
+    BytesStartsWith => rt_bytes_starts_with(|_, _| b: read, prefix: read) -> bool ok =
+        vm::bytes_starts_with(b, prefix);
+    BytesOfText => rt_bytes_of_text(|_, _| t: read) -> value ok = vm::bytes_of_text(t);
+    TextOfBytes => rt_text_of_bytes(|_, _| b: read) -> value ok = vm::text_of_bytes(b);
+    TextOfBytesLossy => rt_text_of_bytes_lossy(|_, _| b: read) -> value ok =
+        vm::text_of_bytes_lossy(b);
+    BytesOfList => rt_bytes_of_list(|_, _| items: read) -> value ok = vm::bytes_of_list(items);
+    ListOfBytes => rt_list_of_bytes(|_, _| b: read) -> value ok = vm::list_of_bytes(b);
+    BytesOfHex => rt_bytes_of_hex(|_, _| t: read) -> value ok = vm::bytes_of_hex(t);
+    HexOfBytes => rt_hex_of_bytes(|_, _| b: read) -> value ok = vm::hex_of_bytes(b);
+    BytesU16Le => rt_bytes_u16_le(|_, _| b: read, at: int) -> int fails =
+        vm::bytes_read(b, at, vm::Width::U16, false);
+    BytesU16Be => rt_bytes_u16_be(|_, _| b: read, at: int) -> int fails =
+        vm::bytes_read(b, at, vm::Width::U16, true);
+    BytesU32Le => rt_bytes_u32_le(|_, _| b: read, at: int) -> u32 fails =
+        vm::bytes_read(b, at, vm::Width::U32, false);
+    BytesU32Be => rt_bytes_u32_be(|_, _| b: read, at: int) -> u32 fails =
+        vm::bytes_read(b, at, vm::Width::U32, true);
+    BytesU64Le => rt_bytes_u64_le(|_, _| b: read, at: int) -> u64 fails =
+        vm::bytes_read(b, at, vm::Width::U64, false);
+    BytesU64Be => rt_bytes_u64_be(|_, _| b: read, at: int) -> u64 fails =
+        vm::bytes_read(b, at, vm::Width::U64, true);
+    BytesPushU16Le => rt_bytes_push_u16_le(|_, _| b: take, x: int) -> value fails =
+        vm::bytes_push_u16(b, x, false);
+    BytesPushU16Be => rt_bytes_push_u16_be(|_, _| b: take, x: int) -> value fails =
+        vm::bytes_push_u16(b, x, true);
+    BytesPushU32Le => rt_bytes_push_u32_le(|_, _| b: take, x: int) -> value ok =
+        vm::bytes_push_word(b, x, vm::Width::U32, false);
+    BytesPushU32Be => rt_bytes_push_u32_be(|_, _| b: take, x: int) -> value ok =
+        vm::bytes_push_word(b, x, vm::Width::U32, true);
+    BytesPushU64Le => rt_bytes_push_u64_le(|_, _| b: take, x: int) -> value ok =
+        vm::bytes_push_word(b, x, vm::Width::U64, false);
+    BytesPushU64Be => rt_bytes_push_u64_be(|_, _| b: take, x: int) -> value ok =
+        vm::bytes_push_word(b, x, vm::Width::U64, true);
 }
 
 /// Takes the `count` values out of the slots from `items` and writes the list of them to
@@ -1646,6 +1702,7 @@ fn tag_byte(v: &Value) -> u8 {
         Value::Func(_) => layout::TAG_FUNC,
         Value::Task(_) => layout::TAG_TASK,
         Value::Channel(_) => layout::TAG_CHANNEL,
+        Value::Bytes(_) => layout::TAG_BYTES,
     }
 }
 
@@ -1737,6 +1794,7 @@ fn allocation(v: &Value) -> Option<*const u8> {
         Value::Text(t) => Some(t.as_ptr()),
         Value::Record(f) | Value::Variant(_, Some(f)) => Some(f.as_ptr()),
         Value::List(items) => Some(items.as_ptr()),
+        Value::Bytes(b) => Some(b.as_ptr()),
         Value::Map(m) => Some(std::ptr::from_ref(&**m).cast()),
         Value::Func(f) => Some(Arc::as_ptr(&f.0).cast()),
         Value::Task(t) => Some(t.as_ptr()),
@@ -2624,7 +2682,9 @@ mod tests {
 
     /// Each entry takes and gives what the built-in's row of `vm::BUILTINS` says, and
     /// fails only where the row says it can. The built-ins without one are those machine
-    /// code runs as instructions (`ListLen`, `ListSet`, `ListPush`, `CallBuiltin`), and the
+    /// code runs as instructions (`ListLen`, `ListSet`, `ListPush`, `CallBuiltin`: the
+    /// integer conversions and wrapping functions, which `tests/bit_operations.rs` runs
+    /// at the edges of each type's range in every mode), and the
     /// two JSON built-ins, which the benchmarks and examples call once per run.
     #[test]
     fn each_entry_takes_and_gives_what_its_row_of_the_table_says() {
@@ -2644,6 +2704,23 @@ mod tests {
         assert_eq!(
             without,
             [
+                "int_of_u8",
+                "int_of_i32",
+                "int_of_u32",
+                "u8_wrap",
+                "i32_wrap",
+                "u32_wrap",
+                "u64_bits",
+                "int_bits",
+                "int_add_wrapping",
+                "int_sub_wrapping",
+                "int_mul_wrapping",
+                "u64_add_wrapping",
+                "u64_sub_wrapping",
+                "u64_mul_wrapping",
+                "u32_add_wrapping",
+                "u32_sub_wrapping",
+                "u32_mul_wrapping",
                 "f64_round",
                 "f64_floor",
                 "f64_ceil",

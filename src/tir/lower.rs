@@ -404,13 +404,14 @@ fn shows_sides(t: &Ty) -> bool {
 }
 
 /// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
-/// holds it: text, a list, a map, an `Option`, a `Result`, a record, a union, a function
+/// holds it: text, bytes, a list, a map, an `Option`, a `Result`, a record, a union, a function
 /// value, a task, a channel, a type parameter, or a nominal type over one of those. This is the one
 /// list of the owned types. A generic function has one typed form, so a value of a type parameter is an
 /// owned value whatever type a call gives it.
 pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
     match t {
         Ty::Text
+        | Ty::Bytes
         | Ty::List(_)
         | Ty::Map(..)
         | Ty::Option(_)
@@ -1743,6 +1744,14 @@ impl<'a> Lowerer<'a> {
                 self.jump_to(&mut join, vec![bv]);
                 self.finish(join)[0]
             }
+            ExprKind::Unary(UnOp::BitNot, x) => {
+                let Kind::Int(k) = kind else {
+                    // `TYP008`.
+                    self.bug("`~` of a value that is not an integer");
+                };
+                let a = self.expr(*x);
+                self.value(Op::IntNot { kind: k, a }, kind, span)
+            }
             ExprKind::Unary(UnOp::Neg, x) => match (&self.ex(*x).kind, kind) {
                 // The bytecode compiler folds a negated literal, so it never overflows.
                 (ExprKind::Int(v), Kind::Int(_)) => {
@@ -1776,6 +1785,11 @@ impl<'a> Lowerer<'a> {
                     vals.push(self.boxed(v, span));
                 }
                 self.value(Op::MakeList { items: vals }, kind, span)
+            }
+            ExprKind::Index(base, index) if *self.ty(*base) == Ty::Bytes => {
+                let bytes = self.expr(*base);
+                let index = self.expr(*index);
+                self.value(Op::BytesGet { bytes, index }, kind, span)
             }
             ExprKind::Index(base, index) => {
                 let list = self.expr(*base);
@@ -2570,7 +2584,8 @@ impl<'a> Lowerer<'a> {
         let a = self.expr(l);
         let b = self.expr(r);
         if operand == Kind::Value {
-            if *self.ty(l) != Ty::Text {
+            let bytes_order = *self.ty(l) == Ty::Bytes && !matches!(op, BinOp::Eq | BinOp::Ne);
+            if *self.ty(l) != Ty::Text && !bytes_order {
                 let rel = match op {
                     BinOp::Eq => Rel::Eq,
                     BinOp::Ne => Rel::Ne,
@@ -2591,6 +2606,22 @@ impl<'a> Lowerer<'a> {
                 _ => self.bug("arithmetic on text other than `+`"),
             };
             return self.value(op, kind, span);
+        }
+        if let Some(bit) = crate::compile::BitOp::of(op) {
+            let Kind::Int(k) = operand else {
+                // `TYP008`.
+                self.bug("a bit operator on a value that is not an integer");
+            };
+            return self.value(
+                Op::IntBit {
+                    kind: k,
+                    op: bit,
+                    a,
+                    b,
+                },
+                kind,
+                span,
+            );
         }
         let arith = match op {
             BinOp::Add => Some(Arith::Add),

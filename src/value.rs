@@ -12,7 +12,7 @@ use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
-pub use crate::items::Items;
+pub use crate::items::{Bytes, Items};
 pub use crate::map::MapData;
 use crate::thin::{Fill, Grow, Thin};
 
@@ -230,7 +230,8 @@ impl std::fmt::Debug for Text {
     }
 }
 
-/// A map key: a `Bool`, an integer, or a `Text`. The checker allows no other key types.
+/// A map key: a `Bool`, an integer, a `Text`, or a `Bytes`. The checker allows no other
+/// key types.
 #[derive(Clone, Debug)]
 pub struct Key(pub Value);
 
@@ -245,7 +246,10 @@ impl Eq for Key {}
 impl Key {
     /// Whether `v` can be a key. Used for values from outside the program, like traces.
     pub fn allowed(v: &Value) -> bool {
-        matches!(v, Value::Bool(_) | Value::Int(_) | Value::Text(_))
+        matches!(
+            v,
+            Value::Bool(_) | Value::Int(_) | Value::Text(_) | Value::Bytes(_)
+        )
     }
 }
 
@@ -1031,6 +1035,8 @@ pub enum Value {
     Func(Func) = 9,
     Task(Task) = 10,
     Channel(crate::channel::Channel) = 11,
+    /// A sequence of bytes, laid out as a list (`layout::LIST_*`, `layout::KIND_BYTES`).
+    Bytes(Bytes) = 12,
 }
 
 /// Byte offsets inside a `Value`, which is `SIZE` bytes with 8-byte alignment.
@@ -1058,6 +1064,7 @@ pub mod layout {
     pub const TAG_FUNC: u8 = 9;
     pub const TAG_TASK: u8 = 10;
     pub const TAG_CHANNEL: u8 = 11;
+    pub const TAG_BYTES: u8 = 12;
     pub const BOOL: usize = 1;
     pub const VARIANT_TAG: usize = 2;
     pub const PAYLOAD: usize = 8;
@@ -1083,6 +1090,8 @@ pub mod layout {
     pub const KIND_F64S: u8 = 2;
     pub const KIND_BOOLS: u8 = 3;
     pub const KIND_EMPTY: u8 = 4;
+    /// The kind of the allocation of a `Bytes`: one byte per element, at `LIST_DATA`.
+    pub const KIND_BYTES: u8 = 5;
 
     // The allocation the pointer of a `Text`, a `Record`, or a `Variant` with values points
     // at (`crate::thin`): the reference count at `THIN_COUNT`, the length with a flag in
@@ -1115,6 +1124,7 @@ impl Clone for Value {
             Value::Func(f) => Value::Func(f.clone()),
             Value::Task(t) => Value::Task(t.clone()),
             Value::Channel(c) => Value::Channel(c.clone()),
+            Value::Bytes(b) => Value::Bytes(b.clone()),
         }
     }
 }
@@ -1130,6 +1140,7 @@ impl PartialEq for Value {
             (Value::Record(a), Value::Record(b)) => a == b,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
+            (Value::Bytes(a), Value::Bytes(b)) => a == b,
             // The checker does not let programs compare function values; this serves
             // the runtime's own checks.
             (Value::Func(a), Value::Func(b)) => Arc::ptr_eq(&a.0, &b.0),
@@ -1181,6 +1192,7 @@ impl Value {
             Value::Func(f) => Some(Arc::strong_count(&f.0)),
             Value::Task(t) => Some(Arc::strong_count(&t.0)),
             Value::Channel(c) => Some(c.count()),
+            Value::Bytes(b) => Some(b.count()),
             _ => None,
         }
     }
@@ -1240,6 +1252,20 @@ impl Value {
         self.as_text_ascii().0
     }
 
+    pub fn as_bytes(&self) -> &Bytes {
+        match self {
+            Value::Bytes(b) => b,
+            other => panic!("expected Bytes, found {other:?}; the checker should prevent this"),
+        }
+    }
+
+    pub fn into_bytes(self) -> Bytes {
+        match self {
+            Value::Bytes(b) => b,
+            other => panic!("expected Bytes, found {other:?}; the checker should prevent this"),
+        }
+    }
+
     /// The text and whether every character is ASCII.
     pub fn as_text_ascii(&self) -> (&str, bool) {
         match self {
@@ -1252,7 +1278,8 @@ impl Value {
 #[cfg(test)]
 mod tests {
     use super::{
-        Callee, DROP_DEPTH, DROP_FRAME, Fields, Func, Items, Key, Map, Outcome, Task, Value, layout,
+        Bytes, Callee, DROP_DEPTH, DROP_FRAME, Fields, Func, Items, Key, Map, Outcome, Task, Value,
+        layout,
     };
     use std::cell::Cell;
 
@@ -1731,6 +1758,7 @@ mod tests {
                 layout::TAG_RECORD,
             ),
             (Value::List(Items::default()), layout::TAG_LIST),
+            (Value::Bytes(Bytes::default()), layout::TAG_BYTES),
             (Value::Map(Map::default()), layout::TAG_MAP),
             (
                 Value::Func(Func::new(Callee::Named(0), Vec::new())),
@@ -1779,6 +1807,39 @@ mod tests {
             *b = unsafe { list_base(v).add(layout::LIST_DATA + i * size + o).read() };
         }
         u64::from_le_bytes(out)
+    }
+
+    #[test]
+    fn the_layout_of_bytes_is_a_list_of_kind_bytes_with_one_byte_per_element() {
+        let empty = Value::Bytes(Bytes::new());
+        let (v, as_list) = (
+            Value::Bytes(Bytes::from_slice(&[7, 255, 0])),
+            |v: &Value| {
+                let Value::Bytes(b) = v else {
+                    panic!("not bytes")
+                };
+                assert_eq!(word(v, layout::PAYLOAD), b.as_ptr() as u64);
+                b.as_ptr()
+            },
+        );
+        // SAFETY: the allocation (or the static empty header) starts with `LIST_DATA` bytes
+        // of header whose words and kind byte are initialized, and the three bytes of `v`
+        // follow it.
+        unsafe {
+            let e = as_list(&empty);
+            assert_eq!(e.add(layout::LIST_KIND).read(), layout::KIND_EMPTY);
+            assert_eq!(e.add(layout::LIST_LEN).cast::<u64>().read(), 0);
+            let p = as_list(&v);
+            assert_eq!(byte(&v, layout::TAG), layout::TAG_BYTES);
+            assert_eq!(p.add(layout::LIST_KIND).read(), layout::KIND_BYTES);
+            assert_eq!(p.add(layout::LIST_LEN).cast::<u64>().read(), 3);
+            assert_eq!(p.add(layout::LIST_COUNT).cast::<u64>().read(), 1);
+            let data: Vec<u8> = (0..3)
+                .map(|i| p.add(layout::LIST_DATA + i).read())
+                .collect();
+            assert_eq!(data, [7, 255, 0]);
+        }
+        assert_eq!(std::mem::size_of::<Value>(), layout::SIZE);
     }
 
     #[test]

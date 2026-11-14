@@ -124,6 +124,7 @@ pub fn hash_of(key: &Value) -> u64 {
     match key {
         Value::Int(i) => hash::int(*i as u64),
         Value::Text(t) => hash::bytes(t.as_str().as_bytes()),
+        Value::Bytes(b) => hash::bytes(b.as_slice()),
         Value::Bool(b) => hash::int(*b as u64),
         other => panic!("{other:?} is not a map key; the checker should prevent this"),
     }
@@ -135,6 +136,7 @@ fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Text(x), Value::Text(y)) => x == y,
+        (Value::Bytes(x), Value::Bytes(y)) => x == y,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         _ => false,
     }

@@ -74,6 +74,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Smallest<'a, F> {
             Ty::Unit => Some(Value::Unit),
             Ty::Bool => Some(Value::Bool(false)),
             Ty::Text => Some(Value::text("")),
+            Ty::Bytes => Some(Value::Bytes(crate::value::Bytes::new())),
             Ty::F64 => Some(Value::F64(0.0)),
             Ty::Int(_) => Some(Value::Int(0)),
             Ty::List(_) => Some(Value::List(Vec::new().into())),
@@ -147,7 +148,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Walk<'a, F> {
     /// that grows each time it names itself still ends.
     fn parts(&mut self, ty: &Ty, depth: u32) -> Option<Problem> {
         match ty {
-            Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => None,
+            Ty::Unit | Ty::Bool | Ty::Text | Ty::Bytes | Ty::F64 | Ty::Int(_) => None,
             Ty::Fn(_) => Some(Problem::Function),
             Ty::Task(_) => Some(Problem::Task),
             Ty::Channel(_) => Some(Problem::Channel),
@@ -189,7 +190,7 @@ impl<'a, F: FnMut(SymbolId) -> Option<&'a Iface>> Walk<'a, F> {
     /// Whether `ty` can be a map key. `seen` holds the nominal types already unwrapped.
     fn key(&mut self, ty: &Ty, seen: &mut Vec<SymbolId>) -> bool {
         match ty {
-            Ty::Bool | Ty::Text | Ty::Int(_) => true,
+            Ty::Bool | Ty::Text | Ty::Bytes | Ty::Int(_) => true,
             Ty::Param(_) | Ty::Error => {
                 self.error = true;
                 true
@@ -256,6 +257,11 @@ impl<'w> Generator<'w> {
                 let len = pick(rng, size as u64 + 1);
                 let s: String = (0..len).map(|_| character(rng)).collect();
                 Value::text(&s)
+            }
+            Ty::Bytes => {
+                let len = pick(rng, size as u64 + 1);
+                let b: Vec<u8> = (0..len).map(|_| byte(rng)).collect();
+                Value::Bytes(crate::value::Bytes::from_slice(&b))
             }
             Ty::List(t) => {
                 if !self.finite(t) {
@@ -345,6 +351,17 @@ fn pick(rng: &mut Rng, n: u64) -> u64 {
 
 fn character(rng: &mut Rng) -> char {
     CHARS[pick(rng, CHARS.len() as u64) as usize]
+}
+
+/// A byte of a generated `Bytes`: 0, 255, an ASCII letter, or any byte, each a quarter of
+/// the time.
+fn byte(rng: &mut Rng) -> u8 {
+    match pick(rng, 4) {
+        0 => 0,
+        1 => 255,
+        2 => b'a' + pick(rng, 26) as u8,
+        _ => pick(rng, 256) as u8,
+    }
 }
 
 /// The smallest and the largest value of an integer type.

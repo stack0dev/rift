@@ -1924,6 +1924,13 @@ impl Workspace {
             }
             Ty::F64 => out.push_str(crate::text::of_f64(v.as_f64()).as_text()),
             Ty::Text => out.push_str(&quoted(v.as_text())),
+            Ty::Bytes => {
+                out.push_str("bytes_of_hex(\"");
+                for b in v.as_bytes().as_slice() {
+                    let _ = write!(out, "{b:02x}");
+                }
+                out.push_str("\")");
+            }
             Ty::List(e) => {
                 out.push('[');
                 let items: Vec<Value> = v.as_list().iter().collect();
@@ -2020,6 +2027,7 @@ impl Workspace {
             Ty::Unit => "Unit".into(),
             Ty::Bool => "Bool".into(),
             Ty::Text => "Text".into(),
+            Ty::Bytes => "Bytes".into(),
             Ty::F64 => "F64".into(),
             Ty::Int(k) => k.name().into(),
             Ty::Option(x) => format!("Option<{}>", list(&[x])),

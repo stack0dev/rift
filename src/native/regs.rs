@@ -181,6 +181,7 @@ pub fn borrowed_needs(func: &Func) -> Vec<Option<Need>> {
                 | Op::PayloadNumber { .. }
                 | Op::ListLen { .. }
                 | Op::ListGet { .. }
+                | Op::BytesGet { .. }
                 | Op::Index { .. }
                 | Op::Borrow { .. } => Need::Payload,
                 Op::TagIs { .. } => Need::Tag,

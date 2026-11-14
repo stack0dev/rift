@@ -143,6 +143,8 @@ struct P<'a> {
     depth: usize,
     /// The height of each expression's tree, indexed like `exprs`.
     heights: Vec<u16>,
+    /// Whether each expression was written in parentheses, indexed like `exprs`.
+    grouped: Vec<bool>,
 }
 
 /// Deeper nesting is rejected, so checking and running stay within stack limits.
@@ -154,6 +156,9 @@ const MAX_NESTING: usize = 200;
 /// `a + b + c + ...` parses in a loop but makes a tall tree.
 const MAX_EXPR_HEIGHT: u16 = 500;
 
+/// The binary operator of a token, and its precedence. Every bit operator binds tighter
+/// than a comparison; the parenthesis rule (`P::bit_rule`) keeps them apart from each
+/// other and from arithmetic.
 fn binop(t: Tok) -> Option<(BinOp, u8)> {
     Some(match t {
         Tok::OrOr => (BinOp::Or, 1),
@@ -164,14 +169,20 @@ fn binop(t: Tok) -> Option<(BinOp, u8)> {
         Tok::Le => (BinOp::Le, 4),
         Tok::Gt => (BinOp::Gt, 4),
         Tok::Ge => (BinOp::Ge, 4),
-        Tok::Plus => (BinOp::Add, 5),
-        Tok::Minus => (BinOp::Sub, 5),
-        Tok::Star => (BinOp::Mul, 6),
-        Tok::Slash => (BinOp::Div, 6),
-        Tok::Percent => (BinOp::Rem, 6),
+        Tok::Amp => (BinOp::BitAnd, 5),
+        Tok::Pipe => (BinOp::BitOr, 5),
+        Tok::Caret => (BinOp::BitXor, 5),
+        Tok::Plus => (BinOp::Add, 6),
+        Tok::Minus => (BinOp::Sub, 6),
+        Tok::Star => (BinOp::Mul, 7),
+        Tok::Slash => (BinOp::Div, 7),
+        Tok::Percent => (BinOp::Rem, 7),
         _ => return None,
     })
 }
+
+/// The precedence of `<<` and `>>`, the bit operators' own.
+const SHIFT_PREC: u8 = 5;
 
 impl<'a> P<'a> {
     fn new(text: &'a str, toks: Vec<Token>) -> Self {
@@ -185,6 +196,7 @@ impl<'a> P<'a> {
             body_start: None,
             depth: 0,
             heights: Vec::new(),
+            grouped: Vec::new(),
         }
     }
 
@@ -297,6 +309,7 @@ impl<'a> P<'a> {
         let id = ExprId(self.exprs.len() as u32);
         self.exprs.push(Expr { kind, span });
         self.heights.push(tallest + 1);
+        self.grouped.push(false);
         Ok(id)
     }
 
@@ -1122,24 +1135,84 @@ impl<'a> P<'a> {
             if t.nl_before {
                 break;
             }
-            let Some((op, prec)) = binop(t.tok) else {
+            let Some((op, prec, width)) = self.binop_here() else {
                 break;
             };
             if prec < min {
                 break;
             }
-            self.bump();
+            for _ in 0..width {
+                self.bump();
+            }
             let rhs = self.binary(prec + 1, nr)?;
             let span = self.span_of(lhs).to(self.span_of(rhs));
+            self.bit_rule(op, lhs, rhs, span)?;
             lhs = self.push(ExprKind::Binary(op, lhs, rhs), span)?;
         }
         Ok(lhs)
+    }
+
+    /// The binary operator at the current token, its precedence, and how many tokens it
+    /// takes. The lexer makes one token of each `<` and `>`, so that `>>` can close two
+    /// lists of type arguments, as in `Channel<List<I64>>`; in an expression, two that
+    /// touch are a shift.
+    fn binop_here(&self) -> Option<(BinOp, u8, usize)> {
+        let t = self.tok();
+        if matches!(t.tok, Tok::Lt | Tok::Gt) {
+            let n = self.toks[(self.pos + 1).min(self.toks.len() - 1)];
+            if n.tok == t.tok && crate::lexer::touching(&t, &n) {
+                let op = if t.tok == Tok::Lt {
+                    BinOp::Shl
+                } else {
+                    BinOp::Shr
+                };
+                return Some((op, SHIFT_PREC, 2));
+            }
+        }
+        binop(t.tok).map(|(op, prec)| (op, prec, 1))
+    }
+
+    /// A bit operator next to another bit operator, or next to `+ - * / %`, needs
+    /// parentheses: `a & b | c` and `a + b << 2` have two readings. A chain of one of
+    /// `&`, `|`, `^`, `<<`, or `>>` does not.
+    fn bit_rule(&self, op: BinOp, lhs: ExprId, rhs: ExprId, span: Span) -> PResult<()> {
+        if !op.is_bit() {
+            return Ok(());
+        }
+        let clash = |e: ExprId| match self.exprs[e.0 as usize].kind {
+            ExprKind::Binary(inner, a, b) if !self.grouped[e.0 as usize] => {
+                (inner.is_arith() || (inner.is_bit() && inner != op)).then_some((inner, a, b))
+            }
+            _ => None,
+        };
+        let text = |e: ExprId| {
+            let s = self.span_of(e);
+            &self.text[s.start as usize..s.end as usize]
+        };
+        let (x, op1, y, op2, z) = if let Some((inner, a, b)) = clash(lhs) {
+            (a, inner, b, op, rhs)
+        } else if let Some((inner, a, b)) = clash(rhs) {
+            (lhs, op, a, inner, b)
+        } else {
+            return Ok(());
+        };
+        let (x, y, z) = (text(x), text(y), text(z));
+        let (s1, s2) = (op1.symbol(), op2.symbol());
+        Err(Diag::error(
+            "SYN009",
+            format!(
+                "`{x} {s1} {y} {s2} {z}` can be read as `({x} {s1} {y}) {s2} {z}` or as `{x} {s1} ({y} {s2} {z})`; add parentheses to pick one"
+            ),
+            span,
+        )
+        .note("a bit operator next to another bit operator, or next to `+`, `-`, `*`, `/`, or `%`, needs parentheses"))
     }
 
     fn unary(&mut self, nr: bool) -> PResult<ExprId> {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
+            Tok::Tilde => UnOp::BitNot,
             Tok::Kw(Kw::Spawn) => return self.spawn(nr),
             _ => return self.postfix(nr),
         };
@@ -1376,6 +1449,7 @@ impl<'a> P<'a> {
                 let close = self.expect(Tok::RParen, "`)`")?.span;
                 // The span covers the parentheses, so its text is still an expression.
                 self.exprs[e.0 as usize].span = t.span.to(close);
+                self.grouped[e.0 as usize] = true;
                 return Ok(e);
             }
             Tok::LBracket => {

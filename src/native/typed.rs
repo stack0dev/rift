@@ -95,7 +95,7 @@ use super::typed_rt::{
     STACK_FLOOR, STEPS_LEFT, Site, SiteKind,
 };
 use crate::check::{IntKind, SymbolId};
-use crate::compile::{Arith, Rel, Src};
+use crate::compile::{Arith, BitOp, Rel, Src};
 use crate::tir::{Borrows, Builtin, Const, End, Func, Inst, Kind, Op, Part, Target, Val};
 use crate::value::{Value, layout};
 use crate::vm::{self, MAX_FRAMES};
@@ -1214,6 +1214,9 @@ fn give_up(a: &mut Asm, base: X, at: u32) {
 enum Cold {
     /// Calls `rt_stop` for the site, after storing the operands in the context.
     Stop { site: u64, operands: Vec<Val> },
+    /// Calls `rt_stop` for the site, after storing the registers, as they are at the branch
+    /// to this code, in the context as the operands.
+    StopWords { site: u64, words: [X; 2] },
     /// A callee stopped: calls `rt_frame` for the site.
     Frame { site: u64 },
     /// A `Step` at `site` found no steps left: calls the batch's `steps_trampoline`, which
@@ -1361,6 +1364,9 @@ struct FnGen<'g> {
     /// The holder and the part of each borrowed value, by `Val`, for the checks of a
     /// debug build.
     views: Vec<Option<(Val, Part)>>,
+    /// The integer constant each value is, by `Val`, when an `Op::Const` defines it: a
+    /// shift by a constant count needs no check.
+    ints: Vec<Option<i64>>,
 }
 
 impl Operands for FnGen<'_> {
@@ -1483,9 +1489,14 @@ impl<'g> FnGen<'g> {
         // Every function a call or a `FuncRef` names has code in the batch or before it.
         let calls_known = (f.callees.iter()).all(|c| link.knows(c.symbol));
         let mut views = vec![None; f.kinds.len()];
+        let mut ints = vec![None; f.kinds.len()];
         for i in f.blocks.iter().flat_map(|b| &b.insts) {
-            if let (Op::Borrow { holder, part }, Some(d)) = (&i.op, i.dst) {
-                views[d.0 as usize] = Some((*holder, *part));
+            match (&i.op, i.dst) {
+                (Op::Borrow { holder, part }, Some(d)) => {
+                    views[d.0 as usize] = Some((*holder, *part));
+                }
+                (Op::Const(Const::Int(n)), Some(d)) => ints[d.0 as usize] = Some(*n),
+                _ => {}
             }
         }
         calls_known.then_some(FnGen {
@@ -1505,6 +1516,7 @@ impl<'g> FnGen<'g> {
             value_base: 0,
             around: Box::new([]),
             views,
+            ints,
         })
     }
 
@@ -1984,6 +1996,14 @@ impl<'g> FnGen<'g> {
                 self.drop_frame();
                 self.a.movz(STOP, 1, 0);
             }
+            Cold::StopWords { site, words } => {
+                for (i, r) in words.into_iter().enumerate() {
+                    self.a.str_x(r, CONTEXT, OPERANDS + i as u32);
+                }
+                self.call_runtime(typed_rt::stop_address(), site);
+                self.drop_frame();
+                self.a.movz(STOP, 1, 0);
+            }
             Cold::Frame { site } => {
                 self.call_runtime(typed_rt::frame_address(), site);
                 self.drop_frame();
@@ -2247,6 +2267,14 @@ impl<'g> FnGen<'g> {
                     }
                 }
             }
+            Op::IntBit { kind, op, a, b } => self.int_bit(span, *kind, *op, out(), *a, *b),
+            Op::IntNot { kind, a } => {
+                let x = self.read_x(*a, T0);
+                let r = self.dst_x(out(), T2);
+                self.a.mvn(r, x);
+                self.narrow(*kind, r);
+                self.write_x(out(), r);
+            }
             Op::F64Arith {
                 op: Arith::Rem,
                 a,
@@ -2291,7 +2319,7 @@ impl<'g> FnGen<'g> {
                 self.a.sub_imm(CALLS, CALLS, 1);
             }
             Op::Leave => self.a.add_imm(CALLS, CALLS, 1),
-            Op::CallBuiltin { builtin, args } => self.builtin(span, out(), *builtin, args[0]),
+            Op::CallBuiltin { builtin, args } => self.builtin(span, out(), *builtin, args),
             Op::Step => {
                 // With no steps left in `x20`, the cold code takes the next chunk and
                 // comes back to count the step, or stops.
@@ -2365,6 +2393,7 @@ impl<'g> FnGen<'g> {
             Op::Index { list, index } => self.list_index(span, out(), *list, *index),
             Op::ListLen { list } => self.list_len(out(), *list),
             Op::ListGet { list, index } => self.list_get(span, out(), *list, *index),
+            Op::BytesGet { bytes, index } => self.bytes_get(span, out(), *bytes, *index),
             Op::ListSet { list, index, value } => {
                 self.list_set(span, out(), *list, *index, *value);
             }
@@ -3087,6 +3116,32 @@ impl<'g> FnGen<'g> {
         self.a.bind(back);
     }
 
+    /// `BytesGet` at `span`, which defines `v`: byte `index` of a `Bytes`, whose allocation
+    /// has a list's header (`items::Bytes`): the empty value is the static header of
+    /// length 0, so one unsigned compare with the length finds every index outside,
+    /// negative ones too, and the kind byte needs no test. An index outside stops the
+    /// program with the index and the length as the stop's operands.
+    fn bytes_get(&mut self, span: crate::span::Span, v: Val, bytes: Val, index: Val) {
+        let site = self.site(span, SiteKind::BytesIndex);
+        let head = self.payload(bytes, T0);
+        let i = self.read_x(index, T2);
+        self.a.ldr_x(T1, head, LIST_LEN_WORD);
+        self.a.cmp(i, T1);
+        let fail = self.a.label();
+        self.cold.push((
+            fail,
+            Cold::StopWords {
+                site,
+                words: [i, T1],
+            },
+        ));
+        self.a.b_cond(Cond::Hs, fail);
+        self.a.add_imm(T0, head, layout::LIST_DATA as u32);
+        let r = self.dst_x(v, T1);
+        self.a.ldrb_indexed(r, T0, i);
+        self.write_x(v, r);
+    }
+
     /// `Index` at `span`, which defines `v`: when the list has kind `KIND_VALUES` and the
     /// index is inside it, a copy of the element, its 16 bytes copied to `v`'s slot with
     /// a reference added inline (rule 6); else `rt_index`, which also copies a map or a
@@ -3676,6 +3731,73 @@ impl<'g> FnGen<'g> {
         self.write_x(v, T2);
     }
 
+    /// A bit operator, as `vm::int_bit` computes it on the 64 bits that hold an integer of
+    /// `kind`: `&`, `|`, and `^` keep a value of the kind in its form, `>>` copies the
+    /// sign of a signed kind and fills an unsigned one with zeros, and `<<` drops the
+    /// bits above the kind's width. A count that is not a constant from 0 to the width
+    /// less one is checked with one unsigned compare, which a negative count fails too.
+    fn int_bit(
+        &mut self,
+        span: crate::span::Span,
+        kind: IntKind,
+        op: BitOp,
+        v: Val,
+        a: Val,
+        b: Val,
+    ) {
+        let width = kind.bits();
+        let x = self.read_x(a, T0);
+        if matches!(op, BitOp::And | BitOp::Or | BitOp::Xor) {
+            let y = self.read_x(b, T1);
+            let r = self.dst_x(v, T2);
+            match op {
+                BitOp::And => self.a.and(r, x, y),
+                BitOp::Or => self.a.orr_lsl(r, x, y, 0),
+                _ => self.a.eor(r, x, y),
+            }
+            self.write_x(v, r);
+            return;
+        }
+        let r = self.dst_x(v, T2);
+        let signed = kind.signed();
+        match self.ints[b.0 as usize].filter(|n| (0..width as i64).contains(n)) {
+            Some(n) => {
+                let n = n as u32;
+                match op {
+                    BitOp::Shl => self.a.lsl(r, x, n),
+                    _ if signed => self.a.asr(r, x, n),
+                    _ => self.a.lsr(r, x, n),
+                }
+            }
+            None => {
+                let fail = self.stop_at(span, SiteKind::Bit(kind, op), vec![a, b]);
+                let y = self.read_x(b, T1);
+                self.a.cmp_imm(y, width);
+                self.a.b_cond(Cond::Hs, fail);
+                match op {
+                    BitOp::Shl => self.a.lslv(r, x, y),
+                    _ if signed => self.a.asrv(r, x, y),
+                    _ => self.a.lsrv(r, x, y),
+                }
+            }
+        }
+        if op == BitOp::Shl {
+            self.narrow(kind, r);
+        }
+        self.write_x(v, r);
+    }
+
+    /// Puts the low bits of `r` back in the form of `kind`: an `I32` sign-extended, a `U8`
+    /// or `U32` zero-extended.
+    fn narrow(&mut self, kind: IntKind, r: X) {
+        match kind {
+            IntKind::I64 | IntKind::U64 => {}
+            IntKind::I32 => self.a.sxtw(r, r),
+            IntKind::U32 => self.a.uxtw(r, r),
+            IntKind::U8 => self.a.uxtb(r, r),
+        }
+    }
+
     fn constant(&mut self, v: Val, c: Const) {
         match c {
             Const::Int(i) => {
@@ -3908,8 +4030,36 @@ impl<'g> FnGen<'g> {
         self.a.cbnz(X(0), stopped);
     }
 
-    fn builtin(&mut self, span: crate::span::Span, v: Val, builtin: Builtin, arg: Val) {
+    fn builtin(&mut self, span: crate::span::Span, v: Val, builtin: Builtin, args: &[Val]) {
+        let arg = args[0];
         match builtin {
+            // The word of an integer of one kind is the word of the other with the same low
+            // bits, put back in the form of the result's kind.
+            Builtin::Convert { to, .. } => {
+                let x = self.read_x(arg, T0);
+                let r = self.dst_x(v, T2);
+                match to {
+                    IntKind::I64 | IntKind::U64 if r != x => self.a.mov(r, x),
+                    IntKind::I64 | IntKind::U64 => {}
+                    IntKind::I32 => self.a.sxtw(r, x),
+                    IntKind::U32 => self.a.uxtw(r, x),
+                    IntKind::U8 => self.a.uxtb(r, x),
+                }
+                self.write_x(v, r);
+            }
+            Builtin::Wrapping { kind, op } => {
+                let x = self.read_x(arg, T0);
+                let y = self.read_x(args[1], T1);
+                let r = self.dst_x(v, T2);
+                match op {
+                    Arith::Add => self.a.adds(r, x, y),
+                    Arith::Sub => self.a.subs(r, x, y),
+                    Arith::Mul => self.a.mul(r, x, y),
+                    Arith::Div | Arith::Rem => unreachable!("no wrapping division"),
+                }
+                self.narrow(kind, r);
+                self.write_x(v, r);
+            }
             Builtin::IntOfF64 => {
                 let from = self.loc(arg).expect("an F64 has a place");
                 regs::emit_all(self.a, &[(from, Loc::D(0))]);
@@ -3934,7 +4084,10 @@ impl<'g> FnGen<'g> {
                     Builtin::F64Floor => self.a.frintm(r, x),
                     Builtin::F64Ceil => self.a.frintp(r, x),
                     Builtin::F64Round => self.a.frinta(r, x),
-                    Builtin::IntOfF64 | Builtin::F64OfInt => unreachable!("handled above"),
+                    Builtin::IntOfF64
+                    | Builtin::F64OfInt
+                    | Builtin::Convert { .. }
+                    | Builtin::Wrapping { .. } => unreachable!("handled above"),
                 }
                 self.write_d(v, r);
             }

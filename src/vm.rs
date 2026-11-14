@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::channel;
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
-use crate::compile::{Arith, ChannelOp, Chunk, Num, Op, Rel, Src};
+use crate::compile::{Arith, BitOp, ChannelOp, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
 use crate::items::{View, ViewMut};
 use crate::json_value;
@@ -18,7 +18,9 @@ use crate::store::Workspace;
 use crate::tasks::{self, Effects, Here, Job, Leave, ROOT, Run, Tried, Work};
 use crate::text;
 use crate::tir;
-use crate::value::{Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, Value};
+use crate::value::{
+    Bytes, Callee, Fields, Func, Items, Key, Map, Outcome, Task, Text, TextGrow, Value,
+};
 
 /// Calls deeper than this stop the program instead of exhausting memory.
 pub const MAX_FRAMES: usize = 100_000;
@@ -320,6 +322,72 @@ pub(crate) fn int_arith(op: Arith, n: Num, a: i64, b: i64) -> Result<i64, String
     }
 }
 
+/// The integer of kind `k` with the low bits of `v`, held as `Value::Int` holds it: an
+/// `I32` sign-extended, a `U8` or `U32` zero-extended, an `I64` or `U64` as its 64 bits.
+#[inline(always)]
+pub(crate) fn int_wrap(k: IntKind, v: i64) -> i64 {
+    match k {
+        IntKind::I64 | IntKind::U64 => v,
+        IntKind::I32 => v as i32 as i64,
+        IntKind::U32 => v as u32 as i64,
+        IntKind::U8 => v as u8 as i64,
+    }
+}
+
+/// `a op b` on two integers of kind `k`, held as `Value::Int` holds them; a shift's `b`
+/// is the `I64` count. Every mode computes bit operators and their errors here.
+#[inline(always)]
+pub(crate) fn int_bit(op: BitOp, k: IntKind, a: i64, b: i64) -> Result<i64, String> {
+    match op {
+        BitOp::And => Ok(a & b),
+        BitOp::Or => Ok(a | b),
+        BitOp::Xor => Ok(a ^ b),
+        BitOp::Shl | BitOp::Shr => {
+            let width = k.bits() as i64;
+            if !(0..width).contains(&b) {
+                return Err(shift_error(op, k, b));
+            }
+            Ok(match (op, k.signed()) {
+                (BitOp::Shl, _) => int_wrap(k, a.wrapping_shl(b as u32)),
+                (_, true) => a >> b,
+                (_, false) => ((a as u64) >> b) as i64,
+            })
+        }
+    }
+}
+
+/// The message of a shift whose count `n` is outside 0 to the width of `k` less one.
+#[cold]
+pub(crate) fn shift_error(op: BitOp, k: IntKind, n: i64) -> String {
+    format!(
+        "the count of `{}` is {n}; it must be 0 to {} for {}",
+        op.symbol(),
+        k.bits() - 1,
+        k.name()
+    )
+}
+
+/// `a op b` on two integers of kind `k`, `+`, `-`, or `*`, keeping the low bits of the
+/// result: the `_wrapping` functions of the prelude.
+#[inline(always)]
+pub(crate) fn int_wrapping(k: IntKind, op: Arith, a: i64, b: i64) -> i64 {
+    int_wrap(
+        k,
+        match op {
+            Arith::Add => a.wrapping_add(b),
+            Arith::Sub => a.wrapping_sub(b),
+            Arith::Mul => a.wrapping_mul(b),
+            Arith::Div | Arith::Rem => unreachable!("no wrapping division"),
+        },
+    )
+}
+
+/// `~a` on an integer of kind `k`.
+#[inline(always)]
+pub(crate) fn int_not(k: IntKind, a: i64) -> i64 {
+    int_wrap(k, !a)
+}
+
 /// Checked negation of an integer of kind `n`, shared like `int_arith`.
 #[inline]
 pub(crate) fn int_neg(n: Num, a: i64) -> Result<i64, String> {
@@ -515,6 +583,36 @@ pub enum Builtin {
     MapKeys,
     MapValues,
     ListConcat,
+    BytesEmpty,
+    BytesLength,
+    BytesPush,
+    BytesConcat,
+    BytesSlice,
+    BytesSet,
+    BytesFind,
+    BytesStartsWith,
+    BytesOfText,
+    TextOfBytes,
+    TextOfBytesLossy,
+    BytesOfList,
+    ListOfBytes,
+    BytesOfHex,
+    HexOfBytes,
+    BytesU16Le,
+    BytesU16Be,
+    BytesU32Le,
+    BytesU32Be,
+    BytesU64Le,
+    BytesU64Be,
+    BytesPushU16Le,
+    BytesPushU16Be,
+    BytesPushU32Le,
+    BytesPushU32Be,
+    BytesPushU64Le,
+    BytesPushU64Be,
+    /// A function on integers that machine code runs as instructions: a conversion or a
+    /// wrapping operation (`tir::Builtin::Convert` and `tir::Builtin::Wrapping`).
+    Number(tir::Builtin),
 }
 
 impl Builtin {
@@ -539,7 +637,7 @@ impl Builtin {
 /// how the function uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Param {
-    /// An `I64`, as the number itself.
+    /// An integer of any kind, as the number itself: the 64-bit word that holds it.
     I64,
     /// An `F64`, as the number itself.
     F64,
@@ -638,8 +736,11 @@ const fn compiler(name: &'static str, params: &'static [Param], ret: tir::Kind) 
 /// code, and `call_extern` read it. A parameter is `Param::Read` only when the built-in's
 /// function below takes it by shared reference.
 pub(crate) const BUILTINS: &[Row] = {
+    use crate::compile::Arith::{Add, Mul, Sub};
     use Builtin as B;
+    use IntKind::{I32, I64, U8, U32, U64};
     use Param::{F64 as F, I64 as I, Read as R, Take as T};
+    use tir::Builtin as N;
     &[
         host("print", &[T], UNIT),
         host("eprint", &[T], UNIT),
@@ -650,6 +751,9 @@ pub(crate) const BUILTINS: &[Row] = {
         host("file_read", &[T], VALUE),
         host("file_write", &[T, T], VALUE),
         host("file_append", &[T, T], VALUE),
+        host("file_read_bytes", &[T], VALUE),
+        host("file_write_bytes", &[T, T], VALUE),
+        host("file_append_bytes", &[T, T], VALUE),
         host("file_exists", &[T], BOOL),
         host("file_remove", &[T], VALUE),
         host("dir_list", &[T], VALUE),
@@ -661,6 +765,108 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("int_mul_checked", B::IntMulChecked, &[I, I], VALUE, OK),
         rust("int_div_checked", B::IntDivChecked, &[I, I], VALUE, OK),
         rust("int_rem_checked", B::IntRemChecked, &[I, I], VALUE, OK),
+        number(
+            "int_of_u8",
+            N::Convert { from: U8, to: I64 },
+            &[I],
+            tir::Kind::Int(I64),
+        ),
+        number(
+            "int_of_i32",
+            N::Convert { from: I32, to: I64 },
+            &[I],
+            tir::Kind::Int(I64),
+        ),
+        number(
+            "int_of_u32",
+            N::Convert { from: U32, to: I64 },
+            &[I],
+            tir::Kind::Int(I64),
+        ),
+        number(
+            "u8_wrap",
+            N::Convert { from: I64, to: U8 },
+            &[I],
+            tir::Kind::Int(U8),
+        ),
+        number(
+            "i32_wrap",
+            N::Convert { from: I64, to: I32 },
+            &[I],
+            tir::Kind::Int(I32),
+        ),
+        number(
+            "u32_wrap",
+            N::Convert { from: I64, to: U32 },
+            &[I],
+            tir::Kind::Int(U32),
+        ),
+        number(
+            "u64_bits",
+            N::Convert { from: I64, to: U64 },
+            &[I],
+            tir::Kind::Int(U64),
+        ),
+        number(
+            "int_bits",
+            N::Convert { from: U64, to: I64 },
+            &[I],
+            tir::Kind::Int(I64),
+        ),
+        number(
+            "int_add_wrapping",
+            N::Wrapping { kind: I64, op: Add },
+            &[I, I],
+            tir::Kind::Int(I64),
+        ),
+        number(
+            "int_sub_wrapping",
+            N::Wrapping { kind: I64, op: Sub },
+            &[I, I],
+            tir::Kind::Int(I64),
+        ),
+        number(
+            "int_mul_wrapping",
+            N::Wrapping { kind: I64, op: Mul },
+            &[I, I],
+            tir::Kind::Int(I64),
+        ),
+        number(
+            "u64_add_wrapping",
+            N::Wrapping { kind: U64, op: Add },
+            &[I, I],
+            tir::Kind::Int(U64),
+        ),
+        number(
+            "u64_sub_wrapping",
+            N::Wrapping { kind: U64, op: Sub },
+            &[I, I],
+            tir::Kind::Int(U64),
+        ),
+        number(
+            "u64_mul_wrapping",
+            N::Wrapping { kind: U64, op: Mul },
+            &[I, I],
+            tir::Kind::Int(U64),
+        ),
+        number(
+            "u32_add_wrapping",
+            N::Wrapping { kind: U32, op: Add },
+            &[I, I],
+            tir::Kind::Int(U32),
+        ),
+        number(
+            "u32_sub_wrapping",
+            N::Wrapping { kind: U32, op: Sub },
+            &[I, I],
+            tir::Kind::Int(U32),
+        ),
+        number(
+            "u32_mul_wrapping",
+            N::Wrapping { kind: U32, op: Mul },
+            &[I, I],
+            tir::Kind::Int(U32),
+        ),
         rust("text_of_int", B::TextOfInt, &[I], VALUE, OK),
         rust("text_length", B::TextLength, &[R], INT, OK),
         rust("text_slice", B::TextSlice, &[R, I, I], VALUE, FAILS),
@@ -726,6 +932,69 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("map_get_or", B::MapGetOr, &[R, R, T], VALUE, OK),
         rust("map_keys", B::MapKeys, &[R], VALUE, OK),
         rust("map_values", B::MapValues, &[R], VALUE, OK),
+        rust("bytes_empty", B::BytesEmpty, &[], VALUE, OK),
+        rust("bytes_length", B::BytesLength, &[R], INT, OK),
+        rust("bytes_push", B::BytesPush, &[T, I], VALUE, OK),
+        rust("bytes_concat", B::BytesConcat, &[T, R], VALUE, OK),
+        rust("bytes_slice", B::BytesSlice, &[R, I, I], VALUE, FAILS),
+        rust("bytes_set", B::BytesSet, &[T, I, I], VALUE, FAILS),
+        rust("bytes_find", B::BytesFind, &[R, R, I], VALUE, FAILS),
+        rust("bytes_starts_with", B::BytesStartsWith, &[R, R], BOOL, OK),
+        rust("bytes_of_text", B::BytesOfText, &[R], VALUE, OK),
+        rust("text_of_bytes", B::TextOfBytes, &[R], VALUE, OK),
+        rust("text_of_bytes_lossy", B::TextOfBytesLossy, &[R], VALUE, OK),
+        rust("bytes_of_list", B::BytesOfList, &[R], VALUE, OK),
+        rust("list_of_bytes", B::ListOfBytes, &[R], VALUE, OK),
+        rust("bytes_of_hex", B::BytesOfHex, &[R], VALUE, OK),
+        rust("hex_of_bytes", B::HexOfBytes, &[R], VALUE, OK),
+        rust("bytes_u16_le", B::BytesU16Le, &[R, I], INT, FAILS),
+        rust("bytes_u16_be", B::BytesU16Be, &[R, I], INT, FAILS),
+        rust(
+            "bytes_u32_le",
+            B::BytesU32Le,
+            &[R, I],
+            tir::Kind::Int(U32),
+            FAILS,
+        ),
+        rust(
+            "bytes_u32_be",
+            B::BytesU32Be,
+            &[R, I],
+            tir::Kind::Int(U32),
+            FAILS,
+        ),
+        rust(
+            "bytes_u64_le",
+            B::BytesU64Le,
+            &[R, I],
+            tir::Kind::Int(U64),
+            FAILS,
+        ),
+        rust(
+            "bytes_u64_be",
+            B::BytesU64Be,
+            &[R, I],
+            tir::Kind::Int(U64),
+            FAILS,
+        ),
+        rust(
+            "bytes_push_u16_le",
+            B::BytesPushU16Le,
+            &[T, I],
+            VALUE,
+            FAILS,
+        ),
+        rust(
+            "bytes_push_u16_be",
+            B::BytesPushU16Be,
+            &[T, I],
+            VALUE,
+            FAILS,
+        ),
+        rust("bytes_push_u32_le", B::BytesPushU32Le, &[T, I], VALUE, OK),
+        rust("bytes_push_u32_be", B::BytesPushU32Be, &[T, I], VALUE, OK),
+        rust("bytes_push_u64_le", B::BytesPushU64Le, &[T, I], VALUE, OK),
+        rust("bytes_push_u64_be", B::BytesPushU64Be, &[T, I], VALUE, OK),
         rust("json_parse", B::JsonParse, &[R], VALUE, OK),
         rust("json_text", B::JsonText, &[R], VALUE, OK),
         compiler("wait", &[R], VALUE),
@@ -735,6 +1004,24 @@ pub(crate) const BUILTINS: &[Row] = {
         compiler("close", &[R], UNIT),
     ]
 };
+
+/// The row of a function on integers that machine code runs as instructions
+/// (`tir::Builtin::Convert` and `tir::Builtin::Wrapping`). An integer parameter of any
+/// kind is `Param::I64`, the word that holds it.
+const fn number(
+    name: &'static str,
+    b: tir::Builtin,
+    params: &'static [Param],
+    ret: tir::Kind,
+) -> Row {
+    Row {
+        name,
+        runs: Runs::Rust(Builtin::Number(b)),
+        params,
+        ret,
+        fails: false,
+    }
+}
 
 /// The row of `BUILTINS` for the prelude function `name`.
 pub(crate) fn row(name: &str) -> Option<&'static Row> {
@@ -875,14 +1162,14 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
         Builtin::IntMulChecked => int_mul_checked(int(args, 0), int(args, 1)),
         Builtin::IntDivChecked => int_div_checked(int(args, 0), int(args, 1)),
         Builtin::IntRemChecked => int_rem_checked(int(args, 0), int(args, 1)),
-        Builtin::F64Round => number_builtin(tir::Builtin::F64Round, args.read(0))?,
-        Builtin::F64Floor => number_builtin(tir::Builtin::F64Floor, args.read(0))?,
-        Builtin::F64Ceil => number_builtin(tir::Builtin::F64Ceil, args.read(0))?,
-        Builtin::F64Abs => number_builtin(tir::Builtin::F64Abs, args.read(0))?,
-        Builtin::F64Sqrt => number_builtin(tir::Builtin::F64Sqrt, args.read(0))?,
+        Builtin::F64Round => number_builtin(tir::Builtin::F64Round, &[args.read(0)])?,
+        Builtin::F64Floor => number_builtin(tir::Builtin::F64Floor, &[args.read(0)])?,
+        Builtin::F64Ceil => number_builtin(tir::Builtin::F64Ceil, &[args.read(0)])?,
+        Builtin::F64Abs => number_builtin(tir::Builtin::F64Abs, &[args.read(0)])?,
+        Builtin::F64Sqrt => number_builtin(tir::Builtin::F64Sqrt, &[args.read(0)])?,
         Builtin::TextOfF64Fixed => text_of_f64_fixed(args.read(0).as_f64(), int(args, 1))?,
-        Builtin::F64OfInt => number_builtin(tir::Builtin::F64OfInt, args.read(0))?,
-        Builtin::IntOfF64 => number_builtin(tir::Builtin::IntOfF64, args.read(0))?,
+        Builtin::F64OfInt => number_builtin(tir::Builtin::F64OfInt, &[args.read(0)])?,
+        Builtin::IntOfF64 => number_builtin(tir::Builtin::IntOfF64, &[args.read(0)])?,
         Builtin::ListLength => Value::Int(list_length(args.read(0))),
         Builtin::ListPush => {
             let item = args.take(1);
@@ -936,7 +1223,307 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
         Builtin::MapKeys => map_keys(args.read(0)),
         Builtin::MapValues => map_values(args.read(0)),
         Builtin::ListConcat => list_concat(args.take(0), args.read(1)),
+        Builtin::BytesEmpty => bytes_empty(),
+        Builtin::BytesLength => Value::Int(bytes_length(args.read(0))),
+        Builtin::BytesPush => {
+            let byte = int(args, 1);
+            bytes_push(args.take(0), byte)
+        }
+        Builtin::BytesConcat => bytes_concat(args.take(0), args.read(1)),
+        Builtin::BytesSlice => bytes_slice(args.read(0), int(args, 1), int(args, 2))?,
+        Builtin::BytesSet => {
+            let (index, byte) = (int(args, 1), int(args, 2));
+            bytes_set(args.take(0), index, byte)?
+        }
+        Builtin::BytesFind => bytes_find(args.read(0), args.read(1), int(args, 2))?,
+        Builtin::BytesStartsWith => Value::Bool(bytes_starts_with(args.read(0), args.read(1))),
+        Builtin::BytesOfText => bytes_of_text(args.read(0)),
+        Builtin::TextOfBytes => text_of_bytes(args.read(0)),
+        Builtin::TextOfBytesLossy => text_of_bytes_lossy(args.read(0)),
+        Builtin::BytesOfList => bytes_of_list(args.read(0)),
+        Builtin::ListOfBytes => list_of_bytes(args.read(0)),
+        Builtin::BytesOfHex => bytes_of_hex(args.read(0)),
+        Builtin::HexOfBytes => hex_of_bytes(args.read(0)),
+        Builtin::BytesU16Le => {
+            Value::Int(bytes_read(args.read(0), int(args, 1), Width::U16, false)?)
+        }
+        Builtin::BytesU16Be => {
+            Value::Int(bytes_read(args.read(0), int(args, 1), Width::U16, true)?)
+        }
+        Builtin::BytesU32Le => {
+            Value::Int(bytes_read(args.read(0), int(args, 1), Width::U32, false)?)
+        }
+        Builtin::BytesU32Be => {
+            Value::Int(bytes_read(args.read(0), int(args, 1), Width::U32, true)?)
+        }
+        Builtin::BytesU64Le => {
+            Value::Int(bytes_read(args.read(0), int(args, 1), Width::U64, false)?)
+        }
+        Builtin::BytesU64Be => {
+            Value::Int(bytes_read(args.read(0), int(args, 1), Width::U64, true)?)
+        }
+        Builtin::BytesPushU16Le => {
+            let x = int(args, 1);
+            bytes_push_u16(args.take(0), x, false)?
+        }
+        Builtin::BytesPushU16Be => {
+            let x = int(args, 1);
+            bytes_push_u16(args.take(0), x, true)?
+        }
+        Builtin::BytesPushU32Le => {
+            let x = int(args, 1);
+            bytes_push_word(args.take(0), x, Width::U32, false)
+        }
+        Builtin::BytesPushU32Be => {
+            let x = int(args, 1);
+            bytes_push_word(args.take(0), x, Width::U32, true)
+        }
+        Builtin::BytesPushU64Le => {
+            let x = int(args, 1);
+            bytes_push_word(args.take(0), x, Width::U64, false)
+        }
+        Builtin::BytesPushU64Be => {
+            let x = int(args, 1);
+            bytes_push_word(args.take(0), x, Width::U64, true)
+        }
+        Builtin::Number(b) => {
+            let n = b.params().len();
+            let read: Vec<&Value> = (0..n).map(|i| args.read(i)).collect();
+            number_builtin(b, &read)?
+        }
     })
+}
+
+// The `Bytes` built-ins.
+
+pub(crate) fn bytes_empty() -> Value {
+    Value::Bytes(Bytes::new())
+}
+
+pub(crate) fn bytes_length(b: &Value) -> i64 {
+    b.as_bytes().len() as i64
+}
+
+/// `bytes_push`: in place when `b` has one reference.
+pub(crate) fn bytes_push(b: Value, byte: i64) -> Value {
+    let mut bytes = b.into_bytes();
+    bytes.push(byte as u8);
+    Value::Bytes(bytes)
+}
+
+/// `bytes_concat`: adds to `first` in place when it has one reference.
+pub(crate) fn bytes_concat(first: Value, second: &Value) -> Value {
+    let mut bytes = first.into_bytes();
+    bytes.extend(second.as_bytes());
+    Value::Bytes(bytes)
+}
+
+pub(crate) fn bytes_slice(b: &Value, start: i64, end: i64) -> Result<Value, String> {
+    let bytes = b.as_bytes();
+    let len = bytes.len() as i64;
+    if start < 0 || end < start || end > len {
+        return Err(format!(
+            "bytes_slice from {start} to {end} is outside the bytes (length {len})"
+        ));
+    }
+    Ok(Value::Bytes(bytes.slice(start as usize, end as usize)))
+}
+
+/// The error of the byte at `index` of bytes of length `len`, which `b[i]` and
+/// `bytes_set` stop with.
+#[cold]
+pub(crate) fn bytes_index_error(index: i64, len: i64) -> String {
+    format!("index {index} is outside the bytes (length {len})")
+}
+
+/// `b[index]`: the byte, or the error that stops the program.
+#[inline]
+pub(crate) fn bytes_get(b: &Value, index: i64) -> Result<i64, String> {
+    let bytes = b.as_bytes().as_slice();
+    match usize::try_from(index).ok().and_then(|i| bytes.get(i)) {
+        Some(&x) => Ok(x as i64),
+        None => Err(bytes_index_error(index, bytes.len() as i64)),
+    }
+}
+
+/// `bytes_set`: in place when `b` has one reference.
+pub(crate) fn bytes_set(b: Value, index: i64, byte: i64) -> Result<Value, String> {
+    let mut bytes = b.into_bytes();
+    let len = bytes.len();
+    if index < 0 || index as u64 >= len as u64 {
+        return Err(bytes_index_error(index, len as i64));
+    }
+    bytes.set(index as usize, byte as u8);
+    Ok(Value::Bytes(bytes))
+}
+
+pub(crate) fn bytes_find(b: &Value, part: &Value, from: i64) -> Result<Value, String> {
+    let (hay, needle) = (b.as_bytes().as_slice(), part.as_bytes().as_slice());
+    let len = hay.len() as i64;
+    if from < 0 || from > len {
+        return Err(format!(
+            "bytes_find from {from} is outside the bytes (length {len})"
+        ));
+    }
+    let rest = &hay[from as usize..];
+    let found = if needle.is_empty() {
+        Some(0)
+    } else {
+        rest.windows(needle.len()).position(|w| w == needle)
+    };
+    Ok(match found {
+        Some(i) => Value::variant(0, [Value::Int(from + i as i64)]),
+        None => Value::variant(1, []),
+    })
+}
+
+pub(crate) fn bytes_starts_with(b: &Value, prefix: &Value) -> bool {
+    b.as_bytes()
+        .as_slice()
+        .starts_with(prefix.as_bytes().as_slice())
+}
+
+pub(crate) fn bytes_of_text(t: &Value) -> Value {
+    Value::Bytes(Bytes::from_slice(t.as_text().as_bytes()))
+}
+
+pub(crate) fn text_of_bytes(b: &Value) -> Value {
+    match std::str::from_utf8(b.as_bytes().as_slice()) {
+        Ok(s) => Value::variant(0, [Value::text(s)]),
+        Err(_) => Value::variant(1, []),
+    }
+}
+
+pub(crate) fn text_of_bytes_lossy(b: &Value) -> Value {
+    Value::text(&String::from_utf8_lossy(b.as_bytes().as_slice()))
+}
+
+/// `bytes_of_list` of a `List<U8>`, whose elements the checker keeps from 0 to 255.
+pub(crate) fn bytes_of_list(items: &Value) -> Value {
+    let list = items.as_list();
+    let mut bytes = Bytes::with_capacity(list.len());
+    match list.as_ints() {
+        Some(words) => {
+            let b: Vec<u8> = words.iter().map(|&n| n as u8).collect();
+            bytes.extend_from_slice(&b);
+        }
+        None => {
+            for v in list.iter() {
+                bytes.push(v.as_int() as u8);
+            }
+        }
+    }
+    Value::Bytes(bytes)
+}
+
+pub(crate) fn list_of_bytes(b: &Value) -> Value {
+    let words: Vec<i64> = b.as_bytes().as_slice().iter().map(|&x| x as i64).collect();
+    Value::List(Items::from_ints(&words))
+}
+
+pub(crate) fn bytes_of_hex(t: &Value) -> Value {
+    let digits = t.as_text().as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return Value::variant(1, []);
+    }
+    let digit = |c: u8| (c as char).to_digit(16);
+    let mut out = Vec::with_capacity(digits.len() / 2);
+    for &[high, low] in digits.as_chunks::<2>().0 {
+        match (digit(high), digit(low)) {
+            (Some(h), Some(l)) => out.push((h * 16 + l) as u8),
+            _ => return Value::variant(1, []),
+        }
+    }
+    Value::variant(0, [Value::Bytes(Bytes::from_slice(&out))])
+}
+
+pub(crate) fn hex_of_bytes(b: &Value) -> Value {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let bytes = b.as_bytes().as_slice();
+    let mut grow = TextGrow::new(bytes.len() * 2);
+    for &x in bytes {
+        let pair = [DIGITS[(x >> 4) as usize], DIGITS[(x & 15) as usize]];
+        grow.push(std::str::from_utf8(&pair).expect("hexadecimal digits are ASCII"));
+    }
+    Value::Text(grow.finish(true))
+}
+
+/// The width of a number that `bytes_u16_le` and the others read and write.
+#[derive(Clone, Copy)]
+pub(crate) enum Width {
+    U16,
+    U32,
+    U64,
+}
+
+impl Width {
+    fn bytes(self) -> usize {
+        match self {
+            Width::U16 => 2,
+            Width::U32 => 4,
+            Width::U64 => 8,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Width::U16 => "u16",
+            Width::U32 => "u32",
+            Width::U64 => "u64",
+        }
+    }
+}
+
+/// The number of `width` at `at` of `b`, most significant byte first when `big`, as the
+/// word that holds it (a `U64` as its bits), or the error that stops the program.
+pub(crate) fn bytes_read(b: &Value, at: i64, width: Width, big: bool) -> Result<i64, String> {
+    let bytes = b.as_bytes().as_slice();
+    let n = width.bytes();
+    let len = bytes.len();
+    let Some(part) = usize::try_from(at)
+        .ok()
+        .and_then(|a| bytes.get(a..a.checked_add(n)?))
+    else {
+        let end = if big { "be" } else { "le" };
+        return Err(format!(
+            "bytes_{}_{end} at {at} reads {n} bytes outside the bytes (length {len})",
+            width.name()
+        ));
+    };
+    let mut word = [0u8; 8];
+    if big {
+        word[8 - n..].copy_from_slice(part);
+        Ok(u64::from_be_bytes(word) as i64)
+    } else {
+        word[..n].copy_from_slice(part);
+        Ok(u64::from_le_bytes(word) as i64)
+    }
+}
+
+/// `b` with the 16-bit number `x` added, most significant byte first when `big`, or the
+/// error that stops the program for an `x` outside 0 to 65535.
+pub(crate) fn bytes_push_u16(b: Value, x: i64, big: bool) -> Result<Value, String> {
+    if !(0..=0xffff).contains(&x) {
+        let end = if big { "be" } else { "le" };
+        return Err(format!(
+            "bytes_push_u16_{end} of {x}, which is outside 0 to 65535"
+        ));
+    }
+    Ok(bytes_push_word(b, x, Width::U16, big))
+}
+
+/// `b` with the number `x` of `width` added, most significant byte first when `big`: in
+/// place when `b` has one reference.
+pub(crate) fn bytes_push_word(b: Value, x: i64, width: Width, big: bool) -> Value {
+    let n = width.bytes();
+    let mut bytes = b.into_bytes();
+    let word = x as u64;
+    if big {
+        bytes.extend_from_slice(&word.to_be_bytes()[8 - n..]);
+    } else {
+        bytes.extend_from_slice(&word.to_le_bytes()[..n]);
+    }
+    Value::Bytes(bytes)
 }
 
 // The built-ins. `run_builtin` and the entries of machine code (`native::typed_rt`) call
@@ -1240,7 +1827,8 @@ pub(crate) fn map_values(map: &Value) -> Value {
 
 /// The prelude functions on numbers without effects. `call_extern` and the typed
 /// interpreter both run them here.
-pub(crate) fn number_builtin(b: tir::Builtin, arg: &Value) -> Result<Value, String> {
+pub(crate) fn number_builtin(b: tir::Builtin, args: &[&Value]) -> Result<Value, String> {
+    let arg = args[0];
     Ok(match b {
         tir::Builtin::F64Round => Value::F64(arg.as_f64().round()),
         tir::Builtin::F64Floor => Value::F64(arg.as_f64().floor()),
@@ -1249,6 +1837,10 @@ pub(crate) fn number_builtin(b: tir::Builtin, arg: &Value) -> Result<Value, Stri
         tir::Builtin::F64Sqrt => Value::F64(arg.as_f64().sqrt()),
         tir::Builtin::F64OfInt => Value::F64(arg.as_int() as f64),
         tir::Builtin::IntOfF64 => return text::int_of_f64(arg.as_f64()),
+        tir::Builtin::Convert { to, .. } => Value::Int(int_wrap(to, arg.as_int())),
+        tir::Builtin::Wrapping { kind, op } => {
+            Value::Int(int_wrapping(kind, op, arg.as_int(), args[1].as_int()))
+        }
     })
 }
 
@@ -1366,7 +1958,7 @@ fn position(list: &Items, item: &Value) -> Option<usize> {
 }
 
 /// How two values of type `t` order. The checker allows `list_sort` only on `Bool`,
-/// `Text`, numbers, and nominal types over those.
+/// `Text`, `Bytes`, numbers, and nominal types over those.
 fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
     match t {
         Ty::Int(IntKind::U64) => (a.as_int() as u64).cmp(&(b.as_int() as u64)),
@@ -1374,6 +1966,7 @@ fn order(ws: &Workspace, t: &Ty, a: &Value, b: &Value) -> std::cmp::Ordering {
         Ty::F64 => f64_order(a.as_f64(), b.as_f64()),
         // UTF-8 byte order is code point order.
         Ty::Text => a.as_text().cmp(b.as_text()),
+        Ty::Bytes => a.as_bytes().as_slice().cmp(b.as_bytes().as_slice()),
         Ty::Bool => a.as_bool().cmp(&b.as_bool()),
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Nominal { inner }) => order(ws, inner, a, b),
@@ -1490,6 +2083,9 @@ pub(crate) fn map_put_at(map: &mut Value, key: Key, value: Value) {
 /// The typed interpreter uses it too.
 #[inline(always)]
 pub(crate) fn list_item(list: &Value, index: i64) -> Result<Value, String> {
+    if let Value::Bytes(_) = list {
+        return bytes_get(list, index).map(Value::Int);
+    }
     let items = list.as_list();
     let i = in_list(index, items.len())?;
     Ok(items.get(i).expect("in_list checked the index"))
@@ -1503,10 +2099,13 @@ pub fn concat(a: &Value, b: &Value) -> Value {
     Value::Text(Text::concat(x, y))
 }
 
-/// `Op::CompareText`: whether `a rel b` holds on two texts. UTF-8 byte order is code
-/// point order. The typed interpreter uses it too.
+/// `Op::CompareText`: whether `a rel b` holds on two texts, or on two `Bytes`. UTF-8 byte
+/// order is code point order. The typed interpreter uses it too.
 pub(crate) fn compare_text(rel: Rel, a: &Value, b: &Value) -> bool {
-    let (x, y) = (a.as_text(), b.as_text());
+    let (x, y) = match (a, b) {
+        (Value::Bytes(x), Value::Bytes(y)) => (x.as_slice(), y.as_slice()),
+        _ => (a.as_text().as_bytes(), b.as_text().as_bytes()),
+    };
     match rel {
         Rel::Lt => x < y,
         Rel::Le => x <= y,
@@ -1532,7 +2131,7 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
     match (t, v) {
         (Ty::Error | Ty::Param(_), _) => true,
         (Ty::Unit, Value::Unit) | (Ty::Bool, Value::Bool(_)) | (Ty::Text, Value::Text(_)) => true,
-        (Ty::F64, Value::F64(_)) => true,
+        (Ty::Bytes, Value::Bytes(_)) | (Ty::F64, Value::F64(_)) => true,
         (Ty::Int(k), Value::Int(i)) => match k {
             IntKind::I64 | IntKind::U64 => true,
             IntKind::I32 => i32::try_from(*i).is_ok(),
@@ -3508,6 +4107,15 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let a = self.pop();
                 self.push(Value::Bool(compare(op, n, &a, &b)));
             }
+            Op::Bit(bit, k) => {
+                let b = self.pop();
+                let a = self.pop();
+                self.push(Value::Int(int_bit(bit, k, a.as_int(), b.as_int())?));
+            }
+            Op::BitNot(k) => {
+                let a = self.pop();
+                self.push(Value::Int(int_not(k, a.as_int())));
+            }
             Op::Eq | Op::Ne => {
                 let b = self.pop();
                 let a = self.pop();
@@ -3787,7 +4395,7 @@ mod tests {
             assert_eq!(row.params.len(), sig.params.len(), "{}", h.name);
             for (p, (name, t)) in row.params.iter().zip(&sig.params) {
                 let want = match declared_kind(t) {
-                    tir::Kind::Int(IntKind::I64) => vec![Param::I64],
+                    tir::Kind::Int(_) => vec![Param::I64],
                     tir::Kind::F64 => vec![Param::F64],
                     tir::Kind::Value => vec![Param::Read, Param::Take],
                     other => panic!("`{}` has a parameter of kind {other}", h.name),
@@ -3822,6 +4430,37 @@ mod tests {
         }
         let names: Vec<&str> = BUILTINS.iter().map(|r| r.name).collect();
         assert_eq!(names, declared, "the rows follow the prelude's order");
+    }
+
+    #[test]
+    fn each_number_row_runs_the_typed_built_in_of_its_name_with_its_kinds() {
+        let mut seen = 0;
+        for row in BUILTINS {
+            let Runs::Rust(Builtin::Number(b)) = row.runs else {
+                continue;
+            };
+            seen += 1;
+            assert_eq!(tir::Builtin::of(row.name), Some(b), "{}", row.name);
+            assert_eq!(b.name(), row.name);
+            assert_eq!(b.params().len(), row.params.len(), "{}", row.name);
+            assert!(b.params().iter().all(|k| matches!(k, tir::Kind::Int(_))));
+            assert_eq!(b.ret(), row.ret, "{}", row.name);
+            assert!(!row.fails, "{}", row.name);
+        }
+        assert_eq!(seen, 17);
+        for b in tir::Builtin::ALL {
+            if matches!(
+                b,
+                tir::Builtin::Convert { .. } | tir::Builtin::Wrapping { .. }
+            ) {
+                assert_eq!(
+                    Builtin::of(b.name()),
+                    Some(Builtin::Number(b)),
+                    "{}",
+                    b.name()
+                );
+            }
+        }
     }
 
     #[test]

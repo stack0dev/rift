@@ -36,6 +36,18 @@ effects { fs }
 extern function file_append(path: Text, content: Text) -> Result<Unit, Text>
 effects { fs }
 
+/// The contents of a file, as bytes.
+extern function file_read_bytes(path: Text) -> Result<Bytes, Text>
+effects { fs }
+
+/// Replace the contents of a file with bytes, or create it.
+extern function file_write_bytes(path: Text, content: Bytes) -> Result<Unit, Text>
+effects { fs }
+
+/// Add bytes to the end of a file, or create it.
+extern function file_append_bytes(path: Text, content: Bytes) -> Result<Unit, Text>
+effects { fs }
+
 /// Whether a file or directory exists at `path`.
 extern function file_exists(path: Text) -> Bool
 effects { fs }
@@ -110,6 +122,97 @@ extern function int_div_checked(a: I64, b: I64) -> Option<I64>
 
 /// `a % b`, or `None` when `b` is 0 or the result does not fit in I64.
 extern function int_rem_checked(a: I64, b: I64) -> Option<I64>
+
+/// The same number as an I64.
+extern function int_of_u8(value: U8) -> I64
+
+/// The same number as an I64.
+extern function int_of_i32(value: I32) -> I64
+
+/// The same number as an I64.
+extern function int_of_u32(value: U32) -> I64
+
+/// The low 8 bits of the integer, as a U8: `u8_wrap(257)` is 1 and `u8_wrap(-1)` is 255.
+extern function u8_wrap(value: I64) -> U8
+
+/// The low 32 bits of the integer, as an I32.
+extern function i32_wrap(value: I64) -> I32
+
+/// The low 32 bits of the integer, as a U32.
+extern function u32_wrap(value: I64) -> U32
+
+/// The same 64 bits as a U64: `u64_bits(-1)` is the largest U64.
+extern function u64_bits(value: I64) -> U64
+
+/// The same 64 bits as an I64: `int_bits` of the largest U64 is -1.
+extern function int_bits(value: U64) -> I64
+
+/// `a + b`, with the bits above 64 dropped.
+extern function int_add_wrapping(a: I64, b: I64) -> I64
+
+/// `a - b`, with the bits above 64 dropped.
+extern function int_sub_wrapping(a: I64, b: I64) -> I64
+
+/// `a * b`, with the bits above 64 dropped.
+extern function int_mul_wrapping(a: I64, b: I64) -> I64
+
+/// `a + b`, with the bits above 64 dropped.
+extern function u64_add_wrapping(a: U64, b: U64) -> U64
+
+/// `a - b`, with the bits above 64 dropped.
+extern function u64_sub_wrapping(a: U64, b: U64) -> U64
+
+/// `a * b`, with the bits above 64 dropped.
+extern function u64_mul_wrapping(a: U64, b: U64) -> U64
+
+/// `a + b`, with the bits above 32 dropped.
+extern function u32_add_wrapping(a: U32, b: U32) -> U32
+
+/// `a - b`, with the bits above 32 dropped.
+extern function u32_sub_wrapping(a: U32, b: U32) -> U32
+
+/// `a * b`, with the bits above 32 dropped.
+extern function u32_mul_wrapping(a: U32, b: U32) -> U32
+
+/// The same number as an I64, or `None` when it is above the largest I64.
+function int_of_u64(value: U64) -> Option<I64> {
+  if value > 9223372036854775807 {
+    return None
+  }
+  return Some(int_bits(value))
+}
+
+/// The same number as a U8, or `None` when it is outside 0 to 255.
+function u8_of_int(value: I64) -> Option<U8> {
+  if value < 0 || value > 255 {
+    return None
+  }
+  return Some(u8_wrap(value))
+}
+
+/// The same number as an I32, or `None` when it is outside the range of I32.
+function i32_of_int(value: I64) -> Option<I32> {
+  if value < -2147483648 || value > 2147483647 {
+    return None
+  }
+  return Some(i32_wrap(value))
+}
+
+/// The same number as a U32, or `None` when it is outside 0 to 4294967295.
+function u32_of_int(value: I64) -> Option<U32> {
+  if value < 0 || value > 4294967295 {
+    return None
+  }
+  return Some(u32_wrap(value))
+}
+
+/// The same number as a U64, or `None` when it is below 0.
+function u64_of_int(value: I64) -> Option<U64> {
+  if value < 0 {
+    return None
+  }
+  return Some(u64_bits(value))
+}
 
 /// Format an integer as decimal text.
 extern function text_of_int(value: I64) -> Text
@@ -226,7 +329,7 @@ extern function list_slice<T>(items: List<T>, start: I64, end: I64) -> List<T>
 extern function list_concat<T>(first: List<T>, second: List<T>) -> List<T>
 
 /// The elements in ascending order. `T` must be
-/// `Bool`, `Text`, a number type, or a nominal type over one of those.
+/// `Bool`, `Text`, `Bytes`, a number type, or a nominal type over one of those.
 extern function list_sort<T>(items: List<T>) -> List<T>
 
 /// The items in the ascending order of their keys: `keys[i]` is the key of `items[i]`.
@@ -286,6 +389,90 @@ extern function map_keys<K, V>(map: Map<K, V>) -> List<K>
 
 /// The values, in the order of their keys.
 extern function map_values<K, V>(map: Map<K, V>) -> List<V>
+
+/// No bytes.
+extern function bytes_empty() -> Bytes
+
+/// The number of bytes.
+extern function bytes_length(bytes: Bytes) -> I64
+
+/// The bytes with `byte` added at the end, in place when nothing else refers to them.
+extern function bytes_push(bytes: Bytes, byte: U8) -> Bytes
+
+/// The bytes of `first`, then the bytes of `second`. Adds to `first` in place when
+/// nothing else refers to it.
+extern function bytes_concat(first: Bytes, second: Bytes) -> Bytes
+
+/// The bytes from `start` up to, but not including, `end`.
+/// Requires 0 <= start <= end <= the length.
+extern function bytes_slice(bytes: Bytes, start: I64, end: I64) -> Bytes
+
+/// The bytes with the byte at `index` replaced by `byte`. `index` must be in the bytes.
+extern function bytes_set(bytes: Bytes, index: I64, byte: U8) -> Bytes
+
+/// The position of the first occurrence of `part` at or after `from`, or `None`.
+/// Requires 0 <= from <= the length.
+extern function bytes_find(bytes: Bytes, part: Bytes, from: I64) -> Option<I64>
+
+/// Whether the bytes begin with `prefix`.
+extern function bytes_starts_with(bytes: Bytes, prefix: Bytes) -> Bool
+
+/// The UTF-8 bytes of a text.
+extern function bytes_of_text(text: Text) -> Bytes
+
+/// The text these UTF-8 bytes encode, or `None` when they are not UTF-8.
+extern function text_of_bytes(bytes: Bytes) -> Option<Text>
+
+/// The text these UTF-8 bytes encode, with U+FFFD for each part that is not UTF-8.
+extern function text_of_bytes_lossy(bytes: Bytes) -> Text
+
+/// The bytes of a list.
+extern function bytes_of_list(items: List<U8>) -> Bytes
+
+/// Each byte, in order.
+extern function list_of_bytes(bytes: Bytes) -> List<U8>
+
+/// The bytes that two hexadecimal digits each write, or `None` for any other text.
+extern function bytes_of_hex(text: Text) -> Option<Bytes>
+
+/// Two lower-case hexadecimal digits for each byte.
+extern function hex_of_bytes(bytes: Bytes) -> Text
+
+/// The 2 bytes from `at`, least significant first, as an integer from 0 to 65535.
+extern function bytes_u16_le(bytes: Bytes, at: I64) -> I64
+
+/// The 2 bytes from `at`, most significant first, as an integer from 0 to 65535.
+extern function bytes_u16_be(bytes: Bytes, at: I64) -> I64
+
+/// The 4 bytes from `at`, least significant first.
+extern function bytes_u32_le(bytes: Bytes, at: I64) -> U32
+
+/// The 4 bytes from `at`, most significant first.
+extern function bytes_u32_be(bytes: Bytes, at: I64) -> U32
+
+/// The 8 bytes from `at`, least significant first.
+extern function bytes_u64_le(bytes: Bytes, at: I64) -> U64
+
+/// The 8 bytes from `at`, most significant first.
+extern function bytes_u64_be(bytes: Bytes, at: I64) -> U64
+
+/// The bytes with the 2 bytes of `value`, from 0 to 65535, added, least significant first.
+extern function bytes_push_u16_le(bytes: Bytes, value: I64) -> Bytes
+
+/// The bytes with the 2 bytes of `value`, from 0 to 65535, added, most significant first.
+extern function bytes_push_u16_be(bytes: Bytes, value: I64) -> Bytes
+
+/// The bytes with the 4 bytes of `value` added, least significant first.
+extern function bytes_push_u32_le(bytes: Bytes, value: U32) -> Bytes
+
+/// The bytes with the 4 bytes of `value` added, most significant first.
+extern function bytes_push_u32_be(bytes: Bytes, value: U32) -> Bytes
+
+/// The bytes with the 8 bytes of `value` added, least significant first.
+extern function bytes_push_u64_le(bytes: Bytes, value: U64) -> Bytes
+
+/// The bytes with the 8 bytes of `value` added, most significant first.
+extern function bytes_push_u64_be(bytes: Bytes, value: U64) -> Bytes
 
 /// A JSON value. `json_parse` reads an integer without a fraction or exponent that
 /// fits in I64 as `Int`, and other numbers as `Float`.

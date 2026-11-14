@@ -41,8 +41,17 @@ impl IntKind {
         }
     }
 
-    fn signed(self) -> bool {
+    pub fn signed(self) -> bool {
         matches!(self, IntKind::I32 | IntKind::I64)
+    }
+
+    /// The width in bits.
+    pub fn bits(self) -> u32 {
+        match self {
+            IntKind::U8 => 8,
+            IntKind::I32 | IntKind::U32 => 32,
+            IntKind::I64 | IntKind::U64 => 64,
+        }
     }
 
     /// The largest literal that fits.
@@ -62,6 +71,8 @@ pub enum Ty {
     Unit,
     Bool,
     Text,
+    /// A sequence of bytes that cannot change, as `Text` cannot.
+    Bytes,
     F64,
     Int(IntKind),
     Named(SymbolId, Vec<Ty>),
@@ -98,9 +109,14 @@ impl Ty {
             Ty::Option(t) | Ty::List(t) | Ty::Task(t) | Ty::Channel(t) => t.deeper_than(inner),
             Ty::Result(a, b) | Ty::Map(a, b) => a.deeper_than(inner) || b.deeper_than(inner),
             Ty::Fn(f) => f.params.iter().any(|t| t.deeper_than(inner)) || f.ret.deeper_than(inner),
-            Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => {
-                false
-            }
+            Ty::Unit
+            | Ty::Bool
+            | Ty::Text
+            | Ty::Bytes
+            | Ty::F64
+            | Ty::Int(_)
+            | Ty::Param(_)
+            | Ty::Error => false,
         }
     }
 }
@@ -452,9 +468,9 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
-const BUILTIN_TYPES: [&str; 15] = [
-    "Unit", "Bool", "Text", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result", "List",
-    "Map", "Task", "Channel",
+const BUILTIN_TYPES: [&str; 16] = [
+    "Unit", "Bool", "Text", "Bytes", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result",
+    "List", "Map", "Task", "Channel",
 ];
 
 /// Whether `t` can be a map key as far as the type alone shows. A nominal type is
@@ -462,7 +478,7 @@ const BUILTIN_TYPES: [&str; 15] = [
 fn may_be_key(t: &Ty) -> bool {
     matches!(
         t,
-        Ty::Bool | Ty::Text | Ty::Int(_) | Ty::Named(..) | Ty::Param(_) | Ty::Error
+        Ty::Bool | Ty::Text | Ty::Bytes | Ty::Int(_) | Ty::Named(..) | Ty::Param(_) | Ty::Error
     )
 }
 
@@ -481,7 +497,7 @@ const DEF_COMPLEX_MSG: &str = "this function's `match` statements are together t
 /// What a prelude function needs of its first type argument.
 #[derive(Clone, Copy)]
 enum Bound {
-    /// A map key: `Bool`, `Text`, an integer, or a nominal type over one (TYP013).
+    /// A map key: `Bool`, `Text`, `Bytes`, an integer, or a nominal type over one (TYP013).
     Key,
     /// An order: `Bool`, `Text`, a number, or a nominal type over one (TYP014).
     Ordered,
@@ -505,7 +521,7 @@ fn bound_of(name: &str) -> Option<(usize, Bound)> {
 fn not_a_key(span: Span) -> Diag {
     Diag::error(
         "TYP013",
-        "a map key must be `Bool`, `Text`, an integer type, or a nominal type over one of those",
+        "a map key must be `Bool`, `Text`, `Bytes`, an integer type, or a nominal type over one of those",
         span,
     )
 }
@@ -519,7 +535,14 @@ pub fn holds_task(t: &Ty) -> bool {
         Ty::Option(t) | Ty::List(t) => holds_task(t),
         Ty::Result(a, b) | Ty::Map(a, b) => holds_task(a) || holds_task(b),
         Ty::Fn(f) => f.params.iter().any(holds_task) || holds_task(&f.ret),
-        Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => false,
+        Ty::Unit
+        | Ty::Bool
+        | Ty::Text
+        | Ty::Bytes
+        | Ty::F64
+        | Ty::Int(_)
+        | Ty::Param(_)
+        | Ty::Error => false,
     }
 }
 
@@ -552,7 +575,14 @@ fn holds_channel(t: &Ty) -> bool {
         Ty::Named(_, args) => args.iter().any(holds_channel),
         Ty::Result(a, b) | Ty::Map(a, b) => holds_channel(a) || holds_channel(b),
         Ty::Fn(f) => f.params.iter().any(holds_channel) || holds_channel(&f.ret),
-        Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) | Ty::Param(_) | Ty::Error => false,
+        Ty::Unit
+        | Ty::Bool
+        | Ty::Text
+        | Ty::Bytes
+        | Ty::F64
+        | Ty::Int(_)
+        | Ty::Param(_)
+        | Ty::Error => false,
     }
 }
 
@@ -868,6 +898,7 @@ impl<'a> Resolver<'a> {
                 "Unit" => Some((Ty::Unit, 0)),
                 "Bool" => Some((Ty::Bool, 0)),
                 "Text" => Some((Ty::Text, 0)),
+                "Bytes" => Some((Ty::Bytes, 0)),
                 "F64" => Some((Ty::F64, 0)),
                 "I32" => Some((Ty::Int(IntKind::I32), 0)),
                 "I64" => Some((Ty::Int(IntKind::I64), 0)),
@@ -1791,6 +1822,7 @@ impl<'a> BodyCk<'a> {
             Ty::Unit => "Unit".into(),
             Ty::Bool => "Bool".into(),
             Ty::Text => "Text".into(),
+            Ty::Bytes => "Bytes".into(),
             Ty::F64 => "F64".into(),
             Ty::Int(k) => k.name().into(),
             Ty::Named(id, args) => {
@@ -2127,7 +2159,7 @@ impl<'a> BodyCk<'a> {
     fn comparable_within(&mut self, t: &Ty, seen: &mut Vec<SymbolId>) -> bool {
         match t {
             // An error is already reported; do not add a second one.
-            Ty::Error | Ty::Unit | Ty::Bool | Ty::Text | Ty::F64 | Ty::Int(_) => true,
+            Ty::Error | Ty::Unit | Ty::Bool | Ty::Text | Ty::Bytes | Ty::F64 | Ty::Int(_) => true,
             Ty::List(t) | Ty::Map(_, t) => self.comparable_within(t, seen),
             Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
                 Some(Iface::Nominal { inner }) => {
@@ -2143,7 +2175,7 @@ impl<'a> BodyCk<'a> {
     /// Whether `t` can be a map key. `seen` holds the nominal types already unwrapped.
     fn is_key(&mut self, t: &Ty, seen: &mut Vec<SymbolId>) -> bool {
         match t {
-            Ty::Error | Ty::Bool | Ty::Text | Ty::Int(_) => true,
+            Ty::Error | Ty::Bool | Ty::Text | Ty::Bytes | Ty::Int(_) => true,
             Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
                 Some(Iface::Nominal { inner }) => {
                     seen.push(*id);
@@ -2170,7 +2202,7 @@ impl<'a> BodyCk<'a> {
             Bound::Ordered => Diag::error(
                 "TYP014",
                 format!(
-                    "`{}` has no order; this needs `Bool`, `Text`, a number type, or a nominal type over one of those",
+                    "`{}` has no order; this needs `Bool`, `Text`, `Bytes`, a number type, or a nominal type over one of those",
                     self.show(t)
                 ),
                 span,
@@ -2197,7 +2229,7 @@ impl<'a> BodyCk<'a> {
     /// unwrapped.
     fn is_ordered(&mut self, t: &Ty, seen: &mut Vec<SymbolId>) -> bool {
         match t {
-            Ty::Error | Ty::Bool | Ty::Text | Ty::Int(_) | Ty::F64 => true,
+            Ty::Error | Ty::Bool | Ty::Text | Ty::Bytes | Ty::Int(_) | Ty::F64 => true,
             Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
                 Some(Iface::Nominal { inner }) => {
                     seen.push(*id);
@@ -2351,6 +2383,17 @@ impl<'a> BodyCk<'a> {
                 self.expect_expr(*x, &Ty::Bool);
                 Ty::Bool
             }
+            ExprKind::Unary(UnOp::BitNot, x) => {
+                let t = self.expr(*x, expected.filter(|t| matches!(t, Ty::Int(_))));
+                match &t {
+                    Ty::Error | Ty::Int(_) => t,
+                    _ => {
+                        let msg = format!("`~` needs an integer; found `{}`", self.show(&t));
+                        self.err(Diag::error("TYP008", msg, e.span));
+                        Ty::Error
+                    }
+                }
+            }
             ExprKind::Binary(op, l, r) => self.binary(e.span, *op, *l, *r, expected),
             ExprKind::List(items) => self.list_lit(e.span, items, expected),
             ExprKind::Index(base, index) => {
@@ -2358,10 +2401,11 @@ impl<'a> BodyCk<'a> {
                 self.expect_expr(*index, &Ty::Int(IntKind::I64));
                 match bt {
                     Ty::List(t) => *t,
+                    Ty::Bytes => Ty::Int(IntKind::U8),
                     Ty::Error => Ty::Error,
                     other => {
                         let msg = format!(
-                            "`[...]` reads an element of a `List`; this is a `{}`",
+                            "`[...]` reads an element of a `List` or a byte of `Bytes`; this is a `{}`",
                             self.show(&other)
                         );
                         self.err(Diag::error("TYP008", msg, self.ex(*base).span));
@@ -3430,9 +3474,9 @@ impl<'a> BodyCk<'a> {
                 if lt == Ty::Error || rt == Ty::Error {
                     return Ty::Bool;
                 }
-                if !(lt.is_numeric() || lt == Ty::Text) || lt != rt {
+                if !(lt.is_numeric() || lt == Ty::Text || lt == Ty::Bytes) || lt != rt {
                     let msg = format!(
-                        "`{sym}` needs two numbers of the same type or two texts; found `{}` and `{}`",
+                        "`{sym}` needs two numbers of the same type, two texts, or two `Bytes`; found `{}` and `{}`",
                         self.show(&lt),
                         self.show(&rt)
                     );
@@ -3444,6 +3488,38 @@ impl<'a> BodyCk<'a> {
                 self.expect_expr(l, &Ty::Bool);
                 self.expect_expr(r, &Ty::Bool);
                 Ty::Bool
+            }
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                let exp = expected.filter(|t| matches!(t, Ty::Int(_)));
+                let (lt, rt) = self.operands(l, r, exp);
+                if lt == Ty::Error || rt == Ty::Error {
+                    return Ty::Error;
+                }
+                if !matches!(lt, Ty::Int(_)) || lt != rt {
+                    let msg = format!(
+                        "`{sym}` needs two integers of the same type; found `{}` and `{}`",
+                        self.show(&lt),
+                        self.show(&rt)
+                    );
+                    self.err(
+                        Diag::error("TYP008", msg, span).note("Rift has no implicit conversions"),
+                    );
+                    return Ty::Error;
+                }
+                lt
+            }
+            BinOp::Shl | BinOp::Shr => {
+                let exp = expected.filter(|t| matches!(t, Ty::Int(_)));
+                let lt = self.expr(l, exp);
+                self.expect_expr(r, &Ty::Int(IntKind::I64));
+                match lt {
+                    Ty::Error | Ty::Int(_) => lt,
+                    _ => {
+                        let msg = format!("`{sym}` shifts an integer; found `{}`", self.show(&lt));
+                        self.err(Diag::error("TYP008", msg, span));
+                        Ty::Error
+                    }
+                }
             }
         }
     }

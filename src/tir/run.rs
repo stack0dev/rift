@@ -48,7 +48,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use super::{Builtin, Const, End, Func, Kind, Op, Part, Qualified, Start, Target, Unit, Val};
 use crate::check::{IntKind, SymbolId, Ty};
-use crate::compile::{Arith, Num, Rel};
+use crate::compile::{Arith, BitOp, Num, Rel};
 use crate::span::Span;
 use crate::store::Workspace;
 use crate::tasks::{Effects, Job, JobCode, Tried};
@@ -366,6 +366,18 @@ enum Ins {
         d: u32,
         a: u32,
     },
+    IntBit {
+        kind: IntKind,
+        op: BitOp,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    IntNot {
+        kind: IntKind,
+        d: u32,
+        a: u32,
+    },
     F64Arith {
         op: Arith,
         d: u32,
@@ -391,6 +403,8 @@ enum Ins {
         builtin: Builtin,
         d: u32,
         a: u32,
+        /// The second argument, of a built-in with two; else unused.
+        b: u32,
     },
     Step,
     Check {
@@ -437,6 +451,11 @@ enum Ins {
     ListGet {
         d: u32,
         list: u32,
+        index: u32,
+    },
+    BytesGet {
+        d: u32,
+        bytes: u32,
         index: u32,
     },
     ListSet {
@@ -1370,6 +1389,18 @@ fn translate<'f>(
                     d: word_of(d()),
                     a: word_of(*a),
                 },
+                Op::IntBit { kind, op, a, b } => Ins::IntBit {
+                    kind: *kind,
+                    op: *op,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::IntNot { kind, a } => Ins::IntNot {
+                    kind: *kind,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                },
                 Op::F64Arith { op, a, b } => Ins::F64Arith {
                     op: *op,
                     d: word_of(d()),
@@ -1395,6 +1426,7 @@ fn translate<'f>(
                     builtin: *builtin,
                     d: word_of(d()),
                     a: word_of(args[0]),
+                    b: args.get(1).map_or(0, |b| word_of(*b)),
                 },
                 Op::Step => Ins::Step,
                 Op::Enter => Ins::Enter,
@@ -1496,6 +1528,11 @@ fn translate<'f>(
                 Op::ListGet { list, index } => Ins::ListGet {
                     d: word_of(d()),
                     list: owned_of(*list),
+                    index: word_of(*index),
+                },
+                Op::BytesGet { bytes, index } => Ins::BytesGet {
+                    d: word_of(d()),
+                    bytes: owned_of(*bytes),
                     index: word_of(*index),
                 },
                 Op::ListSet { list, index, value } => Ins::ListSet {
@@ -2125,6 +2162,13 @@ fn run_until_error<'w>(
                 };
                 w[d as usize] = check!(r) as u64;
             }
+            Ins::IntBit { kind, op, d, a, b } => {
+                let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
+                w[d as usize] = check!(vm::int_bit(op, kind, x, y)) as u64;
+            }
+            Ins::IntNot { kind, d, a } => {
+                w[d as usize] = vm::int_not(kind, w[a as usize] as i64) as u64;
+            }
             Ins::F64Arith { op, d, a, b } => {
                 w[d as usize] = vm::f64_arith(op, f(w[a as usize]), f(w[b as usize])).to_bits();
             }
@@ -2133,9 +2177,14 @@ fn run_until_error<'w>(
                 w[d as usize] = holds(kind, rel, w[a as usize], w[b as usize]) as u64;
             }
             Ins::Not { d, a } => w[d as usize] = (w[a as usize] == 0) as u64,
-            Ins::Builtin { builtin, d, a } => {
-                let arg = value(builtin.param(), w[a as usize]);
-                w[d as usize] = word(&check!(vm::number_builtin(builtin, &arg)));
+            Ins::Builtin { builtin, d, a, b } => {
+                let params = builtin.params();
+                let x = value(params[0], w[a as usize]);
+                let r = match params.get(1) {
+                    Some(&k) => vm::number_builtin(builtin, &[&x, &value(k, w[b as usize])]),
+                    None => vm::number_builtin(builtin, &[&x]),
+                };
+                w[d as usize] = word(&check!(r));
             }
             Ins::Step => step!(),
             Ins::Check { cond, message } => {
@@ -2400,6 +2449,11 @@ fn run_until_error<'w>(
                 let i = w[index as usize] as i64;
                 let item = check!(vm::list_item(&read!(list), i));
                 st.words[wb + d as usize] = word(&item);
+            }
+            Ins::BytesGet { d, bytes, index } => {
+                let i = w[index as usize] as i64;
+                let byte = check!(vm::bytes_get(&read!(bytes), i));
+                st.words[wb + d as usize] = byte as u64;
             }
             Ins::ListSet {
                 kind,

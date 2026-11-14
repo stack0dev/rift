@@ -286,6 +286,8 @@ pub enum ExprKind {
 pub enum UnOp {
     Neg,
     Not,
+    /// `~x`: every bit of an integer flipped.
+    BitNot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +305,13 @@ pub enum BinOp {
     Mul,
     Div,
     Rem,
+    /// `&`, `|`, and `^` on two integers of one type.
+    BitAnd,
+    BitOr,
+    BitXor,
+    /// `<<` and `>>`: an integer of any type shifted by an `I64` count.
+    Shl,
+    Shr,
 }
 
 impl BinOp {
@@ -321,7 +330,28 @@ impl BinOp {
             BinOp::Mul => "*",
             BinOp::Div => "/",
             BinOp::Rem => "%",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Shl => "<<",
+            BinOp::Shr => ">>",
         }
+    }
+
+    /// `&`, `|`, `^`, `<<`, and `>>`.
+    pub fn is_bit(self) -> bool {
+        matches!(
+            self,
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+        )
+    }
+
+    /// `+`, `-`, `*`, `/`, and `%`.
+    pub fn is_arith(self) -> bool {
+        matches!(
+            self,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+        )
     }
 }
 

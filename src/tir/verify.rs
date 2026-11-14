@@ -719,6 +719,19 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*b, Kind::Int(*k))?;
             Some(Kind::Int(*k))
         }
+        Op::IntBit { kind: k, op, a, b } => {
+            expect(*a, Kind::Int(*k))?;
+            let count = match op {
+                crate::compile::BitOp::Shl | crate::compile::BitOp::Shr => IntKind::I64,
+                _ => *k,
+            };
+            expect(*b, Kind::Int(count))?;
+            Some(Kind::Int(*k))
+        }
+        Op::IntNot { kind: k, a } => {
+            expect(*a, Kind::Int(*k))?;
+            Some(Kind::Int(*k))
+        }
         Op::IntNeg { kind: k, a } => {
             if !matches!(k, IntKind::I32 | IntKind::I64) {
                 return Err(format!("negation of {}, which has no sign", k.name()));
@@ -839,6 +852,11 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*list, Kind::Value)?;
             expect(*index, Kind::Int(IntKind::I64))?;
             Some(Kind::Value)
+        }
+        Op::BytesGet { bytes, index } => {
+            expect(*bytes, Kind::Value)?;
+            expect(*index, Kind::Int(IntKind::I64))?;
+            Some(Kind::Int(IntKind::U8))
         }
         Op::ListLen { list } => {
             expect(*list, Kind::Value)?;
@@ -1003,14 +1021,19 @@ fn check_builtin(
     args: &[Val],
     expect: &dyn Fn(Val, Kind) -> Result<(), String>,
 ) -> Result<(), String> {
-    match args {
-        [a] => expect(*a, builtin.param()),
-        _ => Err(format!(
-            "`{}` takes one argument, not {}",
+    let params = builtin.params();
+    if args.len() != params.len() {
+        return Err(format!(
+            "`{}` takes {} arguments, not {}",
             builtin.name(),
+            params.len(),
             args.len()
-        )),
+        ));
     }
+    for (a, k) in args.iter().zip(params) {
+        expect(*a, *k)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

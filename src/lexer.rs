@@ -109,8 +109,14 @@ pub enum Tok {
     Bang,
     /// `?`: the value of an `Ok` or `Some`, or return the `Err` or `None`.
     Question,
-    /// `|`: between the alternatives of a pattern.
+    /// `|`: between the alternatives of a pattern, and bitwise or in an expression.
     Pipe,
+    /// `&`: bitwise and.
+    Amp,
+    /// `^`: bitwise exclusive or.
+    Caret,
+    /// `~`: every bit flipped.
+    Tilde,
     Eof,
 }
 
@@ -238,6 +244,9 @@ fn lex_inner(text: &str, mut comments: Option<&mut Vec<Span>>) -> (Vec<Token>, V
                 b'>' if next_is(b'=') => (Tok::Ge, 2),
                 b'>' => (Tok::Gt, 1),
                 b'&' if next_is(b'&') => (Tok::AndAnd, 2),
+                b'&' => (Tok::Amp, 1),
+                b'^' => (Tok::Caret, 1),
+                b'~' => (Tok::Tilde, 1),
                 b'|' if next_is(b'|') => (Tok::OrOr, 2),
                 b'|' => (Tok::Pipe, 1),
                 b'?' => (Tok::Question, 1),
@@ -299,15 +308,32 @@ impl Hasher for Fnv {
     }
 }
 
-/// Hashes the meaning of a token sequence. Whitespace and comments do not change it.
+/// Hashes the meaning of a token sequence. Whitespace and comments do not change it,
+/// except between two `<` or two `>`: `>>` is a shift and `> >` is not.
 pub fn hash_tokens(text: &str, toks: &[Token]) -> u64 {
     let mut h = Fnv::new();
+    let mut prev: Option<&Token> = None;
     for t in toks {
         t.tok.hash(&mut h);
         if matches!(t.tok, Tok::Ident | Tok::Int | Tok::Float | Tok::Text) {
             h.write(&text.as_bytes()[t.span.start as usize..t.span.end as usize]);
         }
+        if prev.is_some_and(|p| apart(p, t)) {
+            h.write_u8(0xfe);
+        }
         h.write_u8(0xff);
+        prev = Some(t);
     }
     h.finish()
+}
+
+/// Whether `a` and `b` touch: no space or line break between them.
+pub fn touching(a: &Token, b: &Token) -> bool {
+    a.span.end == b.span.start
+}
+
+/// Whether `b` follows `a` as two `<` or two `>` with space between them, which `<<` and
+/// `>>` are not.
+pub fn apart(a: &Token, b: &Token) -> bool {
+    a.tok == b.tok && matches!(a.tok, Tok::Lt | Tok::Gt) && !touching(a, b)
 }

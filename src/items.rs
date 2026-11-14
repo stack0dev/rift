@@ -41,6 +41,9 @@ pub enum Kind {
     Bools = 3,
     /// Only `EMPTY` has this kind. It has no elements and no allocation.
     Empty = 4,
+    /// The bytes of a `Bytes`, one each. A list never has this kind (`Kind::of` never
+    /// gives it); only `Bytes` makes it.
+    Bytes = 5,
 }
 
 impl Kind {
@@ -51,6 +54,7 @@ impl Kind {
             Kind::Ints => std::mem::size_of::<i64>(),
             Kind::F64s => std::mem::size_of::<f64>(),
             Kind::Bools => std::mem::size_of::<bool>(),
+            Kind::Bytes => std::mem::size_of::<u8>(),
             Kind::Empty => 0,
         }
     }
@@ -139,6 +143,7 @@ pub enum View<'a> {
     Ints(&'a [i64]),
     F64s(&'a [f64]),
     Bools(&'a [bool]),
+    Bytes(&'a [u8]),
 }
 
 /// The elements, to change in place.
@@ -148,6 +153,7 @@ pub enum ViewMut<'a> {
     Ints(&'a mut [i64]),
     F64s(&'a mut [f64]),
     Bools(&'a mut [bool]),
+    Bytes(&'a mut [u8]),
 }
 
 impl Items {
@@ -263,6 +269,7 @@ impl Items {
                 Kind::Ints => View::Ints(std::slice::from_raw_parts(data.cast(), len)),
                 Kind::F64s => View::F64s(std::slice::from_raw_parts(data.cast(), len)),
                 Kind::Bools => View::Bools(std::slice::from_raw_parts(data.cast(), len)),
+                Kind::Bytes => View::Bytes(std::slice::from_raw_parts(data, len)),
                 Kind::Empty => unreachable!(),
             }
         }
@@ -284,6 +291,7 @@ impl Items {
                 Kind::Ints => ViewMut::Ints(std::slice::from_raw_parts_mut(data.cast(), len)),
                 Kind::F64s => ViewMut::F64s(std::slice::from_raw_parts_mut(data.cast(), len)),
                 Kind::Bools => ViewMut::Bools(std::slice::from_raw_parts_mut(data.cast(), len)),
+                Kind::Bytes => ViewMut::Bytes(std::slice::from_raw_parts_mut(data, len)),
                 Kind::Empty => unreachable!(),
             }
         }
@@ -348,6 +356,7 @@ impl Items {
             View::Ints(v) => v.get(i).map(|&n| Value::Int(n)),
             View::F64s(v) => v.get(i).map(|&f| Value::F64(f)),
             View::Bools(v) => v.get(i).map(|&b| Value::Bool(b)),
+            View::Bytes(v) => v.get(i).map(|&b| Value::Int(b as i64)),
         }
     }
 
@@ -358,6 +367,7 @@ impl Items {
             View::Ints(v) => IterKind::Ints(v.iter()),
             View::F64s(v) => IterKind::F64s(v.iter()),
             View::Bools(v) => IterKind::Bools(v.iter()),
+            View::Bytes(v) => IterKind::Bytes(v.iter()),
         })
     }
 
@@ -520,6 +530,7 @@ impl Items {
             View::Ints(s) => Value::Int(s[i]),
             View::F64s(s) => Value::F64(s[i]),
             View::Bools(s) => Value::Bool(s[i]),
+            View::Bytes(s) => Value::Int(s[i] as i64),
         }
     }
 
@@ -562,6 +573,7 @@ impl Items {
                 Kind::Ints => Value::Int(at.cast::<i64>().read()),
                 Kind::F64s => Value::F64(at.cast::<f64>().read()),
                 Kind::Bools => Value::Bool(at.cast::<bool>().read()),
+                Kind::Bytes => Value::Int(at.read() as i64),
                 Kind::Empty => unreachable!(),
             };
             ptr::copy(at.add(size), at, (len - i - 1) * size);
@@ -630,6 +642,7 @@ impl Items {
             ViewMut::Ints(s) => s.reverse(),
             ViewMut::F64s(s) => s.reverse(),
             ViewMut::Bools(s) => s.reverse(),
+            ViewMut::Bytes(s) => s.reverse(),
         }
     }
 
@@ -719,6 +732,142 @@ impl Items {
         // SAFETY: the handle is unique and every one of the `len` slots was written.
         unsafe { fresh.set_len(len) };
         Some(fresh)
+    }
+}
+
+/// A `Bytes` value: a sequence of bytes in an allocation of kind `Kind::Bytes`, laid out
+/// as a list's (`value::layout::LIST_*`), or `EMPTY`. Like a list, it cannot change once
+/// built, but the one handle of an allocation changes it in place, so a loop that appends
+/// to a buffer does not copy it each time. Machine code reads its length and its bytes at
+/// the list offsets.
+#[derive(Clone, Default, PartialEq)]
+pub struct Bytes(Items);
+
+impl Bytes {
+    /// No bytes. It makes no allocation.
+    pub const fn new() -> Bytes {
+        Bytes(Items::new())
+    }
+
+    /// No bytes yet, with room for `cap`.
+    pub fn with_capacity(cap: usize) -> Bytes {
+        if cap == 0 {
+            return Bytes::new();
+        }
+        Bytes(Items::allocate(Kind::Bytes, cap))
+    }
+
+    /// A copy of `bytes`, in one allocation.
+    pub fn from_slice(bytes: &[u8]) -> Bytes {
+        Bytes(Items::from_words(Kind::Bytes, bytes))
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        match self.0.view() {
+            View::Bytes(b) => b,
+            View::Values([]) => &[],
+            _ => unreachable!("a `Bytes` has kind `Bytes` or `Empty`"),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The bytes to change in place, after `reserve` made this the only handle.
+    fn unique_mut(&mut self) -> &mut [u8] {
+        debug_assert!(self.0.is_unique());
+        // SAFETY: the caller made the handle unique.
+        match unsafe { self.0.unique_view_mut() } {
+            ViewMut::Bytes(b) => b,
+            _ => unreachable!("a `Bytes` with an allocation has kind `Bytes`"),
+        }
+    }
+
+    /// Makes this the only handle of an allocation with room for `extra` more bytes.
+    fn reserve(&mut self, extra: usize) {
+        if self.0.kind() == Kind::Empty {
+            self.0 = Items::allocate(Kind::Bytes, extra.max(MIN_CAP));
+        } else {
+            self.0.reserve(extra);
+        }
+    }
+
+    /// Adds `byte` at the end.
+    pub fn push(&mut self, byte: u8) {
+        self.extend_from_slice(&[byte]);
+    }
+
+    /// Adds `bytes` at the end. When this is the only handle, the bytes go into its own
+    /// allocation, which grows by doubling.
+    pub fn extend_from_slice(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.reserve(bytes.len());
+        let len = self.0.len();
+        // SAFETY: `reserve` made the handle unique with room for `bytes.len()` more bytes
+        // after the first `len`; `bytes` cannot be inside this allocation, which no other
+        // handle reads. The length counts the bytes after they are written.
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), self.0.data().add(len), bytes.len());
+            self.0.set_len(len + bytes.len());
+        }
+    }
+
+    /// Adds the bytes of `other` at the end; with no bytes of its own, it becomes another
+    /// handle of `other`. `other` may be this same allocation.
+    pub fn extend(&mut self, other: &Bytes) {
+        if self.is_empty() {
+            *self = other.clone();
+            return;
+        }
+        // When both are one allocation it has two handles, so `extend_from_slice` copies
+        // this one into a new allocation before it writes, and `other` keeps the old.
+        self.extend_from_slice(other.as_slice());
+    }
+
+    /// Replaces the byte at `i`, which is below the length.
+    pub fn set(&mut self, i: usize, byte: u8) {
+        let len = self.len();
+        assert!(i < len, "set at {i} in bytes of length {len}");
+        self.0.reserve(0);
+        self.unique_mut()[i] = byte;
+    }
+
+    /// A new `Bytes` of the bytes from `start` up to `end`, which are in order and at most
+    /// the length. It copies them.
+    pub fn slice(&self, start: usize, end: usize) -> Bytes {
+        Bytes(self.0.slice(start, end))
+    }
+
+    /// The address of the allocation, to check that a value changed in place.
+    pub fn as_ptr(&self) -> *const u8 {
+        self.0.as_ptr()
+    }
+
+    /// The reference count, or 1 for the empty value without an allocation. Another
+    /// thread can change it right after the load.
+    pub fn count(&self) -> usize {
+        if self.0.kind() == Kind::Empty {
+            return 1;
+        }
+        self.0.head().count.load(Ordering::Relaxed)
+    }
+
+    /// The capacity, for tests that check growth.
+    pub fn capacity(&self) -> usize {
+        self.0.cap()
+    }
+}
+
+impl std::fmt::Debug for Bytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Bytes").field(&self.as_slice()).finish()
     }
 }
 
@@ -908,6 +1057,7 @@ impl PartialEq for Items {
             (View::Ints(a), View::Ints(b)) => a == b,
             (View::F64s(a), View::F64s(b)) => a == b,
             (View::Bools(a), View::Bools(b)) => a == b,
+            (View::Bytes(a), View::Bytes(b)) => a == b,
             _ => self.len() == other.len() && self.iter().zip(other.iter()).all(|(a, b)| a == b),
         }
     }
@@ -934,6 +1084,7 @@ enum IterKind<'a> {
     Ints(std::slice::Iter<'a, i64>),
     F64s(std::slice::Iter<'a, f64>),
     Bools(std::slice::Iter<'a, bool>),
+    Bytes(std::slice::Iter<'a, u8>),
 }
 
 impl Iterator for Iter<'_> {
@@ -946,6 +1097,7 @@ impl Iterator for Iter<'_> {
             IterKind::Ints(i) => i.next().map(|&n| Value::Int(n)),
             IterKind::F64s(i) => i.next().map(|&f| Value::F64(f)),
             IterKind::Bools(i) => i.next().map(|&b| Value::Bool(b)),
+            IterKind::Bytes(i) => i.next().map(|&b| Value::Int(b as i64)),
         }
     }
 
@@ -962,6 +1114,7 @@ impl DoubleEndedIterator for Iter<'_> {
             IterKind::Ints(i) => i.next_back().map(|&n| Value::Int(n)),
             IterKind::F64s(i) => i.next_back().map(|&f| Value::F64(f)),
             IterKind::Bools(i) => i.next_back().map(|&b| Value::Bool(b)),
+            IterKind::Bytes(i) => i.next_back().map(|&b| Value::Int(b as i64)),
         }
     }
 }
@@ -973,13 +1126,14 @@ impl ExactSizeIterator for Iter<'_> {
             IterKind::Ints(i) => i.len(),
             IterKind::F64s(i) => i.len(),
             IterKind::Bools(i) => i.len(),
+            IterKind::Bytes(i) => i.len(),
         }
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{DATA, Items, Kind};
+    use super::{Bytes, DATA, Items, Kind};
     use crate::value::Value;
     use std::cell::Cell;
 
@@ -1193,6 +1347,7 @@ pub(crate) mod tests {
         assert_eq!(Kind::F64s as u8, layout::KIND_F64S);
         assert_eq!(Kind::Bools as u8, layout::KIND_BOOLS);
         assert_eq!(Kind::Empty as u8, layout::KIND_EMPTY);
+        assert_eq!(Kind::Bytes as u8, layout::KIND_BYTES);
         assert_eq!(std::mem::offset_of!(super::Head, count), layout::LIST_COUNT);
         assert_eq!(std::mem::offset_of!(super::Head, len), layout::LIST_LEN);
         assert_eq!(std::mem::offset_of!(super::Head, cap), layout::LIST_CAP);
@@ -1443,6 +1598,95 @@ pub(crate) mod tests {
             v = Value::List(Items::from(vec![v, Value::Int(i)]));
         }
         drop(v);
+    }
+
+    /// Every operation of `Bytes`, against a `Vec<u8>`, with copies kept and dropped
+    /// along the way: a value that another handle shares is copied before it changes, and
+    /// one with one handle changes in place. Miri runs this.
+    #[test]
+    fn every_operation_on_bytes_matches_a_vec_of_bytes() {
+        let mut rng = Rng(11);
+        let steps = if cfg!(miri) { 300 } else { 5000 };
+        let mut b = Bytes::new();
+        let mut model: Vec<u8> = Vec::new();
+        let mut kept: Vec<(Bytes, Vec<u8>)> = Vec::new();
+        for _ in 0..steps {
+            match rng.below(8) {
+                0 | 1 => {
+                    let x = rng.below(256) as u8;
+                    let before = b.as_ptr();
+                    let unique = b.count() == 1 && !b.is_empty() && b.len() < b.capacity();
+                    b.push(x);
+                    model.push(x);
+                    if unique {
+                        assert_eq!(b.as_ptr(), before, "a push with room stays in place");
+                    }
+                }
+                2 => {
+                    let n = rng.below(20);
+                    let part: Vec<u8> = (0..n).map(|_| rng.below(256) as u8).collect();
+                    b.extend_from_slice(&part);
+                    model.extend_from_slice(&part);
+                }
+                3 => {
+                    let other = b.clone();
+                    b.extend(&other);
+                    let copy = model.clone();
+                    model.extend_from_slice(&copy);
+                    if model.len() > 4000 {
+                        b = b.slice(0, 100.min(b.len()));
+                        model.truncate(100);
+                    }
+                }
+                4 if !model.is_empty() => {
+                    let i = rng.below(model.len());
+                    let x = rng.below(256) as u8;
+                    b.set(i, x);
+                    model[i] = x;
+                }
+                5 => kept.push((b.clone(), model.clone())),
+                6 if !kept.is_empty() => {
+                    let i = rng.below(kept.len());
+                    kept.swap_remove(i);
+                }
+                _ => {
+                    let start = rng.below(model.len() + 1);
+                    let end = start + rng.below(model.len() - start + 1);
+                    let s = b.slice(start, end);
+                    assert_eq!(s.as_slice(), &model[start..end]);
+                }
+            }
+            assert_eq!(b.as_slice(), &model[..]);
+            assert_eq!(b.len(), model.len());
+            for (k, m) in &kept {
+                assert_eq!(k.as_slice(), &m[..], "a kept copy did not change");
+            }
+        }
+        assert_eq!(Bytes::from_slice(&model), b);
+        assert_eq!(Bytes::new(), Bytes::from_slice(&[]));
+        assert_eq!(Bytes::with_capacity(0).as_slice(), &[] as &[u8]);
+        let mut grown = Bytes::with_capacity(3);
+        grown.extend_from_slice(b"abcdef");
+        assert_eq!(grown.as_slice(), b"abcdef");
+    }
+
+    #[test]
+    fn bytes_shared_across_threads_keep_their_contents() {
+        let b = Bytes::from_slice(&[1, 2, 3, 250]);
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let mut t = b.clone();
+                std::thread::spawn(move || {
+                    t.push(i);
+                    t.as_slice().iter().map(|&x| x as u64).sum::<u64>()
+                })
+            })
+            .collect();
+        for (i, h) in handles.into_iter().enumerate() {
+            assert_eq!(h.join().unwrap(), 256 + i as u64);
+        }
+        assert_eq!(b.as_slice(), [1, 2, 3, 250]);
+        assert_eq!(b.count(), 1);
     }
 
     #[test]
