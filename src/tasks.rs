@@ -1549,8 +1549,7 @@ impl<'h> Run<'h> {
     /// thread: a short system call (a read of a file in the cache) ends within it, and
     /// the task it makes ready is taken with no wakeup, which costs some microseconds.
     fn spin(&self) -> bool {
-        let flying = self.flying.load(Ordering::Relaxed) > 0;
-        if self.tasks == 1 && !flying {
+        if self.tasks == 1 && self.flying.load(Ordering::Relaxed) == 0 {
             return false;
         }
         if self.spinning.fetch_add(1, Ordering::SeqCst) >= SPINNERS {
@@ -1566,7 +1565,7 @@ impl<'h> Run<'h> {
             }
             std::hint::spin_loop();
         }
-        if !seen && flying {
+        if !seen && self.flying.load(Ordering::Relaxed) > 0 {
             let start = std::time::Instant::now();
             'spin: while start.elapsed() < FLIGHT_SPIN && self.flying.load(Ordering::Relaxed) > 0 {
                 for _ in 0..64 {
