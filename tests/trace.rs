@@ -379,6 +379,10 @@ fn each_filter_and_pairs_of_filters_choose_their_events() {
         message: Some(message.clone()),
         ..query()
     });
+    // On 8 threads the receive's line can come before the send's: each end writes its line
+    // after the operation, and the listing keeps the trace's order.
+    let mut one = one;
+    one.sort_by_key(|j| text(j, "kind") != "send");
     let ends: Vec<(String, String)> = one
         .iter()
         .map(|j| (text(j, "kind"), text(j, "task")))
@@ -454,7 +458,11 @@ fn each_filter_and_pairs_of_filters_choose_their_events() {
                 tasks: vec![TaskId::root()],
                 ..query()
             },
-            Box::new(move |j: &Json| text(j, "kind") == "receive" && text(j, "n") == n.to_string()),
+            Box::new(move |j: &Json| {
+                text(j, "kind") == "receive"
+                    && text(j, "channel") == "#1"
+                    && text(j, "n") == n.to_string()
+            }),
         ),
     ];
     for (q, keep) in pairs {
