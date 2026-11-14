@@ -118,28 +118,37 @@ pub struct MapData {
     len: usize,
 }
 
-/// The hash of a key: a `Bool`, an integer, or a text.
+/// The hash of a key: a `Bool`, an integer, a text, or a `Bytes`. A text and a `Bytes`
+/// share one call of `hash::bytes`, so that it stays inlined here.
 #[inline]
 pub fn hash_of(key: &Value) -> u64 {
-    match key {
-        Value::Int(i) => hash::int(*i as u64),
-        Value::Text(t) => hash::bytes(t.as_str().as_bytes()),
-        Value::Bytes(b) => hash::bytes(b.as_slice()),
-        Value::Bool(b) => hash::int(*b as u64),
+    let bytes = match key {
+        Value::Int(i) => return hash::int(*i as u64),
+        Value::Bool(b) => return hash::int(*b as u64),
+        Value::Text(t) => t.as_str().as_bytes(),
+        Value::Bytes(b) => b.as_slice(),
         other => panic!("{other:?} is not a map key; the checker should prevent this"),
-    }
+    };
+    hash::bytes(bytes)
 }
 
-/// Whether two keys are equal. A gap's `Unit` equals no key.
+/// Whether two keys of the types other than `Bytes` are equal. A gap's `Unit` equals no
+/// key. A `Bytes` key is compared by `same_bytes_key` in a probe loop of its own
+/// (`MapData::find_slot` and `MapData::place`): a `Bytes` arm here, which every probe inlines,
+/// made the lookups of text keys 4% slower in instructions (`bench/lang` `wordfreq`).
 #[inline(always)]
 fn same_key(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => x == y,
         (Value::Text(x), Value::Text(y)) => x == y,
-        (Value::Bytes(x), Value::Bytes(y)) => x == y,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         _ => false,
     }
+}
+
+/// Whether `a` is the `Bytes` key `b`. A gap's `Unit` is not.
+fn same_bytes_key(a: &Value, b: &crate::value::Bytes) -> bool {
+    matches!(a, Value::Bytes(x) if x == b)
 }
 
 /// Where a key is, or where a new one goes.
@@ -271,15 +280,33 @@ impl MapData {
 
     #[inline]
     fn find(&self, hash: u64, key: &Value) -> Option<usize> {
-        Some(self.find_by(hash, |k| same_key(k, key))?.0)
+        Some(self.find_slot(hash, key)?.0)
+    }
+
+    /// `find_by` with the comparison for the type of `key`.
+    #[inline]
+    fn find_slot(&self, hash: u64, key: &Value) -> Option<(usize, usize)> {
+        match key {
+            Value::Bytes(b) => self.find_by(hash, |k| same_bytes_key(k, b)),
+            _ => self.find_by(hash, |k| same_key(k, key)),
+        }
     }
 
     /// The entry of `key`, or where it goes. One probe sequence for both.
     #[inline]
     fn place(&self, hash: u64, key: &Value) -> Place {
+        match key {
+            Value::Bytes(b) => self.place_by(hash, |k| same_bytes_key(k, b)),
+            _ => self.place_by(hash, |k| same_key(k, key)),
+        }
+    }
+
+    /// `place` with `eq` as the comparison, which is false for `Unit`, the key of a gap.
+    #[inline]
+    fn place_by(&self, hash: u64, eq: impl Fn(&Value) -> bool) -> Place {
         if self.index.is_empty() {
-            return match self.find(hash, key) {
-                Some(i) => Place::Found(i),
+            return match self.find_by(hash, &eq) {
+                Some((i, _)) => Place::Found(i),
                 None => Place::New(0),
             };
         }
@@ -297,7 +324,7 @@ impl MapData {
                 if (tags >> (8 * k)) as u8 == tag {
                     let i = self.entry_at(g * GROUP + k);
                     let e = &self.entries[i];
-                    if e.hash == hash && same_key(&e.key.0, key) {
+                    if e.hash == hash && eq(&e.key.0) {
                         return Place::Found(i);
                     }
                 }
@@ -404,7 +431,7 @@ impl MapData {
     }
 
     pub fn remove(&mut self, key: &Key) {
-        let Some((i, at)) = self.find_by(hash_of(&key.0), |k| same_key(k, &key.0)) else {
+        let Some((i, at)) = self.find_slot(hash_of(&key.0), &key.0) else {
             return;
         };
         if !self.index.is_empty() {

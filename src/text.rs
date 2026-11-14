@@ -166,6 +166,7 @@ pub fn int_of_f64(f: f64) -> Result<Value, String> {
 }
 
 /// Part of a text whose ASCII flag is `ascii`.
+#[inline]
 pub fn part(p: &str, ascii: bool) -> Value {
     Value::Text(Text::new(p, ascii || p.is_ascii()))
 }

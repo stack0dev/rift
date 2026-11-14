@@ -1367,6 +1367,113 @@ struct FnGen<'g> {
     /// The integer constant each value is, by `Val`, when an `Op::Const` defines it: a
     /// shift by a constant count needs no check.
     ints: Vec<Option<i64>>,
+    /// By `Val`, whether the code writes the value: false for a constant whose every use
+    /// is the count of a shift that takes it as an immediate, and for the first shift of
+    /// a rotation (`Rotation`).
+    written: Vec<bool>,
+    /// The rotations, by the `Val` of the second shift of each (see `Rotation`).
+    rotations: HashMap<Val, Rotation>,
+    /// By the `Val` of the `|` of each rotation, the second shift's `Val`, which holds the
+    /// rotated value.
+    rotated: HashMap<Val, Val>,
+}
+
+/// `(x >> n) | (x << (w - n))`, or the same with the two shifts the other way, on a `U32`
+/// or `U64` `x` of width `w`, with constant counts, where each shift's only use is the
+/// `|`, and the three are in one block, in order: one `ror`. The first shift is not
+/// written; the second writes the rotation, while `x` is still live as its operand. When
+/// the `|` comes right after it, the rotation goes to the `|`'s own value, whose place
+/// holds nothing live there but the operands of the `|` (one of them not written), and
+/// the `|` writes nothing; else it goes to the second shift's value, which is live until
+/// the `|`, and the `|` moves it to its own.
+#[derive(Clone, Copy, Debug)]
+struct Rotation {
+    kind: IntKind,
+    x: Val,
+    /// The count of the rotation to the right.
+    right: u32,
+    /// The value the rotation is written to.
+    into: Val,
+}
+
+/// The rotations of `f` (`Rotation`), by the second shift's `Val`; the second shift of
+/// each, by the `Val` of its `|` when the `|` moves the rotation; and the values the code
+/// does not write: the first shifts, and the `|` the rotation is written to.
+fn rotations(
+    f: &Func,
+    uses: &[u32],
+    ints: &[Option<i64>],
+) -> (HashMap<Val, Rotation>, HashMap<Val, Val>, Vec<Val>) {
+    let mut found = HashMap::new();
+    let mut rotated = HashMap::new();
+    let mut skipped = Vec::new();
+    for block in &f.blocks {
+        // The block's shifts by a constant: the index of the instruction, the kind, the
+        // operator, `x`, and the count.
+        let mut shifts: HashMap<Val, (usize, IntKind, BitOp, Val, i64)> = HashMap::new();
+        for (at, inst) in block.insts.iter().enumerate() {
+            let Some(d) = inst.dst else { continue };
+            let Op::IntBit { kind, op, a, b } = inst.op else {
+                continue;
+            };
+            if !matches!(kind, IntKind::U32 | IntKind::U64) {
+                continue;
+            }
+            match op {
+                BitOp::Shl | BitOp::Shr => {
+                    if let Some(n) = ints[b.0 as usize] {
+                        shifts.insert(d, (at, kind, op, a, n));
+                    }
+                }
+                BitOp::Or => {
+                    let (Some(&p), Some(&q)) = (shifts.get(&a), shifts.get(&b)) else {
+                        continue;
+                    };
+                    let (first, second, (fv, sv)) = if p.0 < q.0 {
+                        (p, q, (a, b))
+                    } else {
+                        (q, p, (b, a))
+                    };
+                    let width = kind.bits() as i64;
+                    let ok = first.1 == kind
+                        && second.1 == kind
+                        && first.2 != second.2
+                        && first.3 == second.3
+                        && first.4 > 0
+                        && second.4 > 0
+                        && first.4 + second.4 == width
+                        && uses[fv.0 as usize] == 1
+                        && uses[sv.0 as usize] == 1;
+                    if !ok {
+                        continue;
+                    }
+                    let right = if first.2 == BitOp::Shr {
+                        first.4
+                    } else {
+                        second.4
+                    };
+                    let adjacent = second.0 + 1 == at;
+                    found.insert(
+                        sv,
+                        Rotation {
+                            kind,
+                            x: first.3,
+                            right: right as u32,
+                            into: if adjacent { d } else { sv },
+                        },
+                    );
+                    if adjacent {
+                        skipped.push(d);
+                    } else {
+                        rotated.insert(d, sv);
+                    }
+                    skipped.push(fv);
+                }
+                _ => {}
+            }
+        }
+    }
+    (found, rotated, skipped)
 }
 
 impl Operands for FnGen<'_> {
@@ -1499,6 +1606,49 @@ impl<'g> FnGen<'g> {
                 _ => {}
             }
         }
+        // How many times each value is used, and whether some use needs it in its place:
+        // any use but the count of a shift by a constant in range.
+        let mut uses = vec![0u32; f.kinds.len()];
+        let mut needed = vec![false; f.kinds.len()];
+        for b in &f.blocks {
+            for i in &b.insts {
+                let count = match i.op {
+                    Op::IntBit {
+                        kind,
+                        op: BitOp::Shl | BitOp::Shr,
+                        b,
+                        ..
+                    } if ints[b.0 as usize]
+                        .is_some_and(|n| (0..kind.bits() as i64).contains(&n)) =>
+                    {
+                        Some(b)
+                    }
+                    _ => None,
+                };
+                let mut counted = false;
+                i.op.each_operand(|v, _| {
+                    uses[v.0 as usize] += 1;
+                    // The count is the second operand; the same value as the first is a
+                    // use that needs it.
+                    if Some(v) == count && !counted {
+                        counted = true;
+                    } else {
+                        needed[v.0 as usize] = true;
+                    }
+                });
+            }
+            b.end.each_operand(|v, _| {
+                uses[v.0 as usize] += 1;
+                needed[v.0 as usize] = true;
+            });
+        }
+        let (rotations, rotated, skipped) = rotations(f, &uses, &ints);
+        let mut written: Vec<bool> = (0..f.kinds.len())
+            .map(|v| ints[v].is_none() || needed[v])
+            .collect();
+        for v in skipped {
+            written[v.0 as usize] = false;
+        }
         calls_known.then_some(FnGen {
             a,
             f,
@@ -1517,6 +1667,9 @@ impl<'g> FnGen<'g> {
             around: Box::new([]),
             views,
             ints,
+            written,
+            rotations,
+            rotated,
         })
     }
 
@@ -2241,6 +2394,7 @@ impl<'g> FnGen<'g> {
             });
         }
         match &inst.op {
+            Op::Const(_) if !self.written[out().0 as usize] => {}
             Op::Const(c) => self.constant(out(), *c),
             Op::IntArith { kind, op, a, b } => {
                 let fail = self.stop_at(span, SiteKind::Arith(*kind, *op), vec![*a, *b]);
@@ -2267,12 +2421,37 @@ impl<'g> FnGen<'g> {
                     }
                 }
             }
+            Op::IntBit { .. } if self.rotations.contains_key(&out()) => {
+                let Rotation {
+                    kind,
+                    x,
+                    right,
+                    into,
+                } = self.rotations[&out()];
+                let x = self.read_x(x, T0);
+                let r = self.dst_x(into, T2);
+                if kind == IntKind::U32 {
+                    self.a.ror_w(r, x, right);
+                } else {
+                    self.a.ror(r, x, right);
+                }
+                self.write_x(into, r);
+            }
+            Op::IntBit { .. } if !self.written[out().0 as usize] => {}
+            Op::IntBit { .. } if self.rotated.contains_key(&out()) => {
+                let x = self.read_x(self.rotated[&out()], T0);
+                self.write_x(out(), x);
+            }
             Op::IntBit { kind, op, a, b } => self.int_bit(span, *kind, *op, out(), *a, *b),
             Op::IntNot { kind, a } => {
                 let x = self.read_x(*a, T0);
                 let r = self.dst_x(out(), T2);
-                self.a.mvn(r, x);
-                self.narrow(*kind, r);
+                if *kind == IntKind::U32 {
+                    self.a.mvn_w(r, x);
+                } else {
+                    self.a.mvn(r, x);
+                    self.narrow(*kind, r);
+                }
                 self.write_x(out(), r);
             }
             Op::F64Arith {
@@ -3760,10 +3939,13 @@ impl<'g> FnGen<'g> {
         }
         let r = self.dst_x(v, T2);
         let signed = kind.signed();
+        // `<<` of a `U32` in the 32-bit form writes zeros above bit 31 itself.
+        let narrow_shl = kind == IntKind::U32 && op == BitOp::Shl;
         match self.ints[b.0 as usize].filter(|n| (0..width as i64).contains(n)) {
             Some(n) => {
                 let n = n as u32;
                 match op {
+                    BitOp::Shl if narrow_shl => self.a.lsl_w(r, x, n),
                     BitOp::Shl => self.a.lsl(r, x, n),
                     _ if signed => self.a.asr(r, x, n),
                     _ => self.a.lsr(r, x, n),
@@ -3775,13 +3957,14 @@ impl<'g> FnGen<'g> {
                 self.a.cmp_imm(y, width);
                 self.a.b_cond(Cond::Hs, fail);
                 match op {
+                    BitOp::Shl if narrow_shl => self.a.lslv_w(r, x, y),
                     BitOp::Shl => self.a.lslv(r, x, y),
                     _ if signed => self.a.asrv(r, x, y),
                     _ => self.a.lsrv(r, x, y),
                 }
             }
         }
-        if op == BitOp::Shl {
+        if op == BitOp::Shl && !narrow_shl {
             self.narrow(kind, r);
         }
         self.write_x(v, r);
@@ -4051,13 +4234,19 @@ impl<'g> FnGen<'g> {
                 let x = self.read_x(arg, T0);
                 let y = self.read_x(args[1], T1);
                 let r = self.dst_x(v, T2);
-                match op {
-                    Arith::Add => self.a.adds(r, x, y),
-                    Arith::Sub => self.a.subs(r, x, y),
-                    Arith::Mul => self.a.mul(r, x, y),
-                    Arith::Div | Arith::Rem => unreachable!("no wrapping division"),
+                // The 32-bit forms write zeros above bit 31 themselves.
+                match (op, kind == IntKind::U32) {
+                    (Arith::Add, true) => self.a.add_w(r, x, y),
+                    (Arith::Sub, true) => self.a.sub_w(r, x, y),
+                    (Arith::Mul, true) => self.a.mul_w(r, x, y),
+                    (Arith::Add, false) => self.a.adds(r, x, y),
+                    (Arith::Sub, false) => self.a.subs(r, x, y),
+                    (Arith::Mul, false) => self.a.mul(r, x, y),
+                    (Arith::Div | Arith::Rem, _) => unreachable!("no wrapping division"),
                 }
-                self.narrow(kind, r);
+                if kind != IntKind::U32 {
+                    self.narrow(kind, r);
+                }
                 self.write_x(v, r);
             }
             Builtin::IntOfF64 => {

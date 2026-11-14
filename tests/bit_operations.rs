@@ -484,3 +484,80 @@ fn the_formatter_keeps_each_operator_and_adds_no_parentheses() {
     let apart = "function f(a: I64) -> I64\n{\n  return a > > 1\n}";
     assert_eq!(format_chunk(apart), apart);
 }
+
+/// Rotations written with two shifts and `|`, which machine code makes one `ror`, and
+/// shapes close to one that it must not: counts that do not add up to the width, a shift
+/// whose value is used again, the shifts of two values, and a signed type.
+const ROTATIONS: &str = "module t
+
+function rotr_u32(x: U32) -> U32 {
+  return (x >> 7) | (x << 25)
+}
+
+function rotl_u32(x: U32) -> U32 {
+  return (x << 3) | (x >> 29)
+}
+
+function rotr_u64(x: U64) -> U64 {
+  return (x >> 1) | (x << 63)
+}
+
+function rotl_u64(x: U64) -> U64 {
+  return (x << 40) | (x >> 24)
+}
+
+function not_a_rotation(x: U32) -> U32 {
+  return (x >> 7) | (x << 24)
+}
+
+function shift_used_twice(x: U32) -> U32 {
+  const a = x >> 7
+  return (a | (x << 25)) ^ a
+}
+
+function two_values(x: U32, y: U32) -> U32 {
+  return (x >> 7) | (y << 25)
+}
+
+function signed(x: I64) -> I64 {
+  return (x >> 7) | (x << 57)
+}
+
+function sigma(x: U32) -> U32 {
+  return ((x >> 7) | (x << 25)) ^ ((x >> 18) | (x << 14)) ^ (x >> 3)
+}
+";
+
+#[test]
+fn a_rotation_written_with_shifts_agrees_with_rust_in_every_mode() {
+    let ws = workspace(&[("t.rift", ROTATIONS)]);
+    for &a in &K::U32.edges() {
+        let x = a as u32;
+        let w = |v: u32| v as i64;
+        gives(&ws, "rotr_u32", &[a], w(x.rotate_right(7)));
+        gives(&ws, "rotl_u32", &[a], w(x.rotate_left(3)));
+        gives(&ws, "not_a_rotation", &[a], w((x >> 7) | (x << 24)));
+        gives(
+            &ws,
+            "shift_used_twice",
+            &[a],
+            w(x.rotate_right(7) ^ (x >> 7)),
+        );
+        gives(
+            &ws,
+            "two_values",
+            &[a, 0x1234_5678],
+            w((x >> 7) | (0x1234_5678u32 << 25)),
+        );
+        let sigma = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+        gives(&ws, "sigma", &[a], w(sigma));
+    }
+    for &a in &K::U64.edges() {
+        let x = a as u64;
+        gives(&ws, "rotr_u64", &[a], x.rotate_right(1) as i64);
+        gives(&ws, "rotl_u64", &[a], x.rotate_left(40) as i64);
+    }
+    for &a in &K::I64.edges() {
+        gives(&ws, "signed", &[a], (a >> 7) | a.wrapping_shl(57));
+    }
+}

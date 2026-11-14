@@ -577,3 +577,38 @@ fn a_law_over_bytes_runs_on_generated_bytes() {
         "{notes:?}"
     );
 }
+
+#[test]
+fn a_map_of_many_bytes_keys_finds_sets_and_removes_each_in_every_mode() {
+    // Past `map::SMALL` keys the map has an index, which `Bytes` keys probe with a
+    // comparison of their own.
+    let src = r#"module t
+
+function key(i: I64) -> Bytes {
+  return bytes_push_u32_be(bytes_of_text("k"), u32_wrap(i * 2654435761))
+}
+
+function main() -> I64 {
+  var m = map_empty<Bytes, I64>()
+  for i in list_range(0, 2000) {
+    m = map_set<Bytes, I64>(m, key(i), i)
+  }
+  for i in list_range(0, 1000) {
+    m = map_remove<Bytes, I64>(m, key(i * 2))
+  }
+  m = map_set<Bytes, I64>(m, key(1), 7)
+  var sum = 0
+  for i in list_range(0, 2000) {
+    sum = sum + map_get_or<Bytes, I64>(m, key(i), -1)
+  }
+  const extra = if map_has<Bytes, I64>(m, bytes_of_text("k")) { 1 } else { 0 }
+  return sum * 10 + map_size<Bytes, I64>(m) + extra
+}
+"#;
+    let ws = workspace(&[("t.rift", src)]);
+    // The odd keys from 3 to 1999 hold themselves, key 1 holds 7, and the 1000 even keys
+    // give -1 each.
+    let odd: i64 = (3..2000).step_by(2).sum();
+    let want = (odd + 7 - 1000) * 10 + 1000;
+    assert_eq!(agree(&ws, "main", &[]).result, Ok(format!("Int({want})")));
+}

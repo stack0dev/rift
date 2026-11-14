@@ -583,6 +583,11 @@ pub enum Builtin {
     MapKeys,
     MapValues,
     ListConcat,
+    IntOfU64,
+    U8OfInt,
+    I32OfInt,
+    U32OfInt,
+    U64OfInt,
     BytesEmpty,
     BytesLength,
     BytesPush,
@@ -867,6 +872,11 @@ pub(crate) const BUILTINS: &[Row] = {
             &[I, I],
             tir::Kind::Int(U32),
         ),
+        rust("int_of_u64", B::IntOfU64, &[I], VALUE, OK),
+        rust("u8_of_int", B::U8OfInt, &[I], VALUE, OK),
+        rust("i32_of_int", B::I32OfInt, &[I], VALUE, OK),
+        rust("u32_of_int", B::U32OfInt, &[I], VALUE, OK),
+        rust("u64_of_int", B::U64OfInt, &[I], VALUE, OK),
         rust("text_of_int", B::TextOfInt, &[I], VALUE, OK),
         rust("text_length", B::TextLength, &[R], INT, OK),
         rust("text_slice", B::TextSlice, &[R, I, I], VALUE, FAILS),
@@ -1223,6 +1233,11 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
         Builtin::MapKeys => map_keys(args.read(0)),
         Builtin::MapValues => map_values(args.read(0)),
         Builtin::ListConcat => list_concat(args.take(0), args.read(1)),
+        Builtin::IntOfU64 => int_of_u64(int(args, 0)),
+        Builtin::U8OfInt => int_in_range(int(args, 0), IntKind::U8),
+        Builtin::I32OfInt => int_in_range(int(args, 0), IntKind::I32),
+        Builtin::U32OfInt => int_in_range(int(args, 0), IntKind::U32),
+        Builtin::U64OfInt => int_in_range(int(args, 0), IntKind::U64),
         Builtin::BytesEmpty => bytes_empty(),
         Builtin::BytesLength => Value::Int(bytes_length(args.read(0))),
         Builtin::BytesPush => {
@@ -1292,6 +1307,24 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
             number_builtin(b, &read)?
         }
     })
+}
+
+/// `int_of_u64`: the `U64` whose bits are `bits` as an `I64`, or `None` above the
+/// largest `I64`.
+pub(crate) fn int_of_u64(bits: i64) -> Value {
+    if bits < 0 {
+        return Value::variant(1, []);
+    }
+    Value::variant(0, [Value::Int(bits)])
+}
+
+/// `u8_of_int` and the others: `n` as an integer of kind `k`, or `None` when it is
+/// outside the kind's range.
+pub(crate) fn int_in_range(n: i64, k: IntKind) -> Value {
+    if n < 0 && !k.signed() || int_wrap(k, n) != n {
+        return Value::variant(1, []);
+    }
+    Value::variant(0, [Value::Int(n)])
 }
 
 // The `Bytes` built-ins.
@@ -2083,10 +2116,11 @@ pub(crate) fn map_put_at(map: &mut Value, key: Key, value: Value) {
 /// The typed interpreter uses it too.
 #[inline(always)]
 pub(crate) fn list_item(list: &Value, index: i64) -> Result<Value, String> {
-    if let Value::Bytes(_) = list {
-        return bytes_get(list, index).map(Value::Int);
-    }
-    let items = list.as_list();
+    let items = match list {
+        Value::List(items) => items,
+        Value::Bytes(_) => return bytes_get(list, index).map(Value::Int),
+        other => panic!("expected a List, found {other:?}; the checker should prevent this"),
+    };
     let i = in_list(index, items.len())?;
     Ok(items.get(i).expect("in_list checked the index"))
 }
@@ -4026,6 +4060,22 @@ impl<'w, 'h> Machine<'w, 'h> {
         self.push(Value::List(items));
     }
 
+    /// `Op::Bit`, out of line, so that the code of the interpreter's loop does not grow.
+    #[inline(never)]
+    fn bit(&mut self, bit: BitOp, k: IntKind) -> Result<(), String> {
+        let b = self.pop();
+        let a = self.pop();
+        self.push(Value::Int(int_bit(bit, k, a.as_int(), b.as_int())?));
+        Ok(())
+    }
+
+    /// `Op::BitNot`, out of line as `bit` is.
+    #[inline(never)]
+    fn bit_not(&mut self, k: IntKind) {
+        let a = self.pop();
+        self.push(Value::Int(int_not(k, a.as_int())));
+    }
+
     #[inline(always)]
     pub(crate) fn index(&mut self) -> Result<(), String> {
         let index = self.pop().as_int();
@@ -4107,15 +4157,8 @@ impl<'w, 'h> Machine<'w, 'h> {
                 let a = self.pop();
                 self.push(Value::Bool(compare(op, n, &a, &b)));
             }
-            Op::Bit(bit, k) => {
-                let b = self.pop();
-                let a = self.pop();
-                self.push(Value::Int(int_bit(bit, k, a.as_int(), b.as_int())?));
-            }
-            Op::BitNot(k) => {
-                let a = self.pop();
-                self.push(Value::Int(int_not(k, a.as_int())));
-            }
+            Op::Bit(bit, k) => self.bit(bit, k)?,
+            Op::BitNot(k) => self.bit_not(k),
             Op::Eq | Op::Ne => {
                 let b = self.pop();
                 let a = self.pop();

@@ -509,6 +509,51 @@ impl Asm {
         self.put(0xD340_FC00 | shift << 16 | x(rn) << 5 | x(rd));
     }
 
+    /// `add wd, wn, wm`: the low 32 bits of the sum, with zeros above.
+    pub fn add_w(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x0B00_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `sub wd, wn, wm`: the low 32 bits of the difference, with zeros above.
+    pub fn sub_w(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x4B00_0000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `mul wd, wn, wm`: the low 32 bits of the product, with zeros above.
+    pub fn mul_w(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x1B00_7C00 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `mvn wd, wm`: the low 32 bits of `rm` flipped, with zeros above.
+    pub fn mvn_w(&mut self, rd: X, rm: X) {
+        self.put(0x2A20_03E0 | x(rm) << 16 | x(rd));
+    }
+
+    /// `lsl wd, wn, #shift`, which is `ubfm wd, wn, #(-shift % 32), #(31 - shift)`: zeros
+    /// above bit 31.
+    pub fn lsl_w(&mut self, rd: X, rn: X, shift: u32) {
+        assert!(shift < 32);
+        let immr = (32 - shift) % 32;
+        self.put(0x5300_0000 | immr << 16 | (31 - shift) << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `lsl wd, wn, wm`: `rn` shifted left by `rm` modulo 32, with zeros above bit 31.
+    pub fn lslv_w(&mut self, rd: X, rn: X, rm: X) {
+        self.put(0x1AC0_2000 | x(rm) << 16 | x(rn) << 5 | x(rd));
+    }
+
+    /// `ror wd, wn, #shift`, which is `extr wd, wn, wn, #shift`: zeros above bit 31.
+    pub fn ror_w(&mut self, rd: X, rn: X, shift: u32) {
+        assert!(shift < 32);
+        self.put(0x1380_0000 | x(rn) << 16 | shift << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `ror xd, xn, #shift`, which is `extr xd, xn, xn, #shift`.
+    pub fn ror(&mut self, rd: X, rn: X, shift: u32) {
+        assert!(shift < 64);
+        self.put(0x93C0_0000 | x(rn) << 16 | shift << 10 | x(rn) << 5 | x(rd));
+    }
+
     /// `sxtw rd, wn`: the low 32 bits of `rn`, with copies of bit 31 above.
     pub fn sxtw(&mut self, rd: X, rn: X) {
         self.put(0x9340_7C00 | x(rn) << 5 | x(rd));
@@ -743,6 +788,22 @@ mod tests {
         assert_eq!(one(|a| a.uxtw(X(11), X(9))), [0x2a0903eb]); // mov w11, w9
         assert_eq!(one(|a| a.uxtw(X(0), X(28))), [0x2a1c03e0]); // mov w0, w28
         assert_eq!(one(|a| a.uxtb(X(11), X(9))), [0x12001d2b]); // and w11, w9, #0xff
+        assert_eq!(one(|a| a.add_w(X(11), X(9), X(10))), [0x0b0a012b]); // add w11, w9, w10
+        assert_eq!(one(|a| a.add_w(X(0), X(28), X(1))), [0x0b010380]); // add w0, w28, w1
+        assert_eq!(one(|a| a.sub_w(X(11), X(9), X(10))), [0x4b0a012b]); // sub w11, w9, w10
+        assert_eq!(one(|a| a.sub_w(X(0), X(28), X(1))), [0x4b010380]); // sub w0, w28, w1
+        assert_eq!(one(|a| a.mul_w(X(11), X(9), X(10))), [0x1b0a7d2b]); // mul w11, w9, w10
+        assert_eq!(one(|a| a.mul_w(X(0), X(28), X(1))), [0x1b017f80]); // mul w0, w28, w1
+        assert_eq!(one(|a| a.mvn_w(X(11), X(9))), [0x2a2903eb]); // mvn w11, w9
+        assert_eq!(one(|a| a.mvn_w(X(0), X(28))), [0x2a3c03e0]); // mvn w0, w28
+        assert_eq!(one(|a| a.lsl_w(X(11), X(9), 3)), [0x531d712b]); // lsl w11, w9, #3
+        assert_eq!(one(|a| a.lsl_w(X(0), X(28), 31)), [0x53010380]); // lsl w0, w28, #31
+        assert_eq!(one(|a| a.lslv_w(X(11), X(9), X(10))), [0x1aca212b]); // lsl w11, w9, w10
+        assert_eq!(one(|a| a.lslv_w(X(0), X(28), X(1))), [0x1ac12380]); // lsl w0, w28, w1
+        assert_eq!(one(|a| a.ror_w(X(11), X(9), 7)), [0x13891d2b]); // ror w11, w9, #7
+        assert_eq!(one(|a| a.ror_w(X(0), X(28), 31)), [0x139c7f80]); // ror w0, w28, #31
+        assert_eq!(one(|a| a.ror(X(11), X(9), 7)), [0x93c91d2b]); // ror x11, x9, #7
+        assert_eq!(one(|a| a.ror(X(0), X(28), 63)), [0x93dcff80]); // ror x0, x28, #63
     }
 
     #[test]

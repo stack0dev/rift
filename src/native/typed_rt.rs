@@ -1410,6 +1410,11 @@ entries! {
         vm::map_get_or(map, key, default);
     MapKeys => rt_map_keys(|_, _| map: read) -> value ok = vm::map_keys(map);
     MapValues => rt_map_values(|_, _| map: read) -> value ok = vm::map_values(map);
+    IntOfU64 => rt_int_of_u64(|_, _| bits: int) -> value ok = vm::int_of_u64(bits);
+    U8OfInt => rt_u8_of_int(|_, _| n: int) -> value ok = vm::int_in_range(n, IntKind::U8);
+    I32OfInt => rt_i32_of_int(|_, _| n: int) -> value ok = vm::int_in_range(n, IntKind::I32);
+    U32OfInt => rt_u32_of_int(|_, _| n: int) -> value ok = vm::int_in_range(n, IntKind::U32);
+    U64OfInt => rt_u64_of_int(|_, _| n: int) -> value ok = vm::int_in_range(n, IntKind::U64);
     BytesEmpty => rt_bytes_empty(|_, _|) -> value ok = vm::bytes_empty();
     BytesLength => rt_bytes_length(|_, _| b: read) -> int ok = vm::bytes_length(b);
     BytesPush => rt_bytes_push(|_, _| b: take, byte: int) -> value ok = vm::bytes_push(b, byte);

@@ -175,44 +175,19 @@ extern function u32_sub_wrapping(a: U32, b: U32) -> U32
 extern function u32_mul_wrapping(a: U32, b: U32) -> U32
 
 /// The same number as an I64, or `None` when it is above the largest I64.
-function int_of_u64(value: U64) -> Option<I64> {
-  if value > 9223372036854775807 {
-    return None
-  }
-  return Some(int_bits(value))
-}
+extern function int_of_u64(value: U64) -> Option<I64>
 
 /// The same number as a U8, or `None` when it is outside 0 to 255.
-function u8_of_int(value: I64) -> Option<U8> {
-  if value < 0 || value > 255 {
-    return None
-  }
-  return Some(u8_wrap(value))
-}
+extern function u8_of_int(value: I64) -> Option<U8>
 
 /// The same number as an I32, or `None` when it is outside the range of I32.
-function i32_of_int(value: I64) -> Option<I32> {
-  if value < -2147483648 || value > 2147483647 {
-    return None
-  }
-  return Some(i32_wrap(value))
-}
+extern function i32_of_int(value: I64) -> Option<I32>
 
 /// The same number as a U32, or `None` when it is outside 0 to 4294967295.
-function u32_of_int(value: I64) -> Option<U32> {
-  if value < 0 || value > 4294967295 {
-    return None
-  }
-  return Some(u32_wrap(value))
-}
+extern function u32_of_int(value: I64) -> Option<U32>
 
 /// The same number as a U64, or `None` when it is below 0.
-function u64_of_int(value: I64) -> Option<U64> {
-  if value < 0 {
-    return None
-  }
-  return Some(u64_bits(value))
-}
+extern function u64_of_int(value: I64) -> Option<U64>
 
 /// Format an integer as decimal text.
 extern function text_of_int(value: I64) -> Text

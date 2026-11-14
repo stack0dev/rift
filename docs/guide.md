@@ -953,11 +953,11 @@ extern function int_rem_checked(a: I64, b: I64) -> Option<I64>
 extern function int_of_u8(value: U8) -> I64
 extern function int_of_i32(value: I32) -> I64
 extern function int_of_u32(value: U32) -> I64
-function int_of_u64(value: U64) -> Option<I64>
-function u8_of_int(value: I64) -> Option<U8>
-function i32_of_int(value: I64) -> Option<I32>
-function u32_of_int(value: I64) -> Option<U32>
-function u64_of_int(value: I64) -> Option<U64>
+extern function int_of_u64(value: U64) -> Option<I64>
+extern function u8_of_int(value: I64) -> Option<U8>
+extern function i32_of_int(value: I64) -> Option<I32>
+extern function u32_of_int(value: I64) -> Option<U32>
+extern function u64_of_int(value: I64) -> Option<U64>
 extern function u8_wrap(value: I64) -> U8
 extern function i32_wrap(value: I64) -> I32
 extern function u32_wrap(value: I64) -> U32
