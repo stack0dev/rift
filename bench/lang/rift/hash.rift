@@ -1,0 +1,146 @@
+module hash
+
+/// The size of the buffer: 16 MB.
+function size() -> I64 {
+  return 16777216
+}
+
+/// The 16 MB buffer every language builds: byte `i` is the low 8 bits of
+/// `i * 31 + (i >> 8)`.
+function buffer() -> Bytes {
+  var b = bytes_empty()
+  var i = 0
+  const n = size()
+  while i < n {
+    b = bytes_push(b, u8_wrap(i * 31 + (i >> 8)))
+    i = i + 1
+  }
+  return b
+}
+
+/// FNV-1a, 64 bits.
+function fnv1a(b: Bytes) -> U64 {
+  var h: U64 = 14695981039346656037
+  var i = 0
+  const n = bytes_length(b)
+  while i < n {
+    h = u64_mul_wrapping(h ^ u64_bits(int_of_u8(b[i])), 1099511628211)
+    i = i + 1
+  }
+  return h
+}
+
+/// The SHA-256 round constants.
+function round_constants() -> List<U32> {
+  return [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298]
+}
+
+/// One SHA-256 block of `data` from `at`. `s` holds the eight words of the state, then
+/// the 64 words of the message schedule; it changes in place.
+function compress(s: List<U32>, k: List<U32>, data: Bytes, at: I64) -> List<U32> {
+  var w = s
+  var t = 0
+  while t < 16 {
+    w = list_set<U32>(w, 8 + t, bytes_u32_be(data, at + 4 * t))
+    t = t + 1
+  }
+  while t < 64 {
+    const x = w[t - 7]
+    const y = w[t + 6]
+    const s0 = ((x >> 7) | (x << 25)) ^ ((x >> 18) | (x << 14)) ^ (x >> 3)
+    const s1 = ((y >> 17) | (y << 15)) ^ ((y >> 19) | (y << 13)) ^ (y >> 10)
+    const sum = u32_add_wrapping(u32_add_wrapping(w[t - 8], s0), u32_add_wrapping(w[t + 1], s1))
+    w = list_set<U32>(w, 8 + t, sum)
+    t = t + 1
+  }
+  var a = w[0]
+  var b = w[1]
+  var c = w[2]
+  var d = w[3]
+  var e = w[4]
+  var f = w[5]
+  var g = w[6]
+  var h = w[7]
+  t = 0
+  while t < 64 {
+    const big1 = ((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))
+    const choose = (e & f) ^ (~e & g)
+    const t1 = u32_add_wrapping(u32_add_wrapping(h, big1), u32_add_wrapping(u32_add_wrapping(choose, k[t]), w[8 + t]))
+    const big0 = ((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))
+    const majority = (a & b) ^ (a & c) ^ (b & c)
+    const t2 = u32_add_wrapping(big0, majority)
+    h = g
+    g = f
+    f = e
+    e = u32_add_wrapping(d, t1)
+    d = c
+    c = b
+    b = a
+    a = u32_add_wrapping(t1, t2)
+    t = t + 1
+  }
+  w = list_set<U32>(w, 0, u32_add_wrapping(w[0], a))
+  w = list_set<U32>(w, 1, u32_add_wrapping(w[1], b))
+  w = list_set<U32>(w, 2, u32_add_wrapping(w[2], c))
+  w = list_set<U32>(w, 3, u32_add_wrapping(w[3], d))
+  w = list_set<U32>(w, 4, u32_add_wrapping(w[4], e))
+  w = list_set<U32>(w, 5, u32_add_wrapping(w[5], f))
+  w = list_set<U32>(w, 6, u32_add_wrapping(w[6], g))
+  w = list_set<U32>(w, 7, u32_add_wrapping(w[7], h))
+  return w
+}
+
+/// SHA-256, written with the bit operators.
+function sha256(data: Bytes) -> Bytes {
+  const k = round_constants()
+  var s: List<U32> = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+  for _ in list_range(0, 64) {
+    s = list_push<U32>(s, 0)
+  }
+  const n = bytes_length(data)
+  const whole = n / 64 * 64
+  var at = 0
+  while at < whole {
+    s = compress(s, k, data, at)
+    at = at + 64
+  }
+  var tail = bytes_push(bytes_slice(data, whole, n), 128)
+  while bytes_length(tail) % 64 != 56 {
+    tail = bytes_push(tail, 0)
+  }
+  tail = bytes_push_u64_be(tail, u64_bits(n * 8))
+  at = 0
+  while at < bytes_length(tail) {
+    s = compress(s, k, tail, at)
+    at = at + 64
+  }
+  var digest = bytes_empty()
+  for i in list_range(0, 8) {
+    digest = bytes_push_u32_be(digest, s[i])
+  }
+  return digest
+}
+
+/// `rift run bench/lang/rift/hash.rift -- PART`: `build` builds the buffer, `fnv` builds
+/// it and prints its FNV-1a hash, `sha` builds it and prints its SHA-256, and
+/// `write PATH` writes it to a file, for `shasum -a 256`.
+function main() -> Result<Unit, Text>
+effects { io, env, fs }
+{
+  const args = program_args()
+  const part = if list_length<Text>(args) > 0 { args[0] } else { "all" }
+  const b = buffer()
+  if part == "build" {
+    print("build " + text_of_int(bytes_length(b)))
+  }
+  if part == "fnv" || part == "all" {
+    print("fnv " + hex_of_bytes(bytes_push_u64_be(bytes_empty(), fnv1a(b))))
+  }
+  if part == "sha" || part == "all" {
+    print("sha " + hex_of_bytes(sha256(b)))
+  }
+  if part == "write" {
+    file_write_bytes(args[1], b)?
+  }
+  return Ok(())
+}
