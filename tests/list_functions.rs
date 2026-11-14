@@ -130,8 +130,9 @@ fn type_arguments_are_checked() {
         // A type parameter says nothing about its values.
         "function f<T>(xs: List<T>) -> List<T> {\n  return list_sort<T>(xs)\n}\n",
         "function f<T>(xs: List<T>, x: T) -> Bool {\n  return list_contains<T>(xs, x)\n}\n",
-        // A record cannot be compared with `==`.
-        "type P = record {\n  x: I64\n}\n\nfunction f(ps: List<P>, p: P) -> Bool {\n  return list_contains<P>(ps, p)\n}\n",
+        // A record that holds a function value cannot be compared with `==` (plan 092:
+        // a record of numbers can).
+        "type P = record {\n  x: fn(I64) -> I64\n}\n\nfunction f(ps: List<P>, p: P) -> Bool {\n  return list_contains<P>(ps, p)\n}\n",
     ];
     for body in cases {
         let ws = build(&[("t.rift", &format!("module t\n\n{body}"))]);

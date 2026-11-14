@@ -501,7 +501,7 @@ const MATCH_COMPLEX_MSG: &str =
 const DEF_COMPLEX_MSG: &str = "this function's `match` statements are together too complex to check; move some to another function";
 
 /// What a prelude function needs of its first type argument.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Bound {
     /// A map key: `Bool`, `Text`, `Bytes`, an integer, or a nominal type over one (TYP013).
     Key,
@@ -530,6 +530,32 @@ fn not_a_key(span: Span) -> Diag {
         "a map key must be `Bool`, `Text`, `Bytes`, an integer type, or a nominal type over one of those",
         span,
     )
+}
+
+/// What in a type has no `==` (`Checker::no_equality`).
+#[derive(Clone, Copy)]
+enum NoEquality {
+    Function,
+    /// A task, a channel, a listener, or a connection, as the note names it.
+    Handle(&'static str),
+    Param,
+}
+
+impl NoEquality {
+    /// The note of a diagnostic about `==` on a type that holds this.
+    fn note(self) -> String {
+        match self {
+            NoEquality::Function => {
+                "it holds a function value, and function values have no `==`".into()
+            }
+            NoEquality::Handle(what) => format!(
+                "it holds {what}, and a task, a channel, a listener, and a connection have no `==`"
+            ),
+            NoEquality::Param => {
+                "it holds a type parameter, which does not say what its values support; this needs a concrete type".into()
+            }
+        }
+    }
 }
 
 /// Where a definition's text names another definition: the name's span and the symbol.
@@ -2048,23 +2074,51 @@ impl<'a> BodyCk<'a> {
     }
 
     fn comparable(&mut self, t: &Ty) -> bool {
-        self.comparable_within(t, &mut Vec::new())
+        self.no_equality(t).is_none()
     }
 
-    /// `seen` holds the nominal types already unwrapped, so a cycle of nominal types ends.
-    fn comparable_within(&mut self, t: &Ty, seen: &mut Vec<SymbolId>) -> bool {
+    /// What in `t` has no `==`, or `None` when values of `t` compare by structure: every
+    /// type but a function, a task, a channel, a listener, a connection, a type
+    /// parameter, and a type that holds one of those.
+    fn no_equality(&mut self, t: &Ty) -> Option<NoEquality> {
+        self.no_equality_within(t, &mut Vec::new())
+    }
+
+    /// `seen` holds the named types already looked into, with their type arguments: a
+    /// type that holds itself compares as its other parts do.
+    fn no_equality_within(&mut self, t: &Ty, seen: &mut Vec<Ty>) -> Option<NoEquality> {
         match t {
             // An error is already reported; do not add a second one.
-            Ty::Error | Ty::Unit | Ty::Bool | Ty::Text | Ty::Bytes | Ty::F64 | Ty::Int(_) => true,
-            Ty::List(t) | Ty::Map(_, t) => self.comparable_within(t, seen),
-            Ty::Named(id, _) if !seen.contains(id) => match self.r.iface(*id) {
-                Some(Iface::Nominal { inner }) => {
-                    seen.push(*id);
-                    self.comparable_within(inner, seen)
+            Ty::Error | Ty::Unit | Ty::Bool | Ty::Text | Ty::Bytes | Ty::F64 | Ty::Int(_) => None,
+            Ty::List(t) | Ty::Option(t) => self.no_equality_within(t, seen),
+            Ty::Map(k, v) | Ty::Result(k, v) => self
+                .no_equality_within(k, seen)
+                .or_else(|| self.no_equality_within(v, seen)),
+            Ty::Fn(_) => Some(NoEquality::Function),
+            Ty::Task(_) => Some(NoEquality::Handle("a task")),
+            Ty::Channel(_) => Some(NoEquality::Handle("a channel")),
+            Ty::Listener => Some(NoEquality::Handle("a listener")),
+            Ty::Conn => Some(NoEquality::Handle("a connection")),
+            Ty::Param(_) => Some(NoEquality::Param),
+            Ty::Named(id, args) => {
+                if seen.contains(t) {
+                    return None;
                 }
-                _ => false,
-            },
-            _ => false,
+                seen.push(t.clone());
+                let parts: Vec<Ty> = match self.r.iface(*id) {
+                    Some(Iface::Nominal { inner }) => vec![subst(inner, args)],
+                    Some(Iface::Record { fields, .. }) => {
+                        fields.iter().map(|(_, f)| subst(f, args)).collect()
+                    }
+                    Some(Iface::Union { variants, .. }) => variants
+                        .iter()
+                        .flat_map(|(_, p)| p.iter().map(|f| subst(f, args)))
+                        .collect(),
+                    // Not a type: reported where it was written.
+                    _ => Vec::new(),
+                };
+                parts.iter().find_map(|p| self.no_equality_within(p, seen))
+            }
         }
     }
 
@@ -2117,6 +2171,10 @@ impl<'a> BodyCk<'a> {
                 Bound::Key => "a map needs a concrete key type where it is created; a type parameter can be a key in other places",
                 _ => "this needs a concrete type; a type parameter does not say what its values support",
             });
+        } else if bound == Bound::Equal
+            && let Some(why) = self.no_equality(t)
+        {
+            d = d.note(why.note());
         }
         self.err(d);
     }
@@ -3279,12 +3337,12 @@ impl<'a> BodyCk<'a> {
                 if lt == Ty::Error || rt == Ty::Error {
                     return Ty::Bool;
                 }
-                if !self.comparable(&lt) {
+                if let Some(why) = self.no_equality(&lt) {
                     let msg = format!(
                         "values of type `{}` cannot be compared with `{sym}`",
                         self.show(&lt)
                     );
-                    self.err(Diag::error("TYP008", msg, span));
+                    self.err(Diag::error("TYP008", msg, span).note(why.note()));
                 } else if !compatible(&lt, &rt) {
                     let msg = format!(
                         "cannot compare `{}` with `{}`",

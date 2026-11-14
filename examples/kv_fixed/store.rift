@@ -53,8 +53,7 @@ example empty().total == 0
   }
 }
 
-/// The answer of `Count`, `Add`, or `Sum` as a number, or -1 for any other answer, for
-/// the examples.
+/// The answer of `Count`, `Add`, or `Sum` as a number, or -1 for any other answer.
 function number(a: Answer) -> I64
 example number(Answer.Number(7)) == 7
 example number(Answer.Short) == -1
@@ -62,20 +61,6 @@ example number(Answer.Short) == -1
   return match a {
     Answer.Number(n) => n
     _ => -1
-  }
-}
-
-/// The name of an answer's case, for the examples.
-function kind(a: Answer) -> Text
-example kind(Answer.Short) == "short"
-{
-  return match a {
-    Answer.Value(_) => "value"
-    Answer.Missing => "missing"
-    Answer.Done => "done"
-    Answer.Number(_) => "number"
-    Answer.Short => "short"
-    Answer.TooLarge => "too large"
   }
 }
 
@@ -92,18 +77,19 @@ example after([Op.Add("a", 5), Op.Add("b", 2)]).total == 7
 
 /// Performs one operation on the state. A counter that was never set holds 0.
 function apply(s: State, op: Op) -> Step
-example kind(apply(empty(), Op.Get("k")).answer) == "missing"
-example kind(apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Get("k")).answer) == "value"
-example kind(apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Delete("k")).answer) == "done"
-example kind(apply(empty(), Op.Delete("k")).answer) == "missing"
-example number(apply(after([Op.Add("a", 5)]), Op.Add("a", -2)).answer) == 3
-example number(apply(after([Op.Add("a", 5)]), Op.Count("a")).answer) == 5
-example number(apply(empty(), Op.Count("a")).answer) == 0
-example kind(apply(after([Op.Add("a", 9223372036854775807)]), Op.Add("b", 1)).answer) == "too large"
-example kind(apply(after([Op.Add("a", 3)]), Op.Transfer("a", "b", 4)).answer) == "short"
-example number(apply(after([Op.Add("a", 3), Op.Transfer("a", "b", 2)]), Op.Count("b")).answer) == 2
-example number(apply(after([Op.Add("a", 3), Op.Transfer("a", "b", 2)]), Op.Sum).answer) == 3
-example number(apply(after([Op.Add("a", 3), Op.Transfer("a", "a", 3)]), Op.Count("a")).answer) == 3
+example apply(empty(), Op.Get("k")).answer == Answer.Missing
+example apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Get("k")).answer == Answer.Value(bytes_of_text("v"))
+example apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Delete("k")).answer == Answer.Done
+example apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Delete("k")).state == empty()
+example apply(empty(), Op.Delete("k")).answer == Answer.Missing
+example apply(after([Op.Add("a", 5)]), Op.Add("a", -2)).answer == Answer.Number(3)
+example apply(after([Op.Add("a", 5)]), Op.Count("a")).answer == Answer.Number(5)
+example apply(empty(), Op.Count("a")).answer == Answer.Number(0)
+example apply(after([Op.Add("a", 9223372036854775807)]), Op.Add("b", 1)).answer == Answer.TooLarge
+example apply(after([Op.Add("a", 3)]), Op.Transfer("a", "b", 4)).answer == Answer.Short
+example apply(after([Op.Add("a", 3), Op.Transfer("a", "b", 2)]), Op.Count("b")).answer == Answer.Number(2)
+example apply(after([Op.Add("a", 3), Op.Transfer("a", "b", 2)]), Op.Sum).answer == Answer.Number(3)
+example apply(after([Op.Add("a", 3), Op.Transfer("a", "a", 3)]), Op.Count("a")).answer == Answer.Number(3)
 {
   match op {
     Op.Get(key) => {

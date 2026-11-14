@@ -171,9 +171,9 @@ example empty_tally().sent == 0
 
 /// The decimal integer, with an optional `-`, that `b` holds.
 function number_of(b: Bytes) -> Option<I64>
-example match number_of(bytes_of_text("-12")) { Some(n) => n == -12, None => false }
-example match number_of(bytes_of_text("1a")) { Some(_) => false, None => true }
-example match number_of(bytes_of_text("+1")) { Some(_) => false, None => true }
+example number_of(bytes_of_text("-12")) == Some(-12)
+example number_of(bytes_of_text("1a")) == None
+example number_of(bytes_of_text("+1")) == None
 {
   return match text_of_bytes(b) {
     Some(t) => if text_starts_with(t, "+") { None } else { int_of_text(t) }
@@ -350,8 +350,8 @@ effects { net }
 
 /// The argument at `i` as a number, or `default` without one.
 function int_arg(args: List<Text>, i: I64, default: I64) -> Result<I64, Text>
-example match int_arg(["a"], 1, 7) { Ok(n) => n == 7, Err(_) => false }
-example match int_arg(["a", "x"], 1, 7) { Ok(_) => false, Err(_) => true }
+example int_arg(["a"], 1, 7) == Ok(7)
+example int_arg(["a", "x"], 1, 7) == Err("argument 2 is not a number")
 {
   if list_length<Text>(args) <= i {
     return Ok(default)

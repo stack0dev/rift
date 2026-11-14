@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 use crate::handle::{Handle, Held};
+use crate::items::View as Elements;
 pub use crate::items::{Bytes, Items};
 pub use crate::map::MapData;
 use crate::thin::{Fill, Grow, Thin};
@@ -1166,6 +1167,9 @@ impl Clone for Value {
 }
 
 impl PartialEq for Value {
+    /// `==` of the language (plan 092): by structure, for values of every depth
+    /// (`equal`). A value without parts compares here, inline.
+    #[inline]
     fn eq(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Unit, Value::Unit) => true,
@@ -1173,24 +1177,105 @@ impl PartialEq for Value {
             (Value::Int(a), Value::Int(b)) => a == b,
             (Value::F64(a), Value::F64(b)) => a == b,
             (Value::Text(a), Value::Text(b)) => a == b,
-            (Value::Record(a), Value::Record(b)) => a == b,
-            (Value::List(a), Value::List(b)) => a == b,
-            (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Bytes(a), Value::Bytes(b)) => a == b,
-            // The checker does not let programs compare sockets; a replay compares the
-            // arguments of an effect with its trace. Tasks and channels are never equal
-            // (`Handle`'s `eq`).
-            (Value::Handle(a), Value::Handle(b)) => a == b,
-            // The checker does not let programs compare function values; this serves
-            // the runtime's own checks.
-            (Value::Func(a), Value::Func(b)) => Arc::ptr_eq(&a.0, &b.0),
-            (Value::Variant(t, a), Value::Variant(u, b)) => {
-                t == u && a.as_deref().unwrap_or(&[]) == b.as_deref().unwrap_or(&[])
-            }
-            // Nor tasks, which are never equal, also not to themselves.
-            _ => false,
+            _ => equal(self, other),
         }
     }
+}
+
+/// How many containers deep `equal` compares by recursion. A pair of parts deeper than
+/// that goes on a work list, and is compared from depth 0 again when the pairs above it
+/// are done, so the stack `equal` uses is bounded for a value of any depth, as a drop's
+/// is (`DROP_DEPTH`).
+const EQUAL_DEPTH: u32 = 64;
+
+/// Whether `a` and `b` are equal by structure: the same case or the same kind with equal
+/// parts. A record and a case compare their values in order, a list its elements, and a
+/// map its keys with their values, whatever the order of insertion. `F64` compares by
+/// IEEE rules, so NaN is not equal to itself, also inside a list. The checker allows `==`
+/// on no type that holds a function value or a handle; for the runtime's own checks, a
+/// function value equals only itself, a socket compares by its id (a replay compares
+/// an effect's arguments with its trace), and a task or a channel is never equal, also
+/// not to itself.
+#[inline(never)]
+pub fn equal(a: &Value, b: &Value) -> bool {
+    let mut later = Vec::new();
+    if !equal_at(a, b, 0, &mut later) {
+        return false;
+    }
+    while let Some((x, y)) = later.pop() {
+        if !equal_at(x, y, 0, &mut later) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `equal` of `a` and `b`, which are `depth` containers deep: compares their parts by
+/// recursion below `EQUAL_DEPTH` and puts the pairs at that depth on `later`.
+fn equal_at<'a>(
+    a: &'a Value,
+    b: &'a Value,
+    depth: u32,
+    later: &mut Vec<(&'a Value, &'a Value)>,
+) -> bool {
+    let parts = |x: &'a [Value], y: &'a [Value], later: &mut Vec<(&'a Value, &'a Value)>| {
+        x.len() == y.len()
+            && x.iter()
+                .zip(y)
+                .all(|(p, q)| equal_below(p, q, depth, later))
+    };
+    match (a, b) {
+        (Value::Unit, Value::Unit) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Int(x), Value::Int(y)) => x == y,
+        (Value::F64(x), Value::F64(y)) => x == y,
+        (Value::Text(x), Value::Text(y)) => x == y,
+        (Value::Bytes(x), Value::Bytes(y)) => x == y,
+        (Value::Record(x), Value::Record(y)) => parts(x, y, later),
+        (Value::Variant(t, x), Value::Variant(u, y)) => {
+            let none: &[Value] = &[];
+            t == u
+                && parts(
+                    x.as_deref().map_or(none, |f| f),
+                    y.as_deref().map_or(none, |f| f),
+                    later,
+                )
+        }
+        (Value::List(x), Value::List(y)) => match (x.view(), y.view()) {
+            (Elements::Values(p), Elements::Values(q)) => parts(p, q, later),
+            (Elements::Ints(p), Elements::Ints(q)) => p == q,
+            (Elements::F64s(p), Elements::F64s(q)) => p == q,
+            (Elements::Bools(p), Elements::Bools(q)) => p == q,
+            // A list of values that holds numbers equals a flat list of the same numbers;
+            // one side holds numbers, so each pair compares without going deeper.
+            _ => x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| p == q),
+        },
+        (Value::Map(x), Value::Map(y)) => {
+            x.len() == y.len()
+                && x.matched(y)
+                    .all(|pair| pair.is_some_and(|(p, q)| equal_below(p, q, depth, later)))
+        }
+        (Value::Handle(x), Value::Handle(y)) => x == y,
+        (Value::Func(x), Value::Func(y)) => Arc::ptr_eq(&x.0, &y.0),
+        _ => false,
+    }
+}
+
+/// Compares `p` and `q`, parts of values `depth` containers deep: by recursion below
+/// `EQUAL_DEPTH`, else later, from `later`.
+#[inline]
+fn equal_below<'a>(
+    p: &'a Value,
+    q: &'a Value,
+    depth: u32,
+    later: &mut Vec<(&'a Value, &'a Value)>,
+) -> bool {
+    if depth + 1 < EQUAL_DEPTH {
+        return equal_at(p, q, depth + 1, later);
+    }
+    later.push((p, q));
+    true
 }
 
 impl Value {

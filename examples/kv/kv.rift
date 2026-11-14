@@ -34,8 +34,8 @@ function ask(asks: Channel<store.Ask>, reply: Channel<store.Answer>, op: store.O
 
 /// The reply to an answer of `Count`, `Add`, or `Sum`.
 function counted(a: store.Answer) -> Reply
-example counted(store.Answer.Number(4)).status == 200
-example counted(store.Answer.TooLarge).status == 409
+example counted(store.Answer.Number(4)) == number(4)
+example counted(store.Answer.TooLarge) == bare(409)
 {
   return match a {
     store.Answer.Number(n) => number(n)
@@ -47,10 +47,10 @@ example counted(store.Answer.TooLarge).status == 409
 /// A key or a counter name from a part of the path: percent-decoded, not empty, and
 /// UTF-8. `Err(400)` otherwise.
 function name_of(part: Text) -> Result<Text, I64>
-example match name_of("a%20b") { Ok(t) => t == "a b", Err(_) => false }
-example match name_of("%zz") { Ok(_) => false, Err(s) => s == 400 }
-example match name_of("%ff") { Ok(_) => false, Err(s) => s == 400 }
-example match name_of("") { Ok(_) => false, Err(s) => s == 400 }
+example name_of("a%20b") == Ok("a b")
+example name_of("%zz") == Err(400)
+example name_of("%ff") == Err(400)
+example name_of("") == Err(400)
 {
   match http.percent_decode(bytes_of_text(part)) {
     Some(b) => {
@@ -71,8 +71,8 @@ example match name_of("") { Ok(_) => false, Err(s) => s == 400 }
 /// The value of the query parameter `name` as text, or `Err(400)` when it is missing
 /// or does not decode to UTF-8 that is not empty.
 function text_param(query: Bytes, name: Text) -> Result<Text, I64>
-example match text_param(bytes_of_text("from=a%2Fb"), "from") { Ok(t) => t == "a/b", Err(_) => false }
-example match text_param(bytes_of_text("to=a"), "from") { Ok(_) => false, Err(s) => s == 400 }
+example text_param(bytes_of_text("from=a%2Fb"), "from") == Ok("a/b")
+example text_param(bytes_of_text("to=a"), "from") == Err(400)
 {
   match http.query_value(query, name)? {
     Some(b) => {
@@ -93,9 +93,9 @@ example match text_param(bytes_of_text("to=a"), "from") { Ok(_) => false, Err(s)
 /// The value of the query parameter `name` as an `I64`, or `Err(400)` when it is
 /// missing or not a number that fits.
 function int_param(query: Bytes, name: Text) -> Result<I64, I64>
-example match int_param(bytes_of_text("n=-5"), "n") { Ok(n) => n == -5, Err(_) => false }
-example match int_param(bytes_of_text("n=9223372036854775808"), "n") { Ok(_) => false, Err(s) => s == 400 }
-example match int_param(bytes_of_text("n=1e3"), "n") { Ok(_) => false, Err(s) => s == 400 }
+example int_param(bytes_of_text("n=-5"), "n") == Ok(-5)
+example int_param(bytes_of_text("n=9223372036854775808"), "n") == Err(400)
+example int_param(bytes_of_text("n=1e3"), "n") == Err(400)
 {
   match http.query_value(query, name)? {
     Some(b) => {
@@ -322,9 +322,9 @@ effects { net }
 
 /// The number of workers from the second argument, 8 without one.
 function workers_of(args: List<Text>) -> Result<I64, Text>
-example match workers_of(["a"]) { Ok(n) => n == 8, Err(_) => false }
-example match workers_of(["a", "3"]) { Ok(n) => n == 3, Err(_) => false }
-example match workers_of(["a", "0"]) { Ok(_) => false, Err(_) => true }
+example workers_of(["a"]) == Ok(8)
+example workers_of(["a", "3"]) == Ok(3)
+example workers_of(["a", "0"]) == Err("the number of workers is 1 to 1024")
 {
   if list_length<Text>(args) < 2 {
     return Ok(8)

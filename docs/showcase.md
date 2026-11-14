@@ -19,7 +19,7 @@ with the values of the messages.
   which the store sends the answer.
 - `examples/kv/http.rift` reads requests from `Bytes`: the request line, the headers (names
   compared without case), `Content-Length`, the query string, and percent-encoded keys.
-  It has 92 examples, and `examples/kv/laws.rift` has 8 laws.
+  It has 81 examples, and `examples/kv/laws.rift` has 8 laws.
 
 | Route | Answer |
 |---|---|
@@ -232,8 +232,10 @@ does instead.
   client reads the answer before the close (`drain`, `refuse`: 24 lines).
 - Text and bytes helpers on `Bytes`: split, trim, lower case, find a byte, parse a number,
   percent-decoding (241 lines in `http.rift`, 45 more in `load.rift`).
-- `==` on `Option`, `Result`, and unions: the examples go through helpers that turn a
-  value into text or a number (7 helpers, 65 lines) or through `match`.
+- ~~`==` on `Option`, `Result`, and unions~~ (plan 092): the examples say
+  `parse_length(b) == Err(413)` and `apply(s, op).answer == Answer.Short`; the helpers
+  `shown`, `shown_int`, `shown_bytes`, `hex`, `head_status`, and `store.kind` are gone.
+  3,043 to 2,911 lines.
 - A byte literal: bytes are written as numbers (`37` for `%`) or as
   `bytes_of_text("\r\n")`.
 - A block in an arm of a `match` used as a value: such code is a `match` statement that

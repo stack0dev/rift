@@ -19,15 +19,19 @@ law the_end_of_a_head_split_anywhere_is_found_at_the_same_place(before: Text, af
 law every_head_gives_a_request_or_a_status(method: Text, target: Text, name: Text, value: Text)
 {
   const head = method + " " + target + " HTTP/1.1\r\n" + name + ": " + value + "\r\n\r\n"
-  const s = http.head_status(http.parse_head(bytes_of_text(head)))
-  return s == 0 || s == 400 || s == 413 || s == 501
+  return match http.parse_head(bytes_of_text(head)) {
+    Ok(_) => true
+    Err(s) => list_contains<I64>([400, 413, 501], s)
+  }
 }
 
 /// No bytes at all stop the reader.
 law any_bytes_give_a_request_or_a_status(b: Bytes)
 {
-  const s = http.head_status(http.parse_head(b))
-  return s == 0 || s == 400 || s == 413 || s == 501
+  return match http.parse_head(b) {
+    Ok(_) => true
+    Err(s) => list_contains<I64>([400, 413, 501], s)
+  }
 }
 
 /// Header names are compared without case: `Content-Length` in any case is read.
@@ -60,19 +64,13 @@ law a_length_is_in_range_or_refused(b: Bytes)
 /// Percent-decoding gives back the bytes that were percent-encoded.
 law percent_decoding_undoes_percent_encoding(b: Bytes)
 {
-  return match http.percent_decode(bytes_of_text(http.percent_encode(b))) {
-    Some(d) => d == b
-    None => false
-  }
+  return http.percent_decode(bytes_of_text(http.percent_encode(b))) == Some(b)
 }
 
 /// `parse_int` reads every `I64` that `text_of_int` writes.
 law parse_int_reads_every_number_written(n: I64)
 {
-  return match http.parse_int(bytes_of_text(text_of_int(n))) {
-    Some(m) => m == n
-    None => false
-  }
+  return http.parse_int(bytes_of_text(text_of_int(n))) == Some(n)
 }
 
 /// A transfer in the store keeps the sum and leaves no counter below zero. The

@@ -880,8 +880,16 @@ match command {
   of type arguments, and `|` still separates the alternatives of a pattern.
 - `<` `<=` `>` `>=` work on numbers, on `Text`, and on `Bytes`. Text orders by Unicode
   code point, so `"Z" < "a"`. `Bytes` order by byte, and a prefix comes first.
-- `==` works on `Bool`, `Text`, `Bytes`, numbers, `Unit`, nominal types over those, and
-  lists and maps of those.
+- `==` and `!=` compare by structure: numbers, `Bool`, `Unit`, `Text`, `Bytes`, `Option`,
+  `Result`, records, unions, nominal types, lists, maps, and any nesting of these. Two
+  records or two cases are equal when they are the same case with equal values, two
+  lists when they have equal elements in the same order, and two maps when they have the
+  same keys with equal values, in any order of insertion. `F64` follows IEEE rules, so a
+  NaN is not equal to itself, also inside a list or a record. So an example can say
+  `parse("x") == None` or `apply(s, op) == Answer.Done`.
+- A type that holds a function value, a `Task`, a `Channel`, a `Listener`, a `Conn`, or
+  a type parameter has no `==` (`TYP008`, and `TYP014` for `list_contains` and
+  `list_index_of`); the note names the part.
 - Lists: `[1, 2, 3]`. The element type comes from the context, or from the first
   element. An empty list needs a context: `const items: List<I64> = []`.
 - `items[i]` reads element `i`, counting from 0. `i` is an `I64`. On a `Bytes`, `b[i]`

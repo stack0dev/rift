@@ -477,15 +477,26 @@ fn set_slot(index: &mut [u64], groups: usize, at: usize, tag: u8, i: usize) {
     *w = *w & !(0xFFFF_FFFF << shift) | (i as u64) << shift;
 }
 
+impl MapData {
+    /// For each key of `self`, in insertion order, its value in `self` and its value in
+    /// `other`, or `None` when `other` does not have the key. `==` on values
+    /// (`value::equal`) compares the pairs.
+    pub fn matched<'a>(
+        &'a self,
+        other: &'a MapData,
+    ) -> impl Iterator<Item = Option<(&'a Value, &'a Value)>> + 'a {
+        self.entries.iter().filter(|e| !e.is_gap()).map(|e| {
+            other
+                .find(e.hash, &e.key.0)
+                .map(|i| (&e.value, &other.entries[i].value))
+        })
+    }
+}
+
 impl PartialEq for MapData {
     /// Two maps are equal when they have the same keys with equal values, in any order.
     fn eq(&self, other: &MapData) -> bool {
-        self.len() == other.len()
-            && self.entries.iter().filter(|e| !e.is_gap()).all(|e| {
-                other
-                    .find(e.hash, &e.key.0)
-                    .is_some_and(|i| other.entries[i].value == e.value)
-            })
+        self.len() == other.len() && self.matched(other).all(|p| p.is_some_and(|(a, b)| a == b))
     }
 }
 
