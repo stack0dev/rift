@@ -972,7 +972,7 @@ fn free_channel<const L: u32>(c: crate::channel::Channel, depth: u32, work: &mut
 /// Frees the values of a container whose last reference a `Drop` impl gave up: `free`
 /// moves each of them into `Below::drop` at depth 1. Then frees what went on the work
 /// list, each from depth 1 again. `Fields`, `Items`, `Map`, `Func`, and `Task` call it.
-#[inline]
+#[inline(always)]
 pub(crate) fn drop_contents(free: impl FnOnce(&mut Below<'_>)) {
     let mut work = Vec::new();
     free(&mut Below {
