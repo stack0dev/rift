@@ -43,6 +43,9 @@ struct Serial(#[allow(dead_code)] MutexGuard<'static, ()>);
 fn serial() -> Serial {
     let s = Serial(SERIAL.lock().unwrap_or_else(PoisonError::into_inner));
     enough_descriptors();
+    // The poller and its descriptor live as long as the process: started before any
+    // test counts descriptors or threads.
+    rift::poller::start().unwrap();
     s
 }
 
@@ -338,18 +341,21 @@ function server(l: Listener, n: I64) -> Unit
 effects {{ net }}
 {{
   var ts: List<Task<Unit>> = []
-  for _ in list_range(0, n) {{
+  var k = 0
+  while k < n {{
     match net_accept(l) {{
       Ok(c) => {{
         ts = list_push<Task<Unit>>(ts, spawn serve(c))
+        k = k + 1
       }}
-      Err(_) => {{}}
+      Err(_) => {{
+        k = n
+      }}
     }}
   }}
   for t in ts {{
     wait<Unit>(t)
   }}
-  net_close_listener(l)
 }}
 
 function client(address: Text, k: I64, rounds: I64) -> I64
@@ -406,6 +412,9 @@ effects {{ io, net }}
       for t in cs {{
         total = total + wait<I64>(t)
       }}
+      // A client that could not connect leaves the server waiting in `net_accept`:
+      // the close ends it.
+      net_close_listener(l)
       wait<Unit>(s)
       print(text_of_int(total))
     }}
@@ -635,8 +644,30 @@ effects {{ io, net }}
     ))
 }
 
+/// `c`, which its close resets (`SO_LINGER` of 0), so that it leaves no port of this
+/// machine in `TIME_WAIT`: the tests of this file make about 20,000 connections, more
+/// than the system has ports for in the time `TIME_WAIT` keeps one.
+fn reset_on_close(c: TcpStream) -> TcpStream {
+    use std::os::fd::AsRawFd;
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    // SAFETY: `linger` lives for the call, and the length says its size.
+    let r = unsafe {
+        libc::setsockopt(
+            c.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&raw const linger).cast(),
+            std::mem::size_of::<libc::linger>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(r, 0, "SO_LINGER");
+    c
+}
+
 #[test]
-#[ignore = "waits for the poller and the stop of plan 087"]
 fn two_thousand_idle_connections_cost_no_thread_while_one_more_is_served() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &idle_server(2001))]);
@@ -654,7 +685,7 @@ fn two_thousand_idle_connections_cost_no_thread_while_one_more_is_served() {
                 });
                 let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
                 let idle: Vec<TcpStream> = (0..2000)
-                    .map(|_| TcpStream::connect(&address).unwrap())
+                    .map(|_| reset_on_close(TcpStream::connect(&address).unwrap()))
                     .collect();
                 let mut busy = TcpStream::connect(&address).unwrap();
                 for _ in 0..10 {
@@ -667,10 +698,7 @@ fn two_thousand_idle_connections_cost_no_thread_while_one_more_is_served() {
                 // them), and the poller. No thread for blocking calls: the address is a
                 // literal, so nothing was resolved.
                 let pool = threads(Some("rift-task"));
-                assert!(
-                    pool < tasks as i32,
-                    "{what}: {pool} threads of the pool"
-                );
+                assert!(pool < tasks as i32, "{what}: {pool} threads of the pool");
                 assert!(threads(Some(rift::net::POLLER)) <= 1, "{what}");
                 assert_eq!(
                     threads(Some(rift::blocking::NAME)),
@@ -1057,7 +1085,6 @@ effects {{ io, net }}
 }
 
 #[test]
-#[ignore = "waits for the poller and the stop of plan 087"]
 fn the_step_limit_while_a_hundred_tasks_wait_in_reads_and_one_in_accept_ends_the_run_at_once() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &waiting("print(text_of_int(spin()))"))]);
@@ -1104,7 +1131,6 @@ impl Host for PanicsAtBoom<'_> {
 }
 
 #[test]
-#[ignore = "waits for the poller and the stop of plan 087"]
 fn a_panic_while_a_hundred_tasks_wait_in_reads_and_one_in_accept_reaches_the_caller_at_once() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &waiting("print(\"boom\")"))]);
@@ -1436,7 +1462,6 @@ effects { io, net }
 ";
 
 #[test]
-#[ignore = "waits for the poller and the stop of plan 087"]
 fn the_end_of_main_while_a_task_waits_in_accept_stops_the_run_with_the_waiting_task() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(RETURNS_WHILE_ACCEPTING))]);

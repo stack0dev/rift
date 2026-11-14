@@ -508,6 +508,25 @@ effects end is the world's. What stays fixed: each task makes its own effects in
 order, and a task whose effect ended goes to the end of the queue of ready tasks. With
 `--tasks 1` and no slow effect in flight, the run keeps the one order above.
 
+A task that waits on the network (`net_accept`, `net_connect`, `net_read`, or
+`net_write` that cannot go on yet) leaves its thread whenever other work exists, as a
+waiting effect does, and costs no thread while it waits: one thread of the process waits
+for every socket (`kqueue` on macOS, `epoll` on Linux) and makes the task ready when its
+socket can go on. So a server holds thousands of idle connections on `--tasks` threads.
+In a program in which nothing else could run, the task waits on its own thread, and
+Ctrl-C still ends the program. A task that waits on the network does not wait in the
+sense of every task waiting: the run goes on. Output is written before the run sleeps
+while tasks wait on the network, as for slow effects.
+
+When `main` returns while tasks wait on the network and nothing else can go on, the run
+does not wait for them: it stops with the run-time error `the entry returned while tasks
+waited on the network`, which lists each waiting task as `every task is waiting` does
+(`task 1 waits on the network in `net_accept``). A server's `main` waits for its accept
+task, or accepts in `main` itself.
+
+When the run stops (the step limit, a panic, a replay that diverged), every socket the
+run made is closed, and each task that waits on the network leaves at once.
+
 When the run stops (the step limit, a panic, a replay that diverged) while slow effects
 wait, it does not wait for them. A process that `process_run` started is killed. Any
 other call goes on and its result is dropped: a `read_line` that waits keeps waiting on
@@ -633,7 +652,8 @@ the queues in the same way until no task is left.
 
 When every task waits and none can go on, the program stops with the run-time error
 `every task is waiting`, also when `main` returned and tasks still wait. A task in a slow
-effect (see "Tasks") does not wait in this sense: the run goes on until the effect ends.
+effect or on the network (see "Tasks") does not wait in this sense: the run goes on until
+the effect ends or the socket can go on.
 The error lists
 each waiting task by its id, with what it waits for (`send`, `receive`, or `wait`) and
 its call stack, which ends with the lines of its spawns:

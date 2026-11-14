@@ -32,6 +32,7 @@ pub mod native;
 pub mod net;
 pub mod par;
 pub mod parser;
+pub mod poller;
 pub mod project;
 pub mod report;
 pub mod search;

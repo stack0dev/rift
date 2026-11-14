@@ -88,7 +88,7 @@ use crate::check::SymbolId;
 use crate::host::{Begun, Cancel, Host, Perform, Slow, Sockets};
 use crate::lock::Lock;
 use crate::native::{Stack, switch};
-use crate::net::{self, Socket, SocketId};
+use crate::net::{self, Dir, Io, Socket, SocketId, SocketWait, WeakSocket};
 use crate::span::Span;
 use crate::tir::run::View;
 use crate::value::{Outcome, Task, Value, WaitNode};
@@ -545,7 +545,30 @@ enum Wait {
     /// The run to stop, in a call that never ends (`Begun::Never`): the stack run is in
     /// no list, only in `Pool::live`.
     Never,
+    /// A direction of a socket: its turn, or the descriptor to be ready. The stack run is
+    /// parked in the socket (`Socket::park`) and counted in `Run::running` as `SOCKET`.
+    Socket {
+        socket: Socket,
+        dir: Dir,
+        waiting: SocketWait,
+    },
 }
+
+/// What a task that waits on a socket counts in `Run::running`: the high half of the
+/// word, so the low half still counts the threads that run work, the stack runs on the
+/// queues, and the slow effects in flight (`LOW`). A socket waiter counts from just
+/// before it is suspended, while its thread still counts in the low half, until it is on
+/// a queue, where its count becomes the queue's in one atomic step
+/// (`Run::deliver_socket`). So `running` is 0 only when no task waits on a socket either,
+/// and "every task waits" stays exact: a task on a socket can go on.
+pub const SOCKET: usize = 1 << 32;
+
+/// The low half of `Run::running`: what runs, as before sockets.
+const LOW: usize = SOCKET - 1;
+
+/// The error of a run whose entry returned while tasks waited on the network and nothing
+/// else could go on.
+pub const STRANDED: &str = "the entry returned while tasks waited on the network";
 
 /// A slow effect in flight (plan 085): its system call runs on a thread for blocking calls
 /// (`crate::blocking`) while its task is suspended, and the thread that ends it makes the
@@ -1073,6 +1096,14 @@ pub struct Run<'h> {
     flying: AtomicUsize,
     /// How many tasks wait in a call that never ends (`Begun::Never`), in a replay.
     never: AtomicUsize,
+    /// The sockets the run made (`Here::adopt`), which a stop closes, and how many of them
+    /// lived when the list was last cut down.
+    sockets_made: Mutex<(Vec<WeakSocket>, usize)>,
+    /// The entry's call returned (`entry_returned`).
+    returned: AtomicBool,
+    /// The entry returned while tasks waited on the network and nothing else could go on
+    /// (`STRANDED`): the run stopped.
+    stranded: AtomicBool,
 }
 
 /// Sends a thread back to a stack run it took from the queue, or starts one.
@@ -1146,6 +1177,9 @@ impl<'h> Run<'h> {
             flights: Mutex::new(Vec::new()),
             flying: AtomicUsize::new(0),
             never: AtomicUsize::new(0),
+            sockets_made: Mutex::new((Vec::new(), 0)),
+            returned: AtomicBool::new(false),
+            stranded: AtomicBool::new(false),
         }
     }
 
@@ -1398,10 +1432,12 @@ impl<'h> Run<'h> {
         // On one thread no other task waits until one did (`switched`).
         if self.alone() {
             self.stopping.store(true, Ordering::Release);
+            self.close_sockets();
             return;
         }
         self.stopping.store(true, Ordering::Release);
         self.abandon_flights();
+        self.close_sockets();
         // Each lock is taken before its condition is told, so a thread that saw the run
         // not stopping and is about to wait is woken.
         {
@@ -1444,6 +1480,10 @@ impl<'h> Run<'h> {
                     unreachable!("a stack run in a slow effect lives when the run settled")
                 }
                 Some(Wait::Never) => woken.push(run),
+                // A socket waiter counts in `running` until its stack run is on a queue.
+                Some(Wait::Socket { .. }) => {
+                    unreachable!("a stack run that waits on a socket lives when the run settled")
+                }
                 None => unreachable!("a stack run that lives when the run settled waits"),
             }
         }
@@ -1530,6 +1570,11 @@ impl<'h> Run<'h> {
             if self.settle_locked(&mut p, me) {
                 continue;
             }
+            if self.only_sockets(&p) {
+                drop(p);
+                self.strand();
+                continue;
+            }
             let rest = self.running.load(Ordering::Acquire) == 0 && p.live.is_empty();
             if p.closed || (until_done && rest) {
                 return None;
@@ -1541,10 +1586,11 @@ impl<'h> Run<'h> {
                 }
                 p = lock(&self.pool);
             }
-            // About to sleep while effects are in flight: the run may wait for the world
-            // with nothing else to do, so the output tasks wrote goes out first
-            // (`flush_before_sleep`). Once per sleep, then the thread looks again.
-            if !flushed && self.flying.load(Ordering::Relaxed) > 0 {
+            // About to sleep while effects are in flight or tasks wait on sockets: the run
+            // may wait for the world with nothing else to do, so the output tasks wrote
+            // goes out first (`flush_before_sleep`). Once per sleep, then the thread looks
+            // again.
+            if !flushed && self.waits_for_world() {
                 drop(p);
                 self.flush_before_sleep();
                 flushed = true;
@@ -1582,10 +1628,19 @@ impl<'h> Run<'h> {
     /// started earlier counts in `flying` until its task took its end, which a running
     /// thread does), so it flushed. A line written after a flush comes from a thread that
     /// runs work, which looks here again before it sleeps. A failed write is reported by
-    /// the next effect that writes, or by the end of the run.
+    /// the next effect that writes, or by the end of the run. A task that waits on a
+    /// socket is the same: it starts to wait on a thread that runs work, and counts in
+    /// `running` (`SOCKET`) until it is on a queue, from which a thread that runs work
+    /// takes it.
     #[cold]
     fn flush_before_sleep(&self) {
         let _ = self.host(|h| h.flush());
+    }
+
+    /// Whether slow effects are in flight or tasks wait on sockets: the run waits for the
+    /// world.
+    fn waits_for_world(&self) -> bool {
+        self.flying.load(Ordering::Relaxed) > 0 || self.running.load(Ordering::Relaxed) > LOW
     }
 
     /// `end_work`, then `next_work`.
@@ -1618,7 +1673,7 @@ impl<'h> Run<'h> {
     /// thread: a short system call (a read of a file in the cache) ends within it, and
     /// the task it makes ready is taken with no wakeup, which costs some microseconds.
     fn spin(&self) -> bool {
-        if self.tasks == 1 && self.flying.load(Ordering::Relaxed) == 0 {
+        if self.tasks == 1 && !self.waits_for_world() {
             return false;
         }
         if self.spinning.fetch_add(1, Ordering::SeqCst) >= SPINNERS {
@@ -1634,9 +1689,9 @@ impl<'h> Run<'h> {
             }
             std::hint::spin_loop();
         }
-        if !seen && self.flying.load(Ordering::Relaxed) > 0 {
+        if !seen && self.waits_for_world() {
             let start = std::time::Instant::now();
-            'spin: while start.elapsed() < FLIGHT_SPIN && self.flying.load(Ordering::Relaxed) > 0 {
+            'spin: while start.elapsed() < FLIGHT_SPIN && self.waits_for_world() {
                 for _ in 0..64 {
                     if found() {
                         seen = true;
@@ -1664,11 +1719,20 @@ impl<'h> Run<'h> {
     /// Thread `me` no longer runs work. When that leaves no thread that runs work and no
     /// stack run ready (`running` falls to 0), the run settles (`settle_locked`).
     fn end_work(&self, me: usize) {
-        if self.running.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let before = self.running.fetch_sub(1, Ordering::AcqRel);
+        if before == 1 {
             let mut p = lock(&self.pool);
             if !self.settle_locked(&mut p, me) && p.live.is_empty() && p.jobs.is_empty() {
                 // The thread that called the run waits for this (`next_work`).
                 self.work.notify_all();
+            }
+        } else if before & LOW == 1 && self.returned.load(Ordering::SeqCst) {
+            // Only tasks that wait on sockets may be left after the entry returned.
+            let p = lock(&self.pool);
+            let strand = self.only_sockets(&p);
+            drop(p);
+            if strand {
+                self.strand();
             }
         }
     }
@@ -1699,7 +1763,15 @@ impl<'h> Run<'h> {
             return false;
         }
         if !self.stopping() {
-            self.every_task_waits();
+            // In a replay, a task in a call that never ends (`Begun::Never`) waits on the
+            // network as it did in the recorded run: after the entry returned, the run
+            // stops as the recorded one did (`strand`).
+            if self.never.load(Ordering::SeqCst) > 0 && self.returned.load(Ordering::SeqCst) {
+                self.stranded.store(true, Ordering::Release);
+                self.stop_waiting();
+            } else {
+                self.every_task_waits();
+            }
         }
         self.wake_live(p, me);
         true
@@ -1711,6 +1783,12 @@ impl<'h> Run<'h> {
     #[cold]
     fn every_task_waits(&self) {
         self.deadlocked.store(true, Ordering::Release);
+        self.stop_waiting();
+    }
+
+    /// Stops the run that settled with tasks that wait, under the pool's lock, which the
+    /// caller holds: each waiting task is woken by the caller (`wake_live`).
+    fn stop_waiting(&self) {
         {
             let mut c = lock(&self.cause);
             c.owner.get_or_insert(ROOT);
@@ -1813,6 +1891,22 @@ impl<'h> Run<'h> {
             }
             // Woken only when the run settles while stopping (`wake_live`).
             Wait::Never => true,
+            Wait::Socket {
+                socket,
+                dir,
+                waiting,
+            } => {
+                let parked = net::Parked {
+                    run,
+                    at: me,
+                    owner: net::RunRef::of(self),
+                };
+                if let Err(p) = socket.clone().park(*dir, *waiting, parked) {
+                    // The socket waiter's count goes to the queue.
+                    self.deliver_socket(p.at, p.run);
+                }
+                return;
+            }
         };
         if !linked {
             self.push_ready(me, run);
@@ -1881,6 +1975,77 @@ impl<'h> Run<'h> {
             let _p = lock(&self.pool);
             self.work.notify_one();
         }
+    }
+
+    /// Puts `run`, the stack run of a task that waited on a socket, on the queue of
+    /// thread `at`: its count in `running` goes from `SOCKET` to the queue's 1 in one
+    /// step, then `deliver`. The poller, a task that closed the socket or gave up a turn,
+    /// or a stop calls it, under the socket's lock (`net::Socket::park`).
+    pub(crate) fn deliver_socket(&self, at: usize, run: RunPtr) {
+        self.running.fetch_sub(SOCKET - 1, Ordering::AcqRel);
+        self.deliver(at, run);
+    }
+
+    /// Keeps `s`, a socket a task of the run made, in the run's list, which a stop closes
+    /// (`close_sockets`). Read under the list's lock, which `close_sockets` takes after
+    /// the stop flag is set: a socket in the list is closed by the stop, and one made
+    /// after it sees the flag and is closed here.
+    fn adopt(&self, s: &Socket) {
+        let mut made = lock(&self.sockets_made);
+        if self.stopping() {
+            drop(made);
+            s.close();
+            return;
+        }
+        let (list, lived) = &mut *made;
+        // The sockets freed since are let go of when the list has doubled.
+        if list.len() >= 2 * *lived + 64 {
+            list.retain(|w| w.upgrade().is_some());
+            *lived = list.len();
+        }
+        list.push(s.downgrade());
+    }
+
+    /// The run stops: every socket it made is closed, so each task that waits on one is
+    /// woken and leaves through its stop path.
+    fn close_sockets(&self) {
+        let made = std::mem::take(&mut lock(&self.sockets_made).0);
+        for s in made.iter().filter_map(WeakSocket::upgrade) {
+            s.close();
+        }
+    }
+
+    /// The entry's call returned. From now on, when nothing but tasks that wait on the
+    /// network is left, the run stops (`strand`).
+    pub fn entry_returned(&self) {
+        self.returned.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the run stopped because its entry returned while tasks waited on the
+    /// network (`STRANDED`).
+    pub fn stranded(&self) -> bool {
+        self.stranded.load(Ordering::Acquire)
+    }
+
+    /// Whether only tasks that wait on the network are left after the entry returned:
+    /// read under the pool's lock, as `settle_locked` reads `running`, so it is exact in
+    /// the same way (the socket waiters count in the high half of `running`).
+    fn only_sockets(&self, p: &Pool) -> bool {
+        let r = self.running.load(Ordering::Acquire);
+        r != 0
+            && r & LOW == 0
+            && p.jobs.is_empty()
+            && self.returned.load(Ordering::SeqCst)
+            && !self.stopping()
+    }
+
+    /// The entry returned and only tasks that wait on the network are left: the run does
+    /// not wait for them. It stops, which closes every socket, and each waiting task
+    /// leaves and is listed in the run's error.
+    #[cold]
+    fn strand(&self) {
+        self.stranded.store(true, Ordering::Release);
+        self.stop_by(ROOT);
     }
 
     /// Puts the stack runs a channel operation woke on the queue of thread `at`.
@@ -2305,9 +2470,10 @@ impl Here<'_, '_> {
         unsafe { self.run.start_scheduler(s, leave, waits, serve) };
     }
 
-    /// Notes what this task waited for when the run stopped because every task waited.
+    /// Notes what this task waited for when the run stopped because every task waited, or
+    /// because the entry returned while tasks waited on the network.
     fn note_waiting(&mut self, waits: Waits) {
-        if self.run.deadlocked() {
+        if self.run.deadlocked() || self.run.stranded() {
             self.waited = Some((self.id(), waits));
         }
     }
@@ -2582,9 +2748,10 @@ impl Here<'_, '_> {
     }
 
     /// Makes call `name` of the `net` effect with `args` on real sockets, without the
-    /// host's lock; with `record`, the host writes its trace line (`Host::end`). The
-    /// calls that wait run as slow effects that wait for the world (`perform_slow`), on a
-    /// thread for blocking calls once another task can run.
+    /// host's lock; with `record`, the host writes its trace line (`Host::end`). An
+    /// operation that would wait suspends the task until the poller says its socket may go
+    /// on (`socket_op`). `Err` with the error that stops the task: a `max` below 1, or the
+    /// run stopped while the task waited.
     fn net(
         &mut self,
         name: &str,
@@ -2593,35 +2760,56 @@ impl Here<'_, '_> {
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
         let result = match name {
-            "net_listen" => {
-                let made = self.perform_slow(net_blocking(name, args), unused)?;
-                self.made(made, net::Kind::Listener)
-            }
-            "net_connect" | "net_accept" => {
-                let made = self.perform_slow(net_blocking(name, args), unused)?;
-                self.made(made, net::Kind::Conn)
+            "net_listen" => self.net_listen(args[0].as_text(), unused),
+            "net_connect" => self.net_connect(args[0].as_text(), unused),
+            "net_accept" => {
+                let l = as_socket(&args[0]);
+                let id = self.next_socket();
+                match self.socket_op(name, l, Dir::Read, unused, net::accept)? {
+                    Ok(fd) => {
+                        let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
+                        Ok(ok(Value::Socket(c)))
+                    }
+                    Err(e) => Ok(err(&e)),
+                }
             }
             "net_read" => {
                 let max = args[1].as_int();
                 if max < 1 {
                     return Err(net::bad_max(max));
                 }
-                self.perform_slow(net_blocking(name, args), unused)?
+                let c = as_socket(&args[0]);
+                let read = |fd| net::read(fd, max as usize);
+                match self.socket_op(name, c, Dir::Read, unused, read)? {
+                    Ok(b) => Ok(ok(Value::Bytes(b))),
+                    Err(e) => Ok(err(&e)),
+                }
             }
-            "net_write" => self.perform_slow(net_blocking(name, args), unused)?,
+            "net_write" => {
+                let c = as_socket(&args[0]);
+                let data = args[1].as_bytes().as_slice();
+                let mut at = 0;
+                let write = |fd| {
+                    while at < data.len() {
+                        match net::write(fd, &data[at..]) {
+                            Io::Done(n) => at += n,
+                            Io::Again => return Io::Again,
+                            Io::Failed(e) => return Io::Failed(e),
+                        }
+                    }
+                    Io::Done(())
+                };
+                match self.socket_op(name, c, Dir::Write, unused, write)? {
+                    Ok(()) => Ok(ok(Value::Unit)),
+                    Err(e) => Ok(err(&e)),
+                }
+            }
             "net_close" | "net_close_listener" => {
                 as_socket(&args[0]).close();
                 Ok(Value::Unit)
             }
-            "net_listener_address" | "net_peer_address" => {
-                let s = as_socket(&args[0]);
-                let shown = match s.is_closed() {
-                    true => Err(s.kind().closed().to_string()),
-                    false if name == "net_peer_address" => net::peer_address(s.fd()),
-                    false => net::local_address(s.fd()),
-                };
-                Ok(Value::text(&shown.unwrap_or_default()))
-            }
+            "net_listener_address" => Ok(Value::text(&as_socket(&args[0]).address(false))),
+            "net_peer_address" => Ok(Value::text(&as_socket(&args[0]).address(true))),
             other => unreachable!("`{other}` is not a function of the network"),
         };
         if record {
@@ -2637,19 +2825,243 @@ impl Here<'_, '_> {
         result
     }
 
-    /// The `Result` of a call that made a socket of `kind`: the descriptor that `made`
-    /// gives as an integer becomes the socket, with the next id of this task.
-    fn made(&mut self, made: Result<Value, String>, kind: net::Kind) -> Result<Value, String> {
-        let v = made?;
-        let Value::Variant(0, Some(fields)) = &v else {
-            return Ok(v);
-        };
-        let fd = fields[0].as_int() as i32;
+    /// `net_listen(address)`: a listener on the first address that `address` names on
+    /// which one can be made.
+    fn net_listen(
+        &mut self,
+        address: &str,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
         let id = self.next_socket();
-        Ok(Value::variant(
-            0,
-            [Value::Socket(Socket::new(id, kind, fd))],
-        ))
+        let addrs = match self.addresses(address, unused)? {
+            Ok(a) => a,
+            Err(e) => return Ok(err(&e)),
+        };
+        let mut last = String::new();
+        for a in &addrs {
+            match net::listen(a) {
+                Ok(fd) => {
+                    let l = self.adopt(Socket::new(id, net::Kind::Listener, fd));
+                    return Ok(ok(Value::Socket(l)));
+                }
+                Err(e) => last = e,
+            }
+        }
+        Ok(err(&format!("cannot listen on `{address}`: {last}")))
+    }
+
+    /// `net_connect(address)`: a connection to the first address that `address` names
+    /// that takes it. The task waits while each connection is made.
+    fn net_connect(
+        &mut self,
+        address: &str,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let id = self.next_socket();
+        let addrs = match self.addresses(address, unused)? {
+            Ok(a) => a,
+            Err(e) => return Ok(err(&e)),
+        };
+        let mut last = String::new();
+        for a in &addrs {
+            let (fd, done) = match net::connect(a) {
+                Ok(made) => made,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
+            let c = self.adopt(Socket::new(id.clone(), net::Kind::Conn, fd));
+            let made = match done {
+                true => Ok(()),
+                false => self.socket_op("net_connect", &c, Dir::Write, unused, net::connected)?,
+            };
+            match made {
+                Ok(()) => return Ok(ok(Value::Socket(c))),
+                Err(e) => {
+                    c.close();
+                    last = e;
+                }
+            }
+        }
+        Ok(err(&format!("cannot connect to `{address}`: {last}")))
+    }
+
+    /// The addresses that `address` names: a literal at once, or a name from the system's
+    /// resolver on a thread for blocking calls, never on this task's thread. `Ok(Err)`
+    /// with the message the program gets.
+    fn addresses(
+        &mut self,
+        address: &str,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Result<Vec<std::net::SocketAddr>, String>, String> {
+        let name = match net::address(address) {
+            Ok(net::Address::Literal(a)) => return Ok(Ok(vec![a])),
+            Ok(net::Address::Name(n)) => n,
+            Err(e) => return Ok(Err(e)),
+        };
+        // The addresses come back as texts, which a `Perform` can give.
+        let perform = Perform::new(Slow::Waits, move |_| {
+            Ok(match net::resolve(&name) {
+                Ok(addrs) => ok(Value::List(
+                    addrs.iter().map(|a| Value::text(&a.to_string())).collect(),
+                )),
+                Err(e) => err(&e),
+            })
+        });
+        let found = match self.leave {
+            Some(leave) => match self.in_flight(leave, perform, unused) {
+                Ok(Some(found)) => found?,
+                Ok(None) => return Err(self.stopped_waiting(net::waits("net_listen"))),
+                Err(perform) => blocking_here(perform)?,
+            },
+            None => blocking_here(perform)?,
+        };
+        Ok(match found {
+            Value::Variant(0, Some(f)) => Ok((f[0].as_list().iter())
+                .filter_map(|a| a.as_text().parse().ok())
+                .collect()),
+            Value::Variant(_, Some(f)) => Err(f[0].as_text().to_string()),
+            other => unreachable!("the resolver gives a `Result`, not {other:?}"),
+        })
+    }
+
+    /// Puts `s`, a socket this task made, in the run's list of sockets, which a stop
+    /// closes. A socket made while the run stops is closed at once.
+    fn adopt(&mut self, s: Socket) -> Socket {
+        self.run.adopt(&s);
+        s
+    }
+
+    /// Operation `name` on direction `dir` of `socket`: takes its turn, then tries
+    /// `attempt` until it is done, waiting for the descriptor between tries. `Ok(Err)`
+    /// with the message the program gets (the operation failed, or the socket is closed);
+    /// `Err` when the run stopped while the task waited.
+    fn socket_op<T>(
+        &mut self,
+        name: &str,
+        socket: &Socket,
+        dir: Dir,
+        unused: &mut dyn FnMut() -> u64,
+        mut attempt: impl FnMut(i32) -> Io<T>,
+    ) -> Result<Result<T, String>, String> {
+        let closed = || Ok(Err(socket.kind().closed().to_string()));
+        let (ticket, mut ticks) = match socket.acquire(dir) {
+            net::Acquired::Owner { ticket, ticks } => (ticket, ticks),
+            net::Acquired::Closed => return closed(),
+            net::Acquired::Busy { ticket } => {
+                let waited = self.socket_wait(name, socket, dir, SocketWait::Turn(ticket), unused);
+                let (now, owned) = socket.resumed(dir, ticket);
+                match (waited, now) {
+                    (Ok(()), net::Resumed::Go(ticks)) => (ticket, ticks),
+                    (waited, now) => {
+                        if owned {
+                            socket.release(dir, ticket);
+                        }
+                        waited?;
+                        return match now {
+                            net::Resumed::Broken(e) => Ok(Err(e)),
+                            _ => closed(),
+                        };
+                    }
+                }
+            }
+        };
+        let done = loop {
+            match attempt(socket.fd()) {
+                Io::Done(v) => break Ok(Ok(v)),
+                Io::Failed(e) => break Ok(Err(e)),
+                Io::Again => {}
+            }
+            let waited = self.socket_wait(name, socket, dir, SocketWait::Ready(ticks), unused);
+            if let Err(stopped) = waited {
+                break Err(stopped);
+            }
+            match socket.resumed(dir, ticket).0 {
+                net::Resumed::Go(t) => ticks = t,
+                net::Resumed::Closed => break closed(),
+                net::Resumed::Broken(e) => break Ok(Err(e)),
+            }
+        };
+        socket.release(dir, ticket);
+        done
+    }
+
+    /// Waits for `waiting` in direction `dir` of `socket`. A task on a stack run leaves
+    /// its thread once another task can run (as a slow effect that waits for the world
+    /// does): it is counted in `Run::running` as a socket waiter (`SOCKET`), suspended,
+    /// and parked in the socket (`Run::park`), and the poller, the task that gives up the
+    /// turn, or a close makes it ready. Else the task waits on its thread: in `poll` for
+    /// the descriptor, or for its turn. `Err` when the run stopped meanwhile.
+    fn socket_wait(
+        &mut self,
+        name: &str,
+        socket: &Socket,
+        dir: Dir,
+        waiting: SocketWait,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<(), String> {
+        let leaves = self.run.overlaps() || self.other_work();
+        let scheduler = match self.leave {
+            Some(leave) if leaves => self.scheduler_for(leave).ok().map(|s| (leave, s)),
+            _ => None,
+        };
+        let Some((leave, scheduler)) = scheduler else {
+            // Nothing else could run, and the entry returned: the run does not wait for
+            // this task, as for a task that waits on the poller (`Run::strand`).
+            if !leaves && self.run.returned.load(Ordering::SeqCst) {
+                self.run.strand();
+                return Err(self.stopped_waiting(net::waits(name)));
+            }
+            // Nothing else could run (or the task has no stack run): the output written
+            // so far goes out before this thread sleeps in the system.
+            let _ = self.run.host(|h| h.flush());
+            match waiting {
+                SocketWait::Ready(_) => net::wait_fd(socket.fd(), dir),
+                SocketWait::Turn(ticket) => {
+                    socket.wait_turn(dir, ticket);
+                }
+            }
+            return match self.run.stopping() {
+                true => Err(self.stopped_waiting(net::waits(name))),
+                false => Ok(()),
+            };
+        };
+        // As `wait_running`: a task that waits holds no steps.
+        self.run.give_back(unused());
+        self.publish();
+        self.run.release();
+        // Counted while this thread still counts as running (see `SOCKET`).
+        self.run.running.fetch_add(SOCKET, Ordering::AcqRel);
+        let wait = Wait::Socket {
+            socket: socket.clone(),
+            dir,
+            waiting,
+        };
+        // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
+        // comment in `Leave::suspend` for what is live across the switch.
+        unsafe { self.suspend_with(leave, wait, scheduler) };
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        match self.run.stopping() {
+            true => Err(self.stopped_waiting(net::waits(name))),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Runs `perform` on a thread for blocking calls and waits for it on this thread, which
+/// has no stack run to suspend.
+fn blocking_here(perform: Perform) -> Result<Value, String> {
+    let (sent, got) = std::sync::mpsc::channel();
+    blocking::submit(Box::new(move || {
+        let _ = sent.send(catch_unwind(AssertUnwindSafe(|| {
+            perform.run(&Cancel::default())
+        })));
+    }));
+    match got.recv() {
+        Ok(Ok(result)) => result,
+        Ok(Err(payload)) => resume_unwind(payload),
+        Err(_) => Err("the thread for blocking calls ended before the call".into()),
     }
 }
 
@@ -2669,109 +3081,6 @@ fn ok(v: Value) -> Value {
 /// `Err(message)` of a `Result` value.
 fn err(message: &str) -> Value {
     Value::variant(1, [Value::text(message)])
-}
-
-/// The call `name` of the `net` effect with `args`, on blocking sockets, as a slow effect
-/// that waits for the world. A call that makes a socket gives its descriptor as an
-/// integer (`Here::made`).
-fn net_blocking(name: &str, args: &[Value]) -> Perform {
-    let name = name.to_string();
-    let args = args.to_vec();
-    Perform::new(Slow::Waits, move |_| {
-        Ok(match name.as_str() {
-            "net_listen" | "net_connect" => {
-                let address = args[0].as_text();
-                let addrs = match net::address(address) {
-                    Ok(net::Address::Literal(a)) => vec![a],
-                    Ok(net::Address::Name(n)) => match net::resolve(&n) {
-                        Ok(a) => a,
-                        Err(e) => return Ok(err(&e)),
-                    },
-                    Err(e) => return Ok(err(&e)),
-                };
-                let mut last = String::new();
-                for a in &addrs {
-                    let made = match name.as_str() {
-                        "net_listen" => net::listen(a),
-                        _ => net::connect_blocking(a),
-                    };
-                    match made {
-                        Ok(fd) => return Ok(ok(Value::Int(fd as i64))),
-                        Err(e) => last = e,
-                    }
-                }
-                let verb = match name.as_str() {
-                    "net_listen" => "listen on",
-                    _ => "connect to",
-                };
-                err(&format!("cannot {verb} `{address}`: {last}"))
-            }
-            "net_accept" => {
-                let l = as_socket(&args[0]);
-                if !l.acquire_blocking(net::Dir::Read) {
-                    return Ok(err(l.kind().closed()));
-                }
-                let got = loop {
-                    match net::accept(l.fd(), false) {
-                        net::Io::Again => continue,
-                        got => break got,
-                    }
-                };
-                let closed = l.is_closed();
-                l.release(net::Dir::Read);
-                match got {
-                    _ if closed => err(l.kind().closed()),
-                    net::Io::Done(fd) => ok(Value::Int(fd as i64)),
-                    net::Io::Failed(e) => err(&format!("cannot accept: {e}")),
-                    net::Io::Again => unreachable!("an interrupted accept is tried again"),
-                }
-            }
-            "net_read" => {
-                let c = as_socket(&args[0]);
-                if !c.acquire_blocking(net::Dir::Read) {
-                    return Ok(err(c.kind().closed()));
-                }
-                let got = loop {
-                    match net::read(c.fd(), args[1].as_int() as usize) {
-                        net::Io::Again => continue,
-                        got => break got,
-                    }
-                };
-                let closed = c.is_closed();
-                c.release(net::Dir::Read);
-                match got {
-                    _ if closed => err(c.kind().closed()),
-                    net::Io::Done(b) => ok(Value::Bytes(b)),
-                    net::Io::Failed(e) => err(&format!("cannot read: {e}")),
-                    net::Io::Again => unreachable!("an interrupted read is tried again"),
-                }
-            }
-            "net_write" => {
-                let c = as_socket(&args[0]);
-                if !c.acquire_blocking(net::Dir::Write) {
-                    return Ok(err(c.kind().closed()));
-                }
-                let data = args[1].as_bytes().as_slice();
-                let mut at = 0;
-                let mut failed = None;
-                while at < data.len() && failed.is_none() {
-                    match net::write(c.fd(), &data[at..]) {
-                        net::Io::Done(n) => at += n,
-                        net::Io::Again => {}
-                        net::Io::Failed(e) => failed = Some(e),
-                    }
-                }
-                let closed = c.is_closed();
-                c.release(net::Dir::Write);
-                match failed {
-                    _ if closed => err(c.kind().closed()),
-                    Some(e) => err(&format!("cannot write: {e}")),
-                    None => ok(Value::Unit),
-                }
-            }
-            other => unreachable!("`{other}` does not wait"),
-        })
-    })
 }
 
 impl Effects for Here<'_, '_> {

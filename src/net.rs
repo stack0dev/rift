@@ -7,9 +7,15 @@
 //!
 //! The id is made as a channel's id is (`channel::ChannelId`): the task that made the
 //! socket and its number among the sockets that task made (`net_listen`, `net_accept`,
-//! and `net_connect` each take the next number of their task when they make one). It
+//! and `net_connect` each take the next number of their task, also when they fail). It
 //! depends only on the program, so a trace names each socket the same way on every
 //! thread count.
+//!
+//! Every socket is non-blocking. A task tries its operation on its own thread; when it
+//! would wait, the task is suspended and parked in the socket, and the poller
+//! (`crate::poller`) makes it ready when the descriptor may go on (`Socket::park`, whose
+//! comment has the states). A task that cannot leave its thread (nothing else could run,
+//! or no stack run) waits on its thread in `poll` (`wait_fd`).
 //!
 //! A socket has two directions: reading (`net_read`, and `net_accept` on a listener)
 //! and writing (`net_write`, and the wait of `net_connect`). One task at a time uses a
@@ -23,12 +29,14 @@
 //! while a task may still pass it to the system: a descriptor number that the system
 //! gives to a new file is never read or written in the name of the old one.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
-use crate::tasks::TaskId;
+use crate::tasks::{Run, RunPtr, TaskId};
 use crate::value::Bytes;
 
 /// The prelude's functions of the `net` effect, which the run performs itself when its
@@ -134,36 +142,143 @@ pub enum Dir {
 #[derive(Clone)]
 pub struct Socket(Arc<SocketData>);
 
+/// A socket as the run's list of its sockets holds it (`tasks::Run`), which a stop closes.
+pub struct WeakSocket(Weak<SocketData>);
+
+impl WeakSocket {
+    pub fn upgrade(&self) -> Option<Socket> {
+        self.0.upgrade().map(Socket)
+    }
+}
+
 pub struct SocketData {
     id: SocketId,
     kind: Kind,
-    /// The descriptor, or -1 for a socket a replay made from its trace.
+    /// The descriptor, non-blocking, or -1 for a socket a replay made from its trace.
     fd: i32,
     state: Mutex<State>,
     /// A direction became free, or the socket was closed: for a thread that waits its
-    /// turn (`Socket::acquire_blocking`).
+    /// turn without a stack run (`Socket::wait_turn`).
     turn: Condvar,
+}
+
+/// A task parked in a socket: its stack run, the queue of the thread to put it on, and
+/// its run (`Parked::wake`).
+pub struct Parked {
+    pub run: RunPtr,
+    pub at: usize,
+    pub owner: RunRef,
+}
+
+/// The run of a parked task. Read only while the task is parked in the socket and the
+/// reader holds the socket's lock: see `Socket`'s comment of the states.
+pub struct RunRef(NonNull<Run<'static>>);
+
+// SAFETY: a `RunRef` is read only under the socket's lock, while the task it belongs to
+// is parked (see the table on `Socket::park`); `Run` is `Sync`.
+unsafe impl Send for RunRef {}
+
+impl RunRef {
+    pub fn of(run: &Run<'_>) -> RunRef {
+        RunRef(NonNull::from(run).cast())
+    }
+}
+
+impl Parked {
+    /// Puts the parked task on its thread's queue (`Run::deliver_socket`).
+    ///
+    /// # Safety
+    ///
+    /// The caller holds the lock of the socket the task was parked in, and took it out of
+    /// the socket under that lock: the task waits there, so its run lives (see
+    /// `Socket::park`).
+    unsafe fn wake(self) {
+        // SAFETY: as the caller guarantees.
+        unsafe { self.owner.0.as_ref() }.deliver_socket(self.at, self.run);
+    }
 }
 
 struct State {
     /// `net_close`, `net_close_listener`, or a stop closed it: every operation returns
     /// `Err` from now on.
     closed: bool,
-    /// The descriptor was closed (`State::closed` and no direction busy since).
+    /// The descriptor was closed: the socket is closed and no direction has been used
+    /// since.
     released: bool,
-    /// Whether a task uses each direction (`Dir`).
-    busy: [bool; 2],
+    /// The number of the next operation that takes a turn (`Socket::acquire`).
+    next_ticket: u64,
+    /// The poller cannot watch the descriptor: its message, which each operation that
+    /// would wait returns.
+    broken: Option<String>,
+    /// The socket's token in the poller's table, or 0 before a task first waited for it.
+    token: u64,
+    /// How many threads wait their turn without a stack run.
+    blocked: usize,
+    sides: [Side; 2],
+}
+
+/// One direction of a socket (`Dir`).
+#[derive(Default)]
+struct Side {
+    /// The operation that uses it, by its ticket.
+    owner: Option<u64>,
+    /// How many times the poller said it may go on (`Socket::ready`).
+    ticks: u64,
+    /// The poller watches it.
+    watched: bool,
+    /// The task of `owner`, parked until the descriptor is ready.
+    ready: Option<Parked>,
+    /// The tasks that wait their turn, first in first out, each with its ticket.
+    turns: VecDeque<(u64, Parked)>,
+}
+
+impl State {
+    fn busy(&self) -> bool {
+        self.sides.iter().any(|s| s.owner.is_some())
+    }
+}
+
+/// How `Socket::acquire` found direction `dir`.
+pub enum Acquired {
+    /// The operation `ticket` uses it now; the poller had said `ticks` times that it may
+    /// go on.
+    Owner {
+        ticket: u64,
+        ticks: u64,
+    },
+    /// Another operation uses it: `ticket` waits its turn (`SocketWait::Turn`).
+    Busy {
+        ticket: u64,
+    },
+    Closed,
+}
+
+/// What a task waits for in a socket.
+#[derive(Clone, Copy, Debug)]
+pub enum SocketWait {
+    /// Its turn, as operation `ticket`.
+    Turn(u64),
+    /// The descriptor to be ready, after the poller said `ticks` times that it may go on.
+    Ready(u64),
+}
+
+/// How a task that waited in a socket finds it (`Socket::resumed`).
+pub enum Resumed {
+    /// It may try again: the poller has said this many times that it may go on.
+    Go(u64),
+    /// The socket was closed.
+    Closed,
+    /// The poller cannot watch the descriptor.
+    Broken(String),
 }
 
 /// The name of the poller thread, which tests count.
 pub const POLLER: &str = "rift-poller";
 
-/// How many panics reached the poller thread: 0 unless the runtime has a bug.
-static POLLER_PANICS: AtomicU64 = AtomicU64::new(0);
-
-/// How many panics reached the poller thread in this process. The tests assert it is 0.
+/// How many panics reached the poller thread in this process: 0 unless the runtime has a
+/// bug. The tests assert it.
 pub fn poller_panics() -> u64 {
-    POLLER_PANICS.load(Ordering::Relaxed)
+    crate::poller::PANICS.load(Ordering::Relaxed)
 }
 
 /// How many sockets this process opened, for tests: a replay opens none.
@@ -192,6 +307,31 @@ impl PartialEq for Socket {
     }
 }
 
+/// The states of a direction for a task that waits in it, and what each event does,
+/// each under the socket's lock (`State`). The events: the task parks (`park`, on the
+/// thread that resumed it, after it was suspended), the poller says the descriptor may
+/// go on (`ready`), the operation that holds the direction ends (`release`), the socket
+/// is closed (`close`: `net_close`, a drop, or a stop of the run), and the resumed task
+/// looks (`resumed`).
+///
+/// | waits for | park                       | ready          | release     | close        |
+/// |-----------|----------------------------|----------------|-------------|--------------|
+/// | Ready(t)  | ticks != t or closed: wake; else parked in `ready` | ticks + 1; parked: wake | ! the parked task holds it | parked: wake |
+/// | Turn(k)   | free or closed: wake (free: k holds it); else in `turns` | (nothing) | first of `turns`: k holds it, wake | every `turns`: wake |
+///
+/// A woken task goes on its thread's queue (`Run::deliver_socket`) and, once resumed,
+/// takes the lock (`resumed`) before it goes on. Each parked task is taken out of the
+/// socket exactly once, by the event that wakes it, under the lock.
+///
+/// Why the poller, or a thread that closes or releases, never reaches a run that is
+/// gone: it reads a parked task's run (`RunRef`) only while it holds the lock and takes
+/// the task out of the socket. While a task is parked, its stack run lives and waits, so
+/// its run lives (a run ends only when no stack run lives); the task, once resumed, takes
+/// the lock before it goes on, so the run lives until the waker let the lock go. A
+/// socket that outlives its run (a value of a cycle that a stopped run leaked) has no
+/// task parked in it: a stop closes every socket of the run (`tasks::Run::stop_by`),
+/// which wakes each parked task, and a socket made after the stop is closed when it is
+/// made. The poller's table holds no socket alive (`crate::poller`).
 impl Socket {
     /// The socket of descriptor `fd`, which it owns and closes.
     pub fn new(id: SocketId, kind: Kind, fd: i32) -> Socket {
@@ -202,7 +342,11 @@ impl Socket {
             state: Mutex::new(State {
                 closed: false,
                 released: false,
-                busy: [false; 2],
+                next_ticket: 0,
+                broken: None,
+                token: 0,
+                blocked: 0,
+                sides: [Side::default(), Side::default()],
             }),
             turn: Condvar::new(),
         }))
@@ -221,7 +365,7 @@ impl Socket {
         self.0.kind
     }
 
-    /// The descriptor; valid while this task uses a direction (`acquire`).
+    /// The descriptor; valid while an operation of this thread holds a direction.
     pub fn fd(&self) -> i32 {
         self.0.fd
     }
@@ -236,30 +380,136 @@ impl Socket {
         Arc::strong_count(&self.0)
     }
 
-    /// Waits until direction `dir` is free and takes it for this thread. `false` when the
-    /// socket is closed.
-    pub fn acquire_blocking(&self, dir: Dir) -> bool {
+    pub fn downgrade(&self) -> WeakSocket {
+        WeakSocket(Arc::downgrade(&self.0))
+    }
+
+    /// Takes direction `dir` for a new operation, or a ticket to wait its turn.
+    pub fn acquire(&self, dir: Dir) -> Acquired {
         let mut s = lock(&self.0.state);
-        loop {
-            if s.closed {
-                return false;
+        if s.closed {
+            return Acquired::Closed;
+        }
+        let ticket = s.next_ticket;
+        s.next_ticket += 1;
+        let side = &mut s.sides[dir as usize];
+        match side.owner {
+            Some(_) => Acquired::Busy { ticket },
+            None => {
+                side.owner = Some(ticket);
+                Acquired::Owner {
+                    ticket,
+                    ticks: side.ticks,
+                }
             }
-            if !s.busy[dir as usize] {
-                s.busy[dir as usize] = true;
-                return true;
-            }
-            s = self.0.turn.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
     }
 
-    /// Gives up direction `dir`, which this thread took. When the socket is closed and no
-    /// direction is busy, closes the descriptor.
-    pub fn release(&self, dir: Dir) {
+    /// Parks `parked`, a task suspended while it waited for `waiting` on direction `dir`
+    /// (the table on `Socket`). `Err` with it when it can go on at once: the caller puts
+    /// it on a queue.
+    pub fn park(&self, dir: Dir, waiting: SocketWait, parked: Parked) -> Result<(), Parked> {
         let mut s = lock(&self.0.state);
-        s.busy[dir as usize] = false;
+        if s.closed || s.broken.is_some() {
+            return Err(parked);
+        }
+        match waiting {
+            SocketWait::Turn(ticket) => {
+                let side = &mut s.sides[dir as usize];
+                if side.owner.is_none() {
+                    side.owner = Some(ticket);
+                    return Err(parked);
+                }
+                side.turns.push_back((ticket, parked));
+                Ok(())
+            }
+            SocketWait::Ready(ticks) => {
+                if s.sides[dir as usize].ticks != ticks {
+                    return Err(parked);
+                }
+                if !s.sides[dir as usize].watched
+                    && let Err(e) = self.watch(&mut s, dir)
+                {
+                    s.broken = Some(e);
+                    return Err(parked);
+                }
+                let side = &mut s.sides[dir as usize];
+                debug_assert!(side.ready.is_none(), "one task waits for a direction");
+                side.ready = Some(parked);
+                Ok(())
+            }
+        }
+    }
+
+    /// Has the poller watch direction `dir` of the descriptor, for its life. The poller
+    /// reports a direction that is ready now at once, as a change.
+    fn watch(&self, s: &mut State, dir: Dir) -> Result<(), String> {
+        if s.token == 0 {
+            let weak: Weak<dyn crate::poller::Watched> = Arc::downgrade(&self.0) as _;
+            s.token = crate::poller::register(weak);
+        }
+        crate::poller::watch(self.0.fd, s.token, dir)?;
+        s.sides[dir as usize].watched = true;
+        Ok(())
+    }
+
+    /// How the task of operation `ticket`, which waited in direction `dir`, finds the
+    /// socket once resumed.
+    /// Also whether the operation holds the direction.
+    pub fn resumed(&self, dir: Dir, ticket: u64) -> (Resumed, bool) {
+        let s = lock(&self.0.state);
+        let side = &s.sides[dir as usize];
+        let owned = side.owner == Some(ticket);
+        if s.closed {
+            return (Resumed::Closed, owned);
+        }
+        if let Some(e) = &s.broken {
+            return (Resumed::Broken(e.clone()), owned);
+        }
+        debug_assert!(owned, "a resumed task holds its turn");
+        (Resumed::Go(side.ticks), owned)
+    }
+
+    /// Waits on this thread, which has no stack run to suspend, until operation `ticket`
+    /// holds direction `dir` or the socket is closed: `true` when it holds it.
+    pub fn wait_turn(&self, dir: Dir, ticket: u64) -> bool {
+        let mut s = lock(&self.0.state);
+        s.blocked += 1;
+        let got = loop {
+            if s.closed {
+                break false;
+            }
+            let side = &mut s.sides[dir as usize];
+            if side.owner.is_none() {
+                side.owner = Some(ticket);
+                break true;
+            }
+            s = (self.0.turn.wait(s)).unwrap_or_else(PoisonError::into_inner);
+        };
+        s.blocked -= 1;
+        got
+    }
+
+    /// Operation `ticket` gives up direction `dir`: the first task that waits its turn
+    /// takes it. When the socket is closed and no direction is used, closes the
+    /// descriptor.
+    pub fn release(&self, dir: Dir, ticket: u64) {
+        let mut s = lock(&self.0.state);
+        let closed = s.closed;
+        let side = &mut s.sides[dir as usize];
+        debug_assert_eq!(side.owner, Some(ticket), "only the holder gives up a turn");
+        side.owner = None;
+        if !closed && let Some((next, parked)) = side.turns.pop_front() {
+            side.owner = Some(next);
+            // SAFETY: this thread holds the lock and took the task out of the socket.
+            unsafe { parked.wake() };
+        }
+        let blocked = s.blocked > 0;
         self.release_fd(&mut s);
         drop(s);
-        self.0.turn.notify_all();
+        if blocked {
+            self.0.turn.notify_all();
+        }
     }
 
     /// Whether the socket is closed.
@@ -267,31 +517,76 @@ impl Socket {
         lock(&self.0.state).closed
     }
 
-    /// Closes the socket: every operation returns `Err` from now on, and a call that
-    /// waits in the system for it returns (`shutdown`). The descriptor is closed when no
-    /// direction is busy. A second close does nothing.
+    /// Closes the socket: every operation returns `Err` from now on, each task that waits
+    /// in it is woken, and a thread that waits in the system for the descriptor returns
+    /// (`shutdown`). The descriptor is closed when no direction is used. A second close
+    /// does nothing.
     pub fn close(&self) {
         let mut s = lock(&self.0.state);
         if s.closed {
             return;
         }
         s.closed = true;
-        if self.0.fd >= 0 && !s.released && s.busy.iter().any(|&b| b) {
-            // SAFETY: `shutdown` has no memory precondition; the descriptor is open, as
-            // it is released only below or by the last user.
+        for side in &mut s.sides {
+            let woken = side.ready.take().into_iter();
+            let turns = std::mem::take(&mut side.turns).into_iter().map(|(_, p)| p);
+            for parked in woken.chain(turns) {
+                // SAFETY: this thread holds the lock and took the task out of the socket.
+                unsafe { parked.wake() };
+            }
+        }
+        if self.0.fd >= 0 && s.busy() {
+            // SAFETY: `shutdown` has no memory precondition; the descriptor is open while
+            // a direction is used (`release_fd`).
             unsafe { libc::shutdown(self.0.fd, libc::SHUT_RDWR) };
         }
+        let blocked = s.blocked > 0;
         self.release_fd(&mut s);
         drop(s);
-        self.0.turn.notify_all();
+        if blocked {
+            self.0.turn.notify_all();
+        }
     }
 
-    /// Closes the descriptor when the socket is closed, no direction is busy, and it was
-    /// not closed before.
+    /// The address of the socket (`peer` false) or of its other side, as `host:port`, or
+    /// the empty text when it is closed. Under the lock, so the descriptor stays open.
+    pub fn address(&self, peer: bool) -> String {
+        let s = lock(&self.0.state);
+        if s.closed || self.0.fd < 0 {
+            return String::new();
+        }
+        let f: NameFn = match peer {
+            true => libc::getpeername,
+            false => libc::getsockname,
+        };
+        let shown = name_of(self.0.fd, f).unwrap_or_default();
+        drop(s);
+        shown
+    }
+
+    /// Closes the descriptor when the socket is closed, no direction is used, and it was
+    /// not closed before. The poller forgets it first.
     fn release_fd(&self, s: &mut State) {
-        if s.closed && !s.released && !s.busy.iter().any(|&b| b) {
+        if s.closed && !s.released && !s.busy() {
             s.released = true;
+            if s.token != 0 {
+                crate::poller::forget(s.token);
+            }
             close_fd(self.0.fd);
+        }
+    }
+}
+
+impl crate::poller::Watched for SocketData {
+    /// The poller says direction `dir` may go on: counts it, and wakes the task that
+    /// waits for the descriptor there.
+    fn ready(&self, dir: Dir) {
+        let mut s = lock(&self.state);
+        let side = &mut s.sides[dir as usize];
+        side.ticks += 1;
+        if let Some(parked) = side.ready.take() {
+            // SAFETY: this thread holds the lock and took the task out of the socket.
+            unsafe { parked.wake() };
         }
     }
 }
@@ -301,8 +596,12 @@ impl Drop for SocketData {
     /// it.
     fn drop(&mut self) {
         let s = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+        debug_assert!(!s.busy(), "a socket in use has a value that refers to it");
         if !s.released {
             s.released = true;
+            if s.token != 0 {
+                crate::poller::forget(s.token);
+            }
             close_fd(self.fd);
         }
     }
@@ -314,6 +613,23 @@ fn close_fd(fd: i32) {
         // uses it any more (`release_fd`, `drop`).
         unsafe { libc::close(fd) };
     }
+}
+
+/// Waits on this thread until descriptor `fd` may go on in direction `dir`, or is at its
+/// end: for a task that has no stack run to suspend, or when nothing else could run.
+pub fn wait_fd(fd: i32, dir: Dir) {
+    let events = match dir {
+        Dir::Read => libc::POLLIN,
+        Dir::Write => libc::POLLOUT,
+    };
+    let mut p = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    // SAFETY: `p` is one `pollfd`, as the count says. An interrupted wait returns, and
+    // the caller tries its operation again.
+    unsafe { libc::poll(&mut p, 1, -1) };
 }
 
 /// The system's message for the last error, without the trailing `(os error N)`.
@@ -429,7 +745,7 @@ fn from_sockaddr(storage: &libc::sockaddr_storage) -> Option<SocketAddr> {
     }
 }
 
-/// A new TCP socket for `a`, closed on `exec`, with no `SIGPIPE` for its writes.
+/// A new non-blocking TCP socket for `a` (`prepare`).
 fn new_socket(a: &SocketAddr) -> Result<i32, String> {
     let family = match a {
         SocketAddr::V4(_) => libc::AF_INET,
@@ -448,12 +764,20 @@ fn new_socket(a: &SocketAddr) -> Result<i32, String> {
     Ok(fd)
 }
 
-/// Makes `fd` close on `exec` and, where the system has the option, raise no `SIGPIPE`
-/// when the other side closed (elsewhere each write passes `MSG_NOSIGNAL`).
+/// Makes `fd` non-blocking and closed on `exec`, and, where the system has the option,
+/// raise no `SIGPIPE` when the other side closed (elsewhere each write passes
+/// `MSG_NOSIGNAL`).
 fn prepare(fd: i32) -> Result<(), String> {
-    // SAFETY: `fcntl` with `F_SETFD` has no memory precondition.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(last_error());
+    // SAFETY: `fcntl` with `F_SETFD`, `F_GETFL`, and `F_SETFL` has no memory
+    // precondition.
+    unsafe {
+        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+            return Err(last_error());
+        }
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(last_error());
+        }
     }
     #[cfg(target_os = "macos")]
     set_option(fd, libc::SOL_SOCKET, libc::SO_NOSIGPIPE, 1)?;
@@ -503,20 +827,50 @@ pub fn listen(a: &SocketAddr) -> Result<i32, String> {
     }
 }
 
-/// A connected socket to `a`, waiting for the connection on this thread.
-pub fn connect_blocking(a: &SocketAddr) -> Result<i32, String> {
+/// Starts a connection to `a`: the new socket, and whether it is connected already.
+/// When it is not, the caller waits until the descriptor may be written, then reads the
+/// result with `connected`.
+pub fn connect(a: &SocketAddr) -> Result<(i32, bool), String> {
     let fd = new_socket(a)?;
     let (storage, len) = sockaddr(a);
-    loop {
-        // SAFETY: `storage` holds an address of `len` bytes.
-        if unsafe { libc::connect(fd, (&raw const storage).cast(), len) } == 0 {
-            return Ok(fd);
-        }
-        let e = std::io::Error::last_os_error();
-        if e.kind() != std::io::ErrorKind::Interrupted {
+    // SAFETY: `storage` holds an address of `len` bytes.
+    if unsafe { libc::connect(fd, (&raw const storage).cast(), len) } == 0 {
+        return Ok((fd, true));
+    }
+    let e = std::io::Error::last_os_error();
+    match e.raw_os_error() {
+        Some(libc::EINPROGRESS | libc::EINTR) => Ok((fd, false)),
+        _ => {
             close_fd(fd);
-            return Err(message(&e));
+            Err(message(&e))
         }
+    }
+}
+
+/// Whether the connection that `connect` started on `fd` is made: `Again` while it is
+/// not, `Failed` with the system's message when it was refused.
+pub fn connected(fd: i32) -> Io<()> {
+    let mut error: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: `error` is a `c_int`, and `len` says so.
+    let r = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_ERROR,
+            (&raw mut error).cast(),
+            &mut len,
+        )
+    };
+    if r < 0 {
+        return Io::Failed(last_error());
+    }
+    if error != 0 {
+        return Io::Failed(message(&std::io::Error::from_raw_os_error(error)));
+    }
+    match name_of(fd, libc::getpeername) {
+        Ok(_) => Io::Done(()),
+        Err(_) => Io::Again,
     }
 }
 
@@ -528,8 +882,8 @@ pub enum Io<T> {
     Failed(String),
 }
 
-/// Whether the last error says the call would wait. An interrupted call is tried again
-/// by the caller as one that would wait is.
+/// `None` when the last error says the call would wait, or was interrupted (the caller
+/// tries again as for one that would wait); else the system's message.
 fn would_wait() -> Option<String> {
     let e = std::io::Error::last_os_error();
     match e.raw_os_error() {
@@ -540,9 +894,9 @@ fn would_wait() -> Option<String> {
     }
 }
 
-/// Accepts a connection on the listener `fd`: the new descriptor, closed on `exec` and
-/// with no `SIGPIPE`, non-blocking when `nonblocking`.
-pub fn accept(fd: i32, nonblocking: bool) -> Io<i32> {
+/// Accepts a connection on the listener `fd`: the new descriptor, prepared as every
+/// socket is (`prepare`).
+pub fn accept(fd: i32) -> Io<i32> {
     // SAFETY: a null address asks for none.
     let c = unsafe { libc::accept(fd, std::ptr::null_mut(), std::ptr::null_mut()) };
     if c < 0 {
@@ -552,11 +906,7 @@ pub fn accept(fd: i32, nonblocking: bool) -> Io<i32> {
         };
     }
     OPENED.fetch_add(1, Ordering::Relaxed);
-    let ready = prepare(c).and_then(|()| match nonblocking {
-        true => set_nonblocking(c),
-        false => Ok(()),
-    });
-    match ready {
+    match prepare(c) {
         Ok(()) => Io::Done(c),
         Err(e) => {
             close_fd(c);
@@ -565,22 +915,12 @@ pub fn accept(fd: i32, nonblocking: bool) -> Io<i32> {
     }
 }
 
-/// Makes `fd` non-blocking.
-pub fn set_nonblocking(fd: i32) -> Result<(), String> {
-    // SAFETY: `fcntl` with `F_GETFL` and `F_SETFL` has no memory precondition.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(last_error());
-    }
-    Ok(())
-}
-
 /// Reads up to `max` bytes (at most `MOST_READ`) from `fd`: the bytes, or none at the end
 /// of the stream.
 pub fn read(fd: i32, max: usize) -> Io<Bytes> {
-    let mut buf = [0u8; MOST_READ];
+    let mut buf = std::mem::MaybeUninit::<[u8; MOST_READ]>::uninit();
     let want = max.min(MOST_READ);
-    // SAFETY: `buf` has room for `want` bytes.
+    // SAFETY: `buf` has room for `want` bytes, which `recv` writes, and reads none.
     let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), want, 0) };
     if n < 0 {
         return match would_wait() {
@@ -588,7 +928,9 @@ pub fn read(fd: i32, max: usize) -> Io<Bytes> {
             Some(e) => Io::Failed(e),
         };
     }
-    Io::Done(Bytes::from_slice(&buf[..n as usize]))
+    // SAFETY: `recv` wrote the first `n` bytes of `buf`.
+    let got = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) };
+    Io::Done(Bytes::from_slice(got))
 }
 
 /// The flags of a write: no `SIGPIPE` where the socket option does not exist.
@@ -608,16 +950,6 @@ pub fn write(fd: i32, data: &[u8]) -> Io<usize> {
         };
     }
     Io::Done(n as usize)
-}
-
-/// The local address of `fd`, as `host:port`.
-pub fn local_address(fd: i32) -> Result<String, String> {
-    name_of(fd, libc::getsockname)
-}
-
-/// The address of the other side of `fd`, as `host:port`.
-pub fn peer_address(fd: i32) -> Result<String, String> {
-    name_of(fd, libc::getpeername)
 }
 
 type NameFn = unsafe extern "C" fn(i32, *mut libc::sockaddr, *mut libc::socklen_t) -> i32;

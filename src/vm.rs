@@ -2506,6 +2506,7 @@ fn run_alone(
             Ok(mut m) => {
                 m.finish = false;
                 let result = m.run();
+                run.entry_returned();
                 (result, stats_of(&m), m.error_path.take())
             }
             Err(trap) => return (Err(trap), Stats::default(), None),
@@ -2555,6 +2556,12 @@ fn end_run(
     let (owner, trap, panic) = run.take_cause();
     if let Some(payload) = panic.or(lost) {
         resume_unwind(payload);
+    }
+    if run.stranded() {
+        return Err(Trap {
+            waiting: run.take_waiting(),
+            ..no_frames(tasks::STRANDED.into())
+        });
     }
     if run.deadlocked() {
         let waiting = run.take_waiting();
@@ -2669,6 +2676,7 @@ fn run_on_threads(
                 };
                 m.finish = false;
                 let result = m.run();
+                run.entry_returned();
                 let r = (result, stats_of(&m), m.error_path.take());
                 drop(m);
                 if let (Some(waited), Err(trap)) = (here.waited(), &r.0) {
