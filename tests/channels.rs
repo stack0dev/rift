@@ -1504,3 +1504,101 @@ effects { io }
         }
     }
 }
+
+/// `main` wakes a worker with a send, so the worker's stack run waits in the `next` slot
+/// of `main`'s thread (`Here::ready_next`), and then counts as long as the worker does:
+/// `spin(n)`.
+fn behind_a_computation(n: i64) -> String {
+    program(&format!(
+        "function spin(n: I64) -> I64 {{
+  var i = 0
+  var s = 0
+  while i < n {{
+    s = (s + i) % 7
+    i = i + 1
+  }}
+  return s
+}}
+
+function worker(c: Channel<I64>, n: I64) -> I64 {{
+  var got = 0
+  match receive<I64>(c) {{
+    Some(v) => {{
+      got = v
+    }}
+    None => {{
+      got = 0
+    }}
+  }}
+  return spin(n) + got
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const c = channel<I64>(1)
+  const t = spawn worker(c, {n})
+  const _ = spin(10000)
+  send<I64>(c, 1)
+  const a = spin({n})
+  print(text_of_int(a + wait<I64>(t)))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_run_in_a_threads_next_slot_behind_a_long_computation_is_taken_by_another_thread() {
+    let _s = serial();
+    // One `spin` alone, and the program, which runs two: the second takes about the time
+    // of one when another thread takes the worker from the slot, and twice it when the
+    // worker waits there for `main`'s `spin` to end.
+    let n = 20_000_000;
+    let alone = workspace(&[(
+        "t.rift",
+        &behind_a_computation(n).replace("spawn worker(c, ", "spawn worker(c, 0 * "),
+    )]);
+    let both = workspace(&[("t.rift", &behind_a_computation(n))]);
+    let wall = |ws: &Workspace| {
+        let main = vm::find_entry(ws, None).unwrap();
+        (0..3)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                let (o, _) = run_entry_tasks(ws, main, Vec::new(), Native::Typed, None, 8);
+                assert_eq!(o.result, Ok("Unit".into()));
+                t.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (one, two) = (wall(&alone), wall(&both));
+    assert!(
+        two.as_secs_f64() < 1.6 * one.as_secs_f64(),
+        "two computations took {two:?}, one {one:?}"
+    );
+}
+
+#[test]
+fn a_stop_while_a_run_waits_in_a_threads_next_slot_unmaps_every_stack_and_joins_every_thread() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &behind_a_computation(200_000))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let (one, _) = run_entry(&ws, main, Vec::new(), mode, None);
+        // The limits fall in `main`'s second `spin`, while the worker may wait in the
+        // slot, and around it.
+        let limits_at: Vec<u64> = (1..=9).map(|i| one.steps * i / 10).collect();
+        let before = threads();
+        let run = || {
+            for &limit in &limits_at {
+                for tasks in [2, 8] {
+                    let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(limit), tasks);
+                    assert!(by_step_limit(&o), "{mode:?} at {limit}: {:?}", o.result);
+                }
+            }
+        };
+        no_growth(run, &format!("{mode:?} at the step limits"));
+        no_thread_left(before, "a stop while a run waits in a next slot");
+        every_stack_unmapped("a stop while a run waits in a next slot");
+    }
+}
