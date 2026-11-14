@@ -266,6 +266,10 @@ pub enum ExprKind {
     If(ExprId, ExprId, ExprId),
     /// `match x { p => value ... }`: the value of the first arm whose pattern matches.
     Match(ExprId, Vec<(Pattern, ExprId)>),
+    /// `{ statements; value }`: an arm of a `match` value or a branch of an `if` value
+    /// with statements before its value. The value is `None` when the block ends in a
+    /// statement: the block then gives `()`, or never ends when that statement returns.
+    Block(Box<Block>, Option<ExprId>),
     Unary(UnOp, ExprId),
     Binary(BinOp, ExprId, ExprId),
     /// `[a, b, c]`. The element type comes from the context or the first element.

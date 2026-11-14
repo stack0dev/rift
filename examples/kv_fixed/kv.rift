@@ -52,19 +52,26 @@ example name_of("%zz") == Err(400)
 example name_of("%ff") == Err(400)
 example name_of("") == Err(400)
 {
-  match http.percent_decode(bytes_of_text(part)) {
-    Some(b) => {
-      if bytes_length(b) == 0 {
+  return text_of(http.percent_decode(bytes_of_text(part)))
+}
+
+/// The text of decoded bytes `b` that are not empty and are UTF-8, or `Err(400)`.
+function text_of(b: Option<Bytes>) -> Result<Text, I64>
+example text_of(Some(bytes_of_text("a"))) == Ok("a")
+example text_of(Some(bytes_empty())) == Err(400)
+example text_of(None) == Err(400)
+{
+  return match b {
+    Some(d) => {
+      if bytes_length(d) == 0 {
         return Err(400)
       }
-      return match text_of_bytes(b) {
+      match text_of_bytes(d) {
         Some(t) => Ok(t)
         None => Err(400)
       }
     }
-    None => {
-      return Err(400)
-    }
+    None => Err(400)
   }
 }
 
@@ -74,20 +81,7 @@ function text_param(query: Bytes, name: Text) -> Result<Text, I64>
 example text_param(bytes_of_text("from=a%2Fb"), "from") == Ok("a/b")
 example text_param(bytes_of_text("to=a"), "from") == Err(400)
 {
-  match http.query_value(query, name)? {
-    Some(b) => {
-      if bytes_length(b) == 0 {
-        return Err(400)
-      }
-      return match text_of_bytes(b) {
-        Some(t) => Ok(t)
-        None => Err(400)
-      }
-    }
-    None => {
-      return Err(400)
-    }
-  }
+  return text_of(http.query_value(query, name)?)
 }
 
 /// The value of the query parameter `name` as an `I64`, or `Err(400)` when it is
@@ -97,16 +91,12 @@ example int_param(bytes_of_text("n=-5"), "n") == Ok(-5)
 example int_param(bytes_of_text("n=9223372036854775808"), "n") == Err(400)
 example int_param(bytes_of_text("n=1e3"), "n") == Err(400)
 {
-  match http.query_value(query, name)? {
-    Some(b) => {
-      return match http.parse_int(b) {
-        Some(n) => Ok(n)
-        None => Err(400)
-      }
+  return match http.query_value(query, name)? {
+    Some(b) => match http.parse_int(b) {
+      Some(n) => Ok(n)
+      None => Err(400)
     }
-    None => {
-      return Err(400)
-    }
+    None => Err(400)
   }
 }
 

@@ -1367,32 +1367,109 @@ impl<'a> P<'a> {
         self.push(ExprKind::Record { ty, base, fields }, span)
     }
 
-    /// `if c { a } else { b }`, where each branch is one expression. `else` is required;
-    /// `else if` continues the chain.
+    /// `if c { a } else { b }`. `else` is required; `else if` continues the chain. Each
+    /// branch is a value block (`value_block`).
     fn if_expr(&mut self) -> PResult<ExprId> {
         let kw = self.bump();
         let cond = self.expr(true)?;
-        self.expect(Tok::LBrace, "`{` and a value")?;
-        let then = self.expr(false)?;
-        self.expect(Tok::RBrace, "`}`; an `if` value holds one expression")?;
+        if !self.at(Tok::LBrace) {
+            return Err(self.unexpected("`{` and a value"));
+        }
+        let then = self.value_block()?;
         if !self.eat(Tok::Kw(Kw::Else)) {
             return Err(self
                 .unexpected("`else`")
                 .note("an `if` used as a value needs an `else` branch"));
         }
-        let (els, end) = if self.at(Tok::Kw(Kw::If)) {
-            let e = self.nested(|p| p.if_expr())?;
-            (e, self.span_of(e))
+        let els = if self.at(Tok::Kw(Kw::If)) {
+            self.nested(|p| p.if_expr())?
+        } else if self.at(Tok::LBrace) {
+            self.value_block()?
         } else {
-            self.expect(Tok::LBrace, "`{` and a value")?;
-            let e = self.expr(false)?;
-            let close = self.expect(Tok::RBrace, "`}`; an `if` value holds one expression")?;
-            (e, close.span)
+            return Err(self.unexpected("`{` and a value"));
         };
+        let end = self.span_of(els);
         self.push(ExprKind::If(cond, then, els), kw.span.to(end))
     }
 
-    /// `match x { p => value ... }`, where each arm's value is one expression.
+    /// A branch of an `if` value or an arm of a `match` value written in braces: its
+    /// statements, then its value, the expression on its last line. A block that holds
+    /// only its value is that expression. When the last line is an `if` with an `else`
+    /// or a `match`, that is the value, with each branch or arm a value block too.
+    /// A block that ends in another statement has no value (`ExprKind::Block`).
+    fn value_block(&mut self) -> PResult<ExprId> {
+        let first = self.exprs.len();
+        let b = self.block()?;
+        self.block_value(b, first)
+    }
+
+    /// The value block of `b`, a block whose expressions were pushed from `first` on.
+    fn block_value(&mut self, mut b: Block, first: usize) -> PResult<ExprId> {
+        let value = match b.stmts.pop() {
+            Some(Stmt::Expr { expr, .. }) => Some(expr),
+            Some(Stmt::If {
+                cond,
+                then,
+                els: Some(els),
+                span,
+            }) => Some(self.if_value(cond, then, *els, span, first)?),
+            Some(Stmt::Match {
+                scrut, arms, span, ..
+            }) => {
+                let mut values = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    values.push((arm.pat, self.block_value(arm.body, first)?));
+                }
+                Some(self.push(ExprKind::Match(scrut, values), span)?)
+            }
+            Some(other) => {
+                b.stmts.push(other);
+                None
+            }
+            None => None,
+        };
+        if let (true, Some(v)) = (b.stmts.is_empty(), value) {
+            return Ok(v);
+        }
+        let tallest = self.heights[first..].iter().copied().max().unwrap_or(0);
+        let span = b.span;
+        self.push_with_height(ExprKind::Block(Box::new(b), value), span, tallest)
+    }
+
+    /// The `if` value of an `if` statement with an `else`, the last line of a value
+    /// block.
+    fn if_value(
+        &mut self,
+        cond: ExprId,
+        then: Block,
+        els: Else,
+        span: Span,
+        first: usize,
+    ) -> PResult<ExprId> {
+        let then = self.block_value(then, first)?;
+        let els = match els {
+            Else::Block(b) => self.block_value(b, first)?,
+            Else::If(Stmt::If {
+                cond,
+                then,
+                els: Some(els),
+                span,
+            }) => self.if_value(cond, then, *els, span, first)?,
+            Else::If(s) => {
+                // An `else if` without an `else`: a branch with no value.
+                let span = s.span();
+                let b = Block {
+                    stmts: vec![s],
+                    span,
+                };
+                self.block_value(b, first)?
+            }
+        };
+        self.push(ExprKind::If(cond, then, els), span)
+    }
+
+    /// `match x { p => value ... }`, where each arm's value is one expression or a value
+    /// block.
     fn match_expr(&mut self) -> PResult<ExprId> {
         let kw = self.bump();
         let scrut = self.expr(true)?;
@@ -1405,12 +1482,12 @@ impl<'a> P<'a> {
             self.room_for(arms.len())?;
             let pat = self.pattern()?;
             self.expect(Tok::FatArrow, "`=>`")?;
-            if self.at(Tok::LBrace) {
-                return Err(self.unexpected("a value").note(
-                    "in a `match` used as a value, each arm is one expression, not a block",
-                ));
-            }
-            arms.push((pat, self.expr(false)?));
+            let value = if self.at(Tok::LBrace) {
+                self.value_block()?
+            } else {
+                self.expr(false)?
+            };
+            arms.push((pat, value));
             self.eat(Tok::Comma);
         }
         let close = self.bump();

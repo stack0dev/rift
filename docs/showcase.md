@@ -238,5 +238,6 @@ does instead.
   3,043 to 2,911 lines.
 - A byte literal: bytes are written as numbers (`37` for `%`) or as
   `bytes_of_text("\r\n")`.
-- A block in an arm of a `match` used as a value: such code is a `match` statement that
-  sets a `var` or returns.
+- ~~A block in an arm of a `match` used as a value~~ (plan 092): `parse_head` returns
+  from an arm (`None => { return Err(400) }`), and `name_of` and `text_param` share
+  `text_of`, whose arm checks and then gives the text. 2,911 to 2,885 lines.

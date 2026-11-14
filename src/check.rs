@@ -9,7 +9,7 @@
 //! Both phases record which symbols they read (`Deps`) so the store knows what to
 //! re-check after an edit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diag::{Diag, Edit, Repair};
@@ -381,6 +381,9 @@ pub struct Annotations {
     /// The enclosing locals each function value reads, in first-read order, by the
     /// lambda's `ExprId`. They are copied into the value when it is created.
     pub captures: HashMap<u32, Vec<Box<str>>>,
+    /// The value blocks (`ExprKind::Block`) whose every path returns, breaks out of a
+    /// loop inside them, or continues one, by `ExprId`: they give no value.
+    pub diverging: HashSet<u32>,
 }
 
 enum Found {
@@ -1329,6 +1332,33 @@ struct VariantPath<'a> {
     vname: &'a Ident,
 }
 
+/// What the arms of a `match` value, or the branches of an `if` value, checked so far
+/// say about its type (`BodyCk::arm`).
+struct Arms {
+    /// The expected type, or the type of the first arm that gives a value.
+    result: Option<Ty>,
+    /// Whether `result` started as the expected type.
+    expected: bool,
+    /// Whether an arm gives a value.
+    gives: bool,
+    /// The arms checked.
+    count: usize,
+    /// Each arm whose block ends in a statement: its position and that statement's span.
+    ends: Vec<(usize, Span)>,
+}
+
+impl Arms {
+    fn new(expected: Option<&Ty>) -> Arms {
+        Arms {
+            result: expected.cloned(),
+            expected: expected.is_some(),
+            gives: false,
+            count: 0,
+            ends: Vec::new(),
+        }
+    }
+}
+
 /// How control leaves a statement or block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Exit {
@@ -1372,6 +1402,9 @@ struct BodyCk<'a> {
     /// How many `while` and `for` loops enclose the current statement, inside the
     /// innermost function value if there is one.
     loops: u32,
+    /// Whether a loop encloses the value block the current statement is in, outside the
+    /// block: a `break` or `continue` there cannot leave the block.
+    loops_outside: bool,
     /// The function values being checked, innermost last.
     lambdas: Vec<LambdaFrame>,
     /// The exhaustiveness work all the matches of this body have done, function values
@@ -1452,8 +1485,10 @@ pub fn check_body<'a>(
             bindings: HashMap::new(),
             call_types: HashMap::new(),
             captures: HashMap::new(),
+            diverging: HashSet::new(),
         },
         loops: 0,
+        loops_outside: false,
         lambdas: Vec::new(),
         match_budget: DefBudget::default(),
         in_contract: false,
@@ -2295,24 +2330,14 @@ impl<'a> BodyCk<'a> {
                 self.expect_expr(*c, &Ty::Bool);
                 // With an expected type, both branches fit it; a function value with
                 // fewer effects may appear in either branch.
-                if let Some(x) = expected {
-                    self.expect_expr(*a, x);
-                    self.expect_expr(*b, x);
-                    return x.clone();
-                }
-                let ta = self.expr(*a, None);
-                let tb = self.expr(*b, Some(&ta));
-                if compatible(&ta, &tb) {
-                    ta
-                } else if compatible(&tb, &ta) {
-                    tb
-                } else {
-                    self.expect_ty(&ta, &tb, self.ex(*b).span);
-                    ta
-                }
+                let mut types = Arms::new(expected);
+                self.arm(&mut types, *a);
+                self.arm(&mut types, *b);
+                self.arms_type(types, "branch", e.span)
             }
             ExprKind::Lambda(l) => self.lambda(id, l),
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, e.span, expected),
+            ExprKind::Block(b, value) => self.value_block(id, b, *value, expected),
             ExprKind::Try(inner) => self.try_expr(*inner, e.span),
             ExprKind::Spawn(call) => self.spawn(*call, expected),
             ExprKind::Unary(UnOp::Neg, x) => {
@@ -2548,9 +2573,11 @@ impl<'a> BodyCk<'a> {
         });
         let loop_conds = std::mem::replace(&mut self.loop_conds, 0);
         let loops = std::mem::replace(&mut self.loops, 0);
+        let outside = std::mem::replace(&mut self.loops_outside, false);
         let contract = std::mem::replace(&mut self.in_contract, false);
         let exit = self.block(&l.body);
         self.loops = loops;
+        self.loops_outside = outside;
         self.loop_conds = loop_conds;
         self.in_contract = contract;
         if exit != Exit::Returns && ret != Ty::Unit && ret != Ty::Error {
@@ -3453,6 +3480,13 @@ impl<'a> BodyCk<'a> {
     /// fall through.
     fn block(&mut self, b: &'a Block) -> Exit {
         let mark = self.locals.len();
+        let exit = self.statements(b);
+        self.drop_locals(mark);
+        exit
+    }
+
+    /// The statements of `b`, whose locals stay in scope after it.
+    fn statements(&mut self, b: &'a Block) -> Exit {
         let mut exit = Exit::Falls;
         let mut prev: Option<&Stmt> = None;
         for s in &b.stmts {
@@ -3473,8 +3507,104 @@ impl<'a> BodyCk<'a> {
             self.stmt_starts.pop();
             prev = Some(s);
         }
-        self.drop_locals(mark);
         exit
+    }
+
+    /// A value block (`ExprKind::Block`): its statements in a scope of their own, then
+    /// its value. A `break` or `continue` in it affects only loops inside it. A block
+    /// that ends in a statement gives `Unit`; one whose every path returns gives no
+    /// value, and its arm or branch takes the type of the others (`Arms`).
+    fn value_block(
+        &mut self,
+        id: ExprId,
+        b: &'a Block,
+        value: Option<ExprId>,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let mark = self.locals.len();
+        let loops = std::mem::replace(&mut self.loops, 0);
+        let inside_loop = loops > 0 || self.loops_outside;
+        let outside = std::mem::replace(&mut self.loops_outside, inside_loop);
+        let exit = self.statements(b);
+        self.loops = loops;
+        self.loops_outside = outside;
+        let t = match (exit, value) {
+            (Exit::Falls, Some(v)) => self.expr(v, expected),
+            (Exit::Falls, None) => Ty::Unit,
+            (_, Some(v)) => {
+                let msg = "this value is never reached; every path before it returns, breaks, or continues";
+                self.err(Diag::error("RET002", msg, self.ex(v).span));
+                Ty::Error
+            }
+            (_, None) => {
+                self.ann.diverging.insert(id.0);
+                expected.cloned().unwrap_or(Ty::Error)
+            }
+        };
+        self.drop_locals(mark);
+        t
+    }
+
+    /// Checks one arm of a `match` value or one branch of an `if` value against the type
+    /// the arms have so far (`arms.result`), as `match_expr` and `if` values do.
+    fn arm(&mut self, arms: &mut Arms, value: ExprId) {
+        // A block that ends in a statement or that never ends does not decide the type.
+        if let ExprKind::Block(b, None) = &self.ex(value).kind {
+            let last = b.stmts.last().map_or(b.span, Stmt::span);
+            self.expr(value, arms.result.as_ref());
+            if !self.ann.diverging.contains(&value.0) {
+                arms.ends.push((arms.count, last));
+            }
+            arms.count += 1;
+            return;
+        }
+        arms.count += 1;
+        arms.gives = true;
+        match (&arms.result, arms.expected) {
+            (Some(t), true) => {
+                let t = t.clone();
+                self.expect_expr(value, &t);
+            }
+            // A later arm may hold a function value with more effects.
+            (Some(t), false) => {
+                let current = t.clone();
+                let found = self.expr(value, Some(&current));
+                if compatible(&found, &current) && !compatible(&current, &found) {
+                    arms.result = Some(found);
+                } else {
+                    self.expect_ty(&current, &found, self.ex(value).span);
+                }
+            }
+            (None, _) => arms.result = Some(self.expr(value, None)),
+        }
+    }
+
+    /// The type of a `match` or `if` value whose arms `arms` checked: `what` names an
+    /// arm. A block that ends in a statement fits only when every arm is `Unit`.
+    fn arms_type(&mut self, arms: Arms, what: &str, span: Span) -> Ty {
+        if arms.count == 0 {
+            // `MAT001` names the missing cases.
+            return arms.result.unwrap_or(Ty::Error);
+        }
+        if !arms.gives && arms.ends.is_empty() {
+            let msg = format!(
+                "every {what} of this value returns, breaks, or continues, so the code that uses the value never runs; write it as a statement"
+            );
+            self.err(Diag::error("RET002", msg, span));
+            return arms.result.unwrap_or(Ty::Error);
+        }
+        let t = arms.result.unwrap_or(Ty::Unit);
+        if t != Ty::Unit && t != Ty::Error {
+            for (i, last) in arms.ends {
+                let msg = format!(
+                    "{what} {} ends in a statement, so it gives no value; end it with the `{}` value it gives",
+                    i + 1,
+                    self.show(&t)
+                );
+                self.err(Diag::error("TYP001", msg, last));
+            }
+        }
+        t
     }
 
     fn stmt(&mut self, s: &'a Stmt) -> Exit {
@@ -3606,7 +3736,13 @@ impl<'a> BodyCk<'a> {
                     } else {
                         "continue"
                     };
-                    let msg = format!("`{kw}` is only allowed inside `while` or `for`");
+                    let msg = if self.loops_outside {
+                        format!(
+                            "`{kw}` cannot leave the block of an arm or a branch used as a value; it affects only loops inside the block"
+                        )
+                    } else {
+                        format!("`{kw}` is only allowed inside `while` or `for`")
+                    };
                     self.err(Diag::error("LOP001", msg, *span));
                     return Exit::Falls;
                 }
@@ -3896,35 +4032,18 @@ impl<'a> BodyCk<'a> {
         let pat_ty = self.match_scrutinee(scrut);
         let mut rows = Vec::with_capacity(arms.len());
         let mut pattern_errors = false;
-        let mut result: Option<Ty> = expected.cloned();
+        let mut types = Arms::new(expected);
         for (pat, value) in arms {
             let mark = self.locals.len();
             let before = self.r.diags.len();
             rows.push(vec![self.check_pattern(pat, &pat_ty)]);
             pattern_errors |= self.r.diags.len() != before;
-            match (&result, expected) {
-                (Some(t), Some(_)) => {
-                    let t = t.clone();
-                    self.expect_expr(*value, &t);
-                }
-                // The same rule as `if` values: a later arm may hold a function value
-                // with more effects.
-                (Some(t), None) => {
-                    let current = t.clone();
-                    let found = self.expr(*value, Some(&current));
-                    if compatible(&found, &current) && !compatible(&current, &found) {
-                        result = Some(found);
-                    } else {
-                        self.expect_ty(&current, &found, self.ex(*value).span);
-                    }
-                }
-                (None, _) => result = Some(self.expr(*value, None)),
-            }
+            self.arm(&mut types, *value);
             self.drop_locals(mark);
         }
         let spans: Vec<Span> = arms.iter().map(|(p, _)| p.span).collect();
         self.match_coverage(&rows, &spans, pat_ty, pattern_errors, None, span);
-        result.unwrap_or(Ty::Error)
+        self.arms_type(types, "arm", span)
     }
 
     /// Checks the value a `match` inspects, and returns the type its patterns match:

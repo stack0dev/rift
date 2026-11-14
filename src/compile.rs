@@ -497,6 +497,9 @@ struct Gen<'a> {
     to_epilogue: Vec<usize>,
     /// For each enclosing loop, the jumps that `break` and `continue` emitted.
     loops: Vec<LoopJumps>,
+    /// How many value blocks (`ExprKind::Block`) enclose the statement compiled, whose
+    /// `return` may leave operands below its value.
+    value_blocks: u32,
     /// Variable reads after which the variable is not read again; see `liveness`.
     last_reads: std::collections::HashSet<ExprId>,
     /// Field reads that move the field out of a local record; see `liveness::field_takes`.
@@ -697,6 +700,7 @@ impl<'a> Gen<'a> {
             result_slot: None,
             to_epilogue: Vec::new(),
             loops: Vec::new(),
+            value_blocks: 0,
             last_reads,
             field_takes,
             last_captures: std::collections::HashSet::new(),
@@ -1205,7 +1209,9 @@ impl<'a> Gen<'a> {
                         self.emit(Op::Unit, *span);
                     }
                 }
-                self.ret(*span);
+                // Inside a value block, operands of the expression around it may be on
+                // the stack, as for `?`.
+                self.ret_from(*span, self.value_blocks > 0);
             }
             Stmt::Expr { expr, span } => {
                 self.expr(*expr);
@@ -1794,6 +1800,23 @@ impl<'a> Gen<'a> {
                 self.emit(Op::MakeRecord(*total), span);
             }
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, span),
+            ExprKind::Block(b, value) => {
+                let mark = self.scope.len();
+                self.value_blocks += 1;
+                for s in &b.stmts {
+                    self.stmt(s);
+                }
+                self.value_blocks -= 1;
+                match value {
+                    Some(v) => self.expr(*v),
+                    // After a block that returns, this is never reached.
+                    None => {
+                        self.emit(Op::Unit, span);
+                    }
+                }
+                let end = Span::new(b.span.end.saturating_sub(1) as usize, b.span.end as usize);
+                self.end_scope(mark, end);
+            }
             ExprKind::If(c, a, b) => {
                 let to_else = self.branch_unless(*c, span);
                 self.expr(*a);

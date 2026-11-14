@@ -834,7 +834,8 @@ match command {
 - An arm that can never run, because earlier arms match all its values, is error
   `MAT003`.
 - An arm body is a block, or one statement.
-- `match` is also a value where a value goes. Each arm is then one expression:
+- `match` is also a value where a value goes. Each arm is then one expression, or a
+  block whose last line is the arm's value:
 
   ```rift
   const size = match n { 0 => "none", 1 | 2 => "few", _ => "many" }
@@ -843,10 +844,28 @@ match command {
     Light.Green(seconds) => "go for " + text_of_int(seconds)
     Light.Amber => "slow"
   }
+  const n = match int_of_text(part) {
+    Some(v) => {
+      const doubled = v * 2
+      doubled + 1
+    }
+    None => {
+      return Err(400)
+    }
+  }
   ```
 
   Its type follows the rule for `if` values. `MAT001` names the missing cases but has
   no repair, since each new arm needs a value.
+- A block in an arm or a branch used as a value (see "Expressions" for `if`): its
+  statements run in a scope of their own, then its last line gives the value. When the
+  last line is an `if` with an `else`, or a `match`, that is the value, and each of its
+  branches or arms gives one in the same way. A block whose every path returns gives no
+  value, and the arm takes the type of the others; when every arm returns, the code that
+  uses the value never runs (`RET002`). A block that ends in another statement, such as
+  an assignment, gives `()`: that is an error that names the arm (`TYP001`) unless every
+  arm is `Unit`. `break` and `continue` in the block affect only loops inside it
+  (`LOP001`).
 - Error `MAT001` names the missing values, such as `Some(Shape.Circle(_))`, and
   includes a repair that adds arms for them.
 
@@ -856,8 +875,9 @@ match command {
   needs, or `I64`. Use `2.0`, not `2`, for an `F64`.
 - `()` is the one value of type `Unit`: `return Ok(())`.
 - `if cond { a } else { b }` is a value when it appears where a value goes:
-  `const mark = if done { "x" } else { " " }`. Each branch holds one expression,
-  `else` is required, and `else if` continues the chain. Only the chosen branch runs.
+  `const mark = if done { "x" } else { " " }`. Each branch holds one expression, or
+  statements before it, as an arm of a `match` value can (see "Match"). `else` is
+  required, and `else if` continues the chain. Only the chosen branch runs.
   Without a written type, the value's type comes from the first branch; a function
   value alone in the second branch may have more effects. When the second branch
   holds function values with more effects inside a list, `Some`, `Ok`, or another

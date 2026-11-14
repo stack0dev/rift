@@ -529,6 +529,9 @@ struct Loop {
 
 struct Lowerer<'a> {
     ws: &'a Workspace,
+    /// The value blocks (`ExprKind::Block`) of `f`, with their spans, which
+    /// `assigned_in` scans too.
+    value_blocks: Vec<(Span, &'a ast::Block)>,
     /// The definition being lowered, or that the function value being lowered is in.
     symbol: SymbolId,
     f: &'a FnDef,
@@ -607,8 +610,15 @@ impl<'a> Lowerer<'a> {
         order: Rc<HashMap<ExprId, u32>>,
         field_takes: HashSet<ExprId>,
     ) -> Self {
+        let value_blocks = (f.exprs.iter())
+            .filter_map(|e| match &e.kind {
+                ExprKind::Block(b, _) => Some((e.span, &**b)),
+                _ => None,
+            })
+            .collect();
         Lowerer {
             ws,
+            value_blocks,
             symbol,
             f,
             ann,
@@ -1362,6 +1372,31 @@ impl<'a> Lowerer<'a> {
         self.vars.truncate(mark);
     }
 
+    /// The value of an arm of a `match` value or a branch of an `if` value. A value block
+    /// (`ExprKind::Block`) runs its statements in a scope of their own, then gives its
+    /// value, or `Unit` when it ends in a statement; `None` when no path reaches its end
+    /// (`Annotations::diverging`).
+    fn arm_value(&mut self, e: ExprId) -> Option<Val> {
+        let expr = self.ex(e);
+        let ExprKind::Block(b, value) = &expr.kind else {
+            return Some(self.expr(e));
+        };
+        let mark = self.vars.len();
+        for s in &b.stmts {
+            if self.cur.is_none() {
+                break;
+            }
+            self.stmt(s);
+        }
+        let v = match (self.cur, value) {
+            (None, _) => None,
+            (Some(_), Some(v)) => Some(self.expr(*v)),
+            (Some(_), None) => Some(self.value(Op::Const(Const::Unit), Kind::Unit, expr.span)),
+        };
+        self.vars.truncate(mark);
+        v
+    }
+
     fn stmt(&mut self, s: &'a Stmt) {
         match s {
             Stmt::Let { name, value, .. } => {
@@ -1705,6 +1740,15 @@ impl<'a> Lowerer<'a> {
         }
         let mut out = BTreeSet::new();
         scan_block(self, body, &mut Vec::new(), &mut out);
+        // A value block inside an expression of the body can assign too. No name is
+        // declared twice while in scope (`NAM006`), so a name it assigns that is in scope
+        // here is that variable.
+        let within = |s: Span| body.span.start <= s.start && s.end <= body.span.end;
+        for &(span, b) in &self.value_blocks {
+            if within(span) {
+                scan_block(self, b, &mut Vec::new(), &mut out);
+            }
+        }
         out.into_iter().collect()
     }
 
@@ -1739,14 +1783,22 @@ impl<'a> Lowerer<'a> {
                     extra: vec![kind],
                     edges: Vec::new(),
                 };
+                let before = self.snapshot(self.vars.len());
                 self.enter(t);
-                let av = self.expr(*a);
-                self.jump_to(&mut join, vec![av]);
+                if let Some(av) = self.arm_value(*a) {
+                    self.jump_to(&mut join, vec![av]);
+                }
+                self.restore(&before);
                 self.enter(f);
-                let bv = self.expr(*b);
-                self.jump_to(&mut join, vec![bv]);
+                if let Some(bv) = self.arm_value(*b) {
+                    self.jump_to(&mut join, vec![bv]);
+                }
+                self.restore(&before);
                 self.finish(join)[0]
             }
+            ExprKind::Block(..) => self
+                .arm_value(id)
+                .unwrap_or_else(|| self.bug("a block that never ends where a value is used")),
             ExprKind::Unary(UnOp::BitNot, x) => {
                 let Kind::Int(k) = kind else {
                     // `TYP008`.
@@ -1973,8 +2025,9 @@ impl<'a> Lowerer<'a> {
                     }
                 }
                 ArmBody::Value(e) => {
-                    let v = self.expr(*e);
-                    self.jump_to(&mut end, vec![v]);
+                    if let Some(v) = self.arm_value(*e) {
+                        self.jump_to(&mut end, vec![v]);
+                    }
                 }
             }
             self.restore(&before);

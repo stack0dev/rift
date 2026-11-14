@@ -356,6 +356,13 @@ impl<'a> Analysis<'a> {
                 live.extend(self.expr(*b, out));
                 self.expr(*c, live)
             }
+            ExprKind::Block(b, value) => {
+                let live = match value {
+                    Some(v) => self.expr(*v, out),
+                    None => out,
+                };
+                self.block(b, live)
+            }
             ExprKind::Unary(_, x) | ExprKind::Spawn(x) => self.expr(*x, out),
             ExprKind::Binary(op, l, r) => {
                 let after_left = if matches!(op, BinOp::And | BinOp::Or) {
@@ -636,11 +643,64 @@ impl<'a> TakeScan<'a> {
                 self.uses(*a, true, out);
                 self.uses(*b, true, out);
             }
+            // The block of an arm or a branch runs only when it is chosen.
+            ExprKind::Block(b, value) => {
+                self.block_uses(b, out);
+                if let Some(v) = value {
+                    self.uses(*v, true, out);
+                }
+            }
             ExprKind::Unary(_, x) | ExprKind::Spawn(x) => self.uses(*x, conditional, out),
             ExprKind::Binary(op, l, r) => {
                 self.uses(*l, conditional, out);
                 self.uses(*r, conditional || matches!(op, BinOp::And | BinOp::Or), out);
             }
+        }
+    }
+
+    /// Adds the variable reads of every statement of `b`, each as one that may not run.
+    fn block_uses(&self, b: &'a Block, out: &mut Vec<Use<'a>>) {
+        for s in &b.stmts {
+            self.stmt_uses(s, out);
+        }
+    }
+
+    /// `block_uses` of one statement.
+    fn stmt_uses(&self, s: &'a Stmt, out: &mut Vec<Use<'a>>) {
+        match s {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } => self.uses(*value, true, out),
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    self.uses(*v, true, out);
+                }
+            }
+            Stmt::Expr { expr, .. } => self.uses(*expr, true, out),
+            Stmt::If {
+                cond, then, els, ..
+            } => {
+                self.uses(*cond, true, out);
+                self.block_uses(then, out);
+                match els.as_deref() {
+                    None => {}
+                    Some(Else::Block(b)) => self.block_uses(b, out),
+                    Some(Else::If(s)) => self.stmt_uses(s, out),
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                self.uses(*cond, true, out);
+                self.block_uses(body, out);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.uses(*iter, true, out);
+                self.block_uses(body, out);
+            }
+            Stmt::Match { scrut, arms, .. } => {
+                self.uses(*scrut, true, out);
+                for arm in arms {
+                    self.block_uses(&arm.body, out);
+                }
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
         }
     }
 

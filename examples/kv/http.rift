@@ -94,10 +94,9 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
   const size = bytes_length(head)
   const first = match bytes_find(head, crlf, 0) {
     Some(i) => i
-    None => -1
-  }
-  if first < 0 {
-    return Err(400)
+    None => {
+      return Err(400)
+    }
   }
   const line = bytes_slice(head, 0, first)
   const sp1 = match bytes_find(line, bytes_of_text(" "), 0) {
@@ -109,10 +108,9 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
   }
   const sp2 = match bytes_find(line, bytes_of_text(" "), sp1 + 1) {
     Some(i) => i
-    None => -1
-  }
-  if sp2 < 0 {
-    return Err(400)
+    None => {
+      return Err(400)
+    }
   }
   const method = bytes_slice(line, 0, sp1)
   const target = bytes_slice(line, sp1 + 1, sp2)
@@ -135,10 +133,9 @@ example parse_head(bytes_of_text("GET / HTTP/1.1\r\nNo-Colon\r\n\r\n")) == Err(4
   while going {
     const end = match bytes_find(head, crlf, at) {
       Some(i) => i
-      None => -1
-    }
-    if end < 0 {
-      return Err(400)
+      None => {
+        return Err(400)
+      }
     }
     if end == at {
       going = false

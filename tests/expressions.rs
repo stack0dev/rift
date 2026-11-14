@@ -72,10 +72,10 @@ fn if_expression_errors() {
         codes("function f(b: Bool) -> I64 {\n  return if b { 1 }\n}\n"),
         ["SYN001"]
     );
-    // A branch holds one expression, not statements.
+    // A branch may hold statements before its value (plan 092: this was `SYN001`).
     assert_eq!(
         codes("function f(b: Bool) -> I64 {\n  return if b { const x = 1\n x } else { 2 }\n}\n"),
-        ["SYN001"]
+        Vec::<&str>::new()
     );
 }
 
@@ -178,12 +178,12 @@ fn match_expression_errors() {
         codes("function f(b: Bool) -> I64 {\n  return match b { true => 1, false => \"x\" }\n}\n"),
         ["TYP001"]
     );
-    // An arm is one expression, not a block.
+    // An arm may be a block that ends in its value (plan 092: this was `SYN001`).
     assert_eq!(
         codes(
             "function f(b: Bool) -> I64 {\n  return match b {\n    true => {\n      1\n    }\n    false => 2\n  }\n}\n"
         ),
-        ["SYN001"]
+        Vec::<&str>::new()
     );
     // An arm that never runs.
     assert_eq!(
