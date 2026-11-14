@@ -391,7 +391,7 @@ impl Drop for Func {
         // SAFETY: `drop` runs once, and `self.0` is not used after it.
         let arc = unsafe { ManuallyDrop::take(&mut self.0) };
         let this = Func(ManuallyDrop::new(arc));
-        drop_contents(|below| this.release_each(|v| below.drop(v)));
+        drop_func_contents(|below| this.release_each(|v| below.drop(v)));
     }
 }
 
@@ -971,9 +971,26 @@ fn free_channel<const L: u32>(c: crate::channel::Channel, depth: u32, work: &mut
 
 /// Frees the values of a container whose last reference a `Drop` impl gave up: `free`
 /// moves each of them into `Below::drop` at depth 1. Then frees what went on the work
-/// list, each from depth 1 again. `Fields`, `Items`, `Map`, `Func`, and `Task` call it.
-#[inline(always)]
+/// list, each from depth 1 again. `Fields`, `Items`, `Map`, and `Task` call it, and
+/// `Func` calls `drop_func_contents`.
+#[inline]
 pub(crate) fn drop_contents(free: impl FnOnce(&mut Below<'_>)) {
+    let mut work = Vec::new();
+    free(&mut Below {
+        depth: 1,
+        work: &mut work,
+    });
+    if !work.is_empty() {
+        drain::<DROP_DEPTH>(work);
+    }
+}
+
+/// `drop_contents`, always inlined, for the drop of a function value: a value entry of
+/// machine code drops the function value it calls (`typed_rt::rt_captures`), so a call
+/// more costs every such call. The drops of the other containers keep the frames of a
+/// deep drop small (`a_task_whose_result_is_deep_drops_within_the_bound_of_a_drop`).
+#[inline(always)]
+fn drop_func_contents(free: impl FnOnce(&mut Below<'_>)) {
     let mut work = Vec::new();
     free(&mut Below {
         depth: 1,

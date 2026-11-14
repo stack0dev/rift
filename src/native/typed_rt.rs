@@ -933,8 +933,9 @@ unsafe extern "C" fn rt_spawn_job(raw: *mut RawContext, site: u64, to: SlotPtr, 
                 unreachable!("site {site} is a spawn");
             };
             let (mut x, mut d) = (0, 8);
-            let args = (kinds.iter())
-                .map(|&k| match k {
+            let mut args = Vec::with_capacity(kinds.len());
+            for &k in kinds.iter() {
+                args.push(match k {
                     Kind::Unit => Value::Unit,
                     Kind::F64 => {
                         d += 1;
@@ -948,8 +949,8 @@ unsafe extern "C" fn rt_spawn_job(raw: *mut RawContext, site: u64, to: SlotPtr, 
                         x += 1;
                         value(k, cx.args[x - 1])
                     }
-                })
-                .collect();
+                });
+            }
             let depth = MAX_FRAMES - calls as usize + 1;
             let spawn = (s.func, s.span);
             let task = cx.rust.host.spawn_job(*func, args, depth, spawn, None);

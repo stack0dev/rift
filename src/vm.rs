@@ -1428,6 +1428,7 @@ pub(crate) fn value_target(ws: &Workspace, f: &Func) -> ValueTarget {
 
 /// `list_push`, and `Op::ListPush`: `list` with `item` at the end, changed in place when
 /// nothing else refers to it. The typed interpreter and machine code use it too.
+#[inline]
 pub(crate) fn list_push(list: Value, item: Value) -> Value {
     let mut list = list.into_list();
     list.push(item);
