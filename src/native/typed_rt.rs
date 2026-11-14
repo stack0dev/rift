@@ -1935,6 +1935,24 @@ unsafe extern "C" fn rt_compare_value(
     }
 }
 
+/// `$make` of the `$count` values taken out of the slots from `$from`, inside an `unsafe`
+/// block whose caller keeps the rule of `SlotPtr` for each slot. One to four values go as
+/// an array, whose length the copy loop of `Thin::new` knows, so that the copy is
+/// unrolled for the records and cases that programs make most (plan 089).
+macro_rules! taken {
+    ($from:expr, $count:expr, $make:expr) => {{
+        let from: SlotPtr = $from;
+        let take = |i: usize| from.at(i).take();
+        match $count {
+            1 => $make([take(0)]),
+            2 => $make([take(0), take(1)]),
+            3 => $make([take(0), take(1), take(2)]),
+            4 => $make([take(0), take(1), take(2), take(3)]),
+            n => $make((0..n as usize).map(take)),
+        }
+    }};
+}
+
 /// Takes the `count` values out of the slots from `fields` and writes the record of them
 /// to `out`. Returns 0, or 1 after a panic.
 unsafe extern "C" fn rt_make_record(
@@ -1946,8 +1964,7 @@ unsafe extern "C" fn rt_make_record(
     // SAFETY: as in `rt_extern`.
     let done = unsafe {
         with_context(raw, |_| {
-            let fields = (0..count as usize).map(|i| fields.at(i).take());
-            out.put(vm::make_record(fields));
+            out.put(taken!(fields, count, vm::make_record));
         })
     };
     done.is_none() as u64
@@ -2023,8 +2040,7 @@ unsafe extern "C" fn rt_make_variant(
     // SAFETY: as in `rt_extern`.
     let done = unsafe {
         with_context(raw, |_| {
-            let values = (0..count as usize).map(|i| values.at(i).take());
-            out.put(vm::make_variant(tag as u16, values));
+            out.put(taken!(values, count, |vs| vm::make_variant(tag as u16, vs)));
         })
     };
     done.is_none() as u64
@@ -2159,9 +2175,15 @@ unsafe extern "C" fn rt_captures(
     // `SlotPtr`).
     let done = unsafe {
         with_context(raw, |_| {
-            let taken = f.take();
-            let func = func_value(&taken);
-            let captures = &func.0.captures;
+            // Dropped as a `FuncValue`, which skips the tag tests of the drop of a `Value`
+            // (plan 089).
+            let taken = match f.take() {
+                Value::Func(func) => func,
+                other => panic!(
+                    "called {other:?}, which is not a function; the checker should prevent this"
+                ),
+            };
+            let captures = &taken.0.captures;
             assert_eq!(
                 captures.len(),
                 count as usize,
