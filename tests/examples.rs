@@ -43,7 +43,16 @@ fn run(dir: &str, args: &[&str], input: &str) -> (String, String, Option<i32>) {
 
 #[test]
 fn every_example_checks_clean_and_is_formatted() {
-    for dir in ["wordcount", "orders", "calc", "todo", "linecount"] {
+    for dir in [
+        "wordcount",
+        "orders",
+        "calc",
+        "todo",
+        "linecount",
+        "kv",
+        "kv_fixed",
+        "kv_load",
+    ] {
         let out = rift().arg("check").arg(example(dir)).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(

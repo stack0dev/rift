@@ -1,0 +1,219 @@
+module store
+
+/// What a worker asks the store to do.
+type Op = union {
+  Get(Text)
+  Put(Text, Bytes)
+  Delete(Text)
+  Count(Text)
+  Add(Text, I64)
+  Transfer(Text, Text, I64)
+  Sum
+}
+
+/// A request to the store: the worker that waits for the answer, and what to do.
+type Ask = record {
+  worker: I64
+  op: Op
+}
+
+/// The store's answer.
+type Answer = union {
+  Value(Bytes)
+  Missing
+  Done
+  Number(I64)
+  Short
+  TooLarge
+}
+
+/// Everything the store holds. `total` is the sum of the counters, kept as they
+/// change, so `Sum` never adds them up and never overflows: an `Add` or a `Transfer`
+/// that would make a counter or the total leave `I64` is refused.
+type State = record {
+  data: Map<Text, Bytes>
+  counters: Map<Text, I64>
+  total: I64
+}
+
+/// The state after one operation, and the answer to it.
+type Step = record {
+  state: State
+  answer: Answer
+}
+
+/// The state of a store that holds nothing.
+function empty() -> State
+example empty().total == 0
+{
+  return State {
+    data: map_empty<Text, Bytes>()
+    counters: map_empty<Text, I64>()
+    total: 0
+  }
+}
+
+/// The answer of `Count`, `Add`, or `Sum` as a number, or -1 for any other answer, for
+/// the examples.
+function number(a: Answer) -> I64
+example number(Answer.Number(7)) == 7
+example number(Answer.Short) == -1
+{
+  return match a {
+    Answer.Number(n) => n
+    _ => -1
+  }
+}
+
+/// The name of an answer's case, for the examples.
+function kind(a: Answer) -> Text
+example kind(Answer.Short) == "short"
+{
+  return match a {
+    Answer.Value(_) => "value"
+    Answer.Missing => "missing"
+    Answer.Done => "done"
+    Answer.Number(_) => "number"
+    Answer.Short => "short"
+    Answer.TooLarge => "too large"
+  }
+}
+
+/// The state after the operations `ops`, from `empty`, for the examples.
+function after(ops: List<Op>) -> State
+example after([Op.Add("a", 5), Op.Add("b", 2)]).total == 7
+{
+  var s = empty()
+  for op in ops {
+    s = apply(s, op).state
+  }
+  return s
+}
+
+/// Performs one operation on the state. A counter that was never set holds 0.
+function apply(s: State, op: Op) -> Step
+example kind(apply(empty(), Op.Get("k")).answer) == "missing"
+example kind(apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Get("k")).answer) == "value"
+example kind(apply(after([Op.Put("k", bytes_of_text("v"))]), Op.Delete("k")).answer) == "done"
+example kind(apply(empty(), Op.Delete("k")).answer) == "missing"
+example number(apply(after([Op.Add("a", 5)]), Op.Add("a", -2)).answer) == 3
+example number(apply(after([Op.Add("a", 5)]), Op.Count("a")).answer) == 5
+example number(apply(empty(), Op.Count("a")).answer) == 0
+example kind(apply(after([Op.Add("a", 9223372036854775807)]), Op.Add("b", 1)).answer) == "too large"
+example kind(apply(after([Op.Add("a", 3)]), Op.Transfer("a", "b", 4)).answer) == "short"
+example number(apply(after([Op.Add("a", 3), Op.Transfer("a", "b", 2)]), Op.Count("b")).answer) == 2
+example number(apply(after([Op.Add("a", 3), Op.Transfer("a", "b", 2)]), Op.Sum).answer) == 3
+example number(apply(after([Op.Add("a", 3), Op.Transfer("a", "a", 3)]), Op.Count("a")).answer) == 3
+{
+  match op {
+    Op.Get(key) => {
+      const answer = match map_get<Text, Bytes>(s.data, key) {
+        Some(v) => Answer.Value(v)
+        None => Answer.Missing
+      }
+      return Step { state: s, answer: answer }
+    }
+    Op.Put(key, value) => {
+      return Step {
+        state: State { ..s, data: map_set<Text, Bytes>(s.data, key, value) }
+        answer: Answer.Done
+      }
+    }
+    Op.Delete(key) => {
+      if !map_has<Text, Bytes>(s.data, key) {
+        return Step { state: s, answer: Answer.Missing }
+      }
+      return Step {
+        state: State { ..s, data: map_remove<Text, Bytes>(s.data, key) }
+        answer: Answer.Done
+      }
+    }
+    Op.Count(name) => {
+      return Step { state: s, answer: Answer.Number(map_get_or<Text, I64>(s.counters, name, 0)) }
+    }
+    Op.Add(name, n) => {
+      const old = map_get_or<Text, I64>(s.counters, name, 0)
+      match int_add_checked(old, n) {
+        Some(new) => {
+          match int_add_checked(s.total, n) {
+            Some(total) => {
+              return Step {
+                state: State {
+                  ..s
+                  counters: map_set<Text, I64>(s.counters, name, new)
+                  total: total
+                }
+                answer: Answer.Number(new)
+              }
+            }
+            None => {
+              return Step { state: s, answer: Answer.TooLarge }
+            }
+          }
+        }
+        None => {
+          return Step { state: s, answer: Answer.TooLarge }
+        }
+      }
+    }
+    Op.Transfer(from, to, n) => {
+      const have = map_get_or<Text, I64>(s.counters, from, 0)
+      if have < n {
+        return Step { state: s, answer: Answer.Short }
+      }
+      if from == to {
+        return Step { state: s, answer: Answer.Done }
+      }
+      match int_add_checked(map_get_or<Text, I64>(s.counters, to, 0), n) {
+        Some(new) => {
+          const counters = map_set<Text, I64>(s.counters, from, have - n)
+          return Step {
+            state: State { ..s, counters: map_set<Text, I64>(counters, to, new) }
+            answer: Answer.Done
+          }
+        }
+        None => {
+          return Step { state: s, answer: Answer.TooLarge }
+        }
+      }
+    }
+    Op.Sum => {
+      return Step { state: s, answer: Answer.Number(s.total) }
+    }
+  }
+}
+
+/// The store task: performs each request it receives, in the order it receives them,
+/// and sends the answer on the reply channel of the worker that asked. Prints a line
+/// when a counter goes below zero. Ends when `asks` is closed, and returns how many
+/// requests it performed.
+function serve(asks: Channel<Ask>, replies: List<Channel<Answer>>) -> I64
+effects { io }
+{
+  var s = empty()
+  var performed = 0
+  var going = true
+  while going {
+    match receive<Ask>(asks) {
+      Some(ask) => {
+        const step = apply(s, ask.op)
+        s = step.state
+        match ask.op {
+          Op.Add(name, _) => {
+            const now = map_get_or<Text, I64>(s.counters, name, 0)
+            if now < 0 {
+              print("store: counter " + name + " is " + text_of_int(now))
+            }
+          }
+          _ => {}
+        }
+        send<Answer>(replies[ask.worker], step.answer)
+        performed = performed + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return performed
+}

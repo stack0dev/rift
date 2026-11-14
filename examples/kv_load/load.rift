@@ -1,0 +1,443 @@
+module load
+
+/// A generator of numbers from a seed (xorshift64*): the same seed gives the same
+/// numbers on every run, with no `random` effect.
+type Rng = record {
+  state: U64
+}
+
+/// The generator for `seed`. A seed of 0 is moved to 1, since xorshift stays at 0.
+function seeded(seed: I64) -> Rng
+example seeded(0).state == seeded(1).state
+{
+  if seed == 0 {
+    return Rng { state: 1 }
+  }
+  return Rng { state: u64_bits(seed) }
+}
+
+/// The next state of the generator.
+function next(r: Rng) -> Rng
+example next(seeded(1)).state != seeded(1).state
+{
+  var x = r.state
+  x = x ^ (x >> 12)
+  x = x ^ (x << 25)
+  x = x ^ (x >> 27)
+  return Rng { state: x }
+}
+
+/// A number from 0 to `n - 1` from the generator's state.
+function pick(r: Rng, n: I64) -> I64
+example pick(next(seeded(5)), 10) >= 0 && pick(next(seeded(5)), 10) < 10
+{
+  const x = u64_mul_wrapping(r.state, 2685821657736338717)
+  return int_bits(x >> 1) % n
+}
+
+/// An answer read from the service: its status, its body, and the bytes read after it.
+type Got = record {
+  status: I64
+  body: Bytes
+  rest: Bytes
+}
+
+/// What a client did: the requests it sent, the answers that were wrong (with the
+/// first of them), the sum of the numbers it added to counters, the transfers made and
+/// refused, and the answers that showed a counter below zero.
+type Tally = record {
+  sent: I64
+  wrong: I64
+  first_wrong: Text
+  added: I64
+  moved: I64
+  short: I64
+  below_zero: I64
+}
+
+/// `b` with the ASCII letters `A` to `Z` made lower case.
+function lower(b: Bytes) -> Bytes
+example lower(bytes_of_text("Content-Length")) == bytes_of_text("content-length")
+{
+  var out = b
+  for i in list_range(0, bytes_length(b)) {
+    if b[i] >= 65 && b[i] <= 90 {
+      out = bytes_set(out, i, b[i] + 32)
+    }
+  }
+  return out
+}
+
+/// The number written in decimal digits from `start` in `b`, up to the first byte that
+/// is not a digit, or -1 when there is no digit there or the number has more than 9.
+function digits_at(b: Bytes, start: I64) -> I64
+example digits_at(bytes_of_text("HTTP/1.1 204 No"), 9) == 204
+example digits_at(bytes_of_text("x: 12\r\n"), 3) == 12
+example digits_at(bytes_of_text("x"), 0) == -1
+{
+  var n = 0
+  var i = start
+  while i < bytes_length(b) && b[i] >= 48 && b[i] <= 57 && i - start < 9 {
+    n = n * 10 + int_of_u8(b[i]) - 48
+    i = i + 1
+  }
+  if i == start {
+    return -1
+  }
+  return n
+}
+
+/// The `Content-Length` of an answer's head, 0 when it has none (a 204), or -1 when it
+/// is not a number.
+function length_of(head: Bytes) -> I64
+example length_of(bytes_of_text("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")) == 5
+example length_of(bytes_of_text("HTTP/1.1 204 No Content\r\n\r\n")) == 0
+{
+  const name = bytes_of_text("\r\ncontent-length:")
+  match bytes_find(lower(head), name, 0) {
+    Some(i) => {
+      var at = i + bytes_length(name)
+      while at < bytes_length(head) && head[at] == 32 {
+        at = at + 1
+      }
+      return digits_at(head, at)
+    }
+    None => {
+      return 0
+    }
+  }
+}
+
+/// Reads one answer from `c`, `start` being the bytes already read after the last one.
+function read_answer(c: Conn, start: Bytes) -> Result<Got, Text>
+effects { net }
+{
+  var buf = start
+  var end = -1
+  var length = -1
+  while end < 0 || bytes_length(buf) < end + length {
+    if end < 0 {
+      match bytes_find(buf, bytes_of_text("\r\n\r\n"), 0) {
+        Some(i) => {
+          end = i + 4
+          length = length_of(bytes_slice(buf, 0, end))
+          if length < 0 {
+            return Err("an answer with a length that is not a number")
+          }
+          continue
+        }
+        None => {}
+      }
+    }
+    const more = net_read(c, 65536)?
+    if bytes_length(more) == 0 {
+      return Err("the service closed the connection")
+    }
+    buf = bytes_concat(buf, more)
+  }
+  return Ok(Got {
+    status: digits_at(buf, 9)
+    body: bytes_slice(buf, end, end + length)
+    rest: bytes_slice(buf, end + length, bytes_length(buf))
+  })
+}
+
+/// Sends one request and reads its answer.
+function exchange(c: Conn, rest: Bytes, method: Text, path: Text, body: Bytes) -> Result<Got, Text>
+effects { net }
+{
+  var head = method + " " + path + " HTTP/1.1\r\nHost: kv\r\n"
+  if bytes_length(body) > 0 || method == "PUT" {
+    head = head + "Content-Length: " + text_of_int(bytes_length(body)) + "\r\n"
+  }
+  net_write(c, bytes_concat(bytes_of_text(head + "\r\n"), body))?
+  return read_answer(c, rest)
+}
+
+/// A tally with one more wrong answer, which is kept as the first when it is.
+function wrong(t: Tally, what: Text) -> Tally
+example wrong(wrong(empty_tally(), "a"), "b").first_wrong == "a"
+{
+  const first = if t.wrong == 0 { what } else { t.first_wrong }
+  return Tally { ..t, wrong: t.wrong + 1, first_wrong: first }
+}
+
+/// A tally of nothing.
+function empty_tally() -> Tally
+example empty_tally().sent == 0
+{
+  return Tally { sent: 0, wrong: 0, first_wrong: "", added: 0, moved: 0, short: 0, below_zero: 0 }
+}
+
+/// The decimal integer, with an optional `-`, that `b` holds.
+function number_of(b: Bytes) -> Option<I64>
+example match number_of(bytes_of_text("-12")) { Some(n) => n == -12, None => false }
+example match number_of(bytes_of_text("1a")) { Some(_) => false, None => true }
+example match number_of(bytes_of_text("+1")) { Some(_) => false, None => true }
+{
+  return match text_of_bytes(b) {
+    Some(t) => if text_starts_with(t, "+") { None } else { int_of_text(t) }
+    None => None
+  }
+}
+
+/// The counters every client uses.
+function counter_names() -> List<Text>
+example list_length<Text>(counter_names()) == 4
+{
+  return ["acct0", "acct1", "acct2", "acct3"]
+}
+
+/// One client: opens a connection, sends `requests` requests chosen by the generator
+/// of `seed` and its number `me`, checks every answer that it can check alone, and
+/// closes. The keys it stores are its own (`sSEEDcME kK`, sent percent-encoded), so it
+/// knows what each `GET` must answer.
+function client(address: Text, me: I64, requests: I64, seed: I64) -> Tally
+effects { net }
+{
+  return match net_connect(address) {
+    Ok(c) => run_client(c, me, requests, seed)
+    Err(e) => wrong(empty_tally(), "connect: " + e)
+  }
+}
+
+/// The requests of `client` on its connection `c`, which it closes.
+function run_client(c: Conn, me: I64, requests: I64, seed: I64) -> Tally
+effects { net }
+{
+  var t = empty_tally()
+  const names = counter_names()
+  var r = seeded(seed * 1000003 + me)
+  var mine = map_empty<Text, Bytes>()
+  var rest = bytes_empty()
+  for _ in list_range(0, requests) {
+    r = next(r)
+    const kind = pick(r, 100)
+    r = next(r)
+    const key = "s" + text_of_int(seed) + "c" + text_of_int(me) + "%20k" + text_of_int(pick(r, 4))
+    r = next(r)
+    const name = names[pick(r, 4)]
+    r = next(r)
+    var method = "GET"
+    var path = "/kv/" + key
+    var body = bytes_empty()
+    var amount = 0
+    if kind < 20 {
+      method = "PUT"
+      for _ in list_range(0, pick(r, 64)) {
+        r = next(r)
+        body = bytes_push(body, u8_wrap(pick(r, 256)))
+      }
+    } else if kind < 40 {
+      method = "GET"
+    } else if kind < 45 {
+      method = "DELETE"
+    } else if kind < 55 {
+      path = "/counter/" + name
+    } else if kind < 65 {
+      method = "POST"
+      amount = pick(r, 4)
+      path = "/counter/" + name + "/add?n=" + text_of_int(amount)
+    } else {
+      method = "POST"
+      r = next(r)
+      const to = names[pick(r, 4)]
+      r = next(r)
+      path = "/transfer?from=" + name + "&to=" + to + "&n=" + text_of_int(1 + pick(r, 100))
+    }
+    match exchange(c, rest, method, path, body) {
+      Ok(got) => {
+        rest = got.rest
+        t = Tally { ..t, sent: t.sent + 1 }
+        const what = method + " " + path + ": " + text_of_int(got.status)
+        if kind < 20 {
+          if got.status == 204 {
+            mine = map_set<Text, Bytes>(mine, key, body)
+          } else {
+            t = wrong(t, what)
+          }
+        } else if kind < 40 {
+          const ok = match map_get<Text, Bytes>(mine, key) {
+            Some(v) => got.status == 200 && got.body == v
+            None => got.status == 404
+          }
+          if !ok {
+            t = wrong(t, what)
+          }
+        } else if kind < 45 {
+          const want = if map_has<Text, Bytes>(mine, key) { 204 } else { 404 }
+          mine = map_remove<Text, Bytes>(mine, key)
+          if got.status != want {
+            t = wrong(t, what)
+          }
+        } else if kind < 65 {
+          match number_of(got.body) {
+            Some(n) => {
+              if got.status != 200 {
+                t = wrong(t, what)
+              }
+              if n < 0 {
+                t = Tally { ..t, below_zero: t.below_zero + 1 }
+              }
+              if kind >= 55 {
+                t = Tally { ..t, added: t.added + amount }
+              }
+            }
+            None => {
+              t = wrong(t, what)
+            }
+          }
+        } else if got.status == 204 {
+          t = Tally { ..t, moved: t.moved + 1 }
+        } else if got.status == 409 {
+          t = Tally { ..t, short: t.short + 1 }
+        } else {
+          t = wrong(t, what)
+        }
+      }
+      Err(e) => {
+        net_close(c)
+        return wrong(t, method + " " + path + ": " + e)
+      }
+    }
+  }
+  net_close(c)
+  return t
+}
+
+/// The number a `GET` of `path` answers, on a connection of its own.
+function get_number(address: Text, path: Text) -> Result<I64, Text>
+effects { net }
+{
+  const c = net_connect(address)?
+  const got = exchange(c, bytes_empty(), "GET", path, bytes_empty())
+  net_close(c)
+  const g = got?
+  if g.status != 200 {
+    return Err("GET " + path + ": " + text_of_int(g.status))
+  }
+  return match number_of(g.body) {
+    Some(n) => Ok(n)
+    None => Err("GET " + path + ": not a number")
+  }
+}
+
+/// Adds `n` to each counter, on a connection of its own.
+function fund(address: Text, n: I64) -> Result<Unit, Text>
+effects { net }
+{
+  const c = net_connect(address)?
+  var rest = bytes_empty()
+  for name in counter_names() {
+    match exchange(c, rest, "POST", "/counter/" + name + "/add?n=" + text_of_int(n), bytes_empty()) {
+      Ok(g) => {
+        rest = g.rest
+        if g.status != 200 {
+          net_close(c)
+          return Err("fund " + name + ": " + text_of_int(g.status))
+        }
+      }
+      Err(e) => {
+        net_close(c)
+        return Err("fund " + name + ": " + e)
+      }
+    }
+  }
+  net_close(c)
+  return Ok(())
+}
+
+/// The argument at `i` as a number, or `default` without one.
+function int_arg(args: List<Text>, i: I64, default: I64) -> Result<I64, Text>
+example match int_arg(["a"], 1, 7) { Ok(n) => n == 7, Err(_) => false }
+example match int_arg(["a", "x"], 1, 7) { Ok(_) => false, Err(_) => true }
+{
+  if list_length<Text>(args) <= i {
+    return Ok(default)
+  }
+  return match int_of_text(args[i]) {
+    Some(n) => if n >= 0 { Ok(n) } else { Err("argument " + text_of_int(i + 1) + " is below 0") }
+    None => Err("argument " + text_of_int(i + 1) + " is not a number")
+  }
+}
+
+/// Load for the key-value service: `load ADDRESS [CONNECTIONS [REQUESTS [SEED]]]`
+/// (16 connections, 200 requests each, seed 1 by default). Adds 100 to each counter
+/// when the sum is 0, reads the sum, runs one client task per connection, and then
+/// checks that the sum is the start sum plus what the clients added and that no counter
+/// is below zero, neither at the end nor in an answer a client got.
+/// The exit status is 1 when an invariant is broken, 2 when an answer was wrong.
+/// `load ADDRESS shutdown` sends `POST /shutdown` and nothing else.
+function main() -> Result<Unit, Text>
+effects { io, env, net }
+{
+  const args = program_args()
+  if list_length<Text>(args) < 1 {
+    return Err("usage: load ADDRESS [CONNECTIONS [REQUESTS [SEED]]] or load ADDRESS shutdown")
+  }
+  const address = args[0]
+  if list_length<Text>(args) == 2 && args[1] == "shutdown" {
+    const c = net_connect(address)?
+    const got = exchange(c, bytes_empty(), "POST", "/shutdown", bytes_empty())
+    net_close(c)
+    print("shutdown: " + text_of_int(got?.status))
+    return Ok(())
+  }
+  const connections = int_arg(args, 1, 16)?
+  const requests = int_arg(args, 2, 200)?
+  const seed = int_arg(args, 3, 1)?
+  if get_number(address, "/sum")? == 0 {
+    fund(address, 100)?
+  }
+  const start = get_number(address, "/sum")?
+  var clients: List<Task<Tally>> = []
+  for me in list_range(0, connections) {
+    clients = list_push<Task<Tally>>(clients, spawn client(address, me, requests, seed))
+  }
+  var all = empty_tally()
+  for task in clients {
+    const t = wait<Tally>(task)
+    if t.wrong > 0 && all.wrong == 0 {
+      all = Tally { ..all, first_wrong: t.first_wrong }
+    }
+    all = Tally {
+      ..all
+      sent: all.sent + t.sent
+      wrong: all.wrong + t.wrong
+      added: all.added + t.added
+      moved: all.moved + t.moved
+      short: all.short + t.short
+      below_zero: all.below_zero + t.below_zero
+    }
+  }
+  print("seed " + text_of_int(seed) + ": " + text_of_int(connections) + " connections, " + text_of_int(all.sent) + " requests, " + text_of_int(all.moved) + " transfers made, " + text_of_int(all.short) + " refused, " + text_of_int(all.wrong) + " wrong answers")
+  if all.wrong > 0 {
+    print("first wrong answer: " + all.first_wrong)
+  }
+  const sum = get_number(address, "/sum")?
+  const want = start + all.added
+  var broken = sum != want || all.below_zero > 0
+  if all.below_zero > 0 {
+    print(text_of_int(all.below_zero) + " answers showed a counter below zero")
+  }
+  print("sum " + text_of_int(sum) + ", expected " + text_of_int(want) + if sum == want { ": holds" } else { ": broken" })
+  var shown: List<Text> = []
+  for name in counter_names() {
+    const n = get_number(address, "/counter/" + name)?
+    shown = list_push<Text>(shown, name + " " + text_of_int(n))
+    if n < 0 {
+      broken = true
+    }
+  }
+  print("counters: " + text_join(shown, ", "))
+  if broken {
+    print("invariants: broken")
+    set_exit_status(1)
+  } else {
+    print("invariants: hold")
+    if all.wrong > 0 {
+      set_exit_status(2)
+    }
+  }
+  return Ok(())
+}

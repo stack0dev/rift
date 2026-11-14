@@ -1,0 +1,383 @@
+module kv
+import http
+import store
+
+/// What a route answers: the status, the body, and whether the service stops.
+type Reply = record {
+  status: I64
+  body: Bytes
+  stop: Bool
+}
+
+/// A reply with no body.
+function bare(status: I64) -> Reply
+example bare(404).status == 404
+{
+  return Reply { status: status, body: bytes_empty(), stop: false }
+}
+
+/// A 200 reply whose body is the number `n`.
+function number(n: I64) -> Reply
+example number(-3).body == bytes_of_text("-3")
+{
+  return Reply { status: 200, body: bytes_of_text(text_of_int(n)), stop: false }
+}
+
+/// Sends `op` to the store and waits for the answer on this worker's reply channel.
+function ask(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, op: store.Op) -> store.Answer {
+  send<store.Ask>(asks, store.Ask { worker: me, op: op })
+  return match receive<store.Answer>(reply) {
+    Some(a) => a
+    None => store.Answer.Missing
+  }
+}
+
+/// The reply to an answer of `Count`, `Add`, or `Sum`.
+function counted(a: store.Answer) -> Reply
+example counted(store.Answer.Number(4)).status == 200
+example counted(store.Answer.TooLarge).status == 409
+{
+  return match a {
+    store.Answer.Number(n) => number(n)
+    store.Answer.TooLarge => bare(409)
+    _ => bare(500)
+  }
+}
+
+/// A key or a counter name from a part of the path: percent-decoded, not empty, and
+/// UTF-8. `Err(400)` otherwise.
+function name_of(part: Text) -> Result<Text, I64>
+example match name_of("a%20b") { Ok(t) => t == "a b", Err(_) => false }
+example match name_of("%zz") { Ok(_) => false, Err(s) => s == 400 }
+example match name_of("%ff") { Ok(_) => false, Err(s) => s == 400 }
+example match name_of("") { Ok(_) => false, Err(s) => s == 400 }
+{
+  match http.percent_decode(bytes_of_text(part)) {
+    Some(b) => {
+      if bytes_length(b) == 0 {
+        return Err(400)
+      }
+      return match text_of_bytes(b) {
+        Some(t) => Ok(t)
+        None => Err(400)
+      }
+    }
+    None => {
+      return Err(400)
+    }
+  }
+}
+
+/// The value of the query parameter `name` as text, or `Err(400)` when it is missing
+/// or does not decode to UTF-8 that is not empty.
+function text_param(query: Bytes, name: Text) -> Result<Text, I64>
+example match text_param(bytes_of_text("from=a%2Fb"), "from") { Ok(t) => t == "a/b", Err(_) => false }
+example match text_param(bytes_of_text("to=a"), "from") { Ok(_) => false, Err(s) => s == 400 }
+{
+  match http.query_value(query, name)? {
+    Some(b) => {
+      if bytes_length(b) == 0 {
+        return Err(400)
+      }
+      return match text_of_bytes(b) {
+        Some(t) => Ok(t)
+        None => Err(400)
+      }
+    }
+    None => {
+      return Err(400)
+    }
+  }
+}
+
+/// The value of the query parameter `name` as an `I64`, or `Err(400)` when it is
+/// missing or not a number that fits.
+function int_param(query: Bytes, name: Text) -> Result<I64, I64>
+example match int_param(bytes_of_text("n=-5"), "n") { Ok(n) => n == -5, Err(_) => false }
+example match int_param(bytes_of_text("n=9223372036854775808"), "n") { Ok(_) => false, Err(s) => s == 400 }
+example match int_param(bytes_of_text("n=1e3"), "n") { Ok(_) => false, Err(s) => s == 400 }
+{
+  match http.query_value(query, name)? {
+    Some(b) => {
+      return match http.parse_int(b) {
+        Some(n) => Ok(n)
+        None => Err(400)
+      }
+    }
+    None => {
+      return Err(400)
+    }
+  }
+}
+
+/// The fix of the bug in `examples/kv`: one `Transfer` request, which the store
+/// performs in one step, so no other request runs between the check of the balance of
+/// `from` and the two changes.
+function transfer(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, from: Text, to: Text, n: I64) -> Reply {
+  return match ask(me, asks, reply, store.Op.Transfer(from, to, n)) {
+    store.Answer.Done => bare(204)
+    store.Answer.Short => bare(409)
+    store.Answer.TooLarge => bare(409)
+    _ => bare(500)
+  }
+}
+
+/// Answers one request. Routes:
+/// - `GET /kv/KEY`: 200 with the bytes, or 404.
+/// - `PUT /kv/KEY`: stores the body, 204.
+/// - `DELETE /kv/KEY`: 204, or 404.
+/// - `GET /counter/NAME`: 200 with the number.
+/// - `POST /counter/NAME/add?n=N`: adds `N` and answers the new number.
+/// - `POST /transfer?from=A&to=B&n=N`: moves `N` from `A` to `B`, 204, or 409 when `A`
+///   holds less than `N`.
+/// - `GET /sum`: the sum of every counter.
+/// - `POST /shutdown`: 204, and the service stops.
+/// Anything else is 404; a key, a name, or a number that does not decode is 400.
+function route(me: I64, asks: Channel<store.Ask>, reply: Channel<store.Answer>, h: http.Head, body: Bytes) -> Result<Reply, I64> {
+  const parts = text_split(h.path, "/")
+  const count = list_length<Text>(parts)
+  const m = h.method
+  if count == 3 && parts[1] == "kv" {
+    const key = name_of(parts[2])?
+    if m == "GET" {
+      return match ask(me, asks, reply, store.Op.Get(key)) {
+        store.Answer.Value(v) => Ok(Reply { status: 200, body: v, stop: false })
+        _ => Ok(bare(404))
+      }
+    }
+    if m == "PUT" {
+      const _ = ask(me, asks, reply, store.Op.Put(key, body))
+      return Ok(bare(204))
+    }
+    if m == "DELETE" {
+      return match ask(me, asks, reply, store.Op.Delete(key)) {
+        store.Answer.Done => Ok(bare(204))
+        _ => Ok(bare(404))
+      }
+    }
+    return Ok(bare(404))
+  }
+  if count == 3 && parts[1] == "counter" && m == "GET" {
+    const name = name_of(parts[2])?
+    return Ok(counted(ask(me, asks, reply, store.Op.Count(name))))
+  }
+  if count == 4 && parts[1] == "counter" && parts[3] == "add" && m == "POST" {
+    const name = name_of(parts[2])?
+    const n = int_param(h.query, "n")?
+    return Ok(counted(ask(me, asks, reply, store.Op.Add(name, n))))
+  }
+  if h.path == "/transfer" && m == "POST" {
+    const from = text_param(h.query, "from")?
+    const to = text_param(h.query, "to")?
+    const n = int_param(h.query, "n")?
+    if n < 1 {
+      return Err(400)
+    }
+    return Ok(transfer(me, asks, reply, from, to, n))
+  }
+  if h.path == "/sum" && m == "GET" {
+    return Ok(counted(ask(me, asks, reply, store.Op.Sum)))
+  }
+  if h.path == "/shutdown" && m == "POST" {
+    return Ok(Reply { status: 204, body: bytes_empty(), stop: true })
+  }
+  return Ok(bare(404))
+}
+
+/// Reads and drops what the client still sends, up to 4 MB, until it closes: so the
+/// client reads the answer before the close, which would reset a connection with
+/// unread bytes.
+function drain(c: Conn) -> Unit
+effects { net }
+{
+  var left = 4194304
+  while left > 0 {
+    match net_read(c, 65536) {
+      Ok(b) => {
+        left = if bytes_length(b) == 0 { 0 } else { left - bytes_length(b) }
+      }
+      Err(_) => {
+        left = 0
+      }
+    }
+  }
+}
+
+/// Answers `status` with `Connection: close`, then drains and closes the connection.
+function refuse(c: Conn, status: I64) -> Unit
+effects { net }
+{
+  match net_write(c, http.response(status, bytes_empty(), true)) {
+    Ok(_) => drain(c)
+    Err(_) => {}
+  }
+  net_close(c)
+}
+
+/// Serves every request of one connection until the client closes it or asks to close
+/// it. A head that does not parse or is too large, and a body that is too large, get
+/// their status and the connection is closed, since the next request cannot be found;
+/// a request whose key, name, or number is wrong gets its 400 and the connection goes
+/// on. Returns true when a request asked the service to stop.
+function serve(me: I64, c: Conn, asks: Channel<store.Ask>, reply: Channel<store.Answer>) -> Bool
+effects { net }
+{
+  var buf = bytes_empty()
+  var from = 0
+  var head: Option<http.Head> = None
+  while true {
+    match head {
+      None => {
+        const end = http.find_head(buf, from)
+        if end < 0 && bytes_length(buf) > http.head_limit() || end > http.head_limit() {
+          refuse(c, 413)
+          return false
+        }
+        if end >= 0 {
+          match http.parse_head(bytes_slice(buf, 0, end)) {
+            Ok(h) => {
+              head = Some(h)
+              buf = bytes_slice(buf, end, bytes_length(buf))
+              from = 0
+            }
+            Err(status) => {
+              refuse(c, status)
+              return false
+            }
+          }
+          continue
+        }
+        from = http.next_search(buf)
+      }
+      Some(h) => {
+        if bytes_length(buf) >= h.length {
+          const body = bytes_slice(buf, 0, h.length)
+          buf = bytes_slice(buf, h.length, bytes_length(buf))
+          head = None
+          const r = match route(me, asks, reply, h, body) {
+            Ok(routed) => routed
+            Err(status) => bare(status)
+          }
+          const close = h.close || r.stop
+          match net_write(c, http.response(r.status, r.body, close)) {
+            Ok(_) => {}
+            Err(_) => {
+              net_close(c)
+              return r.stop
+            }
+          }
+          if close {
+            net_close(c)
+            return r.stop
+          }
+          continue
+        }
+      }
+    }
+    match net_read(c, 65536) {
+      Ok(b) => {
+        if bytes_length(b) == 0 {
+          net_close(c)
+          return false
+        }
+        buf = bytes_concat(buf, b)
+      }
+      Err(_) => {
+        net_close(c)
+        return false
+      }
+    }
+  }
+  return false
+}
+
+/// A worker: serves one connection at a time, taken from `conns`, until `conns` is
+/// closed. Closes the listener when a request asks the service to stop, which ends
+/// `main`'s accept loop. Returns how many connections it served.
+function worker(me: I64, conns: Channel<Conn>, asks: Channel<store.Ask>, reply: Channel<store.Answer>, l: Listener) -> I64
+effects { net }
+{
+  var served = 0
+  var going = true
+  while going {
+    match receive<Conn>(conns) {
+      Some(c) => {
+        if serve(me, c, asks, reply) {
+          net_close_listener(l)
+        }
+        served = served + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return served
+}
+
+/// The number of workers from the second argument, 8 without one.
+function workers_of(args: List<Text>) -> Result<I64, Text>
+example match workers_of(["a"]) { Ok(n) => n == 8, Err(_) => false }
+example match workers_of(["a", "3"]) { Ok(n) => n == 3, Err(_) => false }
+example match workers_of(["a", "0"]) { Ok(_) => false, Err(_) => true }
+{
+  if list_length<Text>(args) < 2 {
+    return Ok(8)
+  }
+  return match int_of_text(args[1]) {
+    Some(n) => if n >= 1 && n <= 1024 { Ok(n) } else { Err("the number of workers is 1 to 1024") }
+    None => Err("the number of workers is 1 to 1024")
+  }
+}
+
+/// A key-value service over HTTP/1.1. Listens on the address of the first argument,
+/// prints the address, and gives each connection it accepts to one of a fixed number
+/// of workers (the second argument, 8 by default). One store task owns the data.
+/// Ends after `POST /shutdown`, when every worker has ended its connections.
+function main() -> Result<Unit, Text>
+effects { io, env, net }
+{
+  const args = program_args()
+  if list_length<Text>(args) < 1 {
+    return Err("usage: kv ADDRESS [WORKERS]")
+  }
+  const count = workers_of(args)?
+  const l = net_listen(args[0])?
+  print(net_listener_address(l))
+  const conns = channel<Conn>(1024)
+  const asks = channel<store.Ask>(64)
+  var replies: List<Channel<store.Answer>> = []
+  for _ in list_range(0, count) {
+    replies = list_push<Channel<store.Answer>>(replies, channel<store.Answer>(1))
+  }
+  const keeper = spawn store.serve(asks, replies)
+  var workers: List<Task<I64>> = []
+  for i in list_range(0, count) {
+    workers = list_push<Task<I64>>(workers, spawn worker(i, conns, asks, replies[i], l))
+  }
+  var accepted = 0
+  var going = true
+  while going {
+    match net_accept(l) {
+      Ok(c) => {
+        send<Conn>(conns, c)
+        accepted = accepted + 1
+      }
+      Err(e) => {
+        if e == "the listener is closed" {
+          going = false
+        } else {
+          print("accept: " + e)
+        }
+      }
+    }
+  }
+  close<Conn>(conns)
+  for w in workers {
+    const _ = wait<I64>(w)
+  }
+  close<store.Ask>(asks)
+  const performed = wait<I64>(keeper)
+  print("stopped after " + text_of_int(accepted) + " connections and " + text_of_int(performed) + " store requests")
+  return Ok(())
+}
