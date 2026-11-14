@@ -76,7 +76,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::channel::{self, Attempt, Channel, ChannelId, Kind, Op, Turn, Woken};
 use crate::check::SymbolId;
-use crate::host::Host;
+use crate::host::{Begun, Cancel, Host};
 use crate::lock::Lock;
 use crate::native::{Stack, switch};
 use crate::span::Span;
@@ -2110,9 +2110,22 @@ impl Effects for Here<'_, '_> {
         }
         self.publish_ready();
         let id = self.kept_id();
-        let (result, ended) = self.run.host(|h| {
-            let r = h.effect(&id, name, args);
-            (r, h.ended())
+        let (begun, ended) = self.run.host(|h| {
+            let b = h.begin(&id, name, args);
+            (b, h.ended())
+        });
+        if ended {
+            self.run.stop_by(self.token);
+        }
+        let perform = match begun {
+            Begun::Done(result) => return result,
+            Begun::Perform(p) => p,
+        };
+        // Without the host: other tasks make effects meanwhile.
+        let result = perform.run(&Cancel::default());
+        let ended = self.run.host(|h| {
+            h.end(&id, name, args, &result);
+            h.ended()
         });
         if ended {
             self.run.stop_by(self.token);

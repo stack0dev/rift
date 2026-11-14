@@ -33,11 +33,36 @@ use crate::tasks::TaskId;
 use crate::value::{Items, Key, Map, Value};
 
 /// Performs the effects of a run. A run on more than one thread calls it from each, one
-/// effect at a time, so a host is `Send`.
+/// call at a time, behind one lock, so a host is `Send`.
+///
+/// An effect is short (it returns without waiting for the world) or slow (it may wait:
+/// `SLOW`). The run calls `begin` for each effect. A short effect is done there. For a
+/// slow one a host that performs effects gives back a `Perform`: the run lets the host go,
+/// runs it, and gives its result to `end`. A `Perform` owns what it reads and borrows
+/// nothing of the host, so it cannot hold the host's lock while it waits. A host that
+/// answers every effect at once, as a replay and the hosts of tests do, implements
+/// `effect` only.
 pub trait Host: Send {
-    /// Performs one effect of the task `task`. An `Err` stops the program with that
-    /// message.
+    /// Performs one effect of the task `task`, to its end. An `Err` stops the program with
+    /// that message.
     fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String>;
+
+    /// Begins effect `name` of `task`: its result, or, for a slow effect that waits for
+    /// the world, the part that waits (`Begun::Perform`), whose result goes to `end`.
+    fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
+        Begun::Done(self.effect(task, name, args))
+    }
+
+    /// Ends effect `name` of `task`, which `begin` gave a `Perform` for, with its result:
+    /// a recording host writes the effect's trace line here.
+    fn end(
+        &mut self,
+        _task: &TaskId,
+        _name: &str,
+        _args: &[Value],
+        _result: &Result<Value, String>,
+    ) {
+    }
 
     /// The exit status the program set with `set_exit_status`, or 0.
     fn exit_status(&self) -> u8 {
@@ -104,6 +129,118 @@ pub trait Host: Send {
     /// way diverged: the message, and the host has ended. `None` otherwise.
     fn every_task_waits(&mut self) -> Option<String> {
         None
+    }
+}
+
+/// The effects that may wait for the world: the slow effects. Every other effect (`print`,
+/// `eprint`, `set_exit_status`, `program_args`, `env_get`, `now_ms`, `random_below`) is
+/// short.
+pub const SLOW: &[&str] = &[
+    "read_line",
+    "process_run",
+    "process_run_in",
+    "file_read",
+    "file_write",
+    "file_append",
+    "file_exists",
+    "file_remove",
+    "dir_list",
+    "dir_create",
+];
+
+/// How `Host::begin` began an effect.
+pub enum Begun {
+    /// The effect is done: its result.
+    Done(Result<Value, String>),
+    /// The effect waits for the world: the run performs this without the host, then gives
+    /// its result to `Host::end`.
+    Perform(Perform),
+}
+
+/// The part of a slow effect that waits for the world: the system call. It owns
+/// everything it reads (a `'static` closure), so it runs on any thread while the host
+/// serves other tasks.
+pub struct Perform(Box<PerformFn>);
+
+type PerformFn = dyn FnOnce(&Cancel) -> Result<Value, String> + Send;
+
+impl Perform {
+    pub fn new(f: impl FnOnce(&Cancel) -> Result<Value, String> + Send + 'static) -> Perform {
+        Perform(Box::new(f))
+    }
+
+    /// Performs the effect. When `cancel` is stopped meanwhile, the run no longer waits
+    /// for the result, and a child process the effect started is killed.
+    pub fn run(self, cancel: &Cancel) -> Result<Value, String> {
+        (self.0)(cancel)
+    }
+}
+
+/// What a stop of the run does to a slow effect that runs (`Cancel::stop`): a child
+/// process that `process_run` started is killed, and one not started yet is not started.
+/// Any other system call runs to its end, and the run drops its result.
+#[derive(Default)]
+pub struct Cancel {
+    state: Mutex<CancelState>,
+}
+
+#[derive(Default)]
+struct CancelState {
+    stopped: bool,
+    /// The child process the effect runs, from its start until it exited and before it is
+    /// reaped: until then its id names no other process.
+    child: Option<u32>,
+}
+
+impl Cancel {
+    /// The run stopped: kills the child process the effect runs, if any.
+    pub fn stop(&self) {
+        let mut s = lock(&self.state);
+        s.stopped = true;
+        #[cfg(unix)]
+        if let Some(pid) = s.child {
+            // SAFETY: `kill` has no memory precondition. The child has not been reaped
+            // (`wait`), so `pid` is still its id.
+            unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+
+    /// Starts `command`, unless the run stopped.
+    fn spawn(&self, command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+        let mut s = lock(&self.state);
+        if s.stopped {
+            return Err(std::io::Error::other("the run stopped"));
+        }
+        let child = command.spawn()?;
+        s.child = Some(child.id());
+        Ok(child)
+    }
+
+    /// Waits until `child`, which `spawn` started, exits, and reaps it.
+    fn wait(&self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+        #[cfg(unix)]
+        loop {
+            // SAFETY: `siginfo_t` is a C struct of integers and pointers, for which all
+            // zeros is a value, and `waitid` writes only into it.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // Waits without reaping (`WNOWAIT`): the id stays the child's until `stop`
+            // can no longer kill it.
+            // SAFETY: `info` is a valid place for `waitid` to write.
+            let r = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            // On an error other than an interrupt, `Child::wait` below reports it.
+            if r == 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+        }
+        lock(&self.state).child = None;
+        child.wait()
     }
 }
 
@@ -272,16 +409,17 @@ impl<W: Write> LiveHost<W> {
                 write_stderr(&mut self.out, args[0].as_text())?;
                 Value::Unit
             }
-            "read_line" => {
+            // A text in memory: the read never waits. Any other input is read by
+            // `perform_slow`.
+            "read_line" if matches!(self.input, Input::Text(_)) => {
                 self.out
                     .flush()
                     .map_err(|e| format!("cannot write output: {e}"))?;
-                let mut line = String::new();
-                let read = match &mut self.input {
-                    Input::Text(input) => input.read_line(&mut line),
-                    Input::Reader(r) => lock(r).read_line(&mut line),
-                    Input::Stdin => std::io::stdin().read_line(&mut line),
+                let Input::Text(input) = &mut self.input else {
+                    unreachable!("the input is a text")
                 };
+                let mut line = String::new();
+                let read = input.read_line(&mut line);
                 line_read(read, line)?
             }
             "set_exit_status" => {
@@ -294,54 +432,130 @@ impl<W: Write> LiveHost<W> {
                 Ok(v) => some(Value::text(&v)),
                 Err(_) => none(),
             },
-            "file_read" => {
-                let path = args[0].as_text();
-                io_result(match std::fs::read(path) {
-                    Err(e) => Err(failed("read", path, e)),
-                    Ok(bytes) => match String::from_utf8(bytes) {
-                        Ok(t) => Ok(Value::text(&t)),
-                        Err(_) => Err(format!("cannot read `{path}`: the file is not UTF-8 text")),
-                    },
-                })
-            }
-            "file_write" => {
-                let path = args[0].as_text();
-                fs_unit(std::fs::write(path, args[1].as_text()), "write", path)
-            }
-            "file_append" => {
-                let path = args[0].as_text();
-                let appended = std::fs::OpenOptions::new()
-                    .append(true)
-                    .create(true)
-                    .open(path)
-                    .and_then(|mut f| f.write_all(args[1].as_text().as_bytes()));
-                fs_unit(appended, "append to", path)
-            }
-            "file_exists" => Value::Bool(std::path::Path::new(args[0].as_text()).exists()),
-            "file_remove" => {
-                let path = args[0].as_text();
-                fs_unit(std::fs::remove_file(path), "remove", path)
-            }
-            "dir_list" => {
-                let path = args[0].as_text();
-                io_result(list_dir(path).map_err(|e| failed("list", path, e)))
-            }
-            "dir_create" => {
-                let path = args[0].as_text();
-                fs_unit(std::fs::create_dir_all(path), "create", path)
-            }
-            "process_run" => {
-                let program = args[0].as_text();
-                io_result(run_process(program, args[1].as_list().values(), None))
-            }
-            "process_run_in" => {
-                let dir = args[0].as_text();
-                let program = args[1].as_text();
-                io_result(run_process(program, args[2].as_list().values(), Some(dir)))
-            }
             other => return Err(format!("the runtime has no effect `{other}`")),
         })
     }
+
+    /// Begins effect `name` with `args`: a short effect, and `read_line` of a text in
+    /// memory, is done at once; any other slow effect is a `Perform` of `perform_slow`.
+    fn begin_live(&mut self, name: &str, args: &[Value]) -> Begun {
+        let Some(&slow) = SLOW.iter().find(|&&s| s == name) else {
+            return Begun::Done(self.perform(name, args));
+        };
+        if slow == "read_line" {
+            if matches!(self.input, Input::Text(_)) {
+                return Begun::Done(self.perform(name, args));
+            }
+            // The output written before the program reads goes out first, as a prompt.
+            if let Err(e) = self.out.flush() {
+                return Begun::Done(Err(format!("cannot write output: {e}")));
+            }
+        }
+        let reader = match &self.input {
+            Input::Reader(r) => Some(Arc::clone(r)),
+            Input::Stdin | Input::Text(_) => None,
+        };
+        let args = args.to_vec();
+        Begun::Perform(Perform::new(move |cancel| {
+            perform_slow(slow, &args, reader.as_deref(), cancel)
+        }))
+    }
+
+    /// Writes the trace line of effect `name` of `task`, when the host records.
+    fn record(
+        &mut self,
+        task: &TaskId,
+        name: &str,
+        args: &[Value],
+        result: &Result<Value, String>,
+    ) {
+        if let Some(rec) = &mut self.recorded {
+            rec.push(TraceEntry {
+                task: task.clone(),
+                effect: name.to_string(),
+                args: args.to_vec(),
+                result: result.clone(),
+                channel: None,
+            });
+        }
+    }
+}
+
+/// Performs slow effect `name` with `args`, with what it owns: `read_line` reads `reader`,
+/// or the process's standard input when it is `None`. A stop of the run (`cancel`) kills
+/// the process `process_run` and `process_run_in` run.
+fn perform_slow(
+    name: &str,
+    args: &[Value],
+    reader: Option<&Mutex<Box<dyn BufRead + Send>>>,
+    cancel: &Cancel,
+) -> Result<Value, String> {
+    Ok(match name {
+        "read_line" => {
+            let mut line = String::new();
+            let read = match reader {
+                Some(r) => lock(r).read_line(&mut line),
+                None => std::io::stdin().read_line(&mut line),
+            };
+            line_read(read, line)?
+        }
+        "file_read" => {
+            let path = args[0].as_text();
+            io_result(match std::fs::read(path) {
+                Err(e) => Err(failed("read", path, e)),
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(t) => Ok(Value::text(&t)),
+                    Err(_) => Err(format!("cannot read `{path}`: the file is not UTF-8 text")),
+                },
+            })
+        }
+        "file_write" => {
+            let path = args[0].as_text();
+            fs_unit(std::fs::write(path, args[1].as_text()), "write", path)
+        }
+        "file_append" => {
+            let path = args[0].as_text();
+            let appended = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+                .and_then(|mut f| f.write_all(args[1].as_text().as_bytes()));
+            fs_unit(appended, "append to", path)
+        }
+        "file_exists" => Value::Bool(std::path::Path::new(args[0].as_text()).exists()),
+        "file_remove" => {
+            let path = args[0].as_text();
+            fs_unit(std::fs::remove_file(path), "remove", path)
+        }
+        "dir_list" => {
+            let path = args[0].as_text();
+            io_result(list_dir(path).map_err(|e| failed("list", path, e)))
+        }
+        "dir_create" => {
+            let path = args[0].as_text();
+            fs_unit(std::fs::create_dir_all(path), "create", path)
+        }
+        "process_run" => {
+            let program = args[0].as_text();
+            io_result(run_process(
+                program,
+                args[1].as_list().values(),
+                None,
+                cancel,
+            ))
+        }
+        "process_run_in" => {
+            let dir = args[0].as_text();
+            let program = args[1].as_text();
+            io_result(run_process(
+                program,
+                args[2].as_list().values(),
+                Some(dir),
+                cancel,
+            ))
+        }
+        other => return Err(format!("the runtime has no effect `{other}`")),
+    })
 }
 
 /// Writes a line to standard error after flushing `out`, so the two streams keep
@@ -443,7 +657,12 @@ fn list_dir(path: &str) -> std::io::Result<Value> {
 /// Runs a program to completion with no standard input and returns a `ProcessOutput`
 /// record: status, then standard output and standard error as text. Bytes that are not
 /// UTF-8 become U+FFFD.
-fn run_process(program: &str, args: &[Value], dir: Option<&str>) -> Result<Value, String> {
+fn run_process(
+    program: &str,
+    args: &[Value],
+    dir: Option<&str>,
+    cancel: &Cancel,
+) -> Result<Value, String> {
     let mut command = match dir {
         Some(d) => {
             if !std::path::Path::new(d).is_dir() {
@@ -467,14 +686,15 @@ fn run_process(program: &str, args: &[Value], dir: Option<&str>) -> Result<Value
         }
         None => std::process::Command::new(program),
     };
-    let out = command
+    command
         .args(args.iter().map(Value::as_text))
         .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| match dir {
-            Some(d) => format!("cannot run `{program}` in `{d}`: {}", io_message(&e)),
-            None => format!("cannot run `{program}`: {}", io_message(&e)),
-        })?;
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let out = output(&mut command, cancel).map_err(|e| match dir {
+        Some(d) => format!("cannot run `{program}` in `{d}`: {}", io_message(&e)),
+        None => format!("cannot run `{program}`: {}", io_message(&e)),
+    })?;
     let status = match out.status.code() {
         Some(c) => c as i64,
         None => {
@@ -500,19 +720,122 @@ fn run_process(program: &str, args: &[Value], dir: Option<&str>) -> Result<Value
     ))
 }
 
+/// `Command::output` for `command`, whose standard output and error are pipes, started
+/// and reaped through `cancel`, so that a stop of the run can kill the child.
+fn output(
+    command: &mut std::process::Command,
+    cancel: &Cancel,
+) -> std::io::Result<std::process::Output> {
+    let mut child = cancel.spawn(command)?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let read = match (stdout, stderr) {
+        (Some(o), Some(e)) => read_both(o, e),
+        _ => unreachable!("the command's standard output and error are pipes"),
+    };
+    // Reaped also when a read failed, so that no child is left.
+    let status = cancel.wait(&mut child)?;
+    let (stdout, stderr) = read?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Reads a child's standard output and error to their ends, both at once, as
+/// `Command::output` does, so that a child that fills one pipe while the other is read
+/// does not wait for good.
+#[cfg(unix)]
+fn read_both(
+    mut out: std::process::ChildStdout,
+    mut err: std::process::ChildStderr,
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    use std::os::fd::AsRawFd;
+    let mut bufs = (Vec::new(), Vec::new());
+    let mut open = [true, true];
+    let mut chunk = [0u8; 8192];
+    while open[0] || open[1] {
+        // `poll` skips a negative descriptor: one at its end.
+        let fd = |i: usize, raw: i32| if open[i] { raw } else { -1 };
+        let mut fds = [
+            libc::pollfd {
+                fd: fd(0, out.as_raw_fd()),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: fd(1, err.as_raw_fd()),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: `fds` is an array of two `pollfd`s, as the count says.
+        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        for i in 0..2 {
+            if !open[i] || fds[i].revents == 0 {
+                continue;
+            }
+            // The descriptor is ready: the read does not wait.
+            let (read, buf) = match i {
+                0 => (out.read(&mut chunk), &mut bufs.0),
+                _ => (err.read(&mut chunk), &mut bufs.1),
+            };
+            match read {
+                Ok(0) => open[i] = false,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(bufs)
+}
+
+#[cfg(not(unix))]
+fn read_both(
+    mut out: std::process::ChildStdout,
+    mut err: std::process::ChildStderr,
+) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        err.read_to_end(&mut buf).map(|_| buf)
+    });
+    let mut stdout = Vec::new();
+    out.read_to_end(&mut stdout)?;
+    let stderr = reader
+        .join()
+        .map_err(|_| std::io::Error::other("a read panicked"))??;
+    Ok((stdout, stderr))
+}
+
 impl<W: Write + Send> Host for LiveHost<W> {
     fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
-        let result = self.perform(name, args);
-        if let Some(rec) = &mut self.recorded {
-            rec.push(TraceEntry {
-                task: task.clone(),
-                effect: name.to_string(),
-                args: args.to_vec(),
-                result: result.clone(),
-                channel: None,
-            });
+        match self.begin(task, name, args) {
+            Begun::Done(result) => result,
+            Begun::Perform(p) => {
+                let result = p.run(&Cancel::default());
+                self.end(task, name, args, &result);
+                result
+            }
         }
-        result
+    }
+
+    fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
+        let begun = self.begin_live(name, args);
+        if let Begun::Done(result) = &begun {
+            self.record(task, name, args, result);
+        }
+        begun
+    }
+
+    fn end(&mut self, task: &TaskId, name: &str, args: &[Value], result: &Result<Value, String>) {
+        self.record(task, name, args, result);
     }
 
     fn orders_channels(&self) -> bool {
