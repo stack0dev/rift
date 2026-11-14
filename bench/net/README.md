@@ -26,4 +26,13 @@ prints. For each server it prints:
   10000` holds 10,000 connections that send nothing. It needs 10,000 descriptors in each
   process; `run.sh` sets `ulimit -n 20000`.
 
+`load run ADDRESS CONNECTIONS SECONDS PATH` sends `GET PATH` instead, reads each answer
+by its `Content-Length`, and stops at an answer whose status is not 200.
+
+`go/kv` is the key-value service of `examples/kv` in Go, of the same design: a pool of
+worker goroutines and one store goroutine that owns the data, reached through channels.
+`kv ADDRESS [WORKERS [bug|fixed]]`; `bug` writes `/transfer` as `examples/kv` does.
+`docs/showcase.md` measures it against `examples/kv_fixed` with
+`load run ADDRESS 64 10 /counter/x`, and runs it under `go build -race`.
+
 Everything stays on loopback.

@@ -83,8 +83,8 @@ done
 # of another worker V whose `Add` the store received between C and K took from the same
 # counter after W read its balance. The awk program finds W and V and prints, from the
 # first of their two transfers to the store's line: the transfers as the workers read
-# them, the workers' sends to the store, and the store's receives of those sends. Each
-# line is cut to 150 characters.
+# them, the workers' sends to the store, and the store's receives of those sends: each
+# with its line number and its task, and cut to 130 characters.
 echo "== the trace around the first counter below zero"
 awk '
 function field(s, key,   i, rest) {
@@ -140,6 +140,6 @@ END {
       if (send(s)) mine[field(s, "n")] = 1
     }
     if (t == store && index(s, "{\"channel\":\"#2\",\"op\":\"receive\"") && mine[field(s, "n")]) keep = 1
-    if (keep) printf "%7d  %s\n", i, substr(s, 1, 150)
+    if (keep) printf "%7d  task %-2s %s\n", i, t, substr(s, 1, 130)
   }
 }' "$trace"

@@ -1,9 +1,12 @@
 // The load generator of the network benchmark, used for both servers.
 //
-//	load run ADDR CONNS SECONDS   each of CONNS connections sends a request and reads the
+//	load run ADDR CONNS SECONDS [PATH]
+//	                              each of CONNS connections sends a request and reads the
 //	                              128-byte answer, again and again, for SECONDS after one
 //	                              second of warm-up; prints requests per second and the
-//	                              50th, 99th, and 99.9th percentile of latency.
+//	                              50th, 99th, and 99.9th percentile of latency. With PATH,
+//	                              the request is `GET PATH`, and each answer is read by the
+//	                              Content-Length of its head and must have status 200.
 //	load idle ADDR CONNS          opens CONNS connections that send nothing, prints
 //	                              "ready", and holds them until standard input ends.
 package main
@@ -16,6 +19,7 @@ import (
 	"os"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,7 +28,36 @@ const request = "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
 
 const answerBytes = 128
 
-func run(addr string, conns int, seconds int) {
+// readAnswer reads one answer whose head has a Content-Length, and checks its status.
+func readAnswer(r *bufio.Reader) error {
+	status, err := r.ReadString('\n')
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(status, "HTTP/1.1 200 ") {
+		return fmt.Errorf("answer: %q", status)
+	}
+	length := 0
+	for {
+		line, err := r.ReadString('\n')
+		if err != nil {
+			return err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			break
+		}
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(k, "content-length") {
+			if length, err = strconv.Atoi(strings.TrimSpace(v)); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = r.Discard(length)
+	return err
+}
+
+func run(addr string, conns int, seconds int, path string) {
 	start := time.Now()
 	warm := start.Add(time.Second)
 	end := warm.Add(time.Duration(seconds) * time.Second)
@@ -41,7 +74,11 @@ func run(addr string, conns int, seconds int) {
 			defer wg.Done()
 			defer c.Close()
 			req := []byte(request)
+			if path != "" {
+				req = []byte("GET " + path + " HTTP/1.1\r\nHost: localhost\r\n\r\n")
+			}
 			answer := make([]byte, answerBytes)
+			r := bufio.NewReader(c)
 			for {
 				t0 := time.Now()
 				if t0.After(end) {
@@ -51,7 +88,13 @@ func run(addr string, conns int, seconds int) {
 					fmt.Println(err)
 					os.Exit(1)
 				}
-				if _, err := io.ReadFull(c, answer); err != nil {
+				var err error
+				if path != "" {
+					err = readAnswer(r)
+				} else {
+					_, err = io.ReadFull(c, answer)
+				}
+				if err != nil {
 					fmt.Println(err)
 					os.Exit(1)
 				}
@@ -106,7 +149,11 @@ func main() {
 	switch os.Args[1] {
 	case "run":
 		seconds, _ := strconv.Atoi(os.Args[4])
-		run(os.Args[2], conns, seconds)
+		path := ""
+		if len(os.Args) > 5 {
+			path = os.Args[5]
+		}
+		run(os.Args[2], conns, seconds, path)
 	case "idle":
 		idle(os.Args[2], conns)
 	}
