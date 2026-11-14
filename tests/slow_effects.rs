@@ -33,7 +33,9 @@ const TASKS: [usize; 2] = [1, 8];
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Holds the other tests of this file back while it lives. When it is dropped at the end
+/// Holds the other tests of this file back while it lives. Every test of the file takes it:
+/// the tests count the threads, descriptors, and calls of the whole process, which a test
+/// that runs meanwhile moves. When it is dropped at the end
 /// of a test that passed, every call the test left on a thread for blocking calls has
 /// ended, within 20 seconds, and none of them panicked: a panic there reaches no task, so
 /// only this count shows it (`rift::blocking::panics`).

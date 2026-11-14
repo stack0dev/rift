@@ -32,7 +32,10 @@ const TASKS: [usize; 3] = [1, 2, 8];
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Holds the other tests of this file back while it lives.
+/// Holds the other tests of this file back while it lives. Every test of the file takes it:
+/// `no_growth` and `no_thread_left` count the live allocations and the threads of the
+/// whole process, and a test that builds a workspace or runs a program meanwhile, on any
+/// thread, moves those counts.
 fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }

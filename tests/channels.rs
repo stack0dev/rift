@@ -11,7 +11,7 @@
 //! the recorded run.
 //!
 //! The tests count the live allocations and the stacks of the whole process, so each
-//! takes `SERIAL` for its whole run, also those that count nothing, since they allocate.
+//! takes `SERIAL` for its whole run (see `serial`).
 
 mod common;
 #[path = "common/counting.rs"]
@@ -34,7 +34,10 @@ const TASKS: [usize; 3] = [1, 2, 8];
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Holds the other tests of this file back while it lives.
+/// Holds the other tests of this file back while it lives. Every test of the file takes it,
+/// also those that count nothing: `no_growth` and `no_thread_left` count the live
+/// allocations and the threads of the whole process, and a test that builds a workspace
+/// or runs a program meanwhile, on any thread, moves those counts.
 fn serial() -> MutexGuard<'static, ()> {
     SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1227,8 +1230,6 @@ fn all_codes(body: &str) -> Vec<&'static str> {
 #[test]
 
 fn a_channel_type_is_refused_where_a_task_would_be() {
-    // These build workspaces, which allocate, while a test that holds `SERIAL` may count
-    // the process's live allocations (`no_growth`): they take it too.
     let _s = serial();
     let refused = [
         "function f() -> Channel<I64> {\n  return channel<I64>(1)\n}\n",
@@ -1257,8 +1258,6 @@ fn a_channel_type_is_refused_where_a_task_would_be() {
 #[test]
 
 fn a_channel_with_a_literal_capacity_below_one_is_refused() {
-    // These build workspaces, which allocate, while a test that holds `SERIAL` may count
-    // the process's live allocations (`no_growth`): they take it too.
     let _s = serial();
     for capacity in ["0", "-1", "-20"] {
         let body = format!(
@@ -1273,8 +1272,6 @@ fn a_channel_with_a_literal_capacity_below_one_is_refused() {
 #[test]
 
 fn a_channel_cannot_be_compared_ordered_or_a_map_key() {
-    // These build workspaces, which allocate, while a test that holds `SERIAL` may count
-    // the process's live allocations (`no_growth`): they take it too.
     let _s = serial();
     let compared = "function f(a: Channel<I64>, b: Channel<I64>) -> Bool {\n  return a == b\n}\n";
     assert_eq!(all_codes(compared), ["TYP008"]);
