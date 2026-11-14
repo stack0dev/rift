@@ -1791,27 +1791,22 @@ fn translate<'f>(
     code
 }
 
-/// `vm::call_extern` of `func`, a function with effects: a slow effect that suspends the
-/// task takes the steps it did not count from `env.counters` (`vm::unused_steps`). Out of
-/// the loop of `run`, so the paths of the built-ins keep their registers.
+/// `vm::call_extern` of `func`, which runs as `kind` says: a function with effects, or one
+/// the runtime lacks (a built-in runs through `vm::run_builtin`). A slow effect that
+/// suspends the task takes the steps it did not count from `env.counters`
+/// (`vm::unused_steps`), and the caller reloads its limit. Out of the loop of `run`, which
+/// it would make larger.
 #[inline(never)]
-fn call_effect(
+fn call_extern(
     env: &mut Env,
     func: SymbolId,
+    kind: Extern,
     args: &mut [Value],
     types: &[Ty],
 ) -> Result<Value, String> {
     let counters = &mut env.counters;
     let unused = &mut || vm::unused_steps(&mut counters.limit, counters.steps);
-    vm::call_extern(
-        env.ws,
-        func,
-        Extern::Effect,
-        args,
-        types,
-        &mut *env.host,
-        unused,
-    )
+    vm::call_extern(env.ws, func, kind, args, types, &mut *env.host, unused)
 }
 
 /// Takes the owned value out of slot `i`.
@@ -2355,18 +2350,9 @@ fn run_until_error<'w>(
                             Place::Owned(i) => take(&mut st.owned, ob + i as usize),
                         });
                     }
-                    let r = match site.kind {
-                        Extern::Effect => {
-                            let r = call_effect(env, site.func, args, &site.types);
-                            // A slow effect that waited gave back the steps the task held.
-                            limit = env.counters.limit;
-                            r
-                        }
-                        kind => {
-                            let (ws, host) = (env.ws, &mut *env.host);
-                            vm::call_extern(ws, site.func, kind, args, &site.types, host, &mut || 0)
-                        }
-                    };
+                    let r = call_extern(env, site.func, site.kind, args, &site.types);
+                    // A slow effect that waited gave back the steps the task held.
+                    limit = env.counters.limit;
                     args.clear();
                     r
                 };
@@ -2705,18 +2691,9 @@ fn run_until_error<'w>(
                         for &a in &site.args {
                             args.push(take(&mut st.owned, ob + a as usize));
                         }
-                        let r = match kind {
-                            Extern::Effect => {
-                                let r = call_effect(env, func, args, &[]);
-                                // As for a built-in call above.
-                                limit = env.counters.limit;
-                                r
-                            }
-                            kind => {
-                                let host = &mut *env.host;
-                                vm::call_extern(ws, func, kind, args, &[], host, &mut || 0)
-                            }
-                        };
+                        let r = call_extern(env, func, kind, args, &[]);
+                        // As for a built-in call above.
+                        limit = env.counters.limit;
                         args.clear();
                         let r = check!(r);
                         st.owned[ob + site.dst as usize] = Some(r);
