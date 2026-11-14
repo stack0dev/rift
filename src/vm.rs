@@ -3214,9 +3214,10 @@ impl<'w, 'h> Machine<'w, 'h> {
                 self.cur.top = at;
                 let ws = self.ws;
                 let mut args = std::mem::take(&mut self.scratch);
-                let (limit, steps) = (&mut self.limit, self.steps);
-                let unused = &mut || unused_steps(limit, steps);
-                let r = call_extern(ws, func, kind, &mut args, &[], &mut *self.host, unused);
+                let r = match kind {
+                    Extern::Effect => self.call_effect(func, &mut args, &[]),
+                    _ => call_extern(ws, func, kind, &mut args, &[], &mut *self.host, &mut || 0),
+                };
                 self.scratch = args;
                 self.scratch.clear();
                 self.push(r?);
@@ -3363,18 +3364,37 @@ impl<'w, 'h> Machine<'w, 'h> {
             .map_or(&[][..], |t| t);
         let ws = self.ws;
         let mut args = std::mem::take(&mut self.scratch);
-        let (limit, steps) = (&mut self.limit, self.steps);
-        let unused = &mut || unused_steps(limit, steps);
         let r = match kind {
-            Extern::Effect => {
-                call_extern(ws, func, kind, &mut args, types, &mut *self.host, unused)
-            }
-            _ => call_extern(ws, func, kind, &mut args, types, &mut *self.host, unused),
+            Extern::Effect => self.call_effect(func, &mut args, types),
+            _ => call_extern(ws, func, kind, &mut args, types, &mut *self.host, &mut || 0),
         };
         self.scratch = args;
         self.scratch.clear();
         self.push(r?);
         Ok(())
+    }
+
+    /// `call_extern` of `func`, a function with effects: a slow effect that suspends the
+    /// task takes the steps it did not count (`unused_steps`). Out of the path of the
+    /// built-ins, which keep `limit` where they are.
+    #[inline(never)]
+    fn call_effect(
+        &mut self,
+        func: SymbolId,
+        args: &mut [Value],
+        types: &[Ty],
+    ) -> Result<Value, String> {
+        let (limit, steps) = (&mut self.limit, self.steps);
+        let unused = &mut || unused_steps(limit, steps);
+        call_extern(
+            self.ws,
+            func,
+            Extern::Effect,
+            args,
+            types,
+            &mut *self.host,
+            unused,
+        )
     }
 
     /// `Op::ErrMade`: the `Err` on top was made at the instruction before `pc`. The
