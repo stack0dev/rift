@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::channel::{ChannelId, Kind, Turn};
 use crate::json::{self, Json};
+use crate::net;
 use crate::tasks::TaskId;
 use crate::value::{Items, Key, Map, Value};
 
@@ -130,6 +131,23 @@ pub trait Host: Send {
     fn every_task_waits(&mut self) -> Option<String> {
         None
     }
+
+    /// How the run makes the calls of the `net` effect (`crate::net::FUNCTIONS`).
+    fn sockets(&self) -> Sockets {
+        Sockets::Host
+    }
+}
+
+/// How the run makes the calls of the `net` effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sockets {
+    /// The host answers each call in `begin`, as any other effect: a replay with the
+    /// recorded result, a host that refuses effects with its refusal.
+    Host,
+    /// The run opens real sockets and performs each call itself, without the host's lock
+    /// (`tasks::Here::net`). With `record`, it gives each call's end to `Host::end`,
+    /// which writes its trace line.
+    Live { record: bool },
 }
 
 /// The effects that may wait for the world, the slow effects, each with its kind. Every
@@ -171,6 +189,10 @@ pub enum Begun {
     /// The effect waits for the world: the run performs this without the host, then gives
     /// its result to `Host::end`.
     Perform(Perform),
+    /// The effect never ends: in a replay of a run that stopped while tasks waited on the
+    /// network, a call of the `net` effect that has no line left. Its task waits until the
+    /// run stops, as it did in the recorded run.
+    Never,
 }
 
 /// The part of a slow effect that waits for the world: the system call. It owns
@@ -875,6 +897,7 @@ impl<W: Write + Send> Host for LiveHost<W> {
                 self.end(task, name, args, &result);
                 result
             }
+            Begun::Never => unreachable!("a live host begins every effect it performs"),
         }
     }
 
@@ -892,6 +915,12 @@ impl<W: Write + Send> Host for LiveHost<W> {
 
     fn orders_channels(&self) -> bool {
         self.recorded.is_some()
+    }
+
+    fn sockets(&self) -> Sockets {
+        Sockets::Live {
+            record: self.recorded.is_some(),
+        }
     }
 
     fn channel_done(&mut self, task: &TaskId, channel: &ChannelId, kind: Kind, n: u64) {
@@ -974,11 +1003,14 @@ pub struct ReplayHost<W: Write> {
     pub divergence: Option<Divergence>,
     /// The recorded run stopped because every task waited (`Trace::waiting`).
     waiting: bool,
+    /// The recorded run stopped: it has no `returned`.
+    stopped: bool,
 }
 
 impl<W: Write> ReplayHost<W> {
     pub fn new(out: W, trace: Trace) -> ReplayHost<W> {
         let waiting = trace.waiting;
+        let stopped = trace.returned.is_none();
         let entries = trace.entries;
         let in_order = entries.iter().all(|e| e.task.is_root());
         let mut by_task: HashMap<TaskId, (VecDeque<usize>, usize)> = HashMap::new();
@@ -999,6 +1031,7 @@ impl<W: Write> ReplayHost<W> {
             exit_status: 0,
             divergence: None,
             waiting,
+            stopped,
         }
     }
 
@@ -1122,6 +1155,16 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         }
         self.matched_line(at, task, written)?;
         result
+    }
+
+    /// A call of the `net` effect that has no line left, in a trace of a run that stopped
+    /// (with every task waiting, or with an error), waited on the network when the run
+    /// stopped: it never ends (`Begun::Never`). Any other call is matched by `effect`.
+    fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
+        if (self.waiting || self.stopped) && net::is_net(name) && self.next_of(task).0.is_none() {
+            return Begun::Never;
+        }
+        Begun::Done(self.effect(task, name, args))
     }
 
     fn exit_status(&self) -> u8 {
@@ -1294,6 +1337,10 @@ pub fn encode_value(v: &Value) -> Json {
                 "a task or a channel cannot be written to a trace; the checker should prevent this"
             )
         }
+        // A listener or a connection is written as its id: `{"conn":"2#1"}`.
+        Value::Socket(s) => {
+            Json::Object(vec![(s.kind().key().into(), Json::Str(s.id().to_string()))])
+        }
         Value::Map(m) => Json::Object(vec![(
             "map".into(),
             Json::Array(
@@ -1330,6 +1377,15 @@ pub fn decode_value(j: &Json) -> Result<Value, String> {
                 Value::F64(f.parse().map_err(|_| format!("bad F64 `{f}`"))?)
             }
             [(k, Json::Str(t))] if k == "bytes" => Value::Bytes(text_bytes(t)?),
+            [(k, Json::Str(id))] if k == "listener" || k == "conn" => {
+                let kind = match k.as_str() {
+                    "listener" => net::Kind::Listener,
+                    _ => net::Kind::Conn,
+                };
+                let id =
+                    net::SocketId::parse(id).ok_or_else(|| format!("bad {k} in trace: {j}"))?;
+                Value::Socket(net::Socket::recorded(id, kind))
+            }
             [(k, Json::Array(items))] if k == "record" => Value::Record(
                 items
                     .iter()

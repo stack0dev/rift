@@ -86,6 +86,10 @@ pub enum Ty {
     Task(Box<Ty>),
     /// A channel of values of this type: `Channel<T>`, made by `channel<T>(capacity)`.
     Channel(Box<Ty>),
+    /// A socket that accepts connections: `Listener`, made by `net_listen`.
+    Listener,
+    /// A connection: `Conn`, made by `net_accept` and `net_connect`.
+    Conn,
     /// The n-th type parameter of the enclosing definition.
     Param(u32),
     /// A type that failed to resolve. It matches everything, so one mistake gives one error.
@@ -115,6 +119,8 @@ impl Ty {
             | Ty::Bytes
             | Ty::F64
             | Ty::Int(_)
+            | Ty::Listener
+            | Ty::Conn
             | Ty::Param(_)
             | Ty::Error => false,
         }
@@ -468,9 +474,9 @@ fn replace_repair(span: Span, with: &str) -> Repair {
     )
 }
 
-const BUILTIN_TYPES: [&str; 16] = [
+const BUILTIN_TYPES: [&str; 18] = [
     "Unit", "Bool", "Text", "Bytes", "F64", "I32", "I64", "U8", "U32", "U64", "Option", "Result",
-    "List", "Map", "Task", "Channel",
+    "List", "Map", "Task", "Channel", "Listener", "Conn",
 ];
 
 /// Whether `t` can be a map key as far as the type alone shows. A nominal type is
@@ -526,11 +532,11 @@ fn not_a_key(span: Span) -> Diag {
     )
 }
 
-/// Whether a `Task` or a `Channel` type is anywhere in `t`: a channel may be only where a
-/// task may be.
+/// Whether a `Task`, a `Channel`, a `Listener`, or a `Conn` type is anywhere in `t`: a
+/// channel, a listener, and a connection may be only where a task may be.
 pub fn holds_task(t: &Ty) -> bool {
     match t {
-        Ty::Task(_) | Ty::Channel(_) => true,
+        Ty::Task(_) | Ty::Channel(_) | Ty::Listener | Ty::Conn => true,
         Ty::Named(_, args) => args.iter().any(holds_task),
         Ty::Option(t) | Ty::List(t) => holds_task(t),
         Ty::Result(a, b) | Ty::Map(a, b) => holds_task(a) || holds_task(b),
@@ -558,11 +564,13 @@ fn task_may_be_local(t: &Ty) -> bool {
 
 /// Whether `t` may be the element of a list that a local or a parameter holds, or a type
 /// argument of a prelude list or channel function: a type without a task or a channel, a
-/// task whose result holds neither, or a channel whose element may be an element.
+/// task whose result holds neither, a channel whose element may be an element, a
+/// listener, or a connection.
 fn task_may_be_element(t: &Ty) -> bool {
     match t {
         Ty::Task(x) => !holds_task(x),
         Ty::Channel(x) => task_may_be_element(x),
+        Ty::Listener | Ty::Conn => true,
         t => !holds_task(t),
     }
 }
@@ -581,16 +589,40 @@ fn holds_channel(t: &Ty) -> bool {
         | Ty::Bytes
         | Ty::F64
         | Ty::Int(_)
+        | Ty::Listener
+        | Ty::Conn
+        | Ty::Param(_)
+        | Ty::Error => false,
+    }
+}
+
+/// Whether a `Listener` or a `Conn` type is anywhere in `t`.
+fn holds_socket(t: &Ty) -> bool {
+    match t {
+        Ty::Listener | Ty::Conn => true,
+        Ty::Task(x) | Ty::Channel(x) | Ty::Option(x) | Ty::List(x) => holds_socket(x),
+        Ty::Named(_, args) => args.iter().any(holds_socket),
+        Ty::Result(a, b) | Ty::Map(a, b) => holds_socket(a) || holds_socket(b),
+        Ty::Fn(f) => f.params.iter().any(holds_socket) || holds_socket(&f.ret),
+        Ty::Unit
+        | Ty::Bool
+        | Ty::Text
+        | Ty::Bytes
+        | Ty::F64
+        | Ty::Int(_)
         | Ty::Param(_)
         | Ty::Error => false,
     }
 }
 
 /// What `t` holds that may be only where a task may be, as the messages name it: "a
-/// channel" when it holds one, else "a task".
+/// channel" when it holds one, else "a listener or a connection" when it holds one of
+/// those, else "a task".
 fn handle_in(t: &Ty) -> &'static str {
     if holds_channel(t) {
         "a channel"
+    } else if holds_socket(t) {
+        "a listener or a connection"
     } else {
         "a task"
     }
@@ -603,14 +635,20 @@ fn task_misplaced(message: String, span: Span) -> Diag {
     )
 }
 
-/// `CHN001` for a type `t` that holds a channel where it may not be, else `TSK001`.
+/// `CHN001` for a type `t` that holds a channel where it may not be, `NET001` for one that
+/// holds a listener or a connection, else `TSK001`.
 fn misplaced(t: &Ty, message: String, span: Span) -> Diag {
-    if !holds_channel(t) {
-        return task_misplaced(message, span);
+    if holds_channel(t) {
+        return Diag::error("CHN001", message, span).note(
+            "a channel can be where a task can be: the type of a local or a parameter, or the element of a `List` that one holds; pass it to the tasks that use it as an argument of `spawn`",
+        );
     }
-    Diag::error("CHN001", message, span).note(
-        "a channel can be where a task can be: the type of a local or a parameter, or the element of a `List` that one holds; pass it to the tasks that use it as an argument of `spawn`",
-    )
+    if holds_socket(t) {
+        return Diag::error("NET001", message, span).note(
+            "a listener or a connection can be where a channel can be: the type of a local or a parameter, or the element of a `List` that one holds; pass it to the tasks that use it as an argument of `spawn`",
+        );
+    }
+    task_misplaced(message, span)
 }
 
 /// The prelude's channel functions, which take a task or a channel as their element type.
@@ -887,7 +925,7 @@ impl<'a> Resolver<'a> {
             let n = &*te.name.text;
             // A definition of the module named `Task` hides the built-in type, as a name
             // of the module hides a name of the prelude.
-            let task = (n == "Task" || n == "Channel") && {
+            let task = matches!(n, "Task" | "Channel" | "Listener" | "Conn") && {
                 let defined = self.env.modules.lookup(self.scope.module, n).is_some();
                 if !defined {
                     self.deps.missing.push((self.scope.module, n.into()));
@@ -907,6 +945,8 @@ impl<'a> Resolver<'a> {
                 "U64" => Some((Ty::Int(IntKind::U64), 0)),
                 "Option" | "List" => Some((Ty::Error, 1)),
                 "Task" | "Channel" if task => Some((Ty::Error, 1)),
+                "Listener" if task => Some((Ty::Listener, 0)),
+                "Conn" if task => Some((Ty::Conn, 0)),
                 "Result" | "Map" => Some((Ty::Error, 2)),
                 _ => None,
             };
@@ -1200,13 +1240,15 @@ pub fn resolve_iface<'a>(def: &'a Def, env: &'a Env<'a>, scope: &'a Scope<'a>) -
                     r.err(misplaced(ty, msg, te.span));
                 }
             }
-            // The prelude's `channel` returns the channel it makes.
+            // The prelude's `channel` returns the channel it makes, and its network
+            // functions the listener or the connection they make.
             if holds_task(&ret) && !(f.is_extern && Some(scope.module) == env.prelude) {
-                let msg = match holds_channel(&ret) {
-                    true => {
-                        "a function cannot return a channel; make it in the caller and pass it as an argument"
-                    }
-                    false => "a function cannot return a task; wait for it and return its result",
+                let msg = if holds_channel(&ret) {
+                    "a function cannot return a channel; make it in the caller and pass it as an argument"
+                } else if holds_socket(&ret) {
+                    "a function cannot return a listener or a connection; make it in the caller and pass it as an argument"
+                } else {
+                    "a function cannot return a task; wait for it and return its result"
                 };
                 r.err(misplaced(&ret, msg.into(), f.ret.span));
             }
@@ -1841,6 +1883,8 @@ impl<'a> BodyCk<'a> {
             Ty::Result(a, b) => format!("Result<{}, {}>", self.show(a), self.show(b)),
             Ty::List(x) => format!("List<{}>", self.show(x)),
             Ty::Task(x) => format!("Task<{}>", self.show(x)),
+            Ty::Listener => "Listener".into(),
+            Ty::Conn => "Conn".into(),
             Ty::Channel(x) => format!("Channel<{}>", self.show(x)),
             Ty::Map(k, v) => format!("Map<{}, {}>", self.show(k), self.show(v)),
             Ty::Fn(f) => {
@@ -1941,6 +1985,14 @@ impl<'a> BodyCk<'a> {
                     "LAW004",
                     format!(
                         "a law cannot take a channel; parameter `{}` has type `{written}`",
+                        name.text
+                    ),
+                    te.span,
+                ),
+                Some(Problem::Socket) => Diag::error(
+                    "LAW004",
+                    format!(
+                        "a law cannot take a listener or a connection; parameter `{}` has type `{written}`",
                         name.text
                     ),
                     te.span,
@@ -2635,9 +2687,10 @@ impl<'a> BodyCk<'a> {
             if let Some(t) = self.local(name).map(|l| l.ty.clone())
                 && holds_task(&t)
             {
-                let msg = match holds_channel(&t) {
+                let msg = match holds_channel(&t) || holds_socket(&t) {
                     true => format!(
-                        "a function value cannot capture `{name}`, which holds a channel; write a named function that takes it as a parameter"
+                        "a function value cannot capture `{name}`, which holds {}; write a named function that takes it as a parameter",
+                        handle_in(&t)
                     ),
                     false => format!(
                         "a function value cannot capture `{name}`, which holds a task; wait for the task first and capture its result"

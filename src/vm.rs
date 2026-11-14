@@ -68,6 +68,9 @@ pub enum Waits {
     Receive,
     /// Another task, in `wait`.
     Wait,
+    /// The network, in the call of the `net` effect it names: `net_accept`,
+    /// `net_connect`, `net_read`, `net_write`, or `net_listen` while it finds a name.
+    Net(&'static str),
 }
 
 impl Waits {
@@ -76,6 +79,7 @@ impl Waits {
             Waits::Send => "send",
             Waits::Receive => "receive",
             Waits::Wait => "wait",
+            Waits::Net(call) => call,
         }
     }
 }
@@ -765,6 +769,15 @@ pub(crate) const BUILTINS: &[Row] = {
         host("dir_create", &[T], VALUE),
         host("process_run", &[T, T], VALUE),
         host("process_run_in", &[T, T, T], VALUE),
+        host("net_listen", &[T], VALUE),
+        host("net_listener_address", &[T], VALUE),
+        host("net_accept", &[T], VALUE),
+        host("net_connect", &[T], VALUE),
+        host("net_read", &[T, I], VALUE),
+        host("net_write", &[T, T], VALUE),
+        host("net_peer_address", &[T], VALUE),
+        host("net_close", &[T], UNIT),
+        host("net_close_listener", &[T], UNIT),
         rust("int_add_checked", B::IntAddChecked, &[I, I], VALUE, OK),
         rust("int_sub_checked", B::IntSubChecked, &[I, I], VALUE, OK),
         rust("int_mul_checked", B::IntMulChecked, &[I, I], VALUE, OK),
@@ -2185,6 +2198,10 @@ fn has_type(ws: &Workspace, v: &Value, t: &Ty, depth: usize) -> bool {
         (Ty::Fn(_), Value::Func(_)) => false,
         // Nor a task, which only a `spawn` makes.
         (Ty::Task(_), Value::Task(_)) => false,
+        // A listener or a connection comes from the network functions, or from a trace
+        // that names one.
+        (Ty::Listener, Value::Socket(s)) => s.kind() == crate::net::Kind::Listener,
+        (Ty::Conn, Value::Socket(s)) => s.kind() == crate::net::Kind::Conn,
         (Ty::List(t), Value::List(items)) => items.iter().all(|v| has_type(ws, &v, t, depth + 1)),
         (Ty::Map(k, t), Value::Map(m)) => m
             .iter()

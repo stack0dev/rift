@@ -580,7 +580,7 @@ impl SlotPtr {
             // SAFETY: as for `SlotPtr`.
             let tag = unsafe { self.tag() };
             assert!(
-                tag <= layout::TAG_BYTES,
+                tag <= layout::TAG_SOCKET,
                 "slot {:?} holds tag {tag}",
                 self.0
             );
@@ -1708,6 +1708,7 @@ fn tag_byte(v: &Value) -> u8 {
         Value::Task(_) => layout::TAG_TASK,
         Value::Channel(_) => layout::TAG_CHANNEL,
         Value::Bytes(_) => layout::TAG_BYTES,
+        Value::Socket(_) => layout::TAG_SOCKET,
     }
 }
 
@@ -1804,6 +1805,7 @@ fn allocation(v: &Value) -> Option<*const u8> {
         Value::Func(f) => Some(Arc::as_ptr(&f.0).cast()),
         Value::Task(t) => Some(t.as_ptr()),
         Value::Channel(c) => Some(c.as_ptr()),
+        Value::Socket(s) => Some(s.as_ptr()),
         Value::Unit | Value::Bool(_) | Value::Int(_) | Value::F64(_) | Value::Variant(_, None) => {
             None
         }

@@ -1,0 +1,1542 @@
+//! The network effect (plan 087): TCP listeners and connections on loopback, port 0
+//! in every test. A task that waits on a socket costs no thread: the run gives its
+//! descriptor to one poller thread and runs other tasks meanwhile. A replay opens no
+//! socket and replays byte-equal on 1 and 8 threads. A stop while tasks wait on sockets
+//! ends the run at once and closes every socket of the run.
+//!
+//! Each program runs in the `off`, `tir`, and `typed` modes on 1 and 8 threads. The tests
+//! count the threads, descriptors, and sockets of the whole process, so each takes
+//! `serial()` for its whole run.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use common::TestDir;
+use common::modes::*;
+
+use rift::host::{Begun, Host, LiveHost, ReplayHost, Sockets, Trace, read_trace, write_trace};
+use rift::store::Workspace;
+use rift::tasks::TaskId;
+use rift::value::Value;
+use rift::vm::{self, Limits, Native, Trap};
+
+const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
+const TASKS: [usize; 2] = [1, 8];
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Holds the other tests of this file back while it lives. Every test of the file takes
+/// it: the tests count the threads, descriptors, and sockets of the whole process, which a
+/// test that runs meanwhile moves. When it is dropped at the end of a test that passed,
+/// every call the test left on a thread for blocking calls has ended, and no thread for
+/// blocking calls and no poller thread panicked: a panic there reaches no task, so only
+/// these counts show it.
+struct Serial(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+fn serial() -> Serial {
+    let s = Serial(SERIAL.lock().unwrap_or_else(PoisonError::into_inner));
+    enough_descriptors();
+    s
+}
+
+impl Drop for Serial {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        for _ in 0..2000 {
+            if rift::blocking::unfinished() == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(rift::blocking::unfinished(), 0, "calls still run");
+        assert_eq!(
+            rift::blocking::panics(),
+            0,
+            "a thread for blocking calls panicked"
+        );
+        assert_eq!(rift::net::poller_panics(), 0, "the poller thread panicked");
+    }
+}
+
+/// Lets the process open the descriptors of the tests with thousands of connections:
+/// both ends of each are in this process.
+fn enough_descriptors() {
+    // SAFETY: `rlimit` is two integers, which `getrlimit` writes.
+    let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+    // SAFETY: `r` is a valid place for `getrlimit` to write.
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) }, 0);
+    let want: libc::rlim_t = 16384;
+    if r.rlim_cur < want {
+        r.rlim_cur = want.min(r.rlim_max);
+        // SAFETY: `r` is a valid limit to read.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &r) };
+    }
+}
+
+fn limits(native: Native, max_steps: Option<u64>, tasks: usize) -> Limits {
+    Limits {
+        max_steps,
+        native,
+        tasks,
+    }
+}
+
+unsafe extern "C" {
+    /// This task's port.
+    static mach_task_self_: libc::mach_port_t;
+    /// Gives up a right to a Mach port: here, to a thread `task_threads` named.
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
+}
+
+/// How many threads the process has, and how many of them are named `name` (all of them
+/// for `None`).
+fn threads(name: Option<&str>) -> i32 {
+    // SAFETY: the system sets this task's port before `main` and never changes it.
+    let task = unsafe { mach_task_self_ };
+    let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+    let mut count: libc::mach_msg_type_number_t = 0;
+    // SAFETY: `task_threads` fills `list` with `count` thread ports of this task, in
+    // memory it allocated, which is given back below.
+    let kr = unsafe { libc::task_threads(task, &mut list, &mut count) };
+    assert_eq!(kr, libc::KERN_SUCCESS, "task_threads failed");
+    let mut named = 0;
+    for i in 0..count as usize {
+        // SAFETY: `list` holds `count` ports.
+        let thread = unsafe { *list.add(i) };
+        // SAFETY: `thread_extended_info` is a C struct of integers and bytes, for which all
+        // zeros is a value; `thread_info` fills at most `n` of its words.
+        let mut info: libc::thread_extended_info = unsafe { std::mem::zeroed() };
+        let mut n = libc::THREAD_EXTENDED_INFO_COUNT;
+        let kr = unsafe {
+            libc::thread_info(
+                thread,
+                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
+                (&mut info as *mut libc::thread_extended_info).cast(),
+                &mut n,
+            )
+        };
+        // SAFETY: the name is a C string within its array, which `zeroed` ends with 0.
+        let shown = unsafe { std::ffi::CStr::from_ptr(info.pth_name.as_ptr()) };
+        let matches = name.is_none_or(|n| shown.to_bytes() == n.as_bytes());
+        if kr == libc::KERN_SUCCESS && matches {
+            named += 1;
+        }
+        // SAFETY: the port is one `task_threads` gave this task a right to.
+        unsafe { mach_port_deallocate(task, thread) };
+    }
+    let bytes = count as usize * std::mem::size_of::<libc::thread_act_t>();
+    // SAFETY: `list` is the memory `task_threads` allocated, of `bytes` bytes.
+    unsafe { libc::vm_deallocate(task, list as libc::vm_address_t, bytes) };
+    named
+}
+
+/// Checks that the process has no more threads named `name` than `before`, waiting up to
+/// 20 seconds for threads that ended to leave the system's list.
+fn no_thread_left(name: &str, before: i32, what: &str) {
+    for _ in 0..2000 {
+        if threads(Some(name)) <= before {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "{what}: {} threads named {name} remain of {before}",
+        threads(Some(name))
+    );
+}
+
+/// Checks that every stack the process mapped is unmapped but for the spares this thread
+/// keeps.
+fn every_stack_unmapped(what: &str) {
+    let live = || rift::native::Stack::mapped() - rift::native::Stack::unmapped();
+    for _ in 0..2000 {
+        if live() == rift::native::spare_stacks() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{what}: {} stacks mapped", live());
+}
+
+/// How many descriptors the process has open.
+fn descriptors() -> usize {
+    std::fs::read_dir("/dev/fd").unwrap().count()
+}
+
+/// Checks that the process has `before` descriptors open, waiting up to 10 seconds for
+/// the ends of connections that the system closes after the run.
+fn descriptors_back(before: usize, what: &str) {
+    for _ in 0..1000 {
+        if descriptors() == before {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(descriptors(), before, "{what}: descriptors left");
+}
+
+/// Output that sends each line it gets, as it gets it, and keeps all of it.
+#[derive(Clone)]
+struct Lines {
+    sent: mpsc::Sender<String>,
+    all: std::sync::Arc<Mutex<(Vec<u8>, String)>>,
+}
+
+impl Lines {
+    fn new() -> (Lines, mpsc::Receiver<String>) {
+        let (sent, got) = mpsc::channel();
+        let lines = Lines {
+            sent,
+            all: Default::default(),
+        };
+        (lines, got)
+    }
+
+    fn text(&self) -> String {
+        self.all.lock().unwrap().1.clone()
+    }
+}
+
+impl Write for Lines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut a = self.all.lock().unwrap();
+        for &b in buf {
+            a.0.push(b);
+            if b == b'\n' {
+                let line = String::from_utf8(std::mem::take(&mut a.0)).unwrap();
+                a.1.push_str(&line);
+                let _ = self.sent.send(line.trim_end().to_string());
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The trace of a run of `t.main` that ended with `r`, made of `entries`.
+fn trace_of(entries: Vec<rift::host::TraceEntry>, r: &Result<Value, Trap>) -> String {
+    let trace = Trace {
+        entry: "t.main".into(),
+        program: "p".into(),
+        entries,
+        returned: r.as_ref().ok().map(rift::host::Returned::of_value),
+        waiting: r.as_ref().is_err_and(|t| !t.waiting.is_empty()),
+    };
+    write_trace(&trace)
+}
+
+/// Runs `main` of `ws` in `mode` on `tasks` threads with a recording host whose output
+/// is `out`: how it ended and the trace.
+fn record_with<W: Write + Send>(
+    ws: &Workspace,
+    out: W,
+    mode: Native,
+    max_steps: Option<u64>,
+    tasks: usize,
+) -> (Result<Value, Trap>, String) {
+    let main = vm::find_entry(ws, None).unwrap();
+    let mut host = LiveHost::new(out, true);
+    let r = vm::run(
+        ws,
+        main,
+        Vec::new(),
+        &mut host,
+        limits(mode, max_steps, tasks),
+    );
+    let trace = trace_of(host.recorded.take().unwrap(), &r);
+    (r, trace)
+}
+
+/// `record_with` into a buffer: the output, how the run ended, and the trace.
+fn record(
+    ws: &Workspace,
+    mode: Native,
+    max_steps: Option<u64>,
+    tasks: usize,
+) -> (String, Result<Value, Trap>, String) {
+    let mut out = Vec::new();
+    let (r, trace) = record_with(ws, &mut out, mode, max_steps, tasks);
+    (String::from_utf8(out).unwrap(), r, trace)
+}
+
+/// Replays `trace` of `ws` in `mode` on `tasks` threads: the output and the error, or
+/// that it diverged. The replay opens no socket.
+fn replay_on(
+    ws: &Workspace,
+    mode: Native,
+    max_steps: Option<u64>,
+    tasks: usize,
+    trace: &str,
+) -> Result<(String, Option<String>), String> {
+    let main = vm::find_entry(ws, None).unwrap();
+    let trace = read_trace(trace).unwrap();
+    let mut out = Vec::new();
+    let opened = rift::net::opened();
+    let mut host = ReplayHost::new(&mut out, trace);
+    let r = vm::run(
+        ws,
+        main,
+        Vec::new(),
+        &mut host,
+        limits(mode, max_steps, tasks),
+    );
+    let diverged = host.divergence.is_some();
+    drop(host);
+    assert_eq!(rift::net::opened(), opened, "the replay opened a socket");
+    if diverged {
+        return Err(format!(
+            "the replay diverged: {:?}",
+            r.err().map(|t| t.message)
+        ));
+    }
+    Ok((String::from_utf8(out).unwrap(), r.err().map(|t| t.message)))
+}
+
+/// A server task and `clients` client tasks in one program: each client sends `rounds`
+/// messages and checks each answer, and `main` prints how many answers were right.
+fn echo(clients: i64, rounds: i64) -> String {
+    program(&format!(
+        "function serve(c: Conn) -> Unit
+effects {{ net }}
+{{
+  var going = true
+  while going {{
+    match net_read(c, 4096) {{
+      Ok(b) => {{
+        if bytes_length(b) == 0 {{
+          going = false
+        }} else {{
+          match net_write(c, b) {{
+            Ok(_) => {{}}
+            Err(_) => {{
+              going = false
+            }}
+          }}
+        }}
+      }}
+      Err(_) => {{
+        going = false
+      }}
+    }}
+  }}
+  net_close(c)
+}}
+
+function server(l: Listener, n: I64) -> Unit
+effects {{ net }}
+{{
+  var ts: List<Task<Unit>> = []
+  for _ in list_range(0, n) {{
+    match net_accept(l) {{
+      Ok(c) => {{
+        ts = list_push<Task<Unit>>(ts, spawn serve(c))
+      }}
+      Err(_) => {{}}
+    }}
+  }}
+  for t in ts {{
+    wait<Unit>(t)
+  }}
+  net_close_listener(l)
+}}
+
+function client(address: Text, k: I64, rounds: I64) -> I64
+effects {{ net }}
+{{
+  match net_connect(address) {{
+    Ok(c) => {{
+      var good = 0
+      for i in list_range(0, rounds) {{
+        const m = bytes_of_text(\"m \" + text_of_int(k) + \" \" + text_of_int(i))
+        match net_write(c, m) {{
+          Ok(_) => {{}}
+          Err(_) => {{}}
+        }}
+        var got = bytes_empty()
+        while bytes_length(got) < bytes_length(m) {{
+          match net_read(c, 4096) {{
+            Ok(b) => {{
+              if bytes_length(b) == 0 {{
+                return good
+              }}
+              got = bytes_concat(got, b)
+            }}
+            Err(_) => {{
+              return good
+            }}
+          }}
+        }}
+        if got == m {{
+          good = good + 1
+        }}
+      }}
+      net_close(c)
+      return good
+    }}
+    Err(_) => {{
+      return -1
+    }}
+  }}
+}}
+
+function main() -> Unit
+effects {{ io, net }}
+{{
+  match net_listen(\"127.0.0.1:0\") {{
+    Ok(l) => {{
+      const address = net_listener_address(l)
+      const s = spawn server(l, {clients})
+      var cs: List<Task<I64>> = []
+      for k in list_range(0, {clients}) {{
+        cs = list_push<Task<I64>>(cs, spawn client(address, k, {rounds}))
+      }}
+      var total = 0
+      for t in cs {{
+        total = total + wait<I64>(t)
+      }}
+      wait<Unit>(s)
+      print(text_of_int(total))
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+}}
+"
+    ))
+}
+
+#[test]
+fn fifty_rift_clients_of_a_rift_server_each_get_a_hundred_right_answers() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &echo(50, 100))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let (out, r, _) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert_eq!(out, "5000\n", "{what}");
+            descriptors_back(before, &what);
+        }
+    }
+}
+
+/// A server that prints its address, then echoes each connection it accepts, `n` of
+/// them, one task each.
+fn echo_server(n: i64) -> String {
+    program(&format!(
+        "function serve(c: Conn) -> I64
+effects {{ net }}
+{{
+  var total = 0
+  var going = true
+  while going {{
+    match net_read(c, 4096) {{
+      Ok(b) => {{
+        if bytes_length(b) == 0 {{
+          going = false
+        }} else {{
+          total = total + bytes_length(b)
+          match net_write(c, b) {{
+            Ok(_) => {{}}
+            Err(_) => {{
+              going = false
+            }}
+          }}
+        }}
+      }}
+      Err(_) => {{
+        going = false
+      }}
+    }}
+  }}
+  net_close(c)
+  return total
+}}
+
+function main() -> Unit
+effects {{ io, net }}
+{{
+  match net_listen(\"127.0.0.1:0\") {{
+    Ok(l) => {{
+      print(net_listener_address(l))
+      var ts: List<Task<I64>> = []
+      for _ in list_range(0, {n}) {{
+        match net_accept(l) {{
+          Ok(c) => {{
+            ts = list_push<Task<I64>>(ts, spawn serve(c))
+          }}
+          Err(e) => {{
+            print(e)
+          }}
+        }}
+      }}
+      var total = 0
+      for t in ts {{
+        total = total + wait<I64>(t)
+      }}
+      print(text_of_int(total))
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+}}
+"
+    ))
+}
+
+/// A small generator of numbers for the pieces and pauses of the client.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+#[test]
+fn a_client_that_sends_a_megabyte_in_pieces_with_pauses_and_reads_slowly_gets_every_byte_back() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &echo_server(1))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let data: Vec<u8> = (0..1 << 20).map(|i: u32| (i * 7 + i / 251) as u8).collect();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (out, lines) = Lines::new();
+            let got = std::thread::scope(|s| {
+                let run = s.spawn(|| {
+                    let mut host = LiveHost::new(out.clone(), false);
+                    vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+                });
+                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                let conn = TcpStream::connect(&address).unwrap();
+                let mut reader = conn.try_clone().unwrap();
+                let back = s.spawn(move || {
+                    // Reads slowly: small reads, with a pause after each 64 KB.
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 1000];
+                    loop {
+                        let n = reader.read(&mut buf).unwrap();
+                        if n == 0 {
+                            return got;
+                        }
+                        got.extend_from_slice(&buf[..n]);
+                        if got.len() % (64 << 10) < n {
+                            std::thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                });
+                let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+                let mut w = conn;
+                let mut at = 0;
+                while at < data.len() {
+                    let n = (1 + rng.below(4096) as usize).min(data.len() - at);
+                    w.write_all(&data[at..at + n]).unwrap();
+                    at += n;
+                    if rng.below(64) == 0 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                w.shutdown(Shutdown::Write).unwrap();
+                let got = back.join().unwrap();
+                let r = run.join().unwrap();
+                assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+                got
+            });
+            assert!(got == data, "{what}: {} bytes came back", got.len());
+            assert!(
+                out.text().ends_with(&format!("\n{}\n", data.len())),
+                "{what}: {}",
+                out.text()
+            );
+        }
+    }
+}
+
+/// A server that accepts `n` connections, each in a task that reads until the end, and
+/// answers `ping` with `pong`.
+fn idle_server(n: i64) -> String {
+    program(&format!(
+        "function serve(c: Conn) -> I64
+effects {{ net }}
+{{
+  var pings = 0
+  var going = true
+  while going {{
+    match net_read(c, 16) {{
+      Ok(b) => {{
+        if bytes_length(b) == 0 {{
+          going = false
+        }} else {{
+          pings = pings + 1
+          match net_write(c, bytes_of_text(\"pong\")) {{
+            Ok(_) => {{}}
+            Err(_) => {{
+              going = false
+            }}
+          }}
+        }}
+      }}
+      Err(_) => {{
+        going = false
+      }}
+    }}
+  }}
+  return pings
+}}
+
+function main() -> Unit
+effects {{ io, net }}
+{{
+  match net_listen(\"127.0.0.1:0\") {{
+    Ok(l) => {{
+      print(net_listener_address(l))
+      var ts: List<Task<I64>> = []
+      for _ in list_range(0, {n}) {{
+        match net_accept(l) {{
+          Ok(c) => {{
+            ts = list_push<Task<I64>>(ts, spawn serve(c))
+          }}
+          Err(e) => {{
+            print(e)
+          }}
+        }}
+      }}
+      var pings = 0
+      for t in ts {{
+        pings = pings + wait<I64>(t)
+      }}
+      print(text_of_int(pings))
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+}}
+"
+    ))
+}
+
+#[test]
+#[ignore = "waits for the poller and the stop of plan 087"]
+fn two_thousand_idle_connections_cost_no_thread_while_one_more_is_served() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &idle_server(2001))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let all = threads(None);
+            let effect_threads = threads(Some(rift::blocking::NAME));
+            let (out, lines) = Lines::new();
+            let r = std::thread::scope(|s| {
+                let run = s.spawn(|| {
+                    let mut host = LiveHost::new(out.clone(), false);
+                    vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+                });
+                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                let idle: Vec<TcpStream> = (0..2000)
+                    .map(|_| TcpStream::connect(&address).unwrap())
+                    .collect();
+                let mut busy = TcpStream::connect(&address).unwrap();
+                for _ in 0..10 {
+                    busy.write_all(b"ping").unwrap();
+                    let mut pong = [0u8; 4];
+                    busy.read_exact(&mut pong).unwrap();
+                    assert_eq!(&pong, b"pong", "{what}");
+                }
+                // The run's threads: the pool's (the test's thread that runs it is one of
+                // them), and the poller. No thread for blocking calls: the address is a
+                // literal, so nothing was resolved.
+                let pool = threads(Some("rift-task"));
+                assert!(
+                    pool < tasks as i32,
+                    "{what}: {pool} threads of the pool"
+                );
+                assert!(threads(Some(rift::net::POLLER)) <= 1, "{what}");
+                assert_eq!(
+                    threads(Some(rift::blocking::NAME)),
+                    effect_threads,
+                    "{what}"
+                );
+                // The test's own threads: this one, the run's caller, and at most one
+                // poller started by an earlier test.
+                let now = threads(None);
+                assert!(
+                    now <= all + tasks as i32 + 1,
+                    "{what}: {now} threads, {all} before"
+                );
+                drop(busy);
+                drop(idle);
+                run.join().unwrap()
+            });
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert!(out.text().ends_with("\n10\n"), "{what}: {}", out.text());
+        }
+    }
+}
+
+/// A client of a listener at the address of `program_args()`: reads until the end of the
+/// stream, then writes until a write fails.
+const CLOSED_BY_PEER: &str = "function main() -> Unit
+effects { io, env, net }
+{
+  match net_connect(program_args()[0]) {
+    Ok(c) => {
+      match net_read(c, 100) {
+        Ok(b) => {
+          print(\"read \" + text_of_int(bytes_length(b)))
+        }
+        Err(e) => {
+          print(\"read failed: \" + e)
+        }
+      }
+      var k = 0
+      var failed = false
+      while k < 1000 && !failed {
+        match net_write(c, bytes_of_text(\"after the end\")) {
+          Ok(_) => {
+            k = k + 1
+          }
+          Err(e) => {
+            print(\"write failed\")
+            failed = true
+          }
+        }
+      }
+      net_close(c)
+      net_close(c)
+      match net_read(c, 100) {
+        Ok(_) => {
+          print(\"read after close\")
+        }
+        Err(e) => {
+          print(e)
+        }
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn when_the_other_side_closes_a_read_gives_the_end_and_a_write_fails_with_no_signal() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(CLOSED_BY_PEER))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    // A `SIGPIPE` that a write raised would end this process.
+    // SAFETY: setting a signal's action to the default has no memory precondition.
+    let old = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let peer = std::thread::spawn(move || {
+                let (c, _) = listener.accept().unwrap();
+                drop(c);
+            });
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, false).with_args(vec![address]);
+            let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+            drop(host);
+            peer.join().unwrap();
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                "read 0\nwrite failed\nthe connection is closed\n",
+                "{what}"
+            );
+        }
+    }
+    // SAFETY: as above, back to the action the process had.
+    unsafe { libc::signal(libc::SIGPIPE, old) };
+}
+
+#[test]
+fn a_connection_to_a_port_nobody_listens_on_and_a_listener_on_a_port_in_use_fail() {
+    let _s = serial();
+    let held = TcpListener::bind("127.0.0.1:0").unwrap();
+    let in_use = held.local_addr().unwrap().to_string();
+    let free = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().to_string()
+    };
+    let src = program(&format!(
+        "function main() -> Unit
+effects {{ io, net }}
+{{
+  match net_connect(\"{free}\") {{
+    Ok(_) => {{
+      print(\"connected\")
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+  match net_listen(\"{in_use}\") {{
+    Ok(_) => {{
+      print(\"listening\")
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+  match net_listen(\"nowhere\") {{
+    Ok(_) => {{
+      print(\"listening\")
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+}}
+"
+    ));
+    let ws = workspace(&[("t.rift", &src)]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let (out, r, _) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{mode:?} on {tasks}");
+            assert_eq!(
+                out,
+                format!(
+                    "cannot connect to `{free}`: Connection refused\ncannot listen on `{in_use}`: Address already in use\n`nowhere` is not an address of the form host:port\n"
+                ),
+                "{mode:?} on {tasks}"
+            );
+        }
+    }
+    drop(held);
+}
+
+/// A task reads a connection that nobody writes to; `main` closes it meanwhile.
+const CLOSED_WHILE_READ: &str = "function reader(c: Conn, ready: Channel<I64>) -> Text
+effects { net }
+{
+  send<I64>(ready, 1)
+  match net_read(c, 100) {
+    Ok(b) => {
+      return \"read \" + text_of_int(bytes_length(b))
+    }
+    Err(e) => {
+      return e
+    }
+  }
+}
+
+function spin(n: I64) -> I64 {
+  var i = 0
+  var s = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  return s
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      match net_connect(net_listener_address(l)) {
+        Ok(c) => {
+          match net_accept(l) {
+            Ok(other) => {
+              const ready = channel<I64>(1)
+              const r = spawn reader(c, ready)
+              const _ = receive<I64>(ready)
+              const _ = spin(100000)
+              net_close(c)
+              print(wait<Text>(r))
+              net_close(other)
+            }
+            Err(e) => {
+              print(e)
+            }
+          }
+        }
+        Err(e) => {
+          print(e)
+        }
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn a_close_by_another_task_while_a_task_waits_in_a_read_makes_the_read_fail() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(CLOSED_WHILE_READ))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let (out, r, trace) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert_eq!(out, "the connection is closed\n", "{what}");
+            descriptors_back(before, &what);
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((out.clone(), None)),
+                    "{what}, replayed on {on}"
+                );
+            }
+        }
+    }
+}
+
+/// A server that accepts one connection, writes `hi` to it, and drops it without
+/// `net_close`.
+const DROPPED: &str = "function greet(l: Listener) -> Unit
+effects { net }
+{
+  match net_accept(l) {
+    Ok(c) => {
+      match net_write(c, bytes_of_text(\"hi\")) {
+        Ok(_) => {}
+        Err(_) => {}
+      }
+    }
+    Err(_) => {}
+  }
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      print(net_listener_address(l))
+      greet(l)
+      print(\"greeted\")
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn a_connection_that_no_value_refers_to_is_closed_and_no_descriptor_is_left() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(DROPPED))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let (out, lines) = Lines::new();
+            let (got, r) = std::thread::scope(|s| {
+                let run = s.spawn(|| {
+                    let mut host = LiveHost::new(out.clone(), false);
+                    vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+                });
+                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                let mut c = TcpStream::connect(&address).unwrap();
+                let mut got = Vec::new();
+                // The end of the stream comes when the server dropped the connection.
+                c.read_to_end(&mut got).unwrap();
+                (got, run.join().unwrap())
+            });
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert_eq!(got, b"hi", "{what}");
+            assert!(out.text().ends_with("greeted\n"), "{what}");
+            descriptors_back(before, &what);
+        }
+    }
+}
+
+/// `main` makes 100 connections to its own listener, spawns a reader on the server's end
+/// of each, which waits, and a task that waits in `net_accept`, then `last`.
+fn waiting(last: &str) -> String {
+    program(&format!(
+        "function reader(c: Conn) -> I64
+effects {{ net }}
+{{
+  match net_read(c, 100) {{
+    Ok(b) => {{
+      return bytes_length(b)
+    }}
+    Err(_) => {{
+      return -1
+    }}
+  }}
+}}
+
+function acceptor(l: Listener) -> I64
+effects {{ net }}
+{{
+  match net_accept(l) {{
+    Ok(_) => {{
+      return 1
+    }}
+    Err(_) => {{
+      return -1
+    }}
+  }}
+}}
+
+function spin() -> I64 {{
+  var i = 0
+  while i >= 0 {{
+    i = i + 1
+  }}
+  return i
+}}
+
+function main() -> Unit
+effects {{ io, net }}
+{{
+  match net_listen(\"127.0.0.1:0\") {{
+    Ok(l) => {{
+      const address = net_listener_address(l)
+      var clients: List<Conn> = []
+      var ts: List<Task<I64>> = []
+      for _ in list_range(0, 100) {{
+        match net_connect(address) {{
+          Ok(c) => {{
+            clients = list_push<Conn>(clients, c)
+            match net_accept(l) {{
+              Ok(s) => {{
+                ts = list_push<Task<I64>>(ts, spawn reader(s))
+              }}
+              Err(e) => {{
+                print(e)
+              }}
+            }}
+          }}
+          Err(e) => {{
+            print(e)
+          }}
+        }}
+      }}
+      const a = spawn acceptor(l)
+      {last}
+      var sum = wait<I64>(a)
+      for t in ts {{
+        sum = sum + wait<I64>(t)
+      }}
+      print(text_of_int(sum + list_length<Conn>(clients)))
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+}}
+"
+    ))
+}
+
+#[test]
+#[ignore = "waits for the poller and the stop of plan 087"]
+fn the_step_limit_while_a_hundred_tasks_wait_in_reads_and_one_in_accept_ends_the_run_at_once() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &waiting("print(text_of_int(spin()))"))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (pool, before) = (threads(Some("rift-task")), descriptors());
+            let start = Instant::now();
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(20_000_000), tasks);
+            assert!(by_step_limit(&o), "{what}: {:?}", o.result);
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(10), "{what}: {took:?}");
+            descriptors_back(before, &what);
+            no_thread_left("rift-task", pool, &what);
+            every_stack_unmapped(&what);
+        }
+    }
+}
+
+/// A host that performs effects as `LiveHost` does, sockets included, and panics at
+/// `print("boom")`.
+struct PanicsAtBoom<'a>(LiveHost<&'a mut Vec<u8>>);
+
+impl Host for PanicsAtBoom<'_> {
+    fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
+        self.0.effect(task, name, args)
+    }
+
+    fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
+        if name == "print" && args[0].as_text() == "boom" {
+            panic!("boom");
+        }
+        self.0.begin(task, name, args)
+    }
+
+    fn end(&mut self, task: &TaskId, name: &str, args: &[Value], result: &Result<Value, String>) {
+        self.0.end(task, name, args, result)
+    }
+
+    fn sockets(&self) -> Sockets {
+        self.0.sockets()
+    }
+}
+
+#[test]
+#[ignore = "waits for the poller and the stop of plan 087"]
+fn a_panic_while_a_hundred_tasks_wait_in_reads_and_one_in_accept_reaches_the_caller_at_once() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &waiting("print(\"boom\")"))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (pool, before) = (threads(Some("rift-task")), descriptors());
+            let start = Instant::now();
+            let mut out = Vec::new();
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                let mut host = PanicsAtBoom(LiveHost::new(&mut out, false));
+                vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+            }));
+            let payload = r.expect_err("the run panics");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"boom"), "{what}");
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(10), "{what}: {took:?}");
+            descriptors_back(before, &what);
+            no_thread_left("rift-task", pool, &what);
+            every_stack_unmapped(&what);
+        }
+    }
+}
+
+/// A task waits for a connection; two others wait on a channel that nobody sends to, and
+/// `main` waits for them.
+const ACCEPT_AND_WAITERS: &str = "function acceptor(l: Listener) -> Unit
+effects { io, net }
+{
+  match net_accept(l) {
+    Ok(_) => {
+      print(\"accepted\")
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+
+function waiter(c: Channel<I64>) -> I64 {
+  match receive<I64>(c) {
+    Some(v) => {
+      return v
+    }
+    None => {
+      return 0
+    }
+  }
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      print(net_listener_address(l))
+      const c = channel<I64>(1)
+      const a = spawn acceptor(l)
+      const w1 = spawn waiter(c)
+      const w2 = spawn waiter(c)
+      print(text_of_int(wait<I64>(w1) + wait<I64>(w2)))
+      wait<Unit>(a)
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn every_task_waiting_is_not_reported_while_a_task_waits_on_a_socket_but_is_after() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(ACCEPT_AND_WAITERS))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (out, lines) = Lines::new();
+            let start = Instant::now();
+            let r = std::thread::scope(|s| {
+                let run = s.spawn(|| {
+                    let mut host = LiveHost::new(out.clone(), false);
+                    vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
+                });
+                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                let c = TcpStream::connect(&address).unwrap();
+                let r = run.join().unwrap();
+                drop(c);
+                r
+            });
+            assert!(start.elapsed() >= Duration::from_millis(300), "{what}");
+            let trap = r.expect_err("every task waits once the connection came");
+            assert_eq!(trap.message, "every task is waiting", "{what}");
+            assert!(out.text().ends_with("accepted\n"), "{what}: {}", out.text());
+            let waiting: Vec<String> = trap.waiting.iter().map(|w| w.task.to_string()).collect();
+            assert!(
+                waiting.contains(&"2".to_string())
+                    && waiting.contains(&"3".to_string())
+                    && !waiting.contains(&"1".to_string()),
+                "{what}: {waiting:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fifty_recordings_of_the_echo_program_on_one_and_on_eight_threads_replay_byte_equal() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &echo(50, 100))]);
+    for tasks in TASKS {
+        for i in 0..50 {
+            let mode = MODES[i % 3];
+            let what = format!("recording {i}, {mode:?} on {tasks}");
+            let (out, r, trace) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{what}");
+            assert_eq!(out, "5000\n", "{what}");
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((out.clone(), None)),
+                    "{what}, replayed on {on}"
+                );
+            }
+        }
+    }
+}
+
+/// Two tasks read one connection at once, which the test writes 2,000 numbered messages
+/// of 8 bytes to; each prints what it read, read by read.
+const TWO_READERS: &str = "function reader(c: Conn, who: Text) -> I64
+effects { io, net }
+{
+  var n = 0
+  var going = true
+  while going {
+    match net_read(c, 8) {
+      Ok(b) => {
+        if bytes_length(b) == 0 {
+          going = false
+        } else {
+          n = n + bytes_length(b)
+          print(who + \" \" + text_of_bytes_lossy(b))
+        }
+      }
+      Err(_) => {
+        going = false
+      }
+    }
+  }
+  return n
+}
+
+function main() -> Unit
+effects { io, env, net }
+{
+  match net_connect(program_args()[0]) {
+    Ok(c) => {
+      const a = spawn reader(c, \"a\")
+      const b = spawn reader(c, \"b\")
+      print(text_of_int(wait<I64>(a) + wait<I64>(b)))
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn two_tasks_that_read_one_connection_at_once_replay_with_no_order_of_their_reads_in_the_trace() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(TWO_READERS))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    let mut orders = BTreeSet::new();
+    for i in 0..12 {
+        let mode = MODES[i % 3];
+        let what = format!("recording {i}, {mode:?} on 8");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let peer = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            for k in 0..2000u32 {
+                c.write_all(format!("{k:07}.").as_bytes()).unwrap();
+            }
+        });
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, true).with_args(vec![address]);
+        let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 8));
+        let trace = trace_of(host.recorded.take().unwrap(), &r);
+        drop(host);
+        peer.join().unwrap();
+        assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.ends_with("\n16000\n"), "{what}");
+        // Each read got whole messages of one write or parts of them, in order between
+        // the two tasks: every byte once.
+        let mut read: Vec<String> = out
+            .lines()
+            .filter_map(|l| l.split_once(' ').map(|(_, m)| m.to_string()))
+            .collect();
+        read.sort();
+        assert_eq!(read.concat().len(), 16000, "{what}");
+        // The trace has no order of the two tasks' reads: each replays its own results.
+        for on in TASKS {
+            assert_eq!(
+                replay_on(&ws, mode, None, on, &trace),
+                Ok((out.clone(), None)),
+                "{what}, replayed on {on}"
+            );
+        }
+        let who: String = out.lines().filter_map(|l| l.get(..1)).collect();
+        orders.insert(who);
+    }
+    assert!(
+        orders.len() >= 2,
+        "twelve recordings gave one order of the reads, so replay was not tested"
+    );
+}
+
+#[test]
+fn rift_run_writes_a_workers_line_to_a_pipe_while_the_entry_waits_in_accept() {
+    use std::io::{BufRead, BufReader};
+    let _s = serial();
+    let dir = TestDir::new("p087-accept-log");
+    let src = program(
+        "function worker() -> Unit
+effects { io }
+{
+  print(\"worker ready\")
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      print(net_listener_address(l))
+      const w = spawn worker()
+      match net_accept(l) {
+        Ok(_) => {
+          print(\"accepted\")
+        }
+        Err(e) => {
+          print(e)
+        }
+      }
+      wait<Unit>(w)
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+",
+    )
+    .replace("module t", "module srv");
+    std::fs::write(dir.join("srv.rift"), src).unwrap();
+    for mode in ["off", "tir", "typed"] {
+        for tasks in ["1", "8"] {
+            let what = format!("{mode} on {tasks}");
+            let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
+                .args(["run", "srv.rift", "--tasks", tasks])
+                .current_dir(&*dir)
+                .env("RIFT_NATIVE", mode)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let (lines, read) = mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                for line in output.lines() {
+                    if lines.send(line.unwrap()).is_err() {
+                        return;
+                    }
+                }
+            });
+            // The address and the worker's line come while `main` waits in `net_accept`,
+            // before any connection: the run writes its output before it sleeps.
+            let address = read.recv_timeout(Duration::from_secs(10));
+            let ready = read.recv_timeout(Duration::from_secs(10));
+            let connected = address.as_ref().ok().map(TcpStream::connect);
+            if ready.is_err() || connected.is_none() {
+                let _ = child.kill();
+            }
+            let out = child.wait_with_output().unwrap();
+            reader.join().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(ready.as_deref(), Ok("worker ready"), "{what}: {stderr}");
+            let rest: Vec<String> = read.try_iter().collect();
+            assert_eq!(rest, ["accepted"], "{what}: {stderr}");
+            assert!(out.status.success(), "{what}: {stderr}");
+        }
+    }
+}
+
+/// `main` spawns a task that waits in `net_accept` on a listener nobody connects to, and
+/// returns.
+const RETURNS_WHILE_ACCEPTING: &str = "function acceptor(l: Listener) -> Unit
+effects { io, net }
+{
+  match net_accept(l) {
+    Ok(_) => {
+      print(\"accepted\")
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const a = spawn acceptor(l)
+      print(\"main returns\")
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+#[ignore = "waits for the poller and the stop of plan 087"]
+fn the_end_of_main_while_a_task_waits_in_accept_stops_the_run_with_the_waiting_task() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(RETURNS_WHILE_ACCEPTING))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let (out, r, trace) = record(&ws, mode, None, tasks);
+            assert_eq!(out, "main returns\n", "{what}");
+            let trap = r.expect_err("the run stops");
+            assert_eq!(
+                trap.message, "the entry returned while tasks waited on the network",
+                "{what}"
+            );
+            let waiting: Vec<(String, &str)> = (trap.waiting.iter())
+                .map(|w| (w.task.to_string(), w.waits.name()))
+                .collect();
+            assert_eq!(waiting, [("1".to_string(), "net_accept")], "{what}");
+            descriptors_back(before, &what);
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((out.clone(), Some(trap.message.clone()))),
+                    "{what}, replayed on {on}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rift_run_of_a_program_with_the_network_serves_itself_and_replays_its_recording() {
+    let _s = serial();
+    let dir = TestDir::with_files(
+        "p087-rift-run",
+        &[("app.rift", &echo(4, 10).replace("module t", "module app"))],
+    );
+    let mut p = rift::project::Project::load(&dir, 2).unwrap();
+    let call = |p: &mut rift::project::Project, args: &str| {
+        rift::tools::call(p, "rift_run", &rift::json::parse(args).unwrap(), "test").unwrap()
+    };
+    let run = call(&mut p, r#"{"record":true}"#);
+    let output = rift::json::Json::Str("40\n".into());
+    assert_eq!(run.get("output"), Some(&output), "{run}");
+    let Some(rift::json::Json::Str(trace)) = run.get("trace_file") else {
+        panic!("{run}")
+    };
+    let opened = rift::net::opened();
+    let replay = call(&mut p, &format!("{{\"replay\":\"{trace}\"}}"));
+    assert_eq!(replay.get("output"), Some(&output), "{replay}");
+    assert_eq!(rift::net::opened(), opened, "the replay opened a socket");
+}
+
+/// The code of each diagnostic of `body` in module `t`, with the lints.
+fn all_codes(body: &str) -> Vec<&'static str> {
+    common::codes(&program(body))
+}
+
+#[test]
+fn a_listener_or_a_connection_is_refused_where_a_channel_would_be() {
+    let _s = serial();
+    let refused = [
+        "function f(l: Listener) -> Listener {\n  return l\n}\n",
+        "function f(c: Conn) -> Result<Conn, Text> {\n  return Ok(c)\n}\n",
+        "type R = record {\n  c: Conn\n}\n",
+        "type U = union {\n  Has(Listener)\n}\n",
+        "function f(m: Map<Text, Conn>) -> I64 {\n  return 0\n}\n",
+        "function f(o: Option<Conn>) -> I64 {\n  return 0\n}\n",
+        "function f(l: List<List<Conn>>) -> I64 {\n  return 0\n}\n",
+        "function f(c: Conn) -> I64 {\n  const g = fn() -> I64 {\n    const d = c\n    return 1\n  }\n  return g()\n}\n",
+    ];
+    for body in refused {
+        let found = all_codes(body);
+        assert!(found.contains(&"NET001"), "{body}: {found:?}");
+    }
+    let allowed = "function use(c: Conn, cs: List<Conn>, l: Listener, ch: Channel<Conn>) -> I64
+effects { net }
+{
+  const all: List<Conn> = list_push<Conn>(cs, c)
+  send<Conn>(ch, all[0])
+  net_close_listener(l)
+  return list_length<Conn>(all)
+}
+
+function f(c: Conn, cs: List<Conn>, l: Listener, ch: Channel<Conn>) -> I64
+effects { net }
+{
+  const t = spawn use(c, cs, l, ch)
+  return wait<I64>(t)
+}
+";
+    assert_eq!(all_codes(allowed), Vec::<&str>::new());
+    let compared = "function f(a: Conn, b: Conn) -> Bool {\n  return a == b\n}\n";
+    assert_eq!(all_codes(compared), ["TYP008"]);
+    let key = "function f(m: Map<Listener, I64>) -> I64 {\n  return 0\n}\n";
+    assert!(all_codes(key).contains(&"TYP013"));
+    let law = "law l(c: Conn) {\n  return true\n}\n";
+    assert!(all_codes(law).contains(&"LAW004"), "{:?}", all_codes(law));
+    // A module's own type named `Conn` hides the built-in one.
+    let own =
+        "type Conn = record {\n  n: I64\n}\n\nfunction f() -> Conn {\n  return Conn { n: 1 }\n}\n";
+    assert_eq!(all_codes(own), Vec::<&str>::new());
+}

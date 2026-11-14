@@ -1037,6 +1037,8 @@ pub enum Value {
     Channel(crate::channel::Channel) = 11,
     /// A sequence of bytes, laid out as a list (`layout::LIST_*`, `layout::KIND_BYTES`).
     Bytes(Bytes) = 12,
+    /// A listener or a connection (`crate::net`).
+    Socket(crate::net::Socket) = 13,
 }
 
 /// Byte offsets inside a `Value`, which is `SIZE` bytes with 8-byte alignment.
@@ -1065,6 +1067,7 @@ pub mod layout {
     pub const TAG_TASK: u8 = 10;
     pub const TAG_CHANNEL: u8 = 11;
     pub const TAG_BYTES: u8 = 12;
+    pub const TAG_SOCKET: u8 = 13;
     pub const BOOL: usize = 1;
     pub const VARIANT_TAG: usize = 2;
     pub const PAYLOAD: usize = 8;
@@ -1125,6 +1128,7 @@ impl Clone for Value {
             Value::Task(t) => Value::Task(t.clone()),
             Value::Channel(c) => Value::Channel(c.clone()),
             Value::Bytes(b) => Value::Bytes(b.clone()),
+            Value::Socket(s) => Value::Socket(s.clone()),
         }
     }
 }
@@ -1141,6 +1145,9 @@ impl PartialEq for Value {
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
             (Value::Bytes(a), Value::Bytes(b)) => a == b,
+            // The checker does not let programs compare sockets; a replay compares the
+            // arguments of an effect with its trace.
+            (Value::Socket(a), Value::Socket(b)) => a == b,
             // The checker does not let programs compare function values; this serves
             // the runtime's own checks.
             (Value::Func(a), Value::Func(b)) => Arc::ptr_eq(&a.0, &b.0),
@@ -1193,6 +1200,7 @@ impl Value {
             Value::Task(t) => Some(Arc::strong_count(&t.0)),
             Value::Channel(c) => Some(c.count()),
             Value::Bytes(b) => Some(b.count()),
+            Value::Socket(s) => Some(s.count()),
             _ => None,
         }
     }

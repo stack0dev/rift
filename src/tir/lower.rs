@@ -405,7 +405,8 @@ fn shows_sides(t: &Ty) -> bool {
 
 /// Whether a value of type `t` is an owned value (`Kind::Value`) when the typed form
 /// holds it: text, bytes, a list, a map, an `Option`, a `Result`, a record, a union, a function
-/// value, a task, a channel, a type parameter, or a nominal type over one of those. This is the one
+/// value, a task, a channel, a listener, a connection, a type parameter, or a nominal type over one
+/// of those. This is the one
 /// list of the owned types. A generic function has one typed form, so a value of a type parameter is an
 /// owned value whatever type a call gives it.
 pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
@@ -419,6 +420,8 @@ pub(super) fn owned_type(ws: &Workspace, t: &Ty) -> bool {
         | Ty::Fn(_)
         | Ty::Task(_)
         | Ty::Channel(_)
+        | Ty::Listener
+        | Ty::Conn
         | Ty::Param(_) => true,
         Ty::Named(id, _) => match &ws.ifaces[*id as usize] {
             Some(Iface::Record { .. } | Iface::Union { .. }) => true,

@@ -115,9 +115,10 @@ pub fn waiting_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
             false => format!("task {}", w.task),
         };
         let what = match w.waits {
-            crate::vm::Waits::Send => "waits to send",
-            crate::vm::Waits::Receive => "waits to receive",
-            crate::vm::Waits::Wait => "waits for a task",
+            crate::vm::Waits::Send => "waits to send".to_string(),
+            crate::vm::Waits::Receive => "waits to receive".to_string(),
+            crate::vm::Waits::Wait => "waits for a task".to_string(),
+            crate::vm::Waits::Net(call) => format!("waits on the network in `{call}`"),
         };
         lines.push(format!("  {who} {what}"));
         lines.extend(

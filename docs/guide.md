@@ -1266,6 +1266,117 @@ effects { process }
   path such as `./tool` is relative to the running Rift program's directory.
 - `set_exit_status` takes 0 to 255.
 
+### Network
+
+```rift
+extern function net_listen(address: Text) -> Result<Listener, Text>
+effects { net }
+extern function net_listener_address(listener: Listener) -> Text
+effects { net }
+extern function net_accept(listener: Listener) -> Result<Conn, Text>
+effects { net }
+extern function net_connect(address: Text) -> Result<Conn, Text>
+effects { net }
+extern function net_read(conn: Conn, max: I64) -> Result<Bytes, Text>
+effects { net }
+extern function net_write(conn: Conn, data: Bytes) -> Result<Unit, Text>
+effects { net }
+extern function net_peer_address(conn: Conn) -> Text
+effects { net }
+extern function net_close(conn: Conn) -> Unit
+effects { net }
+extern function net_close_listener(listener: Listener) -> Unit
+effects { net }
+```
+
+An echo server: one task per connection.
+
+```rift
+function echo(c: Conn) -> Unit
+effects { net }
+{
+  var going = true
+  while going {
+    match net_read(c, 4096) {
+      Ok(b) => {
+        if bytes_length(b) == 0 {
+          going = false
+        } else {
+          match net_write(c, b) {
+            Ok(_) => {}
+            Err(_) => {
+              going = false
+            }
+          }
+        }
+      }
+      Err(_) => {
+        going = false
+      }
+    }
+  }
+  net_close(c)
+}
+
+function main() -> Result<Unit, Text>
+effects { io, net }
+{
+  const l = net_listen("127.0.0.1:8080")?
+  print("listening on " + net_listener_address(l))
+  var tasks: List<Task<Unit>> = []
+  var going = true
+  while going {
+    match net_accept(l) {
+      Ok(c) => {
+        tasks = list_push<Task<Unit>>(tasks, spawn echo(c))
+      }
+      Err(e) => {
+        print(e)
+        going = false
+      }
+    }
+  }
+  for t in tasks {
+    wait<Unit>(t)
+  }
+  return Ok(())
+}
+```
+
+- `address` is `host:port`: an IPv4 address (`127.0.0.1:8080`), an IPv6 address in
+  brackets (`[::1]:8080`), or a name (`localhost:8080`). The system's resolver finds the
+  addresses of a name on a thread for blocking calls, and `net_listen` and
+  `net_connect` try them in order. Port 0 in `net_listen` takes a free port;
+  `net_listener_address` returns it.
+- `net_accept` waits for the next connection. `net_connect` waits until the connection
+  is made or refused.
+- `net_read(c, max)` returns 1 to `max` bytes (at most 65,536) as soon as some arrive,
+  and an empty `Bytes` at the end of the stream. A `max` below 1 is a run-time error.
+- `net_write` writes all of `data`, or returns `Err`. When the other side closed the
+  connection, a write returns `Err`. No signal stops the program.
+- A failed call returns `Err` with the system's message, such as
+  ``cannot connect to `127.0.0.1:9`: Connection refused``. It does not stop the
+  program.
+- `net_close` and `net_close_listener` close. A second close does nothing. After a
+  close, `net_read`, `net_write`, and `net_accept` return `Err("the connection is
+  closed")` or `Err("the listener is closed")`, also a call that waits in another task
+  when the close comes. `net_peer_address` and `net_listener_address` then return the
+  empty text.
+- A `Listener` or a `Conn` that no value refers to is closed.
+- Two tasks can use one connection, for example one reads and one writes. One task at a
+  time reads a connection and one at a time writes it: another task waits its turn. So
+  two `net_write`s are never mixed, and each `net_read` gets the bytes of one read.
+- A read or an accept waits for as long as the other side stays silent. There are no
+  timeouts yet.
+- A `Listener` and a `Conn` are handles, as a channel is: copying one, or passing it to a
+  `spawn`, gives the same socket. They can be where a channel can be: the type of a local
+  or a parameter, the element of a `List` that one holds, and the element of a channel.
+  Anywhere else it is `NET001`. They cannot be compared, ordered, or used as map keys,
+  and a law cannot take one. A type named `Listener` or `Conn` in a module hides the
+  built-in type in that module.
+- `rift_run` opens real sockets, in the program's own process. Its `timeout_ms` stops a
+  server that does not end.
+
 ## Run-time errors
 
 These stop the program and print the call stack, innermost call first:
@@ -1283,6 +1394,7 @@ These stop the program and print the call stack, innermost call first:
   position whose bytes are not all in the bytes, and a value outside 0 to 65535 in
   `bytes_push_u16_le` or `bytes_push_u16_be`.
 - `list_sort_by_keys` with a different number of keys and items.
+- `net_read` with a `max` below 1.
 - `channel` with a capacity below 1, a `send` to a closed channel, closing a closed
   channel, and every task waiting (see "Channels").
 - A `text_slice` range outside the text, an empty separator in `text_split` or
@@ -1415,9 +1527,20 @@ same result, so it writes the same stderr line and ends with the same exit statu
 A trace without `returned` (a run that stopped with a run-time error, or a trace
 from an older version) is never compared for the result.
 
+A call of the `net` effect is a line of its task, with its arguments and its result.
+A `Listener` or a `Conn` is written as its id, made as a channel's: `{"conn":"2#1"}` is
+the first socket that task 2 made. `net_listen`, `net_accept`, and `net_connect` each
+take the next number of their task, also when they fail. A replay opens no socket and
+returns the recorded results, so a recording of a server replays with no network and
+no client, on any number of threads. Two tasks that use one connection each get their
+own recorded results: the trace needs no order between them. In a trace of a run that
+stopped, a call of the network that has no line left waits until the replay stops, as
+it waited in the recorded run.
+
 A trace holds the arguments and the result of every effect, including values read
-with `env_get` and the text of files read with `file_read` or `file_read_bytes`. Do not commit or share
-a trace of a program that read a secret.
+with `env_get`, the text of files read with `file_read` or `file_read_bytes`, and every
+byte read from or written to the network. Do not commit or share a trace of a program
+that read a secret.
 
 ## Diagnostics
 
@@ -1527,12 +1650,14 @@ a trace of a program that read a secret.
 | TSK004 | `spawn` of a function with `..name` in its effects |
 | CHN001 | A `Channel` is where it may not be: anywhere a `Task` may not be |
 | CHN002 | `channel` with a literal capacity below 1 |
+| NET001 | A `Listener` or a `Conn` is where it may not be: anywhere a `Channel` may not be |
 
 ## Not in v0
 
 These do not exist yet. Do not write them:
 
 - `select` over channels, timeouts, and channels without room (capacity 0)
+- TLS, UDP, Unix sockets, and timeouts on a network call
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers

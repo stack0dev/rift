@@ -2012,7 +2012,13 @@ impl Workspace {
                     _ => out.push('?'),
                 }
             }
-            Ty::Fn(_) | Ty::Task(_) | Ty::Channel(_) | Ty::Param(_) | Ty::Error => out.push('?'),
+            Ty::Fn(_)
+            | Ty::Task(_)
+            | Ty::Channel(_)
+            | Ty::Listener
+            | Ty::Conn
+            | Ty::Param(_)
+            | Ty::Error => out.push('?'),
         }
     }
 
@@ -2034,6 +2040,8 @@ impl Workspace {
             Ty::List(x) => format!("List<{}>", list(&[x])),
             Ty::Task(x) => format!("Task<{}>", list(&[x])),
             Ty::Channel(x) => format!("Channel<{}>", list(&[x])),
+            Ty::Listener => "Listener".into(),
+            Ty::Conn => "Conn".into(),
             Ty::Result(a, b) => format!("Result<{}>", list(&[a, b])),
             Ty::Map(k, v) => format!("Map<{}>", list(&[k, v])),
             Ty::Named(id, args) => {
