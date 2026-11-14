@@ -539,6 +539,8 @@ enum NoEquality {
     /// A task, a channel, a listener, or a connection, as the note names it.
     Handle(&'static str),
     Param,
+    /// A nominal type that wraps itself.
+    Endless,
 }
 
 impl NoEquality {
@@ -551,6 +553,7 @@ impl NoEquality {
             NoEquality::Handle(what) => format!(
                 "it holds {what}, and a task, a channel, a listener, and a connection have no `==`"
             ),
+            NoEquality::Endless => "it is a nominal type that wraps itself, which has no values".into(),
             NoEquality::Param => {
                 "it holds a type parameter, which does not say what its values support; this needs a concrete type".into()
             }
@@ -2102,7 +2105,12 @@ impl<'a> BodyCk<'a> {
             Ty::Param(_) => Some(NoEquality::Param),
             Ty::Named(id, args) => {
                 if seen.contains(t) {
-                    return None;
+                    // A record or a union that holds itself compares as its other parts
+                    // do; a nominal type that wraps itself has no value to compare.
+                    return match self.r.iface(*id) {
+                        Some(Iface::Nominal { .. }) => Some(NoEquality::Endless),
+                        _ => None,
+                    };
                 }
                 seen.push(t.clone());
                 let parts: Vec<Ty> = match self.r.iface(*id) {

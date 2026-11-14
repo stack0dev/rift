@@ -209,11 +209,19 @@ requires map_size<I64, I64>(m) > 0
   const changed = if v == 0 { 1 } else { 0 }
   return map_set<I64, I64>(m, key, changed) != m
 }
+
+law not_every_option_is_none(o: Option<I64>) {
+  return o == None
+}
 ";
-    let ws = build(&[("t.rift", &src), ("laws.rift", laws)]);
+    let mut ws = build(&[("t.rift", &src), ("laws.rift", laws)]);
+    ws.run_examples();
+    // The laws ran: the one that is false for `Some` fails, and only it.
     let found: Vec<_> = diags_of(&ws)
         .into_iter()
-        .map(|d| (d.code, d.message.clone(), d.notes.clone()))
+        .map(|d| (d.code, d.message.clone()))
         .collect();
-    assert_eq!(found, Vec::new());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].0, "LAW001");
+    assert!(found[0].1.contains("not_every_option_is_none"), "{found:?}");
 }
