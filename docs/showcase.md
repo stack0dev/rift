@@ -3,8 +3,9 @@
 `examples/kv` is a key-value service over HTTP/1.1, written in Rift only. It has a
 concurrency bug in `/transfer`. A load client, also in Rift, finds the bug in a few
 rounds. The run of the service is recorded, and the recording replays with the same
-output and exit status on 1 thread and on 8, with no client and no network. The trace
-shows the order of the two transfers that broke the invariant.
+output and exit status on 1 thread and on 8, with no client and no network. `rift trace`
+replays the recording and shows the order of the two transfers that broke the invariant,
+with the values of the messages.
 
 ## The service
 
@@ -71,84 +72,75 @@ target/release/rift run examples/kv --record kv.trace --tasks 8 -- 127.0.0.1:0
 target/release/rift run examples/kv_load --tasks 8 -- 127.0.0.1:PORT 16 200 1
 target/release/rift run examples/kv_load -- 127.0.0.1:PORT shutdown
 target/release/rift run examples/kv --replay kv.trace --tasks 8
+target/release/rift trace examples/kv --replay kv.trace --format text --grep "store: counter" --limit 1
+target/release/rift trace examples/kv --replay kv.trace --format text --around SEQ --context 60 --to SEQ --grep '"NAME"'
 sh examples/kv/demo.sh
 ```
 
 `examples/kv/demo.sh` does all of it on loopback: it starts the service with a recording,
 runs the load with a new seed each round until an invariant breaks (50 rounds at most),
 sends `/shutdown`, replays the trace 20 times on `--tasks 1` and 20 times on `--tasks 8`,
-and prints the trace lines of the two workers and the store around the first counter
-that went below zero.
+and calls `rift trace` twice: `--grep` finds the first time the store printed that a
+counter went below zero, and `--around` with `--grep` gives the requests for that counter
+among the store's 60 events before it.
 
 ## A run of the demo
 
-Output of `sh examples/kv/demo.sh` on 2026-11-14 (`uptime`: load averages 23.56 24.78
-19.01 on a shared machine), with `TRACE` set to a file in a temporary directory. The
-number of rounds changes from run to run; in the two runs of the demo before this one,
-the invariant broke in round 1.
+Output of `sh examples/kv/demo.sh` on 2026-11-14 (`uptime`: load averages 16.10 19.35
+19.32 before and 20.66 19.90 19.51 after, on a shared machine), with `TRACE` set to a file
+in a temporary directory. The number of rounds changes from run to run.
 
 ```
-== the service listens on 127.0.0.1:55683 and records to /private/tmp/claude-502/-Users-ericc59-Dev-stack0-umbrella-rift/441e5c7d-6831-4831-ad84-3398416ed470/scratchpad/p088-final.trace
-== round 7 of the load (16 connections, 200 requests each, seed 7)
-seed 7: 16 connections, 3200 requests, 1002 transfers made, 132 refused, 0 wrong answers
-8 answers showed a counter below zero
-sum 3829, expected 3829: holds
-counters: acct0 595, acct1 1449, acct2 1637, acct3 148
+== the service listens on 127.0.0.1:63029 and records to /private/tmp/claude-502/-Users-ericc59-Dev-stack0-umbrella-rift/441e5c7d-6831-4831-ad84-3398416ed470/scratchpad/p091/demo2.trace
+== round 3 of the load (16 connections, 200 requests each, seed 3)
+seed 3: 16 connections, 3200 requests, 1011 transfers made, 129 refused, 0 wrong answers
+1 answers showed a counter below zero
+sum 1935, expected 1935: holds
+counters: acct0 135, acct1 183, acct2 212, acct3 1405
 invariants: broken
-== an invariant broke in round 7
+== an invariant broke in round 3
 shutdown: 204
 == the service ended with status 0 and printed:
-127.0.0.1:55683
-store: counter acct0 is -25
-store: counter acct2 is -32
-store: counter acct3 is -43
-store: counter acct2 is -5
-store: counter acct0 is -87
-store: counter acct0 is -38
-store: counter acct3 is -44
-store: counter acct0 is -3
-store: counter acct1 is -16
-store: counter acct3 is -67
-store: counter acct3 is -66
-store: counter acct3 is -59
-store: counter acct3 is -30
-store: counter acct3 is -4
-store: counter acct3 is -4
+127.0.0.1:63029
+store: counter acct2 is -29
+store: counter acct2 is -2
+store: counter acct3 is -13
+store: counter acct2 is -7
 store: counter acct3 is -10
-store: counter acct3 is -9
-store: counter acct3 is -6
-stopped after 163 connections and 36645 store requests
-== the trace has 192339 lines
+store: counter acct0 is -5
+store: counter acct0 is -13
+store: counter acct0 is -40
+store: counter acct0 is -79
+store: counter acct0 is -40
+stopped after 71 connections and 15419 store requests
+== the trace has 81311 lines
 == replays on --tasks 1: 20 of 20 printed the same output and ended with status 0
 == replays on --tasks 8: 20 of 20 printed the same output and ended with status 0
-== the trace around the first counter below zero
-counter acct0: the store received the Count of worker task 2 as #2 number 1308 and its Add as number 1311; between them, the Add of the transfer of worker task 8
-   7039  task 2  {"effect":"net_read","args":[{"conn":"#12"},65536],"result":{"tag":0,"values":[{"bytes":"POST /transfer?from=acct0&to=acct0&n=67 H
-   7040  task 8  {"effect":"net_read","args":[{"conn":"#11"},65536],"result":{"tag":0,"values":[{"bytes":"POST /transfer?from=acct0&to=acct1&n=62 H
-   7041  task 2  {"channel":"#2","op":"send","n":1308,"task":"2"}
-   7042  task 1  {"channel":"#2","op":"receive","n":1308,"task":"1"}
-   7043  task 8  {"channel":"#2","op":"send","n":1309,"task":"8"}
-   7045  task 1  {"channel":"#2","op":"receive","n":1309,"task":"1"}
-   7048  task 8  {"channel":"#2","op":"send","n":1310,"task":"8"}
-   7050  task 2  {"channel":"#2","op":"send","n":1311,"task":"2"}
-   7054  task 1  {"channel":"#2","op":"receive","n":1310,"task":"1"}
-   7056  task 1  {"channel":"#2","op":"receive","n":1311,"task":"1"}
-   7058  task 8  {"channel":"#2","op":"send","n":1313,"task":"8"}
-   7059  task 1  {"effect":"print","args":["store: counter acct0 is -25"],"result":null,"task":"1"}
+== the first counter below zero
+  20058  1     store.serve(_, _)        effect  print("store: counter acct2 is -29") -> null  at store.serve (examples/kv/store.rift:205)
+== the requests for acct2 that the store received before event 20058
+  19898  1     store.serve(_, _)        receive #2 n=3731 from 5: Ask { worker: 3, op: Op.Add("acct2", 28) }  at store.serve (examples/kv/store.rift:197)
+  19919  1     store.serve(_, _)        receive #2 n=3735 from 7: Ask { worker: 5, op: Op.Add("acct2", 57) }  at store.serve (examples/kv/store.rift:197)
+  19931  1     store.serve(_, _)        receive #2 n=3737 from 3: Ask { worker: 1, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
+  19937  1     store.serve(_, _)        receive #2 n=3738 from 9: Ask { worker: 7, op: Op.Add("acct2", 2) }  at store.serve (examples/kv/store.rift:197)
+  19961  1     store.serve(_, _)        receive #2 n=3742 from 4: Ask { worker: 2, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
+  19965  1     store.serve(_, _)        receive #2 n=3743 from 4: Ask { worker: 2, op: Op.Add("acct2", -34) }  at store.serve (examples/kv/store.rift:197)
+  20015  1     store.serve(_, _)        receive #2 n=3752 from 9: Ask { worker: 7, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
+  20031  1     store.serve(_, _)        receive #2 n=3755 from 4: Ask { worker: 2, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
+  20037  1     store.serve(_, _)        receive #2 n=3757 from 6: Ask { worker: 4, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
+  20039  1     store.serve(_, _)        receive #2 n=3758 from 9: Ask { worker: 7, op: Op.Add("acct2", -82) }  at store.serve (examples/kv/store.rift:197)
+  20057  1     store.serve(_, _)        receive #2 n=3760 from 6: Ask { worker: 4, op: Op.Add("acct2", -59) }  at store.serve (examples/kv/store.rift:197)
 ```
 
-How to read the last part. Task 1 is the store; tasks 2 to 9 are the workers; channel
-`#2` carries the requests to the store, and `n` is a request's number in that channel's
-order. Worker 2 read a transfer of 67 from `acct0` (to `acct0` itself), and worker 8 a
-transfer of 62 from `acct0`. The store received worker 2's `Count` (1308), then worker
-8's `Count` (1309) and its `Add` of -62 (1310), then worker 2's `Add` of -67 (1311).
-Both workers read the balance before either took from it; `acct0` held 42 after worker
-8's add and -25 after worker 2's. The trace does not hold the values sent on a channel,
-so the reading of 1309 as a `Count` and 1310 as an `Add` comes from the order of the
-worker's requests in `transfer`.
-
-No tool of Rift prints a trace for reading. The demo finds these lines with 57 lines of
-`awk` over the raw JSON lines.
+How to read the last part. Task 1 is the store; tasks 2 to 9 are the workers, spawned as
+`worker(0, ...)` to `worker(7, ...)`; channel `#2` carries the requests to the store, `n`
+is a request's number in that channel's order, and `from` is the task that sent it. Each
+value is the request as the store received it, computed again by the replay. Worker 7
+read the balance of `acct2` (`Count`, event 20015), then worker 4 read it (20037); both got
+112. Worker 7 took 82 from it (20039), and worker 4, whose check had passed on the same
+balance, took 59 (20057): the store then printed `-29`. Worker 2's `Count` at 20031 is a
+`GET /counter/acct2`, also answered with 112 (`rift trace ... --task 4 --from 20031` shows
+the answer and the `net_write` of it).
 
 ## The same hunt in Go
 
@@ -246,4 +238,3 @@ does instead.
   `bytes_of_text("\r\n")`.
 - A block in an arm of a `match` used as a value: such code is a `match` statement that
   sets a `var` or returns.
-- A trace printed for reading: the `awk` program of the demo.

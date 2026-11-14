@@ -1577,7 +1577,7 @@ that read a secret.
 
 `docs/showcase.md` in the Rift repository shows a recording of an HTTP service with a
 concurrency bug (`examples/kv`) that replays with the same output on 1 and on 8 threads,
-and the trace lines that show the order of the two requests that caused it.
+and the events of `rift trace` that show the order of the two requests that caused it.
 
 ### Read a trace
 

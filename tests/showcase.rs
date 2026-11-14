@@ -750,3 +750,134 @@ fn the_load_breaks_an_invariant_of_kv_and_the_recording_replays_byte_equal_forty
         }
     }
 }
+
+/// Records `kv` on 8 threads under the load, a new seed each round, until an invariant
+/// breaks: the trace.
+fn record_a_broken_run(dir: &TestDir) -> std::path::PathBuf {
+    let trace = dir.join("kv.trace");
+    let s = Service::start("kv", 8, None, Some(&trace));
+    let broke = (1..=50).any(|seed| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+            .arg("run")
+            .arg(example("kv_load"))
+            .args([
+                "--tasks",
+                "8",
+                "--",
+                &s.address,
+                "16",
+                "200",
+                &seed.to_string(),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        match out.status.code() {
+            Some(0) => false,
+            Some(1) => true,
+            other => panic!("seed {seed}: status {other:?}"),
+        }
+    });
+    assert!(broke, "no invariant broke in 50 rounds");
+    let (status, _, stderr) = s.stop();
+    assert!(status.success(), "{status}: {stderr}");
+    trace
+}
+
+/// The events `rift trace` prints for a trace of `kv`, as JSON.
+fn trace_events(trace: &Path, args: &[&str]) -> Vec<rift::json::Json> {
+    let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .arg("trace")
+        .arg(example("kv"))
+        .arg("--replay")
+        .arg(trace)
+        .args(["--format", "json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (String::from_utf8(out.stdout).unwrap().lines())
+        .map(|l| rift::json::parse(l).unwrap())
+        .collect()
+}
+
+fn field(j: &rift::json::Json, key: &str) -> String {
+    match j.get(key) {
+        Some(rift::json::Json::Str(s)) => s.clone(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+#[test]
+fn rift_trace_shows_the_counts_and_adds_of_the_two_transfers_that_broke_a_counter() {
+    let _s = serial();
+    let dir = TestDir::new("p091-kv-trace");
+    let trace = record_a_broken_run(&dir);
+    // The first time the store printed that a counter went below zero.
+    let first = trace_events(&trace, &["--grep", "store: counter", "--limit", "1"]);
+    let [print] = &first[..] else {
+        panic!("{first:?}")
+    };
+    assert_eq!(field(print, "effect"), "print");
+    let args = print.get("args").unwrap().to_string();
+    let name = args.split("store: counter ").nth(1).unwrap();
+    let name = name.split(' ').next().unwrap();
+    let seq = field(print, "seq");
+    // The store's events up to it, as the store received them: each request names the
+    // worker that asked and the operation, so the messages are found by their values.
+    let around = trace_events(
+        &trace,
+        &["--around", &seq, "--context", "400", "--to", &seq],
+    );
+    let count = format!("Op.Count(\"{name}\")");
+    let take = format!("Op.Add(\"{name}\", -");
+    let mut ops: Vec<(String, &str, u64)> = Vec::new();
+    for e in &around {
+        if field(e, "kind") != "receive" || field(e, "task") != field(print, "task") {
+            continue;
+        }
+        let value = field(e, "value");
+        let kind = if value.contains(&count) {
+            "Count"
+        } else if value.contains(&take) {
+            "Add"
+        } else {
+            continue;
+        };
+        let worker = value.split("worker: ").nth(1).unwrap();
+        let worker = worker.split(',').next().unwrap().to_string();
+        ops.push((worker, kind, field(e, "seq").parse().unwrap()));
+    }
+    // The last of them is the `Add` that took the counter below zero. The `Add` of another
+    // worker came after this worker's `Count`, and both `Count`s came before both `Add`s.
+    let (a, kind, add_a) = ops.last().cloned().unwrap_or_else(|| panic!("{around:?}"));
+    assert_eq!(kind, "Add", "{ops:?}");
+    let count_of = |w: &str, before: u64| {
+        (ops.iter().rev())
+            .find(|(x, k, s)| x == w && *k == "Count" && *s < before)
+            .map(|o| o.2)
+    };
+    let count_a = count_of(&a, add_a).unwrap_or_else(|| panic!("{ops:?}"));
+    let other = ops.iter().find(|(w, k, s)| {
+        *w != a && *k == "Add" && count_a < *s && *s < add_a && count_of(w, *s).is_some()
+    });
+    let Some((b, _, add_b)) = other else {
+        panic!("no other transfer between the Count and the Add of worker {a}: {ops:?}")
+    };
+    let count_b = count_of(b, *add_b).unwrap();
+    let mut order = [
+        (count_a, "Count"),
+        (count_b, "Count"),
+        (*add_b, "Add"),
+        (add_a, "Add"),
+    ];
+    order.sort();
+    let kinds: Vec<&str> = order.iter().map(|o| o.1).collect();
+    assert_eq!(kinds, ["Count", "Count", "Add", "Add"], "{ops:?}");
+    println!("counter {name}: workers {a} and {b}: {order:?}");
+}
