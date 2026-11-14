@@ -83,44 +83,6 @@ effects { process }
 extern function process_run_in(dir: Text, program: Text, args: List<Text>) -> Result<ProcessOutput, Text>
 effects { process }
 
-/// Listen for TCP connections on `address`, written `host:port`. Port 0 takes a free port.
-extern function net_listen(address: Text) -> Result<Listener, Text>
-effects { net }
-
-/// The address a listener listens on, as `host:port`. The empty text when it is closed.
-extern function net_listener_address(listener: Listener) -> Text
-effects { net }
-
-/// Wait for the next connection to a listener.
-extern function net_accept(listener: Listener) -> Result<Conn, Text>
-effects { net }
-
-/// Open a TCP connection to `address`, written `host:port`.
-extern function net_connect(address: Text) -> Result<Conn, Text>
-effects { net }
-
-/// Read between 1 and `max` bytes as soon as some arrive. An empty `Bytes` at the end
-/// of the stream. A `max` below 1 stops the program.
-extern function net_read(conn: Conn, max: I64) -> Result<Bytes, Text>
-effects { net }
-
-/// Write all of `data`, or return `Err`.
-extern function net_write(conn: Conn, data: Bytes) -> Result<Unit, Text>
-effects { net }
-
-/// The address of the other side of a connection, as `host:port`. The empty text when
-/// the connection is closed.
-extern function net_peer_address(conn: Conn) -> Text
-effects { net }
-
-/// Close a connection. A second close does nothing.
-extern function net_close(conn: Conn) -> Unit
-effects { net }
-
-/// Close a listener. A second close does nothing.
-extern function net_close_listener(listener: Listener) -> Unit
-effects { net }
-
 /// The smaller of two integers.
 function int_min(a: I64, b: I64) -> I64 {
   if a < b {
@@ -681,3 +643,41 @@ effects { ..less }
   }
   return Some(best)
 }
+
+/// Listen for TCP connections on `address`, written `host:port`. Port 0 takes a free port.
+extern function net_listen(address: Text) -> Result<Listener, Text>
+effects { net }
+
+/// The address a listener listens on, as `host:port`. The empty text when it is closed.
+extern function net_listener_address(listener: Listener) -> Text
+effects { net }
+
+/// Wait for the next connection to a listener.
+extern function net_accept(listener: Listener) -> Result<Conn, Text>
+effects { net }
+
+/// Open a TCP connection to `address`, written `host:port`.
+extern function net_connect(address: Text) -> Result<Conn, Text>
+effects { net }
+
+/// Read between 1 and `max` bytes as soon as some arrive. An empty `Bytes` at the end
+/// of the stream. A `max` below 1 stops the program.
+extern function net_read(conn: Conn, max: I64) -> Result<Bytes, Text>
+effects { net }
+
+/// Write all of `data`, or return `Err`.
+extern function net_write(conn: Conn, data: Bytes) -> Result<Unit, Text>
+effects { net }
+
+/// The address of the other side of a connection, as `host:port`. The empty text when
+/// the connection is closed.
+extern function net_peer_address(conn: Conn) -> Text
+effects { net }
+
+/// Close a connection. A second close does nothing.
+extern function net_close(conn: Conn) -> Unit
+effects { net }
+
+/// Close a listener. A second close does nothing.
+extern function net_close_listener(listener: Listener) -> Unit
+effects { net }

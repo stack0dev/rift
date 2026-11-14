@@ -138,7 +138,7 @@ pub enum Dir {
     Write = 1,
 }
 
-/// A listener or a connection: the payload of `Value::Socket`.
+/// A listener or a connection: the payload of `Value::Socket`, a counted handle.
 #[derive(Clone)]
 pub struct Socket(Arc<SocketData>);
 
@@ -917,20 +917,31 @@ pub fn accept(fd: i32) -> Io<i32> {
 
 /// Reads up to `max` bytes (at most `MOST_READ`) from `fd`: the bytes, or none at the end
 /// of the stream.
+///
+/// The bytes are read into a buffer of the thread, not one on the stack: a task's stack
+/// run keeps every page its frames touched while it waits, and a server has thousands of
+/// tasks that wait in a read. Not inlined, so the buffer's address is found on the thread
+/// that reads, after any switch (see `tasks::Leave::suspend`); nothing here switches.
+#[inline(never)]
 pub fn read(fd: i32, max: usize) -> Io<Bytes> {
-    let mut buf = std::mem::MaybeUninit::<[u8; MOST_READ]>::uninit();
-    let want = max.min(MOST_READ);
-    // SAFETY: `buf` has room for `want` bytes, which `recv` writes, and reads none.
-    let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), want, 0) };
-    if n < 0 {
-        return match would_wait() {
-            None => Io::Again,
-            Some(e) => Io::Failed(e),
-        };
+    thread_local! {
+        static BUFFER: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
     }
-    // SAFETY: `recv` wrote the first `n` bytes of `buf`.
-    let got = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n as usize) };
-    Io::Done(Bytes::from_slice(got))
+    let want = max.min(MOST_READ);
+    BUFFER.with_borrow_mut(|buf| {
+        if buf.len() < want {
+            buf.resize(MOST_READ, 0);
+        }
+        // SAFETY: `buf` has room for `want` bytes, which `recv` writes.
+        let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), want, 0) };
+        if n < 0 {
+            return match would_wait() {
+                None => Io::Again,
+                Some(e) => Io::Failed(e),
+            };
+        }
+        Io::Done(Bytes::from_slice(&buf[..n as usize]))
+    })
 }
 
 /// The flags of a write: no `SIGPIPE` where the socket option does not exist.
