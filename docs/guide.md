@@ -449,7 +449,8 @@ its end before the program ends, also the tasks that are never waited for.
 With `--tasks 1` the tasks run in one order. A task runs at the first `wait` for it, and
 when `main` returns, the tasks that nobody waited for run in the order of their
 `spawn`s, each followed in the queue by the tasks it spawns. A task that must wait in a
-channel operation leaves the thread (see "Channels" for the full order). So two runs of
+channel operation leaves the thread (see "Channels" for the full order), and so does a
+task in a waiting effect while other tasks wait to run (see below). So two runs of
 a program whose effects give the same results print the same output, record the same
 trace, and count the same steps.
 
@@ -484,22 +485,32 @@ that print can come in another order. With channels, which task gets a value can
 depend on how the threads ran. A trace records the order of the run, and a replay of it
 writes the output in that order.
 
-Slow effects overlap. `read_line`, `process_run`, `process_run_in`, and the `fs` effects
-may wait for the world. While one waits, its task leaves its thread, and the other tasks
-run and make effects, slow ones too. With more than one thread this holds from the first
-`spawn`; with `--tasks 1`, from the first time a task waits (in a channel operation, or
-for a task that waits). Before that nothing else could run, so a program that never
-spawns makes each effect on its own thread. The other effects (`print`, `eprint`,
-`set_exit_status`, `program_args`, `env_get`) never wait, and run one at a time. The
-order in which slow effects end is the world's. What stays fixed: each task makes its
-own effects in its order, and a task whose effect ended goes to the end of the queue of
-ready tasks. With `--tasks 1` and no slow effect in flight, the run keeps the one order
-above.
+Slow effects overlap. While one waits for the world, its task leaves its thread, and the
+other tasks run and make effects, slow ones too. There are two kinds:
+
+- Waiting effects: `read_line` (of real input, not the `stdin` text of `rift_run`),
+  `process_run`, and `process_run_in`. Their task leaves its thread whenever other work
+  exists, on every thread count, `main` included: with `--tasks 1`, a task that was
+  spawned and has not started runs while `main` waits for a line or a process. A server
+  whose `main` waits for input and spawns a task per request therefore serves on one
+  thread too.
+- The `fs` effects. Their task leaves its thread with more than one thread from the
+  first `spawn`, and with `--tasks 1` from the first time a task waits (in a channel
+  operation, for a task that waits, or in a waiting effect).
+
+When nothing else could run, as in a program that never spawns, each effect runs on the
+task's own thread. The other effects (`print`, `eprint`, `set_exit_status`,
+`program_args`, `env_get`) never wait, and run one at a time. The order in which slow
+effects end is the world's. What stays fixed: each task makes its own effects in its
+order, and a task whose effect ended goes to the end of the queue of ready tasks. With
+`--tasks 1` and no slow effect in flight, the run keeps the one order above.
 
 When the run stops (the step limit, a panic, a replay that diverged) while slow effects
 wait, it does not wait for them. A process that `process_run` started is killed. Any
 other call goes on and its result is dropped: a `read_line` that waits keeps waiting on
-a thread of its own after the run ended, and drops the line it then reads.
+a thread of its own after the run ended, and drops the line it then reads. An effect
+that runs on its task's own thread (nothing else could run) runs to its end, and the
+run stops after it.
 
 A run-time error in a task does not stop the program. The `wait` for the task stops it
 with that error (see "Run-time errors"). The error of a task that is never waited is

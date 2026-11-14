@@ -33,9 +33,40 @@ const TASKS: [usize; 2] = [1, 8];
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Holds the other tests of this file back while it lives.
-fn serial() -> MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+/// Holds the other tests of this file back while it lives. When it is dropped at the end
+/// of a test that passed, every call the test left on a thread for blocking calls has
+/// ended, within 20 seconds, and none of them panicked: a panic there reaches no task, so
+/// only this count shows it (`rift::blocking::panics`).
+struct Serial(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+fn serial() -> Serial {
+    Serial(SERIAL.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+impl Drop for Serial {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        calls_ended("the end of the test");
+    }
+}
+
+/// Waits up to 20 seconds until no call is left on a thread for blocking calls, and checks
+/// that no call panicked there.
+fn calls_ended(what: &str) {
+    for _ in 0..2000 {
+        if rift::blocking::unfinished() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(rift::blocking::unfinished(), 0, "{what}: calls still run");
+    assert_eq!(
+        rift::blocking::panics(),
+        0,
+        "{what}: a thread for blocking calls panicked"
+    );
 }
 
 fn limits(native: Native, max_steps: Option<u64>, tasks: usize) -> Limits {
@@ -629,6 +660,7 @@ fn the_step_limit_while_a_process_of_thirty_seconds_runs_ends_the_run_at_once_an
                 start.elapsed()
             );
             gone(&pid, &what);
+            calls_ended(&what);
             no_thread_left("rift-task", pool, &what);
             every_stack_unmapped(&what);
         }
@@ -681,8 +713,280 @@ fn a_panic_while_a_process_of_thirty_seconds_runs_reaches_the_caller_at_once_and
                 start.elapsed()
             );
             gone(&pid, &what);
+            calls_ended(&what);
             no_thread_left("rift-task", pool, &what);
             every_stack_unmapped(&what);
+        }
+    }
+}
+
+/// `main` spawns a task that loops past any step limit, then runs a shell that writes its
+/// process id to `pid` and becomes `sleep 20`. On one thread the job is queued while
+/// `main` waits in the process: a waiting effect leaves the thread when other work exists,
+/// so the job runs and meets the step limit, which ends the run.
+fn spawn_then_wait(pid: &str) -> String {
+    program(&format!(
+        "function spin(n: I64) -> I64 {{
+  var i = 0
+  var s = 0
+  while i < n {{
+    s = s + i
+    i = i + 1
+  }}
+  return s
+}}
+
+function main() -> Unit
+effects {{ io, process }}
+{{
+  const t = spawn spin(100000000000)
+  match process_run(\"sh\", [\"-c\", \"echo $$ > {pid}.part && mv {pid}.part {pid} && exec sleep 20\"]) {{
+    Ok(o) => {{
+      print(\"slept \" + text_of_int(o.status))
+    }}
+    Err(e) => {{
+      print(e)
+    }}
+  }}
+  print(text_of_int(wait<I64>(t)))
+}}
+"
+    ))
+}
+
+#[test]
+fn a_task_spawned_before_the_entry_waits_in_a_process_runs_meanwhile_and_its_step_limit_ends_the_run()
+ {
+    let _s = serial();
+    let dir = TestDir::new("p085-spawn-then-wait");
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let pid = dir.join(format!("{mode:?}-{tasks}"));
+            let ws = workspace(&[("t.rift", &spawn_then_wait(pid.to_str().unwrap()))]);
+            let main = vm::find_entry(&ws, None).unwrap();
+            let pool = threads("rift-task");
+            let start = Instant::now();
+            let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(5_000_000), tasks);
+            assert!(by_step_limit(&o), "{what}: {:?}", o.result);
+            let took = start.elapsed();
+            assert!(took < Duration::from_secs(5), "{what}: {took:?}");
+            // The shell may not have written its id when the run stopped; one that did is
+            // gone.
+            if pid.exists() {
+                gone(&pid, &what);
+            }
+            calls_ended(&what);
+            no_thread_left("rift-task", pool, &what);
+            every_stack_unmapped(&what);
+        }
+    }
+}
+
+#[test]
+fn rift_run_of_a_task_spawned_before_a_process_stops_at_once_and_no_thread_panics() {
+    let _s = serial();
+    let dir = TestDir::new("p085-rift-run-stop");
+    let pid = dir.join("pid");
+    let src = spawn_then_wait(pid.to_str().unwrap()).replace("module t", "module stop");
+    std::fs::write(dir.join("stop.rift"), src).unwrap();
+    for mode in ["off", "tir", "typed"] {
+        for tasks in ["1", "8"] {
+            let what = format!("{mode} on {tasks}");
+            let _ = std::fs::remove_file(&pid);
+            let start = Instant::now();
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
+                .args(["run", "stop.rift", "--tasks", tasks])
+                .args(["--max-steps", "50000000"])
+                .current_dir(&*dir)
+                .env("RIFT_NATIVE", mode)
+                .output()
+                .unwrap();
+            let took = start.elapsed();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains("the program ran more than 50000000 steps"),
+                "{what}: {stderr}"
+            );
+            assert!(!stderr.contains("panicked"), "{what}: {stderr}");
+            // The interpreters take most of it to count the steps.
+            assert!(took < Duration::from_secs(5), "{what}: {took:?}");
+            if pid.exists() {
+                gone(&pid, &what);
+            }
+        }
+    }
+}
+
+/// A server's shape: the entry spawns a worker, then reads lines until the input ends and
+/// sends each to the worker, which prints it.
+const SERVER: &str = "function worker(c: Channel<Text>) -> I64
+effects { io }
+{
+  var n = 0
+  var going = true
+  while going {
+    match receive<Text>(c) {
+      Some(line) => {
+        print(\"got \" + line)
+        n = n + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<Text>(1)
+  const w = spawn worker(c)
+  var going = true
+  while going {
+    match read_line() {
+      Some(line) => {
+        send<Text>(c, line)
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  close<Text>(c)
+  print(text_of_int(wait<I64>(w)))
+}
+";
+
+/// The line being written, and the lines written so far, each with when it ended.
+type Lines = (Vec<u8>, Vec<(Instant, String)>);
+
+/// Output that notes when each line was written.
+#[derive(Clone, Default)]
+struct Timed(std::sync::Arc<Mutex<Lines>>);
+
+impl Write for Timed {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut t = self.0.lock().unwrap();
+        for &b in buf {
+            t.0.push(b);
+            if b == b'\n' {
+                let line = String::from_utf8(std::mem::take(&mut t.0)).unwrap();
+                t.1.push((Instant::now(), line));
+            }
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_server_whose_entry_waits_for_lines_lets_its_worker_print_each_before_the_next_comes() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(SERVER))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (read, mut write) = pipe();
+            let out = Timed::default();
+            let fed = Mutex::new(Vec::new());
+            let (trace, r) = std::thread::scope(|s| {
+                s.spawn(|| {
+                    for k in 0..5 {
+                        std::thread::sleep(Duration::from_millis(100));
+                        fed.lock().unwrap().push(Instant::now());
+                        writeln!(write, "line {k}").unwrap();
+                    }
+                    drop(write);
+                });
+                let mut host = LiveHost::new(out.clone(), true).with_reader(read);
+                let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+                let trace = Trace {
+                    entry: "t.main".into(),
+                    program: "p".into(),
+                    entries: host.recorded.take().unwrap(),
+                    returned: Some(rift::host::Returned::Ok),
+                    waiting: false,
+                };
+                (write_trace(&trace), r)
+            });
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            let lines = std::mem::take(&mut out.0.lock().unwrap().1);
+            let shown: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
+            let expected = (0..5).map(|k| format!("got line {k}\n"));
+            let expected: Vec<String> = expected.chain(["5\n".to_string()]).collect();
+            assert_eq!(shown, expected, "{what}");
+            // The worker printed each line before the next was fed.
+            let fed = fed.into_inner().unwrap();
+            for k in 0..4 {
+                assert!(
+                    lines[k].0 < fed[k + 1],
+                    "{what}: line {k} was printed after line {} came",
+                    k + 1
+                );
+            }
+            let text: String = shown.concat();
+            for on in TASKS {
+                let replayed = replay_on(&ws, mode, on, &trace);
+                assert_eq!(replayed, Ok(text.clone()), "{what}, replayed on {on}");
+            }
+        }
+    }
+}
+
+#[test]
+fn recordings_of_a_task_spawned_before_the_entry_waits_in_a_process_replay_on_one_and_eight() {
+    let _s = serial();
+    // The process ends by itself, soon, and the task ends too.
+    let src = program(
+        "function spin(n: I64) -> I64
+effects { io }
+{
+  var i = 0
+  var s = 0
+  while i < n {
+    s = s + i
+    i = i + 1
+  }
+  print(\"spun\")
+  return s
+}
+
+function main() -> Unit
+effects { io, process }
+{
+  const t = spawn spin(100000)
+  match process_run(\"sleep\", [\"0.05\"]) {
+    Ok(o) => {
+      print(\"slept \" + text_of_int(o.status))
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+  print(text_of_int(wait<I64>(t)))
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (out, trace, _) = record(&ws, mode, tasks);
+            if tasks == 1 {
+                // The job runs while the entry waits in the process.
+                assert_eq!(out, "spun\nslept 0\n4999950000\n", "{what}");
+            }
+            for on in TASKS {
+                let replayed = replay_on(&ws, mode, on, &trace);
+                assert_eq!(replayed, Ok(out.clone()), "{what}, replayed on {on}");
+            }
         }
     }
 }

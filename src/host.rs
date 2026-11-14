@@ -132,21 +132,34 @@ pub trait Host: Send {
     }
 }
 
-/// The effects that may wait for the world: the slow effects. Every other effect (`print`,
-/// `eprint`, `set_exit_status`, `program_args`, `env_get`, `now_ms`, `random_below`) is
-/// short.
-pub const SLOW: &[&str] = &[
-    "read_line",
-    "process_run",
-    "process_run_in",
-    "file_read",
-    "file_write",
-    "file_append",
-    "file_exists",
-    "file_remove",
-    "dir_list",
-    "dir_create",
+/// The effects that may wait for the world, the slow effects, each with its kind. Every
+/// other effect (`print`, `eprint`, `set_exit_status`, `program_args`, `env_get`,
+/// `now_ms`, `random_below`) is short.
+pub const SLOW: &[(&str, Slow)] = &[
+    ("read_line", Slow::Waits),
+    ("process_run", Slow::Waits),
+    ("process_run_in", Slow::Waits),
+    ("file_read", Slow::Fs),
+    ("file_write", Slow::Fs),
+    ("file_append", Slow::Fs),
+    ("file_exists", Slow::Fs),
+    ("file_remove", Slow::Fs),
+    ("dir_list", Slow::Fs),
+    ("dir_create", Slow::Fs),
 ];
+
+/// How long a slow effect may wait, which decides when its task leaves its thread
+/// (`tasks::Here::effect`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slow {
+    /// It waits for something outside the program for as long as that takes: a line of
+    /// input, a process. Its task leaves its thread whenever other work exists, on every
+    /// thread count.
+    Waits,
+    /// A file system call, which most often ends in microseconds. Its task leaves its
+    /// thread once the run overlaps (`tasks::Run::overlaps`).
+    Fs,
+}
 
 /// How `Host::begin` began an effect.
 pub enum Begun {
@@ -160,19 +173,33 @@ pub enum Begun {
 /// The part of a slow effect that waits for the world: the system call. It owns
 /// everything it reads (a `'static` closure), so it runs on any thread while the host
 /// serves other tasks.
-pub struct Perform(Box<PerformFn>);
+pub struct Perform {
+    call: Box<PerformFn>,
+    kind: Slow,
+}
 
 type PerformFn = dyn FnOnce(&Cancel) -> Result<Value, String> + Send;
 
 impl Perform {
-    pub fn new(f: impl FnOnce(&Cancel) -> Result<Value, String> + Send + 'static) -> Perform {
-        Perform(Box::new(f))
+    pub fn new(
+        kind: Slow,
+        f: impl FnOnce(&Cancel) -> Result<Value, String> + Send + 'static,
+    ) -> Perform {
+        Perform {
+            call: Box::new(f),
+            kind,
+        }
+    }
+
+    /// How long the effect may wait.
+    pub fn kind(&self) -> Slow {
+        self.kind
     }
 
     /// Performs the effect. When `cancel` is stopped meanwhile, the run no longer waits
     /// for the result, and a child process the effect started is killed.
     pub fn run(self, cancel: &Cancel) -> Result<Value, String> {
-        (self.0)(cancel)
+        (self.call)(cancel)
     }
 }
 
@@ -439,7 +466,7 @@ impl<W: Write> LiveHost<W> {
     /// Begins effect `name` with `args`: a short effect, and `read_line` of a text in
     /// memory, is done at once; any other slow effect is a `Perform` of `perform_slow`.
     fn begin_live(&mut self, name: &str, args: &[Value]) -> Begun {
-        let Some(&slow) = SLOW.iter().find(|&&s| s == name) else {
+        let Some(&(slow, kind)) = SLOW.iter().find(|&&(s, _)| s == name) else {
             return Begun::Done(self.perform(name, args));
         };
         if slow == "read_line" {
@@ -456,7 +483,7 @@ impl<W: Write> LiveHost<W> {
             Input::Stdin | Input::Text(_) => None,
         };
         let args = args.to_vec();
-        Begun::Perform(Perform::new(move |cancel| {
+        Begun::Perform(Perform::new(kind, move |cancel| {
             perform_slow(slow, &args, reader.as_deref(), cancel)
         }))
     }

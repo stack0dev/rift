@@ -85,7 +85,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use crate::blocking;
 use crate::channel::{self, Attempt, Channel, ChannelId, Kind, Op, Turn, Woken};
 use crate::check::SymbolId;
-use crate::host::{Begun, Cancel, Host, Perform};
+use crate::host::{Begun, Cancel, Host, Perform, Slow};
 use crate::lock::Lock;
 use crate::native::{Stack, switch};
 use crate::span::Span;
@@ -547,10 +547,25 @@ enum Wait {
 /// (`crate::blocking`) while its task is suspended, and the thread that ends it makes the
 /// task ready, as a channel operation wakes a task.
 ///
-/// The state goes `Running`, then `Parked` once the task's stack run is suspended and
-/// parked, then `Ended` when the call ended, or `Abandoned` when the run stopped first; a
-/// call that ends before the park leaves `Ended` for the park to find. Every change is
-/// under `state`. The task takes the end (`take`) under it too, after it was resumed.
+/// Four events change the state, each under `state`: the call ends (`perform`, once, on
+/// the thread for blocking calls), the task's stack run is parked (`park`, once, after it
+/// was suspended), the run stops (`abandon`, any number of times while the flight is in
+/// `Run::flights`), and the resumed task takes the end (`take`, once). Each happens once
+/// at most, but for `abandon`, and in any order but that `take` comes after `park` and
+/// after `perform` or `abandon` (it is what resumes the task). The table, state by event
+/// (`!` cannot happen, for the reason given):
+///
+/// | state     | call ends          | park             | stop           | take             |
+/// |-----------|--------------------|------------------|----------------|------------------|
+/// | Running   | Ended              | Parked           | Abandoned      | ! not resumed    |
+/// | Parked    | Ended, make ready  | ! parked once    | Abandoned, make ready | ! not resumed |
+/// | Ended     | ! the call ends once | Ended, make ready | Ended (the end came first) | Taken, the end |
+/// | Abandoned | Abandoned, drop the end | Abandoned, make ready | Abandoned | Abandoned, `None` |
+/// | Taken     | ! only from Ended, after the call ended | ! parked once | Taken | ! taken once |
+///
+/// `Abandoned` is final: the call may end after the task took `None` and went on, and
+/// finds it still. `Taken` is reached only from `Ended`, so the call has ended by then;
+/// a stop that comes between the task's `take` and its `Run::unboard` finds `Taken`.
 ///
 /// The run counts a flight in `Run::running` from its start (`Run::board`, by the thread
 /// that runs the task) until its stack run is on a queue, where that count becomes the
@@ -650,16 +665,25 @@ impl Flight {
                 None
             }
             FlightState::Abandoned => None,
-            FlightState::Taken => unreachable!("a flight is in the run's list until taken"),
+            // The task took the end and is about to leave the run's list.
+            FlightState::Taken => {
+                *s = FlightState::Taken;
+                None
+            }
         }
     }
 
     /// The end of the call, for the task that was resumed: `None` when the run stopped
     /// before it.
     fn take(&self) -> Option<std::thread::Result<Result<Value, String>>> {
-        match std::mem::replace(&mut *lock(&self.state), FlightState::Taken) {
+        let mut s = lock(&self.state);
+        match std::mem::replace(&mut *s, FlightState::Taken) {
             FlightState::Ended(ended) => Some(ended),
-            FlightState::Abandoned => None,
+            // The call may still run: it finds the flight abandoned when it ends.
+            FlightState::Abandoned => {
+                *s = FlightState::Abandoned;
+                None
+            }
             _ => unreachable!("a flight's task is resumed when the call ended or the run stopped"),
         }
     }
@@ -1956,6 +1980,11 @@ impl<'h> Run<'h> {
         spare.or_else(StackRun::make)
     }
 
+    /// Gives back a stack `scheduler_stack` gave and nothing used.
+    fn give_spare(&self, s: RunPtr) {
+        lock(&self.pool).spares.push(s);
+    }
+
     /// On one thread: the home run `home`, which runs on this thread's own stack, must
     /// wait. The stack run `s` (`scheduler_stack`) starts to run the queue with `serve`,
     /// which first parks the home run, and this thread switches to it. Returns when the
@@ -2180,20 +2209,40 @@ impl Here<'_, '_> {
     /// As for `Leave::suspend`: this task runs on `leave`, and the caller's frame is on
     /// its stack.
     unsafe fn suspend(&mut self, leave: Leave, waits: Wait) -> Result<(), ()> {
+        let s = self.scheduler_for(leave)?;
+        // SAFETY: as the caller guarantees.
+        unsafe { self.suspend_with(leave, waits, s) };
+        Ok(())
+    }
+
+    /// What `suspend` of `leave` needs first: nothing for a stack run that a thread resumed
+    /// before, or the stack of the scheduler that the home run's first wait starts. `Err`
+    /// when no stack could be mapped for it: the run stays as it is.
+    fn scheduler_for(&self, leave: Leave) -> Result<Option<RunPtr>, ()> {
         if leave.was_resumed() {
-            // SAFETY: as the caller guarantees.
+            return Ok(None);
+        }
+        self.run.scheduler_stack().map(Some).ok_or(())
+    }
+
+    /// `suspend`, with the stack `scheduler_for` gave.
+    ///
+    /// # Safety
+    ///
+    /// As for `suspend`.
+    unsafe fn suspend_with(&mut self, leave: Leave, waits: Wait, s: Option<RunPtr>) {
+        let Some(s) = s else {
             if let Some(r) = self.ready_next.take() {
                 // SAFETY: this task runs on `leave`, so this thread holds it.
                 unsafe { (*leave.0.as_ptr()).handoff = Some(r) };
             }
+            // SAFETY: as the caller guarantees.
             unsafe { leave.suspend(waits) };
-            return Ok(());
-        }
+            return;
+        };
         let serve = self
             .serve
             .expect("the home run of a run on one thread can start the scheduler");
-        // The stack first: without one the run stays as it is.
-        let s = self.run.scheduler_stack().ok_or(())?;
         self.publish();
         {
             let mut p = lock(&self.run.pool);
@@ -2205,7 +2254,6 @@ impl Here<'_, '_> {
         // SAFETY: as the caller guarantees; the queue is the pool's; `serve` lives until
         // the caller of the run calls `hand_over` (`vm::run_alone`).
         unsafe { self.run.start_scheduler(s, leave, waits, serve) };
-        Ok(())
     }
 
     /// Notes what this task waited for when the run stopped because every task waited.
@@ -2360,16 +2408,32 @@ impl Drop for Here<'_, '_> {
 }
 
 impl Here<'_, '_> {
+    /// Whether work other than this task exists while the run does not overlap yet
+    /// (`Run::overlaps`): on one thread before any task waited, a job on this thread's
+    /// queue. (No task waits, no stack run is ready, and no effect is in flight then; on
+    /// more threads, before the first `spawn`, the entry's task is alone.) A waiting effect
+    /// (`Slow::Waits`) leaves the thread then, so the jobs run while it waits.
+    fn other_work(&self) -> bool {
+        self.run.alone() && (self.next.is_some() || !self.queue.is_empty())
+    }
+
     /// Runs `perform`, the call of a slow effect, on a thread for blocking calls while
     /// this task's stack run `leave` is suspended (`Flight`). This task holds no steps
-    /// meanwhile: `unused` gives back the ones it did not count. `None` when the run
-    /// stopped first: the call's end is dropped.
+    /// meanwhile: `unused` gives back the ones it did not count. `Ok(None)` when the run
+    /// stopped first: the call's end is dropped. On one thread, the home run's first
+    /// suspension starts the scheduler, as the first `wait` that must suspend does;
+    /// `Err` with `perform` when no stack could be mapped for it, to run here.
     fn in_flight(
         &mut self,
         leave: Leave,
         perform: Perform,
         unused: &mut dyn FnMut() -> u64,
-    ) -> Option<Result<Value, String>> {
+    ) -> Result<Option<Result<Value, String>>, Perform> {
+        // On one thread the home run's first wait starts the scheduler, which needs a
+        // stack: without one the call runs here.
+        let Ok(scheduler) = self.scheduler_for(leave) else {
+            return Err(perform);
+        };
         let flight = Arc::new(Flight {
             state: Mutex::new(FlightState::Running),
             cancel: Cancel::default(),
@@ -2377,7 +2441,10 @@ impl Here<'_, '_> {
             slot: AtomicUsize::new(0),
         });
         if !self.run.board(&flight) {
-            return None;
+            if let Some(s) = scheduler {
+                self.run.give_spare(s);
+            }
+            return Ok(None);
         }
         // As `wait_running`: a task that waits holds no steps.
         self.run.give_back(unused());
@@ -2386,17 +2453,16 @@ impl Here<'_, '_> {
         let call = Arc::clone(&flight);
         blocking::submit(Box::new(move || call.perform(perform)));
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
-        // comment in `Leave::suspend` for what is live across the switch. A thread
-        // resumed `leave` before: the run overlaps (`Run::overlaps`).
-        let suspended = unsafe { self.suspend(leave, Wait::Effect(Arc::clone(&flight))) };
-        debug_assert!(suspended.is_ok(), "a stack run that was resumed suspends");
+        // comment in `Leave::suspend` for what is live across the switch.
+        unsafe { self.suspend_with(leave, Wait::Effect(Arc::clone(&flight)), scheduler) };
         self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
         let ended = flight.take();
         self.run.unboard(&flight);
-        match ended? {
-            Ok(result) => Some(result),
+        match ended {
+            None => Ok(None),
+            Some(Ok(result)) => Ok(Some(result)),
             // The call panicked: the panic is this task's, as if the call ran here.
-            Err(payload) => resume_unwind(payload),
+            Some(Err(payload)) => resume_unwind(payload),
         }
     }
 }
@@ -2426,11 +2492,21 @@ impl Effects for Here<'_, '_> {
         };
         // Without the host: other tasks make effects meanwhile. A task on a stack run
         // leaves its thread too, once another task can run (`Run::overlaps`).
+        let leaves = match perform.kind() {
+            Slow::Fs => self.run.overlaps(),
+            Slow::Waits => self.run.overlaps() || self.other_work(),
+        };
         let result = match self.leave {
-            Some(leave) if self.run.overlaps() => match self.in_flight(leave, perform, unused) {
-                Some(result) => result,
-                None => return Err("the run stopped while the task waited for an effect".into()),
+            Some(leave) if leaves => match self.in_flight(leave, perform, unused) {
+                Ok(Some(result)) => result,
+                Ok(None) => {
+                    return Err("the run stopped while the task waited for an effect".into());
+                }
+                Err(perform) => perform.run(&Cancel::default()),
             },
+            // Nothing else could run meanwhile (or the task has no stack run of its own,
+            // on a platform without stack switching): the call runs to its end on this
+            // thread, and a stop takes effect after it.
             _ => perform.run(&Cancel::default()),
         };
         let ended = self.run.host(|h| {

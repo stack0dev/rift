@@ -83,6 +83,8 @@ static WORK: Condvar = Condvar::new();
 /// The most threads that lived at once, and the calls submitted, for tests.
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 static SUBMITTED: AtomicU64 = AtomicU64::new(0);
+static PANICS: AtomicU64 = AtomicU64::new(0);
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 fn lock() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -125,8 +127,10 @@ pub fn submit(call: Call) {
     while s.threads == 0
         && let Some(call) = s.calls.pop_front()
     {
+        QUEUED.store(s.calls.len(), Ordering::Relaxed);
+        RUNNING.fetch_add(1, Ordering::SeqCst);
         drop(s);
-        call();
+        run_call(call);
         s = lock();
     }
 }
@@ -140,14 +144,14 @@ fn serve() {
         if let Some(call) = s.calls.pop_front() {
             spun = false;
             QUEUED.store(s.calls.len(), Ordering::Relaxed);
+            // Counted before the lock goes, so a call is always queued or running.
+            RUNNING.fetch_add(1, Ordering::SeqCst);
             // Calls left that no spinning thread will take wake a thread that waits.
             if s.calls.len() > s.spinning && s.idle > 0 {
                 WORK.notify_one();
             }
             drop(s);
-            // A call hands over its own panics (`tasks::Flight`); one that escapes it
-            // must not end the thread with the count still counting it.
-            let _ = catch_unwind(AssertUnwindSafe(call));
+            run_call(call);
             s = lock();
             continue;
         }
@@ -186,4 +190,28 @@ pub fn peak() -> usize {
 /// How many calls this process submitted.
 pub fn submitted() -> u64 {
     SUBMITTED.load(Ordering::Relaxed)
+}
+
+/// Runs `call`. A call hands the panics of the system call over to its task
+/// (`tasks::Flight::perform`), so a panic that reaches here is a bug of the runtime: it is
+/// counted (`panics`), the default hook has printed it, and the thread goes on serving
+/// calls, still counted in `State::threads`.
+/// The caller counted the call in `RUNNING`.
+fn run_call(call: Call) {
+    if catch_unwind(AssertUnwindSafe(call)).is_err() {
+        PANICS.fetch_add(1, Ordering::Relaxed);
+    }
+    RUNNING.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// How many calls are submitted and have not ended: those on the queue and those that run,
+/// also the calls a stop left behind, for tests.
+pub fn unfinished() -> usize {
+    QUEUED.load(Ordering::SeqCst) + RUNNING.load(Ordering::SeqCst)
+}
+
+/// How many panics reached a thread for blocking calls in this process: 0 unless the
+/// runtime has a bug. The tests assert it.
+pub fn panics() -> u64 {
+    PANICS.load(Ordering::Relaxed)
 }
