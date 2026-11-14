@@ -1061,7 +1061,7 @@ pub enum Value {
     Map(Map) = 8,
     Func(Func) = 9,
     /// A task, a channel, a listener, or a connection (`crate::handle`). Every opaque kind
-    /// goes here, not in a variant of its own.
+    /// goes here, not in a variant of its own (the check of `TAG_LAST` after `layout`).
     Handle(Handle) = 10,
     /// A sequence of bytes, laid out as a list (`layout::LIST_*`, `layout::KIND_BYTES`).
     Bytes(Bytes) = 11,
@@ -1134,6 +1134,13 @@ pub mod layout {
     pub const THIN_FLAG: u64 = 1 << 63;
     pub const THIN_DATA: usize = 16;
 }
+
+const _: () = assert!(
+    layout::TAG_LAST < 13,
+    "`Value` has more than 13 variants. At 14 the compiler turns the drop of a `Value` into a \
+     jump table and the drop of a number costs 10 instructions in place of 6 (plan 089). Put \
+     an opaque kind under `Value::Handle` (`crate::handle`), as AGENTS.md says under \"Value\"."
+);
 
 /// Written out and always inlined: with the eleventh variant, `Task`, the compiler stopped
 /// inlining the derived `clone` where values are copied, as in `vm::map_get_or`, and the
@@ -1846,6 +1853,53 @@ mod tests {
             assert_eq!(byte(v, layout::TAG), layout::TAG_HANDLE);
             assert_eq!(word(v, layout::PAYLOAD), h.as_ptr() as u64 | *kind as u64);
         }
+    }
+
+    /// The tag of each variant, written out so that a new variant fails to compile here.
+    fn tag_of(v: &Value) -> u8 {
+        match v {
+            Value::Unit => layout::TAG_UNIT,
+            Value::Bool(_) => layout::TAG_BOOL,
+            Value::Int(_) => layout::TAG_INT,
+            Value::F64(_) => layout::TAG_F64,
+            Value::Text(_) => layout::TAG_TEXT,
+            Value::Record(_) => layout::TAG_RECORD,
+            Value::Variant(..) => layout::TAG_VARIANT,
+            Value::List(_) => layout::TAG_LIST,
+            Value::Map(_) => layout::TAG_MAP,
+            Value::Func(_) => layout::TAG_FUNC,
+            Value::Handle(_) => layout::TAG_HANDLE,
+            Value::Bytes(_) => layout::TAG_BYTES,
+        }
+    }
+
+    #[test]
+    fn the_tags_run_from_unit_to_tag_last_in_the_order_of_the_variants() {
+        let one_of_each = [
+            Value::Unit,
+            Value::Bool(true),
+            Value::Int(1),
+            Value::F64(1.0),
+            Value::text("a"),
+            Value::Record(Fields::from_exact(vec![Value::Int(1)])),
+            Value::Variant(1, None),
+            Value::List(Items::default()),
+            Value::Map(Map::default()),
+            Value::Func(Func::new(Callee::Named(0), Vec::new())),
+            Value::handle(Task::done(Value::Unit)),
+            Value::Bytes(Bytes::default()),
+        ];
+        for (i, v) in one_of_each.iter().enumerate() {
+            assert_eq!(byte(v, layout::TAG), tag_of(v));
+            assert_eq!(
+                tag_of(v) as usize,
+                i,
+                "the tags are 0 to `TAG_LAST` in order"
+            );
+        }
+        // `TAG_LAST` is the last variant's tag, so the build-time check after `layout`
+        // bounds the number of variants.
+        assert_eq!(one_of_each.len() - 1, layout::TAG_LAST as usize);
     }
 
     /// The pointer of a `List` value: the address of its allocation.
