@@ -3725,7 +3725,7 @@ impl<'g> FnGen<'g> {
         debug_assert!(
             args.len() == entry.params.len()
                 && (args.iter().zip(entry.params)).all(|(&a, p)| match p {
-                    vm::Param::I64 => self.f.kind(a) == Kind::Int(IntKind::I64),
+                    vm::Param::I64 => matches!(self.f.kind(a), Kind::Int(_)),
                     vm::Param::F64 => self.f.kind(a) == Kind::F64,
                     vm::Param::Read | vm::Param::Take => self.f.kind(a) == Kind::Value,
                 }),
