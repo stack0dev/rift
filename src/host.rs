@@ -21,7 +21,8 @@
 //! the operation waits for its turn. A trace of a run that stopped because every task
 //! waited has `"waiting":true` in its header.
 
-use std::io::Write;
+use std::io::{BufRead, Read, Write};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -194,9 +195,8 @@ pub struct LiveHost<W: Write> {
     rng: u64,
     /// What `program_args` returns.
     args: Vec<String>,
-    /// What `read_line` reads. When it is `None`, `read_line` reads the process's
-    /// standard input.
-    input: Option<std::io::Cursor<String>>,
+    /// What `read_line` reads.
+    input: Input,
     exit_status: u8,
     pub recorded: Option<Vec<TraceEntry>>,
 }
@@ -211,7 +211,7 @@ impl<W: Write> LiveHost<W> {
             out,
             rng: seed | 1,
             args: Vec::new(),
-            input: None,
+            input: Input::Stdin,
             exit_status: 0,
             recorded: record.then(Vec::new),
         }
@@ -219,7 +219,15 @@ impl<W: Write> LiveHost<W> {
 
     /// Makes `read_line` read this text instead of the process's standard input.
     pub fn with_input(mut self, text: String) -> LiveHost<W> {
-        self.input = Some(std::io::Cursor::new(text));
+        self.input = Input::Text(std::io::Cursor::new(text));
+        self
+    }
+
+    /// Makes `read_line` read from `reader` instead of the process's standard input. A
+    /// read may wait, as a read of standard input does: a test gives a pipe here.
+    pub fn with_reader(mut self, reader: impl Read + Send + 'static) -> LiveHost<W> {
+        let reader: Box<dyn BufRead + Send> = Box::new(std::io::BufReader::new(reader));
+        self.input = Input::Reader(Arc::new(Mutex::new(reader)));
         self
     }
 
@@ -270,22 +278,11 @@ impl<W: Write> LiveHost<W> {
                     .map_err(|e| format!("cannot write output: {e}"))?;
                 let mut line = String::new();
                 let read = match &mut self.input {
-                    Some(input) => std::io::BufRead::read_line(input, &mut line),
-                    None => std::io::stdin().read_line(&mut line),
+                    Input::Text(input) => input.read_line(&mut line),
+                    Input::Reader(r) => lock(r).read_line(&mut line),
+                    Input::Stdin => std::io::stdin().read_line(&mut line),
                 };
-                let n = read.map_err(|e| format!("cannot read standard input: {e}"))?;
-                if n == 0 {
-                    none()
-                } else {
-                    // Remove one line ending, `\n` or `\r\n`, and nothing else.
-                    if line.ends_with('\n') {
-                        line.pop();
-                        if line.ends_with('\r') {
-                            line.pop();
-                        }
-                    }
-                    some(Value::text(&line))
-                }
+                line_read(read, line)?
             }
             "set_exit_status" => {
                 let status = args[0].as_int();
@@ -354,6 +351,36 @@ fn write_stderr(out: &mut impl Write, text: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot write output: {e}"))?;
     writeln!(std::io::stderr(), "{text}")
         .map_err(|e| format!("cannot write to standard error: {e}"))
+}
+
+/// What `read_line` reads: the process's standard input, a text in memory, or a reader
+/// a test gave (`LiveHost::with_reader`).
+enum Input {
+    Stdin,
+    Text(std::io::Cursor<String>),
+    Reader(Arc<Mutex<Box<dyn BufRead + Send>>>),
+}
+
+/// Locks `m`; a thread that panicked while it held the lock left what it guards whole.
+fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The value of `read_line` after a read into `line`: the line without its line ending,
+/// or `None` at the end.
+fn line_read(read: std::io::Result<usize>, mut line: String) -> Result<Value, String> {
+    let n = read.map_err(|e| format!("cannot read standard input: {e}"))?;
+    if n == 0 {
+        return Ok(none());
+    }
+    // Remove one line ending, `\n` or `\r\n`, and nothing else.
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Ok(some(Value::text(&line)))
 }
 
 fn some(v: Value) -> Value {
