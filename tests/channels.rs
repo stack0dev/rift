@@ -11,7 +11,7 @@
 //! the recorded run.
 //!
 //! The tests count the live allocations and the stacks of the whole process, so each
-//! takes `SERIAL` for its whole run.
+//! takes `SERIAL` for its whole run, also those that count nothing, since they allocate.
 
 mod common;
 #[path = "common/counting.rs"]
@@ -1227,6 +1227,9 @@ fn all_codes(body: &str) -> Vec<&'static str> {
 #[test]
 
 fn a_channel_type_is_refused_where_a_task_would_be() {
+    // These build workspaces, which allocate, while a test that holds `SERIAL` may count
+    // the process's live allocations (`no_growth`): they take it too.
+    let _s = serial();
     let refused = [
         "function f() -> Channel<I64> {\n  return channel<I64>(1)\n}\n",
         "type R = record {\n  c: Channel<I64>\n}\n",
@@ -1254,6 +1257,9 @@ fn a_channel_type_is_refused_where_a_task_would_be() {
 #[test]
 
 fn a_channel_with_a_literal_capacity_below_one_is_refused() {
+    // These build workspaces, which allocate, while a test that holds `SERIAL` may count
+    // the process's live allocations (`no_growth`): they take it too.
+    let _s = serial();
     for capacity in ["0", "-1", "-20"] {
         let body = format!(
             "function f() -> I64 {{\n  const c = channel<I64>({capacity})\n  close<I64>(c)\n  return 0\n}}\n"
@@ -1267,6 +1273,9 @@ fn a_channel_with_a_literal_capacity_below_one_is_refused() {
 #[test]
 
 fn a_channel_cannot_be_compared_ordered_or_a_map_key() {
+    // These build workspaces, which allocate, while a test that holds `SERIAL` may count
+    // the process's live allocations (`no_growth`): they take it too.
+    let _s = serial();
     let compared = "function f(a: Channel<I64>, b: Channel<I64>) -> Bool {\n  return a == b\n}\n";
     assert_eq!(all_codes(compared), ["TYP008"]);
     let sorted = "function f(cs: List<Channel<I64>>) -> List<Channel<I64>> {\n  return list_sort<Channel<I64>>(cs)\n}\n";
