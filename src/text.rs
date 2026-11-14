@@ -159,12 +159,9 @@ pub fn int_of_digits(b: &[u8]) -> Option<i64> {
     Some(n)
 }
 
-/// A decimal integer, as `int_of_digits` reads it.
+/// A decimal integer: an optional `+` or `-`, then digits. `int_of_digits` reads no
+/// `+`.
 pub fn parse_int(s: &str) -> Value {
-    // The rule of `int_of_digits`: a leading `+` is not read (plan 092).
-    if s.starts_with('+') {
-        return none();
-    }
     match s.parse::<i64>() {
         Ok(n) => some(Value::Int(n)),
         Err(_) => none(),

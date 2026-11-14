@@ -249,8 +249,8 @@ extern function text_codes(value: Text) -> List<I64>
 /// The text with these Unicode character codes. Each code must be a valid character.
 extern function text_of_codes(codes: List<I64>) -> Text
 
-/// The integer in decimal text: an optional `-` and one or more digits, and nothing
-/// else (no `+`, no spaces), or `None`, also for a number outside `I64`.
+/// The integer in decimal text: an optional `+` or `-` and one or more digits, and
+/// nothing else, or `None`, also for a number outside `I64`. `int_of_bytes` reads no `+`.
 extern function int_of_text(value: Text) -> Option<I64>
 
 /// The number in decimal or exponent text, or `None`.
@@ -432,8 +432,8 @@ extern function bytes_upper_ascii(bytes: Bytes) -> Bytes
 extern function bytes_equal_ignore_ascii_case(a: Bytes, b: Bytes) -> Bool
 
 /// The decimal integer the bytes write: an optional `-` and one or more digits, and
-/// nothing else, as `int_of_text` reads it. `None` for other bytes and for a number
-/// outside `I64`.
+/// nothing else, so no `+`, unlike `int_of_text`. `None` for other bytes and for a
+/// number outside `I64`.
 extern function int_of_bytes(bytes: Bytes) -> Option<I64>
 
 /// Each `%` and two hex digits, in either case, as the byte they write, and every other

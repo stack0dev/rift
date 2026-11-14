@@ -1074,9 +1074,11 @@ extern function text_of_f64_fixed(value: F64, decimals: I64) -> Text
 extern function int_of_f64(value: F64) -> I64
 ```
 
-- `int_of_text` and `int_of_bytes` accept an optional `-` and one or more decimal
-  digits, and nothing else: no `+`, no spaces. They return `None` for anything else and
-  for a number outside `I64`, however many digits it has: `int_of_text("+1")` is `None`.
+- `int_of_text` accepts an optional `+` or `-` and decimal digits, and nothing else.
+  `int_of_bytes` accepts an optional `-` and decimal digits: no `+`, as in an HTTP
+  header or a query, so `int_of_bytes(b"+1")` is `None` and `int_of_text("+1")` is
+  `Some(1)`. Both return `None` for anything else and for a number outside `I64`,
+  however many digits it has.
 - `f64_of_text` accepts decimal and exponent notation (`1e3`), and `inf`, `infinity`,
   and `NaN` in any case.
 - `text_of_f64` returns the fewest digits that `f64_of_text` reads back as the same
@@ -1268,8 +1270,7 @@ function header(size: U32) -> Bytes {
 - `bytes_lower_ascii` and `bytes_upper_ascii` change only `A` to `Z` and `a` to `z`, in
   place when nothing else refers to the bytes. `bytes_equal_ignore_ascii_case` compares
   that way.
-- `int_of_bytes(b"-12")` is `Some(-12)`; it reads as `int_of_text` does (see the
-  numbers above).
+- `int_of_bytes(b"-12")` is `Some(-12)`; it reads no `+` (see `int_of_text`).
 - `percent_decode(b"a%20b")` is `Some(b"a b")`: each `%` and two hex digits in either
   case is one byte, and every other byte, `+` too, stays. A `%` without two hex digits
   after it gives `None`. `percent_encode` keeps ASCII letters, digits, and `-._~`, and

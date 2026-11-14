@@ -680,7 +680,7 @@ fn the_search_trim_case_number_and_percent_functions_of_plan_092_agree_in_every_
     let src = format!("{}\n{SHOW_OPTIONS}", main_of(body));
     assert_eq!(
         prints(&src),
-        "19 - 4 -\n3 10 - 22\nyesyesno\n[a][][b][][x][y][xy]\n[a b][][a-b]\ncontent-length \u{c9} KEEP-ALIVE\nyesno\n42 -9223372036854775808 - - - - - -\n- -12\n[a b//] - - - [plain]\na%20b%2F~%00%FF \né-A Ä-b yesno\n"
+        "19 - 4 -\n3 10 - 22\nyesyesno\n[a][][b][][x][y][xy]\n[a b][][a-b]\ncontent-length \u{c9} KEEP-ALIVE\nyesno\n42 -9223372036854775808 - - - - - -\n1 -12\n[a b//] - - - [plain]\na%20b%2F~%00%FF \né-A Ä-b yesno\n"
     );
 }
 
@@ -757,8 +757,9 @@ law int_of_bytes_reads_every_number_text_of_int_writes(n: I64) {
   return int_of_bytes(bytes_of_text(text_of_int(n))) == Some(n) && int_of_text(text_of_int(n)) == Some(n)
 }
 
-law int_of_bytes_and_int_of_text_agree(t: Text) {
-  return int_of_bytes(bytes_of_text(t)) == int_of_text(t)
+law int_of_bytes_and_int_of_text_agree_but_for_a_plus(t: Text) {
+  const same = int_of_bytes(bytes_of_text(t)) == int_of_text(t)
+  return same || (text_starts_with(t, "+") && int_of_bytes(bytes_of_text(t)) == None)
 }
 
 law the_parts_of_a_split_joined_by_the_separator_are_the_bytes(b: Bytes, s: Bytes)
