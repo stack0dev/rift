@@ -481,8 +481,25 @@ use channels, each task makes the same effects in the same order, gets the same 
 and ends with the same value or the same error as on one thread, and the program counts
 the same steps. Only the order of effects between tasks can differ: the output of tasks
 that print can come in another order. With channels, which task gets a value can also
-depend on how the threads ran. Effects run one at a time. A trace records the order of
-the run, and a replay of it writes the output in that order.
+depend on how the threads ran. A trace records the order of the run, and a replay of it
+writes the output in that order.
+
+Slow effects overlap. `read_line`, `process_run`, `process_run_in`, and the `fs` effects
+may wait for the world. While one waits, its task leaves its thread, and the other tasks
+run and make effects, slow ones too. With more than one thread this holds from the first
+`spawn`; with `--tasks 1`, from the first time a task waits (in a channel operation, or
+for a task that waits). Before that nothing else could run, so a program that never
+spawns makes each effect on its own thread. The other effects (`print`, `eprint`,
+`set_exit_status`, `program_args`, `env_get`) never wait, and run one at a time. The
+order in which slow effects end is the world's. What stays fixed: each task makes its
+own effects in its order, and a task whose effect ended goes to the end of the queue of
+ready tasks. With `--tasks 1` and no slow effect in flight, the run keeps the one order
+above.
+
+When the run stops (the step limit, a panic, a replay that diverged) while slow effects
+wait, it does not wait for them. A process that `process_run` started is killed. Any
+other call goes on and its result is dropped: a `read_line` that waits keeps waiting on
+a thread of its own after the run ended, and drops the line it then reads.
 
 A run-time error in a task does not stop the program. The `wait` for the task stops it
 with that error (see "Run-time errors"). The error of a task that is never waited is
@@ -601,7 +618,9 @@ go on; the task that made it ready goes on running. When `main` returns, the thr
 the queues in the same way until no task is left.
 
 When every task waits and none can go on, the program stops with the run-time error
-`every task is waiting`, also when `main` returned and tasks still wait. The error lists
+`every task is waiting`, also when `main` returned and tasks still wait. A task in a slow
+effect (see "Tasks") does not wait in this sense: the run goes on until the effect ends.
+The error lists
 each waiting task by its id, with what it waits for (`send`, `receive`, or `wait`) and
 its call stack, which ends with the lines of its spawns:
 
@@ -1248,6 +1267,11 @@ operation that the trace does not have next for its task, or has with another ch
 operation, or number, is a divergence, as for an effect. A trace of a run that stopped
 because every task waited has `"waiting":true`; replay of any other trace in which every
 task waits diverges.
+The line of a slow effect is written when the effect ends, so the lines of tasks whose
+effects overlapped are in the order the effects ended. A replay performs no effect, and
+each returns at once. Tasks pass values to each other only through channels and `wait`,
+whose order the trace fixes, so a replay on any number of threads writes the recorded
+output without the order in which the effects ended.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
 

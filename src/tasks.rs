@@ -67,6 +67,13 @@
 //!   run have stopped, not at once.
 //! - On one thread the order is as before: the one queue, first in first out, then the
 //!   oldest job; no thread steals or spins, and a run that never waits uses none of this.
+//!
+//! Slow effects (plan 085, `crate::host::SLOW`): the host begins and ends each effect
+//! under its lock, and a slow one waits for the world without it. Once the run overlaps
+//! (`Run::overlaps`), a task on a stack run that makes one is suspended while a thread for
+//! blocking calls (`crate::blocking`) performs it (`Flight`); the end makes the task ready
+//! at the end of a queue, as a channel operation does. A flight counts as work in
+//! `running`, so the run never settles while one is in flight, and a stop abandons each.
 
 use std::any::Any;
 use std::collections::VecDeque;
