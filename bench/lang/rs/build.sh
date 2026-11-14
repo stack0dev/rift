@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the twelve Rust programs (the ten of run.rift, and tasks and tree) twice
+# Builds the thirteen Rust programs (the ten of run.rift, tasks, tree, and hash) twice
 # into target/langbench-rs/: NAME with
 # -C opt-level=3 -C target-cpu=native, and NAME-checked with integer overflow
 # checks on as well. Run from the repository root.

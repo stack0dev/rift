@@ -89,6 +89,37 @@ for p in a b c; do for n in 1 2 8 28; do GOMAXPROCS=$n /usr/bin/time -l target/l
 
 `run.rift` does not run this program.
 
+## Hashing
+
+One program measures `Bytes` and the bit operators, in Rift (`rift/hash.rift`), Go
+(`go/hash/main.go`), Rust (`rs/hash.rs`), Python (`py/hash.py`), and Node
+(`js/hash.js`), with the same algorithm and sizes. Each builds a 16 MB buffer one byte at
+a time (byte `i` is the low 8 bits of `i * 31 + (i >> 8)`), then hashes it. SHA-256 is
+written out with shifts in every language, not taken from a library, since Go's
+`crypto/sha256` uses the hardware's SHA instructions. The first argument names the part:
+
+- `build`: only the buffer. Prints `build 16777216`.
+- `fnv`: the buffer, then FNV-1a 64. Prints `fnv 70ae89e197322325`.
+- `sha`: the buffer, then SHA-256. Prints
+  `sha 42d0f11043681c9109fdf8c8880470bbb7fdc00f450184b6f3161cb82c466c06`.
+- `write PATH` (Rift only): writes the buffer to a file, so that `shasum -a 256 PATH`
+  can check the digest.
+
+The time of a hash is the time of its part less the time of `build`.
+
+```
+cargo build --release
+(cd bench/lang/go && go build -o ../../../target/langbench-go-hash ./hash)
+sh bench/lang/rs/build.sh
+for p in build fnv sha; do
+  /usr/bin/time target/release/rift run bench/lang/rift/hash.rift -- $p
+  /usr/bin/time target/langbench-go-hash $p
+  /usr/bin/time target/langbench-rs/hash $p
+done
+```
+
+`run.rift` does not run this program.
+
 ## Rust
 
 `bench/lang/rs/` has the same ten programs in Rust, one file per program, built with
@@ -100,7 +131,7 @@ parser, because the Rust standard library has none.
 sh bench/lang/rs/build.sh
 ```
 
-This builds twenty-four binaries (the ten programs, and `tasks` and `tree`) into
+This builds twenty-six binaries (the ten programs, `tasks`, `tree`, and `hash`) into
 `target/langbench-rs/`: `NAME` with
 `-C opt-level=3 -C target-cpu=native`, and `NAME-checked` with
 `-C overflow-checks=on` as well. Rust always checks list indexes, so `NAME-checked`
