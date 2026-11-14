@@ -2543,11 +2543,13 @@ fn run_alone(
 /// stack, for the run's error.
 /// Whether the call of `entry` ended well: it returned, and, when it returns a `Result`,
 /// returned `Ok`. A run-time error or a returned `Err` is the run's error even when the
-/// run then stops tasks that wait on the network (`Run::entry_returned`).
+/// run then stops tasks that wait on the network (`Run::entry_returned`). An entry that
+/// is a line of an example or a law has an id past the definitions and returns no
+/// `Result`.
 fn ended_well(ws: &Workspace, entry: SymbolId, result: &Result<Value, Trap>) -> bool {
     let returns_result = matches!(
-        &ws.ifaces[entry as usize],
-        Some(Iface::Function(sig)) if matches!(sig.ret, Ty::Result(..))
+        ws.ifaces.get(entry as usize),
+        Some(Some(Iface::Function(sig))) if matches!(sig.ret, Ty::Result(..))
     );
     match result {
         Err(_) => false,
