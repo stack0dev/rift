@@ -23,8 +23,12 @@ prints. For each server it prints:
   requests per second, and the 50th, 99th, and 99.9th percentile of the time from a
   request's write to the end of its answer.
 - The resident memory of the server (`ps -o rss=`, in KB) while `load idle ADDRESS
-  10000` holds 10,000 connections that send nothing. It needs 10,000 descriptors in each
-  process; `run.sh` sets `ulimit -n 20000`.
+  900` holds 900 connections that send nothing (`IDLE` sets another number, up to 900).
+  `run.sh` refuses more: each idle connection is a task of the Rift server that waits,
+  and each task that waits has a mapping of 16 MB of its own until plan 090 takes it
+  away. 10,000 waiting tasks made the kernel of macOS panic on 2026-11-15
+  (`cpt_mapcnt_inc: refcnt overflow`). Do not start the Rift server by hand with more
+  idle connections than that either.
 
 `load run ADDRESS CONNECTIONS SECONDS PATH` sends `GET PATH` instead, reads each answer
 by its `Content-Length`, and stops at an answer whose status is not 200.

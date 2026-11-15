@@ -1,11 +1,18 @@
 #!/bin/sh
 # Runs the network benchmark: requests per second and latency of the Rift and the Go
-# server on 64 connections for 10 seconds, and the resident memory of each with 10,000
-# idle connections. Every address is 127.0.0.1 with port 0: each server prints the port
+# server on 64 connections for 10 seconds, and the resident memory of each with 900
+# idle connections (IDLE; no more than 900, see below). Every address is 127.0.0.1 with port 0: each server prints the port
 # it got. Run from the repository's root after the builds of README.md.
 
 threads=${THREADS:-8}
-idle=${IDLE:-10000}
+idle=${IDLE:-900}
+# Each idle connection is a task of the Rift server that waits, and each task that
+# waits has a mapping of 16 MB of its own until plan 090 takes it away: 10,000 waiting
+# tasks made the kernel of macOS panic on 2026-11-15.
+if [ "$idle" -gt 900 ]; then
+  echo "run.sh: no more than 900 idle connections until plan 090: each is a waiting task of the Rift server with a 16 MB mapping of its own, and 10,000 of them made the kernel of macOS panic" >&2
+  exit 1
+fi
 out=$(mktemp -d)
 trap 'kill $server 2>/dev/null; rm -f "$out"/*; rmdir "$out"' EXIT
 
