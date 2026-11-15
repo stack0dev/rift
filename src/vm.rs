@@ -1070,6 +1070,7 @@ pub(crate) const BUILTINS: &[Row] = {
         compiler("send", &[R, T], UNIT),
         compiler("receive", &[R], VALUE),
         compiler("close", &[R], UNIT),
+        host("receive_within", &[T, I], VALUE),
         host("net_listen", &[T], VALUE),
         host("net_listener_address", &[T], VALUE),
         host("net_accept", &[T], VALUE),
@@ -1079,6 +1080,10 @@ pub(crate) const BUILTINS: &[Row] = {
         host("net_peer_address", &[T], VALUE),
         host("net_close", &[T], UNIT),
         host("net_close_listener", &[T], UNIT),
+        host("net_read_within", &[T, I, I], VALUE),
+        host("net_accept_within", &[T, I], VALUE),
+        host("net_connect_within", &[T, I], VALUE),
+        host("net_write_within", &[T, T, I], VALUE),
     ]
 };
 

@@ -547,6 +547,17 @@ extern function receive<T>(channel: Channel<T>) -> Option<T>
 /// stops the program.
 extern function close<T>(channel: Channel<T>) -> Unit
 
+/// `receive` that waits at most `ms` milliseconds: `Ok` with what `receive` gives, or
+/// `Err(timed_out())` when no value came and the channel was not closed in that time.
+/// With `ms` of 0 or less it does not wait.
+extern function receive_within<T>(channel: Channel<T>, ms: I64) -> Result<Option<T>, Text>
+effects { clock }
+
+/// The text in the `Err` of a call with a time limit whose time ended first.
+function timed_out() -> Text {
+  return "timed out"
+}
+
 /// The result of `f` for each element, in order.
 function list_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<U>
 effects { ..f }
@@ -739,3 +750,24 @@ effects { net }
 /// Close a listener. A second close does nothing.
 extern function net_close_listener(listener: Listener) -> Unit
 effects { net }
+
+/// `net_read` that waits at most `ms` milliseconds: `Err(timed_out())` when no byte came
+/// and the stream did not end in that time. With `ms` of 0 or less it does not wait.
+extern function net_read_within(conn: Conn, max: I64, ms: I64) -> Result<Bytes, Text>
+effects { net, clock }
+
+/// `net_accept` that waits at most `ms` milliseconds: `Err(timed_out())` when no
+/// connection came in that time. With `ms` of 0 or less it does not wait.
+extern function net_accept_within(listener: Listener, ms: I64) -> Result<Conn, Text>
+effects { net, clock }
+
+/// `net_connect` that waits at most `ms` milliseconds for the connection, the search for
+/// a name included: `Err(timed_out())` when it was not made in that time.
+extern function net_connect_within(address: Text, ms: I64) -> Result<Conn, Text>
+effects { net, clock }
+
+/// `net_write` that waits at most `ms` milliseconds until all of `data` is written:
+/// `Err(timed_out())` when it was not, and then a part of `data` may have been written,
+/// so close the connection.
+extern function net_write_within(conn: Conn, data: Bytes, ms: I64) -> Result<Unit, Text>
+effects { net, clock }

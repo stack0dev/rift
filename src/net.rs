@@ -41,7 +41,7 @@ use crate::value::Bytes;
 
 /// The prelude's functions of the `net` effect, which the run performs itself when its
 /// host takes live sockets (`host::Sockets::Live`).
-pub const FUNCTIONS: [&str; 9] = [
+pub const FUNCTIONS: [&str; 13] = [
     "net_listen",
     "net_listener_address",
     "net_accept",
@@ -51,7 +51,15 @@ pub const FUNCTIONS: [&str; 9] = [
     "net_peer_address",
     "net_close",
     "net_close_listener",
+    "net_read_within",
+    "net_accept_within",
+    "net_connect_within",
+    "net_write_within",
 ];
+
+/// What a call with a time limit returns in `Err` when the time ended first: the text
+/// of the prelude's `timed_out()`.
+pub const TIMED_OUT: &str = "timed out";
 
 /// Whether `name` is a function of the `net` effect.
 pub fn is_net(name: &str) -> bool {
@@ -71,9 +79,10 @@ pub fn waits(name: &str) -> crate::vm::Waits {
 /// The most bytes one `net_read` reads, whatever its `max`.
 pub const MOST_READ: usize = 64 << 10;
 
-/// The error of a `net_read` whose `max` is below 1, which stops the program.
-pub fn bad_max(max: i64) -> String {
-    format!("`net_read` needs a `max` of at least 1, but got {max}")
+/// The error of a `net_read` or a `net_read_within` (`name`) whose `max` is below 1,
+/// which stops the program.
+pub fn bad_max(name: &str, max: i64) -> String {
+    format!("`{name}` needs a `max` of at least 1, but got {max}")
 }
 
 /// The id of a socket: the task that made it, and how many sockets that task made before
@@ -186,6 +195,17 @@ impl RunRef {
 }
 
 impl Parked {
+    /// Notes in the task's stack run that the time of its wait ended, before `wake`.
+    ///
+    /// # Safety
+    ///
+    /// As for `wake`.
+    unsafe fn timed_out(&self) {
+        // SAFETY: as the caller guarantees: this thread took the task out of the socket
+        // under its lock, so it holds the task's stack run until it wakes it.
+        unsafe { self.run.note_timed_out() };
+    }
+
     /// Puts the parked task on its thread's queue (`Run::deliver_socket`).
     ///
     /// # Safety
@@ -339,6 +359,30 @@ impl PartialEq for Socket {
 /// takes the lock (`resumed`) before it goes on. Each parked task is taken out of the
 /// socket exactly once, by the event that wakes it, under the lock.
 ///
+/// A wait with a time limit (plan 094) has a timer of the poller, set before the task
+/// is suspended, whose target is the socket with the direction and the ticket of the
+/// operation (`expired`). The time is one more event, under the same lock, so of the
+/// time and any other event one takes the parked task out, and the other finds it gone:
+///
+/// | waits for | park, timer gone | time (`expired`)                  | any other event after the time |
+/// |-----------|------------------|-----------------------------------|--------------------------------|
+/// | Ready(t)  | wake             | parked: out of `ready`, timed out, wake; not parked: nothing | finds no task parked |
+/// | Turn(k)   | wake             | in `turns`: out of it, timed out, wake; not there: nothing   | finds no `k` in `turns` |
+///
+/// "Timer gone" at the park: the timer is no longer in the poller's table (`is_set`),
+/// because its time came, or a stop ended it, before the task was parked; `expired`
+/// found nothing to take out then, so the park does not link the task. A task woken as
+/// timed out (`Parked::timed_out`) returns `Err("timed out")`; it held no turn when it
+/// waited for one, and gives up the direction when it held it, which hands the turn on
+/// (`release`). The descriptor is not touched, so bytes that come later are there for
+/// the next read. A task woken by another event tries its operation again, and when it
+/// would wait again it looks at the clock first: one deadline covers the whole call.
+/// The timer of a wait that another event ended is taken out by the resumed task
+/// (`poller::cancel`), without this lock. When the poller took the timer out at the same
+/// moment, `expired` comes after the task went on: it finds the ticket in no list, or,
+/// when the same operation waits again, ends that wait, whose deadline is the same and
+/// has passed. A wait without a time limit sets no timer and reads none of this.
+///
 /// Why the poller, or a thread that closes or releases, never reaches a run that is
 /// gone: it reads a parked task's run (`RunRef`) only while it holds the lock and takes
 /// the task out of the socket. While a task is parked, its stack run lives and waits, so
@@ -427,11 +471,22 @@ impl Socket {
     }
 
     /// Parks `parked`, a task suspended while it waited for `waiting` on direction `dir`
-    /// (the table on `Socket`). `Err` with it when it can go on at once: the caller puts
-    /// it on a queue.
-    pub fn park(&self, dir: Dir, waiting: SocketWait, parked: Parked) -> Result<(), Parked> {
+    /// (the table on `Socket`), with the timer `timer` when its wait has a time limit.
+    /// `Err` with it when it can go on at once: the caller puts it on a queue.
+    pub fn park(
+        &self,
+        dir: Dir,
+        waiting: SocketWait,
+        parked: Parked,
+        timer: Option<crate::poller::TimerId>,
+    ) -> Result<(), Parked> {
         let mut s = lock(&self.0.state);
         if s.closed || s.broken.is_some() {
+            return Err(parked);
+        }
+        // The time came, or a stop ended the timer, before this park: nothing would
+        // wake the task for it.
+        if timer.is_some_and(|t| !crate::poller::is_set(t)) {
             return Err(parked);
         }
         match waiting {
@@ -487,13 +542,15 @@ impl Socket {
         if let Some(e) = &s.broken {
             return (Resumed::Broken(e.clone()), owned);
         }
-        debug_assert!(owned, "a resumed task holds its turn");
+        // A task that does not hold its turn here waited for it with a time limit, and
+        // the time ended.
         (Resumed::Go(side.ticks), owned)
     }
 
     /// Waits on this thread, which has no stack run to suspend, until operation `ticket`
-    /// holds direction `dir` or the socket is closed: `true` when it holds it.
-    pub fn wait_turn(&self, dir: Dir, ticket: u64) -> bool {
+    /// holds direction `dir`, the socket is closed, or the clock of the timers is at
+    /// `deadline`: `true` when it holds it.
+    pub fn wait_turn(&self, dir: Dir, ticket: u64, deadline: Option<u64>) -> bool {
         let mut s = lock(&self.0.state);
         s.blocked += 1;
         let got = loop {
@@ -505,10 +562,27 @@ impl Socket {
                 side.owner = Some(ticket);
                 break true;
             }
-            s = (self.0.turn.wait(s)).unwrap_or_else(PoisonError::into_inner);
+            s = match deadline {
+                None => (self.0.turn.wait(s)).unwrap_or_else(PoisonError::into_inner),
+                Some(at) => {
+                    let now = crate::poller::now();
+                    if now >= at {
+                        break false;
+                    }
+                    let left = std::time::Duration::from_nanos(at - now);
+                    (self.0.turn.wait_timeout(s, left))
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
         };
         s.blocked -= 1;
         got
+    }
+
+    /// The socket as the target of a timer of the poller (`expired`).
+    pub fn expires(&self) -> Arc<dyn crate::poller::Expires> {
+        self.0.clone()
     }
 
     /// Operation `ticket` gives up direction `dir`: the first task that waits its turn
@@ -645,6 +719,29 @@ impl crate::poller::Watched for SocketData {
     }
 }
 
+impl crate::poller::Expires for SocketData {
+    /// The time of a wait of operation `ticket` in direction `dir` ended (the table on
+    /// `Socket`): a task parked for it is taken out and woken as timed out.
+    fn expired(&self, _: crate::poller::TimerId, dir: usize, ticket: u64) {
+        let mut s = lock(&self.state);
+        let side = &mut s.sides[dir];
+        let parked = match side.owner == Some(ticket) {
+            true => side.ready.take(),
+            false => {
+                let at = side.turns.iter().position(|&(t, _)| t == ticket);
+                at.and_then(|i| side.turns.remove(i)).map(|(_, p)| p)
+            }
+        };
+        if let Some(parked) = parked {
+            // SAFETY: this thread holds the lock and took the task out of the socket.
+            unsafe {
+                parked.timed_out();
+                parked.wake();
+            }
+        }
+    }
+}
+
 impl Drop for SocketData {
     /// The last value that referred to the socket is gone: it is closed, and no task uses
     /// it.
@@ -670,8 +767,9 @@ fn close_fd(fd: i32) {
 }
 
 /// Waits on this thread until descriptor `fd` may go on in direction `dir`, or is at its
-/// end: for a task that has no stack run to suspend, or when nothing else could run.
-pub fn wait_fd(fd: i32, dir: Dir) {
+/// end, or, with `deadline`, until the clock of the timers is there: for a task that has
+/// no stack run to suspend, or when nothing else could run.
+pub fn wait_fd(fd: i32, dir: Dir, deadline: Option<u64>) {
     let events = match dir {
         Dir::Read => libc::POLLIN,
         Dir::Write => libc::POLLOUT,
@@ -681,9 +779,15 @@ pub fn wait_fd(fd: i32, dir: Dir) {
         events,
         revents: 0,
     };
+    // The time left in milliseconds, rounded up, so the wait does not end early; a
+    // longer one than `poll` takes is waited for in parts by the caller's loop.
+    let ms = deadline.map_or(-1, |at| {
+        let left = at.saturating_sub(crate::poller::now()).div_ceil(1_000_000);
+        left.min(i32::MAX as u64) as i32
+    });
     // SAFETY: `p` is one `pollfd`, as the count says. An interrupted wait returns, and
     // the caller tries its operation again.
-    unsafe { libc::poll(&mut p, 1, -1) };
+    unsafe { libc::poll(&mut p, 1, ms) };
 }
 
 /// The system's message for the last error, without the trailing `(os error N)`.

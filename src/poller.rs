@@ -252,7 +252,10 @@ pub trait Expires: Send + Sync {
     /// The time of a timer set with `a` and `b` came, or a stop of its run ended it
     /// (`expire_owned`). The timer is out of the table. Called once for a timer, on the
     /// poller thread or the thread that stops the run, with no lock of this module held.
-    fn expired(&self, a: usize, b: u64);
+    /// `id` is the timer's own, which a target that parks a task for a timer compares
+    /// with the one the task waits for: a timer that was taken out as the task went on
+    /// must not end a later wait of the same task.
+    fn expired(&self, id: TimerId, a: usize, b: u64);
 }
 
 /// A timer in the table: its slot, and its number among all timers ever set, so the id
@@ -285,6 +288,7 @@ struct TimerSlot {
 
 /// A timer taken out of the table, to tell its target.
 struct Taken {
+    id: TimerId,
     target: Arc<dyn Expires>,
     a: usize,
     b: u64,
@@ -293,7 +297,7 @@ struct Taken {
 impl Taken {
     fn tell(self) {
         let told = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.target.expired(self.a, self.b)
+            self.target.expired(self.id, self.a, self.b)
         }));
         if told.is_err() {
             PANICS.fetch_add(1, Ordering::Relaxed);
@@ -424,6 +428,10 @@ impl Timers {
             .take()
             .expect("a timer of the heap has a target");
         let taken = Taken {
+            id: TimerId {
+                slot: due.slot,
+                seq: slot.seq,
+            },
             target,
             a: slot.a,
             b: slot.b,
@@ -439,7 +447,7 @@ impl Timers {
 }
 
 /// Sets a timer for `at` on the clock of `now`, for the run `owner` (a number that names
-/// it, for `expire_owned`): when the time comes, `target.expired(a, b)` is called once,
+/// it, for `expire_owned`): when the time comes, `target.expired(id, a, b)` is called once,
 /// unless `cancel` took the timer out first. Starts the poller thread unless it runs.
 pub fn set(
     at: u64,
@@ -487,6 +495,12 @@ pub fn is_set(id: TimerId) -> bool {
 /// How many timers are set, for tests.
 pub fn timers_set() -> usize {
     timers().heap.len()
+}
+
+/// How many slots the table of timers holds, set or free, for tests: the memory of the
+/// table.
+pub fn timer_slots() -> usize {
+    timers().slots.len()
 }
 
 /// How many timers this process ever set, for tests: a replay sets none.
@@ -792,7 +806,7 @@ mod tests {
     }
 
     impl Expires for Told {
-        fn expired(&self, a: usize, b: u64) {
+        fn expired(&self, _: TimerId, a: usize, b: u64) {
             self.got.lock().unwrap().push((a, b));
             self.last.store(now(), Ordering::SeqCst);
             self.count.fetch_add(1, Ordering::SeqCst);

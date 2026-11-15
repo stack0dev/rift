@@ -92,12 +92,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use crate::blocking;
 use crate::channel::{self, Attempt, Channel, ChannelId, Kind, Op, Turn, Woken};
 use crate::check::SymbolId;
-use crate::host::{Begun, Cancel, Host, Perform, Slow, Sockets};
+use crate::host::{Begun, Cancel, Host, Perform, Slow, Sockets, TimedReceive};
 use crate::lock::Lock;
 use crate::native::{Stack, switch};
 use crate::net::{self, Dir, Io, Socket, SocketId, SocketWait, WeakSocket};
 use crate::observe::Seen;
-use crate::poller::{self, Expires};
+use crate::poller::{self, Expires, TimerId};
 use crate::span::Span;
 use crate::tir::run::View;
 use crate::value::{Outcome, Task, Value, WaitNode};
@@ -401,6 +401,10 @@ pub const NO_STACK: &str = "the system gave no stack for a task that waits";
 /// performs too (`Here::sleep`).
 pub const SLEEP_MS: &str = "sleep_ms";
 
+/// The prelude's `receive_within`, which the run performs itself, with the channel
+/// (`Here::receive_within`).
+pub const RECEIVE_WITHIN: &str = "receive_within";
+
 /// The error of the operation each waiting task is in when every task waits.
 pub const EVERY_TASK_WAITS: &str = "every task is waiting";
 
@@ -530,6 +534,10 @@ pub struct StackRun {
     back: u64,
     /// What it waits for while it is suspended.
     waits: Option<Wait>,
+    /// The time of its wait ended: set by the thread that took it out of the socket or
+    /// the channel it was parked in for that (`RunPtr::note_timed_out`), and read and
+    /// cleared by its task once resumed (`Leave::take_timed_out`).
+    timed_out: bool,
     /// Its index in `Pool::live`, from its start until it finishes.
     live_at: Option<usize>,
     /// The thread of the pool that runs it, or ran it last (`Run::resume`): the queue
@@ -562,6 +570,9 @@ enum Wait {
         chan: Channel,
         kind: Kind,
         turn: Turn,
+        /// The timer of a `receive_within`: the stack run counts in `Run::running` as
+        /// `SOCKET` then (`Here::receive_within`).
+        timer: Option<TimerId>,
     },
     /// A slow effect to end: the stack run is in the flight (`Flight::park`).
     Effect(Arc<Flight>),
@@ -574,6 +585,8 @@ enum Wait {
         socket: Socket,
         dir: Dir,
         waiting: SocketWait,
+        /// The timer of a wait with a time limit.
+        timer: Option<TimerId>,
     },
     /// Nothing: the task gave up its thread (`sleep_ms` of 0 or less), and its stack run
     /// goes to the end of the thread's queue at once (`Run::park`).
@@ -660,6 +673,12 @@ pub const TRACE_ENDED: &str = "the trace ended while tasks waited on the network
 /// the stop comes first (`poller::expire_owned`, after `abandon`), where "call ends" is
 /// written above. A timer tells its target once, as a call ends once. A sleep counts in
 /// `running` as `SOCKET`, not as work.
+///
+/// A call with a time limit (the search for a name in `net_connect_within`,
+/// `Here::addresses`) has both a call and a timer. The one that comes first ends the
+/// flight, by the row of its state; the other then finds `Ended`, `Taken`, or
+/// `Abandoned`, and its end is dropped (`end`). The timer ends the flight with `Unit`,
+/// which no call returns.
 pub struct Flight {
     /// The flight of a `sleep_ms`: it counts as a task that waits for a time.
     sleeps: bool,
@@ -719,8 +738,11 @@ impl Flight {
                 drop(s);
                 drop(ended);
             }
-            FlightState::Ended(_) | FlightState::Taken => {
-                unreachable!("only the call of a flight ends it")
+            // The call and the timer of a call with a time limit: the first ended it.
+            first @ (FlightState::Ended(_) | FlightState::Taken) => {
+                *s = first;
+                drop(s);
+                drop(ended);
             }
         }
     }
@@ -781,8 +803,9 @@ impl Flight {
 }
 
 impl Expires for Flight {
-    /// The time of a sleep came: the sleep ends.
-    fn expired(&self, _: usize, _: u64) {
+    /// The time of a sleep came: the sleep ends. Or the time of a call with a time limit
+    /// ended: the flight ends with `Unit`, unless the call ended first.
+    fn expired(&self, _: TimerId, _: usize, _: u64) {
         self.end(Ok(Ok(Value::Unit)));
     }
 }
@@ -839,6 +862,56 @@ pub struct RunPtr(NonNull<StackRun>);
 // stack hold nothing tied to a thread across a `switch` (see `Leave::suspend`).
 unsafe impl Send for RunPtr {}
 
+impl RunPtr {
+    /// Notes that the time of the wait of this stack run ended (`StackRun::timed_out`).
+    ///
+    /// # Safety
+    ///
+    /// The caller took the stack run out of the socket or the channel it was parked in,
+    /// under that lock, and has not put it on a queue: it holds it alone.
+    pub(crate) unsafe fn note_timed_out(&self) {
+        // SAFETY: as the caller guarantees.
+        unsafe { (*self.0.as_ptr()).timed_out = true };
+    }
+}
+
+/// Whether the stack run of `node` waits in a `receive_within` whose timer is `timer`.
+/// A timer that the poller took out as its task went on (a send came first) is told
+/// after the task may wait again in the same channel, in a `receive` or in a later
+/// `receive_within`: that wait is not this timer's.
+///
+/// # Safety
+///
+/// The caller holds the lock of a channel and found `node` in one of its lists under
+/// it: the stack run is parked there, and what it waits for does not change meanwhile.
+pub(crate) unsafe fn waits_with(node: *mut WaitNode, timer: TimerId) -> bool {
+    // SAFETY: as the caller guarantees; the node is the first field of its stack run.
+    let waits = unsafe { (*node.cast::<StackRun>()).waits.as_ref() };
+    matches!(waits, Some(Wait::Channel { timer: Some(t), .. }) if *t == timer)
+}
+
+/// Wakes the stack run of `node`, which waited in a `receive_within` whose time ended:
+/// notes that (`StackRun::timed_out`) and puts it on the queue of the thread that ran it
+/// last, where its count in `running` becomes the queue's (`Run::deliver_socket`).
+///
+/// # Safety
+///
+/// The caller holds the lock of the channel the stack run was parked in and took `node`
+/// out of the channel's list under it; `run` is the address of the stack run's run, which
+/// lives: its task waits, and takes the channel's lock before it goes on
+/// (`Here::receive_within`), as for a task parked in a socket (`net::Socket::park`).
+pub(crate) unsafe fn wake_timed_out(node: *mut WaitNode, run: usize) {
+    let stack_run = node.cast::<StackRun>();
+    // SAFETY: as the caller guarantees: this thread holds the stack run, whose node is
+    // its first field, and its run lives.
+    unsafe {
+        (*stack_run).timed_out = true;
+        let at = (*stack_run).thread;
+        let run = &*(run as *const Run<'static>);
+        run.deliver_socket(at, RunPtr(NonNull::new_unchecked(stack_run)));
+    }
+}
+
 /// The stack run a task runs on, as its `Here` holds it, to suspend it in a `wait`.
 #[derive(Clone, Copy)]
 pub struct Leave(NonNull<StackRun>);
@@ -885,6 +958,7 @@ impl StackRun {
             sp: 0,
             back: 0,
             waits: None,
+            timed_out: false,
             live_at: None,
             thread: 0,
             handoff: None,
@@ -917,6 +991,7 @@ impl StackRun {
             sp: 0,
             back: 0,
             waits: None,
+            timed_out: false,
             live_at: None,
             thread: 0,
             handoff: None,
@@ -982,6 +1057,13 @@ impl Leave {
     pub fn thread(self) -> usize {
         // SAFETY: the task that runs on the stack run holds it.
         unsafe { (*self.0.as_ptr()).thread }
+    }
+
+    /// Whether the time of the wait this stack run was resumed from ended
+    /// (`StackRun::timed_out`), which this clears.
+    fn take_timed_out(self) -> bool {
+        // SAFETY: the task that runs on the stack run holds it.
+        unsafe { std::mem::take(&mut (*self.0.as_ptr()).timed_out) }
     }
 
     /// Whether a thread resumed this stack run: false only for a home run that never
@@ -2005,7 +2087,13 @@ impl<'h> Run<'h> {
                 ref chan,
                 kind,
                 turn,
-            } => unsafe { chan.park(r.cast(), kind, turn) },
+                timer,
+            } => unsafe {
+                match timer {
+                    None => chan.park(r.cast(), kind, turn),
+                    Some(timer) => chan.park_timed(r.cast(), timer),
+                }
+            },
             Wait::Effect(flight) => {
                 let flight = Arc::clone(flight);
                 if let Err(run) = flight.park(run, me) {
@@ -2022,13 +2110,14 @@ impl<'h> Run<'h> {
                 socket,
                 dir,
                 waiting,
+                timer,
             } => {
                 let parked = net::Parked {
                     run,
                     at: me,
                     owner: net::RunRef::of(self),
                 };
-                if let Err(p) = socket.clone().park(*dir, *waiting, parked) {
+                if let Err(p) = socket.clone().park(*dir, *waiting, parked, *timer) {
                     // The socket waiter's count goes to the queue.
                     self.deliver_socket(p.at, p.run);
                 }
@@ -2929,6 +3018,19 @@ impl Here<'_, '_> {
         perform: Perform,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Option<Result<Value, String>>, Perform> {
+        self.in_flight_until(leave, perform, None, unused)
+    }
+
+    /// `in_flight`, for a call with a time limit: when the clock of the timers is at
+    /// `deadline` before the call ended, the flight ends with `Unit` and the call's own
+    /// end is dropped (`Flight`).
+    fn in_flight_until(
+        &mut self,
+        leave: Leave,
+        perform: Perform,
+        deadline: Option<u64>,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Option<Result<Value, String>>, Perform> {
         // On one thread the home run's first wait starts the scheduler, which needs a
         // stack: without one the call runs here.
         let Ok(scheduler) = self.scheduler_for(leave) else {
@@ -2953,12 +3055,20 @@ impl Here<'_, '_> {
         self.run.release();
         let call = Arc::clone(&flight);
         blocking::submit(Box::new(move || call.perform(perform)));
+        // A timer that cannot be set leaves the call without its limit.
+        let timer = deadline.and_then(|at| {
+            let target: Arc<dyn Expires> = flight.clone();
+            poller::set(at, self.run.owner(), target, 0, 0).ok()
+        });
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
         // comment in `Leave::suspend` for what is live across the switch.
         unsafe { self.suspend_with(leave, Wait::Effect(Arc::clone(&flight)), scheduler) };
         self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
         let ended = flight.take();
         self.run.unboard(&flight);
+        if let Some(id) = timer {
+            poller::cancel(id);
+        }
         match ended {
             None => Ok(None),
             Some(Ok(result)) => Ok(Some(result)),
@@ -3108,6 +3218,177 @@ impl Here<'_, '_> {
         }
     }
 
+    /// `receive_within(channel, ms)` (plan 094): `Ok` with what a `receive` gives, or
+    /// `Err("timed out")` when no value came and the channel was not closed within `ms`
+    /// milliseconds; with `ms` of 0 or less, what is there now.
+    ///
+    /// A run that records writes which happened (`Here::attempt` writes the `receive`
+    /// with its number, `Host::channel_timed_out` the line without one), and a replay
+    /// follows the line (`Host::timed_receive`): it takes its turn as a `receive` does,
+    /// or returns `Err` at once, and sets no timer.
+    ///
+    /// The wait, and the race between the time and a value. The task tries under the
+    /// channel's lock (`Channel::attempt`); when it would wait it sets a timer of the
+    /// poller whose target is the channel, with its stack run's node, and is suspended
+    /// and parked in the channel's list of receivers, unless a value came or the timer
+    /// is gone by then (`Channel::park_timed`). Two events take it out of the list, each
+    /// under the channel's lock, so one of them does and the other finds it gone: an
+    /// operation that lets a receiver go on (a send, a close), and the time
+    /// (`ChannelData::expired`). Whichever woke it, the task tries again under the lock
+    /// first: a value that is there is taken, so a send that woke this task is never
+    /// left for a receiver nobody woke. When it would wait again it looks at the clock:
+    /// a deadline that has passed gives `Err("timed out")`, and else it waits again with
+    /// a new timer for the same deadline. A timed-out call takes no value and no place
+    /// in the channel's order: the next `receive` gets the next value.
+    ///
+    /// | event                         | the task is in the list              | it is not |
+    /// |-------------------------------|--------------------------------------|-----------|
+    /// | a send or a close (`attempt`) | out of the list, on a queue          | nothing   |
+    /// | the time (`expired`)          | out of the list, timed out, on a queue | nothing |
+    /// | park, a value there or the timer gone | (not linked) on a queue      |           |
+    ///
+    /// The task counts in `Run::running` as `SOCKET` and in `Run::timed` from before the
+    /// timer is set, so the run does not settle and reports no `every task is waiting`
+    /// while the timer is set. The thread that takes the task out for the time moves that
+    /// count to the queue's (`wake_timed_out`); a channel operation counts the queue's
+    /// place itself, so the task gives its `SOCKET` back when it was not timed out. A
+    /// stop tells the timer at once (`poller::expire_owned`).
+    fn receive_within(
+        &mut self,
+        args: &[Value],
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let c = &*crate::vm::as_channel(&args[0]);
+        let ms = args[1].as_int();
+        let turn = match self.run.orders {
+            false => Turn::Any,
+            true => {
+                let id = self.kept_id();
+                let (how, ended) = self.run.host(|h| (h.timed_receive(&id, c.id()), h.ended()));
+                if ended {
+                    self.run.stop_by(self.token);
+                }
+                match how? {
+                    TimedReceive::Receive(turn) => turn,
+                    TimedReceive::TimedOut => return Ok(err(net::TIMED_OUT)),
+                    TimedReceive::Never => return self.never(RECEIVE_WITHIN, unused),
+                }
+            }
+        };
+        let pending = match self.attempt(c, Op::Receive, turn) {
+            Tried::Done(v) => return Ok(received(v)),
+            Tried::Failed(message) => return Err(message),
+            Tried::Waits(pending) => pending,
+        };
+        // A replay follows its line: the call got a value or the close, at its turn.
+        if turn != Turn::Any {
+            self.run.give_back(unused());
+            return self.channel_wait(c, pending).map(received);
+        }
+        let deadline = poller::deadline(ms);
+        let got = match poller::now() >= deadline {
+            true => None,
+            false => self.receive_until(c, deadline, unused)?,
+        };
+        match got {
+            Some(v) => Ok(received(v)),
+            None => {
+                if self.run.orders {
+                    let id = self.kept_id();
+                    let ended = self.run.host(|h| {
+                        h.channel_timed_out(&id, c.id());
+                        h.ended()
+                    });
+                    if ended {
+                        self.run.stop_by(self.token);
+                    }
+                }
+                Ok(err(net::TIMED_OUT))
+            }
+        }
+    }
+
+    /// Waits for a value of `c`, or its close, until the clock of the timers is at
+    /// `deadline` (`receive_within`, whose comment has the states): what a `receive`
+    /// gives, or `None` when the time ended first. `Err` when the run stopped first.
+    fn receive_until(
+        &mut self,
+        c: &Channel,
+        deadline: u64,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Option<Option<Value>>, String> {
+        let Some(leave) = self.leave else {
+            return Err(NO_STACK.into());
+        };
+        // As `wait_running`: a task that waits holds no steps.
+        self.run.give_back(unused());
+        self.publish();
+        self.run.release();
+        let node: *mut WaitNode = leave.0.as_ptr().cast();
+        let r = loop {
+            if poller::now() >= deadline {
+                break Ok(None);
+            }
+            self.run.timed.fetch_add(1, Ordering::SeqCst);
+            let set = poller::set(
+                deadline,
+                self.run.owner(),
+                c.expires(),
+                node.addr(),
+                self.run.owner() as u64,
+            );
+            let timer = match set {
+                Ok(timer) => timer,
+                Err(e) => {
+                    self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                    break Err(e);
+                }
+            };
+            // After the timer is set: a stop that came before tells no timer set after
+            // it (`Run::stop_by`).
+            if self.run.stopping() {
+                poller::cancel(timer);
+                self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                break Err(self.stopped_waiting(Waits::Receive));
+            }
+            // Counted while this thread still counts as running (see `SOCKET`).
+            self.run.running.fetch_add(SOCKET, Ordering::AcqRel);
+            let wait = Wait::Channel {
+                chan: c.clone(),
+                kind: Kind::Receive,
+                turn: Turn::Any,
+                timer: Some(timer),
+            };
+            // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
+            // comment in `Leave::suspend` for what is live across the switch.
+            let suspended = unsafe { self.suspend(leave, wait) };
+            if suspended.is_err() {
+                self.run.running.fetch_sub(SOCKET, Ordering::AcqRel);
+                poller::cancel(timer);
+                self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                break Err(NO_STACK.into());
+            }
+            // First, under the channel's lock: the thread that woke this task for the
+            // time holds that lock until it is done with the run (`wake_timed_out`).
+            let tried = self.attempt(c, Op::Receive, Turn::Any);
+            if !leave.take_timed_out() {
+                self.run.running.fetch_sub(SOCKET, Ordering::AcqRel);
+            }
+            self.run.timed.fetch_sub(1, Ordering::SeqCst);
+            poller::cancel(timer);
+            match tried {
+                Tried::Done(v) => break Ok(Some(v)),
+                Tried::Failed(message) => break Err(message),
+                Tried::Waits(_) if self.run.stopping() => {
+                    break Err(self.stopped_waiting(Waits::Receive));
+                }
+                Tried::Waits(_) => {}
+            }
+        };
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        r
+    }
+
     /// A call `name` that never ends (`Begun::Never`): the task waits until the run stops,
     /// and then leaves through its stop path.
     fn never(&mut self, name: &str, unused: &mut dyn FnMut() -> u64) -> Result<Value, String> {
@@ -3116,6 +3397,7 @@ impl Here<'_, '_> {
         };
         let waits = match name {
             SLEEP_MS => Waits::Time(SLEEP_MS),
+            RECEIVE_WITHIN => Waits::Time(RECEIVE_WITHIN),
             _ => net::waits(name),
         };
         // As `wait_running`: a task that waits holds no steps.
@@ -3161,13 +3443,23 @@ impl Here<'_, '_> {
         record: bool,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
-        let result = match name {
+        // A call with a time limit is the call without one, with a deadline for all of
+        // it (plan 094): the last argument is the time in milliseconds.
+        let within = |ms: &Value| Some(poller::deadline(ms.as_int()));
+        let (call, deadline) = match name {
+            "net_accept_within" => ("net_accept", within(&args[1])),
+            "net_connect_within" => ("net_connect", within(&args[1])),
+            "net_read_within" => ("net_read", within(&args[2])),
+            "net_write_within" => ("net_write", within(&args[2])),
+            _ => (name, None),
+        };
+        let result = match call {
             "net_listen" => self.net_listen(args[0].as_text(), unused),
-            "net_connect" => self.net_connect(args[0].as_text(), unused),
+            "net_connect" => self.net_connect(name, args[0].as_text(), deadline, unused),
             "net_accept" => {
                 let l = &*as_socket(&args[0]);
                 let id = self.next_socket();
-                match self.socket_op(name, l, Dir::Read, unused, net::accept)? {
+                match self.socket_op(name, l, Dir::Read, deadline, unused, net::accept)? {
                     Ok(fd) => {
                         let c = self.adopt(Socket::new(id, net::Kind::Conn, fd));
                         Ok(ok(Value::handle(c)))
@@ -3178,11 +3470,11 @@ impl Here<'_, '_> {
             "net_read" => {
                 let max = args[1].as_int();
                 if max < 1 {
-                    return Err(net::bad_max(max));
+                    return Err(net::bad_max(name, max));
                 }
                 let c = &*as_socket(&args[0]);
                 let read = |fd| net::read(fd, max as usize);
-                match self.socket_op(name, c, Dir::Read, unused, read)? {
+                match self.socket_op(name, c, Dir::Read, deadline, unused, read)? {
                     Ok(b) => Ok(ok(Value::Bytes(b))),
                     Err(e) => Ok(err(&e)),
                 }
@@ -3201,7 +3493,7 @@ impl Here<'_, '_> {
                     }
                     Io::Done(())
                 };
-                match self.socket_op(name, c, Dir::Write, unused, write)? {
+                match self.socket_op(name, c, Dir::Write, deadline, unused, write)? {
                     Ok(()) => Ok(ok(Value::Unit)),
                     Err(e) => Ok(err(&e)),
                 }
@@ -3235,9 +3527,10 @@ impl Here<'_, '_> {
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
         let id = self.next_socket();
-        let addrs = match self.addresses(address, unused)? {
-            Ok(a) => a,
-            Err(e) => return Ok(err(&e)),
+        let addrs = match self.addresses(address, None, unused)? {
+            Found::Addresses(a) => a,
+            Found::Failed(e) => return Ok(err(&e)),
+            Found::TimedOut => unreachable!("a search without a time limit ends"),
         };
         let mut last = String::new();
         for a in &addrs {
@@ -3252,17 +3545,23 @@ impl Here<'_, '_> {
         Ok(err(&format!("cannot listen on `{address}`: {last}")))
     }
 
-    /// `net_connect(address)`: a connection to the first address that `address` names
-    /// that takes it. The task waits while each connection is made.
+    /// `net_connect(address)`, or `net_connect_within` with `deadline` (`name` says
+    /// which): a connection to the first address that `address` names that takes it. The
+    /// task waits while each connection is made. The deadline covers the search for a
+    /// name and every address tried: when it has passed, the result is
+    /// `Err("timed out")`, and the connection that was being made is closed.
     fn net_connect(
         &mut self,
+        name: &str,
         address: &str,
+        deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
         let id = self.next_socket();
-        let addrs = match self.addresses(address, unused)? {
-            Ok(a) => a,
-            Err(e) => return Ok(err(&e)),
+        let addrs = match self.addresses(address, deadline, unused)? {
+            Found::Addresses(a) => a,
+            Found::Failed(e) => return Ok(err(&e)),
+            Found::TimedOut => return Ok(err(net::TIMED_OUT)),
         };
         let mut last = String::new();
         for a in &addrs {
@@ -3276,12 +3575,15 @@ impl Here<'_, '_> {
             let c = self.adopt(Socket::new(id.clone(), net::Kind::Conn, fd));
             let made = match done {
                 true => Ok(()),
-                false => self.socket_op("net_connect", &c, Dir::Write, unused, net::connected)?,
+                false => self.socket_op(name, &c, Dir::Write, deadline, unused, net::connected)?,
             };
             match made {
                 Ok(()) => return Ok(ok(Value::handle(c))),
                 Err(e) => {
                     c.close();
+                    if deadline.is_some_and(|at| poller::now() >= at) {
+                        return Ok(err(net::TIMED_OUT));
+                    }
                     last = e;
                 }
             }
@@ -3290,18 +3592,23 @@ impl Here<'_, '_> {
     }
 
     /// The addresses that `address` names: a literal at once, or a name from the system's
-    /// resolver on a thread for blocking calls, never on this task's thread. `Ok(Err)`
-    /// with the message the program gets.
+    /// resolver on a thread for blocking calls, never on this task's thread, for no
+    /// longer than until `deadline`: the resolver's call cannot be ended, so its result
+    /// is dropped when the time ends first.
     fn addresses(
         &mut self,
         address: &str,
+        deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
-    ) -> Result<Result<Vec<std::net::SocketAddr>, String>, String> {
+    ) -> Result<Found, String> {
         let name = match net::address(address) {
-            Ok(net::Address::Literal(a)) => return Ok(Ok(vec![a])),
+            Ok(net::Address::Literal(a)) => return Ok(Found::Addresses(vec![a])),
             Ok(net::Address::Name(n)) => n,
-            Err(e) => return Ok(Err(e)),
+            Err(e) => return Ok(Found::Failed(e)),
         };
+        if deadline.is_some_and(|at| poller::now() >= at) {
+            return Ok(Found::TimedOut);
+        }
         // The addresses come back as texts, which a `Perform` can give.
         let perform = Perform::new(Slow::Waits, move |_| {
             Ok(match net::resolve(&name) {
@@ -3312,18 +3619,22 @@ impl Here<'_, '_> {
             })
         });
         let found = match self.leave {
-            Some(leave) => match self.in_flight(leave, perform, unused) {
+            Some(leave) => match self.in_flight_until(leave, perform, deadline, unused) {
                 Ok(Some(found)) => found?,
                 Ok(None) => return Err(self.stopped_waiting(net::waits("net_listen"))),
-                Err(perform) => blocking_here(perform)?,
+                Err(perform) => blocking_here(perform, deadline)?,
             },
-            None => blocking_here(perform)?,
+            None => blocking_here(perform, deadline)?,
         };
         Ok(match found {
-            Value::Variant(0, Some(f)) => Ok((f[0].as_list().iter())
-                .filter_map(|a| a.as_text().parse().ok())
-                .collect()),
-            Value::Variant(_, Some(f)) => Err(f[0].as_text().to_string()),
+            Value::Variant(0, Some(f)) => Found::Addresses(
+                (f[0].as_list().iter())
+                    .filter_map(|a| a.as_text().parse().ok())
+                    .collect(),
+            ),
+            Value::Variant(_, Some(f)) => Found::Failed(f[0].as_text().to_string()),
+            // The timer ended the flight (`Flight`).
+            Value::Unit => Found::TimedOut,
             other => unreachable!("the resolver gives a `Result`, not {other:?}"),
         })
     }
@@ -3336,34 +3647,40 @@ impl Here<'_, '_> {
     }
 
     /// Operation `name` on direction `dir` of `socket`: takes its turn, then tries
-    /// `attempt` until it is done, waiting for the descriptor between tries. `Ok(Err)`
-    /// with the message the program gets (the operation failed, or the socket is closed);
-    /// `Err` when the run stopped while the task waited.
+    /// `attempt` until it is done, waiting for the descriptor between tries, for no
+    /// longer than until `deadline` in all (a call with a time limit, plan 094).
+    /// `Ok(Err)` with the message the program gets (the operation failed, the socket is
+    /// closed, or `timed out`); `Err` when the run stopped while the task waited.
     fn socket_op<T>(
         &mut self,
         name: &str,
         socket: &Socket,
         dir: Dir,
+        deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
         mut attempt: impl FnMut(i32) -> Io<T>,
     ) -> Result<Result<T, String>, String> {
         let closed = || Ok(Err(socket.kind().closed().to_string()));
+        let timed_out = || Ok(Err(net::TIMED_OUT.to_string()));
         let (ticket, mut ticks) = match socket.acquire(dir) {
             net::Acquired::Owner { ticket, ticks } => (ticket, ticks),
             net::Acquired::Closed => return closed(),
             net::Acquired::Busy { ticket } => {
-                let waited = self.socket_wait(name, socket, dir, SocketWait::Turn(ticket), unused);
+                let turn = SocketWait::Turn(ticket);
+                let waited = self.socket_wait(name, socket, dir, turn, ticket, deadline, unused);
                 let (now, owned) = socket.resumed(dir, ticket);
-                match (waited, now) {
-                    (Ok(()), net::Resumed::Go(ticks)) => (ticket, ticks),
-                    (waited, now) => {
+                match (&waited, &now) {
+                    (Ok(Waited::Go), net::Resumed::Go(ticks)) if owned => (ticket, *ticks),
+                    _ => {
                         if owned {
                             socket.release(dir, ticket);
                         }
-                        waited?;
-                        return match now {
-                            net::Resumed::Broken(e) => Ok(Err(e)),
-                            _ => closed(),
+                        return match (waited?, now) {
+                            (Waited::Failed(e), _) | (_, net::Resumed::Broken(e)) => Ok(Err(e)),
+                            (_, net::Resumed::Closed) => closed(),
+                            // It holds no turn and the socket is open: the time of its
+                            // wait ended.
+                            (_, net::Resumed::Go(_)) => timed_out(),
                         };
                     }
                 }
@@ -3375,9 +3692,12 @@ impl Here<'_, '_> {
                 Io::Failed(e) => break Ok(Err(e)),
                 Io::Again => {}
             }
-            let waited = self.socket_wait(name, socket, dir, SocketWait::Ready(ticks), unused);
-            if let Err(stopped) = waited {
-                break Err(stopped);
+            let ready = SocketWait::Ready(ticks);
+            match self.socket_wait(name, socket, dir, ready, ticket, deadline, unused) {
+                Err(stopped) => break Err(stopped),
+                Ok(Waited::TimedOut) => break timed_out(),
+                Ok(Waited::Failed(e)) => break Ok(Err(e)),
+                Ok(Waited::Go) => {}
             }
             match socket.resumed(dir, ticket).0 {
                 net::Resumed::Go(t) => ticks = t,
@@ -3399,14 +3719,27 @@ impl Here<'_, '_> {
     /// and parked in the socket (`Run::park`), and the poller, the task that gives up the
     /// turn, or a close makes it ready. Else the task waits on its thread: in `poll` for
     /// the descriptor, or for its turn. `Err` when the run stopped meanwhile.
+    ///
+    /// With `deadline` (a call with a time limit, plan 094) the wait ends when the clock
+    /// of the timers is there: a timer of the poller, whose target is the socket with
+    /// `dir` and `ticket`, the operation's, wakes the parked task as timed out (the table
+    /// on `net::Socket`). A deadline that has passed ends the wait before it starts. The
+    /// task counts in `Run::timed` while it waits, so the run goes on after its entry
+    /// returned (`Run::only_sockets`).
+    #[allow(clippy::too_many_arguments)]
     fn socket_wait(
         &mut self,
         name: &str,
         socket: &Socket,
         dir: Dir,
         waiting: SocketWait,
+        ticket: u64,
+        deadline: Option<u64>,
         unused: &mut dyn FnMut() -> u64,
-    ) -> Result<(), String> {
+    ) -> Result<Waited, String> {
+        if deadline.is_some_and(|at| poller::now() >= at) {
+            return Ok(Waited::TimedOut);
+        }
         let leaves = self.run.overlaps() || self.other_work();
         let scheduler = match self.leave {
             Some(leave) if leaves => self.scheduler_for(leave).ok().map(|s| (leave, s)),
@@ -3414,8 +3747,9 @@ impl Here<'_, '_> {
         };
         let Some((leave, scheduler)) = scheduler else {
             // Nothing else could run, and the entry returned: the run does not wait for
-            // this task, as for a task that waits on the poller (`Run::strand`).
-            if !leaves && self.run.returned.load(Ordering::SeqCst) {
+            // this task, as for a task that waits on the poller (`Run::strand`). A wait
+            // with a time limit ends, and the run waits for it.
+            if !leaves && deadline.is_none() && self.run.returned.load(Ordering::SeqCst) {
                 self.run.strand();
                 return Err(self.stopped_waiting(net::waits(name)));
             }
@@ -3423,51 +3757,109 @@ impl Here<'_, '_> {
             // so far goes out before this thread sleeps in the system.
             let _ = self.run.host(|h| h.flush());
             match waiting {
-                SocketWait::Ready(_) => net::wait_fd(socket.fd(), dir),
+                SocketWait::Ready(_) => net::wait_fd(socket.fd(), dir, deadline),
                 SocketWait::Turn(ticket) => {
-                    socket.wait_turn(dir, ticket);
+                    socket.wait_turn(dir, ticket, deadline);
                 }
             }
             return match self.run.stopping() {
                 true => Err(self.stopped_waiting(net::waits(name))),
-                false => Ok(()),
+                false => Ok(Waited::Go),
             };
         };
         // As `wait_running`: a task that waits holds no steps.
         self.run.give_back(unused());
         self.publish();
         self.run.release();
+        let timer = match deadline {
+            None => None,
+            Some(at) => {
+                // Counted before the timer is set and until after the task was resumed
+                // (`Run::timed`).
+                self.run.timed.fetch_add(1, Ordering::SeqCst);
+                match poller::set(at, self.run.owner(), socket.expires(), dir as usize, ticket) {
+                    Ok(id) => Some(id),
+                    Err(e) => {
+                        self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+                        return Ok(Waited::Failed(e));
+                    }
+                }
+            }
+        };
         // Counted while this thread still counts as running (see `SOCKET`).
         self.run.running.fetch_add(SOCKET, Ordering::AcqRel);
         let wait = Wait::Socket {
             socket: socket.clone(),
             dir,
             waiting,
+            timer,
         };
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
         // comment in `Leave::suspend` for what is live across the switch.
         unsafe { self.suspend_with(leave, wait, scheduler) };
         self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
-        match self.run.stopping() {
-            true => Err(self.stopped_waiting(net::waits(name))),
-            false => Ok(()),
+        let timed_out = match timer {
+            None => false,
+            Some(id) => {
+                self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                // Another event woke the task: its timer goes out of the table.
+                poller::cancel(id);
+                leave.take_timed_out()
+            }
+        };
+        match (self.run.stopping(), timed_out) {
+            (true, _) => Err(self.stopped_waiting(net::waits(name))),
+            (false, true) => Ok(Waited::TimedOut),
+            (false, false) => Ok(Waited::Go),
         }
     }
 }
 
+/// How a wait in a socket ended (`Here::socket_wait`).
+enum Waited {
+    /// The task may try its operation again, or look whether it holds its turn.
+    Go,
+    /// The time of a call with a time limit ended.
+    TimedOut,
+    /// The timer could not be set: the message of the poller, which cannot start.
+    Failed(String),
+}
+
+/// What the search for the addresses of a name gave (`Here::addresses`).
+enum Found {
+    Addresses(Vec<std::net::SocketAddr>),
+    /// The message the program gets.
+    Failed(String),
+    /// The time of a `net_connect_within` ended first.
+    TimedOut,
+}
+
 /// Runs `perform` on a thread for blocking calls and waits for it on this thread, which
-/// has no stack run to suspend.
-fn blocking_here(perform: Perform) -> Result<Value, String> {
+/// has no stack run to suspend, for no longer than until `deadline`: `Unit` when the
+/// time ended first, as a flight with a time limit ends (`Flight`).
+fn blocking_here(perform: Perform, deadline: Option<u64>) -> Result<Value, String> {
     let (sent, got) = std::sync::mpsc::channel();
     blocking::submit(Box::new(move || {
         let _ = sent.send(catch_unwind(AssertUnwindSafe(|| {
             perform.run(&Cancel::default())
         })));
     }));
-    match got.recv() {
-        Ok(Ok(result)) => result,
-        Ok(Err(payload)) => resume_unwind(payload),
-        Err(_) => Err("the thread for blocking calls ended before the call".into()),
+    let ended = match deadline {
+        None => got.recv().ok(),
+        Some(at) => {
+            let left = std::time::Duration::from_nanos(at.saturating_sub(poller::now()));
+            match got.recv_timeout(left) {
+                Ok(ended) => Some(ended),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Ok(Value::Unit),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => None,
+            }
+        }
+    };
+    match ended {
+        Some(Ok(result)) => result,
+        Some(Err(payload)) => resume_unwind(payload),
+        None => Err("the thread for blocking calls ended before the call".into()),
     }
 }
 
@@ -3475,6 +3867,15 @@ fn blocking_here(perform: Perform) -> Result<Value, String> {
 fn as_socket(v: &Value) -> crate::handle::Ref<'_, Socket> {
     v.opaque::<Socket>().unwrap_or_else(|| {
         panic!("expected a socket, found {v:?}; the checker should prevent this")
+    })
+}
+
+/// What `receive_within` returns for what a `receive` gave: `Ok(Some(v))`, or `Ok(None)`
+/// from a closed channel.
+fn received(v: Option<Value>) -> Value {
+    ok(match v {
+        Some(v) => Value::variant(0, [v]),
+        None => Value::Variant(1, None),
     })
 }
 
@@ -3506,6 +3907,12 @@ impl Effects for Here<'_, '_> {
             if name == SLEEP_MS {
                 return self.sleep(args, record, unused);
             }
+        }
+        // A host of tests that answers every effect itself gets this one as any other.
+        if name == RECEIVE_WITHIN
+            && (self.run.orders || matches!(self.run.sockets, Sockets::Live { .. }))
+        {
+            return self.receive_within(args, unused);
         }
         let id = self.kept_id();
         let (begun, ended) = self.run.host(|h| {
@@ -3728,6 +4135,7 @@ impl Effects for Here<'_, '_> {
                 chan: c.clone(),
                 kind: op.kind(),
                 turn,
+                timer: None,
             };
             // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
             // comment in `Leave::suspend` for what is live across the switch.

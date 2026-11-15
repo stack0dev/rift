@@ -32,7 +32,9 @@ use std::io::Write;
 
 use crate::channel::{ChannelId, Kind as OpKind, Turn};
 use crate::check::{Iface, SymbolId, Ty};
-use crate::host::{Begun, Host, ReplayHost, Sockets, Trace, TraceEntry, encode_value};
+use crate::host::{
+    Begun, Host, ReplayHost, Sockets, TimedReceive, Trace, TraceEntry, encode_value,
+};
 use crate::json::Json;
 use crate::span::Span;
 use crate::store::Workspace;
@@ -79,10 +81,12 @@ pub enum EventKind {
     Wait,
     Return,
     Error,
+    /// A `receive_within` whose time ended before a value came (plan 094).
+    TimedOut,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 8] = [
+    pub const ALL: [EventKind; 9] = [
         EventKind::Effect,
         EventKind::Send,
         EventKind::Receive,
@@ -91,6 +95,7 @@ impl EventKind {
         EventKind::Wait,
         EventKind::Return,
         EventKind::Error,
+        EventKind::TimedOut,
     ];
 
     pub fn name(self) -> &'static str {
@@ -103,6 +108,7 @@ impl EventKind {
             EventKind::Wait => "wait",
             EventKind::Return => "return",
             EventKind::Error => "error",
+            EventKind::TimedOut => "timed_out",
         }
     }
 
@@ -235,7 +241,12 @@ impl<'w, W: Write> Observer<'w, W> {
         let entry = &self.replay.entries()[line];
         let mut e = match &entry.channel {
             Some((id, n)) => {
-                let kind = OpKind::parse(&entry.effect).map_or(EventKind::Effect, EventKind::of_op);
+                let kind = match entry.effect == crate::host::TIMED_OUT_OP {
+                    true => EventKind::TimedOut,
+                    false => {
+                        OpKind::parse(&entry.effect).map_or(EventKind::Effect, EventKind::of_op)
+                    }
+                };
                 let mut e = Event::new(kind);
                 e.channel = Some((id.clone(), *n));
                 e
@@ -454,6 +465,17 @@ impl<W: Write + Send> Host for Observer<'_, W> {
     ) -> Result<Turn, String> {
         let before = self.replay.matched();
         let r = self.replay.channel_turn(task, channel, kind);
+        self.matched_line(task, before);
+        r
+    }
+
+    fn timed_receive(
+        &mut self,
+        task: &TaskId,
+        channel: &ChannelId,
+    ) -> Result<TimedReceive, String> {
+        let before = self.replay.matched();
+        let r = self.replay.timed_receive(task, channel);
         self.matched_line(task, before);
         r
     }
@@ -1047,6 +1069,11 @@ impl<'w> Listing<'w> {
                     _ => {}
                 }
             }
+            EventKind::TimedOut => {
+                if let Some((c, _)) = &it.channel {
+                    f.push(("channel".into(), s(&c.to_string())));
+                }
+            }
             EventKind::Spawn => {
                 if let Some(child) = &it.other {
                     f.push(("child".into(), s(&child.to_string())));
@@ -1145,6 +1172,10 @@ impl<'w> Listing<'w> {
             },
             EventKind::Wait => match &it.other {
                 Some(t) => format!("for {}", shown_task(t)),
+                None => String::new(),
+            },
+            EventKind::TimedOut => match &it.channel {
+                Some((c, _)) => c.to_string(),
                 None => String::new(),
             },
             EventKind::Return => match (&it.value, &it.failed) {

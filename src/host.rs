@@ -20,6 +20,10 @@
 //! the value again. Replay matches it with the next line of the task, as an effect, and
 //! the operation waits for its turn. A trace of a run that stopped because every task
 //! waited has `"waiting":true` in its header.
+//!
+//! A `receive_within` (plan 094) that got a value or the close is a `receive` line, with
+//! its number. One whose time ended first is a line of its task with no number, which
+//! takes no place in the channel's order: `{"channel":"#1","op":"timed_out","task":"2"}`.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -134,6 +138,24 @@ pub trait Host: Send {
         None
     }
 
+    /// In a run that records or replays: how the next operation of `task`, a
+    /// `receive_within` on `channel`, goes on. A recording gives `Receive(Turn::Any)`:
+    /// the call waits for a value or for its time. A replay reads the task's next line:
+    /// a `receive` gives its turn, a line that says the time ended gives `TimedOut`, and
+    /// no line left in a trace of a run that did not end well gives `Never`. `Err` with
+    /// the message of a divergence for any other line; the host has then ended.
+    fn timed_receive(
+        &mut self,
+        _task: &TaskId,
+        _channel: &ChannelId,
+    ) -> Result<TimedReceive, String> {
+        Ok(TimedReceive::Receive(Turn::Any))
+    }
+
+    /// In a recording: the time of a `receive_within` of `task` on `channel` ended before
+    /// a value came.
+    fn channel_timed_out(&mut self, _task: &TaskId, _channel: &ChannelId) {}
+
     /// How the run makes the calls of the `net` effect (`crate::net::FUNCTIONS`).
     fn sockets(&self) -> Sockets {
         Sockets::Host
@@ -148,6 +170,20 @@ pub trait Host: Send {
     /// In a run whose host observes: `task` did `seen`.
     fn observe(&mut self, _task: &TaskId, _seen: Seen<'_>) {}
 }
+
+/// How a `receive_within` goes on (`Host::timed_receive`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimedReceive {
+    /// As a `receive`, at this turn.
+    Receive(Turn),
+    /// The recorded call's time ended first: it returns `Err("timed out")` at once.
+    TimedOut,
+    /// The recorded run ended while the call waited: it waits until the run stops.
+    Never,
+}
+
+/// The `op` of the trace line of a `receive_within` whose time ended first.
+pub const TIMED_OUT_OP: &str = "timed_out";
 
 /// How the run makes the calls of the `net` effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -321,7 +357,9 @@ pub struct TraceEntry {
     /// The value the effect returned, or the error that stopped the program. `Unit` for a
     /// channel operation.
     pub result: Result<Value, String>,
-    /// For a channel operation: the channel and the operation's number in its order.
+    /// For a channel operation: the channel and the operation's number in its order. A
+    /// `receive_within` whose time ended first has the effect `TIMED_OUT_OP` and the
+    /// number 0: it took no place in the order.
     pub channel: Option<(ChannelId, u64)>,
 }
 
@@ -329,6 +367,9 @@ impl TraceEntry {
     /// The line as replay shows it in a divergence.
     fn shown(&self) -> String {
         match &self.channel {
+            Some((id, _)) if self.effect == TIMED_OUT_OP => {
+                format!("receive_within timed out on channel {id}")
+            }
             Some((id, n)) => format!("{} #{n} on channel {id}", self.effect),
             None => show_call(&self.effect, &self.args),
         }
@@ -994,6 +1035,18 @@ impl<W: Write + Send> Host for LiveHost<W> {
         }
     }
 
+    fn channel_timed_out(&mut self, task: &TaskId, channel: &ChannelId) {
+        if let Some(rec) = &mut self.recorded {
+            rec.push(TraceEntry {
+                task: task.clone(),
+                effect: TIMED_OUT_OP.to_string(),
+                args: Vec::new(),
+                result: Ok(Value::Unit),
+                channel: Some((channel.clone(), 0)),
+            });
+        }
+    }
+
     fn exit_status(&self) -> u8 {
         self.exit_status
     }
@@ -1305,6 +1358,49 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         Ok(Turn::At(n))
     }
 
+    fn timed_receive(
+        &mut self,
+        task: &TaskId,
+        channel: &ChannelId,
+    ) -> Result<TimedReceive, String> {
+        let (at, task_at) = self.next_of(task);
+        let none_left = at.is_none() || (self.in_order && !task.is_root());
+        if none_left && (self.waiting || self.stopped) {
+            return Ok(TimedReceive::Never);
+        }
+        let called = Some(format!("receive_within on channel {channel}"));
+        let Some(at) = at else {
+            let d = Divergence {
+                at: self.entries.len() + 1,
+                task: task.clone(),
+                task_at,
+                recorded: None,
+                called,
+            };
+            return Err(self.diverged(d));
+        };
+        let e = &self.entries[at];
+        let n = match &e.channel {
+            Some((id, _)) if id == channel && e.effect == TIMED_OUT_OP => {
+                self.matched_line(at, task, None)?;
+                return Ok(TimedReceive::TimedOut);
+            }
+            Some((id, n)) if id == channel && e.effect == Kind::Receive.name() => *n,
+            _ => {
+                let d = Divergence {
+                    at: at + 1,
+                    task: task.clone(),
+                    task_at,
+                    recorded: Some(e.shown()),
+                    called,
+                };
+                return Err(self.diverged(d));
+            }
+        };
+        self.matched_line(at, task, None)?;
+        Ok(TimedReceive::Receive(Turn::At(n)))
+    }
+
     fn channel_diverged(
         &mut self,
         task: &TaskId,
@@ -1542,8 +1638,10 @@ pub fn write_trace(trace: &Trace) -> String {
             let mut fields = vec![
                 ("channel".into(), Json::Str(id.to_string())),
                 ("op".into(), Json::Str(e.effect.clone())),
-                ("n".into(), Json::Num(n.to_string())),
             ];
+            if e.effect != TIMED_OUT_OP {
+                fields.push(("n".into(), Json::Num(n.to_string())));
+            }
             if !e.task.is_root() {
                 fields.push(("task".into(), Json::Str(e.task.to_string())));
             }
@@ -1611,6 +1709,21 @@ pub fn read_trace(text: &str) -> Result<Trace, String> {
                 Json::Str(s) => ChannelId::parse(s).ok_or_else(|| bad("channel"))?,
                 _ => return Err(bad("channel")),
             };
+            if let Some(Json::Str(op)) = j.get("op")
+                && op == TIMED_OUT_OP
+            {
+                if j.get("n").is_some() {
+                    return Err(bad("n"));
+                }
+                trace.entries.push(TraceEntry {
+                    task,
+                    effect: TIMED_OUT_OP.to_string(),
+                    args: Vec::new(),
+                    result: Ok(Value::Unit),
+                    channel: Some((id, 0)),
+                });
+                continue;
+            }
             let kind = match j.get("op") {
                 Some(Json::Str(s)) => Kind::parse(s).ok_or_else(|| bad("op"))?,
                 _ => return Err(bad("op")),

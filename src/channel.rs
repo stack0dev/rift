@@ -220,6 +220,19 @@ impl Waiters {
         head
     }
 
+    /// Whether `node` is in the list.
+    fn contains(&self, node: *mut WaitNode) -> bool {
+        let mut at = self.head;
+        while !at.is_null() {
+            if at == node {
+                return true;
+            }
+            // SAFETY: `at` is a node of this list, which the caller's lock guards.
+            at = unsafe { WaitNode::next(at) };
+        }
+        false
+    }
+
     /// Unlinks `node` if it is in the list.
     fn remove(&mut self, node: *mut WaitNode) -> bool {
         let mut prev: *mut WaitNode = std::ptr::null_mut();
@@ -481,6 +494,30 @@ impl Channel {
         true
     }
 
+    /// `park` for a `receive_within` (plan 094), whose timer of the poller is `timer`:
+    /// links `node` in the list of receivers, unless a value is there, the channel is
+    /// closed, or the timer is gone (its time came, or a stop ended it, before this
+    /// park: nothing would wake the task for it). False when it does not link it.
+    ///
+    /// # Safety
+    ///
+    /// As for `park`.
+    pub unsafe fn park_timed(&self, node: *mut WaitNode, timer: crate::poller::TimerId) -> bool {
+        let mut s = self.lock();
+        if s.can_go(Kind::Receive, Turn::Any, self.0.capacity) || !crate::poller::is_set(timer) {
+            return false;
+        }
+        // SAFETY: as the caller guarantees; the lock is held.
+        unsafe { s.receivers.push(node) };
+        true
+    }
+
+    /// The channel as the target of a timer of the poller (`ChannelData::expired`).
+    pub fn expires(&self) -> Arc<dyn crate::poller::Expires> {
+        let data: Arc<ChannelData> = Arc::clone(&self.0);
+        data
+    }
+
     /// Unlinks `node` when it is in one of the lists, for a run that stops: true when it
     /// was, and the caller now holds its stack run.
     pub fn remove(&self, node: *mut WaitNode) -> bool {
@@ -505,6 +542,30 @@ impl Channel {
             for v in s.values {
                 each(v);
             }
+        }
+    }
+}
+
+impl crate::poller::Expires for ChannelData {
+    /// The time of a `receive_within` ended, whose task's stack run has the node at
+    /// address `node` and belongs to the run at address `run`: when the node is in the
+    /// list of receivers, it is taken out and its task woken as timed out. When it is
+    /// not, a send or a close took it out first, or it was never linked, and this does
+    /// nothing; the address is only compared then, never read. A node that is in the
+    /// list may wait there for something else by now, when the poller took this timer
+    /// out as the task went on: it is taken out only when it waits with this timer
+    /// (`tasks::waits_with`). The comment of `tasks::Here::receive_within` has the
+    /// states.
+    fn expired(&self, timer: crate::poller::TimerId, node: usize, run: u64) {
+        let mut s = self.state.lock();
+        let node = node as *mut WaitNode;
+        // SAFETY: this thread holds the channel's lock and found the node in the list,
+        // so its stack run is parked here.
+        if s.receivers.contains(node) && unsafe { crate::tasks::waits_with(node, timer) } {
+            s.receivers.remove(node);
+            // SAFETY: this thread holds the channel's lock and took the node out of the
+            // list, so its stack run is parked and its run lives.
+            unsafe { crate::tasks::wake_timed_out(node, run as usize) };
         }
     }
 }

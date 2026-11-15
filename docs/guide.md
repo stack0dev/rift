@@ -643,6 +643,11 @@ extern function channel<T>(capacity: I64) -> Channel<T>
 extern function send<T>(channel: Channel<T>, value: T) -> Unit
 extern function receive<T>(channel: Channel<T>) -> Option<T>
 extern function close<T>(channel: Channel<T>) -> Unit
+
+extern function receive_within<T>(channel: Channel<T>, ms: I64) -> Result<Option<T>, Text>
+effects { clock }
+
+function timed_out() -> Text
 ```
 
 - `channel<T>(capacity)` makes an empty channel that holds up to `capacity` values. A
@@ -654,6 +659,17 @@ extern function close<T>(channel: Channel<T>) -> Unit
   empty and open. On a channel that is closed and empty it gives `None`.
 - `close<T>(c)` closes the channel. The values already in it can still be received.
   Closing a closed channel is a run-time error.
+- `receive_within<T>(c, ms)` is a `receive` that waits at most `ms` milliseconds:
+  `Ok(Some(v))` for a value, `Ok(None)` on a channel that is closed and empty, and
+  `Err(timed_out())` when neither came in time. `timed_out()` is the text `timed out`,
+  the same for every call with a time limit: compare with the name
+  (`e == timed_out()`). With `ms` of 0 or less the call does not wait: it gives what is
+  there now, or `Err(timed_out())`. A call that timed out took nothing: the next
+  `receive` gets the next value, and no value is lost or received twice. When the time
+  ends as a value comes, the call returns one of the two: the value, which is then out
+  of the channel, or `Err(timed_out())`, and the value stays in it. It needs the
+  `clock` effect. A task that waits in it does not wait in the sense of every task
+  waiting, and the run waits for it after `main` returned, as for a `sleep_ms`.
 - A channel is a handle: copying it, or passing it to a `spawn`, gives the same channel.
   A channel can be anywhere a task can be, so a request can carry the channel for its
   answer. `T` can be any type, also `Task<U>` and `Channel<U>`.
@@ -1424,6 +1440,15 @@ extern function net_close(conn: Conn) -> Unit
 effects { net }
 extern function net_close_listener(listener: Listener) -> Unit
 effects { net }
+
+extern function net_read_within(conn: Conn, max: I64, ms: I64) -> Result<Bytes, Text>
+effects { net, clock }
+extern function net_accept_within(listener: Listener, ms: I64) -> Result<Conn, Text>
+effects { net, clock }
+extern function net_connect_within(address: Text, ms: I64) -> Result<Conn, Text>
+effects { net, clock }
+extern function net_write_within(conn: Conn, data: Bytes, ms: I64) -> Result<Unit, Text>
+effects { net, clock }
 ```
 
 An echo server: one task per connection.
@@ -1503,8 +1528,41 @@ effects { io, net }
 - Two tasks can use one connection, for example one reads and one writes. One task at a
   time reads a connection and one at a time writes it: another task waits its turn. So
   two `net_write`s are never mixed, and each `net_read` gets the bytes of one read.
-- A read or an accept waits for as long as the other side stays silent. There are no
-  timeouts yet.
+- `net_read`, `net_accept`, `net_connect`, and `net_write` wait for as long as the other
+  side stays silent. `net_read_within`, `net_accept_within`, `net_connect_within`, and
+  `net_write_within` are the same calls with a time limit, `ms` milliseconds for the
+  whole call: the turn the task waits for on a connection that another task reads or
+  writes, the search for a name in `net_connect_within`, and every part of a write.
+  When the time ends first the call returns `Err(timed_out())` (see `receive_within`).
+
+  ```rift
+  match net_read_within(c, 4096, 30000) {
+    Ok(b) => {
+      serve(c, b)
+    }
+    Err(e) => {
+      if e == timed_out() {
+        net_close(c)      // the client sent nothing for 30 seconds
+      }
+    }
+  }
+  ```
+
+  - With `ms` of 0 or less the call does not wait: it returns what is ready now, or
+    `Err(timed_out())`. A `net_connect_within` to a name then returns
+    `Err(timed_out())`, as the search for a name waits.
+  - A call that timed out leaves the socket as it was: the next read gets the bytes
+    that came later, and the next accept the next connection. When the time ends as
+    the bytes come, the call returns the bytes or `Err(timed_out())`, and in the second
+    case the bytes are there for the next read.
+  - A `net_write_within` that timed out may have written a part of `data`: close the
+    connection. A `net_connect_within` that timed out closed the connection it was
+    making.
+  - A `max` below 1 in `net_read_within` is a run-time error, as in `net_read`.
+  - A task that waits in one of them does not make `the entry returned while tasks
+    waited on the network`: the wait ends by itself, so after `main` returned well the
+    run goes on until it does, as for a `sleep_ms`. A loop that accepts with a time
+    limit for ever keeps the run going for ever.
 - A `Listener` and a `Conn` are handles, as a channel is: copying one, or passing it to a
   `spawn`, gives the same socket. They can be anywhere a channel can be, so a function can
   open a connection and return it. They cannot be compared, ordered, or used as map
@@ -1658,6 +1716,16 @@ A `sleep_ms` is a line of its task (`{"effect":"sleep_ms","args":[50],"result":n
 written when the sleep ended. A replay does not sleep: the call returns at once. In a
 trace of a run that did not end well, a `sleep_ms` with no line left had not ended when
 the run did: in the replay it waits until the run stops.
+A call of the network with a time limit is a line as any call of the network, with its
+result, `Err("timed out")` included
+(`{"effect":"net_read_within","args":[{"conn":"#2"},4096,30000],"result":{"tag":1,"values":["timed out"]}}`).
+A `receive_within` that got a value or the close is a `receive` line with its number,
+as a `receive`. One whose time ended first is a line of its task with no number, as it
+took no place in the channel's order: `{"channel":"#1","op":"timed_out","task":"2"}`. A
+replay takes no time and decides nothing: it follows the line, so a `receive_within`
+waits for its turn as a `receive` does or returns `Err(timed_out())` at once, and the
+output is the recorded one on any number of threads. `rift trace` shows the second as
+an event of kind `timed_out` with its channel.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
 
@@ -1710,7 +1778,8 @@ Each event has:
   texts, or `Bool`s, and `null` for each other argument, so `worker(3, _)` can be told
   from `worker(4, _)`.
 - `at`: the function, file, line, and column of the call that did it.
-- `kind`: `effect`, `send`, `receive`, `close`, `spawn`, `wait`, `return`, or `error`.
+- `kind`: `effect`, `send`, `receive`, `close`, `spawn`, `wait`, `return`, `error`, or
+  `timed_out`.
 - For an effect: `effect`, `args`, and `result` or `error`, as the trace has them.
 - For `send`, `receive`, and `close`: `channel`, `n` (the operation's number in the
   channel's order), and `value`, the message as an example's note writes values
@@ -1718,7 +1787,8 @@ Each event has:
   written with its id (`Ask { op: Op.Sum, reply: Channel 2#1 }`), and a task as `Task`,
   the same on any number of threads. A send has `to`, the task that received the message, and a
   receive has `from`, the task that sent it. A receive from a closed channel has no
-  `value`.
+  `value`. A `receive_within` that got a value or the close is a `receive`. One whose
+  time ended first is a `timed_out`, with `channel` only.
 - For `spawn`: `child` and `child_fn`. For `wait`: `waited`, the task waited for. For
   `return`: `result`, or `failed` with the message of the task's run-time error.
 - For an effect and a channel operation: `trace_line`, its line in the trace file.
