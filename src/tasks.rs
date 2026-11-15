@@ -2128,18 +2128,17 @@ impl<'h> Run<'h> {
     /// The rule for the list of a live run (plan 093). Each time no task runs after the
     /// entry returned, the run looks at the descriptors the waiting tasks wait for, for up
     /// to `SETTLE_MS`. A look that finds one ready wakes its task, and the next look has
-    /// the whole window again; a look that finds none stops the run and lists every task
-    /// that still waits, unless a task was made ready during the look (it counts in
-    /// `running` again, read under the pool's lock as `only_sockets` reads it: before plan
-    /// 093 such a task was stopped from the queue and listed). So a task is not listed when the system reports its event within
-    /// `SETTLE_MS` of the last look that found one, and the run waits at most `SETTLE_MS`
-    /// after the last change it saw. No window makes the list exact: the system delivers
-    /// the end of a stream through its own threads, and on a loaded machine it may report
-    /// one later than the window, even one this process caused before the entry
-    /// returned. Such a task is listed with the others, in the order of task ids. A
-    /// recording fixes the list: a listed
-    /// task's call has no line in the trace, so a replay lists the same tasks on any
-    /// thread count.
+    /// the whole window again. A look that finds none reads `only_sockets` again under
+    /// the pool's lock and stops the run only when no task was made ready meanwhile
+    /// (before plan 093 such a task, already on a queue, was stopped and listed); the run
+    /// then lists every task that still waits, in the order of task ids. So a task is not
+    /// listed when the system reports its event within `SETTLE_MS` of the last look that
+    /// found one, and the run waits at most `SETTLE_MS` after the last change it saw. No
+    /// window makes the list exact: the system delivers the end of a stream through its
+    /// own threads, and on a loaded machine it may report one later than the window, even
+    /// one this process caused before the entry returned; such a task is listed. A
+    /// recording fixes the list: a listed task's call has no line in the trace, so a
+    /// replay lists the same tasks on any thread count.
     ///
     /// A descriptor is read here without the socket's lock, after the task that waits on
     /// it may have been woken and closed it: `poll` of a number the system gave to a new
