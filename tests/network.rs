@@ -2289,11 +2289,20 @@ fn a_connection_in_a_cycle_of_values_is_closed_when_the_run_ends_in_any_way() {
 
 /// The stress harness of plan 093, which `scripts/stress-end-of-entry.sh` runs: the
 /// program of `the_end_of_main_lists_every_task_that_waits_on_the_network_in_one_order`,
-/// `RIFT_STRESS_RUNS` times in one row (`RIFT_STRESS_MODE`: `off`, `tir`, or `typed`;
-/// `RIFT_STRESS_TASKS` threads; `RIFT_STRESS_RECORD` 1 for a recording host;
-/// `RIFT_STRESS_CASE` `return` or `keep`). It prints one line with the runs, the wrong
-/// lists, and the hangs. A run longer than `RIFT_STRESS_BOUND_S` seconds is a hang: the
-/// process samples itself into the directory `RIFT_STRESS_OUT` and exits with status 3.
+/// with `RIFT_STRESS_READERS` readers (100 in the test), `RIFT_STRESS_RUNS` times in one
+/// row (`RIFT_STRESS_MODE`: `off`, `tir`, or `typed`; `RIFT_STRESS_TASKS` threads;
+/// `RIFT_STRESS_RECORD` 1 for a recording host; `RIFT_STRESS_CASE` `return` or `keep`).
+/// It prints one line with the runs, the wrong lists, the runs in which a connection
+/// could not be made, and the hangs.
+///
+/// A run longer than `RIFT_STRESS_BOUND_S` seconds is a hang: the process samples itself
+/// into the directory `RIFT_STRESS_OUT` and exits with status 3. A run whose program
+/// printed that it could not connect is not a hang of the runtime: its `main` waits for
+/// readers that were never made, as the program says.
+///
+/// Each connection leaves a port of the system's ephemeral range in `TIME_WAIT` for 30
+/// seconds (on macOS), and the range has 16,384 ports for the whole machine. So the runs
+/// are paced: at most `RIFT_STRESS_PORTS` connections (3,000) in any 30 seconds.
 #[test]
 #[ignore]
 fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
@@ -2301,8 +2310,22 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
     static AT: AtomicU64 = AtomicU64::new(0);
     static SINCE: AtomicU64 = AtomicU64::new(0);
     static WRONG: AtomicU64 = AtomicU64::new(0);
+    static PRINTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    /// The output of the run, which the watch reads when a run hangs.
+    struct Printed;
+    impl Write for Printed {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            PRINTED.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
     let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
     let runs: u64 = var("RIFT_STRESS_RUNS", "100").parse().unwrap();
+    let readers: usize = var("RIFT_STRESS_READERS", "100").parse().unwrap();
+    let ports: usize = var("RIFT_STRESS_PORTS", "3000").parse().unwrap();
     let mode_name = var("RIFT_STRESS_MODE", "typed");
     let mode = match mode_name.as_str() {
         "off" => Native::Off,
@@ -2316,22 +2339,24 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
     let bound_ms: u64 = 1000 * var("RIFT_STRESS_BOUND_S", "30").parse::<u64>().unwrap();
     let dir = var("RIFT_STRESS_OUT", ".");
     let row = format!(
-        "{mode_name} tasks={tasks} record={} case={case}",
+        "{mode_name} tasks={tasks} record={} case={case} readers={readers}",
         record as u8
     );
     let expected: Vec<String> = match case.as_str() {
         "return" => vec!["1".into()],
         "keep" => {
             let mut kept = vec!["1".to_string()];
-            kept.extend((1..=100).map(|k| format!("1.{k}")));
+            kept.extend((1..=readers).map(|k| format!("1.{k}")));
             kept.push("2".into());
             kept
         }
         other => panic!("no case `{other}`"),
     };
+    let connected = format!("connected {readers}\n");
     enough_descriptors();
     rift::poller::start().unwrap();
-    let ws = workspace(&[("t.rift", &program(READERS))]);
+    let source = READERS.replace("100", &readers.to_string());
+    let ws = workspace(&[("t.rift", &program(&source))]);
     let main = vm::find_entry(&ws, None).unwrap();
     let start = Instant::now();
     let watched = row.clone();
@@ -2344,35 +2369,64 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
                 continue;
             }
             let at = AT.load(Ordering::SeqCst);
-            let file = format!("{dir}/hang-{}-{at}.txt", watched.replace([' ', '='], "-"));
-            let _ = std::process::Command::new("sample")
-                .args([&std::process::id().to_string(), "1", "-file", &file])
-                .output();
             let wrong = WRONG.load(Ordering::SeqCst);
-            println!("stress: {watched}: runs {at} wrong {wrong} hangs 1 sample {file}");
+            let printed = String::from_utf8_lossy(&PRINTED.lock().unwrap()).to_string();
+            if printed.contains("cannot connect") {
+                let first = printed.lines().find(|l| l.contains("cannot connect"));
+                println!("stress: {watched}: runs {at} wrong {wrong} failed 1 hangs 0");
+                println!("stress: {watched}: run {at} could not connect: {first:?}");
+            } else {
+                let file = format!("{dir}/hang-{}-{at}.txt", watched.replace([' ', '='], "-"));
+                let _ = std::process::Command::new("sample")
+                    .args([&std::process::id().to_string(), "1", "-file", &file])
+                    .output();
+                println!("stress: {watched}: runs {at} wrong {wrong} failed 0 hangs 1 {file}");
+            }
             let _ = std::io::stdout().flush();
             std::process::exit(3);
         }
     });
+    // The connections made in the last 30 seconds, each run's with its start.
+    let mut made: std::collections::VecDeque<(Instant, usize)> = Default::default();
+    let window = Duration::from_secs(32);
     for k in 0..runs {
+        // No run is watched while the next one waits for ports.
+        SINCE.store(u64::MAX, Ordering::SeqCst);
+        loop {
+            while made.front().is_some_and(|m| m.0.elapsed() >= window) {
+                made.pop_front();
+            }
+            let used: usize = made.iter().map(|m| m.1).sum();
+            match made.front() {
+                Some(&(at, _)) if used + readers > ports => {
+                    std::thread::sleep(window.saturating_sub(at.elapsed()));
+                }
+                _ => break,
+            }
+        }
+        made.push_back((Instant::now(), readers));
         AT.store(k, Ordering::SeqCst);
         SINCE.store(start.elapsed().as_millis() as u64, Ordering::SeqCst);
-        let mut out = Vec::new();
-        let mut host = LiveHost::new(&mut out, record).with_args(vec![case.clone()]);
+        PRINTED.lock().unwrap().clear();
+        let mut host = LiveHost::new(Printed, record).with_args(vec![case.clone()]);
         let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
         drop(host);
-        let out = String::from_utf8(out).unwrap();
+        let out = String::from_utf8(PRINTED.lock().unwrap().clone()).unwrap();
         let listed: Vec<String> = match &r {
             Err(t) if t.message == rift::tasks::STRANDED => {
                 t.waiting.iter().map(|w| w.task.to_string()).collect()
             }
             _ => vec![format!("{:?}", r.as_ref().map_err(|t| &t.message))],
         };
-        if out != "connected 100\n" || listed != expected {
+        if out != connected || listed != expected {
             WRONG.fetch_add(1, Ordering::SeqCst);
-            println!("stress: {row}: run {k} printed {out:?} and listed {listed:?}");
+            let shown = match listed.len() {
+                0..=4 => listed.join(" "),
+                n => format!("{} {} ... {} ({n})", listed[0], listed[1], listed[n - 1]),
+            };
+            println!("stress: {row}: run {k} printed {out:?} and listed {shown}");
         }
     }
     let wrong = WRONG.load(Ordering::SeqCst);
-    println!("stress: {row}: runs {runs} wrong {wrong} hangs 0");
+    println!("stress: {row}: runs {runs} wrong {wrong} failed 0 hangs 0");
 }
