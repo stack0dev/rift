@@ -1441,6 +1441,9 @@ effects { net }
 extern function net_close_listener(listener: Listener) -> Unit
 effects { net }
 
+extern function net_close_write(conn: Conn) -> Unit
+effects { net }
+
 extern function net_read_within(conn: Conn, max: I64, ms: I64) -> Result<Bytes, Text>
 effects { net, clock }
 extern function net_accept_within(listener: Listener, ms: I64) -> Result<Conn, Text>
@@ -1524,6 +1527,14 @@ effects { io, net }
   closed")` or `Err("the listener is closed")`, also a call that waits in another task
   when the close comes. `net_peer_address` and `net_listener_address` then return the
   empty text.
+- `net_close_write` closes the writing side only (a half close): the other side reads
+  the end of the stream, and this side can still read, so a client can send a request,
+  close its writing side, and read the answer, and a server can answer, close its
+  writing side, and read until the client closed, so the client reads the answer before
+  the connection closes. After it `net_write` and `net_write_within` return
+  `Err("the connection is closed for writing")`, also a write that waits in another task
+  when it comes. A second call does nothing, and a call on a closed connection does
+  nothing. A trace has it as a line of its task, as `net_close`.
 - A `Listener` or a `Conn` that no value refers to is closed.
 - Two tasks can use one connection, for example one reads and one writes. One task at a
   time reads a connection and one at a time writes it: another task waits its turn. So

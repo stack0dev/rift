@@ -28,6 +28,11 @@
 //! it is woken and gets `Err`, and the descriptor is closed when no task uses it, never
 //! while a task may still pass it to the system: a descriptor number that the system
 //! gives to a new file is never read or written in the name of the old one.
+//!
+//! Half close (`net_close_write`, plan 094): the writing side is shut (`shutdown` with
+//! `SHUT_WR`), so the other side reads the end of the stream, and this side still reads.
+//! A write from then on returns `Err`, and so does a task that waits in a write when it
+//! comes (`Socket::close_write`).
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -41,7 +46,7 @@ use crate::value::Bytes;
 
 /// The prelude's functions of the `net` effect, which the run performs itself when its
 /// host takes live sockets (`host::Sockets::Live`).
-pub const FUNCTIONS: [&str; 13] = [
+pub const FUNCTIONS: [&str; 14] = [
     "net_listen",
     "net_listener_address",
     "net_accept",
@@ -55,7 +60,11 @@ pub const FUNCTIONS: [&str; 13] = [
     "net_accept_within",
     "net_connect_within",
     "net_write_within",
+    "net_close_write",
 ];
+
+/// What a write returns in `Err` after `net_close_write` closed the writing side.
+pub const WRITE_CLOSED: &str = "the connection is closed for writing";
 
 /// What a call with a time limit returns in `Err` when the time ended first: the text
 /// of the prelude's `timed_out()`.
@@ -226,6 +235,8 @@ struct State {
     /// The descriptor was closed: the socket is closed and no direction has been used
     /// since.
     released: bool,
+    /// `net_close_write` shut the writing side: every write returns `Err` from now on.
+    write_closed: bool,
     /// The number of the next operation that takes a turn (`Socket::acquire`).
     next_ticket: u64,
     /// The poller cannot watch the descriptor: its message, which each operation that
@@ -272,6 +283,8 @@ pub enum Acquired {
         ticket: u64,
     },
     Closed,
+    /// The direction is writing, and `net_close_write` shut it.
+    WriteClosed,
 }
 
 /// What a task waits for in a socket.
@@ -291,6 +304,19 @@ pub enum Resumed {
     Closed,
     /// The poller cannot watch the descriptor.
     Broken(String),
+    /// The task waited to write, and `net_close_write` shut the writing side.
+    WriteClosed,
+}
+
+/// How `Socket::release` found the socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Released {
+    Open,
+    /// A close came while the operation was in the system.
+    Closed,
+    /// The direction is writing, and `net_close_write` shut it while the operation was
+    /// in the system.
+    WriteClosed,
 }
 
 /// The name of the poller thread, which tests count.
@@ -359,6 +385,11 @@ impl PartialEq for Socket {
 /// takes the lock (`resumed`) before it goes on. Each parked task is taken out of the
 /// socket exactly once, by the event that wakes it, under the lock.
 ///
+/// `close_write` (`net_close_write`) is a close for the tasks that wait to write only:
+/// it wakes the task parked for the descriptor in the writing direction and every task
+/// in its `turns`, and each finds `Resumed::WriteClosed`. A park after it does not link
+/// a task that waits to write.
+///
 /// A wait with a time limit (plan 094) has a timer of the poller, set before the task
 /// is suspended, whose target is the socket with the direction and the ticket of the
 /// operation (`expired`). The time is one more event, under the same lock, so of the
@@ -407,6 +438,7 @@ impl Socket {
             state: Mutex::new(State {
                 closed: false,
                 released: false,
+                write_closed: false,
                 next_ticket: 0,
                 broken: None,
                 token: 0,
@@ -455,6 +487,9 @@ impl Socket {
         if s.closed {
             return Acquired::Closed;
         }
+        if dir == Dir::Write && s.write_closed {
+            return Acquired::WriteClosed;
+        }
         let ticket = s.next_ticket;
         s.next_ticket += 1;
         let side = &mut s.sides[dir as usize];
@@ -481,7 +516,7 @@ impl Socket {
         timer: Option<crate::poller::TimerId>,
     ) -> Result<(), Parked> {
         let mut s = lock(&self.0.state);
-        if s.closed || s.broken.is_some() {
+        if s.closed || s.broken.is_some() || (dir == Dir::Write && s.write_closed) {
             return Err(parked);
         }
         // The time came, or a stop ended the timer, before this park: nothing would
@@ -542,6 +577,9 @@ impl Socket {
         if let Some(e) = &s.broken {
             return (Resumed::Broken(e.clone()), owned);
         }
+        if dir == Dir::Write && s.write_closed {
+            return (Resumed::WriteClosed, owned);
+        }
         // A task that does not hold its turn here waited for it with a time limit, and
         // the time ended.
         (Resumed::Go(side.ticks), owned)
@@ -554,7 +592,7 @@ impl Socket {
         let mut s = lock(&self.0.state);
         s.blocked += 1;
         let got = loop {
-            if s.closed {
+            if s.closed || (dir == Dir::Write && s.write_closed) {
                 break false;
             }
             let side = &mut s.sides[dir as usize];
@@ -587,16 +625,22 @@ impl Socket {
 
     /// Operation `ticket` gives up direction `dir`: the first task that waits its turn
     /// takes it. When the socket is closed and no direction is used, closes the
-    /// descriptor. Whether the socket was closed: a close that came while the operation
-    /// was in the system (whose `shutdown` it may have seen as the end of the stream)
-    /// makes the operation fail.
-    pub fn release(&self, dir: Dir, ticket: u64) -> bool {
+    /// descriptor. Whether the socket was closed, or its writing side shut: a close that
+    /// came while the operation was in the system (whose `shutdown` it may have seen as
+    /// the end of the stream, or as a failed write) makes the operation fail.
+    pub fn release(&self, dir: Dir, ticket: u64) -> Released {
         let mut s = lock(&self.0.state);
-        let closed = s.closed;
+        let found = match (s.closed, dir == Dir::Write && s.write_closed) {
+            (true, _) => Released::Closed,
+            (false, true) => Released::WriteClosed,
+            (false, false) => Released::Open,
+        };
         let side = &mut s.sides[dir as usize];
         debug_assert_eq!(side.owner, Some(ticket), "only the holder gives up a turn");
         side.owner = None;
-        if !closed && let Some((next, parked)) = side.turns.pop_front() {
+        if found == Released::Open
+            && let Some((next, parked)) = side.turns.pop_front()
+        {
             side.owner = Some(next);
             // SAFETY: this thread holds the lock and took the task out of the socket.
             unsafe { parked.wake() };
@@ -607,7 +651,38 @@ impl Socket {
         if blocked {
             self.0.turn.notify_all();
         }
-        closed
+        found
+    }
+
+    /// Shuts the writing side (`net_close_write`): the other side reads the end of the
+    /// stream, and this side can still read. Every write returns `Err` from now on, and
+    /// each task that waits to write, for the descriptor or for its turn, is woken and
+    /// gets `Err` too (`Resumed::WriteClosed`); one whose write is in the system finds
+    /// it when it gives up its turn (`Released::WriteClosed`). A second call, and a call
+    /// on a closed socket, does nothing.
+    pub fn close_write(&self) {
+        let mut s = lock(&self.0.state);
+        if s.closed || s.write_closed {
+            return;
+        }
+        s.write_closed = true;
+        let side = &mut s.sides[Dir::Write as usize];
+        let woken = side.ready.take().into_iter();
+        let turns = std::mem::take(&mut side.turns).into_iter().map(|(_, p)| p);
+        for parked in woken.chain(turns) {
+            // SAFETY: this thread holds the lock and took the task out of the socket.
+            unsafe { parked.wake() };
+        }
+        if self.0.fd >= 0 {
+            // SAFETY: `shutdown` has no memory precondition; the socket is not closed,
+            // so its descriptor is open (`release_fd`), and this thread holds the lock.
+            unsafe { libc::shutdown(self.0.fd, libc::SHUT_WR) };
+        }
+        let blocked = s.blocked > 0;
+        drop(s);
+        if blocked {
+            self.0.turn.notify_all();
+        }
     }
 
     /// The directions in which a task waits for the descriptor, each with its descriptor

@@ -751,6 +751,12 @@ effects { net }
 extern function net_close_listener(listener: Listener) -> Unit
 effects { net }
 
+/// Close the writing side of a connection: the other side reads the end of the stream,
+/// and this side can still read. A write after it returns `Err`. A second call does
+/// nothing.
+extern function net_close_write(conn: Conn) -> Unit
+effects { net }
+
 /// `net_read` that waits at most `ms` milliseconds: `Err(timed_out())` when no byte came
 /// and the stream did not end in that time. With `ms` of 0 or less it does not wait.
 extern function net_read_within(conn: Conn, max: I64, ms: I64) -> Result<Bytes, Text>

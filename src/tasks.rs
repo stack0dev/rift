@@ -3502,6 +3502,10 @@ impl Here<'_, '_> {
                 as_socket(&args[0]).close();
                 Ok(Value::Unit)
             }
+            "net_close_write" => {
+                as_socket(&args[0]).close_write();
+                Ok(Value::Unit)
+            }
             "net_listener_address" => Ok(Value::text(&as_socket(&args[0]).address(false))),
             "net_peer_address" => Ok(Value::text(&as_socket(&args[0]).address(true))),
             other => unreachable!("`{other}` is not a function of the network"),
@@ -3662,9 +3666,11 @@ impl Here<'_, '_> {
     ) -> Result<Result<T, String>, String> {
         let closed = || Ok(Err(socket.kind().closed().to_string()));
         let timed_out = || Ok(Err(net::TIMED_OUT.to_string()));
+        let write_closed = || Ok(Err(net::WRITE_CLOSED.to_string()));
         let (ticket, mut ticks) = match socket.acquire(dir) {
             net::Acquired::Owner { ticket, ticks } => (ticket, ticks),
             net::Acquired::Closed => return closed(),
+            net::Acquired::WriteClosed => return write_closed(),
             net::Acquired::Busy { ticket } => {
                 let turn = SocketWait::Turn(ticket);
                 let waited = self.socket_wait(name, socket, dir, turn, ticket, deadline, unused);
@@ -3678,6 +3684,7 @@ impl Here<'_, '_> {
                         return match (waited?, now) {
                             (Waited::Failed(e), _) | (_, net::Resumed::Broken(e)) => Ok(Err(e)),
                             (_, net::Resumed::Closed) => closed(),
+                            (_, net::Resumed::WriteClosed) => write_closed(),
                             // It holds no turn and the socket is open: the time of its
                             // wait ended.
                             (_, net::Resumed::Go(_)) => timed_out(),
@@ -3702,13 +3709,16 @@ impl Here<'_, '_> {
             match socket.resumed(dir, ticket).0 {
                 net::Resumed::Go(t) => ticks = t,
                 net::Resumed::Closed => break closed(),
+                net::Resumed::WriteClosed => break write_closed(),
                 net::Resumed::Broken(e) => break Ok(Err(e)),
             }
         };
         // A close by another task while the call was in the system wins: the call may
         // have seen its `shutdown` as the end of the stream.
+        // A write that failed as `net_close_write` shut the writing side failed for that.
         match (socket.release(dir, ticket), done) {
-            (true, Ok(Ok(_))) => closed(),
+            (net::Released::Closed, Ok(Ok(_))) => closed(),
+            (net::Released::WriteClosed, Ok(Err(_))) => write_closed(),
             (_, done) => done,
         }
     }

@@ -2559,3 +2559,250 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
     let late = LATE.load(Ordering::SeqCst);
     println!("stress: {row}: runs {runs} wrong {wrong} late {late} failed 0 hangs 0");
 }
+
+/// Plan 094, `net_close_write`. The client sends a request and shuts its writing side;
+/// the server reads to the end of the stream and then answers, and the client still
+/// reads the answer. A write after the half close fails, a second half close and one on
+/// a closed connection do nothing.
+const HALF_CLOSE: &str = "function server(l: Listener) -> Unit
+effects { io, net }
+{
+  match net_accept(l) {
+    Ok(c) => {
+      var all = b\"\"
+      var going = true
+      while going {
+        match net_read(c, 100) {
+          Ok(b) => {
+            all = bytes_concat(all, b)
+            going = bytes_length(b) > 0
+          }
+          Err(e) => {
+            print(e)
+            going = false
+          }
+        }
+      }
+      print(\"the server read \" + text_of_bytes_lossy(all) + \" and the end\")
+      match net_write(c, bytes_concat(b\"answer to \", all)) {
+        Ok(_) => {}
+        Err(e) => {
+          print(e)
+        }
+      }
+      net_close(c)
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+
+function main() -> Unit
+effects { io, net }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const s = spawn server(l)
+      match net_connect(net_listener_address(l)) {
+        Ok(c) => {
+          match net_write(c, b\"request\") {
+            Ok(_) => {}
+            Err(e) => {
+              print(e)
+            }
+          }
+          net_close_write(c)
+          net_close_write(c)
+          match net_write(c, b\"more\") {
+            Ok(_) => {
+              print(\"written\")
+            }
+            Err(e) => {
+              print(e)
+            }
+          }
+          var all = b\"\"
+          var going = true
+          while going {
+            match net_read(c, 100) {
+              Ok(b) => {
+                all = bytes_concat(all, b)
+                going = bytes_length(b) > 0
+              }
+              Err(e) => {
+                print(e)
+                going = false
+              }
+            }
+          }
+          print(\"the client read \" + text_of_bytes_lossy(all))
+          net_close(c)
+          net_close_write(c)
+          match net_write(c, b\"more\") {
+            Ok(_) => {
+              print(\"written\")
+            }
+            Err(e) => {
+              print(e)
+            }
+          }
+        }
+        Err(e) => {
+          print(e)
+        }
+      }
+      wait<Unit>(s)
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn after_a_half_close_the_other_side_reads_the_end_and_its_answer_is_still_read() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(HALF_CLOSE))]);
+    // The client's first line comes before or after the server's.
+    let want: BTreeSet<&str> = [
+        "the connection is closed for writing",
+        "the server read request and the end",
+        "the client read answer to request",
+        "the connection is closed",
+    ]
+    .into();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let (out, r, trace) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            let lines: Vec<&str> = out.lines().collect();
+            assert_eq!(lines.len(), 4, "{what}: {out}");
+            assert_eq!(
+                lines.iter().copied().collect::<BTreeSet<_>>(),
+                want,
+                "{what}"
+            );
+            assert_eq!(lines[3], "the connection is closed", "{what}: {out}");
+            // The half close is a line of its task, as a close is.
+            assert!(
+                trace.contains(
+                    r##"{"effect":"net_close_write","args":[{"conn":"#2"}],"result":null}"##
+                ),
+                "{what}: {trace}"
+            );
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((out.clone(), None)),
+                    "{what}, replayed on {on}"
+                );
+            }
+            descriptors_back(before, &what);
+        }
+    }
+}
+
+/// Two tasks write 64 MB each to a connection whose other side does not read, so one
+/// waits for the descriptor and the other for its turn; `main` then shuts the writing
+/// side.
+const HALF_CLOSE_WHILE_WRITING: &str = "function holder(l: Listener, done: Channel<I64>) -> Unit
+effects { net }
+{
+  match net_accept(l) {
+    Ok(c) => {
+      const _ = receive<I64>(done)
+      net_close(c)
+    }
+    Err(_) => {}
+  }
+}
+
+function big() -> Bytes {
+  var b = b\"0123456789abcdef\"
+  var i = 0
+  while i < 21 {
+    b = bytes_concat(b, b)
+    i = i + 1
+  }
+  return b
+}
+
+function writer(c: Conn, started: Channel<I64>) -> Text
+effects { net }
+{
+  const data = big()
+  send<I64>(started, 1)
+  match net_write(c, data) {
+    Ok(_) => {
+      return \"written\"
+    }
+    Err(e) => {
+      return e
+    }
+  }
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const done = channel<I64>(1)
+      const h = spawn holder(l, done)
+      match net_connect(net_listener_address(l)) {
+        Ok(c) => {
+          const started = channel<I64>(2)
+          const a = spawn writer(c, started)
+          const b = spawn writer(c, started)
+          const _ = receive<I64>(started)
+          const _ = receive<I64>(started)
+          sleep_ms(50)
+          net_close_write(c)
+          print(wait<Text>(a))
+          print(wait<Text>(b))
+          net_close(c)
+        }
+        Err(e) => {
+          print(e)
+        }
+      }
+      send<I64>(done, 0)
+      wait<Unit>(h)
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
+#[test]
+fn a_half_close_wakes_the_tasks_that_wait_in_a_write_and_they_get_err() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(HALF_CLOSE_WHILE_WRITING))]);
+    let want = "the connection is closed for writing\nthe connection is closed for writing\n";
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let before = descriptors();
+            let start = Instant::now();
+            let (out, r, trace) = record(&ws, mode, None, tasks);
+            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+            assert_eq!(out, want, "{what}");
+            // The writers would wait for good: any bound shows that they were woken.
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+            for on in TASKS {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((want.to_string(), None)),
+                    "{what}, replayed on {on}"
+                );
+            }
+            descriptors_back(before, &what);
+        }
+    }
+}

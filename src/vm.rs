@@ -1080,6 +1080,7 @@ pub(crate) const BUILTINS: &[Row] = {
         host("net_peer_address", &[T], VALUE),
         host("net_close", &[T], UNIT),
         host("net_close_listener", &[T], UNIT),
+        host("net_close_write", &[T], UNIT),
         host("net_read_within", &[T, I, I], VALUE),
         host("net_accept_within", &[T, I], VALUE),
         host("net_connect_within", &[T, I], VALUE),
