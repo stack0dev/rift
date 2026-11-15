@@ -2515,7 +2515,23 @@ impl<'a> Engine<'a> {
                 kept
             }
             ExprKind::Spawn(call) => {
-                self.value(*call, s);
+                // The arguments are computed here; the call runs later, in the task. A
+                // false `requires` stops the task, not this function, so nothing the
+                // call checks is a fact after the `spawn`: the call is read in a copy
+                // of the state, for its sites only.
+                // A `requires` that fails in the task is reported at the `spawn`, so the
+                // sites of the call have the span of the `spawn`.
+                if let ExprKind::Call { callee, args, .. } = &fr.f.exprs[call.0 as usize].kind {
+                    for a in args {
+                        self.value(*a, s);
+                    }
+                    let mut task = s.clone();
+                    if mutant(79) {
+                        self.call(*call, e.span, *callee, args, s);
+                    } else {
+                        self.call(*call, e.span, *callee, args, &mut task);
+                    }
+                }
                 AVal::Top
             }
         }

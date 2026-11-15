@@ -159,6 +159,20 @@ impl Program {
                 && s.kind == kind
                 && (Some(s.part) == part || (kind == Kind::Requires && s.part == ANY_REQUIRES))
         });
+        // Bytecode runs `x = x + k` on an `I64` local as one instruction (`Op::AddLocal`)
+        // and reports its overflow at the name `x`, where the expression `x + k` starts,
+        // not at the expression as the other modes do.
+        let found = found.or_else(|| {
+            let name = place.end > place.start
+                && self.ws.def_text(holder)[place.start as usize..place.end as usize]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+            sites
+                .iter()
+                .filter(|s| name && kind == Kind::Overflow && s.kind == kind && s.what == "+")
+                .filter(|s| s.span.start == place.start && s.span.end > place.end)
+                .min_by_key(|s| s.span.end)
+        });
         let what = format!("{}: {}", self.describe(holder, place), trap.message);
         match found {
             None => Judged::NoSite(what),
