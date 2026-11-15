@@ -44,7 +44,8 @@ type Got = record {
 
 /// What a client did: the requests it sent, the answers that were wrong (with the
 /// first of them), the sum of the numbers it added to counters, the transfers made and
-/// refused, and the answers that showed a counter below zero.
+/// refused, the answers that showed a counter below zero, and the requests whose answer
+/// did not come within `read_limit_ms`.
 type Tally = record {
   sent: I64
   wrong: I64
@@ -53,6 +54,14 @@ type Tally = record {
   moved: I64
   short: I64
   below_zero: I64
+  timed_out: I64
+}
+
+/// How long a client waits for the bytes of an answer, in milliseconds.
+function read_limit_ms() -> I64
+example read_limit_ms() == 30000
+{
+  return 30000
 }
 
 /// The number written in decimal digits from `start` in `b`, up to the first byte that
@@ -96,8 +105,9 @@ example length_of(b"HTTP/1.1 204 No Content\r\n\r\n") == 0
 }
 
 /// Reads one answer from `c`, `start` being the bytes already read after the last one.
+/// `Err(timed_out())` when the service sends nothing for `read_limit_ms`.
 function read_answer(c: Conn, start: Bytes) -> Result<Got, Text>
-effects { net }
+effects { net, clock }
 {
   var buf = start
   var end = -1
@@ -116,7 +126,7 @@ effects { net }
         None => {}
       }
     }
-    const more = net_read(c, 65536)?
+    const more = net_read_within(c, 65536, read_limit_ms())?
     if bytes_length(more) == 0 {
       return Err("the service closed the connection")
     }
@@ -131,7 +141,7 @@ effects { net }
 
 /// Sends one request and reads its answer.
 function exchange(c: Conn, rest: Bytes, method: Text, path: Text, body: Bytes) -> Result<Got, Text>
-effects { net }
+effects { net, clock }
 {
   var head = method + " " + path + " HTTP/1.1\r\nHost: kv\r\n"
   if bytes_length(body) > 0 || method == "PUT" {
@@ -153,7 +163,7 @@ example wrong(wrong(empty_tally(), "a"), "b").first_wrong == "a"
 function empty_tally() -> Tally
 example empty_tally().sent == 0
 {
-  return Tally { sent: 0, wrong: 0, first_wrong: "", added: 0, moved: 0, short: 0, below_zero: 0 }
+  return Tally { sent: 0, wrong: 0, first_wrong: "", added: 0, moved: 0, short: 0, below_zero: 0, timed_out: 0 }
 }
 
 /// The counters every client uses.
@@ -177,9 +187,9 @@ effects { net }
 /// One client on its connection `c`: sends `requests` requests chosen by the generator
 /// of `seed` and its number `me`, checks every answer that it can check alone, and
 /// closes `c`. The keys it stores are its own (`sSEEDcME kK`, sent percent-encoded), so
-/// it knows what each `GET` must answer.
+/// it knows what each `GET` must answer. It stops at a request whose answer timed out.
 function client(c: Conn, me: I64, requests: I64, seed: I64) -> Tally
-effects { net }
+effects { net, clock }
 {
   var t = empty_tally()
   const names = counter_names()
@@ -273,6 +283,9 @@ effects { net }
       }
       Err(e) => {
         net_close(c)
+        if e == timed_out() {
+          return Tally { ..t, timed_out: t.timed_out + 1 }
+        }
         return wrong(t, method + " " + path + ": " + e)
       }
     }
@@ -283,7 +296,7 @@ effects { net }
 
 /// The number a `GET` of `path` answers, on a connection of its own.
 function get_number(address: Text, path: Text) -> Result<I64, Text>
-effects { net }
+effects { net, clock }
 {
   const c = net_connect(address)?
   const got = exchange(c, bytes_empty(), "GET", path, bytes_empty())
@@ -300,7 +313,7 @@ effects { net }
 
 /// Adds `n` to each counter, on a connection of its own.
 function fund(address: Text, n: I64) -> Result<Unit, Text>
-effects { net }
+effects { net, clock }
 {
   const c = net_connect(address)?
   var rest = bytes_empty()
@@ -341,11 +354,13 @@ example int_arg(["a", "x"], 1, 7) == Err("argument 2 is not a number")
 /// (16 connections, 200 requests each, seed 1 by default). Adds 100 to each counter
 /// when the sum is 0, reads the sum, runs one client task per connection, and then
 /// checks that the sum is the start sum plus what the clients added and that no counter
-/// is below zero, neither at the end nor in an answer a client got.
-/// The exit status is 1 when an invariant is broken, 2 when an answer was wrong.
+/// is below zero, neither at the end nor in an answer a client got. Each read of an
+/// answer waits `read_limit_ms` at most, and the report counts the requests that timed
+/// out. The exit status is 1 when an invariant is broken, 2 when an answer was wrong
+/// or timed out.
 /// `load ADDRESS shutdown` sends `POST /shutdown` and nothing else.
 function main() -> Result<Unit, Text>
-effects { io, env, net }
+effects { io, env, net, clock }
 {
   const args = program_args()
   if list_length<Text>(args) < 1 {
@@ -385,11 +400,15 @@ effects { io, env, net }
       moved: all.moved + t.moved
       short: all.short + t.short
       below_zero: all.below_zero + t.below_zero
+      timed_out: all.timed_out + t.timed_out
     }
   }
   print("seed " + text_of_int(seed) + ": " + text_of_int(connections) + " connections, " + text_of_int(all.sent) + " requests, " + text_of_int(all.moved) + " transfers made, " + text_of_int(all.short) + " refused, " + text_of_int(all.wrong) + " wrong answers")
   if all.wrong > 0 {
     print("first wrong answer: " + all.first_wrong)
+  }
+  if all.timed_out > 0 {
+    print(text_of_int(all.timed_out) + " requests timed out")
   }
   const sum = get_number(address, "/sum")?
   const want = start + all.added
@@ -412,7 +431,7 @@ effects { io, env, net }
     set_exit_status(1)
   } else {
     print("invariants: hold")
-    if all.wrong > 0 {
+    if all.wrong > 0 || all.timed_out > 0 {
       set_exit_status(2)
     }
   }

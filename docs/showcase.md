@@ -229,13 +229,21 @@ does instead.
 - ~~A function that returns a `Conn`~~ (plan 092): the load's `open` returns its
   connections, and `main` gives one to each client task. The three directories went
   from 3,047 to 3,043 lines of Rift with these two.
-- `select`, and a timeout on a read: `/shutdown` closes the listener from the worker, and
-  `main` stops when `net_accept` returns `the listener is closed`. A kept-alive
-  connection whose client stays silent holds its worker, and the shutdown, until the
-  client closes it.
-- A half close of a `Conn` (shutdown of the writing side): after a 4xx that closes the
-  connection, the worker reads and drops up to 4 MB until the client closes, so the
-  client reads the answer before the close (`drain`, `refuse`: 24 lines).
+- `select`: `/shutdown` closes the listener from the worker, and `main` stops when
+  `net_accept` returns `the listener is closed`.
+- ~~A timeout on a read~~ (plan 094): a worker reads each request with
+  `net_read_within` and a limit of 30 seconds (`read_limit_ms`), so a kept-alive
+  connection whose client stays silent holds its worker, and the shutdown, for 30
+  seconds and no longer. Before, it held them until the client closed the connection.
+  The load reads each answer with the same limit and counts the requests that timed
+  out.
+- ~~A half close of a `Conn`~~ (plan 094): after a 4xx that closes the connection, the
+  worker calls `net_close_write`, so the client reads the answer and then the end, and
+  then reads with a time limit until the client closed its side. Before, it read and
+  dropped up to 4 MB until the client closed (`drain` and `refuse`: 28 lines with their
+  comments); `drain` is gone, and `refuse` is 23 lines. With these two the three
+  directories went from 2,518 to 2,545 lines: `kv.rift` from 374 to 378 in `kv` and in
+  `kv_fixed`, and `load.rift` from 420 to 439.
 - ~~Text and bytes helpers on `Bytes`~~ (plan 092): `bytes_split`, `bytes_trim`,
   `bytes_lower_ascii`, `bytes_equal_ignore_ascii_case`, `bytes_find_byte`,
   `int_of_bytes`, `percent_decode`, and `percent_encode` of the prelude replace eight

@@ -178,43 +178,46 @@ function route(asks: Channel<store.Ask>, reply: Channel<store.Answer>, h: http.H
   return Ok(bare(404))
 }
 
-/// Reads and drops what the client still sends, up to 4 MB, until it closes: so the
-/// client reads the answer before the close, which would reset a connection with
-/// unread bytes.
-function drain(c: Conn) -> Unit
-effects { net }
+/// How long a worker waits for the bytes of a request, in milliseconds. A connection
+/// whose client stays silent that long is closed.
+function read_limit_ms() -> I64
+example read_limit_ms() == 30000
 {
-  var left = 4194304
-  while left > 0 {
-    match net_read(c, 65536) {
-      Ok(b) => {
-        left = if bytes_length(b) == 0 { 0 } else { left - bytes_length(b) }
-      }
-      Err(_) => {
-        left = 0
-      }
-    }
-  }
+  return 30000
 }
 
-/// Answers `status` with `Connection: close`, then drains and closes the connection.
+/// Answers `status` with `Connection: close`, closes the writing side, so the client
+/// reads the answer and then the end, reads until the client closed its side, for at
+/// most `read_limit_ms`, and closes the connection. A close with unread bytes would
+/// reset the connection before the client read the answer.
 function refuse(c: Conn, status: I64) -> Unit
-effects { net }
+effects { net, clock }
 {
   match net_write(c, http.response(status, bytes_empty(), true)) {
-    Ok(_) => drain(c)
+    Ok(_) => {
+      net_close_write(c)
+      const until = now_ms() + read_limit_ms()
+      var going = true
+      while going {
+        going = match net_read_within(c, 65536, until - now_ms()) {
+          Ok(b) => bytes_length(b) > 0
+          Err(_) => false
+        }
+      }
+    }
     Err(_) => {}
   }
   net_close(c)
 }
 
-/// Serves every request of one connection until the client closes it or asks to close
-/// it. A head that does not parse or is too large, and a body that is too large, get
+/// Serves every request of one connection until the client closes it, asks to close
+/// it, or sends nothing for `read_limit_ms`. A head that does not parse or is too
+/// large, and a body that is too large, get
 /// their status and the connection is closed, since the next request cannot be found;
 /// a request whose key, name, or number is wrong gets its 400 and the connection goes
 /// on. Returns true when a request asked the service to stop.
 function serve(c: Conn, asks: Channel<store.Ask>, reply: Channel<store.Answer>) -> Bool
-effects { net }
+effects { net, clock }
 {
   var buf = bytes_empty()
   var from = 0
@@ -268,7 +271,7 @@ effects { net }
         }
       }
     }
-    match net_read(c, 65536) {
+    match net_read_within(c, 65536, read_limit_ms()) {
       Ok(b) => {
         if bytes_length(b) == 0 {
           net_close(c)
@@ -289,7 +292,7 @@ effects { net }
 /// closed. Closes the listener when a request asks the service to stop, which ends
 /// `main`'s accept loop. Returns how many connections it served.
 function worker(conns: Channel<Conn>, asks: Channel<store.Ask>, l: Listener) -> I64
-effects { net }
+effects { net, clock }
 {
   const reply = channel<store.Answer>(1)
   var served = 0
@@ -328,9 +331,10 @@ example workers_of(["a", "0"]) == Err("the number of workers is 1 to 1024")
 /// A key-value service over HTTP/1.1. Listens on the address of the first argument,
 /// prints the address, and gives each connection it accepts to one of a fixed number
 /// of workers (the second argument, 8 by default). One store task owns the data.
-/// Ends after `POST /shutdown`, when every worker has ended its connections.
+/// Ends after `POST /shutdown`, when every worker has ended its connections, which a
+/// silent client holds for `read_limit_ms` at most.
 function main() -> Result<Unit, Text>
-effects { io, env, net }
+effects { io, env, net, clock }
 {
   const args = program_args()
   if list_length<Text>(args) < 1 {

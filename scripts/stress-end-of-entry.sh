@@ -7,6 +7,11 @@
 # A run longer than the bound is a hang: the test samples its process into the output
 # directory and exits, and this script goes on with the runs left in the row.
 #
+# The case `timed` (plan 094) runs another program: its entry returns while READERS
+# tasks sleep, as many wait for a message with a time limit, and as many for a
+# connection with one. Each run must end well when the times ended, with a line of
+# every task; a run that ends another way counts as wrong. It makes no connection.
+#
 # Each connection holds a port of the machine's ephemeral range for 30 seconds after it
 # closes, so the test paces its runs to at most PORTS connections in 30 seconds. A run
 # whose program could not connect is counted as failed, not as a hang.
@@ -19,7 +24,7 @@
 #
 # Usage: sh scripts/stress-end-of-entry.sh [runs per row] [busy processes]
 # Environment: MODES (default "off tir typed"), TASKS ("1 2 8"), RECORD ("1 0"),
-# CASES ("return"), READERS (100), PORTS (3000), BOUND_S (30), OUT (a new directory
+# CASES ("return timed"), READERS (100), PORTS (3000), BOUND_S (30), OUT (a new directory
 # under $TMPDIR), BIN (a test binary of tests/network.rs built before, in place of a
 # build now).
 # `--short` runs the short form for `scripts/verify.sh` (under a minute): typed and
@@ -46,7 +51,7 @@ fi
 MODES=${MODES:-off tir typed}
 TASKS=${TASKS:-1 2 8}
 RECORD=${RECORD:-1 0}
-CASES=${CASES:-return}
+CASES=${CASES:-return timed}
 READERS=${READERS:-100}
 PORTS=${PORTS:-3000}
 BOUND_S=${BOUND_S:-30}

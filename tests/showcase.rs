@@ -639,6 +639,42 @@ fn shutdown_ends_the_run_with_status_zero_once_the_open_connections_close() {
     assert_eq!(stderr, "");
 }
 
+/// Plan 094: a worker reads with a time limit of 30 seconds (`read_limit_ms`), so a
+/// client that connects and sends nothing holds its worker, and the shutdown, for that
+/// long and no longer.
+#[test]
+fn shutdown_ends_within_the_read_limit_while_a_client_stays_silent() {
+    let _s = serial();
+    let mut s = Service::start("kv_fixed", 2, None, None);
+    let mut silent = common::connect(&s.address);
+    // The other worker serves this one, so the silent client has a worker by now or
+    // gets one before the workers end.
+    let mut c = Client::new(&s.address);
+    assert_eq!(c.call("GET", "/sum", b"").text(), "0");
+    let a = c.call("POST", "/shutdown", b"");
+    assert_eq!(a.status, 204);
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = s.child.try_wait().unwrap() {
+            break st;
+        }
+        // The limit is 30 seconds: the bound is a guard against a hang.
+        assert!(
+            start.elapsed() < Duration::from_secs(180),
+            "the service did not end while a client stayed silent"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stderr = s.stderr.take().unwrap().join().unwrap();
+    assert!(status.success(), "{status}: {stderr}");
+    assert_eq!(stderr, "");
+    // The service closed the silent connection: the client reads the end, having sent
+    // nothing.
+    let mut rest = Vec::new();
+    silent.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, b"");
+}
+
 /// Removes the function `transfer` and the comment above it from a source file.
 fn without_transfer(src: &str) -> String {
     let start = src.find("function transfer(").unwrap();

@@ -2389,11 +2389,64 @@ fn a_connection_in_a_cycle_of_values_is_closed_when_the_run_ends_in_any_way() {
     }
 }
 
+/// `main` returns while 100 tasks sleep, 100 wait for a message with a time limit, and
+/// 100 for a connection with one (the case `timed` of the stress harness).
+const RETURNS_WHILE_TIMED: &str = "function sleeper(ms: I64) -> Unit
+effects { io, clock }
+{
+  sleep_ms(ms)
+  print(\"slept\")
+}
+
+function on_channel(c: Channel<I64>, ms: I64) -> Unit
+effects { io, clock }
+{
+  match receive_within<I64>(c, ms) {
+    Ok(_) => print(\"a message\")
+    Err(e) => print(e)
+  }
+}
+
+function on_listener(l: Listener, ms: I64) -> Unit
+effects { io, net, clock }
+{
+  match net_accept_within(l, ms) {
+    Ok(_) => print(\"a connection\")
+    Err(e) => print(e)
+  }
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  const c = channel<I64>(1)
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      var i = 0
+      while i < 100 {
+        const a = spawn sleeper(1 + i % 5)
+        const b = spawn on_channel(c, 1 + i % 5)
+        const d = spawn on_listener(l, 1 + i % 5)
+        i = i + 1
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+
 /// The stress harness of plan 093, which `scripts/stress-end-of-entry.sh` runs: the
 /// program of `the_end_of_main_lists_every_task_that_waits_on_the_network_in_one_order`,
 /// with `RIFT_STRESS_READERS` readers (100 in the test), `RIFT_STRESS_RUNS` times in one
 /// row (`RIFT_STRESS_MODE`: `off`, `tir`, or `typed`; `RIFT_STRESS_TASKS` threads;
 /// `RIFT_STRESS_RECORD` 1 for a recording host; `RIFT_STRESS_CASE` `return` or `keep`).
+/// With the case `timed` (plan 094) the program is `RETURNS_WHILE_TIMED`: the entry
+/// returns while `RIFT_STRESS_READERS` tasks sleep, as many wait for a message with a
+/// time limit, and as many for a connection with one. The run must end well when their
+/// times ended, with a line of each task; any other end is a wrong run. It makes no
+/// connection.
 /// It prints one line with the runs, the wrong lists (a list the rule of
 /// `Run::strand_unless_ready` does not allow), the late ones (allowed, but with readers
 /// whose end of stream the system had not reported when the run stopped), the runs in
@@ -2455,13 +2508,20 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
             kept.push("2".into());
             kept
         }
+        "timed" => Vec::new(),
         other => panic!("no case `{other}`"),
     };
+    let timed = case == "timed";
     let connected = format!("connected {readers}\n");
     let reader_ids: Vec<String> = (1..=readers).map(|k| format!("1.{k}")).collect();
     enough_descriptors();
     rift::poller::start().unwrap();
-    let source = READERS.replace("100", &readers.to_string());
+    let source = match timed {
+        true => RETURNS_WHILE_TIMED.replace("100", &readers.to_string()),
+        false => READERS.replace("100", &readers.to_string()),
+    };
+    let mut timed_lines = vec!["slept"; readers];
+    timed_lines.extend(vec!["timed out"; 2 * readers]);
     let ws = workspace(&[("t.rift", &program(&source))]);
     let main = vm::find_entry(&ws, None).unwrap();
     let start = Instant::now();
@@ -2507,13 +2567,15 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
             }
             let used: usize = made.iter().map(|m| m.1).sum();
             match made.front() {
-                Some(&(at, _)) if used + readers > ports => {
+                Some(&(at, _)) if !timed && used + readers > ports => {
                     std::thread::sleep(window.saturating_sub(at.elapsed()));
                 }
                 _ => break,
             }
         }
-        made.push_back((Instant::now(), readers));
+        if !timed {
+            made.push_back((Instant::now(), readers));
+        }
         AT.store(k, Ordering::SeqCst);
         SINCE.store(start.elapsed().as_millis() as u64, Ordering::SeqCst);
         PRINTED.lock().unwrap().clear();
@@ -2521,6 +2583,19 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
         let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
         drop(host);
         let out = String::from_utf8(PRINTED.lock().unwrap().clone()).unwrap();
+        if timed {
+            let mut lines: Vec<&str> = out.lines().collect();
+            lines.sort_unstable();
+            if r.is_err() || lines != timed_lines {
+                WRONG.fetch_add(1, Ordering::SeqCst);
+                let ended = r.as_ref().map(|_| ()).map_err(|t| &t.message);
+                println!(
+                    "stress: {row}: run {k} ended with {ended:?} and {} lines",
+                    lines.len()
+                );
+            }
+            continue;
+        }
         let (listed, ordered) = match &r {
             Err(t) if t.message == rift::tasks::STRANDED => (
                 t.waiting.iter().map(|w| w.task.to_string()).collect(),
