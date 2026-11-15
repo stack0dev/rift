@@ -629,10 +629,14 @@ fn set_linger_zero(c: &TcpStream) -> i32 {
     }
 }
 
+/// 900 connections, not the 2,000 of plan 087: the count is held under 1,000 live tasks
+/// (the 900 idle ones, the one that is served, and `main`) until plan 090, because each
+/// task that waits holds a mapping of its own, and 10,000 of them made the kernel of
+/// macOS panic on 2026-11-15.
 #[test]
-fn two_thousand_idle_connections_cost_no_thread_while_one_more_is_served() {
+fn nine_hundred_idle_connections_cost_no_thread_while_one_more_is_served() {
     let _s = serial();
-    let ws = workspace(&[("t.rift", &idle_server(2001))]);
+    let ws = workspace(&[("t.rift", &idle_server(901))]);
     let main = vm::find_entry(&ws, None).unwrap();
     for mode in MODES {
         for tasks in TASKS {
@@ -646,7 +650,7 @@ fn two_thousand_idle_connections_cost_no_thread_while_one_more_is_served() {
                     vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
                 });
                 let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
-                let idle: Vec<TcpStream> = (0..2000)
+                let idle: Vec<TcpStream> = (0..900)
                     .map(|_| reset_on_close(connect(&address)))
                     .collect();
                 let mut busy = connect(&address);
