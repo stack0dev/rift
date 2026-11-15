@@ -43,6 +43,55 @@ pub fn connect(address: &str) -> std::net::TcpStream {
     }
 }
 
+unsafe extern "C" {
+    /// This task's port.
+    static mach_task_self_: libc::mach_port_t;
+    /// Gives up a right to a Mach port: here, to a thread `task_threads` named.
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::c_int;
+}
+
+/// How many threads the process has, and how many of them are named `name` (all of them
+/// for `None`).
+pub fn threads(name: Option<&str>) -> i32 {
+    // SAFETY: the system sets this task's port before `main` and never changes it.
+    let task = unsafe { mach_task_self_ };
+    let mut list: libc::thread_act_array_t = std::ptr::null_mut();
+    let mut count: libc::mach_msg_type_number_t = 0;
+    // SAFETY: `task_threads` fills `list` with `count` thread ports of this task, in
+    // memory it allocated, which is given back below.
+    let kr = unsafe { libc::task_threads(task, &mut list, &mut count) };
+    assert_eq!(kr, libc::KERN_SUCCESS, "task_threads failed");
+    let mut named = 0;
+    for i in 0..count as usize {
+        // SAFETY: `list` holds `count` ports.
+        let thread = unsafe { *list.add(i) };
+        // SAFETY: `thread_extended_info` is a C struct of integers and bytes, for which all
+        // zeros is a value; `thread_info` fills at most `n` of its words.
+        let mut info: libc::thread_extended_info = unsafe { std::mem::zeroed() };
+        let mut n = libc::THREAD_EXTENDED_INFO_COUNT;
+        let kr = unsafe {
+            libc::thread_info(
+                thread,
+                libc::THREAD_EXTENDED_INFO as libc::thread_flavor_t,
+                (&mut info as *mut libc::thread_extended_info).cast(),
+                &mut n,
+            )
+        };
+        // SAFETY: the name is a C string within its array, which `zeroed` ends with 0.
+        let shown = unsafe { std::ffi::CStr::from_ptr(info.pth_name.as_ptr()) };
+        let matches = name.is_none_or(|n| shown.to_bytes() == n.as_bytes());
+        if kr == libc::KERN_SUCCESS && matches {
+            named += 1;
+        }
+        // SAFETY: the port is one `task_threads` gave this task a right to.
+        unsafe { mach_port_deallocate(task, thread) };
+    }
+    let bytes = count as usize * std::mem::size_of::<libc::thread_act_t>();
+    // SAFETY: `list` is the memory `task_threads` allocated, of `bytes` bytes.
+    unsafe { libc::vm_deallocate(task, list as libc::vm_address_t, bytes) };
+    named
+}
+
 /// A directory for one test, under Cargo's test directory. It is removed when the value
 /// is dropped, also when the test fails. If the project has a daemon record, the daemon
 /// is stopped first.

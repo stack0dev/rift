@@ -72,6 +72,9 @@ pub enum Waits {
     /// The network, in the call of the `net` effect it names: `net_accept`,
     /// `net_connect`, `net_read`, `net_write`, or `net_listen` while it finds a name.
     Net(&'static str),
+    /// A time, in the call it names (`sleep_ms`): in a replay of a run that stopped
+    /// while the task waited there.
+    Time(&'static str),
 }
 
 impl Waits {
@@ -81,6 +84,7 @@ impl Waits {
             Waits::Receive => "receive",
             Waits::Wait => "wait",
             Waits::Net(call) => call,
+            Waits::Time(call) => call,
         }
     }
 }
@@ -941,6 +945,7 @@ pub(crate) const BUILTINS: &[Row] = {
         rust("f64_of_int", B::F64OfInt, &[I], F64, OK),
         rust("int_of_f64", B::IntOfF64, &[F], INT, FAILS),
         host("now_ms", &[], INT),
+        host("sleep_ms", &[I], UNIT),
         host("random_below", &[I], INT),
         rust("list_length", B::ListLength, &[R], INT, OK),
         rust("list_push", B::ListPush, &[T, T], VALUE, OK),

@@ -157,13 +157,17 @@ pub enum Sockets {
     Host,
     /// The run opens real sockets and performs each call itself, without the host's lock
     /// (`tasks::Here::net`). With `record`, it gives each call's end to `Host::end`,
-    /// which writes its trace line.
+    /// which writes its trace line. Such a run performs `sleep_ms` itself too
+    /// (`tasks::Here::sleep`), with its timers, and gives its end to `Host::end` the same
+    /// way; a host that answers every effect at once gets `sleep_ms` as any effect, and a
+    /// replay answers it without sleeping.
     Live { record: bool },
 }
 
 /// The effects that may wait for the world, the slow effects, each with its kind. Every
 /// other effect (`print`, `eprint`, `set_exit_status`, `program_args`, `env_get`,
-/// `now_ms`, `random_below`) is short.
+/// `now_ms`, `random_below`) is short. The run performs the calls of the network and
+/// `sleep_ms` itself (`Sockets::Live`).
 pub const SLOW: &[(&str, Slow)] = &[
     ("read_line", Slow::Waits),
     ("process_run", Slow::Waits),
@@ -1235,9 +1239,14 @@ impl<W: Write + Send> Host for ReplayHost<W> {
     /// A call of the `net` effect that has no line left, in a trace of a run that did not
     /// end well (every task waited, it stopped with an error, its entry returned `Err`,
     /// or it was ended from outside), waited on the network when the recorded run ended:
-    /// it never ends (`Begun::Never`). Any other call is matched by `effect`.
+    /// it never ends (`Begun::Never`). So does a `sleep_ms` with no line left: the task
+    /// slept when the recorded run ended, and the line of a sleep is written at its end.
+    /// Any other call is matched by `effect`; a `sleep_ms` with a line returns at once.
     fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
-        if (self.waiting || self.stopped) && net::is_net(name) && self.next_of(task).0.is_none() {
+        let waits = net::is_net(name) || name == crate::tasks::SLEEP_MS;
+        // In a trace whose every line is the entry's, a spawned task has no line.
+        let none_left = |h: &Self| h.next_of(task).0.is_none() || (h.in_order && !task.is_root());
+        if (self.waiting || self.stopped) && waits && none_left(self) {
             return Begun::Never;
         }
         Begun::Done(self.effect(task, name, args))

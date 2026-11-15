@@ -14,11 +14,30 @@
 //! An event for a token that is gone, or whose socket was freed, is dropped. What a ready
 //! socket does with a task that waits in it is the socket's (`net::Socket::ready`).
 //!
-//! The thread starts at the first watch, so a program that makes no network call, or
-//! whose sockets never wait, starts none. It lives as long as the process.
+//! The thread starts at the first watch or the first timer, so a program that makes no
+//! network call and never waits for a time, or whose sockets never wait, starts none. It
+//! lives as long as the process.
+//!
+//! Timers (plan 094). The same thread serves the timers of the process: `sleep_ms` and
+//! the calls with a time limit (`net_read_within` and the others). One clock, monotonic
+//! (`now`, nanoseconds since the process first asked). The timers are in one table behind
+//! one lock (`Timers`): a binary heap of deadlines, the earliest first, and a slot per
+//! timer that knows its place in the heap, so a timer is taken out in `O(log n)` when its
+//! event came first, and none is left behind. The thread waits for descriptors no longer
+//! than until the earliest deadline (`Timers::armed`), and a timer set with an earlier
+//! one wakes it (`sys::wake`). When a deadline has passed the thread takes the timer out
+//! of the table and tells its target (`Expires::expired`), with the table's lock let go.
+//! What that does to a task that waits is the target's, under the lock the task is
+//! parked under (`net::Socket::park`, `channel::Channel::park_timed`, `tasks::Flight`).
+//!
+//! The other design, one timer event of the system per timer (`EVFILT_TIMER`), was
+//! measured against this one for 100,000 timers
+//! (`the_cost_of_100_000_timers_in_a_heap_and_as_timer_events_of_the_system`, whose
+//! comment has the numbers).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::Instant;
 
 /// What the poller tells of a socket.
 pub trait Watched: Send + Sync {
@@ -104,9 +123,11 @@ fn lookup(token: u64) -> Option<Arc<dyn Watched>> {
     weak.upgrade()
 }
 
-/// The poller of the process: the descriptor of its `kqueue` or `epoll`.
+/// The poller of the process: the descriptor of its `kqueue` or `epoll`, and the
+/// descriptor that wakes its thread (`sys::wake`): the `kqueue` itself, or an `eventfd`.
 struct Poller {
     fd: i32,
+    wake: i32,
 }
 
 static POLLER: OnceLock<Result<Poller, String>> = OnceLock::new();
@@ -114,16 +135,22 @@ static POLLER: OnceLock<Result<Poller, String>> = OnceLock::new();
 /// The poller, started at the first call.
 fn poller() -> Result<&'static Poller, String> {
     let p = POLLER.get_or_init(|| {
-        let fd = sys::create()?;
+        let (fd, wake) = sys::create()?;
         let started = std::thread::Builder::new()
             .name(crate::net::POLLER.into())
             .stack_size(256 << 10)
-            .spawn(move || serve(fd));
+            .spawn(move || serve(fd, wake));
         match started {
-            Ok(_) => Ok(Poller { fd }),
+            Ok(_) => Ok(Poller { fd, wake }),
             Err(e) => {
-                // SAFETY: `fd` is the descriptor `create` made, which nothing else uses.
-                unsafe { libc::close(fd) };
+                // SAFETY: the descriptors are the ones `create` made, which nothing else
+                // uses.
+                unsafe {
+                    if wake != fd {
+                        libc::close(wake);
+                    }
+                    libc::close(fd);
+                }
                 Err(format!(
                     "cannot start the thread that waits for the network: {e}"
                 ))
@@ -158,17 +185,23 @@ pub fn pause_before_ready(ms: u64) {
     PAUSE_BEFORE_READY_MS.store(ms, Ordering::Relaxed);
 }
 
-/// The loop of the poller thread: waits for events and tells each socket.
-fn serve(fd: i32) {
+/// The loop of the poller thread: waits for events, no longer than until the earliest
+/// deadline, tells each socket, and tells the target of each timer whose time came.
+fn serve(fd: i32, wake: i32) {
     let mut events = sys::Events::new();
+    let mut due = Vec::new();
     loop {
-        let n = sys::wait(fd, &mut events);
+        let n = sys::wait(fd, &mut events, sleep_for());
         let pause = PAUSE_BEFORE_READY_MS.load(Ordering::Relaxed);
         if pause > 0 {
             std::thread::sleep(std::time::Duration::from_millis(pause));
         }
         for i in 0..n {
             let (token, dirs) = events.get(i);
+            if token == 0 {
+                sys::woken(wake);
+                continue;
+            }
             let told = std::panic::catch_unwind(|| {
                 if let Some(socket) = lookup(token) {
                     for dir in dirs.into_iter().flatten() {
@@ -180,6 +213,330 @@ fn serve(fd: i32) {
                 PANICS.fetch_add(1, Ordering::Relaxed);
             }
         }
+        take_due(&mut due);
+        for timer in due.drain(..) {
+            timer.tell();
+        }
+    }
+}
+
+/// The clock of the timers: nanoseconds since the process first asked. Monotonic.
+pub fn now() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let start = *START.get_or_init(Instant::now);
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(NEVER)
+}
+
+/// The deadline of a wait of `ms` milliseconds that starts now, on the clock of `now`.
+/// `ms` of 0 or less is a deadline that has passed (0), and one too far for the clock is
+/// `NEVER`.
+pub fn deadline(ms: i64) -> u64 {
+    if ms <= 0 {
+        return 0;
+    }
+    (ms as u64)
+        .checked_mul(1_000_000)
+        .and_then(|ns| now().checked_add(ns))
+        .unwrap_or(NEVER)
+}
+
+/// A deadline that never comes.
+pub const NEVER: u64 = u64::MAX;
+
+/// The longest the poller thread waits in one call of the system, one day, in
+/// nanoseconds: a deadline further away is looked at again then.
+const LONGEST_WAIT_NS: u64 = 86_400 * 1_000_000_000;
+
+/// What a timer tells when its time came.
+pub trait Expires: Send + Sync {
+    /// The time of a timer set with `a` and `b` came, or a stop of its run ended it
+    /// (`expire_owned`). The timer is out of the table. Called once for a timer, on the
+    /// poller thread or the thread that stops the run, with no lock of this module held.
+    fn expired(&self, a: usize, b: u64);
+}
+
+/// A timer in the table: its slot, and its number among all timers ever set, so the id
+/// of a timer that is gone names no later one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TimerId {
+    slot: u32,
+    seq: u64,
+}
+
+/// One timer of the heap: its deadline and its slot.
+#[derive(Clone, Copy)]
+struct Due {
+    at: u64,
+    slot: u32,
+}
+
+/// The slot of a timer: its place in the heap and what it tells.
+struct TimerSlot {
+    seq: u64,
+    /// The timer's index in `Timers::heap`.
+    pos: u32,
+    /// The run that set it, as a number (`expire_owned`); never read as an address.
+    owner: usize,
+    /// `None` for a free slot.
+    target: Option<Arc<dyn Expires>>,
+    a: usize,
+    b: u64,
+}
+
+/// A timer taken out of the table, to tell its target.
+struct Taken {
+    target: Arc<dyn Expires>,
+    a: usize,
+    b: u64,
+}
+
+impl Taken {
+    fn tell(self) {
+        let told = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.target.expired(self.a, self.b)
+        }));
+        if told.is_err() {
+            PANICS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The timers of the process.
+struct Timers {
+    /// A binary heap by deadline, the earliest at 0. `TimerSlot::pos` of each timer's
+    /// slot is its index here.
+    heap: Vec<Due>,
+    slots: Vec<TimerSlot>,
+    free: Vec<u32>,
+    /// How many timers were ever set.
+    seq: u64,
+    /// The deadline the poller thread sleeps until: the earliest it saw when it last
+    /// looked, `NEVER` when it saw none. A timer set with an earlier one wakes the thread.
+    armed: u64,
+}
+
+/// Above this many slots, a table that holds no timer gives its memory back.
+const KEPT_SLOTS: usize = 1024;
+
+static TIMERS: Mutex<Timers> = Mutex::new(Timers {
+    heap: Vec::new(),
+    slots: Vec::new(),
+    free: Vec::new(),
+    seq: 0,
+    armed: NEVER,
+});
+
+fn timers() -> MutexGuard<'static, Timers> {
+    TIMERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Timers {
+    /// Moves the timer at `i` towards the root until the heap's order holds.
+    fn sift_up(&mut self, mut i: usize) {
+        let moved = self.heap[i];
+        while i > 0 {
+            let parent = (i - 1) / 2;
+            if self.heap[parent].at <= moved.at {
+                break;
+            }
+            self.place(i, self.heap[parent]);
+            i = parent;
+        }
+        self.place(i, moved);
+    }
+
+    /// Moves the timer at `i` towards the leaves until the heap's order holds.
+    fn sift_down(&mut self, mut i: usize) {
+        let moved = self.heap[i];
+        loop {
+            let mut child = 2 * i + 1;
+            if child >= self.heap.len() {
+                break;
+            }
+            if child + 1 < self.heap.len() && self.heap[child + 1].at < self.heap[child].at {
+                child += 1;
+            }
+            if moved.at <= self.heap[child].at {
+                break;
+            }
+            self.place(i, self.heap[child]);
+            i = child;
+        }
+        self.place(i, moved);
+    }
+
+    /// Writes `due` at index `i` of the heap and tells its slot.
+    fn place(&mut self, i: usize, due: Due) {
+        self.heap[i] = due;
+        self.slots[due.slot as usize].pos = i as u32;
+    }
+
+    fn insert(
+        &mut self,
+        at: u64,
+        owner: usize,
+        target: Arc<dyn Expires>,
+        a: usize,
+        b: u64,
+    ) -> TimerId {
+        self.seq += 1;
+        let seq = self.seq;
+        let slot = TimerSlot {
+            seq,
+            pos: self.heap.len() as u32,
+            owner,
+            target: Some(target),
+            a,
+            b,
+        };
+        let index = match self.free.pop() {
+            Some(i) => {
+                self.slots[i as usize] = slot;
+                i
+            }
+            None => {
+                self.slots.push(slot);
+                (self.slots.len() - 1) as u32
+            }
+        };
+        self.heap.push(Due { at, slot: index });
+        self.sift_up(self.heap.len() - 1);
+        TimerId { slot: index, seq }
+    }
+
+    /// The slot of timer `id`, if the timer is still set.
+    fn find(&self, id: TimerId) -> Option<&TimerSlot> {
+        (self.slots.get(id.slot as usize)).filter(|s| s.seq == id.seq && s.target.is_some())
+    }
+
+    /// Takes the timer at index `pos` of the heap out of the table.
+    fn take(&mut self, pos: usize) -> Taken {
+        let due = self.heap[pos];
+        let last = self.heap.pop().expect("the heap holds the timer");
+        if pos < self.heap.len() {
+            self.place(pos, last);
+            self.sift_down(pos);
+            self.sift_up(self.slots[last.slot as usize].pos as usize);
+        }
+        let slot = &mut self.slots[due.slot as usize];
+        let target = slot
+            .target
+            .take()
+            .expect("a timer of the heap has a target");
+        let taken = Taken {
+            target,
+            a: slot.a,
+            b: slot.b,
+        };
+        self.free.push(due.slot);
+        if self.heap.is_empty() && self.slots.len() > KEPT_SLOTS {
+            self.heap = Vec::new();
+            self.slots = Vec::new();
+            self.free = Vec::new();
+        }
+        taken
+    }
+}
+
+/// Sets a timer for `at` on the clock of `now`, for the run `owner` (a number that names
+/// it, for `expire_owned`): when the time comes, `target.expired(a, b)` is called once,
+/// unless `cancel` took the timer out first. Starts the poller thread unless it runs.
+pub fn set(
+    at: u64,
+    owner: usize,
+    target: Arc<dyn Expires>,
+    a: usize,
+    b: u64,
+) -> Result<TimerId, String> {
+    let p = poller()?;
+    let mut t = timers();
+    let id = t.insert(at, owner, target, a, b);
+    let earlier = at < t.armed;
+    if earlier {
+        t.armed = at;
+    }
+    drop(t);
+    if earlier {
+        sys::wake(p.fd, p.wake);
+    }
+    Ok(id)
+}
+
+/// Takes timer `id` out of the table: true when it was still set, and its target is not
+/// told. False when its time came first (the target was told, or is being told now), or
+/// it was cancelled before.
+pub fn cancel(id: TimerId) -> bool {
+    let mut t = timers();
+    let Some(pos) = t.find(id).map(|s| s.pos as usize) else {
+        return false;
+    };
+    let taken = t.take(pos);
+    drop(t);
+    // The target is given up with the table's lock let go: it may be the last reference.
+    drop(taken);
+    true
+}
+
+/// Whether timer `id` is still set: its time has not come, and nothing cancelled it. A
+/// target reads it under its own lock before it parks a task for the timer: a timer that
+/// is gone will not wake the task.
+pub fn is_set(id: TimerId) -> bool {
+    timers().find(id).is_some()
+}
+
+/// How many timers are set, for tests.
+pub fn timers_set() -> usize {
+    timers().heap.len()
+}
+
+/// How many timers this process ever set, for tests: a replay sets none.
+pub fn timers_ever_set() -> u64 {
+    timers().seq
+}
+
+/// The run `owner` stops: every timer it set is taken out and its target told now, as
+/// when its time came.
+pub fn expire_owned(owner: usize) {
+    if POLLER.get().is_none() {
+        return;
+    }
+    let mut due = Vec::new();
+    {
+        let mut t = timers();
+        let mut i = 0;
+        // A timer taken out moves another into its place: index `i` is looked at again.
+        while i < t.heap.len() {
+            match t.slots[t.heap[i].slot as usize].owner == owner {
+                true => due.push(t.take(i)),
+                false => i += 1,
+            }
+        }
+    }
+    for timer in due {
+        timer.tell();
+    }
+}
+
+/// How long the poller thread may wait for descriptors: until the earliest deadline, in
+/// nanoseconds from now, or `None` with no timer set. Notes that deadline in `armed`.
+fn sleep_for() -> Option<u64> {
+    let mut t = timers();
+    t.armed = t.heap.first().map_or(NEVER, |d| d.at);
+    match t.armed {
+        NEVER => None,
+        at => Some(at.saturating_sub(now())),
+    }
+}
+
+/// Takes every timer whose deadline has passed out of the table, into `due`.
+fn take_due(due: &mut Vec<Taken>) {
+    let mut t = timers();
+    if t.heap.is_empty() {
+        return;
+    }
+    let now = now();
+    while t.heap.first().is_some_and(|d| d.at <= now) {
+        due.push(t.take(0));
     }
 }
 
@@ -187,7 +544,9 @@ fn serve(fd: i32) {
 mod sys {
     use crate::net::Dir;
 
-    pub fn create() -> Result<i32, String> {
+    /// The `kqueue`, twice: it is also what wakes the thread (`wake`), through a user
+    /// event with ident 0 and token 0, which no socket has.
+    pub fn create() -> Result<(i32, i32), String> {
         // SAFETY: `kqueue` has no memory precondition.
         let fd = unsafe { libc::kqueue() };
         if fd < 0 {
@@ -198,8 +557,41 @@ mod sys {
         }
         // SAFETY: `fcntl` with `F_SETFD` has no memory precondition.
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        Ok(fd)
+        if let Err(e) = user_event(fd, libc::EV_ADD | libc::EV_CLEAR, 0) {
+            // SAFETY: `fd` is the descriptor made above, which nothing else uses.
+            unsafe { libc::close(fd) };
+            return Err(e);
+        }
+        Ok((fd, fd))
     }
+
+    /// Changes the user event of `kq`: adds it (`flags`), or triggers it (`fflags`).
+    fn user_event(kq: i32, flags: u16, fflags: u32) -> Result<(), String> {
+        // SAFETY: as in `watch`.
+        let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+        change.filter = libc::EVFILT_USER;
+        change.flags = flags;
+        change.fflags = fflags;
+        // SAFETY: one change, no events asked for.
+        let r = unsafe { libc::kevent(kq, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        if r < 0 {
+            return Err(format!(
+                "cannot wait for the network: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Makes the poller thread return from `wait` now, or at once when it next waits.
+    pub fn wake(kq: i32, _wake: i32) {
+        // A failure leaves the thread asleep until its timeout; the system refuses a
+        // trigger of an event that exists only when the descriptor is gone.
+        let _ = user_event(kq, 0, libc::NOTE_TRIGGER);
+    }
+
+    /// The poller thread saw the wake: nothing to read from a `kqueue`.
+    pub fn woken(_wake: i32) {}
 
     fn filter(dir: Dir) -> i16 {
         match dir {
@@ -237,35 +629,42 @@ mod sys {
             Events(vec![unsafe { std::mem::zeroed() }; BATCH])
         }
 
-        /// The token of event `i` and the direction it tells of.
+        /// The token of event `i` and the direction it tells of; token 0 for the wake.
         pub fn get(&self, i: usize) -> (u64, [Option<Dir>; 2]) {
             let e = &self.0[i];
             let dir = match e.filter {
                 libc::EVFILT_READ => Dir::Read,
+                libc::EVFILT_USER => return (0, [None, None]),
                 _ => Dir::Write,
             };
             (e.udata as usize as u64, [Some(dir), None])
         }
     }
 
-    /// Waits for events: how many `events` holds.
-    pub fn wait(kq: i32, events: &mut Events) -> usize {
-        loop {
-            // SAFETY: `events` has room for `BATCH` events; no change is passed.
-            let n = unsafe {
-                libc::kevent(
-                    kq,
-                    std::ptr::null(),
-                    0,
-                    events.0.as_mut_ptr(),
-                    BATCH as i32,
-                    std::ptr::null(),
-                )
-            };
-            if n >= 0 {
-                return n as usize;
+    /// Waits for events, for at most `timeout` nanoseconds: how many `events` holds. An
+    /// interrupted wait returns with none, and the caller looks at the timers again.
+    pub fn wait(kq: i32, events: &mut Events, timeout: Option<u64>) -> usize {
+        let limit = timeout.map(|ns| {
+            let ns = ns.min(super::LONGEST_WAIT_NS);
+            libc::timespec {
+                tv_sec: (ns / 1_000_000_000) as libc::time_t,
+                tv_nsec: (ns % 1_000_000_000) as libc::c_long,
             }
-        }
+        });
+        let limit = limit.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+        // SAFETY: `events` has room for `BATCH` events; no change is passed; `limit` is
+        // null or a `timespec` that lives for the call.
+        let n = unsafe {
+            libc::kevent(
+                kq,
+                std::ptr::null(),
+                0,
+                events.0.as_mut_ptr(),
+                BATCH as i32,
+                limit,
+            )
+        };
+        n.max(0) as usize
     }
 }
 
@@ -273,16 +672,54 @@ mod sys {
 mod sys {
     use crate::net::Dir;
 
-    pub fn create() -> Result<i32, String> {
+    /// The `epoll`, and an `eventfd` it watches with token 0, which no socket has: a
+    /// write to it wakes the thread (`wake`).
+    pub fn create() -> Result<(i32, i32), String> {
+        let failed = || {
+            format!(
+                "cannot wait for the network: {}",
+                std::io::Error::last_os_error()
+            )
+        };
         // SAFETY: `epoll_create1` has no memory precondition.
         let fd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
         if fd < 0 {
-            return Err(format!(
-                "cannot wait for the network: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(failed());
         }
-        Ok(fd)
+        // SAFETY: `eventfd` has no memory precondition.
+        let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        let mut event = libc::epoll_event {
+            events: libc::EPOLLIN as u32,
+            u64: 0,
+        };
+        // SAFETY: `event` lives for the call.
+        if wake < 0 || unsafe { libc::epoll_ctl(fd, libc::EPOLL_CTL_ADD, wake, &mut event) } < 0 {
+            let e = failed();
+            // SAFETY: the descriptors made above, which nothing else uses.
+            unsafe {
+                if wake >= 0 {
+                    libc::close(wake);
+                }
+                libc::close(fd);
+            }
+            return Err(e);
+        }
+        Ok((fd, wake))
+    }
+
+    /// Makes the poller thread return from `wait` now, or at once when it next waits.
+    pub fn wake(_ep: i32, wake: i32) {
+        let one: u64 = 1;
+        // SAFETY: `one` is 8 bytes that live for the call. A failure means the counter is
+        // full: the thread is woken already.
+        unsafe { libc::write(wake, (&raw const one).cast(), 8) };
+    }
+
+    /// The poller thread saw the wake: empties the counter of the `eventfd`.
+    pub fn woken(wake: i32) {
+        let mut count: u64 = 0;
+        // SAFETY: `count` is 8 bytes that live for the call.
+        unsafe { libc::read(wake, (&raw mut count).cast(), 8) };
     }
 
     /// One registration covers both directions: the first watch adds it, edge-triggered,
@@ -327,14 +764,291 @@ mod sys {
         }
     }
 
-    /// Waits for events: how many `events` holds.
-    pub fn wait(ep: i32, events: &mut Events) -> usize {
-        loop {
-            // SAFETY: `events` has room for `BATCH` events.
-            let n = unsafe { libc::epoll_wait(ep, events.0.as_mut_ptr(), BATCH as i32, -1) };
-            if n >= 0 {
-                return n as usize;
+    /// Waits for events, for at most `timeout` nanoseconds, rounded up to a millisecond:
+    /// how many `events` holds. An interrupted wait returns with none, and the caller
+    /// looks at the timers again.
+    pub fn wait(ep: i32, events: &mut Events, timeout: Option<u64>) -> usize {
+        let ms = timeout.map_or(-1, |ns| {
+            ns.min(super::LONGEST_WAIT_NS).div_ceil(1_000_000) as i32
+        });
+        // SAFETY: `events` has room for `BATCH` events.
+        let n = unsafe { libc::epoll_wait(ep, events.0.as_mut_ptr(), BATCH as i32, ms) };
+        n.max(0) as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Duration;
+
+    /// A target that keeps what its timers told, in order, and when the last one did.
+    #[derive(Default)]
+    struct Told {
+        got: Mutex<Vec<(usize, u64)>>,
+        last: AtomicU64,
+        count: AtomicUsize,
+    }
+
+    impl Expires for Told {
+        fn expired(&self, a: usize, b: u64) {
+            self.got.lock().unwrap().push((a, b));
+            self.last.store(now(), Ordering::SeqCst);
+            self.count.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Waits until `told` was told `n` times; a hang here fails the test after a minute.
+    fn told_times(told: &Told, n: usize) {
+        let start = Instant::now();
+        while told.count.load(Ordering::SeqCst) < n {
+            assert!(start.elapsed() < Duration::from_secs(60), "the timers hang");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A number no other test of the process uses as the owner of its timers.
+    fn owner() -> usize {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    }
+
+    #[test]
+    fn timers_tell_their_targets_in_the_order_of_their_deadlines_and_never_early() {
+        let told = Arc::new(Told::default());
+        let me = owner();
+        let start = now();
+        // Set in an order that is not the order of the deadlines.
+        let ms = [400u64, 50, 250, 100, 300, 10, 200, 350, 150];
+        for &d in &ms {
+            let at = start + d * 1_000_000;
+            set(at, me, told.clone(), d as usize, at).unwrap();
+        }
+        told_times(&told, ms.len());
+        let end = now();
+        let got = told.got.lock().unwrap().clone();
+        let mut sorted = ms.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            got.iter().map(|g| g.0 as u64).collect::<Vec<_>>(),
+            sorted,
+            "the order of the deadlines"
+        );
+        assert!(end >= start + 400_000_000, "the last timer came early");
+    }
+
+    #[test]
+    fn a_cancelled_timer_tells_nothing_and_its_id_names_no_later_timer() {
+        let told = Arc::new(Told::default());
+        let me = owner();
+        let far = deadline(600_000);
+        let a = set(far, me, told.clone(), 1, 0).unwrap();
+        let b = set(far, me, told.clone(), 2, 0).unwrap();
+        assert!(is_set(a) && is_set(b));
+        assert!(cancel(a), "the timer was set");
+        assert!(!cancel(a), "a second cancel finds none");
+        assert!(!is_set(a));
+        // The next timer may take the slot of `a`: the old id does not name it.
+        let c = set(far, me, told.clone(), 3, 0).unwrap();
+        assert!(!is_set(a) && !cancel(a));
+        assert!(cancel(b) && cancel(c));
+        assert_eq!(told.count.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            Arc::strong_count(&told),
+            1,
+            "a cancelled timer keeps no target"
+        );
+    }
+
+    #[test]
+    fn a_stop_tells_every_timer_of_its_run_now_and_leaves_the_others() {
+        let (mine, other) = (Arc::new(Told::default()), Arc::new(Told::default()));
+        let (me, them) = (owner(), owner());
+        let far = deadline(600_000);
+        for i in 0..100 {
+            set(far, me, mine.clone(), i, 0).unwrap();
+        }
+        let kept: Vec<TimerId> = (0..100)
+            .map(|i| set(far, them, other.clone(), i, 0).unwrap())
+            .collect();
+        expire_owned(me);
+        assert_eq!(mine.count.load(Ordering::SeqCst), 100);
+        let mut got: Vec<usize> = mine.got.lock().unwrap().iter().map(|g| g.0).collect();
+        got.sort_unstable();
+        assert_eq!(got, (0..100).collect::<Vec<_>>());
+        assert_eq!(other.count.load(Ordering::SeqCst), 0);
+        assert!(kept.iter().all(|&id| cancel(id)));
+        assert_eq!(Arc::strong_count(&mine), 1);
+    }
+
+    #[test]
+    fn a_deadline_does_not_overflow_for_any_number_of_milliseconds() {
+        assert_eq!(deadline(0), 0);
+        assert_eq!(deadline(-1), 0);
+        assert_eq!(deadline(i64::MIN), 0);
+        assert_eq!(deadline(i64::MAX), NEVER);
+        // 292 years fit the clock; 584 do not.
+        assert!(deadline(i64::MAX / 1_000_000) < NEVER);
+        assert_eq!(deadline(i64::MAX / 250_000), NEVER);
+        let before = now();
+        let soon = deadline(1);
+        assert!(soon >= before + 1_000_000 && soon <= now() + 1_000_000);
+    }
+
+    #[test]
+    fn timers_set_and_cancelled_from_several_threads_are_each_told_once_or_not_at_all() {
+        // The heap keeps its order while timers are taken from the middle: each thread
+        // sets timers with mixed deadlines and cancels half of them, and the rest come
+        // due.
+        let told = Arc::new(Told::default());
+        let me = owner();
+        let due = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..4u64)
+                .map(|t| {
+                    let told = told.clone();
+                    s.spawn(move || {
+                        let mut due = 0;
+                        for i in 0..2_000u64 {
+                            let at = now() + ((i * 7919 + t * 13) % 20) * 1_000_000;
+                            let id = set(at, me, told.clone(), 0, at).unwrap();
+                            match i % 2 {
+                                0 => due += usize::from(!cancel(id)),
+                                _ => due += 1,
+                            }
+                        }
+                        due
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|t| t.join().unwrap())
+                .sum::<usize>()
+        });
+        told_times(&told, due);
+        // The poller gives up its last reference after it told the target.
+        let start = Instant::now();
+        while Arc::strong_count(&told) > 1 {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let got = told.got.lock().unwrap();
+        assert_eq!(got.len(), due, "each timer was told once");
+        assert!(
+            got.iter().all(|&(_, at)| at <= now()),
+            "no timer was told early"
+        );
+    }
+
+    /// Plan 094 asked for both designs measured for 100,000 timers. Run with
+    /// `cargo test --release --lib the_cost_of_100_000_timers -- --ignored --nocapture`.
+    ///
+    /// The heap is this module's table, through `set` and `cancel`. The other design is
+    /// one `EVFILT_TIMER` event per timer in a `kqueue` of its own: a `kevent` call to
+    /// set one, a `kevent` call with `EV_DELETE` to cancel one, and the events read 256
+    /// at a time when they come due.
+    ///
+    /// Measured on 2026-11-15 on a 28-core arm64 Mac, load averages 3.61 3.43 3.48, least
+    /// of 5 rounds, nanoseconds per timer:
+    ///
+    /// | step                                   | heap | timer events |
+    /// |----------------------------------------|------|--------------|
+    /// | set (60 s away)                        | 12   | 15,086       |
+    /// | cancel                                 | 46   | 14,723       |
+    /// | tell all, from the deadline to the last | 71   | 70           |
+    ///
+    /// The heap is kept.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn the_cost_of_100_000_timers_in_a_heap_and_as_timer_events_of_the_system() {
+        const N: usize = 100_000;
+        let per = |d: Duration| d.as_nanos() as u64 / N as u64;
+        let mut heap = [u64::MAX; 3];
+        let mut system = [u64::MAX; 3];
+        for _ in 0..5 {
+            // The heap.
+            let told = Arc::new(Told::default());
+            let me = owner();
+            let far = deadline(60_000);
+            let start = Instant::now();
+            let ids: Vec<TimerId> = (0..N)
+                .map(|i| set(far + i as u64, me, told.clone(), i, 0).unwrap())
+                .collect();
+            heap[0] = heap[0].min(per(start.elapsed()));
+            let start = Instant::now();
+            for id in ids {
+                assert!(cancel(id));
             }
+            heap[1] = heap[1].min(per(start.elapsed()));
+            // From the deadline of all to the time the last was told.
+            let at = deadline(300);
+            for i in 0..N {
+                set(at, me, told.clone(), i, 0).unwrap();
+            }
+            told_times(&told, N);
+            let last = told.last.load(Ordering::SeqCst);
+            heap[2] = heap[2].min((last - at) / N as u64);
+
+            // One timer event of the system per timer.
+            // SAFETY: `kqueue` has no memory precondition.
+            let kq = unsafe { libc::kqueue() };
+            assert!(kq >= 0);
+            let change = |ident: usize, flags: u16, ms: isize| {
+                // SAFETY: `kevent` is a C struct for which all zeros is a value.
+                let mut c: libc::kevent = unsafe { std::mem::zeroed() };
+                c.ident = ident;
+                c.filter = libc::EVFILT_TIMER;
+                c.flags = flags;
+                c.data = ms;
+                // SAFETY: one change, no events asked for.
+                let r =
+                    unsafe { libc::kevent(kq, &c, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+                assert_eq!(r, 0, "{}", std::io::Error::last_os_error());
+            };
+            let start = Instant::now();
+            for i in 0..N {
+                change(i, libc::EV_ADD | libc::EV_ONESHOT, 60_000);
+            }
+            system[0] = system[0].min(per(start.elapsed()));
+            let start = Instant::now();
+            for i in 0..N {
+                change(i, libc::EV_DELETE, 0);
+            }
+            system[1] = system[1].min(per(start.elapsed()));
+            // Each timer is due 3 s after it was set, and setting all takes less: from the
+            // time the last was set plus 3 s to the time the last event was read.
+            for i in 0..N {
+                change(i, libc::EV_ADD | libc::EV_ONESHOT, 3_000);
+            }
+            let start = Instant::now() + Duration::from_secs(3);
+            // SAFETY: as above.
+            let mut events: Vec<libc::kevent> = vec![unsafe { std::mem::zeroed() }; 256];
+            let mut got = 0;
+            while got < N {
+                // SAFETY: `events` has room for 256 events.
+                let n = unsafe {
+                    libc::kevent(
+                        kq,
+                        std::ptr::null(),
+                        0,
+                        events.as_mut_ptr(),
+                        256,
+                        std::ptr::null(),
+                    )
+                };
+                assert!(n >= 0);
+                got += n as usize;
+            }
+            system[2] = system[2].min(per(Instant::now().saturating_duration_since(start)));
+            // SAFETY: the descriptor made above.
+            unsafe { libc::close(kq) };
+        }
+        println!("nanoseconds per timer, least of 5 rounds of {N}:");
+        println!("step    heap  timer events");
+        for (i, step) in ["set", "cancel", "tell"].iter().enumerate() {
+            println!("{step:<7} {:>4}  {:>4}", heap[i], system[i]);
         }
     }
 }

@@ -119,6 +119,7 @@ pub fn waiting_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
             crate::vm::Waits::Receive => "waits to receive".to_string(),
             crate::vm::Waits::Wait => "waits for a task".to_string(),
             crate::vm::Waits::Net(call) => format!("waits on the network in `{call}`"),
+            crate::vm::Waits::Time(call) => format!("waits for a time in `{call}`"),
         };
         lines.push(format!("  {who} {what}"));
         lines.extend(

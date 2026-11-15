@@ -289,6 +289,12 @@ extern function int_of_f64(value: F64) -> I64
 extern function now_ms() -> I64
 effects { clock }
 
+/// Waits at least `ms` milliseconds. The task leaves its thread meanwhile, so other
+/// tasks run. With `ms` of 0 or less the task gives up its thread once: the tasks that
+/// are ready run first.
+extern function sleep_ms(ms: I64) -> Unit
+effects { clock }
+
 /// A random integer from 0 up to, but not including, `limit`. `limit` must be above 0.
 extern function random_below(limit: I64) -> I64
 effects { random }

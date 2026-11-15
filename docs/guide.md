@@ -538,6 +538,27 @@ them before `main` returns.
 When the run stops (the step limit, a panic, a replay that diverged), every socket the
 run made is closed, and each task that waits on the network leaves at once.
 
+`sleep_ms(ms)` waits at least `ms` milliseconds. The task leaves its thread and costs
+no thread while it sleeps, on any number of threads: the thread that waits for the
+sockets keeps every timer of the process, on a clock that never goes back. With
+`--tasks 1` the tasks that were spawned run while `main` sleeps. A sleep can last
+longer than `ms`: the task is made ready when its time came and then waits for a
+thread.
+
+- `ms` of 0 or less does not sleep. The task gives up its thread once: it goes to the
+  end of the queue of ready tasks, and the tasks before it run first. A task that has
+  not started is not in that queue; with `--tasks 1` it runs when another task waits
+  or `main` returned. When no other task can run yet (`--tasks 1` before any task
+  waited, or more threads before the first `spawn`), the call returns at once.
+- A task that sleeps does not wait in the sense of every task waiting, and a run whose
+  `main` returned well goes on until the sleeps end: a sleep always ends, so it never
+  gives `the entry returned while tasks waited on the network`. When `main` stopped
+  with a run-time error or returned `Err` and nothing but sleeping tasks and tasks that
+  wait on the network is left, the run stops at once and ends with `main`'s error.
+- When the run stops (the step limit, a panic, a replay that diverged), every sleep
+  ends at once. `timeout_ms` of `rift_run` and Ctrl-C end the process.
+- Output is written before the run sleeps while tasks sleep.
+
 When the run stops (the step limit, a panic, a replay that diverged) while slow effects
 wait, it does not wait for them. A process that `process_run` started is killed. Any
 other call goes on and its result is dropped: a `read_line` that waits keeps waiting on
@@ -969,6 +990,9 @@ extern function text_of_int(value: I64) -> Text
 extern function text_length(value: Text) -> I64
 
 extern function now_ms() -> I64
+effects { clock }
+
+extern function sleep_ms(ms: I64) -> Unit
 effects { clock }
 
 extern function random_below(limit: I64) -> I64
@@ -1630,6 +1654,10 @@ effects overlapped are in the order the effects ended. A replay performs no effe
 each returns at once. Tasks pass values to each other only through channels and `wait`,
 whose order the trace fixes, so a replay on any number of threads writes the recorded
 output without the order in which the effects ended.
+A `sleep_ms` is a line of its task (`{"effect":"sleep_ms","args":[50],"result":null,"task":"1"}`),
+written when the sleep ended. A replay does not sleep: the call returns at once. In a
+trace of a run that did not end well, a `sleep_ms` with no line left had not ended when
+the run did: in the replay it waits until the run stops.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
 

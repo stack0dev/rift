@@ -74,6 +74,13 @@
 //! blocking calls (`crate::blocking`) performs it (`Flight`); the end makes the task ready
 //! at the end of a queue, as a channel operation does. A flight counts as work in
 //! `running`, so the run never settles while one is in flight, and a stop abandons each.
+//!
+//! Time (plan 094, `crate::poller`): `sleep_ms` suspends its task as a flight with no
+//! call, which its timer ends (`Here::sleep_until`). A task that waits for a time counts
+//! in `running` as a task on a socket does (`SOCKET`): it can go on, so the run does not
+//! report that every task waits, and it is no work, so the run can tell that nothing but
+//! such tasks is left (`Run::only_sockets`). A stop ends every timer of the run at once
+//! (`poller::expire_owned`).
 
 use std::any::Any;
 use std::collections::VecDeque;
@@ -90,6 +97,7 @@ use crate::lock::Lock;
 use crate::native::{Stack, switch};
 use crate::net::{self, Dir, Io, Socket, SocketId, SocketWait, WeakSocket};
 use crate::observe::Seen;
+use crate::poller::{self, Expires};
 use crate::span::Span;
 use crate::tir::run::View;
 use crate::value::{Outcome, Task, Value, WaitNode};
@@ -389,6 +397,10 @@ pub const NO_SWITCH: &str = "channels need stack switching, which this platform 
 /// no stack for it.
 pub const NO_STACK: &str = "the system gave no stack for a task that waits";
 
+/// The prelude's `sleep_ms`, which a run that performs its own calls of the network
+/// performs too (`Here::sleep`).
+pub const SLEEP_MS: &str = "sleep_ms";
+
 /// The error of the operation each waiting task is in when every task waits.
 pub const EVERY_TASK_WAITS: &str = "every task is waiting";
 
@@ -563,15 +575,18 @@ enum Wait {
         dir: Dir,
         waiting: SocketWait,
     },
+    /// Nothing: the task gave up its thread (`sleep_ms` of 0 or less), and its stack run
+    /// goes to the end of the thread's queue at once (`Run::park`).
+    Yield,
 }
 
-/// What a task that waits on a socket counts in `Run::running`: the high half of the
-/// word, so the low half still counts the threads that run work, the stack runs on the
-/// queues, and the slow effects in flight (`LOW`). A socket waiter counts from just
-/// before it is suspended, while its thread still counts in the low half, until it is on
-/// a queue, where its count becomes the queue's in one atomic step
-/// (`Run::deliver_socket`). So `running` is 0 only when no task waits on a socket either,
-/// and "every task waits" stays exact: a task on a socket can go on.
+/// What a task that waits on a socket or for a time counts in `Run::running`: the high
+/// half of the word, so the low half still counts the threads that run work, the stack
+/// runs on the queues, and the slow effects in flight (`LOW`). Such a waiter counts from
+/// just before it is suspended, while its thread still counts in the low half, until it
+/// is on a queue, where its count becomes the queue's in one atomic step
+/// (`Run::deliver_socket`). So `running` is 0 only when no task waits on a socket or for
+/// a time either, and "every task waits" stays exact: such a task can go on.
 pub const SOCKET: usize = 1 << 32;
 
 /// The low half of `Run::running`: what runs, as before sockets.
@@ -639,7 +654,15 @@ pub const TRACE_ENDED: &str = "the trace ended while tasks waited on the network
 /// stack run lives and waits for the call, so the run lives; and the task, once resumed,
 /// takes `state` before it goes on, so the run lives until the thread let `state` go. In
 /// every other state the thread only stores the end or drops it.
+///
+/// A sleep (`sleep_ms`, plan 094, `sleeps`) is a flight with no call: its timer ends it
+/// (`Expires::expired`), on the poller thread, or on the thread that stops the run when
+/// the stop comes first (`poller::expire_owned`, after `abandon`), where "call ends" is
+/// written above. A timer tells its target once, as a call ends once. A sleep counts in
+/// `running` as `SOCKET`, not as work.
 pub struct Flight {
+    /// The flight of a `sleep_ms`: it counts as a task that waits for a time.
+    sleeps: bool,
     state: Mutex<FlightState>,
     /// A stop of the run kills the child process the call runs (`Run::abandon`).
     cancel: Cancel,
@@ -676,6 +699,12 @@ impl Flight {
     /// the task ready when it is parked.
     fn perform(&self, perform: Perform) {
         let ended = catch_unwind(AssertUnwindSafe(|| perform.run(&self.cancel)));
+        self.end(ended);
+    }
+
+    /// The flight ends with `ended`: the end of its call, or of its sleep. Makes the task
+    /// ready when it is parked.
+    fn end(&self, ended: std::thread::Result<Result<Value, String>>) {
         let mut s = lock(&self.state);
         match std::mem::replace(&mut *s, FlightState::Taken) {
             FlightState::Running => *s = FlightState::Ended(ended),
@@ -683,7 +712,7 @@ impl Flight {
                 *s = FlightState::Ended(ended);
                 // SAFETY: the state was `Parked` and this thread holds `state`, so the run
                 // lives (see `Flight`).
-                unsafe { self.run.as_ref() }.deliver(at, run);
+                unsafe { self.run.as_ref() }.deliver_flight(self, at, run);
             }
             FlightState::Abandoned => {
                 *s = FlightState::Abandoned;
@@ -748,6 +777,13 @@ impl Flight {
             }
             _ => unreachable!("a flight's task is resumed when the call ended or the run stopped"),
         }
+    }
+}
+
+impl Expires for Flight {
+    /// The time of a sleep came: the sleep ends.
+    fn expired(&self, _: usize, _: u64) {
+        self.end(Ok(Ok(Value::Unit)));
     }
 }
 
@@ -1148,6 +1184,10 @@ pub struct Run<'h> {
     /// The entry returned while tasks waited on the network and nothing else could go on
     /// (`STRANDED`): the run stopped.
     stranded: AtomicBool,
+    /// How many tasks wait with a timer set: in `sleep_ms`, or in a call with a time
+    /// limit. Each counts in `running` as `SOCKET` too. A task counts here from before it
+    /// counts there until after it was resumed.
+    timed: AtomicUsize,
 }
 
 /// Sends a thread back to a stack run it took from the queue, or starts one.
@@ -1228,7 +1268,14 @@ impl<'h> Run<'h> {
             returned_well: AtomicBool::new(false),
             trace_ended: AtomicBool::new(false),
             stranded: AtomicBool::new(false),
+            timed: AtomicUsize::new(0),
         }
+    }
+
+    /// A number that names this run among the runs of the process while it lives: the
+    /// owner of its timers (`poller::set`, `poller::expire_owned`).
+    fn owner(&self) -> usize {
+        std::ptr::from_ref(self).addr()
     }
 
     /// This run with its jobs on stack runs when it has more than one thread and this
@@ -1486,6 +1533,10 @@ impl<'h> Run<'h> {
         self.stopping.store(true, Ordering::Release);
         self.abandon_flights();
         self.close_sockets();
+        // Every timer of the run ends now. One set after this is set by a task that
+        // then finds the run stopping, before it waits: the flag was set before this
+        // took the lock of the timers, which the task took to set its timer.
+        poller::expire_owned(self.owner());
         // Each lock is taken before its condition is told, so a thread that saw the run
         // not stopping and is about to wait is woken.
         {
@@ -1531,6 +1582,10 @@ impl<'h> Run<'h> {
                 // A socket waiter counts in `running` until its stack run is on a queue.
                 Some(Wait::Socket { .. }) => {
                     unreachable!("a stack run that waits on a socket lives when the run settled")
+                }
+                // It went on a queue when it was parked, and counts there.
+                Some(Wait::Yield) => {
+                    unreachable!("a stack run that gave up its thread is on a queue")
                 }
                 None => unreachable!("a stack run that lives when the run settled waits"),
             }
@@ -1701,8 +1756,8 @@ impl<'h> Run<'h> {
         let _ = self.host(|h| h.flush());
     }
 
-    /// Whether slow effects are in flight or tasks wait on sockets: the run waits for the
-    /// world.
+    /// Whether slow effects are in flight or tasks wait on sockets or for a time: the run
+    /// waits for the world.
     fn waits_for_world(&self) -> bool {
         self.flying.load(Ordering::Relaxed) > 0 || self.running.load(Ordering::Relaxed) > LOW
     }
@@ -1955,10 +2010,12 @@ impl<'h> Run<'h> {
                 let flight = Arc::clone(flight);
                 if let Err(run) = flight.park(run, me) {
                     // The flight's count goes to the queue.
-                    self.deliver(me, run);
+                    self.deliver_flight(&flight, me, run);
                 }
                 return;
             }
+            // It only gave up its thread: to the end of the queue.
+            Wait::Yield => false,
             // Woken only when the run settles while stopping (`wake_live`).
             Wait::Never => true,
             Wait::Socket {
@@ -2004,7 +2061,15 @@ impl<'h> Run<'h> {
         flight.slot.store(all.len(), Ordering::Relaxed);
         all.push(Arc::clone(flight));
         self.flying.store(all.len(), Ordering::Relaxed);
-        self.running.fetch_add(1, Ordering::AcqRel);
+        match flight.sleeps {
+            true => {
+                self.timed.fetch_add(1, Ordering::SeqCst);
+                self.running.fetch_add(SOCKET, Ordering::AcqRel);
+            }
+            false => {
+                self.running.fetch_add(1, Ordering::AcqRel);
+            }
+        }
         true
     }
 
@@ -2018,6 +2083,9 @@ impl<'h> Run<'h> {
         if let Some(moved) = all.get(i) {
             moved.slot.store(i, Ordering::Relaxed);
         }
+        if flight.sleeps {
+            self.timed.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     /// The run stops: each slow effect in flight is abandoned, and a task parked in one is
@@ -2027,8 +2095,18 @@ impl<'h> Run<'h> {
         let all = lock(&self.flights);
         for flight in all.iter() {
             if let Some((run, at)) = flight.abandon() {
-                self.deliver(at, run);
+                self.deliver_flight(flight, at, run);
             }
+        }
+    }
+
+    /// Puts `run`, the stack run of the task of `flight`, whose call or sleep ended or was
+    /// abandoned, on the queue of thread `at`: the flight's count in `running` becomes
+    /// the queue's (`deliver`, or `deliver_socket` for a sleep).
+    fn deliver_flight(&self, flight: &Flight, at: usize, run: RunPtr) {
+        match flight.sleeps {
+            true => self.deliver_socket(at, run),
+            false => self.deliver(at, run),
         }
     }
 
@@ -2047,10 +2125,11 @@ impl<'h> Run<'h> {
         }
     }
 
-    /// Puts `run`, the stack run of a task that waited on a socket, on the queue of
-    /// thread `at`: its count in `running` goes from `SOCKET` to the queue's 1 in one
-    /// step, then `deliver`. The poller, a task that closed the socket or gave up a turn,
-    /// or a stop calls it, under the socket's lock (`net::Socket::park`).
+    /// Puts `run`, the stack run of a task that waited on a socket or for a time, on the
+    /// queue of thread `at`: its count in `running` goes from `SOCKET` to the queue's 1 in
+    /// one step, then `deliver`. The poller, a task that closed the socket or gave up a
+    /// turn, or a stop calls it, under the lock the task was parked under
+    /// (`net::Socket::park`, `Flight`).
     pub(crate) fn deliver_socket(&self, at: usize, run: RunPtr) {
         self.running.fetch_sub(SOCKET - 1, Ordering::AcqRel);
         self.deliver(at, run);
@@ -2117,9 +2196,21 @@ impl<'h> Run<'h> {
         self.trace_ended.load(Ordering::Acquire)
     }
 
-    /// Whether only tasks that wait on the network are left after the entry returned:
-    /// read under the pool's lock, as `settle_locked` reads `running`, so it is exact in
-    /// the same way (the socket waiters count in the high half of `running`).
+    /// Whether only tasks that wait on the network or for a time are left after the entry
+    /// returned, and the run does not wait for them: read under the pool's lock, as
+    /// `settle_locked` reads `running`, so it is exact in the same way (those waiters
+    /// count in the high half of `running`).
+    ///
+    /// The run waits for a timer (plan 094): a sleep ends, and a call with a time limit
+    /// returns, so after an entry that ended well the run goes on while any timer is set
+    /// (`timed`), and the task whose timer comes runs. When it stops running, its thread
+    /// looks here again (`end_work`). After an entry that ended with an error the run
+    /// does not wait for a time either: it stops, and its error is the entry's.
+    ///
+    /// `timed` is read after `running`. A task counts in `timed` before it counts in
+    /// `running` as a waiter and until after it was resumed, so a task that waits with a
+    /// timer when `running` is read is counted. One whose count this reads though it was
+    /// made ready meanwhile keeps the run going, which is right: it runs.
     fn only_sockets(&self, p: &Pool) -> bool {
         let r = self.running.load(Ordering::Acquire);
         r != 0
@@ -2127,6 +2218,7 @@ impl<'h> Run<'h> {
             && p.jobs.is_empty()
             && self.returned.load(Ordering::SeqCst)
             && !self.stopping()
+            && !(self.timed.load(Ordering::SeqCst) > 0 && self.returned_well.load(Ordering::SeqCst))
     }
 
     /// The entry returned and only tasks that wait on the network are left: the run does
@@ -2276,6 +2368,26 @@ impl<'h> Run<'h> {
         let mut p = lock(&self.pool);
         p.closed = true;
         self.work.notify_all();
+    }
+
+    /// Waits on this thread until the clock of the timers (`poller::now`) is at
+    /// `deadline`, or the run is stopping (`Err`): for a `sleep_ms` of a task with no
+    /// stack run to suspend. A stop tells `settled` under the pool's lock.
+    fn wait_until(&self, deadline: u64) -> Result<(), ()> {
+        let mut p = lock(&self.pool);
+        loop {
+            if self.stopping() {
+                return Err(());
+            }
+            let now = poller::now();
+            if now >= deadline {
+                return Ok(());
+            }
+            let left = std::time::Duration::from_nanos(deadline - now);
+            p = (self.settled.wait_timeout(p, left))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// Waits until `task` finished, or the run is stopping (`Err`). A task's job is often
@@ -2823,6 +2935,7 @@ impl Here<'_, '_> {
             return Err(perform);
         };
         let flight = Arc::new(Flight {
+            sleeps: false,
             state: Mutex::new(FlightState::Running),
             cancel: Cancel::default(),
             run: NonNull::from(self.run).cast(),
@@ -2882,13 +2995,129 @@ impl Here<'_, '_> {
         })
     }
 
+    /// `sleep_ms(ms)` (plan 094): the task leaves its thread for at least `ms`
+    /// milliseconds; with `ms` of 0 or less it gives up its thread once. With `record`,
+    /// the host writes the trace line when the sleep ended (`Host::end`), as for a slow
+    /// effect. `Err` when the run stopped while the task slept.
+    fn sleep(
+        &mut self,
+        args: &[Value],
+        record: bool,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let ms = args[0].as_int();
+        match ms <= 0 {
+            true => self.give_up_thread(unused),
+            false => self.sleep_until(poller::deadline(ms), unused)?,
+        }
+        let result = Ok(Value::Unit);
+        if record {
+            let id = self.kept_id();
+            let ended = self.run.host(|h| {
+                h.end(&id, SLEEP_MS, args, &result);
+                h.ended()
+            });
+            if ended {
+                self.run.stop_by(self.token);
+            }
+        }
+        result
+    }
+
+    /// Gives up the thread once: the task goes to the end of its thread's queue of ready
+    /// tasks, and the ones before it run first. Before another task can run (on one
+    /// thread before any task waited, on more before the first `spawn`) no task is ready,
+    /// and the task goes on at once.
+    fn give_up_thread(&mut self, unused: &mut dyn FnMut() -> u64) {
+        let Some(leave) = self.leave else {
+            return;
+        };
+        if !self.run.overlaps() || !leave.was_resumed() {
+            return;
+        }
+        // As `wait_running`: a task that is not on a thread holds no steps, so that a
+        // task that waits for steps does not wait for this one.
+        self.run.give_back(unused());
+        self.publish();
+        self.run.release();
+        // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
+        // comment in `Leave::suspend` for what is live across the switch. A thread
+        // resumed `leave` before, so no scheduler has to start.
+        unsafe { self.suspend_with(leave, Wait::Yield, None) };
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Suspends the task until the clock of the timers is at `deadline`: a flight with no
+    /// call, which its timer ends (`Flight`). The task holds no steps meanwhile, and no
+    /// thread: on one thread, the home run's first wait starts the scheduler. A task with
+    /// no stack run to suspend waits on its thread (`Run::wait_until`). `Err` when the run
+    /// stopped first.
+    fn sleep_until(
+        &mut self,
+        deadline: u64,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<(), String> {
+        const STOPPED: &str = "the run stopped while the task slept";
+        let stack = (self.leave).and_then(|leave| Some((leave, self.scheduler_for(leave).ok()?)));
+        let Some((leave, scheduler)) = stack else {
+            // As `wait_running`: a task that waits holds no steps.
+            self.run.give_back(unused());
+            self.publish();
+            self.run.release();
+            let _ = self.run.host(|h| h.flush());
+            let slept = self.run.wait_until(deadline);
+            self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+            return slept.map_err(|()| STOPPED.into());
+        };
+        let flight = Arc::new(Flight {
+            sleeps: true,
+            state: Mutex::new(FlightState::Running),
+            cancel: Cancel::default(),
+            run: NonNull::from(self.run).cast(),
+            slot: AtomicUsize::new(0),
+        });
+        if !self.run.board(&flight) {
+            if let Some(s) = scheduler {
+                self.run.give_spare(s);
+            }
+            return Err(STOPPED.into());
+        }
+        self.run.give_back(unused());
+        self.publish();
+        self.run.release();
+        let target: Arc<dyn Expires> = flight.clone();
+        let timer = poller::set(deadline, self.run.owner(), target, 0, 0);
+        // The poller cannot start: the flight ends with that error, which stops the task.
+        if let Err(e) = &timer {
+            flight.end(Ok(Err(e.clone())));
+        }
+        // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
+        // comment in `Leave::suspend` for what is live across the switch.
+        unsafe { self.suspend_with(leave, Wait::Effect(Arc::clone(&flight)), scheduler) };
+        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        let ended = flight.take();
+        self.run.unboard(&flight);
+        // A stop that abandoned the flight left its timer set, unless it took it out.
+        if let Ok(id) = timer {
+            poller::cancel(id);
+        }
+        match ended {
+            None => Err(STOPPED.into()),
+            Some(Ok(result)) => result.map(|_| ()),
+            Some(Err(payload)) => resume_unwind(payload),
+        }
+    }
+
     /// A call `name` that never ends (`Begun::Never`): the task waits until the run stops,
     /// and then leaves through its stop path.
     fn never(&mut self, name: &str, unused: &mut dyn FnMut() -> u64) -> Result<Value, String> {
         let Some(leave) = self.leave else {
             return Err(NO_STACK.into());
         };
-        let waits = net::waits(name);
+        let waits = match name {
+            SLEEP_MS => Waits::Time(SLEEP_MS),
+            _ => net::waits(name),
+        };
         // As `wait_running`: a task that waits holds no steps.
         self.run.give_back(unused());
         self.publish();
@@ -3270,10 +3499,13 @@ impl Effects for Here<'_, '_> {
             return Err("the run stopped before this effect".into());
         }
         self.publish_ready();
-        if let Sockets::Live { record } = self.run.sockets
-            && net::is_net(name)
-        {
-            return self.net(name, args, record, unused);
+        if let Sockets::Live { record } = self.run.sockets {
+            if net::is_net(name) {
+                return self.net(name, args, record, unused);
+            }
+            if name == SLEEP_MS {
+                return self.sleep(args, record, unused);
+            }
         }
         let id = self.kept_id();
         let (begun, ended) = self.run.host(|h| {

@@ -182,6 +182,45 @@ fn a_run_past_its_time_limit_is_stopped_with_its_output() {
     }
 }
 
+/// Plan 094: `timeout_ms` ends a run whose tasks sleep, with the output written before.
+#[test]
+fn a_run_past_its_time_limit_while_a_thousand_tasks_sleep_a_minute_is_stopped_with_its_output() {
+    let src = "module app
+
+function nap(ms: I64) -> Unit
+effects { clock }
+{
+  sleep_ms(ms)
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  print(\"before\")
+  var ts: List<Task<Unit>> = []
+  var i = 0
+  while i < 1000 {
+    ts = list_push<Task<Unit>>(ts, spawn nap(60000))
+    i = i + 1
+  }
+  for t in ts {
+    wait<Unit>(t)
+  }
+  print(\"after\")
+}
+";
+    let dir = project_dir(&[("app.rift", src)]);
+    let mut a = Session::start(&dir, "agent");
+    let started = Instant::now();
+    let result = a.tool("rift_run", r#"{"timeout_ms":500}"#);
+    // The sleeps last a minute: a bound below that shows the run did not wait for them.
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(result.get("ok"), Some(&Json::Bool(false)), "{result}");
+    assert_eq!(result.get("timed_out"), Some(&Json::Bool(true)), "{result}");
+    assert_eq!(text_field(&result, "output"), "before\n", "{result}");
+    assert!(text_field(&result, "error").contains("500 ms"), "{result}");
+}
+
 #[test]
 fn a_run_uses_the_project_root_as_its_working_directory() {
     let src = program("io, fs", "  const _ = file_write(\"run-out.txt\", \"x\")");
