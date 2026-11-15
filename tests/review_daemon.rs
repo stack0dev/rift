@@ -412,3 +412,50 @@ fn a_lock_that_passed_to_another_holder_during_the_wait_is_not_taken() {
     assert!(matches!(taken, Taken::Passed));
     drop(take_free());
 }
+
+/// A child process started while the lock is held, which has not called `exec`, has a
+/// copy of every descriptor of its parent. With `flock` it kept the lock after the
+/// holder let it go, and the next open of the project was refused with "another Rift
+/// process has this project open" though none had: `tests/review_phase3c.rs` failed
+/// that way in about one run of three, when one test started a process while another
+/// had a project open. The lock is the process's own now, and a child never has it.
+#[test]
+fn a_child_started_while_the_lock_is_held_does_not_keep_it_after_the_holder_lets_go() {
+    use rift::fsafe::{Dir, Lock, Taken};
+    use rift::project::Project;
+    let dir = project_dir(&[("util.rift", UTIL)]);
+    let p = Project::load(&dir, 1).unwrap();
+    // SAFETY: the child calls only `pause` and `_exit`, which a forked child of a
+    // process with threads may call; the parent ends it and reaps it below.
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "fork failed");
+    if child == 0 {
+        // SAFETY: as above. The child holds its copies of the descriptors until it ends.
+        unsafe {
+            libc::pause();
+            libc::_exit(0);
+        }
+    }
+    drop(p);
+    // The child is alive and has not called `exec`: the lock is free all the same.
+    let again = Project::load(&dir, 1);
+    let rift = Dir::open(&dir).unwrap().child(".rift", false).unwrap();
+    let held = again.is_ok() && matches!(Lock::take(&rift, "lock", || false), Ok(Taken::Held));
+    let reopened = again.map(drop);
+    let free = matches!(Lock::take(&rift, "lock", || false), Ok(Taken::Got(_)));
+    // SAFETY: `child` is the process forked above, which waits in `pause`.
+    unsafe {
+        libc::kill(child, libc::SIGKILL);
+        libc::waitpid(child, std::ptr::null_mut(), 0);
+    }
+    assert_eq!(
+        reopened,
+        Ok(()),
+        "the project opens again while the child lives"
+    );
+    assert!(
+        held,
+        "the open project holds the lock against a second take"
+    );
+    assert!(free, "the lock is free once the project is closed");
+}

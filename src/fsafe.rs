@@ -210,6 +210,25 @@ impl Dir {
         })
     }
 
+    /// The device and the inode of `name`, without opening it and without following a
+    /// link, or `None` if nothing has that name.
+    pub fn file_id(&self, name: &str) -> io::Result<Option<(u64, u64)>> {
+        let c = component(name)?;
+        // SAFETY: `stat` is plain data; zeroed is a valid value.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: valid descriptor, C string, and out pointer.
+        let ret =
+            unsafe { libc::fstatat(self.raw(), c.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        if ret < 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ENOENT) => Ok(None),
+                _ => Err(e),
+            };
+        }
+        Ok(Some((st.st_dev as u64, st.st_ino as u64)))
+    }
+
     /// What `name` is, or `None` if nothing has that name.
     pub fn kind(&self, name: &str) -> io::Result<Option<Kind>> {
         let c = component(name)?;
@@ -323,8 +342,42 @@ fn check_regular(f: &File, name: &str, write: bool) -> io::Result<()> {
 /// Each holder writes a line that names it (process id, time, and a count) into the file
 /// after it takes the lock. A process that waits for the lock reads the line to see
 /// whether the lock passed to another holder while it waited.
+///
+/// The lock is a record lock of the process on the whole file (`fcntl` with `F_SETLK`),
+/// not `flock`. A `flock` belongs to the open file, which a child process shares from
+/// its start until it calls `exec`: a process started while the lock was held kept it
+/// for that moment after the holder had let it go, and a second open of the project was
+/// refused though no Rift process had it open. A record lock belongs to the process, and
+/// a child never has it. Between two processes it excludes as `flock` did, and it ends
+/// with the process.
+///
+/// Two rules of record locks shape this code:
+///
+/// - A process's second lock on the same file does not conflict with its first. So the
+///   locks this process holds are in a table (`HELD`, by device and inode), and a take
+///   of a file that is in the table is refused as one held by another process.
+/// - Closing any descriptor of the file in the process drops the process's lock on it.
+///   So the file is opened in one place, `Lock::take`, under the table's lock and only
+///   when the table does not have it; `still_held` asks the system about the name
+///   without opening it; and the drop of a `Lock` closes its descriptor under the
+///   table's lock before it takes the file out of the table. Nothing else in this
+///   crate opens `.rift/lock`: `Project::write_rift_file` refuses the name, and the
+///   project reads and writes the other files of `.rift` by their own names.
 pub struct Lock {
-    file: File,
+    /// The descriptor that holds the lock: `None` only during the drop.
+    file: Option<File>,
+    id: FileId,
+}
+
+/// A file as the system names it: its device and its inode.
+type FileId = (u64, u64);
+
+/// The locks this process holds: each file, with the line its holder wrote.
+static HELD: std::sync::Mutex<Vec<(FileId, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());
+
+fn held() -> std::sync::MutexGuard<'static, Vec<(FileId, Vec<u8>)>> {
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The result of `Lock::take`.
@@ -339,40 +392,86 @@ pub enum Taken {
 /// The most bytes of a holder's line that are compared.
 const HOLDER_BYTES: usize = 64;
 
+/// One try of `Lock::take`.
+enum Tried {
+    Got(Lock),
+    /// Another holder has it: its line.
+    Held(Vec<u8>),
+}
+
 impl Lock {
     /// Takes the lock on `name` in `dir`. While another process holds it, `wait` is
     /// called after each try; it returns whether to try again (and may sleep first).
     /// `|| false` fails at once.
     pub fn take(dir: &Dir, name: &str, mut wait: impl FnMut() -> bool) -> io::Result<Taken> {
-        use std::os::unix::fs::FileExt;
+        // The line of the holder the first try found.
+        let mut first: Option<Vec<u8>> = None;
+        loop {
+            match Lock::try_take(dir, name, first.as_deref())? {
+                Some(Tried::Got(lock)) => return Ok(Taken::Got(lock)),
+                // The lock was free, and its line is not the one the first try found:
+                // another holder had it meanwhile.
+                None => return Ok(Taken::Passed),
+                Some(Tried::Held(line)) => match &first {
+                    None => first = Some(line),
+                    Some(f) if *f != line => return Ok(Taken::Passed),
+                    Some(_) => {}
+                },
+            }
+            if !wait() {
+                return Ok(Taken::Held);
+            }
+        }
+    }
+
+    /// One try, under the table's lock. `None` when the lock is free but `first`, the
+    /// line of the holder an earlier try found, is no longer the file's line.
+    fn try_take(dir: &Dir, name: &str, first: Option<&[u8]>) -> io::Result<Option<Tried>> {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        let mut table = held();
+        let line_of = |table: &[(FileId, Vec<u8>)], id: FileId| {
+            (table.iter().find(|h| h.0 == id)).map(|h| h.1.clone())
+        };
+        // Held by this process: the file is not opened (see `Lock`).
+        if let Some(id) = dir.file_id(name)?
+            && let Some(line) = line_of(&table, id)
+        {
+            return Ok(Some(Tried::Held(line)));
+        }
         let f = dir.open_regular(name, true, true)?;
+        let meta = f.metadata()?;
+        let id = (meta.dev(), meta.ino());
+        if let Some(line) = line_of(&table, id) {
+            // Another process gave the name to a file this process holds between the
+            // two looks. Closing this descriptor would drop that lock, so it stays open
+            // for the life of the process.
+            std::mem::forget(f);
+            return Ok(Some(Tried::Held(line)));
+        }
         let holder = |f: &File| -> io::Result<Vec<u8>> {
             let mut buf = vec![0; HOLDER_BYTES];
             let n = f.read_at(&mut buf, 0)?;
             buf.truncate(n);
             Ok(buf)
         };
-        let first = holder(&f)?;
-        loop {
-            // SAFETY: valid descriptor.
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                break;
-            }
+        // SAFETY: `flock` is a C struct of integers, for which all zeros is a value.
+        let mut whole: libc::flock = unsafe { std::mem::zeroed() };
+        whole.l_type = libc::F_WRLCK as _;
+        whole.l_whence = libc::SEEK_SET as _;
+        // SAFETY: valid descriptor, and `whole` lives for the call.
+        if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_SETLK, &whole) } != 0 {
             let e = io::Error::last_os_error();
-            if e.raw_os_error() != Some(libc::EWOULDBLOCK) {
-                return Err(e);
-            }
-            if holder(&f)? != first {
-                return Ok(Taken::Passed);
-            }
-            if !wait() {
-                return Ok(Taken::Held);
-            }
+            return match e.raw_os_error() {
+                // Another process holds it. This process holds no lock on the file, so
+                // closing `f` drops none.
+                Some(libc::EAGAIN | libc::EACCES) => Ok(Some(Tried::Held(holder(&f)?))),
+                _ => Err(e),
+            };
         }
-        // Another process may have held the lock between two tries. Dropping `f`
-        // lets the lock go.
-        if holder(&f)? != first {
-            return Ok(Taken::Passed);
+        // Another process may have held the lock between two tries. Dropping `f` lets
+        // the lock go: this process has no other lock on the file.
+        if first.is_some_and(|first| holder(&f).is_ok_and(|now| now != first)) {
+            return Ok(None);
         }
         // The time tells apart two processes that had the same id; the count tells apart
         // two takes in one process.
@@ -384,19 +483,28 @@ impl Lock {
         let line = format!("{} {nanos} {count}\n", std::process::id());
         f.set_len(0)?;
         f.write_all_at(line.as_bytes(), 0)?;
-        Ok(Taken::Got(Lock { file: f }))
+        let mut kept = line.into_bytes();
+        kept.truncate(HOLDER_BYTES);
+        table.push((id, kept));
+        Ok(Some(Tried::Got(Lock { file: Some(f), id })))
     }
 
     /// Whether `name` in `dir` is still the file this lock holds. Another process can
     /// remove or replace the name; then a new lock on it would not exclude this one.
+    /// The name is not opened (see `Lock`).
     pub fn still_held(&self, dir: &Dir, name: &str) -> io::Result<bool> {
-        use std::os::unix::fs::MetadataExt;
-        let ours = self.file.metadata()?;
-        let now = match dir.open_regular(name, false, false) {
-            Ok(f) => f.metadata()?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(e) => return Err(e),
-        };
-        Ok(ours.ino() == now.ino() && ours.dev() == now.dev())
+        Ok(dir.file_id(name)? == Some(self.id))
+    }
+}
+
+impl Drop for Lock {
+    /// Closes the descriptor, which lets the lock go, and then takes the file out of the
+    /// table, both under the table's lock: a take in this process that came between the
+    /// two would open the file while this descriptor is open, and its close would drop
+    /// the new lock.
+    fn drop(&mut self) {
+        let mut table = held();
+        drop(self.file.take());
+        table.retain(|h| h.0 != self.id);
     }
 }
