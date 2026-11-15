@@ -741,6 +741,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let start = Instant::now();
     let (mut ws, t) = Workspace::build(inputs, threads);
     ws.deny_open = args.has("deny-open");
+    ws.stops_of_prelude = false;
     ws.run_examples();
     let before_stops = Instant::now();
     ws.prove_stops();
@@ -884,6 +885,7 @@ fn cmd_stops(raw: &[String]) -> Result<ExitCode, String> {
             errors.len()
         ));
     }
+    ws.stops_of_prelude = args.has("prelude");
     ws.prove_stops();
     let filter = rift::stops::report::Filter {
         function: args.value("fn").map(str::to_string),

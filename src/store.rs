@@ -130,6 +130,15 @@ pub const LAW_STEPS: u64 = 4_000_000;
 /// A law whose `requires` lets fewer cases than this through gets LAW006.
 const LAW_MIN_CASES: usize = 20;
 
+/// What `Workspace::stops_key` keeps while it makes the keys of one `prove_stops`: the
+/// hash of each definition's text, and per definition that hash with the sum of the
+/// hashes of what it names, or `None` while it or one of those has an error.
+#[derive(Default)]
+struct StopParts {
+    texts: HashMap<SymbolId, u64>,
+    named: HashMap<SymbolId, Option<(u64, u64)>>,
+}
+
 /// The sites of a function's or a law's body, each with its verdict.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StopResults {
@@ -347,6 +356,9 @@ pub struct Workspace {
     stops_decided: u64,
     /// Whether every open site is a diagnostic (`STP001`): `rift check --deny-open`.
     pub deny_open: bool,
+    /// Whether `prove_stops` decides the sites of the prelude's own code too. A check
+    /// from the command line shows none of them and leaves them out.
+    pub stops_of_prelude: bool,
     /// During `run_examples`, what each entry id from `EXAMPLE_IDS` runs: the function,
     /// the example, and 0 for the condition, 1 and 2 for the sides of a comparison. For
     /// a law: the law, the `requires` line, and 0, then the law, 0, and `LAW_BODY` for
@@ -496,6 +508,7 @@ impl Workspace {
             stops_dirty: BTreeSet::new(),
             stops_decided: 0,
             deny_open: false,
+            stops_of_prelude: true,
             example_entries: Vec::new(),
             examples_executed: 0,
             laws_executed: 0,
@@ -2333,10 +2346,18 @@ impl Workspace {
             }
             affected.extend(more);
         }
-        let mut hashes = HashMap::new();
+        let mut hashes = StopParts::default();
         let mut todo = Vec::new();
         let mut changed = Vec::new();
         for id in affected {
+            let in_prelude = self
+                .headers
+                .get(id as usize)
+                .and_then(Option::as_ref)
+                .map(|h| h.module);
+            if !self.stops_of_prelude && in_prelude.is_some() && in_prelude == self.prelude {
+                continue;
+            }
             let key = self.stops_key(id, &mut hashes);
             let Some(e) = self.defs.get_mut(id as usize).and_then(Option::as_mut) else {
                 continue;
@@ -2377,18 +2398,36 @@ impl Workspace {
 
     /// A hash of what the sites of `id` are decided from: its text, the text of each
     /// definition it names, and the text of each definition those name. `None` for a
-    /// definition without a body, and while it or one of those has an error.
-    fn stops_key(&self, id: SymbolId, hashes: &mut HashMap<SymbolId, u64>) -> Option<u64> {
+    /// definition without a body, and while it or one of those has an error. `parts`
+    /// keeps, per definition, the hash of its text and the sum of the hashes of what it
+    /// names, or `None` while it or one of those has an error.
+    fn stops_key(&self, id: SymbolId, parts: &mut StopParts) -> Option<u64> {
         let e = self.defs.get(id as usize)?.as_ref()?;
         let has_body = match &e.parsed.as_ref()?.kind {
             DefKind::Function(f) | DefKind::Law(f) => f.body.is_some(),
             _ => false,
         };
-        if !has_body || has_error(e) {
+        if !has_body {
             return None;
         }
-        let mut hash_of = |s: SymbolId, e: &DefEntry| {
-            *hashes.entry(s).or_insert_with(|| {
+        let (own, named) = self.stops_part(id, parts)?;
+        let mut key = own.wrapping_mul(3).wrapping_add(named);
+        for &d in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+            if d != id && self.defs.get(d as usize).is_some_and(Option::is_some) {
+                let (_, below) = self.stops_part(d, parts)?;
+                key = key.wrapping_add(below.wrapping_mul(7));
+            }
+        }
+        Some(key)
+    }
+
+    /// The entry of `stops_key`'s `parts` for `id`.
+    fn stops_part(&self, id: SymbolId, parts: &mut StopParts) -> Option<(u64, u64)> {
+        if let Some(known) = parts.named.get(&id) {
+            return *known;
+        }
+        let mut text_hash = |d: SymbolId, e: &DefEntry| {
+            *parts.texts.entry(d).or_insert_with(|| {
                 use std::hash::Hasher;
                 let mut h = Fnv::new();
                 h.write(self.files[e.file as usize].path.as_bytes());
@@ -2397,14 +2436,17 @@ impl Workspace {
                 h.finish()
             })
         };
-        let mut key = hash_of(id, e).wrapping_mul(3);
-        let mut seen = HashSet::from([id]);
-        let mut level = vec![e];
-        for _ in 0..2 {
-            let mut next = Vec::new();
-            for from in level {
-                for &d in from.iface_deps.syms.iter().chain(&from.body_deps.syms) {
-                    if !seen.insert(d) {
+        let part = self
+            .defs
+            .get(id as usize)
+            .and_then(Option::as_ref)
+            .and_then(|e| {
+                if has_error(e) {
+                    return None;
+                }
+                let mut named = 0u64;
+                for &d in e.iface_deps.syms.iter().chain(&e.body_deps.syms) {
+                    if d == id {
                         continue;
                     }
                     let Some(dep) = self.defs.get(d as usize).and_then(Option::as_ref) else {
@@ -2413,13 +2455,14 @@ impl Workspace {
                     if has_error(dep) {
                         return None;
                     }
-                    key = key.wrapping_add(hash_of(d, dep));
-                    next.push(dep);
+                    // A definition named in the signature and in the body counts twice,
+                    // each time: the sum is still a function of the same texts.
+                    named = named.wrapping_add(text_hash(d, dep).wrapping_mul(5));
                 }
-            }
-            level = next;
-        }
-        Some(key)
+                Some((text_hash(id, e), named))
+            });
+        parts.named.insert(id, part);
+        part
     }
 
     /// The sites of a definition, as of the last `prove_stops`.

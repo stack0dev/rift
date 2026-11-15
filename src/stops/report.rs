@@ -69,7 +69,18 @@ pub fn rows(ws: &Workspace, filter: &Filter) -> Vec<Row> {
 
 /// The counts of every site of the user's files.
 pub fn counts(ws: &Workspace) -> Counts {
-    Counts::of(rows(ws, &Filter::default()).iter().map(|r| &r.site))
+    let mut c = Counts::default();
+    for f in &ws.files {
+        if f.path == PRELUDE_PATH {
+            continue;
+        }
+        for &id in &f.chunks {
+            for site in ws.stop_sites(id).unwrap_or_default() {
+                c.add(site);
+            }
+        }
+    }
+    c
 }
 
 /// The counts per kind, for the kinds that have a site.

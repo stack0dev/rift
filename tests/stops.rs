@@ -438,3 +438,73 @@ fn the_kinds_have_names_that_the_filters_read_back() {
     assert_eq!(Verdict::Open(String::new()).name(), "open");
     assert_eq!(Verdict::Fails.name(), "fails");
 }
+
+/// The numbers of the plan's check-time bar, printed:
+///   RIFT_STOPS_DIRS=examples/kv:examples/kv_load cargo test --release --test stops print_the_check_times -- --ignored --nocapture
+/// For each folder: the least time over 200 rounds of a cold check without the sites
+/// (build, examples, laws), of deciding every site, and then, after an edit of one
+/// function's body, of the check of that edit and of deciding the sites it changed.
+#[test]
+#[ignore = "prints times; set RIFT_STOPS_DIRS"]
+fn print_the_check_times() {
+    use std::time::{Duration, Instant};
+    let dirs = std::env::var("RIFT_STOPS_DIRS").unwrap_or_else(|_| "examples/kv".into());
+    for dir in dirs.split(':') {
+        let mut files = Vec::new();
+        let mut todo = vec![std::path::PathBuf::from(dir)];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(&d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    todo.push(path);
+                } else if path.extension().is_some_and(|x| x == "rift") {
+                    files.push((
+                        path.display().to_string(),
+                        std::fs::read_to_string(&path).unwrap(),
+                    ));
+                }
+            }
+        }
+        files.sort();
+        let least = |times: &[Duration]| times.iter().min().unwrap().as_secs_f64() * 1000.0;
+        let (mut cold, mut cold_stops, mut warm, mut warm_stops) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut decided = (0, 0);
+        for _ in 0..200 {
+            let t = Instant::now();
+            let (mut ws, _) = Workspace::build(files.clone(), 1);
+            ws.stops_of_prelude = false;
+            ws.run_examples();
+            cold.push(t.elapsed());
+            let t = Instant::now();
+            ws.prove_stops();
+            cold_stops.push(t.elapsed());
+            decided.0 = ws.stops_decided();
+            // The edit: a comment at the end of the body of the last function with one.
+            let id = (0..ws.defs.len() as u32)
+                .rev()
+                .find(|&id| ws.stop_sites(id).is_some())
+                .unwrap();
+            let text = ws.def_text(id).to_string();
+            let cut = text.rfind('}').unwrap();
+            let edited = format!("{}  // edited\n{}", &text[..cut], &text[cut..]);
+            let t = Instant::now();
+            ws.replace_def(id, edited);
+            ws.run_examples();
+            warm.push(t.elapsed());
+            let t = Instant::now();
+            ws.prove_stops();
+            warm_stops.push(t.elapsed());
+            decided.1 = ws.stops_decided() - decided.0;
+        }
+        println!(
+            "{dir}: cold {:.3} ms + sites {:.3} ms ({} definitions); after an edit {:.3} ms + sites {:.3} ms ({} definitions)",
+            least(&cold),
+            least(&cold_stops),
+            decided.0,
+            least(&warm),
+            least(&warm_stops),
+            decided.1
+        );
+    }
+}
