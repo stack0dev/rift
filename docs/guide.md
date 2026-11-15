@@ -664,7 +664,9 @@ function timed_out() -> Text
   `Err(timed_out())` when neither came in time. `timed_out()` is the text `timed out`,
   the same for every call with a time limit: compare with the name
   (`e == timed_out()`). With `ms` of 0 or less the call does not wait: it gives what is
-  there now, or `Err(timed_out())`. A call that timed out took nothing: the next
+  there now, or `Err(timed_out())`. A limit too far for the clock (more than about 292
+  years of milliseconds, such as the largest `I64`) is no limit: the call is a
+  `receive`, and counts as one when every task waits. A call that timed out took nothing: the next
   `receive` gets the next value, and no value is lost or received twice. When the time
   ends as a value comes, the call returns one of the two: the value, which is then out
   of the channel, or `Err(timed_out())`, and the value stays in it. It needs the
@@ -1559,6 +1561,9 @@ effects { io, net }
   }
   ```
 
+  - A limit too far for the clock (more than about 292 years of milliseconds, such as
+    the largest `I64`) is no limit: the call is the one without it, and a task that
+    waits in it is listed when `main` returned.
   - With `ms` of 0 or less the call does not wait: it returns what is ready now, or
     `Err(timed_out())`. A `net_connect_within` to a name then returns
     `Err(timed_out())`, as the search for a name waits.

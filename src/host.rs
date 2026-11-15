@@ -1365,7 +1365,13 @@ impl<W: Write + Send> Host for ReplayHost<W> {
     ) -> Result<TimedReceive, String> {
         let (at, task_at) = self.next_of(task);
         let none_left = at.is_none() || (self.in_order && !task.is_root());
-        if none_left && (self.waiting || self.stopped) {
+        // The recorded run stopped with this call waiting. When every task waited, it
+        // waited without a limit that could end (a timer set keeps a run from that end):
+        // it waits as a `receive` whose turn never comes, and is listed as one.
+        if none_left && self.waiting {
+            return Ok(TimedReceive::Receive(Turn::Never));
+        }
+        if none_left && self.stopped {
             return Ok(TimedReceive::Never);
         }
         let called = Some(format!("receive_within on channel {channel}"));

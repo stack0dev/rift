@@ -444,6 +444,29 @@ impl Timers {
         }
         taken
     }
+
+    /// Takes every timer of the run `owner` out of the table. A timer taken out moves the
+    /// last one of the heap into its place, and from there towards the root, to an index
+    /// already looked at: so after each take the search starts again from the root.
+    fn take_owned(&mut self, owner: usize) -> Vec<Taken> {
+        let mut taken = Vec::new();
+        while let Some(i) =
+            (self.heap.iter()).position(|d| self.slots[d.slot as usize].owner == owner)
+        {
+            taken.push(self.take(i));
+        }
+        taken
+    }
+}
+
+/// For a test: how many of the next calls of `set` fail, as when the poller thread
+/// cannot start. 0 outside tests; one load per timer set.
+static FAIL_SETS: AtomicU64 = AtomicU64::new(0);
+
+/// For a test: makes the next `n` calls of `set` fail (`FAIL_SETS`).
+#[doc(hidden)]
+pub fn fail_sets(n: u64) {
+    FAIL_SETS.store(n, Ordering::SeqCst);
 }
 
 /// Sets a timer for `at` on the clock of `now`, for the run `owner` (a number that names
@@ -457,6 +480,12 @@ pub fn set(
     b: u64,
 ) -> Result<TimerId, String> {
     let p = poller()?;
+    if FAIL_SETS.load(Ordering::Relaxed) > 0
+        && (FAIL_SETS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)))
+            .is_ok()
+    {
+        return Err("cannot set a timer: a test made this call fail".into());
+    }
     let mut t = timers();
     let id = t.insert(at, owner, target, a, b);
     let earlier = at < t.armed;
@@ -514,18 +543,7 @@ pub fn expire_owned(owner: usize) {
     if POLLER.get().is_none() {
         return;
     }
-    let mut due = Vec::new();
-    {
-        let mut t = timers();
-        let mut i = 0;
-        // A timer taken out moves another into its place: index `i` is looked at again.
-        while i < t.heap.len() {
-            match t.slots[t.heap[i].slot as usize].owner == owner {
-                true => due.push(t.take(i)),
-                false => i += 1,
-            }
-        }
-    }
+    let due = timers().take_owned(owner);
     for timer in due {
         timer.tell();
     }
@@ -894,6 +912,83 @@ mod tests {
         assert_eq!(other.count.load(Ordering::SeqCst), 0);
         assert!(kept.iter().all(|&id| cancel(id)));
         assert_eq!(Arc::strong_count(&mine), 1);
+    }
+
+    /// A table of its own with timers of (deadline, owner), set in that order.
+    fn table(timers: &[(u64, usize)]) -> Timers {
+        let mut t = Timers {
+            heap: Vec::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            seq: 0,
+            armed: NEVER,
+        };
+        let told: Arc<dyn Expires> = Arc::new(Told::default());
+        for &(at, owner) in timers {
+            t.insert(at, owner, told.clone(), at as usize, 0);
+        }
+        t
+    }
+
+    /// The deadlines left in the heap of `t`, sorted, after a check of the heap's order.
+    fn left(t: &Timers) -> Vec<u64> {
+        for (i, d) in t.heap.iter().enumerate() {
+            assert!(i == 0 || t.heap[(i - 1) / 2].at <= d.at, "the heap's order");
+            assert_eq!(t.slots[d.slot as usize].pos as usize, i);
+        }
+        let mut at: Vec<u64> = t.heap.iter().map(|d| d.at).collect();
+        at.sort_unstable();
+        at
+    }
+
+    #[test]
+    fn a_stop_takes_every_timer_of_its_run_out_of_a_heap_that_other_runs_share() {
+        // Taking 11 at index 3 moves 4, the last, there and then up to index 1, which a
+        // search that only went on from index 3 had passed: 4 stayed set.
+        let (mine, other) = (7, 8);
+        let mut t = table(&[
+            (1, other),
+            (10, other),
+            (2, other),
+            (11, mine),
+            (12, other),
+            (3, other),
+            (4, mine),
+        ]);
+        let heap: Vec<u64> = t.heap.iter().map(|d| d.at).collect();
+        assert_eq!(heap, [1, 10, 2, 11, 12, 3, 4], "the heap of the example");
+        let mut taken: Vec<usize> = t.take_owned(mine).iter().map(|x| x.a).collect();
+        taken.sort_unstable();
+        assert_eq!(taken, [4, 11]);
+        assert_eq!(left(&t), [1, 2, 3, 10, 12]);
+        // Mixed owners and deadlines, by a fixed generator.
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for round in 0..200 {
+            let n = 1 + next() % 60;
+            let timers: Vec<(u64, usize)> = (0..n)
+                .map(|_| (next() % 1000, (next() % 3) as usize))
+                .collect();
+            let mut t = table(&timers);
+            let owner = (next() % 3) as usize;
+            let mut taken: Vec<u64> = (t.take_owned(owner).iter()).map(|x| x.a as u64).collect();
+            taken.sort_unstable();
+            let split = |keep: bool| {
+                let mut v: Vec<u64> = (timers.iter())
+                    .filter(|x| (x.1 == owner) == keep)
+                    .map(|x| x.0)
+                    .collect();
+                v.sort_unstable();
+                v
+            };
+            assert_eq!(taken, split(true), "round {round}: the timers of the run");
+            assert_eq!(left(&t), split(false), "round {round}: the others");
+        }
     }
 
     #[test]

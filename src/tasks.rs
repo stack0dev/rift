@@ -1278,8 +1278,11 @@ pub struct Run<'h> {
     /// How many tasks wait with a timer set: in `sleep_ms`, or in a call with a time
     /// limit. Each counts in `running` as `SOCKET` too. A task counts here from before it
     /// counts there until after it was resumed.
-    timed: AtomicUsize,
+    timed: AtomicU64,
 }
+
+/// What one change of `Run::timed` adds to its high half, which counts the changes.
+const TIMED_CHANGE: u64 = 1 << 32;
 
 /// Sends a thread back to a stack run it took from the queue, or starts one.
 fn resume_switch(run: &RunPtr) -> u64 {
@@ -1359,8 +1362,18 @@ impl<'h> Run<'h> {
             returned_well: AtomicBool::new(false),
             trace_ended: AtomicBool::new(false),
             stranded: AtomicBool::new(false),
-            timed: AtomicUsize::new(0),
+            timed: AtomicU64::new(0),
         }
+    }
+
+    /// A task starts to wait with a timer set (`timed`).
+    fn timed_enter(&self) {
+        self.timed.fetch_add(TIMED_CHANGE + 1, Ordering::SeqCst);
+    }
+
+    /// A task that waited with a timer set was resumed, or did not wait after all.
+    fn timed_leave(&self) {
+        self.timed.fetch_add(TIMED_CHANGE - 1, Ordering::SeqCst);
     }
 
     /// A number that names this run among the runs of the process while it lives: the
@@ -2162,7 +2175,7 @@ impl<'h> Run<'h> {
         self.flying.store(all.len(), Ordering::Relaxed);
         match flight.sleeps {
             true => {
-                self.timed.fetch_add(1, Ordering::SeqCst);
+                self.timed_enter();
                 self.running.fetch_add(SOCKET, Ordering::AcqRel);
             }
             false => {
@@ -2183,7 +2196,7 @@ impl<'h> Run<'h> {
             moved.slot.store(i, Ordering::Relaxed);
         }
         if flight.sleeps {
-            self.timed.fetch_sub(1, Ordering::SeqCst);
+            self.timed_leave();
         }
     }
 
@@ -2306,18 +2319,32 @@ impl<'h> Run<'h> {
     /// looks here again (`end_work`). After an entry that ended with an error the run
     /// does not wait for a time either: it stops, and its error is the entry's.
     ///
-    /// `timed` is read after `running`. A task counts in `timed` before it counts in
-    /// `running` as a waiter and until after it was resumed, so a task that waits with a
-    /// timer when `running` is read is counted. One whose count this reads though it was
-    /// made ready meanwhile keeps the run going, which is right: it runs.
+    /// `timed` and `running` are two words, read as one. `timed` holds the count of the
+    /// tasks that wait with a timer in its low half and the number of its changes in its
+    /// high half (`timed_enter`, `timed_leave`). It is read before and after `running`.
+    /// When the two reads are equal, no task started or stopped to count between them, so
+    /// the count belongs to the `running` that was read: a task counts in `timed` from
+    /// before it counts in `running` as a waiter until after it was resumed, so with a
+    /// count of 0 no waiter of `running` has a timer. When the two reads differ, a task
+    /// changed the count meanwhile, and the answer is false: that task runs on a thread
+    /// (it is about to wait, or was just resumed), and the thread looks here again when it
+    /// stops running (`end_work`). Two reads in one order are not enough either way: with
+    /// `running` first, a task resumed and gone from `timed` between the reads was
+    /// stranded while it ran; with `timed` first, a task that started to wait between
+    /// them was.
     fn only_sockets(&self, p: &Pool) -> bool {
-        let r = self.running.load(Ordering::Acquire);
+        let before = self.timed.load(Ordering::SeqCst);
+        let r = self.running.load(Ordering::SeqCst);
+        let timed = self.timed.load(Ordering::SeqCst);
+        if before != timed {
+            return false;
+        }
         r != 0
             && r & LOW == 0
             && p.jobs.is_empty()
             && self.returned.load(Ordering::SeqCst)
             && !self.stopping()
-            && !(self.timed.load(Ordering::SeqCst) > 0 && self.returned_well.load(Ordering::SeqCst))
+            && !(timed & (TIMED_CHANGE - 1) > 0 && self.returned_well.load(Ordering::SeqCst))
     }
 
     /// The entry returned and only tasks that wait on the network are left: the run does
@@ -3291,11 +3318,13 @@ impl Here<'_, '_> {
             Tried::Waits(pending) => pending,
         };
         // A replay follows its line: the call got a value or the close, at its turn.
-        if turn != Turn::Any {
+        let deadline = poller::deadline(ms);
+        // Also a limit too far for the clock (`poller::NEVER`): the call is a `receive`,
+        // which is listed when every task waits.
+        if turn != Turn::Any || deadline == poller::NEVER {
             self.run.give_back(unused());
             return self.channel_wait(c, pending).map(received);
         }
-        let deadline = poller::deadline(ms);
         let got = match poller::now() >= deadline {
             true => None,
             false => self.receive_until(c, deadline, unused)?,
@@ -3339,7 +3368,7 @@ impl Here<'_, '_> {
             if poller::now() >= deadline {
                 break Ok(None);
             }
-            self.run.timed.fetch_add(1, Ordering::SeqCst);
+            self.run.timed_enter();
             let set = poller::set(
                 deadline,
                 self.run.owner(),
@@ -3350,7 +3379,7 @@ impl Here<'_, '_> {
             let timer = match set {
                 Ok(timer) => timer,
                 Err(e) => {
-                    self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                    self.run.timed_leave();
                     break Err(e);
                 }
             };
@@ -3358,7 +3387,7 @@ impl Here<'_, '_> {
             // it (`Run::stop_by`).
             if self.run.stopping() {
                 poller::cancel(timer);
-                self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                self.run.timed_leave();
                 break Err(self.stopped_waiting(Waits::Receive));
             }
             // Counted while this thread still counts as running (see `SOCKET`).
@@ -3376,7 +3405,7 @@ impl Here<'_, '_> {
             if suspended.is_err() {
                 self.run.running.fetch_sub(SOCKET, Ordering::AcqRel);
                 poller::cancel(timer);
-                self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                self.run.timed_leave();
                 break Err(NO_STACK.into());
             }
             // First, under the channel's lock: the thread that woke this task for the
@@ -3385,7 +3414,7 @@ impl Here<'_, '_> {
             if !leave.take_timed_out() {
                 self.run.running.fetch_sub(SOCKET, Ordering::AcqRel);
             }
-            self.run.timed.fetch_sub(1, Ordering::SeqCst);
+            self.run.timed_leave();
             poller::cancel(timer);
             match tried {
                 Tried::Done(v) => break Ok(Some(v)),
@@ -3456,7 +3485,11 @@ impl Here<'_, '_> {
     ) -> Result<Value, String> {
         // A call with a time limit is the call without one, with a deadline for all of
         // it (plan 094): the last argument is the time in milliseconds.
-        let within = |ms: &Value| Some(poller::deadline(ms.as_int()));
+        // A limit too far for the clock (`poller::NEVER`) is no limit: the call is the one
+        // without it, so a task in it is listed when every task waits or the entry
+        // returned, as no timer would ever end its wait.
+        let within =
+            |ms: &Value| Some(poller::deadline(ms.as_int())).filter(|&at| at != poller::NEVER);
         let (call, deadline) = match name {
             "net_accept_within" => ("net_accept", within(&args[1])),
             "net_connect_within" => ("net_connect", within(&args[1])),
@@ -3797,12 +3830,16 @@ impl Here<'_, '_> {
             Some(at) => {
                 // Counted before the timer is set and until after the task was resumed
                 // (`Run::timed`).
-                self.run.timed.fetch_add(1, Ordering::SeqCst);
+                self.run.timed_enter();
                 match poller::set(at, self.run.owner(), socket.expires(), dir as usize, ticket) {
                     Ok(id) => Some(id),
                     Err(e) => {
-                        self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                        self.run.timed_leave();
                         self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+                        // The stack of the scheduler that this wait would have started.
+                        if let Some(s) = scheduler {
+                            self.run.give_spare(s);
+                        }
                         return Ok(Waited::Failed(e));
                     }
                 }
@@ -3826,7 +3863,7 @@ impl Here<'_, '_> {
             None => false,
             Some(id) => {
                 leave.set_timer(None);
-                self.run.timed.fetch_sub(1, Ordering::SeqCst);
+                self.run.timed_leave();
                 // Another event woke the task: its timer goes out of the table.
                 poller::cancel(id);
                 leave.take_timed_out()
@@ -3924,19 +3961,28 @@ impl Effects for Here<'_, '_> {
             return Err("the run stopped before this effect".into());
         }
         self.publish_ready();
-        if let Sockets::Live { record } = self.run.sockets {
-            if net::is_net(name) {
-                return self.net(name, args, record, unused);
+        // The calls the run performs itself, found by the first byte of the name, so that
+        // any other effect (`print`, `file_read`) pays one compare of a byte for them.
+        match name.as_bytes().first() {
+            Some(b'n') if net::is_net(name) => {
+                if let Sockets::Live { record } = self.run.sockets {
+                    return self.net(name, args, record, unused);
+                }
             }
-            if name == SLEEP_MS {
-                return self.sleep(args, record, unused);
+            Some(b's') if name == SLEEP_MS => {
+                if let Sockets::Live { record } = self.run.sockets {
+                    return self.sleep(args, record, unused);
+                }
             }
-        }
-        // A host of tests that answers every effect itself gets this one as any other.
-        if name == RECEIVE_WITHIN
-            && (self.run.orders || matches!(self.run.sockets, Sockets::Live { .. }))
-        {
-            return self.receive_within(args, unused);
+            // A host of tests that answers every effect itself gets this one as any
+            // other.
+            Some(b'r')
+                if name == RECEIVE_WITHIN
+                    && (self.run.orders || matches!(self.run.sockets, Sockets::Live { .. })) =>
+            {
+                return self.receive_within(args, unused);
+            }
+            _ => {}
         }
         let id = self.kept_id();
         let (begun, ended) = self.run.host(|h| {

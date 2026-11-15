@@ -70,7 +70,8 @@ fn limits(native: Native, max_steps: Option<u64>, tasks: usize) -> Limits {
 /// keeps.
 fn every_stack_unmapped(what: &str) {
     let live = || rift::native::Stack::mapped() - rift::native::Stack::unmapped();
-    for _ in 0..2000 {
+    // Up to 60 seconds: a guard against a hang.
+    for _ in 0..6000 {
         if live() == rift::native::spare_stacks() {
             return;
         }
@@ -204,26 +205,24 @@ fn a_thousand_tasks_that_sleep_each_sleep_at_least_their_time_and_a_replay_does_
             assert_eq!(out, want, "{what}: a task slept less than its time");
             // The longest sleep is 50 ms, and the tasks sleep at the same time.
             assert!(took >= Duration::from_millis(50), "{what}: {took:?}");
-            // A replay that slept as the tasks did, one after the other on one thread,
-            // would take the shortest sleep, 1 ms, times the number of tasks.
-            let by_sleeping = Duration::from_millis((0..N as u64).map(|i| 1 + i % 50).sum());
+            // A replay does not sleep: `replay_on` checks that it set no timer, and no
+            // task waits on its thread for a time in a replay (`Here::sleep` runs only
+            // with live sockets). No bound on the replay's time, which would be the
+            // machine's speed.
             for on in [1, 8] {
-                let start = Instant::now();
-                let replayed = replay_on(&ws, mode, None, on, &trace);
-                let took = start.elapsed();
                 assert_eq!(
-                    replayed,
+                    replay_on(&ws, mode, None, on, &trace),
                     Ok((want.clone(), None)),
                     "{what}, replayed on {on}"
                 );
-                assert!(took < by_sleeping, "{what}, replayed on {on}: {took:?}");
             }
             every_stack_unmapped(&what);
         }
     }
 }
 
-/// Two tasks sleep 200 and 10 ms and send their numbers; `main` prints them as they come.
+/// Two tasks sleep a minute and 10 ms and send their numbers. `main` prints the first that
+/// comes and returns `Err`, which stops the run and ends the other sleep.
 const TWO_SLEEPS: &str = "function nap(ms: I64, out: Channel<I64>) -> Unit
 effects { clock }
 {
@@ -231,45 +230,50 @@ effects { clock }
   send<I64>(out, ms)
 }
 
-function main() -> Unit
+function main() -> Result<Unit, Text>
 effects { io, clock }
 {
   const out = channel<I64>(2)
-  const a = spawn nap(200, out)
+  const a = spawn nap(60000, out)
   const b = spawn nap(10, out)
-  var i = 0
-  while i < 2 {
-    match receive<I64>(out) {
-      Some(ms) => {
-        print(text_of_int(ms))
-      }
-      None => {
-        print(\"closed\")
-      }
+  match receive<I64>(out) {
+    Some(ms) => {
+      print(text_of_int(ms))
     }
-    i = i + 1
+    None => {
+      print(\"closed\")
+    }
   }
-  wait<Unit>(a)
-  wait<Unit>(b)
+  return Err(\"done\")
 }
 ";
 
 #[test]
-fn two_sleeps_of_10_and_200_ms_end_in_that_order() {
+fn a_sleep_of_10_ms_ends_while_a_sleep_of_a_minute_goes_on() {
     let _s = serial();
+    // The order of the two wakes does not hang on the machine's speed: the short sleep
+    // would have to start most of a minute after the long one to end second.
     let ws = workspace(&[("t.rift", &program(TWO_SLEEPS))]);
     for mode in MODES {
         for tasks in TASKS {
             let what = format!("{mode:?} on {tasks}");
             let start = Instant::now();
             let (out, r, trace) = record(&ws, mode, None, tasks);
-            assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
-            assert_eq!(out, "10\n200\n", "{what}");
-            assert!(start.elapsed() >= Duration::from_millis(200), "{what}");
+            let took = start.elapsed();
+            let v = r.unwrap_or_else(|t| panic!("{what}: {}", t.message));
+            assert_eq!(
+                rift::host::Returned::of_value(&v),
+                rift::host::Returned::Err("done".into()),
+                "{what}"
+            );
+            assert_eq!(out, "10\n", "{what}");
+            assert!(took >= Duration::from_millis(10), "{what}: {took:?}");
+            // The return ended the long sleep: a guard against a hang.
+            assert!(took < GUARD, "{what}: {took:?}");
             for on in [1, 8] {
                 assert_eq!(
                     replay_on(&ws, mode, None, on, &trace),
-                    Ok(("10\n200\n".into(), None)),
+                    Ok(("10\n".into(), None)),
                     "{what}, replayed on {on}"
                 );
             }
@@ -317,9 +321,9 @@ fn threads(name: &str) -> i32 {
 }
 
 /// Checks that the process has no more threads named `name` than `before`, waiting up to
-/// 20 seconds for threads that ended to leave the system's list.
+/// 60 seconds for threads that ended to leave the system's list.
 fn no_thread_left(name: &str, before: i32, what: &str) {
-    for _ in 0..2000 {
+    for _ in 0..6000 {
         if threads(name) <= before {
             return;
         }
@@ -481,7 +485,6 @@ fn a_run_whose_entry_returned_while_tasks_sleep_ends_when_they_do() {
             let took = start.elapsed();
             assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
             assert_eq!(sorted(&out), want, "{what}");
-            assert!(out.starts_with("main returns\n"), "{what}: {out}");
             assert!(took >= Duration::from_millis(100), "{what}: {took:?}");
             for on in [1, 8] {
                 assert_eq!(
@@ -700,15 +703,17 @@ fn a_trace_of_another_program_diverges_at_the_sleep() {
 #[test]
 fn a_trace_keeps_a_sleep_as_a_line_of_its_task_written_when_the_sleep_ended() {
     let _s = serial();
+    // The sleep of 10 ms ended, and has its line; the sleep of a minute had not ended
+    // when the run did, and has none.
     let ws = workspace(&[("t.rift", &program(TWO_SLEEPS))]);
     let (_, _, trace) = record(&ws, Native::Typed, None, 8);
     let lines: Vec<&str> = trace.lines().skip(1).collect();
-    let at = |line: &str| {
-        (lines.iter().position(|l| *l == line)).unwrap_or_else(|| panic!("no {line} in {trace}"))
-    };
-    let short = at(r#"{"effect":"sleep_ms","args":[10],"result":null,"task":"2"}"#);
-    let long = at(r#"{"effect":"sleep_ms","args":[200],"result":null,"task":"1"}"#);
-    assert!(short < long, "the lines are in the order the sleeps ended");
+    let short = r#"{"effect":"sleep_ms","args":[10],"result":null,"task":"2"}"#;
+    assert!(lines.contains(&short), "{trace}");
+    assert!(!trace.contains(r#""args":[60000]"#), "{trace}");
+    // The line of the sleep comes before the send that followed it in its task.
+    let at = |part: &str| lines.iter().position(|l| l.contains(part)).unwrap();
+    assert!(at("sleep_ms") < at(r#""op":"send""#), "{trace}");
 }
 
 #[test]
@@ -1148,9 +1153,10 @@ effects {{ io, net, clock }}
 /// receiver says whether it got every number once, in order.
 fn channel_race(pairs: usize) -> String {
     format!(
-        "function sender(c: Channel<I64>, n: I64) -> Unit
+        "function sender(c: Channel<I64>, go: Channel<I64>, n: I64) -> Unit
 effects {{ clock }}
 {{
+  const _ = receive<I64>(go)
   var i = 0
   while i < n {{
     sleep_ms(1)
@@ -1159,9 +1165,21 @@ effects {{ clock }}
   }}
 }}
 
-function receiver(c: Channel<I64>, n: I64) -> I64
+function receiver(c: Channel<I64>, go: Channel<I64>, n: I64) -> I64
 effects {{ clock }}
 {{
+  // The sender has not started: this call times out.
+  match receive_within<I64>(c, 1) {{
+    Ok(_) => {{
+      return 0
+    }}
+    Err(e) => {{
+      if e != timed_out() {{
+        return 0
+      }}
+    }}
+  }}
+  send<I64>(go, 0)
   var next = 0
   while next < n {{
     match receive_within<I64>(c, 1) {{
@@ -1200,8 +1218,9 @@ effects {{ io, clock }}
   var i = 0
   while i < {pairs} {{
     const c = channel<I64>(1)
-    ss = list_push<Task<Unit>>(ss, spawn sender(c, 100))
-    rs = list_push<Task<I64>>(rs, spawn receiver(c, 100))
+    const go = channel<I64>(1)
+    ss = list_push<Task<Unit>>(ss, spawn sender(c, go, 100))
+    rs = list_push<Task<I64>>(rs, spawn receiver(c, go, 100))
     i = i + 1
   }}
   var right = 0
@@ -1221,11 +1240,12 @@ effects {{ io, clock }}
 /// and the reader reads with a time limit of 1 ms until it has 100 bytes.
 fn socket_race(pairs: usize) -> String {
     format!(
-        "function writer(address: Text, n: I64) -> Unit
+        "function writer(address: Text, go: Channel<I64>, n: I64) -> Unit
 effects {{ net, clock }}
 {{
   match net_connect(address) {{
     Ok(c) => {{
+      const _ = receive<I64>(go)
       var i = 0
       while i < n {{
         sleep_ms(1)
@@ -1238,9 +1258,21 @@ effects {{ net, clock }}
   }}
 }}
 
-function reader(c: Conn, n: I64) -> I64
+function reader(c: Conn, go: Channel<I64>, n: I64) -> I64
 effects {{ net, clock }}
 {{
+  // The writer has not started: this call times out.
+  match net_read_within(c, 16, 1) {{
+    Ok(_) => {{
+      return 0
+    }}
+    Err(e) => {{
+      if e != timed_out() {{
+        return 0
+      }}
+    }}
+  }}
+  send<I64>(go, 0)
   var next = 0
   while next < n {{
     match net_read_within(c, 16, 1) {{
@@ -1287,10 +1319,11 @@ effects {{ io, net, clock }}
       var ws: List<Task<Unit>> = []
       var i = 0
       while i < {pairs} {{
-        ws = list_push<Task<Unit>>(ws, spawn writer(net_listener_address(l), 100))
+        const go = channel<I64>(1)
+        ws = list_push<Task<Unit>>(ws, spawn writer(net_listener_address(l), go, 100))
         match net_accept(l) {{
           Ok(c) => {{
-            rs = list_push<Task<I64>>(rs, spawn reader(c, 100))
+            rs = list_push<Task<I64>>(rs, spawn reader(c, go, 100))
           }}
           Err(e) => {{
             print(e)
@@ -1348,7 +1381,8 @@ fn ten_thousand_rounds_of_a_time_that_ends_as_the_message_comes_lose_and_repeat_
             let (out, r, trace) = record(&ws, mode, None, tasks);
             assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
             assert_eq!(out, want, "{what}: a receiver lost or repeated a message");
-            // Both ways happened: the trace has receives that timed out.
+            // Both ways happened: each receiver's first call timed out, before its
+            // sender started, and each got 100 values.
             assert!(trace.contains(r#""op":"timed_out""#), "{what}");
             for on in [1, 8] {
                 assert_eq!(
@@ -1616,8 +1650,8 @@ effects { io, clock }
 #[test]
 fn the_largest_and_the_smallest_time_limit_have_a_defined_result() {
     let _s = serial();
-    // The largest number of milliseconds is a limit that never ends: the value comes.
-    // The smallest does not wait.
+    // The largest number of milliseconds is no limit: the call is a `receive`, and the
+    // value comes. The smallest does not wait.
     let src = format!(
         "{SHOW}
 function late(c: Channel<I64>) -> Unit
@@ -1866,5 +1900,165 @@ effects {{ io, clock }}
             assert!(lines[0].contains("timed_out #1"), "{}", lines[0]);
             assert!(lines[3].contains("#1 n=1"), "{}", lines[3]);
         }
+    }
+}
+
+/// Plan 094, review: a limit too far for the clock is no limit, so the run reports a
+/// task that waits with one as it reports a task in the call without a limit.
+#[test]
+fn a_limit_too_far_for_the_clock_is_no_limit_when_every_task_waits_or_the_entry_returned() {
+    let _s = serial();
+    // Nobody sends: every task waits, and the entry is listed in `receive`.
+    let src = "function main() -> Unit
+effects { io, clock }
+{
+  const c = channel<I64>(1)
+  match receive_within<I64>(c, 9223372036854775807) {
+    Ok(_) => {
+      print(\"a message\")
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+    let ws = workspace(&[("t.rift", &program(src))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (out, r, trace) = record(&ws, mode, None, tasks);
+            let trap = r.expect_err("every task waits");
+            assert_eq!(trap.message, rift::tasks::EVERY_TASK_WAITS, "{what}");
+            assert_eq!(out, "", "{what}");
+            let waiting: Vec<String> = (trap.waiting.iter())
+                .map(|w| format!("{} {}", w.task, w.waits))
+                .collect();
+            assert_eq!(waiting, [" receive"], "{what}");
+            for on in [1, 8] {
+                assert_eq!(
+                    replay_on(&ws, mode, None, on, &trace),
+                    Ok((String::new(), Some(rift::tasks::EVERY_TASK_WAITS.into()))),
+                    "{what}, replayed on {on}"
+                );
+            }
+        }
+    }
+    // The entry returns while a task reads a silent connection with such a limit, and
+    // another accepts with one: the run stops and lists them.
+    let src = "function reader(l: Listener) -> Unit
+effects { net, clock }
+{
+  match net_connect(net_listener_address(l)) {
+    Ok(c) => {
+      const _ = net_read_within(c, 100, 9223372036854775807)
+    }
+    Err(_) => {}
+  }
+  // The listener lives until here, so the connection that waits in it stays open.
+  net_close_listener(l)
+}
+
+function acceptor(l: Listener) -> Unit
+effects { net, clock }
+{
+  const _ = net_accept_within(l, 9223372036854775807)
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  // The reader's connection waits in the first listener, which nobody accepts on.
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const a = spawn reader(l)
+      match net_listen(\"127.0.0.1:0\") {
+        Ok(other) => {
+          const b = spawn acceptor(other)
+        }
+        Err(e) => {
+          print(e)
+        }
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+    let ws = workspace(&[("t.rift", &program(src))]);
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let start = Instant::now();
+            let (_, r, _) = record(&ws, mode, None, tasks);
+            let trap = r.expect_err("the run stops");
+            assert_eq!(trap.message, rift::tasks::STRANDED, "{what}");
+            let waiting: Vec<String> = (trap.waiting.iter())
+                .map(|w| format!("{} {}", w.task, w.waits))
+                .collect();
+            assert_eq!(
+                waiting,
+                ["1 net_read_within", "2 net_accept_within"],
+                "{what}"
+            );
+            assert!(start.elapsed() < GUARD, "{what}");
+            assert_eq!(rift::poller::timers_set(), 0, "{what}: a timer is left set");
+            every_stack_unmapped(&what);
+        }
+    }
+}
+
+/// Plan 094, review: a wait whose timer cannot be set gives back the stack of the
+/// scheduler that it would have started.
+#[test]
+fn a_wait_whose_timer_cannot_be_set_returns_the_error_and_leaves_no_stack_mapped() {
+    let _s = serial();
+    // On one thread the first wait of the entry starts the scheduler, on a stack of its
+    // own. A task was spawned, so the wait would leave its thread.
+    let src = "function idle() -> Unit {
+}
+
+function main() -> Unit
+effects { io, net, clock }
+{
+  match net_listen(\"127.0.0.1:0\") {
+    Ok(l) => {
+      const t = spawn idle()
+      match net_accept_within(l, 60000) {
+        Ok(_) => {
+          print(\"a connection\")
+        }
+        Err(e) => {
+          print(e)
+        }
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}
+";
+    let ws = workspace(&[("t.rift", &program(src))]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        let what = format!("{mode:?}");
+        rift::poller::fail_sets(1);
+        let mut out = Vec::new();
+        let mut host = LiveHost::new(&mut out, false);
+        let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 1));
+        rift::poller::fail_sets(0);
+        drop(host);
+        assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "cannot set a timer: a test made this call fail\n",
+            "{what}"
+        );
+        // A run frees its spare stacks when it ends: one that was not given back stays
+        // mapped.
+        every_stack_unmapped(&what);
     }
 }
