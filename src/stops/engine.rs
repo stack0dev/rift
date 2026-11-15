@@ -1024,6 +1024,174 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The slots the bounds of some integers name, each once.
+    fn slots_of(&self, ints: &[&AInt]) -> Vec<u16> {
+        let mut out: Vec<u16> = Vec::new();
+        for a in ints {
+            for b in a.ups.iter().chain(&a.lows) {
+                if self.valid(b) && !out.contains(&b.slot) {
+                    out.push(b.slot);
+                }
+            }
+        }
+        out
+    }
+
+    /// The smallest `k` for which `a <= term + k` is known at `s`, or `INF`.
+    fn best_up(&self, s: &State, a: &AInt, slot: u16) -> i128 {
+        let mut best = INF;
+        for (t, k) in self.uppers(a) {
+            let u = s.zone.upper(t, slot as usize);
+            if u < INF {
+                best = best.min(u + k);
+            }
+        }
+        best
+    }
+
+    /// The largest `k` for which `a >= term + k` is known at `s`, or `-INF`.
+    fn best_low(&self, s: &State, a: &AInt, slot: u16) -> i128 {
+        let mut best = -INF;
+        for (t, k) in self.lowers(a) {
+            let u = s.zone.upper(slot as usize, t);
+            if u < INF {
+                best = best.max(k - u);
+            }
+        }
+        best
+    }
+
+    /// An integer known at `s`, with its bounds against the terms of the locals below
+    /// `mark` only: what is still true of it when the locals from `mark` are gone.
+    fn settle_int(&self, a: &AInt, mark: usize, s: &State) -> AInt {
+        if a.is_none() || s.is_dead() {
+            return a.clone();
+        }
+        let zero = ZERO as u16;
+        let mut out = AInt::range(
+            a.lo.max(self.best_low(s, a, zero)),
+            a.hi.min(self.best_up(s, a, zero)),
+        );
+        for l in &self.locals[..mark] {
+            let Some(slot) = l.slot else {
+                continue;
+            };
+            let bound = |k| Bound {
+                slot,
+                generation: self.gens[slot as usize],
+                k,
+            };
+            // Only a bound that says more than the two ranges do.
+            let up = self.best_up(s, a, slot) - i128::from(mutant(78));
+            if up < INF && up < add_hi(out.hi, -s.zone.lo(slot as usize)) {
+                out.ups.push(bound(up));
+            }
+            let low = self.best_low(s, a, slot);
+            if low > -INF && low > add_lo(out.lo, -s.zone.hi(slot as usize)) {
+                out.lows.push(bound(low));
+            }
+        }
+        out
+    }
+
+    /// `settle_int` for the integer, the length, and the parts of a value.
+    fn settle(&self, v: AVal, mark: usize, s: &State) -> AVal {
+        match v {
+            AVal::Int(a) => AVal::Int(self.settle_int(&a, mark, s)),
+            AVal::Seq { len, elem } => AVal::Seq {
+                len: self.settle_int(&len, mark, s),
+                elem: elem.map(|e| Box::new(AInt::range(e.lo, e.hi))),
+            },
+            AVal::Opt(p) => AVal::Opt(Box::new(self.settle(*p, mark, s))),
+            AVal::Res(o, e) => AVal::Res(
+                Box::new(self.settle(*o, mark, s)),
+                Box::new(self.settle(*e, mark, s)),
+            ),
+            other => other,
+        }
+    }
+
+    /// One integer that is each of `items` in its own state: a bound against a term is
+    /// kept when it holds in every state.
+    fn join_ints(&self, items: &[(&AInt, &State)]) -> AInt {
+        let live: Vec<&(&AInt, &State)> = items
+            .iter()
+            .filter(|(a, s)| !a.is_none() && !s.is_dead())
+            .collect();
+        let Some(first) = live.first() else {
+            return AInt::none();
+        };
+        let mut out = AInt::range(first.0.lo, first.0.hi);
+        for (a, _) in &live {
+            out.lo = out.lo.min(a.lo);
+            out.hi = out.hi.max(a.hi);
+        }
+        let ints: Vec<&AInt> = live.iter().map(|(a, _)| *a).collect();
+        for slot in self.slots_of(&ints) {
+            let up = if mutant(77) {
+                live.iter().map(|(a, s)| self.best_up(s, a, slot)).min()
+            } else {
+                live.iter().map(|(a, s)| self.best_up(s, a, slot)).max()
+            };
+            let low = live.iter().map(|(a, s)| self.best_low(s, a, slot)).min();
+            let bound = |k| Bound {
+                slot,
+                generation: self.gens[slot as usize],
+                k,
+            };
+            if let Some(up) = up.filter(|&k| k < INF) {
+                out.ups.push(bound(up));
+            }
+            if let Some(low) = low.filter(|&k| k > -INF) {
+                out.lows.push(bound(low));
+            }
+        }
+        out
+    }
+
+    /// One value that is each of `items` in its own state.
+    fn join_in(&self, items: &[(AVal, State)]) -> AVal {
+        let live: Vec<&(AVal, State)> = items
+            .iter()
+            .filter(|(v, s)| !matches!(v, AVal::Never) && !s.is_dead())
+            .collect();
+        if live.is_empty() {
+            return AVal::Never;
+        }
+        if live.iter().all(|(v, _)| matches!(v, AVal::Int(_))) {
+            let ints: Vec<(&AInt, &State)> = live
+                .iter()
+                .filter_map(|(v, s)| match v {
+                    AVal::Int(a) => Some((a, s)),
+                    _ => None,
+                })
+                .collect();
+            return AVal::Int(self.join_ints(&ints));
+        }
+        if live.iter().all(|(v, _)| matches!(v, AVal::Seq { .. })) {
+            let mut lens: Vec<(&AInt, &State)> = Vec::new();
+            let mut elem: Option<AInt> = Some(AInt::none());
+            for (v, s) in &live {
+                if let AVal::Seq { len, elem: e } = v {
+                    lens.push((len, s));
+                    elem = match (elem, e) {
+                        (Some(x), Some(y)) => Some(join_int(&x, y)),
+                        _ => None,
+                    };
+                }
+            }
+            return AVal::Seq {
+                len: self.join_ints(&lens),
+                elem: elem.map(Box::new),
+            };
+        }
+        let mut out = AVal::Never;
+        for (v, _) in live {
+            out = join_val(&out, v);
+        }
+        out
+    }
+
     /// The facts of an integer value, given to the term in `slot`.
     fn bind(&self, slot: u16, a: &AInt, s: &mut State) {
         if a.is_none() {
@@ -2140,7 +2308,7 @@ impl<'a> Engine<'a> {
                 let v = match (t.is_dead(), f.is_dead()) {
                     (true, _) => vb,
                     (_, true) => va,
-                    _ => join_val(&va, &vb),
+                    _ => self.join_in(&[(va, t.clone()), (vb, f.clone())]),
                 };
                 if !mutant(50) {
                     t.join(&f);
@@ -2152,19 +2320,20 @@ impl<'a> Engine<'a> {
                 let v = self.value(*scrut, s);
                 let sty = &fr.ann.tys[scrut.0 as usize];
                 let mut rest = std::mem::replace(s, State::dead());
-                let mut out = AVal::Never;
+                let mut out: Vec<(AVal, State)> = Vec::new();
                 for (pat, arm) in arms {
                     let mut a = rest.clone();
                     let mark = self.locals.len();
                     self.pattern(pat, &v, sty, &mut a, Some(&mut rest));
                     let av = self.value(*arm, &mut a);
+                    let av = self.settle(av, mark, &a);
                     self.pop_locals(mark, &mut a);
                     if !a.is_dead() {
-                        out = join_val(&out, &av);
+                        out.push((av, a.clone()));
                     }
                     s.join(&a);
                 }
-                match out {
+                match self.join_in(&out) {
                     AVal::Never => top_of(ty),
                     v => v,
                 }
@@ -2178,6 +2347,7 @@ impl<'a> Engine<'a> {
                     Some(v) => self.value(*v, s),
                     None => AVal::Top,
                 };
+                let v = self.settle(v, mark, s);
                 self.pop_locals(mark, s);
                 v
             }
@@ -2822,30 +2992,32 @@ impl<'a> Engine<'a> {
             }
             Gives::Min | Gives::Max => {
                 let (a, b) = (self.arg_int(args, vals, 0), self.arg_int(args, vals, 1));
+                if a.is_none() || b.is_none() {
+                    return None;
+                }
                 let min = (row.gives == Gives::Min) != mutant(32);
-                let j = join_int(&a, &b);
                 let mut r = if min {
-                    AInt {
-                        lo: a.lo.min(b.lo),
-                        hi: a.hi.min(b.hi),
-                        lows: j.lows,
-                        ups: a.ups.clone(),
-                    }
+                    AInt::range(a.lo.min(b.lo), a.hi.min(b.hi))
                 } else {
-                    AInt {
-                        lo: a.lo.max(b.lo),
-                        hi: a.hi.max(b.hi),
-                        lows: a.lows.clone(),
-                        ups: j.ups,
-                    }
+                    AInt::range(a.lo.max(b.lo), a.hi.max(b.hi))
                 };
-                let (more, list) = if min {
-                    (&b.ups, &mut r.ups)
-                } else {
-                    (&b.lows, &mut r.lows)
-                };
-                for x in more {
-                    push(list, *x);
+                // The smaller is below a term when either is, and above it when both
+                // are; the larger the other way round.
+                for slot in self.slots_of(&[&a, &b]) {
+                    let (ua, ub) = (self.best_up(s, &a, slot), self.best_up(s, &b, slot));
+                    let (la, lb) = (self.best_low(s, &a, slot), self.best_low(s, &b, slot));
+                    let (up, low) = if min {
+                        (ua.min(ub), if mutant(76) { la.max(lb) } else { la.min(lb) })
+                    } else {
+                        (ua.max(ub), la.max(lb))
+                    };
+                    let bound = |k| Bound {
+                        slot,
+                        generation: self.gens[slot as usize],
+                        k,
+                    };
+                    push(&mut r.ups, bound(up));
+                    push(&mut r.lows, bound(low));
                 }
                 never(typed(r, ty))
             }

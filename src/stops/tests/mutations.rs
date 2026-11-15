@@ -1008,6 +1008,54 @@ function t1() -> I64 {
   return f(1, 1)
 }",
     ),
+    (
+        76,
+        "the smaller of two numbers is at least what either is",
+        "function f(i: I64, n: I64) -> I64 {
+  const k = int_min(i, n)
+  if k < n {
+    return [1][5]
+  }
+  return 0
+}
+function t1() -> I64 {
+  return f(0, 5)
+}",
+    ),
+    (
+        77,
+        "the value of an `if` is below what either branch is below",
+        "function f(xs: List<I64>, i: I64, c: I64) -> I64 {
+  const n = list_length<I64>(xs)
+  if i >= 0 && i < n {
+    const j = if c > 0 { i } else { n }
+    return xs[j]
+  }
+  return 0
+}
+function t1() -> I64 {
+  return f([7], 0, 0)
+}",
+    ),
+    (
+        78,
+        "a value that leaves a scope is one below what it was below",
+        "function f(n: I64) -> I64 {
+  const j = match Some(n) {
+    Some(v) => v
+    None => {
+      return 0
+    }
+  }
+  if j >= n {
+    return [1][5]
+  }
+  return 0
+}
+function t1() -> I64 {
+  return f(3)
+}",
+    ),
 ];
 
 fn program(src: &str) -> Program {
