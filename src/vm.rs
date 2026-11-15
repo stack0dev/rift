@@ -2820,6 +2820,9 @@ fn end_run(
     lost: Option<Box<dyn std::any::Any + Send>>,
 ) -> Result<Value, Trap> {
     let (owner, trap, panic) = run.take_cause();
+    // Every task ended. A socket a cycle of values still holds is closed: none outlives
+    // the run.
+    run.close_sockets();
     if let Some(payload) = panic.or(lost) {
         resume_unwind(payload);
     }

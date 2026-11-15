@@ -2046,8 +2046,10 @@ impl<'h> Run<'h> {
     }
 
     /// The run stops: every socket it made is closed, so each task that waits on one is
-    /// woken and leaves through its stop path.
-    fn close_sockets(&self) {
+    /// woken and leaves through its stop path. `vm::end_run` calls it too when every
+    /// task ended: a socket that values in a cycle still hold (a message that holds the
+    /// channel it was sent on) is never freed, and must not stay open after the run.
+    pub(crate) fn close_sockets(&self) {
         let made = std::mem::take(&mut lock(&self.sockets_made).0);
         for s in made.iter().filter_map(WeakSocket::upgrade) {
             s.close();

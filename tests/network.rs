@@ -2206,3 +2206,83 @@ fn a_replay_of_a_recording_ended_from_outside_while_the_entry_accepts_says_the_t
         }
     }
 }
+
+/// Plan 092: a connection in a message that holds the channel it was sent on, a cycle of
+/// counted values that is never freed. `ENDING` picks how `main` ends after it made the
+/// cycle: it returns, it stops with an index outside a list, or it loops into the step
+/// limit.
+fn socket_in_a_cycle(ending: &str) -> String {
+    program(&format!(
+        "type Msg = record {{
+  conn: Conn
+  back: Channel<Msg>
+}}
+
+function accept(l: Listener) -> Unit
+effects {{ net }}
+{{
+  match net_accept(l) {{
+    Ok(c) => {{
+      const ch = channel<Msg>(1)
+      send<Msg>(ch, Msg {{ conn: c, back: ch }})
+    }}
+    Err(_) => {{}}
+  }}
+}}
+
+function main() -> Unit
+effects {{ io, net }}
+{{
+  match net_listen(\"127.0.0.1:0\") {{
+    Ok(l) => {{
+      const a = spawn accept(l)
+      match net_connect(net_listener_address(l)) {{
+        Ok(c) => {{
+          const ch = channel<Msg>(1)
+          send<Msg>(ch, Msg {{ conn: c, back: ch }})
+        }}
+        Err(e) => print(e)
+      }}
+      wait<Unit>(a)
+      print(\"made\")
+{ending}    }}
+    Err(e) => print(e)
+  }}
+}}
+"
+    ))
+}
+
+#[test]
+fn a_connection_in_a_cycle_of_values_is_closed_when_the_run_ends_in_any_way() {
+    let _s = serial();
+    let endings = [
+        ("returns", ""),
+        (
+            "stops",
+            "      const xs: List<I64> = []\n      print(text_of_int(xs[1]))\n",
+        ),
+        (
+            "loops",
+            "      var i = 0\n      while i >= 0 {\n        i = i + 1\n      }\n",
+        ),
+    ];
+    for (what, ending) in endings {
+        let ws = workspace(&[("t.rift", &socket_in_a_cycle(ending))]);
+        for mode in MODES {
+            for tasks in TASKS {
+                let before = descriptors();
+                let (out, r, _) = record(&ws, mode, Some(200_000), tasks);
+                let what = format!("main {what}, {mode:?} on {tasks}");
+                assert!(out.starts_with("made\n"), "{what}: {out}");
+                assert_eq!(
+                    r.is_ok(),
+                    ending.is_empty(),
+                    "{what}: {:?}",
+                    r.err().map(|t| t.message)
+                );
+                descriptors_back(before, &what);
+            }
+        }
+    }
+}

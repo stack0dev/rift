@@ -653,8 +653,9 @@ extern function close<T>(channel: Channel<T>) -> Unit
   that holds that same channel (`type Msg = record { back: Channel<Msg> }`), a task whose
   result holds the task, and a channel that holds a task whose call has not started and
   takes that channel as an argument, when the run stops (the step limit, an ended host)
-  before the call starts. Their memory stays allocated until the process ends, and a
-  `Listener` or a `Conn` in such a cycle stays open. Nothing else is affected.
+  before the call starts. Their memory stays allocated until the process ends. A
+  `Listener` or a `Conn` in such a cycle is closed when the run ends, however it ends.
+  Nothing else is affected.
 - A type named `Channel` in a module hides the built-in type in that module.
 - On a platform without stack switching (machine code runs only on arm64 macOS),
   `channel` is a run-time error that says so.
