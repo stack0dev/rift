@@ -1466,9 +1466,12 @@ fn replay_takes_the_number_of_threads_given_and_one_by_default() {
     assert!(said.contains("--tasks needs at least 1 thread"), "{said}");
 }
 
-/// 1,000 tasks, each a short burst of channel operations: 500 producers that send 3
-/// values each and 500 consumers that receive 3 each, on one channel of 4, and a task
-/// that prints in the middle of its burst (for a host that panics at an effect).
+/// 998 tasks, each a short burst of channel operations: 499 producers that send 3
+/// values each and 499 consumers that receive 3 each, on one channel of 4, and a task
+/// that prints in the middle of its burst (for a host that panics at an effect). Not
+/// the 1,000 of plan 083, which with `main` are 1,001 tasks alive at once: the count is
+/// held under 1,000 live tasks until plan 090: each task that waits holds a mapping of
+/// its own, and 10,000 of them made the kernel of macOS panic on 2026-11-15.
 const BURSTS: &str = "function produce(c: Channel<I64>, k: I64) -> I64
 effects { io }
 {
@@ -1501,7 +1504,7 @@ effects { io }
 {
   const c = channel<I64>(4)
   var tasks: List<Task<I64>> = []
-  for k in list_range(0, 500) {
+  for k in list_range(0, 499) {
     tasks = list_push<Task<I64>>(tasks, spawn produce(c, k))
     tasks = list_push<Task<I64>>(tasks, spawn consume(c))
   }
@@ -1514,14 +1517,14 @@ effects { io }
 ";
 
 #[test]
-fn a_thousand_tasks_of_short_bursts_on_28_threads_meet_a_step_limit_equal_to_their_steps() {
+fn short_bursts_of_998_tasks_on_28_threads_meet_a_step_limit_equal_to_their_steps() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(BURSTS))]);
     let main = vm::find_entry(&ws, None).unwrap();
     for (mode, runs) in [(Native::Typed, 200), (Native::Tir, 20), (Native::Off, 20)] {
         let (one, _) = run_entry(&ws, main, Vec::new(), mode, None);
         assert_eq!(one.result, Ok("Unit".into()), "{mode:?}");
-        assert_eq!(one.output, "half\n1125750\n", "{mode:?}");
+        assert_eq!(one.output, "half\n1121253\n", "{mode:?}");
         for _ in 0..runs {
             let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(one.steps), 28);
             assert_eq!(o.result, Ok("Unit".into()), "{mode:?} at {}", one.steps);
@@ -1532,8 +1535,7 @@ fn a_thousand_tasks_of_short_bursts_on_28_threads_meet_a_step_limit_equal_to_the
 }
 
 #[test]
-fn a_stop_at_any_point_of_a_thousand_tasks_on_28_threads_unmaps_every_stack_and_joins_every_thread()
-{
+fn a_stop_at_any_point_of_998_tasks_on_28_threads_unmaps_every_stack_and_joins_every_thread() {
     let _s = serial();
     // The step limits fall all over the run, so the stop finds stack runs parked, ready
     // on a thread's queue, kept by a thread for itself, and running; a host that panics
@@ -1560,8 +1562,8 @@ fn a_stop_at_any_point_of_a_thousand_tasks_on_28_threads_unmaps_every_stack_and_
             assert_eq!(message, "the host cannot perform print", "{mode:?}");
         };
         no_growth(panic_once, &format!("{mode:?} after a panic"));
-        no_thread_left(before, "a stop of a thousand tasks");
-        every_stack_unmapped("a stop of a thousand tasks");
+        no_thread_left(before, "a stop of 998 tasks");
+        every_stack_unmapped("a stop of 998 tasks");
     }
 }
 

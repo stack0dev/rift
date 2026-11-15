@@ -227,7 +227,7 @@ function middle(n: I64) -> I64 {
 
 function top() -> I64 {
   var tasks: List<Task<I64>> = []
-  for n in list_range(0, 1000) {
+  for n in list_range(0, 900) {
     tasks = list_push<Task<I64>>(tasks, spawn middle(n))
   }
   var s = 0
@@ -245,12 +245,15 @@ effects { io }
 }
 ";
 
+/// 900 tasks that each spawn ten, not the 1,000 of plan 076: with `top` and `main` they
+/// could be 1,002 tasks alive at once. The count is held under 1,000 live tasks until plan 090: each task that waits holds a mapping of
+/// its own, and 10,000 of them made the kernel of macOS panic on 2026-11-15.
 #[test]
-fn a_task_that_spawns_a_thousand_tasks_that_each_spawn_ten_gives_the_result_of_one_thread() {
+fn a_task_that_spawns_nine_hundred_tasks_that_each_spawn_ten_gives_the_result_of_one_thread() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(NESTED))]);
     let o = agree(&ws, None, "nested");
-    assert_eq!(o.output, "50005000\n");
+    assert_eq!(o.output, "40504500\n");
     for mode in MODES {
         for tasks in TASKS {
             no_leak(&ws, mode, None, tasks, "nested");
@@ -1342,8 +1345,11 @@ effects {{ io }}
     }
 }
 
+/// 900 levels, not the 2,000 of plan 080: every level waits on a stack of its own. The
+/// count is held under 1,000 live tasks until plan 090: each task that waits holds a mapping of
+/// its own, and 10,000 of them made the kernel of macOS panic on 2026-11-15.
 #[test]
-fn a_chain_two_thousand_deep_whose_every_level_waits_on_another_thread_agrees_with_one_thread() {
+fn a_chain_nine_hundred_deep_whose_every_level_waits_on_another_thread_agrees_with_one_thread() {
     let _s = serial();
     // Each level spawns the next and works for some chunks of steps, in which a thread of
     // the pool takes the next level's job, then waits for it.
@@ -1361,7 +1367,7 @@ function f(n: I64) -> I64 {{
 function main() -> Unit
 effects {{ io }}
 {{
-  print(text_of_int(f(2000)))
+  print(text_of_int(f(900)))
 }}
 "
     ));
@@ -1372,7 +1378,7 @@ effects {{ io }}
     let (eight, _) = run_entry_tasks(&ws, main, Vec::new(), Native::Typed, None, 8);
     assert_parallel_agrees(&one, &eight, "a chain on 8 threads");
     eprintln!(
-        "a chain 2,000 deep on 8 threads: {} stacks mapped at once",
+        "a chain 900 deep on 8 threads: {} stacks mapped at once",
         rift::native::Stack::peak()
     );
     every_stack_unmapped("a chain on 8 threads");
