@@ -8,6 +8,10 @@ Print it with `rift guide`. It always matches the installed compiler.
 - `rift check [PATH...]` checks every `.rift` file under the paths and runs the examples
   and laws.
 - `rift check --json` prints diagnostics as JSON. Use this form.
+- `rift check --deny-open` reports each site that is not proved as `STP001` (see
+  "Proved sites").
+- `rift stops [PATH...]` prints each place where a run-time error can start and whether
+  it is proved that the error cannot happen (see "Proved sites").
 - `rift run [PATH...]` checks, then runs `main`. `main` takes no parameters and returns
   `Unit` or `Result<Unit, Text>`. When it returns `Err(text)`, the run writes the text
   and a newline to stderr and the exit status is 1.
@@ -57,6 +61,7 @@ project, so sessions with different `TMPDIR` values share one daemon.
 | `rift_edit` | Apply changes as one transaction. |
 | `rift_run` | Run a function and get its output or run-time error. |
 | `rift_trace_events` | Replay a trace and get what each task did, with filters. |
+| `rift_stops` | Get each place where a run-time error can start, and whether it is proved. |
 | `rift_migrations` | Get old versions of functions and the code that still calls them. |
 
 How to edit:
@@ -170,6 +175,8 @@ import pricing
 ```
 
 - Module names use lower_snake_case.
+- A line `proved` after the module name asks for proof in this file: each site in it
+  that is not proved is `STP001` (see "Proved sites"). `proved` is a word only there.
 - Several files can declare the same module.
 - Use an item from another module as `pricing.total(...)` or `pricing.Price`.
   You must import the module first.
@@ -1611,6 +1618,9 @@ These stop the program and print the call stack, innermost call first:
   `text_replace`, an invalid code in `text_of_codes`, and `int_of_f64` with NaN or a
   number outside `I64`, and `text_of_f64_fixed` with decimals outside 0 to 17.
 
+`rift stops` lists the places where most of these can start and says which are proved
+not to happen (see "Proved sites").
+
 With `--json`, the error goes to stderr as one object:
 
 ```json
@@ -1639,6 +1649,110 @@ With `--json` and in `rift_run`, the line of the spawn is a frame of `trace` wit
 `"spawn":true`. When a task waits for a task that failed, each `spawn` has its line. The
 step limit is not held in a task: when the steps run out inside a task, the program
 stops there, and so does a replay that no longer matches its trace.
+
+### Proved sites
+
+A site is one place in a function or a law where a run-time error can start: an
+operator, an index, a call of a prelude function that stops on some arguments, a call of
+a function with a `requires`, or an `ensures` line. The checker decides each site:
+
+- `proved`: the error cannot happen on any run that passes the function's `requires`.
+- `open`: not proved. The report gives the condition that would prove it, as Rift
+  source over the names in scope.
+- `fails`: the error happens on every run that reaches the site. This is `STP002`.
+
+```
+$ rift stops app
+app.get app/app.rift:4:10 index `[]` open: i >= 0 && i < list_length<I64>(xs)
+app.safe app/app.rift:9:12 index `[]` proved
+index: 2 sites, 1 proved, 1 open, 0 fail
+stops: 2 sites, 1 proved, 1 open, 0 fail
+stops: not analysed: more than 100,000 nested calls; the step limit; ...
+```
+
+Each line is the function, the position, the kind, the operator or function, and the
+verdict. To prove an open site, make its condition true where the site is: test it with
+an `if` before the site, or write it as a `requires` of the function. A `requires` moves
+the question to each caller, where the call is a site of kind `requires`.
+
+The kinds:
+
+| Kind | The error |
+|---|---|
+| `overflow` | The result of `+`, `-`, `*`, `/`, `%`, or `-x` does not fit the integer type |
+| `zero_division` | `/` or `%` by zero |
+| `shift` | A count of `<<` or `>>` below 0 or not below the width of the type |
+| `index` | An index outside a list or bytes: `items[i]`, `list_set`, `list_update`, `list_insert`, `list_remove`, `bytes_set`, and the reading functions such as `bytes_u16_le` |
+| `range` | A range outside a list, bytes, or text (`list_slice`, `bytes_slice`, `text_slice`), and a `bytes_find` or `bytes_find_byte` start outside the bytes |
+| `separator` | An empty separator of `text_split` or `text_replace` |
+| `requires` | A false `requires` of the function called |
+| `ensures` | A false `ensures` at a `return` |
+| `argument` | Another argument a prelude function stops on: `random_below`, `set_exit_status`, `channel`, `net_read`, `text_of_f64_fixed`, `int_of_f64`, `text_of_codes`, `list_sort_by_keys`, `bytes_push_u16_le`, `bytes_push_u16_be` |
+
+No site stands for these errors, and none of them is proved not to happen: more than
+100,000 nested calls, the step limit, a `send` to a closed channel, a second `close`,
+every task waiting, a `list_range` that needs more memory than there is.
+
+What the checker knows at a site:
+
+- The range of each integer name, and for each pair of integer names and lengths
+  (`list_length`, `bytes_length`, `text_length`, `map_size` of a name) how far apart
+  they can be: `i < list_length<I64>(xs)`, `start <= end`, `at + 2 <= bytes_length(b)`.
+- What the conditions on the way say: `if`, `while`, `match` on a number, `&&`, `||`,
+  `!`, and an `if` or `match` that returns early.
+- The `requires` of the function. Inside the function they are true.
+- After a site, that its error did not happen: after `xs[i]`, `i` is inside `xs`.
+- The `requires` and `ensures` of a function it calls. The `ensures` is a fact about
+  the result at the call. Write an `ensures` to carry a fact out of a function.
+- What each prelude function returns: `list_push` gives a list one longer,
+  `list_range(a, b)` holds numbers from `a` to below `b`, `bytes_find` gives `None`
+  or a position where the part fits, `bytes_slice(b, i, j)` has `j - i` bytes,
+  `int_min`, `int_max`, and `int_abs` give what their names say.
+- In a `for i in list_range(a, b)` loop, `a <= i` and `i < b`. In a `while` loop,
+  what is true before the loop and stays true through each pass.
+- The value inside a `Some` or an `Ok` that a `match` or a `?` takes out.
+
+What it does not know, so that a site that depends on it stays open:
+
+- The fields of a record, the values of a union, the elements of a list (beyond one
+  range for all elements of a list of integers), and the values of a map. Read a field
+  into a name and test the name.
+- The result of a function with effects, such as `random_below` or `read_line`.
+- The product of two names, a sum of three names, and any fact that is not a range of
+  one name or a difference of two. The length of `list_range(a, b)` is known when `a`
+  is a number, not when both are names.
+- `F64` values.
+- The function behind a function value, unless the value is a named function or a
+  function value written in the same function. A call of an unknown function value is
+  an open site of kind `requires`.
+- What a task does: a `spawn` gives the function that spawns no fact.
+
+The checker gives up on a definition after a fixed amount of work and leaves the sites
+it has not decided open; `rift stops` marks them.
+
+`rift stops [PATH...]` takes `--fn NAME` (a name or `module.name`), `--kind KIND`,
+`--open` (only the sites that are not proved), `--prelude` (the sites of the prelude's
+own code too), and `--format json`. Its exit status is 1 when a site fails. The JSON
+form, which `rift_stops` returns too (with `fn`, `kind`, `open`, `prelude`, and
+`limit`, 200 by default, and `more`, the number of sites left out):
+
+```json
+{"sites":[{"function":"app.get","file":"app.rift","line":4,"column":10,
+   "end_line":4,"end_column":15,"kind":"index","what":"[]","verdict":"open",
+   "condition":"i >= 0 && i < list_length<I64>(xs)"}],
+ "counts":{"sites":1,"proved":0,"open":1,"fail":0},
+ "kinds":{"index":{"sites":1,"proved":0,"open":1,"fail":0}},
+ "not_analysed":["more than 100,000 nested calls","the step limit"]}
+```
+
+`rift check` ends with the counts (`stops: 2 sites, 1 proved, 1 open, 0 fail`) and the
+errors that are not analysed; with `--json` they are in `stops`. An open site is in the
+report only, unless `rift check --deny-open` is used or the file has the line `proved`
+after its module name: then it is `STP001`, with the condition as a note. `rift_status`
+has the counts in `stops`.
+
+A proved site still has its check when the program runs. A run does not change with
+what is proved.
 
 ### The last `Err`
 
@@ -1847,7 +1961,8 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 
 ```json
 {"version":1,"ok":false,"errors":1,"lints":0,"examples":{"run":3,"failed":0},
- "laws":{"run":2,"failed":0},"definitions":12,"elapsed_ms":0.8,
+ "laws":{"run":2,"failed":0},"stops":{"sites":9,"proved":7,"open":2,"fail":0},
+ "definitions":12,"elapsed_ms":0.8,
  "diagnostics":[{"code":"EFF001","severity":"error",
    "message":"`print` uses effect `io`, which `main` does not declare",
    "file":"app.rift","line":5,"column":3,"end_line":5,"end_column":14,
@@ -1863,7 +1978,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 - Each repair is computed against the text as it is now. Apply one repair, then
   check again before applying another; two repairs from one check can overlap.
 - Codes are stable. Messages can change.
-- `severity` is `error`, `lint`, `example`, or `law`. A lint marks code that works but should
+- `severity` is `error`, `lint`, `example`, `law`, or `stop`. A lint marks code that works but should
   change. Lints do not count as errors: they do not block `rift_edit`, `rift_run`, or
   `rift check`. A function gets lints only when it has no errors, and a file gets import
   lints only when none of its definitions has an error. Apply a lint's repair with
@@ -1871,6 +1986,10 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 - `example` marks an example that is false (`EXA001`) or that stopped (`EXA002`). These
   do not count as errors and do not block `rift_edit` or `rift_run`. `rift check` exits
   with status 1 and `ok` is `false` when an example fails.
+- `stop` marks a site that stops every run that reaches it (`STP002`), and a site that
+  is not proved where proof is asked for (`STP001`; see "Proved sites"). These do not
+  count as errors and do not block `rift_edit` or `rift_run`. `rift check` exits with
+  status 1 and `ok` is `false` when there is one.
 - `law` marks a law that is false (`LAW001`), that stopped (`LAW002`), or whose
   `requires` let too few inputs through (`LAW006`). These behave like `example`: they do
   not block `rift_edit` or `rift_run`, and `rift check` exits with status 1 and `ok` is
@@ -1947,6 +2066,8 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | TSK003 | `spawn` of a prelude function of the runtime |
 | TSK004 | `spawn` of a function with `..name` in its effects |
 | CHN002 | `channel` with a literal capacity below 1 |
+| STP001 | Stop: a site is not proved, with `rift check --deny-open` or in a file with a `proved` line. The note has the condition that would prove it. |
+| STP002 | Stop: a site stops every run that reaches it |
 
 ## Not in v0
 

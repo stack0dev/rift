@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
 # The default mode, `typed`: every function as machine code built from the typed form.
+# The suite has the short form of the fuzz of proved sites (plan 096): 300 generated
+# programs, in `src/stops/tests/fuzz.rs`. The long form:
+#   RIFT_STOPS_FUZZ=20000 cargo test --release --lib stops::tests::fuzz::the_long -- --ignored --nocapture
 cargo test --release
 # The whole suite again with every function in the typed interpreter (src/tir/), the
 # reference for machine code. The results must be the same as in the default mode.
