@@ -1799,6 +1799,7 @@ effects { io, clock }
     run("the first run");
     every_stack_unmapped("the first run");
     let (before, timers) = (resident_kb(), rift::poller::timers_ever_set());
+    let slots = rift::poller::timer_slots();
     run("the second run");
     every_stack_unmapped("the second run");
     let after = resident_kb();
@@ -1806,12 +1807,13 @@ effects { io, clock }
     // The 900 tasks and the 100,000 calls each set at least one timer.
     assert!(set >= 100_900, "{set} timers were set");
     assert_eq!(rift::poller::timers_set(), 0, "a timer is left set");
-    // The table holds no more slots than the most timers that were set at once: a
-    // timer that its event cancelled gave its slot back.
+    // The table did not grow: a timer that its event cancelled gave its slot back. It
+    // holds the slots of the most timers ever set at once in this process, which an
+    // earlier test of this file may have made 999, and this run sets 900 at once.
+    let slots_after = rift::poller::timer_slots();
     assert!(
-        rift::poller::timer_slots() <= 900,
-        "the table of timers grew to {} slots",
-        rift::poller::timer_slots()
+        slots_after <= slots.max(900),
+        "the table of timers grew from {slots} to {slots_after} slots"
     );
     println!("resident memory: {before} KB before, {after} KB after {set} timers");
     // A timer left behind would hold its slot, 48 bytes, and its place in the heap, 16:
