@@ -184,7 +184,7 @@ fn a_run_past_its_time_limit_is_stopped_with_its_output() {
 
 /// Plan 094: `timeout_ms` ends a run whose tasks sleep, with the output written before.
 #[test]
-fn a_run_past_its_time_limit_while_a_thousand_tasks_sleep_a_minute_is_stopped_with_its_output() {
+fn a_run_past_its_time_limit_while_nine_hundred_tasks_sleep_a_minute_is_stopped_with_its_output() {
     let src = "module app
 
 function nap(ms: I64) -> Unit
@@ -199,7 +199,7 @@ effects { io, clock }
   print(\"before\")
   var ts: List<Task<Unit>> = []
   var i = 0
-  while i < 1000 {
+  while i < 900 {
     ts = list_push<Task<Unit>>(ts, spawn nap(60000))
     i = i + 1
   }

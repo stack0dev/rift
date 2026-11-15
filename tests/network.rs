@@ -2512,6 +2512,13 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
         other => panic!("no case `{other}`"),
     };
     let timed = case == "timed";
+    // No more than 1,000 live tasks on this machine (the limit of plan 094): the timed
+    // case has three tasks for each reader.
+    assert!(
+        !timed || 3 * readers < 1000,
+        "the timed case takes at most 333 readers"
+    );
+    assert!(readers < 1000, "at most 999 readers");
     let connected = format!("connected {readers}\n");
     let reader_ids: Vec<String> = (1..=readers).map(|k| format!("1.{k}")).collect();
     enough_descriptors();

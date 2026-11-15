@@ -23,14 +23,28 @@ example int_arg([], 0, 1) == 1
   }
 }
 
-/// N tasks (the first argument, 100,000 without one) that each sleep until one moment,
-/// MS milliseconds (the second argument, 5,000) after the start. Prints the number of
-/// tasks and the time from that moment until the last one woke.
+/// The most tasks this program starts. Each task that waits has a mapping of 16 MB of
+/// its own until plan 090 takes it away, and 10,000 sleeping tasks made the kernel of
+/// macOS panic.
+function most_tasks() -> I64
+example most_tasks() == 1000
+{
+  return 1000
+}
+
+/// N tasks (the first argument, 1,000 without one, and no more) that each sleep until
+/// one moment, MS milliseconds (the second argument, 5,000) after the start. Prints the
+/// number of tasks and the time from that moment until the last one woke.
 function main() -> Unit
 effects { io, env, clock }
 {
   const args = program_args()
-  const n = int_arg(args, 0, 100000)
+  const n = int_arg(args, 0, most_tasks())
+  if n > most_tasks() {
+    print("sleep: no more than 1000 tasks until plan 090: each waiting task has a 16 MB mapping of its own, and 10,000 of them made the kernel of macOS panic")
+    set_exit_status(1)
+    return
+  }
   const until = now_ms() + int_arg(args, 1, 5000)
   var tasks: List<Task<I64>> = []
   for _ in list_range(0, n) {

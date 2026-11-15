@@ -1,4 +1,4 @@
-// The Go version of rift/sleep.rift: N goroutines (the first argument, 100,000 without
+// The Go version of rift/sleep.rift: N goroutines (the first argument, 1,000 without
 // one) that each sleep until one moment, MS milliseconds (the second argument, 5,000)
 // after the start, and say how late they woke. Prints the number of goroutines and the
 // time from that moment until the last one woke. GOMAXPROCS sets the number of threads.
@@ -21,7 +21,7 @@ func arg(i int, def int64) int64 {
 }
 
 func main() {
-	n := arg(1, 100000)
+	n := arg(1, 1000)
 	ms := arg(2, 5000)
 	until := time.Now().Add(time.Duration(ms) * time.Millisecond)
 	late := make(chan int64, n)

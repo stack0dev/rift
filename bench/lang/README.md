@@ -92,18 +92,23 @@ for p in a b c; do for n in 1 2 8 28; do GOMAXPROCS=$n /usr/bin/time -l target/l
 ## Sleeping tasks
 
 One program measures tasks that sleep, in Rift (`rift/sleep.rift`) and Go
-(`go/sleep/main.go`): N tasks (the first argument, 100,000 without one) each sleep
+(`go/sleep/main.go`): N tasks (the first argument, 1,000 without one) each sleep
 until one moment, MS milliseconds (the second argument, 5,000) after the start. It
 prints the number of tasks and the time from that moment until the last one woke, such
-as `100000 woke within 180 ms`. The peak resident memory of `/usr/bin/time -l`, less
+as `1000 woke within 2 ms`. The peak resident memory of `/usr/bin/time -l`, less
 that of a run with 0 tasks, divided by N, is the memory of a sleeping task.
 
 ```
 cargo build --release
 (cd bench/lang/go && go build -o ../../../target/langbench-go-sleep ./sleep)
-for n in 0 100000; do /usr/bin/time -l target/release/rift run --tasks 8 bench/lang/rift/sleep.rift -- $n 5000; done
-for n in 0 100000; do GOMAXPROCS=8 /usr/bin/time -l target/langbench-go-sleep $n 5000; done
+for n in 0 1000; do /usr/bin/time -l target/release/rift run --tasks 8 bench/lang/rift/sleep.rift -- $n 5000; done
+for n in 0 1000; do GOMAXPROCS=8 /usr/bin/time -l target/langbench-go-sleep $n 5000; done
 ```
+
+The Rift program refuses more than 1,000 tasks. Each task that waits has a mapping of
+16 MB of its own until plan 090 takes it away, and 10,000 sleeping tasks made the
+kernel of macOS panic (`cpt_mapcnt_inc: refcnt overflow`). Do not run the Go program
+with more beside it either: the numbers are compared at the same count.
 
 `run.rift` does not run this program.
 
