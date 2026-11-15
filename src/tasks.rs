@@ -1602,6 +1602,9 @@ impl<'h> Run<'h> {
             if self.stopping() && !p.jobs.is_empty() {
                 let left = std::mem::take(&mut p.jobs);
                 self.jobs_len.store(0, Ordering::Relaxed);
+                // The queue's jobs kept the run from its end: the thread that stopped
+                // running last saw them and woke nobody (`end_work`). Under the lock.
+                self.work.notify_all();
                 drop(p);
                 drop(left);
                 continue;
@@ -1644,6 +1647,19 @@ impl<'h> Run<'h> {
                 flushed = true;
                 continue;
             }
+            // The rule of this sleep (plan 093). Under the pool's lock, after it counted
+            // itself in `idle`, a thread sleeps only when no queue holds a stack run, no
+            // job is queued, the pool is open, and the run has not settled for it
+            // (`running` is not 0, or it is and this thread does not wait for the end and
+            // no stack run lives). Each event that can make one of those false wakes a
+            // sleeper: a job pushed (`push`, one thread when one sleeps), a stack run put
+            // on a queue (`push_ready`, `deliver`: one thread when one sleeps and none
+            // spins, which looks again before it sleeps), `running` falling to 0
+            // (`end_work`: all, or `wake_live` through `settle_locked`), the pool closed
+            // (`close`: all), and the jobs a stop drops (all: the thread that stopped
+            // running last saw them queued and woke nobody). A stack run leaves
+            // `Pool::live` only on a thread that runs work, which then ends it.
+            //
             // Counted before the queues are looked at again, with a fence on both sides:
             // of a thread that puts a stack run on a queue (`push_ready`) and this one,
             // one sees the other.
@@ -3749,6 +3765,56 @@ mod tests {
         for (k, t) in tasks.iter().enumerate() {
             assert!(matches!(t.outcome(), Some(Outcome::Done(Value::Int(n))) if *n == k as i64));
         }
+        drop(root);
+    }
+
+    /// Plan 093: a step limit stopped the run while a job was on the queue. The thread
+    /// that called the run (thread 0) slept, waiting for the run's end; the last thread
+    /// that ran work stopped running while the job was still queued, so it woke nobody;
+    /// then another thread, woken by the job's push, dropped the job as the run was
+    /// stopping and went back to sleep. Nothing woke thread 0 again: every thread slept
+    /// with no work, no stack run, and the run over. Here the push's wakeup is taken by
+    /// that other thread: the job is put on the queue without one.
+    #[test]
+    fn the_thread_that_waits_for_the_end_is_woken_when_a_stop_drops_the_last_jobs() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 3);
+        let mut root = run.root();
+        let spawn = (0, Span::default());
+        let left = root.spawn_job(0, Vec::new(), 1, spawn, None);
+        // The entry's task runs on a thread that counts as running.
+        run.begin_work();
+        let run = &run;
+        std::thread::scope(|s| {
+            let (ended, end) = std::sync::mpsc::channel();
+            let caller = s.spawn(move || {
+                let r = run.next_work(0, true).is_none();
+                let _ = ended.send(());
+                r
+            });
+            while run.idle.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            run.stop_by(7);
+            // The job, put on the queue by a push whose wakeup another thread took.
+            {
+                let mut p = lock(&run.pool);
+                p.jobs.push_back(left.clone());
+                run.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
+            }
+            // The entry's task ends while the job is still queued.
+            run.work_ended(0);
+            // The other thread finds the job and drops it, as the run is stopping.
+            let other = s.spawn(move || run.next_work(1, false).is_none());
+            let woke = end.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+            run.close();
+            assert!(caller.join().unwrap());
+            assert!(other.join().unwrap());
+            assert!(
+                woke,
+                "the thread that waits for the end of the run was not woken"
+            );
+        });
         drop(root);
     }
 
