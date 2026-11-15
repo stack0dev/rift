@@ -1200,6 +1200,36 @@ impl Args for [Cow<'_, Value>] {
     }
 }
 
+/// `run_builtin` of the bytes and text functions of plan 092. Out of line: with their arms
+/// in `run_builtin`, the bytecode interpreter's calls of `list_push` and `list_set` cost
+/// `sieve` and `sort` about 1% more instructions in the `off` mode, with any number of
+/// codegen units.
+#[inline(never)]
+fn run_bytes_and_text<A: Args + ?Sized>(builtin: Builtin, args: &mut A) -> Result<Value, String> {
+    let int = |args: &A, i: usize| args.read(i).as_int();
+    Ok(match builtin {
+        Builtin::BytesFindByte => bytes_find_byte(args.read(0), int(args, 1), int(args, 2))?,
+        Builtin::BytesEndsWith => Value::Bool(bytes_ends_with(args.read(0), args.read(1))),
+        Builtin::BytesSplit => bytes_split(args.read(0), args.read(1)),
+        Builtin::BytesTrim => bytes_trim_set(args.read(0), BLANKS),
+        Builtin::BytesTrimSet => bytes_trim_set(args.read(0), args.read(1).as_bytes().as_slice()),
+        Builtin::BytesLowerAscii => bytes_case_ascii(args.take(0), false),
+        Builtin::BytesUpperAscii => bytes_case_ascii(args.take(0), true),
+        Builtin::BytesEqualIgnoreAsciiCase => {
+            Value::Bool(bytes_equal_ignore_ascii_case(args.read(0), args.read(1)))
+        }
+        Builtin::IntOfBytes => int_of_bytes(args.read(0)),
+        Builtin::PercentDecode => percent_decode(args.read(0)),
+        Builtin::PercentEncode => percent_encode(args.read(0)),
+        Builtin::TextLowerAscii => text_case_ascii(args.read(0), false),
+        Builtin::TextUpperAscii => text_case_ascii(args.read(0), true),
+        Builtin::TextEqualIgnoreAsciiCase => {
+            Value::Bool(text_equal_ignore_ascii_case(args.read(0), args.read(1)))
+        }
+        _ => unreachable!("`run_builtin` passes only the functions of plan 092"),
+    })
+}
+
 /// Runs `builtin` on `args`, with the call's type arguments `types`, through the function
 /// below that each built-in's entry in machine code calls too.
 pub(crate) fn run_builtin<A: Args + ?Sized>(
@@ -1313,25 +1343,21 @@ pub(crate) fn run_builtin<A: Args + ?Sized>(
             bytes_set(args.take(0), index, byte)?
         }
         Builtin::BytesFind => bytes_find(args.read(0), args.read(1), int(args, 2))?,
-        Builtin::BytesFindByte => bytes_find_byte(args.read(0), int(args, 1), int(args, 2))?,
         Builtin::BytesStartsWith => Value::Bool(bytes_starts_with(args.read(0), args.read(1))),
-        Builtin::BytesEndsWith => Value::Bool(bytes_ends_with(args.read(0), args.read(1))),
-        Builtin::BytesSplit => bytes_split(args.read(0), args.read(1)),
-        Builtin::BytesTrim => bytes_trim_set(args.read(0), BLANKS),
-        Builtin::BytesTrimSet => bytes_trim_set(args.read(0), args.read(1).as_bytes().as_slice()),
-        Builtin::BytesLowerAscii => bytes_case_ascii(args.take(0), false),
-        Builtin::BytesUpperAscii => bytes_case_ascii(args.take(0), true),
-        Builtin::BytesEqualIgnoreAsciiCase => {
-            Value::Bool(bytes_equal_ignore_ascii_case(args.read(0), args.read(1)))
-        }
-        Builtin::IntOfBytes => int_of_bytes(args.read(0)),
-        Builtin::PercentDecode => percent_decode(args.read(0)),
-        Builtin::PercentEncode => percent_encode(args.read(0)),
-        Builtin::TextLowerAscii => text_case_ascii(args.read(0), false),
-        Builtin::TextUpperAscii => text_case_ascii(args.read(0), true),
-        Builtin::TextEqualIgnoreAsciiCase => {
-            Value::Bool(text_equal_ignore_ascii_case(args.read(0), args.read(1)))
-        }
+        Builtin::BytesFindByte
+        | Builtin::BytesEndsWith
+        | Builtin::BytesSplit
+        | Builtin::BytesTrim
+        | Builtin::BytesTrimSet
+        | Builtin::BytesLowerAscii
+        | Builtin::BytesUpperAscii
+        | Builtin::BytesEqualIgnoreAsciiCase
+        | Builtin::IntOfBytes
+        | Builtin::PercentDecode
+        | Builtin::PercentEncode
+        | Builtin::TextLowerAscii
+        | Builtin::TextUpperAscii
+        | Builtin::TextEqualIgnoreAsciiCase => run_bytes_and_text(builtin, args)?,
         Builtin::BytesOfText => bytes_of_text(args.read(0)),
         Builtin::TextOfBytes => text_of_bytes(args.read(0)),
         Builtin::TextOfBytesLossy => text_of_bytes_lossy(args.read(0)),
