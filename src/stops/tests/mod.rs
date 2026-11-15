@@ -78,6 +78,12 @@ impl Program {
             .clone()
     }
 
+    /// Forgets the sites decided, so that they are decided again: under another
+    /// mutation, say.
+    pub fn forget(&self) {
+        self.sites.borrow_mut().clear();
+    }
+
     pub fn sites_of(&self, name: &str) -> Vec<Site> {
         self.sites(self.id(name))
     }

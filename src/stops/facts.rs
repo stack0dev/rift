@@ -512,7 +512,7 @@ pub(crate) const NO_ROW: &[&str] = &[
 
 #[cfg(test)]
 thread_local! {
-    /// A table that replaces the real one on this thread, for the mutation tests.
+    /// Rows that replace the real ones on this thread, for the mutation tests.
     pub(crate) static REPLACED: std::cell::RefCell<Option<HashMap<&'static str, Row>>> =
         const { std::cell::RefCell::new(None) };
 }
@@ -521,9 +521,9 @@ thread_local! {
 pub(crate) fn find(name: &str) -> Option<Row> {
     #[cfg(test)]
     {
-        let replaced = REPLACED.with(|r| r.borrow().as_ref().map(|t| t.get(name).cloned()));
-        if let Some(found) = replaced {
-            return found;
+        let replaced = REPLACED.with(|r| r.borrow().as_ref().and_then(|t| t.get(name).cloned()));
+        if replaced.is_some() {
+            return replaced;
         }
     }
     static TABLE: OnceLock<HashMap<&'static str, Row>> = OnceLock::new();
