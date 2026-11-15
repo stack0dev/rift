@@ -4248,7 +4248,12 @@ impl<'w, 'h> Machine<'w, 'h> {
     #[inline(always)]
     pub fn ret(&mut self) -> Result<Option<Value>, String> {
         let v = self.pop();
-        self.stack[self.cur.base..self.cur.top].fill(Value::Unit);
+        // A loop, not `fill`: `fill` of values is a call of a function of the standard
+        // library whose code changed with code elsewhere in the crate (plan 094: `fib` in
+        // `off` took 0.55% more instructions for it), and the loop inline takes 7% fewer.
+        for slot in &mut self.stack[self.cur.base..self.cur.top] {
+            *slot = Value::Unit;
+        }
         match self.frames.pop() {
             Some(caller) => {
                 self.cur = caller;
