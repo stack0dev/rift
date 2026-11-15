@@ -1,0 +1,89 @@
+module server_within
+
+/// The answer to every request: 128 bytes, a 200 with a body of 63 bytes.
+function response() -> Bytes {
+  const head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 63\r\n\r\n"
+  var body = ""
+  for _ in list_range(0, 63) {
+    body = body + "x"
+  }
+  return bytes_of_text(head + body)
+}
+
+/// `server.rift`'s `serve` with a time limit of 30 seconds on each read: answers each
+/// request of a kept-alive connection until the client closes it or sends nothing for
+/// that long.
+function serve(c: Conn, answer: Bytes) -> Unit
+effects { net, clock }
+{
+  const end = bytes_of_text("\r\n\r\n")
+  var buf = bytes_empty()
+  var going = true
+  while going {
+    match net_read_within(c, 4096, 30000) {
+      Ok(b) => {
+        if bytes_length(b) == 0 {
+          going = false
+        } else {
+          buf = bytes_concat(buf, b)
+          var at = 0
+          var more = true
+          while more {
+            match bytes_find(buf, end, at) {
+              Some(i) => {
+                at = i + 4
+                match net_write(c, answer) {
+                  Ok(_) => {}
+                  Err(_) => {
+                    going = false
+                    more = false
+                  }
+                }
+              }
+              None => {
+                more = false
+              }
+            }
+          }
+          buf = bytes_slice(buf, at, bytes_length(buf))
+        }
+      }
+      Err(_) => {
+        going = false
+      }
+    }
+  }
+  net_close(c)
+}
+
+/// Listens on the address of the first argument, prints the address, and serves each
+/// connection in a task of its own.
+function main() -> Unit
+effects { io, env, net, clock }
+{
+  match net_listen(program_args()[0]) {
+    Ok(l) => {
+      print(net_listener_address(l))
+      const answer = response()
+      var tasks: List<Task<Unit>> = []
+      var going = true
+      while going {
+        match net_accept(l) {
+          Ok(c) => {
+            tasks = list_push<Task<Unit>>(tasks, spawn serve(c, answer))
+          }
+          Err(e) => {
+            print(e)
+            going = false
+          }
+        }
+      }
+      for t in tasks {
+        wait<Unit>(t)
+      }
+    }
+    Err(e) => {
+      print(e)
+    }
+  }
+}

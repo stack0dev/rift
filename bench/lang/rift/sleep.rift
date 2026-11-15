@@ -1,0 +1,47 @@
+module sleep
+
+/// Sleeps until `until`, a time of `now_ms`, and returns how late it woke, in
+/// milliseconds.
+function nap(until: I64) -> I64
+effects { clock }
+{
+  sleep_ms(until - now_ms())
+  return now_ms() - until
+}
+
+/// The argument at `i` as a number, or `default`.
+function int_arg(args: List<Text>, i: I64, default: I64) -> I64
+example int_arg(["7"], 0, 1) == 7
+example int_arg([], 0, 1) == 1
+{
+  if list_length<Text>(args) <= i {
+    return default
+  }
+  return match int_of_text(args[i]) {
+    Some(n) => n
+    None => default
+  }
+}
+
+/// N tasks (the first argument, 100,000 without one) that each sleep until one moment,
+/// MS milliseconds (the second argument, 5,000) after the start. Prints the number of
+/// tasks and the time from that moment until the last one woke.
+function main() -> Unit
+effects { io, env, clock }
+{
+  const args = program_args()
+  const n = int_arg(args, 0, 100000)
+  const until = now_ms() + int_arg(args, 1, 5000)
+  var tasks: List<Task<I64>> = []
+  for _ in list_range(0, n) {
+    tasks = list_push<Task<I64>>(tasks, spawn nap(until))
+  }
+  var last = 0
+  for t in tasks {
+    const late = wait<I64>(t)
+    if late > last {
+      last = late
+    }
+  }
+  print(text_of_int(n) + " woke within " + text_of_int(last) + " ms")
+}

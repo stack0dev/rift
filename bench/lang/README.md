@@ -89,6 +89,24 @@ for p in a b c; do for n in 1 2 8 28; do GOMAXPROCS=$n /usr/bin/time -l target/l
 
 `run.rift` does not run this program.
 
+## Sleeping tasks
+
+One program measures tasks that sleep, in Rift (`rift/sleep.rift`) and Go
+(`go/sleep/main.go`): N tasks (the first argument, 100,000 without one) each sleep
+until one moment, MS milliseconds (the second argument, 5,000) after the start. It
+prints the number of tasks and the time from that moment until the last one woke, such
+as `100000 woke within 180 ms`. The peak resident memory of `/usr/bin/time -l`, less
+that of a run with 0 tasks, divided by N, is the memory of a sleeping task.
+
+```
+cargo build --release
+(cd bench/lang/go && go build -o ../../../target/langbench-go-sleep ./sleep)
+for n in 0 100000; do /usr/bin/time -l target/release/rift run --tasks 8 bench/lang/rift/sleep.rift -- $n 5000; done
+for n in 0 100000; do GOMAXPROCS=8 /usr/bin/time -l target/langbench-go-sleep $n 5000; done
+```
+
+`run.rift` does not run this program.
+
 ## Hashing
 
 One program measures `Bytes` and the bit operators, in Rift (`rift/hash.rift`), Go

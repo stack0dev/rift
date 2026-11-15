@@ -29,6 +29,10 @@ prints. For each server it prints:
 `load run ADDRESS CONNECTIONS SECONDS PATH` sends `GET PATH` instead, reads each answer
 by its `Content-Length`, and stops at an answer whose status is not 200.
 
+`rift/server_within.rift` is `rift/server.rift` with a time limit of 30 seconds on each
+read (`net_read_within`), to measure what the limit costs a request: run it in place of
+`server.rift` with the same load.
+
 `go/kv` is the key-value service of `examples/kv` in Go, of the same design: a pool of
 worker goroutines and one store goroutine that owns the data, reached through channels.
 `kv ADDRESS [WORKERS [bug|fixed]]`; `bug` writes `/transfer` as `examples/kv` does.
