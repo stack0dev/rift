@@ -11,6 +11,12 @@
 # closes, so the test paces its runs to at most PORTS connections in 30 seconds. A run
 # whose program could not connect is counted as failed, not as a hang.
 #
+# With TESTS set (names of tests of tests/network.rs, or `all` for the whole file but
+# this stress), it runs each named test alone instead, RUNS times, each once the machine
+# holds fewer than QUIET (3000) ports in TIME_WAIT, with a bound of BOUND_S_TESTS seconds
+# (600), and prints the runs, passes, failures, hangs, the most ports in TIME_WAIT seen,
+# and the load.
+#
 # Usage: sh scripts/stress-end-of-entry.sh [runs per row] [busy processes]
 # Environment: MODES (default "off tir typed"), TASKS ("1 2 8"), RECORD ("1 0"),
 # CASES ("return"), READERS (100), PORTS (3000), BOUND_S (30), OUT (a new directory
@@ -70,7 +76,69 @@ while [ "$i" -lt "$BUSY" ]; do
     i=$((i + 1))
 done
 
+# Named tests (TESTS): each runs alone RUNS times, once the machine holds fewer than
+# QUIET ports in TIME_WAIT, with a bound of BOUND_S seconds; `all` runs the whole file
+# but the stress test. A run that ends the bound is sampled and stopped.
+run_tests() {
+    for t in $TESTS; do
+        k=0
+        pass=0
+        fail=0
+        hang=0
+        peak=0
+        while [ "$k" -lt "$RUNS" ]; do
+            while [ "$(netstat -an -p tcp | grep -c TIME_WAIT)" -ge "$QUIET" ]; do
+                sleep 2
+            done
+            case $t in
+                all) args="--skip stress_the_end" ;;
+                *) args="--exact $t" ;;
+            esac
+            # shellcheck disable=SC2086
+            "$BIN" $args >"$OUT/test-$t-$k.log" 2>&1 &
+            pid=$!
+            s=0
+            while kill -0 "$pid" 2>/dev/null; do
+                if [ "$s" -ge "$BOUND_S" ]; then
+                    sample "$pid" 1 -file "$OUT/test-$t-$k.sample" >/dev/null 2>&1
+                    kill "$pid" 2>/dev/null || true
+                    break
+                fi
+                w=$(netstat -an -p tcp | grep -c TIME_WAIT)
+                [ "$w" -gt "$peak" ] && peak=$w
+                sleep 1
+                s=$((s + 1))
+            done
+            status=0
+            wait "$pid" 2>/dev/null || status=$?
+            if [ "$s" -ge "$BOUND_S" ]; then
+                hang=$((hang + 1))
+                echo "stress: $t run $k hung, sampled to $OUT/test-$t-$k.sample" >&2
+            elif [ "$status" -eq 0 ]; then
+                pass=$((pass + 1))
+            else
+                fail=$((fail + 1))
+                echo "stress: $t run $k failed, log $OUT/test-$t-$k.log" >&2
+            fi
+            k=$((k + 1))
+        done
+        load=$(uptime | sed 's/.*load averages*: *//')
+        printf '%s  runs %d  passed %d  failed %d  hangs %d  most TIME_WAIT %d  load %s\n' \
+            "$t" "$RUNS" "$pass" "$fail" "$hang" "$peak" "$load"
+        if [ "$fail" -gt 0 ] || [ "$hang" -gt 0 ]; then
+            failed=1
+        fi
+    done
+}
+
 failed=0
+if [ -n "${TESTS:-}" ]; then
+    QUIET=${QUIET:-3000}
+    BOUND_S=${BOUND_S_TESTS:-600}
+    echo "stress: $RUNS runs per test, $BUSY busy processes, logs in $OUT"
+    run_tests
+    exit $failed
+fi
 echo "stress: $RUNS runs per row, $READERS readers, $BUSY busy processes, samples in $OUT"
 for case in $CASES; do
     for mode in $MODES; do
@@ -91,11 +159,11 @@ for case in $CASES; do
                         RIFT_STRESS_OUT=$OUT "$BIN" --ignored --exact --nocapture \
                         stress_the_end_of_the_entry_while_tasks_wait_on_the_network \
                         2>&1) || status=$?
-                    echo "$line" | grep '^stress: .*: run [0-9]* ' >&2 || true
-                    summary=$(echo "$line" | grep '^stress: .*: runs ' | tail -1)
+                    printf '%s\n' "$line" | grep '^stress: .*: run [0-9]* ' >&2 || true
+                    summary=$(printf '%s\n' "$line" | grep '^stress: .*: runs ' | tail -1)
                     if [ -z "$summary" ]; then
                         echo "stress: the test ended with status $status and no summary:" >&2
-                        echo "$line" >&2
+                        printf '%s\n' "$line" >&2
                         exit 1
                     fi
                     r=$(echo "$summary" | sed 's/.*: runs \([0-9]*\) .*/\1/')
