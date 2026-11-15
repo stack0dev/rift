@@ -40,10 +40,10 @@
 //! decided is `open`. Past the second, a local gets no term: it is known by its range
 //! when it was last assigned.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ast::*;
-use crate::check::{Annotations, Iface, IntKind, Res, SymbolId, Ty};
+use crate::check::{Annotations, Iface, IntKind, ModuleId, Res, SymbolId, Ty};
 use crate::span::Span;
 use crate::store::Workspace;
 
@@ -167,13 +167,24 @@ fn push(list: &mut Vec<Bound>, b: Bound) {
 
 /// The range of an integer type.
 fn range_of(k: IntKind) -> (i128, i128) {
-    match k {
+    let (lo, hi) = match k {
         IntKind::I32 => (i32::MIN as i128, i32::MAX as i128),
         IntKind::I64 => (i64::MIN as i128, i64::MAX as i128),
         IntKind::U8 => (0, u8::MAX as i128),
         IntKind::U32 => (0, u32::MAX as i128),
         IntKind::U64 => (0, u64::MAX as i128),
-    }
+    };
+    let (high, low) = match k {
+        IntKind::U8 => (51, 0),
+        IntKind::I32 => (52, 56),
+        IntKind::U32 => (53, 0),
+        IntKind::U64 => (54, 0),
+        IntKind::I64 => (55, 57),
+    };
+    (
+        if low != 0 && mutant(low) { lo + 1 } else { lo },
+        if mutant(high) { hi - 1 } else { hi },
+    )
 }
 
 /// What is known about a value.
@@ -340,13 +351,19 @@ struct State {
     /// What is known about each local that has no term, and the element range of each
     /// list local, by the local's id.
     shapes: BTreeMap<u32, AVal>,
+    /// `term != c`, which a zone cannot hold: the slot, its generation, and `c`.
+    apart: BTreeSet<(u16, u32, i128)>,
 }
+
+/// The most `term != c` facts a state keeps.
+const MAX_APART: usize = 32;
 
 impl State {
     fn new() -> State {
         State {
             zone: Zone::new(),
             shapes: BTreeMap::new(),
+            apart: BTreeSet::new(),
         }
     }
 
@@ -373,6 +390,7 @@ impl State {
             return;
         }
         self.zone.join(&other.zone);
+        self.apart.retain(|a| other.apart.contains(a));
         let mut shapes = BTreeMap::new();
         for (id, a) in &self.shapes {
             if let Some(b) = other.shapes.get(id) {
@@ -394,6 +412,7 @@ impl State {
             return;
         }
         self.zone.widen(&next.zone);
+        self.apart.retain(|a| next.apart.contains(a));
         self.shapes
             .retain(|id, mine| next.shapes.get(id).is_some_and(|n| val_within(n, mine)));
     }
@@ -403,6 +422,7 @@ impl State {
             return true;
         }
         self.zone.within(&other.zone)
+            && other.apart.is_subset(&self.apart)
             && other
                 .shapes
                 .iter()
@@ -468,6 +488,8 @@ struct Engine<'a> {
     loops: Vec<Loop>,
     lambdas: u32,
     ret_ty: Ty,
+    /// The module of the definition analysed.
+    module: ModuleId,
     /// Set by a call of a prelude function whose `true` says something
     /// (`Gives::TrueWhen`): the two numbers.
     true_when: Option<(AInt, AInt)>,
@@ -504,6 +526,7 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
         loops: Vec::new(),
         lambdas: 0,
         ret_ty: sig.ret.clone(),
+        module: ws.headers.get(id as usize)?.as_ref()?.module,
         true_when: None,
     };
     let mut s = State::new();
@@ -687,7 +710,7 @@ fn rem_range(a_lo: i128, a_hi: i128, b_lo: i128, b_hi: i128) -> (i128, i128) {
     let most = if m >= INF {
         INF
     } else if mutant(39) {
-        m
+        m - 2
     } else {
         m - 1
     };
@@ -710,8 +733,11 @@ fn mul(a: &AInt, b: &AInt) -> AInt {
     if finite(a.lo) && finite(a.hi) && finite(b.lo) && finite(b.hi) {
         let mut lo = INF;
         let mut hi = -INF;
-        for x in [a.lo, a.hi] {
-            for y in [b.lo, b.hi] {
+        for (i, x) in [a.lo, a.hi].into_iter().enumerate() {
+            for (j, y) in [b.lo, b.hi].into_iter().enumerate() {
+                if mutant(59) && i != j {
+                    continue;
+                }
                 match x.checked_mul(y) {
                     Some(p) => {
                         lo = lo.min(p.max(-INF));
@@ -734,7 +760,10 @@ fn add(a: &AInt, b: &AInt) -> AInt {
     if a.is_none() || b.is_none() {
         return AInt::none();
     }
-    let mut r = AInt::range(add_lo(a.lo, b.lo), add_hi(a.hi, b.hi));
+    let mut r = AInt::range(
+        add_lo(a.lo, b.lo),
+        add_hi(a.hi, if mutant(60) { b.lo } else { b.hi }),
+    );
     if b.hi < INF {
         for u in &a.ups {
             push(
@@ -816,14 +845,46 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// A type as Rift source in the definition analysed. A type parameter is written
+    /// by its name.
+    fn type_src(&self, t: &Ty) -> String {
+        let home = self.frames[0];
+        let list = |ts: &[&Ty]| {
+            let parts: Vec<String> = ts.iter().map(|t| self.type_src(t)).collect();
+            parts.join(", ")
+        };
+        match t {
+            Ty::Param(i) => home
+                .f
+                .tparams
+                .get(*i as usize)
+                .map_or("?".to_string(), |n| n.text.to_string()),
+            Ty::Option(x) => format!("Option<{}>", list(&[x])),
+            Ty::List(x) => format!("List<{}>", list(&[x])),
+            Ty::Task(x) => format!("Task<{}>", list(&[x])),
+            Ty::Channel(x) => format!("Channel<{}>", list(&[x])),
+            Ty::Result(a, b) => format!("Result<{}>", list(&[a, b])),
+            Ty::Map(k, v) => format!("Map<{}>", list(&[k, v])),
+            Ty::Named(id, args) if !args.is_empty() => {
+                let bare = self
+                    .ws
+                    .type_source(&Ty::Named(*id, Vec::new()), self.module);
+                let args: Vec<&Ty> = args.iter().collect();
+                format!("{bare}<{}>", list(&args))
+            }
+            other => self.ws.type_source(other, self.module),
+        }
+    }
+
     /// The source of the length of a container expression.
     fn len_text(&self, id: ExprId) -> String {
         let fr = self.frame();
         let f = match &fr.ann.tys[id.0 as usize] {
-            Ty::Bytes => "bytes_length",
-            Ty::Text => "text_length",
-            Ty::Map(..) => "map_size",
-            _ => "list_length",
+            Ty::Bytes => "bytes_length".to_string(),
+            Ty::Text => "text_length".to_string(),
+            Ty::Map(k, v) => format!("map_size<{}, {}>", self.type_src(k), self.type_src(v)),
+            Ty::List(t) => format!("list_length<{}>", self.type_src(t)),
+            _ => "list_length".to_string(),
         };
         let span = fr.f.exprs[id.0 as usize].span;
         format!("{f}({})", &fr.text[span.start as usize..span.end as usize])
@@ -925,11 +986,43 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// The term an integer is exactly, and the constant added to it.
+    fn exact(&self, a: &AInt) -> Option<(u16, u32, i128)> {
+        a.lows.iter().filter(|b| self.valid(b)).find_map(|l| {
+            a.ups
+                .iter()
+                .any(|u| u == l)
+                .then_some((l.slot, l.generation, l.k))
+        })
+    }
+
+    /// Whether `a` is known not to be `c` at `s`.
+    fn apart(&self, s: &State, a: &AInt, c: i128) -> bool {
+        if s.is_dead() || a.is_none() || a.lo > c || a.hi < c {
+            return true;
+        }
+        if mutant(75) {
+            return a
+                .lows
+                .iter()
+                .any(|l| s.apart.iter().any(|f| f.0 == l.slot && f.2 == c - l.k));
+        }
+        self.exact(a)
+            .is_some_and(|(slot, generation, k)| s.apart.contains(&(slot, generation, c - k)))
+    }
+
     fn assume_ne(&self, s: &mut State, a: &AInt, b: &AInt) {
         if mutant(17) || self.implies_le(s, a, 0, b) {
             self.assume_le(s, a, 1, b);
         } else if self.implies_le(s, b, 0, a) {
             self.assume_le(s, b, 1, a);
+        }
+        for (x, y) in [(a, b), (b, a)] {
+            if let (Some((slot, generation, k)), Some(c)) = (self.exact(x), y.as_constant())
+                && s.apart.len() < MAX_APART
+            {
+                s.apart.insert((slot, generation, c - k));
+            }
         }
     }
 
@@ -1042,11 +1135,7 @@ impl<'a> Engine<'a> {
         while self.locals.len() > mark {
             let l = self.locals.pop().expect("checked above");
             if let Some(t) = l.slot {
-                if mutant(36) {
-                    self.live[t as usize] = false;
-                } else {
-                    self.release(t, s);
-                }
+                self.release(t, s);
             }
             s.shapes.remove(&l.id);
         }
@@ -1054,9 +1143,6 @@ impl<'a> Engine<'a> {
 
     fn lookup(&self, name: &str) -> Option<usize> {
         let base = self.frame().base;
-        if mutant(35) {
-            return (base..self.locals.len()).find(|&i| self.locals[i].name == name);
-        }
         (base..self.locals.len())
             .rev()
             .find(|&i| self.locals[i].name == name)
@@ -1271,13 +1357,20 @@ impl<'a> Engine<'a> {
         if a.is_none() || b.is_none() {
             return AInt::none();
         }
-        let mut r = AInt::range(add_lo(a.lo, -b.hi), add_hi(a.hi, -b.lo));
+        let mut r = AInt::range(
+            add_lo(a.lo, if mutant(61) { -b.lo } else { -b.hi }),
+            add_hi(a.hi, -b.lo),
+        );
         if !s.is_dead() {
             // `a <= ta + ka` and `b >= tb + kb` give `a - b <= (ta - tb) + ka - kb`.
             let lows = self.lowers(b);
             for (ta, ka) in self.uppers(a) {
                 for &(tb, kb) in &lows {
-                    let u = s.zone.upper(ta, tb);
+                    let u = if mutant(62) {
+                        s.zone.upper(tb, ta)
+                    } else {
+                        s.zone.upper(ta, tb)
+                    };
                     if u < INF {
                         r.hi = r.hi.min(u + ka - kb);
                     }
@@ -1431,7 +1524,7 @@ impl<'a> Engine<'a> {
                     Kind::ZeroDivision,
                     0,
                     op.symbol(),
-                    above || below,
+                    above || below || self.apart(s, b, 0),
                     b.as_constant() == Some(0),
                     &|me| format!("{} != 0", me.src(r)),
                 );
@@ -1444,7 +1537,7 @@ impl<'a> Engine<'a> {
                 }
                 if k.signed() {
                     // The one overflow: the smallest number by -1.
-                    let safe = a.lo > min || b.lo > -1 || b.hi < -1;
+                    let safe = self.apart(s, a, min) || self.apart(s, b, -1);
                     let drop = if op == BinOp::Div { 6 } else { 7 };
                     self.record(
                         s,
@@ -1508,17 +1601,11 @@ impl<'a> Engine<'a> {
                 if known.is_empty() {
                     return any;
                 }
-                let hi = if mutant(41) {
-                    known.iter().map(|x| x.hi).max().unwrap_or(INF)
-                } else {
-                    known.iter().map(|x| x.hi).min().unwrap_or(INF)
-                };
-                let mut out = AInt::range(0, hi);
-                if !mutant(41) {
-                    for x in known {
-                        for u in &x.ups {
-                            push(&mut out.ups, *u);
-                        }
+                let hi = known.iter().map(|x| x.hi).min().unwrap_or(INF);
+                let mut out = AInt::range(0, if mutant(41) { hi - 1 } else { hi });
+                for x in known {
+                    for u in &x.ups {
+                        push(&mut out.ups, *u);
                     }
                 }
                 out.clamp(min, max)
@@ -1536,7 +1623,7 @@ impl<'a> Engine<'a> {
                     } else {
                         0
                     };
-                    AInt::range(lo, p - 1).clamp(min, max)
+                    AInt::range(lo, if mutant(64) { p / 2 - 1 } else { p - 1 }).clamp(min, max)
                 } else {
                     any
                 }
@@ -1575,8 +1662,16 @@ impl<'a> Engine<'a> {
                 let n_hi = b.hi.clamp(0, width - 1) as u32;
                 if op == BinOp::Shr {
                     if a.lo >= 0 {
-                        let mut out =
-                            AInt::range(a.lo >> n_hi, if a.hi >= INF { INF } else { a.hi >> n_lo });
+                        let mut out = AInt::range(
+                            a.lo >> n_hi,
+                            if a.hi >= INF {
+                                INF
+                            } else if mutant(65) {
+                                a.hi >> n_hi
+                            } else {
+                                a.hi >> n_lo
+                            },
+                        );
                         out.ups = a.ups.clone();
                         out.clamp(min, max)
                     } else {
@@ -1601,11 +1696,16 @@ impl<'a> Engine<'a> {
 
     fn assume_rel(&self, s: &mut State, op: BinOp, a: &AInt, b: &AInt) {
         match op {
-            BinOp::Lt => self.assume_le(s, a, if mutant(12) { 0 } else { 1 }, b),
+            BinOp::Lt => self.assume_le(s, a, if mutant(12) { 2 } else { 1 }, b),
             BinOp::Le => self.assume_le(s, a, 0, b),
             BinOp::Gt => self.assume_le(s, b, 1, a),
             BinOp::Ge => self.assume_le(s, b, 0, a),
             BinOp::Eq => {
+                if b.as_constant().is_some_and(|c| self.apart(s, a, c))
+                    || a.as_constant().is_some_and(|c| self.apart(s, b, c))
+                {
+                    s.kill();
+                }
                 self.assume_le(s, a, 0, b);
                 self.assume_le(s, b, 0, a);
             }
@@ -1659,8 +1759,8 @@ impl<'a> Engine<'a> {
                 let a = self.int_of(&lv, lt);
                 let b = self.int_of(&rv, lt);
                 let not = match op {
+                    BinOp::Lt if mutant(13) => BinOp::Gt,
                     BinOp::Lt => BinOp::Ge,
-                    BinOp::Le if mutant(13) => BinOp::Ge,
                     BinOp::Le => BinOp::Gt,
                     BinOp::Gt => BinOp::Le,
                     BinOp::Ge => BinOp::Lt,
@@ -1747,9 +1847,7 @@ impl<'a> Engine<'a> {
                 if let Some(l) = self.loops.last_mut() {
                     l.breaks.push(s.clone());
                 }
-                if !mutant(43) {
-                    s.kill();
-                }
+                s.kill();
             }
             Stmt::Continue { .. } => {
                 if let Some(l) = self.loops.last_mut() {
@@ -1776,9 +1874,7 @@ impl<'a> Engine<'a> {
                     None => AVal::Top,
                 };
                 self.ret(v, s);
-                if !mutant(44) {
-                    s.kill();
-                }
+                s.kill();
             }
             Stmt::Expr { expr, .. } => {
                 self.value(*expr, s);
@@ -1829,7 +1925,7 @@ impl<'a> Engine<'a> {
                 walk_expr(fr.f, c, &mut exprs, &mut assigned);
             }
             for name in assigned {
-                if let Some(i) = self.lookup(name) {
+                if let (Some(i), false) = (self.lookup(name), mutant(58)) {
                     self.havoc(i, &mut head);
                 }
             }
@@ -1909,7 +2005,7 @@ impl<'a> Engine<'a> {
             }
             PatKind::Int { value, negative } => {
                 if let (AVal::Int(a), Ty::Int(_)) = (v, ty) {
-                    let n = if *negative {
+                    let n = if *negative && !mutant(71) {
                         -(*value as i128)
                     } else {
                         *value as i128
@@ -1994,7 +2090,11 @@ impl<'a> Engine<'a> {
             ExprKind::Byte(b) => AVal::Int(AInt::constant(*b as i128)),
             ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit => AVal::Top,
             ExprKind::Text(t) => AVal::Seq {
-                len: AInt::constant(t.chars().count() as i128),
+                len: AInt::constant(if mutant(66) {
+                    t.len() as i128
+                } else {
+                    t.chars().count() as i128
+                }),
                 elem: None,
             },
             ExprKind::Bytes(b) => AVal::Seq {
@@ -2096,7 +2196,11 @@ impl<'a> Engine<'a> {
                     return AVal::Int(a);
                 }
                 let (min, max) = range_of(*k);
-                let raw = AInt::range(-a.hi, -a.lo);
+                let raw = if mutant(63) {
+                    AInt::range(a.lo, a.hi)
+                } else {
+                    AInt::range(-a.hi, -a.lo)
+                };
                 let fits = raw.lo >= min && raw.hi <= max;
                 let x = *x;
                 self.record(
@@ -2175,12 +2279,14 @@ impl<'a> Engine<'a> {
                 let mut elem = int_list(ty).then(AInt::none);
                 for &item in items {
                     let v = self.value(item, s);
-                    if let (Some(e), Ty::List(t)) = (&mut elem, ty) {
+                    if let (Some(e), Ty::List(t)) = (&mut elem, ty)
+                        && !(mutant(72) && !e.is_none())
+                    {
                         *e = join_int(e, &self.int_of(&v, t));
                     }
                 }
                 AVal::Seq {
-                    len: AInt::constant(items.len() as i128),
+                    len: AInt::constant(items.len() as i128 + i128::from(mutant(67))),
                     elem: elem.map(Box::new),
                 }
             }
@@ -2234,7 +2340,7 @@ impl<'a> Engine<'a> {
                 if !mutant(28) {
                     self.ret(returned, s);
                 }
-                if matches!(kept, AVal::Never) {
+                if matches!(kept, AVal::Never) || mutant(69) {
                     s.kill();
                     return top_of(ty);
                 }
@@ -2305,6 +2411,7 @@ impl<'a> Engine<'a> {
                 };
                 let first = vals.into_iter().next().unwrap_or(AVal::Top);
                 match (name, ty) {
+                    ("Some", Ty::Option(_)) if mutant(68) => AVal::Opt(Box::new(AVal::Never)),
                     ("Some", Ty::Option(_)) => AVal::Opt(Box::new(first)),
                     ("Ok", Ty::Result(..)) => AVal::Res(Box::new(first), Box::new(AVal::Never)),
                     ("Err", Ty::Result(..)) => AVal::Res(Box::new(AVal::Never), Box::new(first)),
@@ -2663,7 +2770,9 @@ impl<'a> Engine<'a> {
                 match elem {
                     Elem::Unknown => None,
                     Elem::Of(i) => of(i),
+                    Elem::OfAnd(i, _) if mutant(73) => of(i),
                     Elem::OfAnd(i, j) => of(i).map(|e| join_int(&e, &me.arg_int(args, vals, j))),
+                    Elem::OfBoth(i, _) if mutant(74) => of(i),
                     Elem::OfBoth(i, j) => match (of(i), of(j)) {
                         (Some(a), Some(b)) => Some(join_int(&a, &b)),
                         _ => None,
@@ -2771,7 +2880,7 @@ impl<'a> Engine<'a> {
                         Vec::new()
                     },
                 };
-                let top = b.plus(if mutant(22) { 0 } else { -1 });
+                let top = b.plus(if mutant(22) { -2 } else { -1 });
                 let elem = AInt {
                     lo: a.lo,
                     lows: a.lows,
@@ -2940,7 +3049,11 @@ impl<'a> Engine<'a> {
             let o = o as usize;
             let up = s.zone.upper(t, o);
             if up < INF && up < add_hi(s.zone.upper(t, ZERO), s.zone.upper(ZERO, o)) {
-                push(&mut a.ups, b(up));
+                if mutant(70) {
+                    push(&mut a.lows, b(up));
+                } else {
+                    push(&mut a.ups, b(up));
+                }
             }
             let down = s.zone.upper(o, t);
             if down < INF && down < add_hi(s.zone.upper(o, ZERO), s.zone.upper(ZERO, t)) {
