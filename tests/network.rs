@@ -18,8 +18,8 @@ use std::sync::mpsc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use common::TestDir;
 use common::modes::*;
+use common::{TestDir, connect};
 
 use rift::host::{Begun, Host, LiveHost, ReplayHost, Sockets, Trace, read_trace, write_trace};
 use rift::store::Workspace;
@@ -185,32 +185,6 @@ fn descriptors_back(before: usize, what: &str) {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(descriptors(), before, "{what}: descriptors left");
-}
-
-/// Connects the test's side to a Rift program that waits for it in `net_accept`.
-///
-/// Plan 093: a client that gave up when the system refused its connection (no free port:
-/// the machine's 16,384 ephemeral ports are each held 30 seconds after a close, and the
-/// tests of this file and of other processes make thousands; or no descriptor left) left
-/// the program in `net_accept` for good, and the test's `thread::scope` waited for it
-/// for hours. So a refused connection is tried again until a port is free, which takes
-/// at most the 30 seconds of `TIME_WAIT`. Past 120 seconds, or on any other error, the
-/// process exits with the error: the program could never end, and a panic here would
-/// leave the scope waiting for it.
-fn connect(address: &str) -> TcpStream {
-    let start = Instant::now();
-    loop {
-        let e = match TcpStream::connect(address) {
-            Ok(c) => return c,
-            Err(e) => e,
-        };
-        let refused = matches!(e.raw_os_error(), Some(libc::EADDRNOTAVAIL | libc::EMFILE));
-        if !refused || start.elapsed() > Duration::from_secs(120) {
-            eprintln!("cannot connect to {address}: {e}; the program waits in net_accept");
-            std::process::exit(101);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
 }
 
 /// Output that sends each line it gets, as it gets it, and keeps all of it.
@@ -2407,7 +2381,12 @@ effects {{ io, net }}
           const ch = channel<Msg>(1)
           send<Msg>(ch, Msg {{ conn: c, back: ch }})
         }}
-        Err(e) => print(e)
+        Err(e) => {{
+          // A refused connection leaves `accept` in `net_accept`: the close ends it, so
+          // the test fails on the output and does not hang (plan 093).
+          print(e)
+          net_close_listener(l)
+        }}
       }}
       wait<Unit>(a)
       print(\"made\")

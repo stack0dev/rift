@@ -4,13 +4,12 @@
 
 mod common;
 
-use std::net::TcpStream;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use common::TestDir;
 use common::modes::*;
+use common::{TestDir, connect};
 
 use rift::host::{LiveHost, ReplayHost, Returned, Trace, read_trace, write_trace};
 use rift::json::{self, Json};
@@ -652,9 +651,9 @@ fn a_recording_ended_from_outside_gives_its_events_and_the_trace_ended_error() {
                 let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, 1));
                 (r, host.recorded.take().unwrap())
             });
-            let address = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            let a = TcpStream::connect(&address).unwrap();
-            let b = TcpStream::connect(&address).unwrap();
+            let address = rx.recv_timeout(Duration::from_secs(120)).unwrap();
+            let a = connect(&address);
+            let b = connect(&address);
             let (r, entries) = run.join().unwrap();
             drop((a, b));
             assert!(r.is_ok(), "{mode:?}");

@@ -7,6 +7,42 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rift::store::{Located, LocatedRepair, PRELUDE_PATH, Workspace};
 
+/// A connection to `address`, tried again while the system refuses it for want of a
+/// port or a descriptor (`EADDRNOTAVAIL`, `EMFILE`), for up to 120 seconds.
+///
+/// Plan 093: the machine's 16,384 ephemeral ports are each held 30 seconds after a close,
+/// and the network tests of this and of other processes make thousands of connections,
+/// so a connection can be refused for a while; a port is free again within the 30
+/// seconds of `TIME_WAIT`.
+pub fn connect_patiently(address: &str) -> std::io::Result<std::net::TcpStream> {
+    let start = std::time::Instant::now();
+    loop {
+        let e = match std::net::TcpStream::connect(address) {
+            Ok(c) => return Ok(c),
+            Err(e) => e,
+        };
+        let refused = matches!(e.raw_os_error(), Some(libc::EADDRNOTAVAIL | libc::EMFILE));
+        if !refused || start.elapsed() > std::time::Duration::from_secs(120) {
+            return Err(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// `connect_patiently` for the test's side of a Rift program that waits for it in
+/// `net_accept` inside a `thread::scope`. A client that gave up left the program there for
+/// good, and the scope waited for it for hours (plan 093). On an error the process exits
+/// with it: a panic here would leave the scope waiting.
+pub fn connect(address: &str) -> std::net::TcpStream {
+    match connect_patiently(address) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("cannot connect to {address}: {e}; the program waits in net_accept");
+            std::process::exit(101);
+        }
+    }
+}
+
 /// A directory for one test, under Cargo's test directory. It is removed when the value
 /// is dropped, also when the test fails. If the project has a daemon record, the daemon
 /// is stopped first.

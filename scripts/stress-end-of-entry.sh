@@ -50,15 +50,14 @@ CASES=${CASES:-return}
 READERS=${READERS:-100}
 PORTS=${PORTS:-3000}
 BOUND_S=${BOUND_S:-30}
-OUT=${OUT:-$(mktemp -d "${TMPDIR:-/tmp}/rift-stress.XXXXXX")}
-mkdir -p "$OUT"
-
-BIN=${BIN:-$(cargo test --release --test network --no-run 2>&1 |
-    sed -n 's/.*Executable tests\/network.rs (\(.*\))$/\1/p')}
-if [ -z "$BIN" ]; then
-    echo "stress: the test binary of tests/network.rs did not build" >&2
-    exit 1
+# A directory this script made for the samples is removed at the end when no hang left
+# a sample in it.
+made_out=""
+if [ -z "${OUT:-}" ]; then
+    OUT=$(mktemp -d "${TMPDIR:-/tmp}/rift-stress.XXXXXX")
+    made_out=1
 fi
+mkdir -p "$OUT"
 
 # The busy processes of this script, stopped by their ids when it ends.
 busy=""
@@ -66,8 +65,18 @@ stop_busy() {
     for pid in $busy; do
         kill "$pid" 2>/dev/null || true
     done
+    if [ -n "$made_out" ]; then
+        rmdir "$OUT" 2>/dev/null || true
+    fi
 }
 trap stop_busy EXIT
+
+BIN=${BIN:-$(cargo test --release --test network --no-run 2>&1 |
+    sed -n 's/.*Executable tests\/network.rs (\(.*\))$/\1/p')}
+if [ -z "$BIN" ]; then
+    echo "stress: the test binary of tests/network.rs did not build" >&2
+    exit 1
+fi
 trap 'exit 130' INT TERM
 i=0
 while [ "$i" -lt "$BUSY" ]; do

@@ -178,7 +178,9 @@ struct Client {
 
 impl Client {
     fn new(address: &str) -> Client {
-        let s = TcpStream::connect(address).unwrap();
+        // The service is a child process, which `Service`'s drop kills when this panics.
+        let s = common::connect_patiently(address)
+            .unwrap_or_else(|e| panic!("cannot connect to {address}: {e}"));
         s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         s.set_nodelay(true).unwrap();
         Client { s, buf: Vec::new() }
