@@ -828,8 +828,9 @@ fn rift_trace_shows_the_counts_and_adds_of_the_two_transfers_that_broke_a_counte
     let name = args.split("store: counter ").nth(1).unwrap();
     let name = name.split(' ').next().unwrap();
     let seq = field(print, "seq");
-    // The store's events up to it, as the store received them: each request names the
-    // worker that asked and the operation, so the messages are found by their values.
+    // The store's events up to it, as the store received them: each request carries the
+    // reply channel of the worker that asked (`Channel 2#1`, made by worker task 2) and the
+    // operation, so the messages are found by their values.
     let around = trace_events(
         &trace,
         &["--around", &seq, "--context", "400", "--to", &seq],
@@ -849,8 +850,8 @@ fn rift_trace_shows_the_counts_and_adds_of_the_two_transfers_that_broke_a_counte
         } else {
             continue;
         };
-        let worker = value.split("worker: ").nth(1).unwrap();
-        let worker = worker.split(',').next().unwrap().to_string();
+        let worker = value.split("reply: Channel ").nth(1).unwrap();
+        let worker = worker.split([',', ' ', '}']).next().unwrap().to_string();
         ops.push((worker, kind, field(e, "seq").parse().unwrap()));
     }
     // The last of them is the `Add` that took the counter below zero. The `Add` of another

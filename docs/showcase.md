@@ -85,61 +85,67 @@ among the store's 60 events before it.
 
 ## A run of the demo
 
-Output of `sh examples/kv/demo.sh` on 2026-11-14 (`uptime`: load averages 16.10 19.35
-19.32 before and 20.66 19.90 19.51 after, on a shared machine), with `TRACE` set to a file
-in a temporary directory. The number of rounds changes from run to run.
+Output of `sh examples/kv/demo.sh` on 2026-11-14 after the rewrite of plan 092 (`uptime`:
+load averages 34.20 34.62 30.49 before and 33.48 34.46 30.48 after, on a shared machine),
+with `TRACE` set to a file in a temporary directory. The number of rounds changes from run
+to run.
 
 ```
-== the service listens on 127.0.0.1:63029 and records to /private/tmp/claude-502/-Users-ericc59-Dev-stack0-umbrella-rift/441e5c7d-6831-4831-ad84-3398416ed470/scratchpad/p091/demo2.trace
-== round 3 of the load (16 connections, 200 requests each, seed 3)
-seed 3: 16 connections, 3200 requests, 1011 transfers made, 129 refused, 0 wrong answers
-1 answers showed a counter below zero
-sum 1935, expected 1935: holds
-counters: acct0 135, acct1 183, acct2 212, acct3 1405
+== the service listens on 127.0.0.1:61597 and records to /private/tmp/claude-502/-Users-ericc59-Dev-stack0-umbrella-rift/441e5c7d-6831-4831-ad84-3398416ed470/scratchpad/p092-demo.trace
+== round 1 of the load (16 connections, 200 requests each, seed 1)
+seed 1: 16 connections, 3200 requests, 860 transfers made, 256 refused, 0 wrong answers
+8 answers showed a counter below zero
+sum 940, expected 940: holds
+counters: acct0 165, acct1 457, acct2 69, acct3 249
 invariants: broken
-== an invariant broke in round 3
+== an invariant broke in round 1
 shutdown: 204
 == the service ended with status 0 and printed:
-127.0.0.1:63029
-store: counter acct2 is -29
-store: counter acct2 is -2
-store: counter acct3 is -13
-store: counter acct2 is -7
-store: counter acct3 is -10
-store: counter acct0 is -5
-store: counter acct0 is -13
-store: counter acct0 is -40
-store: counter acct0 is -79
-store: counter acct0 is -40
-stopped after 71 connections and 15419 store requests
-== the trace has 81311 lines
+127.0.0.1:61597
+store: counter acct1 is -32
+store: counter acct1 is -10
+store: counter acct1 is -35
+store: counter acct1 is -32
+store: counter acct1 is -29
+store: counter acct1 is -28
+store: counter acct1 is -25
+store: counter acct1 is -7
+store: counter acct3 is -3
+store: counter acct0 is -15
+store: counter acct0 is -7
+store: counter acct3 is -12
+store: counter acct2 is -1
+store: counter acct2 is -45
+store: counter acct2 is -19
+store: counter acct2 is -17
+stopped after 25 connections and 4931 store requests
+== the trace has 26307 lines
 == replays on --tasks 1: 20 of 20 printed the same output and ended with status 0
 == replays on --tasks 8: 20 of 20 printed the same output and ended with status 0
 == the first counter below zero
-  20058  1     store.serve(_, _)        effect  print("store: counter acct2 is -29") -> null  at store.serve (examples/kv/store.rift:205)
-== the requests for acct2 that the store received before event 20058
-  19898  1     store.serve(_, _)        receive #2 n=3731 from 5: Ask { worker: 3, op: Op.Add("acct2", 28) }  at store.serve (examples/kv/store.rift:197)
-  19919  1     store.serve(_, _)        receive #2 n=3735 from 7: Ask { worker: 5, op: Op.Add("acct2", 57) }  at store.serve (examples/kv/store.rift:197)
-  19931  1     store.serve(_, _)        receive #2 n=3737 from 3: Ask { worker: 1, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
-  19937  1     store.serve(_, _)        receive #2 n=3738 from 9: Ask { worker: 7, op: Op.Add("acct2", 2) }  at store.serve (examples/kv/store.rift:197)
-  19961  1     store.serve(_, _)        receive #2 n=3742 from 4: Ask { worker: 2, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
-  19965  1     store.serve(_, _)        receive #2 n=3743 from 4: Ask { worker: 2, op: Op.Add("acct2", -34) }  at store.serve (examples/kv/store.rift:197)
-  20015  1     store.serve(_, _)        receive #2 n=3752 from 9: Ask { worker: 7, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
-  20031  1     store.serve(_, _)        receive #2 n=3755 from 4: Ask { worker: 2, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
-  20037  1     store.serve(_, _)        receive #2 n=3757 from 6: Ask { worker: 4, op: Op.Count("acct2") }  at store.serve (examples/kv/store.rift:197)
-  20039  1     store.serve(_, _)        receive #2 n=3758 from 9: Ask { worker: 7, op: Op.Add("acct2", -82) }  at store.serve (examples/kv/store.rift:197)
-  20057  1     store.serve(_, _)        receive #2 n=3760 from 6: Ask { worker: 4, op: Op.Add("acct2", -59) }  at store.serve (examples/kv/store.rift:197)
+   5458  1     store.serve(_)           effect  print("store: counter acct1 is -32") -> null  at store.serve (examples/kv/store.rift:191)
+== the requests for acct1 that the store received before event 5458
+   5317  1     store.serve(_)           receive #2 n=987 from 2: Ask { op: Op.Count("acct1"), reply: Channel 2#1 }  at store.serve (examples/kv/store.rift:183)
+   5325  1     store.serve(_)           receive #2 n=989 from 2: Ask { op: Op.Add("acct1", -10), reply: Channel 2#1 }  at store.serve (examples/kv/store.rift:183)
+   5348  1     store.serve(_)           receive #2 n=993 from 7: Ask { op: Op.Count("acct1"), reply: Channel 7#1 }  at store.serve (examples/kv/store.rift:183)
+   5369  1     store.serve(_)           receive #2 n=997 from 8: Ask { op: Op.Count("acct1"), reply: Channel 8#1 }  at store.serve (examples/kv/store.rift:183)
+   5375  1     store.serve(_)           receive #2 n=998 from 8: Ask { op: Op.Add("acct1", -2), reply: Channel 8#1 }  at store.serve (examples/kv/store.rift:183)
+   5391  1     store.serve(_)           receive #2 n=1001 from 5: Ask { op: Op.Count("acct1"), reply: Channel 5#1 }  at store.serve (examples/kv/store.rift:183)
+   5395  1     store.serve(_)           receive #2 n=1002 from 5: Ask { op: Op.Add("acct1", -46), reply: Channel 5#1 }  at store.serve (examples/kv/store.rift:183)
+   5423  1     store.serve(_)           receive #2 n=1006 from 2: Ask { op: Op.Count("acct1"), reply: Channel 2#1 }  at store.serve (examples/kv/store.rift:183)
+   5431  1     store.serve(_)           receive #2 n=1008 from 3: Ask { op: Op.Count("acct1"), reply: Channel 3#1 }  at store.serve (examples/kv/store.rift:183)
+   5449  1     store.serve(_)           receive #2 n=1012 from 2: Ask { op: Op.Add("acct1", -81), reply: Channel 2#1 }  at store.serve (examples/kv/store.rift:183)
+   5455  1     store.serve(_)           receive #2 n=1013 from 3: Ask { op: Op.Add("acct1", -42), reply: Channel 3#1 }  at store.serve (examples/kv/store.rift:183)
 ```
 
-How to read the last part. Task 1 is the store; tasks 2 to 9 are the workers, spawned as
-`worker(0, ...)` to `worker(7, ...)`; channel `#2` carries the requests to the store, `n`
-is a request's number in that channel's order, and `from` is the task that sent it. Each
-value is the request as the store received it, computed again by the replay. Worker 7
-read the balance of `acct2` (`Count`, event 20015), then worker 4 read it (20037); both got
-112. Worker 7 took 82 from it (20039), and worker 4, whose check had passed on the same
-balance, took 59 (20057): the store then printed `-29`. Worker 2's `Count` at 20031 is a
-`GET /counter/acct2`, also answered with 112 (`rift trace ... --task 4 --from 20031` shows
-the answer and the `net_write` of it).
+How to read the last part. Task 1 is the store; tasks 2 to 9 are the workers. Channel
+`#2` carries the requests to the store, `n` is a request's number in that channel's
+order, and `from` is the task that sent it. Each value is the request as the store
+received it, computed again by the replay; `reply` is the reply channel of the worker
+that asked (`2#1` is the first channel task 2 made). Worker 2 read the balance of `acct1`
+(`Count`, event 5423), then worker 3 read it (5431). Worker 2 took 81 from it (5449),
+and worker 3, whose check had passed on the same balance, took 42 (5455): the store then
+printed `-32`. The `Count` and `Add` pairs before them are transfers that did not overlap.
 
 ## The same hunt in Go
 

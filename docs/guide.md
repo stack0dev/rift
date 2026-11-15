@@ -1680,7 +1680,9 @@ Each event has:
 - For an effect: `effect`, `args`, and `result` or `error`, as the trace has them.
 - For `send`, `receive`, and `close`: `channel`, `n` (the operation's number in the
   channel's order), and `value`, the message as an example's note writes values
-  (`Op.Count("acct0")`). A send has `to`, the task that received the message, and a
+  (`Op.Count("acct0")`). A channel, a listener, or a connection inside a message is
+  written with its id (`Ask { op: Op.Sum, reply: Channel 2#1 }`), and a task as `Task`,
+  the same on any number of threads. A send has `to`, the task that received the message, and a
   receive has `from`, the task that sent it. A receive from a closed channel has no
   `value`.
 - For `spawn`: `child` and `child_fn`. For `wait`: `waited`, the task waited for. For

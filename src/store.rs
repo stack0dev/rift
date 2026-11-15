@@ -2047,7 +2047,9 @@ impl Workspace {
                 },
                 _ => out.push('?'),
             },
-            Ty::Fn(_) | Ty::Task(_) | Ty::Param(_) | Ty::Error => out.push('?'),
+            // A task has no id to show.
+            Ty::Task(_) => out.push_str("Task"),
+            Ty::Fn(_) | Ty::Param(_) | Ty::Error => out.push('?'),
         }
     }
 

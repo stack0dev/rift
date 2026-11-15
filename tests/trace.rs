@@ -951,3 +951,91 @@ fn the_tool_returns_the_events_its_filters_choose() {
 fn events_of(ws: &Workspace, trace: &str) -> Vec<String> {
     events(ws, trace, Native::from_env(), 1, &query())
 }
+
+/// Plan 092: requests that carry their reply channel and a task, sent by 4 clients to a
+/// store.
+const HANDLES_IN_MESSAGES: &str = "type Ask = record {
+  n: I64
+  reply: Channel<I64>
+  job: Task<I64>
+}
+
+function double(n: I64) -> I64 {
+  return n * 2
+}
+
+function store(asks: Channel<Ask>) -> I64 {
+  var count = 0
+  var going = true
+  while going {
+    match receive<Ask>(asks) {
+      Some(a) => {
+        send<I64>(a.reply, wait<I64>(a.job) + count)
+        count = count + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return count
+}
+
+function client(asks: Channel<Ask>, k: I64) -> I64 {
+  const reply = channel<I64>(1)
+  var sum = 0
+  for i in list_range(0, 5) {
+    send<Ask>(asks, Ask { n: i, reply: reply, job: spawn double(k * 10 + i) })
+    sum = sum + match receive<I64>(reply) {
+      Some(v) => v
+      None => 0
+    }
+  }
+  return sum
+}
+
+function main() -> Unit
+effects { io }
+{
+  const asks = channel<Ask>(2)
+  const s = spawn store(asks)
+  var cs: List<Task<I64>> = []
+  for k in list_range(0, 4) {
+    cs = list_push<Task<I64>>(cs, spawn client(asks, k))
+  }
+  var total = 0
+  for c in cs {
+    total = total + wait<I64>(c)
+  }
+  close<Ask>(asks)
+  print(text_of_int(total) + \" \" + text_of_int(wait<I64>(s)))
+}
+";
+
+#[test]
+fn a_message_that_holds_a_channel_and_a_task_prints_the_same_in_every_mode_and_on_any_threads() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(HANDLES_IN_MESSAGES))]);
+    let (r, trace) = record(&ws, Native::from_env(), 8);
+    assert!(r.is_ok(), "{:?}", r.err().map(|t| t.message));
+    let first = events(&ws, &trace, Native::Off, 1, &query());
+    let received: Vec<String> = (parsed(&first).iter())
+        .filter(|j| text(j, "kind") == "receive" && text(j, "value").starts_with("Ask {"))
+        .map(|j| text(j, "value"))
+        .collect();
+    assert_eq!(received.len(), 20, "{first:#?}");
+    for v in &received {
+        // The reply channel is the client's own: made by task 2 to 5, its first.
+        assert!(v.contains("reply: Channel ") && v.contains("#1"), "{v}");
+        assert!(v.contains("job: Task"), "{v}");
+    }
+    for mode in MODES {
+        for tasks in [1, 8] {
+            assert_eq!(
+                events(&ws, &trace, mode, tasks, &query()),
+                first,
+                "{mode:?} on {tasks}"
+            );
+        }
+    }
+}
