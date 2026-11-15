@@ -41,7 +41,10 @@ pub struct Thin<T> {
 unsafe impl<T: Send + Sync> Send for Thin<T> {}
 unsafe impl<T: Send + Sync> Sync for Thin<T> {}
 
-/// The allocation's layout and the offset of the first element.
+/// The allocation's layout and the offset of the first element. Always inline: called out
+/// of line from the frees of a drop, it cost `trees` 1.2% more instructions in the `typed`
+/// mode (plan 092).
+#[inline(always)]
 fn layout<T>(len: usize) -> (Layout, usize) {
     let (layout, offset) = Layout::new::<Head>()
         .extend(Layout::array::<T>(len).expect("array too large"))
@@ -284,8 +287,11 @@ impl Drop for Grow {
 impl<T> Thin<T> {
     /// An array of the items, which must number exactly `iter.len()`, with a flag.
     // Without this, the runtime's case constructor (`rt_make_variant`) calls this once per
-    // case: `trees` measured 3.4 to 4.8% slower (plan 057).
-    #[inline]
+    // case: `trees` measured 3.4 to 4.8% slower (plan 057). `#[inline]` was not enough:
+    // with 16 codegen units, code added anywhere in the crate made the compiler call it
+    // out of line for a case of one value, which cost `json` 1.2% more instructions in
+    // the `typed` mode (plan 092).
+    #[inline(always)]
     pub fn new<I>(flag: bool, iter: I) -> Thin<T>
     where
         I: IntoIterator<Item = T>,
