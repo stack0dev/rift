@@ -507,9 +507,7 @@ impl<W: Write> LiveHost<W> {
             "random_below" => {
                 let limit = args[0].as_int();
                 if limit <= 0 {
-                    return Err(format!(
-                        "`random_below` needs a limit above 0, but got {limit}"
-                    ));
+                    return Err(bad_limit(limit));
                 }
                 Value::Int((self.next_random() % limit as u64) as i64)
             }
@@ -803,6 +801,24 @@ fn io_message(e: &std::io::Error) -> String {
     match full.rfind(" (os error ") {
         Some(i) => full[..i].to_string(),
         None => full,
+    }
+}
+
+/// The error of `random_below` with a limit of 0 or less.
+fn bad_limit(limit: i64) -> String {
+    format!("`random_below` needs a limit above 0, but got {limit}")
+}
+
+/// The error a live run gives for these arguments before it performs the effect, if it
+/// gives one. A replay gives the same error where the trace has a result: a recorded
+/// result never stands for a call the program could not have made, and the checker
+/// counts on the error at such a call (`crate::stops`, whose table has a check for each
+/// of these). `set_exit_status` is checked where its status is kept.
+fn refused_arguments(name: &str, args: &[Value]) -> Option<String> {
+    match name {
+        "random_below" => Some(args[0].as_int()).filter(|&l| l <= 0).map(bad_limit),
+        "net_read" => Some(args[1].as_int()).filter(|&m| m < 1).map(net::bad_max),
+        _ => None,
     }
 }
 
@@ -1273,6 +1289,9 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         let result = e.result.clone();
         let mut written = None;
         if result.is_ok() {
+            if let Some(error) = refused_arguments(name, args) {
+                return Err(error);
+            }
             match name {
                 "print" => written = Some(Written::Out(args[0].as_text().to_string())),
                 "eprint" => written = Some(Written::Err(args[0].as_text().to_string())),

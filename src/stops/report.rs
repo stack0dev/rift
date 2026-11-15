@@ -122,6 +122,9 @@ pub fn text(rows: &[Row]) -> String {
             s.what,
             s.verdict.name()
         ));
+        if s.in_task {
+            out.push_str(" in the spawned task");
+        }
         if let Verdict::Open(condition) = &s.verdict {
             out.push_str(&format!(": {condition}"));
             if s.gave_up {
@@ -177,6 +180,9 @@ pub fn json(rows: &[Row]) -> Json {
                 ("what".into(), Json::Str(s.what.clone())),
                 ("verdict".into(), Json::Str(s.verdict.name().into())),
             ];
+            if s.in_task {
+                fields.push(("task".into(), Json::Bool(true)));
+            }
             if let Verdict::Open(condition) = &s.verdict {
                 fields.push(("condition".into(), Json::Str(condition.clone())));
                 if s.gave_up {

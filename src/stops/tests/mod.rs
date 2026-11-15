@@ -162,12 +162,48 @@ impl Program {
                 .filter(|s| s.span.start == place.start && s.span.end > place.end)
                 .min_by_key(|s| s.span.end)
         });
+        // A call of a function value that is not known is one open site for whatever
+        // the function behind it stops on: a prelude function called through it
+        // reports its error at the call.
+        let found = found.or_else(|| {
+            sites.iter().find(|s| {
+                s.span == place
+                    && s.kind == Kind::Requires
+                    && s.part == ANY_REQUIRES
+                    && s.verdict != Verdict::Proved
+            })
+        });
         let what = format!("{}: {}", self.describe(holder, place), trap.message);
         match found {
-            None => Judged::NoSite(what),
-            Some(s) if s.verdict == Verdict::Proved => Judged::Proved(what),
-            Some(_) => Judged::Fine,
+            None => return Judged::NoSite(what),
+            Some(s) if s.verdict == Verdict::Proved => return Judged::Proved(what),
+            Some(_) => {}
         }
+        // A stop raised inside the prelude belongs to the code that called the prelude
+        // too: the call that led there, in the first function outside the prelude,
+        // must be a site that is not proved. A program without an open site then
+        // cannot stop, wherever the error is raised.
+        let in_prelude = |id: SymbolId| self.ws.qualified_name(id).starts_with("prelude.");
+        if in_prelude(holder)
+            && let Some(&(user, call)) = trap
+                .frames
+                .iter()
+                .skip(usize::from(kind == Kind::Requires))
+                .find(|(id, _)| !in_prelude(*id))
+        {
+            let open = self
+                .sites(user)
+                .iter()
+                .any(|s| s.span == call && s.verdict != Verdict::Proved);
+            if !open {
+                return Judged::Proved(format!(
+                    "{}, raised in the prelude: {}",
+                    self.describe(user, call),
+                    trap.message
+                ));
+            }
+        }
+        Judged::Fine
     }
 
     /// Runs a function and judges its stop, if it stops.
@@ -255,6 +291,7 @@ fn not_analysed(message: &str) -> bool {
         || message.contains("needs more memory than there is")
         || message.contains("closed channel")
         || message == "every task is waiting"
+        || message.starts_with("replay diverged")
 }
 
 /// Runs `f` with rule `n` of the engine made wrong.

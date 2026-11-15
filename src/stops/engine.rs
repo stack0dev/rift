@@ -461,6 +461,7 @@ struct Seen {
     fails: bool,
     condition: Option<String>,
     gave_up: bool,
+    in_task: bool,
 }
 
 type Key = (u32, u32, Kind, u16);
@@ -488,6 +489,9 @@ struct Engine<'a> {
     ret_ty: Ty,
     /// The module of the definition analysed.
     module: ModuleId,
+    /// The span of the `spawn` whose call is being read: its `requires` sites are sites
+    /// of the task.
+    spawning: Option<Span>,
     /// Set by a call of a prelude function whose `true` says something
     /// (`Gives::TrueWhen`): the two numbers.
     true_when: Option<(AInt, AInt)>,
@@ -525,6 +529,7 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
         lambdas: 0,
         ret_ty: sig.ret.clone(),
         module: ws.headers.get(id as usize)?.as_ref()?.module,
+        spawning: None,
         true_when: None,
     };
     let mut s = State::new();
@@ -558,6 +563,7 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
                     Verdict::Open(seen.condition.unwrap_or_default())
                 },
                 gave_up: seen.gave_up,
+                in_task: seen.in_task,
             })
             .collect(),
     )
@@ -1466,7 +1472,9 @@ impl<'a> Engine<'a> {
             fails: true,
             condition: None,
             gave_up: false,
+            in_task: false,
         });
+        seen.in_task |= kind == Kind::Requires && self.spawning == Some(span);
         if !reached {
             return;
         }
@@ -2268,7 +2276,7 @@ impl<'a> Engine<'a> {
                 elem: None,
             },
             ExprKind::Name(n) => match res {
-                Res::FuncRef(sym) => AVal::Func(*sym),
+                Res::FuncRef(sym) => self.func_value(*sym, e.span, s),
                 Res::Variant(_) => match ty {
                     Ty::Option(_) => AVal::Opt(Box::new(AVal::Never)),
                     _ => AVal::Top,
@@ -2279,7 +2287,7 @@ impl<'a> Engine<'a> {
                 },
             },
             ExprKind::Field(base, _) => match res {
-                Res::FuncRef(sym) => AVal::Func(*sym),
+                Res::FuncRef(sym) => self.func_value(*sym, e.span, s),
                 Res::Variant(_) => AVal::Top,
                 Res::NominalValue => match self.value(*base, s) {
                     AVal::Top => top_of(ty),
@@ -2526,11 +2534,13 @@ impl<'a> Engine<'a> {
                         self.value(*a, s);
                     }
                     let mut task = s.clone();
+                    let outer = self.spawning.replace(e.span);
                     if mutant(79) {
                         self.call(*call, e.span, *callee, args, s);
                     } else {
                         self.call(*call, e.span, *callee, args, &mut task);
                     }
+                    self.spawning = outer;
                 }
                 AVal::Top
             }
@@ -2570,8 +2580,59 @@ impl<'a> Engine<'a> {
         })
     }
 
-    fn has_requires(&self, sym: SymbolId) -> bool {
+    /// Whether a call of function `sym` can stop on its arguments: a `requires`, or a
+    /// check in the row of a prelude function. True for a function that is not known.
+    fn stops_on_arguments(&self, sym: SymbolId) -> bool {
+        if mutant(81) {
+            return false;
+        }
+        if self.in_prelude(sym)
+            && let Some(row) = facts::find(self.symbol_name(sym))
+        {
+            return !row.checks.is_empty();
+        }
         self.callee(sym).is_none_or(|c| !c.f.requires.is_empty())
+    }
+
+    /// A named function used as a value and not called here. Whoever gets the value may
+    /// call it with any arguments of its types, so when the function stops on some
+    /// arguments, this place is an open site: no caller of the value is known to pass
+    /// what the function needs.
+    fn func_value(&mut self, sym: SymbolId, span: Span, s: &State) -> AVal {
+        if self.stops_on_arguments(sym) {
+            let name = self.symbol_name(sym);
+            let lines: Vec<String> = match self.callee(sym) {
+                Some(c) if !self.in_prelude(sym) => {
+                    c.f.requires
+                        .iter()
+                        .map(|r| {
+                            let sp = c.f.exprs[r.0 as usize].span;
+                            c.text[sp.start as usize..sp.end as usize].to_string()
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            let text = if lines.is_empty() {
+                format!("every call of the value passes arguments `{name}` does not stop on")
+            } else {
+                format!(
+                    "every call of the value passes arguments with {}",
+                    lines.join(" && ")
+                )
+            };
+            self.record(
+                s,
+                span,
+                Kind::Requires,
+                ANY_REQUIRES,
+                name,
+                false,
+                false,
+                &|_| text.clone(),
+            );
+        }
+        AVal::Func(sym)
     }
 
     fn call(
@@ -2620,7 +2681,8 @@ impl<'a> Engine<'a> {
                 let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
                 self.true_when = None;
                 match target {
-                    AVal::Func(sym) => self.call_user(id, span, sym, args, vals, s),
+                    AVal::Func(sym) if mutant(80) => self.call_user(id, span, sym, args, vals, s),
+                    AVal::Func(sym) => self.call_named(id, span, sym, args, vals, s),
                     AVal::Lambda => top_of(ty),
                     _ => {
                         self.record(
@@ -2642,30 +2704,42 @@ impl<'a> Engine<'a> {
             Res::Call(sym) => {
                 let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
                 self.true_when = None;
-                let row = if self.in_prelude(*sym) {
-                    facts::find(self.symbol_name(*sym))
-                } else {
-                    None
-                };
-                match row {
-                    Some(row) => {
-                        self.row_checks(span, &row, args, &vals, s);
-                        match self.row_result(id, &row, args, &vals, s) {
-                            Some(v) => v,
-                            None => {
-                                s.kill();
-                                top_of(ty)
-                            }
-                        }
-                    }
-                    None => self.call_user(id, span, *sym, args, vals, s),
-                }
+                self.call_named(id, span, *sym, args, vals, s)
             }
             _ => {
                 for a in args {
                     self.value(*a, s);
                 }
                 top_of(ty)
+            }
+        }
+    }
+
+    /// A call of the named function `sym`, written out or through a value known to be
+    /// it: a prelude function with a row by its row, any other by its contract.
+    fn call_named(
+        &mut self,
+        id: ExprId,
+        span: Span,
+        sym: SymbolId,
+        args: &[ExprId],
+        vals: Vec<AVal>,
+        s: &mut State,
+    ) -> AVal {
+        let row = if self.in_prelude(sym) {
+            facts::find(self.symbol_name(sym))
+        } else {
+            None
+        };
+        let Some(row) = row else {
+            return self.call_user(id, span, sym, args, vals, s);
+        };
+        self.row_checks(span, &row, args, &vals, s);
+        match self.row_result(id, &row, args, &vals, s) {
+            Some(v) => v,
+            None => {
+                s.kill();
+                top_of(&self.frame().ann.tys[id.0 as usize])
             }
         }
     }
@@ -2895,7 +2969,7 @@ impl<'a> Engine<'a> {
                 Check::Calls { f } => {
                     let known = match vals.get(f as usize) {
                         Some(AVal::Lambda) => true,
-                        Some(AVal::Func(sym)) => !self.has_requires(*sym),
+                        Some(AVal::Func(sym)) => !self.stops_on_arguments(*sym),
                         _ => false,
                     };
                     if !known {

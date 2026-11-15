@@ -1056,6 +1056,19 @@ function t1() -> I64 {
   return f(3)
 }",
     ),
+    (
+        81,
+        "a function that stops on some arguments is passed as a value without a site",
+        "function third(i: I64) -> I64
+requires i >= 0
+requires i < 3
+{
+  return [1, 2, 3][i]
+}
+function t1() -> I64 {
+  return list_length<I64>(list_map<I64, I64>([0, 7], third))
+}",
+    ),
 ];
 
 fn program(src: &str) -> Program {

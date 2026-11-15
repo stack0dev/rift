@@ -2510,6 +2510,17 @@ impl Workspace {
         for site in &r.sites {
             match &site.verdict {
                 crate::stops::Verdict::Proved => {}
+                                // The error of a spawned call stays in its task: the function that
+                // spawned it goes on, and stops only if it waits for the task.
+                crate::stops::Verdict::Fails if site.in_task => out.push(Diag::error(
+                    "STP002",
+                    format!(
+                        "the task spawned here stops every time it runs: {}",
+                        site.kind.happens()
+                    ),
+                    site.span,
+                )
+                .note("the function that spawns the task goes on; a `wait` for the task stops with this error")),
                 crate::stops::Verdict::Fails => out.push(Diag::error(
                     "STP002",
                     format!(
@@ -2520,11 +2531,16 @@ impl Workspace {
                     site.span,
                 )),
                 crate::stops::Verdict::Open(condition) if deny => {
-                    let mut d = Diag::error(
-                        "STP001",
-                        format!("`{}` is not proved: {}", site.what, site.kind.describe()),
-                        site.span,
-                    )
+                                        let message = if site.in_task {
+                        format!(
+                            "`{}` is not proved for the task spawned here: {}",
+                            site.what,
+                            site.kind.describe()
+                        )
+                    } else {
+                        format!("`{}` is not proved: {}", site.what, site.kind.describe())
+                    };
+                    let mut d = Diag::error("STP001", message, site.span)
                     .note(format!("proved when: {condition}"));
                     if site.gave_up {
                         d = d.note("the engine reached its bound on work for this definition");

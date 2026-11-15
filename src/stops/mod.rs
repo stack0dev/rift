@@ -169,6 +169,9 @@ pub struct Site {
     pub verdict: Verdict,
     /// Why the engine stopped short, when it did: its bound on work was reached.
     pub gave_up: bool,
+    /// The site is the `requires` of a spawned call: the error stops the task, and the
+    /// function that spawned it only at a `wait` for the task.
+    pub in_task: bool,
 }
 
 /// The sites of function or law `id`, in source order, or `None` when it has no body.

@@ -61,7 +61,15 @@ fn candidates(t: &Ty, ints: &[i64]) -> Vec<String> {
             "map_set<I64, I64>(map_empty<I64, I64>(), 1, 2)",
             "map_set<I64, I64>(map_set<I64, I64>(map_empty<I64, I64>(), 1, 2), 3, 4)",
         ]),
-        Ty::Fn(_) => list(&["fn(x: I64) -> I64 { return x + 1 }"]),
+        Ty::Fn(f) => match (f.params.len(), &f.ret) {
+            (1, Ty::Bool) => list(&[
+                "fn(x: I64) -> Bool { return x > 5 }",
+                "fn(x: I64) -> Bool { return x > 0 }",
+            ]),
+            (2, Ty::Bool) => list(&["fn(a: I64, b: I64) -> Bool { return a < b }"]),
+            (2, _) => list(&["fn(a: I64, b: I64) -> I64 { return int_max(a, b) }"]),
+            _ => list(&["fn(x: I64) -> I64 { return x + 1 }"]),
+        },
         _ => Vec::new(),
     }
 }

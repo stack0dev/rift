@@ -11,11 +11,26 @@
 //! task, each run has a step limit, and no loop grows a value faster than one element
 //! per pass.
 //!
+//! The programs also use function values (a helper with a `requires` and a prelude
+//! function, each bound to a name and called through it, and each passed to a prelude
+//! function written in Rift), function values written in place, `spawn` with and
+//! without a `wait`, and `random_below`. A function that spawns is called by no other
+//! function, so a run has a handful of tasks at most. Each run that made an effect is
+//! run again as a replay of its trace with the recorded results changed: a result may
+//! be any number, and a call that the live run refused has a result.
+//!
+//! The rule the runs are held to (`Program::judge`): a stop of an analysed kind starts
+//! at a site that is not proved, and when it is raised inside the prelude, the call
+//! that led there from the program's own code is a site that is not proved too. So a
+//! program whose every site is proved does not stop with such an error at all.
+//!
 //! The short form runs in `cargo test`. The long form:
 //!   RIFT_STOPS_FUZZ=20000 cargo test --release --lib stops::tests::fuzz -- --nocapture
 
 use super::*;
+use crate::host::{Host, ReplayHost, Trace, TraceEntry};
 use crate::items::{Bytes, Items};
+use crate::tasks::TaskId;
 
 /// How many steps one run of a generated function may take.
 const STEPS: u64 = 5_000;
@@ -60,8 +75,17 @@ struct Gen {
     loops: usize,
     /// The helper functions made so far, by their kind.
     helpers: Vec<(String, usize)>,
-    /// The general functions made so far.
+    /// The general functions made so far that spawn no task: another function may
+    /// call these.
     functions: Vec<String>,
+    /// Every general function made so far.
+    made: Vec<String>,
+    /// The function being written has a `spawn`.
+    spawns: bool,
+    /// Write only shapes whose every site the engine proves: each index, range,
+    /// division, and call behind the test it needs, nothing wrong by one. One program
+    /// in five is written so; such a program must not stop with an analysed error.
+    careful: bool,
 }
 
 impl Gen {
@@ -77,6 +101,9 @@ impl Gen {
 
     /// 0 most of the time, else 1 or -1: the place where a shape is made wrong by one.
     fn off(&mut self) -> i64 {
+        if self.careful {
+            return 0;
+        }
         match self.rng.below(8) {
             0 => 1,
             1 => -1,
@@ -122,6 +149,14 @@ impl Gen {
     fn int(&mut self, depth: usize) -> String {
         if depth == 0 {
             return self.atom();
+        }
+        if self.careful {
+            return match self.rng.below(4) {
+                0 => self.atom(),
+                1 => format!("({} % 1000)", self.atom()),
+                2 => format!("int_min({}, {})", self.atom(), self.atom()),
+                _ => format!("({} & 255)", self.atom()),
+            };
         }
         let d = depth - 1;
         match self.rng.below(30) {
@@ -218,13 +253,50 @@ impl Gen {
             0 => format!("{h}(xs, {})", self.index()),
             1 => format!("{h}({}, xs)", self.int(depth)),
             2 => format!("{h}({}, {})", self.int(depth), self.int(depth)),
+            4 => format!("{h}({})", self.index()),
             _ => format!("{h}(b, {})", self.index()),
         }
     }
 
+    /// A helper of kind 4: one number in, a `requires` on it.
+    fn small(&mut self) -> Option<String> {
+        let all: Vec<String> = self
+            .helpers
+            .iter()
+            .filter(|h| h.1 == 4)
+            .map(|h| h.0.clone())
+            .collect();
+        if all.is_empty() {
+            return None;
+        }
+        Some(all[self.rng.below(all.len())].clone())
+    }
+
+    /// A function value written in place, from `I64` to `I64`. It reads no `var`.
+    fn lambda(&mut self) -> String {
+        let body = if self.careful {
+            self.rng.pick(&[
+                "x % 7 + n % 5",
+                "100 / (int_abs(x % 9) + 1)",
+                "[1, 2, 3][int_abs(x % 3)]",
+            ])
+        } else {
+            self.rng.pick(&[
+                "x % 7 + n % 5",
+                "100 / (x + 1)",
+                "100 / (int_abs(x % 9) + 1)",
+                "x + 1",
+                "int_min(x, 50) * 2",
+                "[1, 2, 3][x]",
+                "[1, 2, 3][int_abs(x % 3)]",
+            ])
+        };
+        format!("fn(x: I64) -> I64 {{ return {body} }}")
+    }
+
     /// Adds a number to `acc`, which every function returns.
     fn sink(&mut self, e: &str) {
-        if self.rng.chance(8) {
+        if !self.careful && self.rng.chance(8) {
             self.line(&format!("acc = acc + {e}"));
         } else {
             self.line(&format!(
@@ -244,11 +316,17 @@ impl Gen {
 
     fn stmt(&mut self, depth: usize) {
         let d = depth.saturating_sub(1);
-        let choice = if depth == 0 {
+        let mut choice = if depth == 0 {
             self.rng.below(9)
         } else {
-            self.rng.below(22)
+            self.rng.below(31)
         };
+        // The shapes a careful program leaves out: a division by a name that may be
+        // -1, a product, a call without the test its `requires` asks for, and a
+        // function that stops on some arguments used as a value (always an open site).
+        if self.careful && matches!(choice, 6 | 7 | 8 | 23) {
+            choice = 3;
+        }
         match choice {
             0 => {
                 let v = self.name("c");
@@ -283,7 +361,11 @@ impl Gen {
                     lo.to_string()
                 };
                 let end = Gen::plus(LEN, hi);
-                let cmp = self.rng.pick(&["<", "<", "<", "<="]);
+                let cmp = if self.careful {
+                    "<"
+                } else {
+                    self.rng.pick(&["<", "<", "<", "<="])
+                };
                 self.line(&format!("if {v} >= {low} && {v} {cmp} {end} {{"));
                 let e = format!("xs[{}]", Gen::plus(&v, at));
                 self.sink(&e);
@@ -355,12 +437,13 @@ impl Gen {
                 let (from, to, at) = (self.off(), self.off(), self.off());
                 // Both ends are bounded, so no range is longer than the inputs or 42.
                 let start = match self.rng.below(4) {
+                    _ if self.careful => "0".to_string(),
                     0 => format!("int_max({}, -2)", self.int_name()),
                     _ if from < 0 => "(-1)".to_string(),
                     _ => from.to_string(),
                 };
                 let end = match self.rng.below(4) {
-                    0 => format!("int_min({}, 40)", self.int_name()),
+                    0 if !self.careful => format!("int_min({}, 40)", self.int_name()),
                     1 => Gen::plus("bytes_length(b)", to),
                     _ => Gen::plus(LEN, to),
                 };
@@ -413,7 +496,11 @@ impl Gen {
                 self.sink(&length);
                 if what.starts_with("list") && self.rng.chance(50) {
                     self.line(&format!("if {z} > {a} {{"));
-                    let at = self.rng.pick(&["0", "0", "1"]);
+                    let at = if self.careful {
+                        "0"
+                    } else {
+                        self.rng.pick(&["0", "0", "1"])
+                    };
                     self.sink(&format!("{s}[{at}]"));
                     self.line("}");
                 }
@@ -423,7 +510,7 @@ impl Gen {
             15 => {
                 let start = match self.rng.below(3) {
                     0 => "0".to_string(),
-                    1 => self.int_name(),
+                    1 if !self.careful => self.int_name(),
                     _ => format!("int_max(0, int_min({}, bytes_length(b)))", self.int_name()),
                 };
                 let at = self.off();
@@ -520,12 +607,162 @@ impl Gen {
                         ));
                         self.sink(&format!("{h}(b, {v})"));
                     }
+                    4 => {
+                        self.line(&format!("if {v} >= 0 && {v} < {} {{", 3 + d));
+                        self.sink(&format!("{h}({v})"));
+                    }
                     _ => {
                         self.line("if true {");
                         self.sink(&format!("{h}({v}, xs)"));
                     }
                 }
                 self.line("}");
+            }
+            // A prelude function bound to a name and called through it.
+            22 => {
+                let g = self.name("g");
+                let d = self.off();
+                match self.rng.below(3) {
+                    0 if !self.careful => {
+                        let e = self.int(1);
+                        self.line(&format!("const {g} = int_abs"));
+                        self.sink(&format!("{g}({e})"));
+                    }
+                    0 | 1 => {
+                        let (a, z) = (self.int_name(), self.int_name());
+                        self.line(&format!("const {g} = text_slice"));
+                        self.line(&format!(
+                            "if {a} >= 0 && {a} <= {z} && {z} <= {} {{",
+                            Gen::plus("text_length(t)", d)
+                        ));
+                        self.sink(&format!("text_length({g}(t, {a}, {z}))"));
+                        self.line("}");
+                    }
+                    _ => {
+                        let v = self.int_name();
+                        self.line(&format!("const {g} = bytes_u16_le"));
+                        self.line(&format!(
+                            "if {v} >= 0 && {v} + 2 <= {} {{",
+                            Gen::plus("bytes_length(b)", d)
+                        ));
+                        self.sink(&format!("{g}(b, {v})"));
+                        self.line("}");
+                    }
+                }
+            }
+            // A helper with a `requires` bound to a name and called through it.
+            23 => match self.small() {
+                Some(h) => {
+                    let g = self.name("g");
+                    let v = self.int_name();
+                    let d = self.off();
+                    self.line(&format!("const {g} = {h}"));
+                    self.line(&format!("if {v} >= 0 && {v} < {} {{", 3 + d));
+                    self.sink(&format!("{g}({v})"));
+                    self.line("}");
+                }
+                None => self.sink("1"),
+            },
+            // A function value passed to a prelude function written in Rift.
+            24 | 25 => {
+                let f = match (self.rng.below(4), self.small()) {
+                    _ if self.careful => self.lambda(),
+                    (0, Some(h)) => h,
+                    (1, _) => "int_abs".to_string(),
+                    _ => self.lambda(),
+                };
+                // `list_index_by` is an open site at every call (its row says why).
+                match self.rng.below(if self.careful { 3 } else { 4 }) {
+                    0 => self.sink(&format!(
+                        "list_length<I64>(list_map<I64, I64>(xs, {f}))"
+                    )),
+                    1 => {
+                        let l = self.name("l");
+                        let at = self.off();
+                        self.line(&format!("const {l} = list_map<I64, I64>(xs, {f})"));
+                        self.line(&format!("if {LEN} > 0 {{"));
+                        self.sink(&format!("{l}[{}]", Gen::plus(LEN, at - 1)));
+                        self.line("}");
+                    }
+                    2 => self.sink(&format!(
+                        "list_fold<I64, I64>(list_map<I64, I64>(xs, {f}), 0, fn(a: I64, x: I64) -> I64 {{ return int_min(a, 1000) + x % 10 }})"
+                    )),
+                    _ => {
+                        let k = self.name("k");
+                        let at = self.off();
+                        self.line(&format!(
+                            "match list_index_by<I64>(xs, fn(x: I64) -> Bool {{ return x > n }}) {{"
+                        ));
+                        self.line(&format!("Some({k}) => {{"));
+                        self.sink(&format!("xs[{}]", Gen::plus(&k, at)));
+                        self.line("}");
+                        self.line("None => {");
+                        self.sink("1");
+                        self.line("}");
+                        self.line("}");
+                    }
+                }
+            }
+            // A task, waited for or not. Never in a loop, and a function that spawns is
+            // called by no other, so a run has few tasks.
+            26 | 27 if self.loops == 0 => match self.small() {
+                Some(h) => {
+                    let t = self.name("t");
+                    let v = self.int_name();
+                    let d = self.off();
+                    self.spawns = true;
+                    match if self.careful { 2 } else { self.rng.below(3) } {
+                        0 => {
+                            self.line(&format!("const {t} = spawn {h}({v})"));
+                            self.sink(&format!("wait<I64>({t})"));
+                        }
+                        1 => {
+                            // The task may stop; the function goes on and must not
+                            // take the `requires` of the call for a fact.
+                            self.line(&format!("const {t} = spawn {h}({v})"));
+                            self.line(&format!("if {v} >= {d} {{"));
+                            self.sink(&format!("[10, 20, 30][{v}]"));
+                            self.line("}");
+                        }
+                        _ => {
+                            self.line(&format!("if {v} >= 0 && {v} < {} {{", 3 + d));
+                            self.line(&format!("const {t} = spawn {h}({v})"));
+                            self.sink(&format!("wait<I64>({t})"));
+                            self.line("}");
+                        }
+                    }
+                }
+                None => self.sink("1"),
+            },
+            // An effect: its argument is a site, and its result may be any number.
+            28..=30 => {
+                let v = self.int_name();
+                let d = self.off();
+                match if self.careful {
+                    self.rng.below(2) * 2
+                } else {
+                    self.rng.below(4)
+                } {
+                    0 => {
+                        self.line(&format!("if {v} > {d} {{"));
+                        self.sink(&format!("random_below({v})"));
+                        self.line("}");
+                    }
+                    1 => {
+                        // After the call the limit was above 0: the division is safe.
+                        self.sink(&format!("random_below({v})"));
+                        self.sink(&format!("(100 / {v})"));
+                    }
+                    2 => {
+                        let r = self.name("r");
+                        self.line(&format!("const {r} = random_below(int_max({v}, 1))"));
+                        self.ints.push(r.clone());
+                        self.line(&format!("if {r} >= 0 && {r} < {} {{", Gen::plus(LEN, d)));
+                        self.sink(&format!("xs[{r}]"));
+                        self.line("}");
+                    }
+                    _ => self.sink("[10, 20, 30][random_below(3)]"),
+                }
             }
             _ => {
                 let e = self.int(2);
@@ -569,6 +806,13 @@ impl Gen {
                 self.line("{");
                 self.line("return int_abs(a % b)");
             }
+            4 => {
+                self.line(&format!("function {h}(i: I64) -> I64"));
+                self.line("requires i >= 0");
+                self.line("requires i < 3");
+                self.line("{");
+                self.line(&format!("return [10, 20, 30][{}]", Gen::plus("i", d)));
+            }
             _ => {
                 self.line(&format!("function {h}(b: Bytes, from: I64) -> I64"));
                 self.line(&format!(
@@ -591,6 +835,8 @@ impl Gen {
     fn function(&mut self) {
         let f = self.name("f");
         self.line(&format!("function {f}({PARAMS}) -> I64"));
+        self.line("effects { random }");
+        self.spawns = false;
         if self.rng.chance(35) {
             let r = self.rng.pick(&[
                 "requires n >= 0",
@@ -627,7 +873,10 @@ impl Gen {
             self.line("return acc");
         }
         self.line("}");
-        self.functions.push(f);
+        if !self.spawns {
+            self.functions.push(f.clone());
+        }
+        self.made.push(f);
     }
 }
 
@@ -642,16 +891,22 @@ fn program(seed: u64) -> (String, Vec<String>) {
         loops: 0,
         helpers: Vec::new(),
         functions: Vec::new(),
+        made: Vec::new(),
+        spawns: false,
+        careful: false,
     };
-    for kind in 0..4 {
-        if g.rng.chance(70) {
+    g.careful = g.rng.chance(20);
+    for kind in 0..5 {
+        // The `ensures` of kind 2 needs a fact about a remainder that the engine does
+        // not have.
+        if g.rng.chance(70) && !(g.careful && kind == 2) {
             g.helper(kind);
         }
     }
     for _ in 0..3 {
         g.function();
     }
-    let mut all: Vec<String> = g.functions.clone();
+    let mut all: Vec<String> = g.made.clone();
     all.extend(g.helpers.iter().map(|h| h.0.clone()));
     (g.out, all)
 }
@@ -710,11 +965,88 @@ fn helper_inputs(p: &Program, id: SymbolId, rng: &mut Rng) -> Vec<Value> {
         .collect()
 }
 
+/// A host that answers `random_below` from a fixed sequence, as the live host does
+/// (with its error for a limit of 0 or less), and keeps each call as a trace line.
+struct Recording {
+    rng: Rng,
+    entries: Vec<TraceEntry>,
+}
+
+impl Host for Recording {
+    fn effect(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Result<Value, String> {
+        let result = match name {
+            "random_below" => match args[0].as_int() {
+                limit if limit <= 0 => Err(format!(
+                    "`random_below` needs a limit above 0, but got {limit}"
+                )),
+                limit => Ok(Value::Int((self.rng.next() % limit as u64) as i64)),
+            },
+            other => Err(format!("the generated programs do not call `{other}`")),
+        };
+        self.entries.push(TraceEntry {
+            task: task.clone(),
+            effect: name.to_string(),
+            args: args.to_vec(),
+            result: result.clone(),
+            channel: None,
+        });
+        result
+    }
+}
+
+/// The trace of a run with its results changed: a call the live run refused gets a
+/// result, and a result becomes another number, in the range the live host gives or
+/// far outside it.
+fn edited(entries: &[TraceEntry], rng: &mut Rng) -> Trace {
+    let entries = entries
+        .iter()
+        .map(|e| {
+            let limit = e.args.first().map_or(1, Value::as_int);
+            let result = match (&e.result, rng.below(6)) {
+                (Err(_), _) => 0,
+                (Ok(v), 0) => v.as_int(),
+                (Ok(_), 1) => 0,
+                (Ok(_), 2) => limit.saturating_sub(1),
+                (Ok(_), 3) => -1,
+                (Ok(_), 4) => i64::MAX,
+                (Ok(_), _) => limit,
+            };
+            TraceEntry {
+                result: Ok(Value::Int(result)),
+                ..e.clone()
+            }
+        })
+        .collect();
+    Trace {
+        entry: String::new(),
+        program: String::new(),
+        entries,
+        returned: None,
+        waiting: false,
+    }
+}
+
+fn limits() -> Limits {
+    Limits {
+        max_steps: Some(STEPS),
+        native: Native::Off,
+        tasks: 1,
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Totals {
     programs: usize,
     runs: usize,
     stops: usize,
+    /// Replays of a trace with changed results, and how many of them stopped.
+    replays: usize,
+    replay_stops: usize,
+    /// Programs whose every site is proved, their runs, and the runs of those that
+    /// stopped (each for a reason that is not of an analysed kind, or the test fails).
+    clean: usize,
+    clean_runs: usize,
+    clean_stops: usize,
     by_kind: std::collections::BTreeMap<&'static str, Counts>,
     all: Counts,
 }
@@ -729,6 +1061,12 @@ pub(super) fn fuzz(first: u64, count: u64, runs: usize) -> Result<Totals, String
         let p = Program::new(&src);
         totals.programs += 1;
         let mut rng = Rng(seed ^ 0xfeed_f00d);
+        let clean = names.iter().all(|name| {
+            p.sites_of(name)
+                .iter()
+                .all(|s| s.verdict == Verdict::Proved)
+        });
+        totals.clean += usize::from(clean);
         for name in &names {
             let id = p.id(name);
             for site in p.sites(id) {
@@ -746,17 +1084,55 @@ pub(super) fn fuzz(first: u64, count: u64, runs: usize) -> Result<Totals, String
                     helper_inputs(&p, id, &mut rng)
                 };
                 totals.runs += 1;
+                totals.clean_runs += usize::from(clean);
                 let shown = format!("{args:?}");
-                match p.run(id, args, STEPS) {
-                    Ok(_) => {}
-                    Err(trap) => {
-                        totals.stops += 1;
-                        let judged = p.judge(&trap);
-                        if judged != Judged::Fine {
-                            return Err(format!(
-                                "seed {seed}, function {name}, inputs {shown}: {judged:?}\n{src}"
-                            ));
-                        }
+                let mut host = Recording {
+                    rng: Rng(rng.next()),
+                    entries: Vec::new(),
+                };
+                if let Err(trap) = vm::run(&p.ws, id, args.clone(), &mut host, limits()) {
+                    totals.stops += 1;
+                    totals.clean_stops += usize::from(clean);
+                    // With every site proved, a run stops only because the inputs
+                    // the test gave fail the `requires` of the function it ran, or
+                    // for an error of a kind that is not analysed (the step limit).
+                    let own_requires =
+                        kind_of(&trap.message) == Some(Kind::Requires) && trap.frames.len() == 1;
+                    if clean && kind_of(&trap.message).is_some() && !own_requires {
+                        return Err(format!(
+                            "seed {seed}, function {name}, inputs {shown}: every site is proved, and the run stopped: {}\n{src}",
+                            trap.message
+                        ));
+                    }
+                    let judged = p.judge(&trap);
+                    if judged != Judged::Fine {
+                        return Err(format!(
+                            "seed {seed}, function {name}, inputs {shown}: {judged:?}\n{src}"
+                        ));
+                    }
+                }
+                if host.entries.is_empty() {
+                    continue;
+                }
+                totals.replays += 1;
+                let trace = edited(&host.entries, &mut rng);
+                let lines = format!("{:?}", trace.entries);
+                let mut replay = ReplayHost::new(Vec::new(), trace);
+                if let Err(trap) = vm::run(&p.ws, id, args, &mut replay, limits()) {
+                    totals.replay_stops += 1;
+                    let own_requires =
+                        kind_of(&trap.message) == Some(Kind::Requires) && trap.frames.len() == 1;
+                    if clean && kind_of(&trap.message).is_some() && !own_requires {
+                        return Err(format!(
+                            "seed {seed}, function {name}, inputs {shown}, a replay of {lines}: every site is proved, and the run stopped: {}\n{src}",
+                            trap.message
+                        ));
+                    }
+                    let judged = p.judge(&trap);
+                    if judged != Judged::Fine {
+                        return Err(format!(
+                            "seed {seed}, function {name}, inputs {shown}, a replay of {lines}: {judged:?}\n{src}"
+                        ));
                     }
                 }
             }
@@ -777,6 +1153,10 @@ fn report(t: &Totals) {
         t.all.open,
         t.all.fails
     );
+    println!(
+        "  {} replays of an edited trace, {} stopped; {} programs with every site proved, {} of their {} runs stopped",
+        t.replays, t.replay_stops, t.clean, t.clean_stops, t.clean_runs
+    );
     for (kind, c) in &t.by_kind {
         println!(
             "  {kind}: {} sites, {} proved, {} open, {} fail",
@@ -793,6 +1173,8 @@ fn no_generated_program_stops_at_a_proved_site() {
     // stop at, or the test shows nothing.
     assert!(t.all.proved * 100 > t.all.sites * 30, "under 30% proved");
     assert!(t.stops * 20 > t.runs, "under 5% of the runs stopped");
+    assert!(t.replays > 500, "{} replays", t.replays);
+    assert!(t.clean >= 10, "{} programs with every site proved", t.clean);
 }
 
 /// The long form: `RIFT_STOPS_FUZZ` programs, from seed `RIFT_STOPS_FUZZ_FROM`.

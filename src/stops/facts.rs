@@ -275,7 +275,8 @@ pub(crate) fn rows() -> Vec<Row> {
         // Integers.
         row("int_min", &[], Gives::Min),
         row("int_max", &[], Gives::Max),
-        row("int_abs", &[], Gives::Abs),
+        // `-a` in its body does not fit for the smallest `I64`.
+        row("int_abs", &[within(0, i64::MIN + 1, i64::MAX)], Gives::Abs),
         row("int_add_checked", &[], Gives::Checked(Op::Add)),
         row("int_sub_checked", &[], Gives::Checked(Op::Sub)),
         row("int_mul_checked", &[], Gives::Checked(Op::Mul)),
@@ -333,6 +334,43 @@ pub(crate) fn rows() -> Vec<Row> {
             Seq(Exactly(len(0, -1)), Of(0)),
         ),
         row("list_range", &[], Gives::RangeList),
+        // The list functions written in Rift. Each calls its function value.
+        row(
+            "list_map",
+            &[Check::Calls { f: 1 }],
+            Seq(Exactly(len(0, 0)), Unknown),
+        ),
+        row(
+            "list_filter",
+            &[Check::Calls { f: 1 }],
+            Seq(AtMost(len(0, 0)), Of(0)),
+        ),
+        row("list_fold", &[Check::Calls { f: 2 }], Top),
+        row("list_any", &[Check::Calls { f: 1 }], Top),
+        row("list_all", &[Check::Calls { f: 1 }], Top),
+        row("list_find", &[Check::Calls { f: 1 }], Top),
+        row(
+            "list_sort_by",
+            &[
+                Check::Calls { f: 1 },
+                Check::Unproved {
+                    why: "the reads of the two sorted halves inside `list_sort_by` are in them (the checker has not proved it)",
+                },
+            ],
+            Seq(Exactly(len(0, 0)), Of(0)),
+        ),
+        row(
+            "list_index_by",
+            &[
+                Check::Calls { f: 1 },
+                Check::Unproved {
+                    why: "`index + 1` inside `list_index_by` fits (the checker has not proved it)",
+                },
+            ],
+            SomeInt(Between(zero(0), len(0, -1))),
+        ),
+        row("list_min_by", &[Check::Calls { f: 1 }], Top),
+        row("list_max_by", &[Check::Calls { f: 1 }], Top),
         // Maps.
         row("map_empty", &[], Seq(Exactly(zero(0)), Unknown)),
         row("map_size", &[], Int(Exactly(len(0, 0)))),
@@ -492,17 +530,6 @@ pub(crate) const NO_ROW: &[&str] = &[
     "hex_of_bytes",
     "json_parse",
     "json_text",
-    // Rift code in the prelude: analysed as any function, from its body.
-    "list_map",
-    "list_filter",
-    "list_fold",
-    "list_any",
-    "list_all",
-    "list_find",
-    "list_sort_by",
-    "list_index_by",
-    "list_min_by",
-    "list_max_by",
     // Tasks and channels: their errors are kinds this plan does not analyse.
     "wait",
     "send",

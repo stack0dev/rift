@@ -878,6 +878,8 @@ ensures result >= 0
     assert_eq!(
         verdicts(&p, "by_value"),
         [
+            // `at` as a value: whoever holds it may call it with any arguments.
+            "requires at open",
             "overflow + open",
             "requires at proved",
             "requires at proved",
@@ -1300,4 +1302,215 @@ fn a_function_with_more_names_than_terms_is_decided_from_ranges() {
         }
     }
     assert!(run_all(&p, "many", inputs) > 0);
+}
+
+/// The rule of the review of plan 096: a program without an open site and without a
+/// site that fails does not stop with an error of an analysed kind, wherever the error
+/// is raised. Each test below is a way a stop got past the sites before.
+fn open_and_fails(p: &Program, name: &str) -> usize {
+    p.sites_of(name)
+        .iter()
+        .filter(|s| s.verdict != Verdict::Proved)
+        .count()
+}
+
+#[test]
+fn a_prelude_function_called_through_a_name_has_the_sites_of_a_direct_call() {
+    let src = "function k(n: I64) -> I64 {
+  return n
+}
+function t1() -> Text {
+  const cut = text_slice
+  return cut(\"abc\", k(2), k(1))
+}
+function fine() -> Text {
+  const cut = text_slice
+  return cut(\"abc\", 1, 2)
+}
+function unknown(f: fn(Text, I64, I64) -> Text) -> Text {
+  return f(\"abc\", 2, 1)
+}
+function t2() -> Text {
+  return unknown(text_slice)
+}";
+    let p = program(src);
+    // The name `text_slice` used as a value is itself an open site: the function
+    // stops on some arguments, and the value may be called with any.
+    assert_eq!(
+        verdicts(&p, "t1"),
+        ["requires text_slice open", "range text_slice open"]
+    );
+    assert_eq!(
+        verdicts(&p, "fine"),
+        ["requires text_slice open", "range text_slice proved"]
+    );
+    // A value that is not known may be a prelude function with a check: open.
+    assert_eq!(verdicts(&p, "unknown"), ["requires a function value open"]);
+    assert_eq!(verdicts(&p, "t2"), ["requires text_slice open"]);
+    assert_eq!(p.wrong(), None);
+    // With the call through the name read as a call of a function without a
+    // contract, `t1` stops where there is no site.
+    let wrong = with_mutant(80, || program(src).wrong());
+    assert!(wrong.is_some(), "{wrong:?}");
+}
+
+#[test]
+fn a_prelude_function_written_in_rift_gives_its_caller_a_site_for_each_stop_inside_it() {
+    let p = program(
+        "function k(n: I64) -> I64 {
+  return n
+}
+function t1() -> I64 {
+  return int_abs(k(-9223372036854775807 - 1))
+}
+function guarded(n: I64) -> I64 {
+  if n > -9223372036854775807 - 1 {
+    return int_abs(n)
+  }
+  return 0
+}
+function t2() -> I64 {
+  return guarded(-9223372036854775807 - 1) + guarded(-5)
+}
+function sorted(xs: List<I64>) -> List<I64> {
+  return list_sort_by<I64>(xs, fn(a: I64, b: I64) -> Bool {
+    return a < b
+  })
+}
+function found(xs: List<I64>) -> Option<I64> {
+  return list_index_by<I64>(xs, fn(x: I64) -> Bool {
+    return x > 0
+  })
+}
+function mapped(xs: List<I64>) -> I64 {
+  const ys = list_map<I64, I64>(xs, fn(x: I64) -> I64 {
+    return x % 10
+  })
+  if list_length<I64>(xs) > 0 {
+    return ys[list_length<I64>(xs) - 1]
+  }
+  return 0
+}",
+    );
+    assert_eq!(verdicts(&p, "t1")[0], "argument int_abs open");
+    assert!(
+        verdicts(&p, "guarded").contains(&"argument int_abs proved".to_string()),
+        "{:?}",
+        verdicts(&p, "guarded")
+    );
+    assert_eq!(p.wrong(), None);
+    // Every call of these two is an open site: their own code has sites the checker
+    // has not proved.
+    assert_eq!(verdicts(&p, "sorted"), ["argument list_sort_by open"]);
+    assert_eq!(verdicts(&p, "found"), ["argument list_index_by open"]);
+    // `list_map` with a function value written in place has no open site, and its
+    // result is as long as its list.
+    assert_eq!(
+        open_and_fails(&p, "mapped"),
+        0,
+        "{:?}",
+        verdicts(&p, "mapped")
+    );
+}
+
+#[test]
+fn a_function_with_a_requires_passed_as_a_value_is_an_open_site_where_it_is_passed() {
+    let src = "function third(i: I64) -> I64
+requires i >= 0
+requires i < 3
+{
+  return [1, 2, 3][i]
+}
+function plain(i: I64) -> I64 {
+  return i % 3
+}
+function apply(f: fn(I64) -> I64, x: I64) -> I64 {
+  return f(x)
+}
+function t1() -> I64 {
+  const ys = list_map<I64, I64>([0, 1, 7], third)
+  return list_length<I64>(ys)
+}
+function t2() -> I64 {
+  return apply(third, 7)
+}
+function fine() -> I64 {
+  const ys = list_map<I64, I64>([0, 1, 7], plain)
+  return list_length<I64>(ys) + apply(plain, 7)
+}";
+    let p = program(src);
+    assert_eq!(
+        verdicts(&p, "t1"),
+        ["requires list_map open", "requires third open"]
+    );
+    assert_eq!(verdicts(&p, "t2"), ["requires third open"]);
+    assert_eq!(verdicts(&p, "apply"), ["requires a function value open"]);
+    // No site but the sum, whose second part is a result nothing is known of.
+    assert_eq!(verdicts(&p, "fine"), ["overflow + open"]);
+    let condition: Vec<String> = p
+        .sites_of("t2")
+        .iter()
+        .filter_map(|s| match &s.verdict {
+            Verdict::Open(c) => Some(c.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        condition,
+        ["every call of the value passes arguments with i >= 0 && i < 3"]
+    );
+    // Both stop with the false `requires`, raised under `prelude.list_map` and under
+    // `apply`: each has a site that is not proved in the function that ran.
+    assert_eq!(p.wrong(), None);
+    assert!(p.run(p.id("t1"), Vec::new(), 10_000).is_err());
+    assert!(p.run(p.id("t2"), Vec::new(), 10_000).is_err());
+}
+
+#[test]
+fn the_site_of_a_spawned_call_is_of_the_task_and_fails_only_there() {
+    let p = program(
+        "function third(i: I64) -> I64
+requires i >= 0
+requires i < 3
+{
+  return [1, 2, 3][i]
+}
+function never_waits() -> I64 {
+  const t = spawn third(7)
+  return 1
+}
+function waits() -> I64 {
+  const t = spawn third(7)
+  return wait<I64>(t)
+}
+function goes_on(i: I64) -> I64 {
+  const t = spawn third(i)
+  return [1, 2, 3][i]
+}",
+    );
+    let sites = p.sites_of("never_waits");
+    assert_eq!(sites.len(), 2);
+    assert!(sites.iter().all(|s| s.in_task && s.kind == Kind::Requires));
+    assert_eq!(sites[1].verdict, Verdict::Fails);
+    // The run that never waits ends well; the one that waits stops at the `spawn`.
+    assert_eq!(
+        p.run(p.id("never_waits"), Vec::new(), 10_000).ok(),
+        Some(Value::Int(1))
+    );
+    let trap = p.run(p.id("waits"), Vec::new(), 10_000).unwrap_err();
+    assert_eq!(trap.message, "`requires i < 3` failed");
+    assert_eq!(p.judge(&trap), Judged::Fine);
+    // After the `spawn`, the `requires` of the call is no fact: the read is open.
+    assert_eq!(
+        verdicts(&p, "goes_on"),
+        [
+            "requires third open",
+            "requires third open",
+            "index [] open"
+        ]
+    );
+    for i in [-1, 0, 2, 3] {
+        let judged = p.check(p.id("goes_on"), vec![Value::Int(i)], 10_000);
+        assert_eq!(judged, Judged::Fine, "{i}");
+    }
 }
