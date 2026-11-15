@@ -583,8 +583,11 @@ pub const STRANDED: &str = "the entry returned while tasks waited on the network
 
 /// How long, in milliseconds, a run whose entry returned and whose tasks all wait on
 /// sockets waits for a change the system holds and has not reported before it stops
-/// (`Run::strand_unless_ready`).
-const SETTLE_MS: i32 = 10;
+/// (`Run::strand_unless_ready`). Plan 093 measured, at a machine load of 20 to 45, the
+/// end of a stream that the entry's return caused reaching its reader 30 to 230 ms
+/// later in about one run in 300 (10 readers on one thread); with 10 ms such readers were
+/// listed in 6 to 18 of 1,500 runs, with 100 ms in none of 1,500.
+const SETTLE_MS: i32 = 100;
 
 /// For a test: how long a look at the waited sockets (`Run::strand_unless_ready`) sleeps
 /// before it reads which sockets tasks wait on. 0 outside tests; read only after the entry

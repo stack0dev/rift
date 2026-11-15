@@ -529,7 +529,7 @@ ends with `main`'s error. A task whose wait the end of `main` lets go on is not 
 when the system reports the change in time: when `main`'s return drops the other end of
 a connection, the task reads the end of the stream and runs to its end. Each time no
 task runs, the run looks at the sockets the tasks wait on, and it stops when it sees no
-change for 10 ms. The system can report a change later than that, also one that
+change for 100 ms. The system can report a change later than that, also one that
 `main` made, such as a close on a loaded machine: then the task is listed. A recording
 keeps the list, and a replay lists the same tasks on any thread count. A program whose
 result must not depend on this closes its connections and waits for the tasks that read
