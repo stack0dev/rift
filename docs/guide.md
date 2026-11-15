@@ -525,10 +525,15 @@ waited on the network`, which lists each waiting task as `every task is waiting`
 (`task 1 waits on the network in `net_accept``), by task id. A server's `main` waits for
 its accept task, or accepts in `main` itself. When `main` stopped with a run-time error
 or returned `Err`, the run stops the tasks that wait on the network in the same way and
-ends with `main`'s error. A task whose wait the end of `main` lets go on is not listed:
-when `main`'s return drops the other end of a connection, the task reads the end of the
-stream and runs to its end, and the run waits up to 10 ms for such a change before it
-stops.
+ends with `main`'s error. A task whose wait the end of `main` lets go on is not listed
+when the system reports the change in time: when `main`'s return drops the other end of
+a connection, the task reads the end of the stream and runs to its end. Each time no
+task runs, the run looks at the sockets the tasks wait on, and it stops when it sees no
+change for 10 ms. The system can report a change later than that, also one that
+`main` made, such as a close on a loaded machine: then the task is listed. A recording
+keeps the list, and a replay lists the same tasks on any thread count. A program whose
+result must not depend on this closes its connections and waits for the tasks that read
+them before `main` returns.
 
 When the run stops (the step limit, a panic, a replay that diverged), every socket the
 run made is closed, and each task that waits on the network leaves at once.

@@ -146,11 +146,27 @@ pub fn watch(fd: i32, token: u64, dir: crate::net::Dir) -> Result<(), String> {
     sys::watch(p.fd, fd, token, dir)
 }
 
+/// For a test: how long the poller sleeps after the system gave it events and before it
+/// tells the sockets, so that a task the events wake is made ready late. 0, and one load
+/// of it per batch of events, outside tests.
+static PAUSE_BEFORE_READY_MS: AtomicU64 = AtomicU64::new(0);
+
+/// For a test: makes the poller sleep `ms` milliseconds before it tells the sockets of
+/// each batch of events (`PAUSE_BEFORE_READY_MS`); 0 ends it.
+#[doc(hidden)]
+pub fn pause_before_ready(ms: u64) {
+    PAUSE_BEFORE_READY_MS.store(ms, Ordering::Relaxed);
+}
+
 /// The loop of the poller thread: waits for events and tells each socket.
 fn serve(fd: i32) {
     let mut events = sys::Events::new();
     loop {
         let n = sys::wait(fd, &mut events);
+        let pause = PAUSE_BEFORE_READY_MS.load(Ordering::Relaxed);
+        if pause > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+        }
         for i in 0..n {
             let (token, dirs) = events.get(i);
             let told = std::panic::catch_unwind(|| {

@@ -1868,9 +1868,14 @@ fn a_panic_of_a_task_after_the_entry_returned_while_a_task_waits_on_the_network_
 
 /// `main` makes 100 connections to its own listener. A task accepts them and one more,
 /// and spawns a reader on the server's end of each, which tells `main` it started, then
-/// reads. `main` gets the 100 notes and then, by its argument, returns, which closes its
-/// ends, or first passes its ends to a task that holds them while it waits in
-/// `net_accept` on a second listener.
+/// reads. `main` gets one note for each connection it made and then, by its argument,
+/// returns, which closes its ends, or first passes its ends to a task that holds them
+/// while it waits in `net_accept` on a second listener.
+///
+/// A connection the system refuses (no free port, no descriptor left) gets no note: it
+/// has no reader. So `main` waits for one note per connection it made, and an accept that
+/// fails sends a note in place of its reader's. With a fixed count of 100 notes, a refused
+/// connection made `main` wait for good, and the test hang (plan 093).
 const READERS: &str = "function reader(c: Conn, up: Channel<I64>) -> Unit
 effects { net }
 {
@@ -1890,7 +1895,9 @@ effects { net }
       Ok(c) => {
         tasks = list_push<Task<Unit>>(tasks, spawn reader(c, up))
       }
-      Err(_) => {}
+      Err(_) => {
+        send<I64>(up, 0)
+      }
     }
   }
   for t in tasks {
@@ -1926,7 +1933,7 @@ effects { io, env, net }
           }
         }
       }
-      for _ in list_range(0, 100) {
+      for _ in list_range(0, list_length<Conn>(held)) {
         match receive<I64>(up) {
           Some(_) => {}
           None => {}
@@ -1956,13 +1963,12 @@ fn the_end_of_main_lists_every_task_that_waits_on_the_network_in_one_order() {
     let _s = serial();
     let ws = workspace(&[("t.rift", &program(READERS))]);
     let main = vm::find_entry(&ws, None).unwrap();
-    // Returning closes `main`'s ends, so each reader reads the end of its stream and
-    // ends: only the acceptor waits. Kept by a task, the readers wait too: the acceptor
-    // is task 1, the readers 1.1 to 1.100, and the keeper task 2.
+    // The acceptor is task 1, the readers 1.1 to 1.100, and the keeper task 2.
+    let readers: Vec<String> = (1..=100).map(|k| format!("1.{k}")).collect();
     let mut kept = vec!["1".to_string()];
-    kept.extend((1..=100).map(|k| format!("1.{k}")));
+    kept.extend(readers.iter().cloned());
     kept.push("2".to_string());
-    for (how, expected) in [("return", vec!["1".to_string()]), ("keep", kept)] {
+    for how in ["return", "keep"] {
         for mode in MODES {
             for tasks in TASKS {
                 let what = format!("{how}, {mode:?} on {tasks}");
@@ -1974,7 +1980,20 @@ fn the_end_of_main_lists_every_task_that_waits_on_the_network_in_one_order() {
                     assert_eq!(trap.message, rift::tasks::STRANDED, "{what}");
                     let waiting: Vec<String> =
                         trap.waiting.iter().map(|w| w.task.to_string()).collect();
-                    assert_eq!(waiting, expected, "{what}");
+                    let ordered = trap.waiting.windows(2).all(|w| w[0].task < w[1].task);
+                    assert!(ordered, "{what}: {waiting:?}");
+                    if how == "keep" {
+                        // Kept by a task, the readers' streams stay open: every task waits.
+                        assert_eq!(waiting, kept, "{what}");
+                    } else {
+                        // Returning closes `main`'s ends, and the system reports each end
+                        // of stream to its reader a moment later: a reader whose end the
+                        // system had not reported when the run stopped is listed too
+                        // (`Run::strand_unless_ready`). The acceptor always waits.
+                        assert_eq!(waiting.first().map(String::as_str), Some("1"), "{what}");
+                        let rest = waiting[1..].iter().all(|t| readers.contains(t));
+                        assert!(rest, "{what}: {waiting:?}");
+                    }
                     descriptors_back(before, &what);
                     for on in TASKS {
                         let mut out = Vec::new();
@@ -1989,10 +2008,115 @@ fn the_end_of_main_lists_every_task_that_waits_on_the_network_in_one_order() {
                             .iter()
                             .map(|w| w.task.to_string())
                             .collect();
-                        assert_eq!(listed, expected, "{what}, replayed on {on}");
+                        // The trace fixes the list.
+                        assert_eq!(listed, waiting, "{what}, replayed on {on}");
                     }
                 }
             }
+        }
+    }
+}
+
+/// Plan 093: after the entry returned, the run found only socket waiters left and looked
+/// at the sockets they wait on; meanwhile the poller woke the readers, whose streams
+/// `main`'s return had ended, and put them on a queue. The look saw only the acceptor
+/// waiting, found nothing ready, and stopped the run, so the readers on the queue left
+/// through their stop path and were listed. Here the poller tells its events 20 ms late
+/// and each look sleeps 60 ms before it reads the waited sockets, so the readers are
+/// made ready during the look.
+#[test]
+fn a_task_made_ready_while_the_run_looks_at_the_waited_sockets_is_not_listed() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(&READERS.replace("100", "10")))]);
+    struct Pauses;
+    impl Drop for Pauses {
+        fn drop(&mut self) {
+            rift::poller::pause_before_ready(0);
+            rift::tasks::pause_before_look(0);
+        }
+    }
+    rift::poller::pause_before_ready(20);
+    rift::tasks::pause_before_look(60);
+    let _pauses = Pauses;
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            for _ in 0..3 {
+                let (out, r, _) = record_args(&ws, mode, tasks, &["return"]);
+                assert_eq!(out, "connected 10\n", "{what}");
+                let trap = r.expect_err("the run stops");
+                assert_eq!(trap.message, rift::tasks::STRANDED, "{what}");
+                let waiting: Vec<String> =
+                    trap.waiting.iter().map(|w| w.task.to_string()).collect();
+                assert_eq!(waiting, ["1"], "{what}");
+            }
+        }
+    }
+}
+
+/// Lowers the process's limit of open descriptors until it is dropped.
+struct DescriptorLimit(libc::rlimit);
+
+impl DescriptorLimit {
+    fn set(most: usize) -> DescriptorLimit {
+        // SAFETY: `rlimit` is two integers, which `getrlimit` writes.
+        let mut was: libc::rlimit = unsafe { std::mem::zeroed() };
+        // SAFETY: `was` is a valid place for `getrlimit` to write.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut was) }, 0);
+        let now = libc::rlimit {
+            rlim_cur: most as libc::rlim_t,
+            rlim_max: was.rlim_max,
+        };
+        // SAFETY: `now` is a valid limit to read.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &now) }, 0);
+        DescriptorLimit(was)
+    }
+}
+
+impl Drop for DescriptorLimit {
+    fn drop(&mut self) {
+        // SAFETY: the limit read in `set` is a valid limit to read.
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &self.0) };
+    }
+}
+
+/// Plan 093: the test above hung, with every thread of the pool asleep, when the system
+/// refused some of `main`'s connections (repeated runs of the test had used every
+/// ephemeral port, each held 30 seconds after its close). Each refused connection had no
+/// reader, and `main` waited for 100 notes. Here the process has descriptors for about
+/// 30 connections, so the system refuses the rest, and the run must end.
+#[test]
+fn the_program_of_the_end_of_main_ends_when_the_system_refuses_connections() {
+    let _s = serial();
+    for mode in MODES {
+        for tasks in TASKS {
+            let what = format!("{mode:?} on {tasks}");
+            let (sent, got) = mpsc::channel();
+            let (limited, go) = mpsc::channel();
+            std::thread::spawn(move || {
+                let ws = workspace(&[("t.rift", &program(READERS))]);
+                let main = vm::find_entry(&ws, None).unwrap();
+                let _ = sent.send(None);
+                let _ = go.recv();
+                let mut out = Vec::new();
+                let mut host = LiveHost::new(&mut out, false).with_args(vec!["return".into()]);
+                let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+                drop(host);
+                let message = r.err().map(|t| t.message);
+                let _ = sent.send(Some((String::from_utf8(out).unwrap(), message)));
+            });
+            // The workspace is built before the limit is lowered.
+            assert!(got.recv().unwrap().is_none());
+            let before = descriptors();
+            let limit = DescriptorLimit::set(before + 64);
+            limited.send(()).unwrap();
+            let ended = got.recv_timeout(Duration::from_secs(60));
+            drop(limit);
+            let ended = ended.ok().flatten();
+            let (out, message) = ended.unwrap_or_else(|| panic!("{what}: the run did not end"));
+            assert!(out.contains("Too many open files"), "{what}: {out}");
+            assert!(message.is_some(), "{what}: {out}");
+            descriptors_back(before, &what);
         }
     }
 }
@@ -2292,8 +2416,10 @@ fn a_connection_in_a_cycle_of_values_is_closed_when_the_run_ends_in_any_way() {
 /// with `RIFT_STRESS_READERS` readers (100 in the test), `RIFT_STRESS_RUNS` times in one
 /// row (`RIFT_STRESS_MODE`: `off`, `tir`, or `typed`; `RIFT_STRESS_TASKS` threads;
 /// `RIFT_STRESS_RECORD` 1 for a recording host; `RIFT_STRESS_CASE` `return` or `keep`).
-/// It prints one line with the runs, the wrong lists, the runs in which a connection
-/// could not be made, and the hangs.
+/// It prints one line with the runs, the wrong lists (a list the rule of
+/// `Run::strand_unless_ready` does not allow), the late ones (allowed, but with readers
+/// whose end of stream the system had not reported when the run stopped), the runs in
+/// which a connection could not be made, and the hangs.
 ///
 /// A run longer than `RIFT_STRESS_BOUND_S` seconds is a hang: the process samples itself
 /// into the directory `RIFT_STRESS_OUT` and exits with status 3. A run whose program
@@ -2310,6 +2436,7 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
     static AT: AtomicU64 = AtomicU64::new(0);
     static SINCE: AtomicU64 = AtomicU64::new(0);
     static WRONG: AtomicU64 = AtomicU64::new(0);
+    static LATE: AtomicU64 = AtomicU64::new(0);
     static PRINTED: Mutex<Vec<u8>> = Mutex::new(Vec::new());
     /// The output of the run, which the watch reads when a run hangs.
     struct Printed;
@@ -2353,6 +2480,7 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
         other => panic!("no case `{other}`"),
     };
     let connected = format!("connected {readers}\n");
+    let reader_ids: Vec<String> = (1..=readers).map(|k| format!("1.{k}")).collect();
     enough_descriptors();
     rift::poller::start().unwrap();
     let source = READERS.replace("100", &readers.to_string());
@@ -2370,17 +2498,20 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
             }
             let at = AT.load(Ordering::SeqCst);
             let wrong = WRONG.load(Ordering::SeqCst);
+            let late = LATE.load(Ordering::SeqCst);
             let printed = String::from_utf8_lossy(&PRINTED.lock().unwrap()).to_string();
             if printed.contains("cannot connect") {
                 let first = printed.lines().find(|l| l.contains("cannot connect"));
-                println!("stress: {watched}: runs {at} wrong {wrong} failed 1 hangs 0");
+                println!("stress: {watched}: runs {at} wrong {wrong} late {late} failed 1 hangs 0");
                 println!("stress: {watched}: run {at} could not connect: {first:?}");
             } else {
                 let file = format!("{dir}/hang-{}-{at}.txt", watched.replace([' ', '='], "-"));
                 let _ = std::process::Command::new("sample")
                     .args([&std::process::id().to_string(), "1", "-file", &file])
                     .output();
-                println!("stress: {watched}: runs {at} wrong {wrong} failed 0 hangs 1 {file}");
+                println!(
+                    "stress: {watched}: runs {at} wrong {wrong} late {late} failed 0 hangs 1 {file}"
+                );
             }
             let _ = std::io::stdout().flush();
             std::process::exit(3);
@@ -2412,14 +2543,33 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
         let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
         drop(host);
         let out = String::from_utf8(PRINTED.lock().unwrap().clone()).unwrap();
-        let listed: Vec<String> = match &r {
-            Err(t) if t.message == rift::tasks::STRANDED => {
-                t.waiting.iter().map(|w| w.task.to_string()).collect()
-            }
-            _ => vec![format!("{:?}", r.as_ref().map_err(|t| &t.message))],
+        let (listed, ordered) = match &r {
+            Err(t) if t.message == rift::tasks::STRANDED => (
+                t.waiting.iter().map(|w| w.task.to_string()).collect(),
+                t.waiting.windows(2).all(|w| w[0].task < w[1].task),
+            ),
+            _ => (
+                vec![format!("{:?}", r.as_ref().map_err(|t| &t.message))],
+                false,
+            ),
         };
-        if out != connected || listed != expected {
+        // The rule of `Run::strand_unless_ready`: after `return`, the acceptor and, in the
+        // order of task ids, the readers whose end of stream the system had not reported.
+        let by_rule = match case.as_str() {
+            "return" => {
+                listed.first().map(String::as_str) == Some("1")
+                    && listed[1..].iter().all(|t| reader_ids.contains(t))
+                    && ordered
+            }
+            _ => listed == expected,
+        };
+        let exact = listed == expected;
+        if out != connected || !by_rule {
             WRONG.fetch_add(1, Ordering::SeqCst);
+        } else if !exact {
+            LATE.fetch_add(1, Ordering::SeqCst);
+        }
+        if out != connected || !exact {
             let shown = match listed.len() {
                 0..=4 => listed.join(" "),
                 n => format!("{} {} ... {} ({n})", listed[0], listed[1], listed[n - 1]),
@@ -2428,5 +2578,6 @@ fn stress_the_end_of_the_entry_while_tasks_wait_on_the_network() {
         }
     }
     let wrong = WRONG.load(Ordering::SeqCst);
-    println!("stress: {row}: runs {runs} wrong {wrong} failed 0 hangs 0");
+    let late = LATE.load(Ordering::SeqCst);
+    println!("stress: {row}: runs {runs} wrong {wrong} late {late} failed 0 hangs 0");
 }

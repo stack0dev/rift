@@ -586,6 +586,18 @@ pub const STRANDED: &str = "the entry returned while tasks waited on the network
 /// (`Run::strand_unless_ready`).
 const SETTLE_MS: i32 = 10;
 
+/// For a test: how long a look at the waited sockets (`Run::strand_unless_ready`) sleeps
+/// before it reads which sockets tasks wait on. 0 outside tests; read only after the entry
+/// returned, when nothing but socket waiters is left.
+static PAUSE_BEFORE_LOOK_MS: AtomicU64 = AtomicU64::new(0);
+
+/// For a test: makes each look at the waited sockets sleep `ms` milliseconds first
+/// (`PAUSE_BEFORE_LOOK_MS`); 0 ends it.
+#[doc(hidden)]
+pub fn pause_before_look(ms: u64) {
+    PAUSE_BEFORE_LOOK_MS.store(ms, Ordering::Relaxed);
+}
+
 /// The error of a replay whose trace ended while tasks waited on the network and the entry
 /// had not returned: the recorded run was ended from outside there, as by Ctrl-C.
 pub const TRACE_ENDED: &str = "the trace ended while tasks waited on the network";
@@ -2108,16 +2120,36 @@ impl<'h> Run<'h> {
     }
 
     /// `strand`, unless a task that waits on a socket can go on already, or within
-    /// `SETTLE`: the system may hold a change the poller has not reported, such as the end
-    /// of a stream whose other end the entry closed as it returned, which reaches the
+    /// `SETTLE_MS`: the system may hold a change the poller has not reported, such as the
+    /// end of a stream whose other end the entry closed as it returned, which reaches the
     /// other end of a loopback connection a moment later. Each such task is woken, and
     /// the run goes on; it strands when the last of them waits again with nothing ready.
+    ///
+    /// The rule for the list of a live run (plan 093). Each time no task runs after the
+    /// entry returned, the run looks at the descriptors the waiting tasks wait for, for up
+    /// to `SETTLE_MS`. A look that finds one ready wakes its task, and the next look has
+    /// the whole window again; a look that finds none stops the run and lists every task
+    /// that still waits, unless a task was made ready during the look (it counts in
+    /// `running` again, read under the pool's lock as `only_sockets` reads it: before plan
+    /// 093 such a task was stopped from the queue and listed). So a task is not listed when the system reports its event within
+    /// `SETTLE_MS` of the last look that found one, and the run waits at most `SETTLE_MS`
+    /// after the last change it saw. No window makes the list exact: the system delivers
+    /// the end of a stream through its own threads, and on a loaded machine it may report
+    /// one later than the window, even one this process caused before the entry
+    /// returned. Such a task is listed with the others, in the order of task ids. A
+    /// recording fixes the list: a listed
+    /// task's call has no line in the trace, so a replay lists the same tasks on any
+    /// thread count.
     ///
     /// A descriptor is read here without the socket's lock, after the task that waits on
     /// it may have been woken and closed it: `poll` of a number the system gave to a new
     /// file only wakes a task that finds its socket closed, or tries again.
     #[cold]
     fn strand_unless_ready(&self) {
+        let pause = PAUSE_BEFORE_LOOK_MS.load(Ordering::Relaxed);
+        if pause > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(pause));
+        }
         let made: Vec<Socket> = (lock(&self.sockets_made).0.iter())
             .filter_map(WeakSocket::upgrade)
             .collect();
@@ -2141,7 +2173,13 @@ impl<'h> Run<'h> {
                 return;
             }
         }
-        self.strand();
+        // A task made ready since `only_sockets` was read (by the poller, or by a task
+        // that closed a socket or gave up a turn) is no longer in the sockets read above:
+        // it counts in `running` again, and the run goes on. Its thread looks again when
+        // it stops running.
+        if self.only_sockets(&lock(&self.pool)) {
+            self.strand();
+        }
     }
 
     /// Puts the stack runs a channel operation woke on the queue of thread `at`.

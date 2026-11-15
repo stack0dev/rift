@@ -18,9 +18,10 @@
 # build now).
 # `--short` runs the short form for `scripts/verify.sh` (under a minute): typed and
 # off, 8 threads, recording, 10 readers, 150 runs each, under 4 busy processes.
-# Prints one line per row: mode, threads, recording, case, readers, runs, wrong lists,
-# failed connections, hangs, and the load. Exits 1 when a row had a hang, a wrong list,
-# or a failed connection.
+# Prints one line per row: mode, threads, recording, case, readers, runs, wrong lists
+# (not allowed by the rule of `Run::strand_unless_ready`), late lists (allowed: readers
+# whose end of stream the system had not reported yet), failed connections, hangs, and
+# the load. Exits 1 when a row had a hang, a wrong list, or a failed connection.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -77,6 +78,7 @@ for case in $CASES; do
             for record in $RECORD; do
                 done_runs=0
                 wrong=0
+                late=0
                 fails=0
                 hangs=0
                 while [ "$done_runs" -lt "$RUNS" ]; do
@@ -98,6 +100,7 @@ for case in $CASES; do
                     fi
                     r=$(echo "$summary" | sed 's/.*: runs \([0-9]*\) .*/\1/')
                     w=$(echo "$summary" | sed 's/.* wrong \([0-9]*\) .*/\1/')
+                    l=$(echo "$summary" | sed 's/.* late \([0-9]*\) .*/\1/')
                     f=$(echo "$summary" | sed 's/.* failed \([0-9]*\) .*/\1/')
                     h=$(echo "$summary" | sed 's/.* hangs \([0-9]*\).*/\1/')
                     if [ "$h" -gt 0 ]; then
@@ -106,13 +109,14 @@ for case in $CASES; do
                     # The run that hung or could not connect counts as a run.
                     done_runs=$((done_runs + r + h + f))
                     wrong=$((wrong + w))
+                    late=$((late + l))
                     fails=$((fails + f))
                     hangs=$((hangs + h))
                 done
                 load=$(uptime | sed 's/.*load averages*: *//')
-                printf '%-6s %2s threads  record=%s  %-6s  readers %3d  runs %5d  wrong %4d  failed %3d  hangs %3d  load %s\n' \
+                printf '%-6s %2s threads  record=%s  %-6s  readers %3d  runs %5d  wrong %4d  late %4d  failed %3d  hangs %3d  load %s\n' \
                     "$mode" "$tasks" "$record" "$case" "$READERS" "$done_runs" "$wrong" \
-                    "$fails" "$hangs" "$load"
+                    "$late" "$fails" "$hangs" "$load"
                 if [ "$wrong" -gt 0 ] || [ "$hangs" -gt 0 ] || [ "$fails" -gt 0 ]; then
                     failed=1
                 fi
