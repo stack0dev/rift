@@ -538,6 +538,12 @@ pub struct StackRun {
     /// the channel it was parked in for that (`RunPtr::note_timed_out`), and read and
     /// cleared by its task once resumed (`Leave::take_timed_out`).
     timed_out: bool,
+    /// The timer of the wait it is suspended in, when that wait has a time limit: set by
+    /// its task before it is suspended and cleared by it once resumed (`Leave::set_timer`),
+    /// and read by the thread that parks it (`Run::park`) and, while it is parked, under
+    /// the lock it is parked under (`waits_with`). Kept here and not in `Wait`, so a wait
+    /// without a time limit writes and reads what it did before there were timers.
+    timer: Option<TimerId>,
     /// Its index in `Pool::live`, from its start until it finishes.
     live_at: Option<usize>,
     /// The thread of the pool that runs it, or ran it last (`Run::resume`): the queue
@@ -570,9 +576,6 @@ enum Wait {
         chan: Channel,
         kind: Kind,
         turn: Turn,
-        /// The timer of a `receive_within`: the stack run counts in `Run::running` as
-        /// `SOCKET` then (`Here::receive_within`).
-        timer: Option<TimerId>,
     },
     /// A slow effect to end: the stack run is in the flight (`Flight::park`).
     Effect(Arc<Flight>),
@@ -585,8 +588,6 @@ enum Wait {
         socket: Socket,
         dir: Dir,
         waiting: SocketWait,
-        /// The timer of a wait with a time limit.
-        timer: Option<TimerId>,
     },
     /// Nothing: the task gave up its thread (`sleep_ms` of 0 or less), and its stack run
     /// goes to the end of the thread's queue at once (`Run::park`).
@@ -886,8 +887,7 @@ impl RunPtr {
 /// it: the stack run is parked there, and what it waits for does not change meanwhile.
 pub(crate) unsafe fn waits_with(node: *mut WaitNode, timer: TimerId) -> bool {
     // SAFETY: as the caller guarantees; the node is the first field of its stack run.
-    let waits = unsafe { (*node.cast::<StackRun>()).waits.as_ref() };
-    matches!(waits, Some(Wait::Channel { timer: Some(t), .. }) if *t == timer)
+    unsafe { (*node.cast::<StackRun>()).timer == Some(timer) }
 }
 
 /// Wakes the stack run of `node`, which waited in a `receive_within` whose time ended:
@@ -959,6 +959,7 @@ impl StackRun {
             back: 0,
             waits: None,
             timed_out: false,
+            timer: None,
             live_at: None,
             thread: 0,
             handoff: None,
@@ -992,6 +993,7 @@ impl StackRun {
             back: 0,
             waits: None,
             timed_out: false,
+            timer: None,
             live_at: None,
             thread: 0,
             handoff: None,
@@ -1064,6 +1066,13 @@ impl Leave {
     fn take_timed_out(self) -> bool {
         // SAFETY: the task that runs on the stack run holds it.
         unsafe { std::mem::take(&mut (*self.0.as_ptr()).timed_out) }
+    }
+
+    /// Sets the timer of the wait this stack run is about to be suspended in, or clears
+    /// it after the wait (`StackRun::timer`).
+    fn set_timer(self, timer: Option<TimerId>) {
+        // SAFETY: the task that runs on the stack run holds it.
+        unsafe { (*self.0.as_ptr()).timer = timer };
     }
 
     /// Whether a thread resumed this stack run: false only for a home run that never
@@ -2087,9 +2096,8 @@ impl<'h> Run<'h> {
                 ref chan,
                 kind,
                 turn,
-                timer,
             } => unsafe {
-                match timer {
+                match (*r).timer {
                     None => chan.park(r.cast(), kind, turn),
                     Some(timer) => chan.park_timed(r.cast(), timer),
                 }
@@ -2110,14 +2118,16 @@ impl<'h> Run<'h> {
                 socket,
                 dir,
                 waiting,
-                timer,
             } => {
                 let parked = net::Parked {
                     run,
                     at: me,
                     owner: net::RunRef::of(self),
                 };
-                if let Err(p) = socket.clone().park(*dir, *waiting, parked, *timer) {
+                // SAFETY: as for `waits` above: the suspended stack run's timer does not
+                // change while this thread holds it.
+                let timer = unsafe { (*r).timer };
+                if let Err(p) = socket.clone().park(*dir, *waiting, parked, timer) {
                     // The socket waiter's count goes to the queue.
                     self.deliver_socket(p.at, p.run);
                 }
@@ -3357,11 +3367,12 @@ impl Here<'_, '_> {
                 chan: c.clone(),
                 kind: Kind::Receive,
                 turn: Turn::Any,
-                timer: Some(timer),
             };
+            leave.set_timer(Some(timer));
             // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
             // comment in `Leave::suspend` for what is live across the switch.
             let suspended = unsafe { self.suspend(leave, wait) };
+            leave.set_timer(None);
             if suspended.is_err() {
                 self.run.running.fetch_sub(SOCKET, Ordering::AcqRel);
                 poller::cancel(timer);
@@ -3803,8 +3814,10 @@ impl Here<'_, '_> {
             socket: socket.clone(),
             dir,
             waiting,
-            timer,
         };
+        if timer.is_some() {
+            leave.set_timer(timer);
+        }
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
         // comment in `Leave::suspend` for what is live across the switch.
         unsafe { self.suspend_with(leave, wait, scheduler) };
@@ -3812,6 +3825,7 @@ impl Here<'_, '_> {
         let timed_out = match timer {
             None => false,
             Some(id) => {
+                leave.set_timer(None);
                 self.run.timed.fetch_sub(1, Ordering::SeqCst);
                 // Another event woke the task: its timer goes out of the table.
                 poller::cancel(id);
@@ -4145,7 +4159,6 @@ impl Effects for Here<'_, '_> {
                 chan: c.clone(),
                 kind: op.kind(),
                 turn,
-                timer: None,
             };
             // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
             // comment in `Leave::suspend` for what is live across the switch.
