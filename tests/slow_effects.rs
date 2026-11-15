@@ -723,7 +723,7 @@ fn a_panic_while_a_process_of_thirty_seconds_runs_reaches_the_caller_at_once_and
 }
 
 /// `main` spawns a task that loops past any step limit, then runs a shell that writes its
-/// process id to `pid` and becomes `sleep 20`. On one thread the job is queued while
+/// process id to `pid` and becomes `sleep 120`. On one thread the job is queued while
 /// `main` waits in the process: a waiting effect leaves the thread when other work exists,
 /// so the job runs and meets the step limit, which ends the run.
 fn spawn_then_wait(pid: &str) -> String {
@@ -742,7 +742,7 @@ function main() -> Unit
 effects {{ io, process }}
 {{
   const t = spawn spin(100000000000)
-  match process_run(\"sh\", [\"-c\", \"echo $$ > {pid}.part && mv {pid}.part {pid} && exec sleep 20\"]) {{
+  match process_run(\"sh\", [\"-c\", \"echo $$ > {pid}.part && mv {pid}.part {pid} && exec sleep 120\"]) {{
     Ok(o) => {{
       print(\"slept \" + text_of_int(o.status))
     }}
@@ -772,7 +772,9 @@ fn a_task_spawned_before_the_entry_waits_in_a_process_runs_meanwhile_and_its_ste
             let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(5_000_000), tasks);
             assert!(by_step_limit(&o), "{what}: {:?}", o.result);
             let took = start.elapsed();
-            assert!(took < Duration::from_secs(5), "{what}: {took:?}");
+            // Half the time the process sleeps: the run did not wait for it. Counting the
+            // steps took up to 9 seconds at a machine load of 40 (plan 093).
+            assert!(took < Duration::from_secs(60), "{what}: {took:?}");
             // The shell may not have written its id when the run stopped; one that did is
             // gone.
             if pid.exists() {
@@ -811,9 +813,11 @@ fn rift_run_of_a_task_spawned_before_a_process_stops_at_once_and_no_thread_panic
                 "{what}: {stderr}"
             );
             assert!(!stderr.contains("panicked"), "{what}: {stderr}");
-            // The interpreters take most of it to count the steps, ten times more in a
-            // build for ThreadSanitizer.
-            assert!(took < Duration::from_secs(5), "{what}: {took:?}");
+            // Half the time the process sleeps: the run did not wait for it. The
+            // interpreters take most of it to count the steps, up to 9 seconds in a debug
+            // build at a machine load of 40 (plan 093), ten times more in a build for
+            // ThreadSanitizer.
+            assert!(took < Duration::from_secs(60), "{what}: {took:?}");
             if pid.exists() {
                 gone(&pid, &what);
             }

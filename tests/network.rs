@@ -187,6 +187,32 @@ fn descriptors_back(before: usize, what: &str) {
     assert_eq!(descriptors(), before, "{what}: descriptors left");
 }
 
+/// Connects the test's side to a Rift program that waits for it in `net_accept`.
+///
+/// Plan 093: a client that gave up when the system refused its connection (no free port:
+/// the machine's 16,384 ephemeral ports are each held 30 seconds after a close, and the
+/// tests of this file and of other processes make thousands; or no descriptor left) left
+/// the program in `net_accept` for good, and the test's `thread::scope` waited for it
+/// for hours. So a refused connection is tried again until a port is free, which takes
+/// at most the 30 seconds of `TIME_WAIT`. Past 120 seconds, or on any other error, the
+/// process exits with the error: the program could never end, and a panic here would
+/// leave the scope waiting for it.
+fn connect(address: &str) -> TcpStream {
+    let start = Instant::now();
+    loop {
+        let e = match TcpStream::connect(address) {
+            Ok(c) => return c,
+            Err(e) => e,
+        };
+        let refused = matches!(e.raw_os_error(), Some(libc::EADDRNOTAVAIL | libc::EMFILE));
+        if !refused || start.elapsed() > Duration::from_secs(120) {
+            eprintln!("cannot connect to {address}: {e}; the program waits in net_accept");
+            std::process::exit(101);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Output that sends each line it gets, as it gets it, and keeps all of it.
 #[derive(Clone)]
 struct Lines {
@@ -535,8 +561,8 @@ fn a_client_that_sends_a_megabyte_in_pieces_with_pauses_and_reads_slowly_gets_ev
                     let mut host = LiveHost::new(out.clone(), false);
                     vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
                 });
-                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
-                let conn = TcpStream::connect(&address).unwrap();
+                let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
+                let conn = connect(&address);
                 let mut reader = conn.try_clone().unwrap();
                 let back = s.spawn(move || {
                     // Reads slowly: small reads, with a pause after each 64 KB.
@@ -688,11 +714,11 @@ fn two_thousand_idle_connections_cost_no_thread_while_one_more_is_served() {
                     let mut host = LiveHost::new(out.clone(), false);
                     vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
                 });
-                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
                 let idle: Vec<TcpStream> = (0..2000)
-                    .map(|_| reset_on_close(TcpStream::connect(&address).unwrap()))
+                    .map(|_| reset_on_close(connect(&address)))
                     .collect();
-                let mut busy = TcpStream::connect(&address).unwrap();
+                let mut busy = connect(&address);
                 for _ in 0..10 {
                     busy.write_all(b"ping").unwrap();
                     let mut pong = [0u8; 4];
@@ -742,13 +768,10 @@ effects { io, env, net }
           print(\"read failed: \" + e)
         }
       }
-      var k = 0
       var failed = false
-      while k < 1000 && !failed {
+      while !failed {
         match net_write(c, bytes_of_text(\"after the end\")) {
-          Ok(_) => {
-            k = k + 1
-          }
+          Ok(_) => {}
           Err(e) => {
             print(\"write failed\")
             failed = true
@@ -790,10 +813,26 @@ fn when_the_other_side_closes_a_read_gives_the_end_and_a_write_fails_with_no_sig
                 let (c, _) = listener.accept().unwrap();
                 drop(c);
             });
-            let mut out = Vec::new();
-            let mut host = LiveHost::new(&mut out, false).with_args(vec![address]);
-            let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
-            drop(host);
+            let (ended, end) = mpsc::channel();
+            let (out, r) = std::thread::scope(|s| {
+                let run = s.spawn(|| {
+                    let mut out = Vec::new();
+                    let mut host = LiveHost::new(&mut out, false).with_args(vec![address]);
+                    let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
+                    drop(host);
+                    let _ = ended.send(());
+                    (out, r)
+                });
+                // The program writes until a write fails, which happens once the reset
+                // that the peer's system sends for the first write arrives: on a loaded
+                // machine after more than 1,000 writes (plan 093). A program whose
+                // writes never fail would never end.
+                if end.recv_timeout(Duration::from_secs(120)).is_err() {
+                    eprintln!("{what}: no write failed in 120 seconds");
+                    std::process::exit(101);
+                }
+                run.join().unwrap()
+            });
             peer.join().unwrap();
             assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
             assert_eq!(
@@ -993,8 +1032,8 @@ fn a_connection_that_no_value_refers_to_is_closed_and_no_descriptor_is_left() {
                     let mut host = LiveHost::new(out.clone(), false);
                     vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
                 });
-                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
-                let mut c = TcpStream::connect(&address).unwrap();
+                let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
+                let mut c = connect(&address);
                 let mut got = Vec::new();
                 // The end of the stream comes when the server dropped the connection.
                 c.read_to_end(&mut got).unwrap();
@@ -1102,7 +1141,10 @@ fn the_step_limit_while_a_hundred_tasks_wait_in_reads_and_one_in_accept_ends_the
             let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(20_000_000), tasks);
             assert!(by_step_limit(&o), "{what}: {:?}", o.result);
             let took = start.elapsed();
-            assert!(took < Duration::from_secs(10), "{what}: {took:?}");
+            // The tasks would wait on the network for good: any bound shows that the stop
+            // did not wait for them. Counting 20 million steps took 22 seconds in `off`
+            // under ThreadSanitizer, and so long without the network too (plan 093).
+            assert!(took < Duration::from_secs(60), "{what}: {took:?}");
             descriptors_back(before, &what);
             no_thread_left("rift-task", pool, &what);
             every_stack_unmapped(&what);
@@ -1153,7 +1195,7 @@ fn a_panic_while_a_hundred_tasks_wait_in_reads_and_one_in_accept_reaches_the_cal
             let payload = r.expect_err("the run panics");
             assert_eq!(payload.downcast_ref::<&str>(), Some(&"boom"), "{what}");
             let took = start.elapsed();
-            assert!(took < Duration::from_secs(10), "{what}: {took:?}");
+            assert!(took < Duration::from_secs(60), "{what}: {took:?}");
             descriptors_back(before, &what);
             no_thread_left("rift-task", pool, &what);
             every_stack_unmapped(&what);
@@ -1222,9 +1264,9 @@ fn every_task_waiting_is_not_reported_while_a_task_waits_on_a_socket_but_is_afte
                     let mut host = LiveHost::new(out.clone(), false);
                     vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks))
                 });
-                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
                 std::thread::sleep(Duration::from_millis(300));
-                let c = TcpStream::connect(&address).unwrap();
+                let c = connect(&address);
                 let r = run.join().unwrap();
                 drop(c);
                 r
@@ -1563,8 +1605,8 @@ effects { io, net }
             });
             // The address and the worker's line come while `main` waits in `net_accept`,
             // before any connection: the run writes its output before it sleeps.
-            let address = read.recv_timeout(Duration::from_secs(10));
-            let ready = read.recv_timeout(Duration::from_secs(10));
+            let address = read.recv_timeout(Duration::from_secs(120));
+            let ready = read.recv_timeout(Duration::from_secs(120));
             let connected = address.as_ref().ok().map(TcpStream::connect);
             if ready.is_err() || connected.is_none() {
                 let _ = child.kill();
@@ -2203,7 +2245,7 @@ fn a_listener_closed_while_its_task_accepts_leaves_no_descriptor_open() {
                 });
                 // Four threads connect to the latest address without pause until the
                 // run is done; each connection resets as it is dropped.
-                let first = lines.recv_timeout(Duration::from_secs(10)).unwrap();
+                let first = lines.recv_timeout(Duration::from_secs(120)).unwrap();
                 *address.lock().unwrap() = first;
                 let address = &address;
                 for _ in 0..4 {
@@ -2277,9 +2319,9 @@ fn a_replay_of_a_recording_ended_from_outside_while_the_entry_accepts_says_the_t
                     let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, tasks));
                     (r, host.recorded.take().unwrap())
                 });
-                let address = lines.recv_timeout(Duration::from_secs(10)).unwrap();
-                let a = TcpStream::connect(&address).unwrap();
-                let b = TcpStream::connect(&address).unwrap();
+                let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
+                let a = connect(&address);
+                let b = connect(&address);
                 let (r, entries) = run.join().unwrap();
                 drop((a, b));
                 assert!(r.is_ok(), "{what}");
