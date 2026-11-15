@@ -14,6 +14,10 @@ RIFT_NATIVE=tir cargo test --release
 # And in the bytecode interpreter, the oracle the comparison tests use.
 RIFT_NATIVE=off cargo test --release
 
+# The end of an entry while tasks wait on the network, many times under load (plan 093):
+# the short form, under a minute.
+sh scripts/stress-end-of-entry.sh --short
+
 # A debug build runs the checks that a release build leaves out: `debug_assert!`, the
 # checks that machine code calls (`rt_check_list`, `rt_check_part`, `rt_check_count`,
 # `rt_check_borrow`, `rt_check_lent`), and the slot tag checks of the runtime functions.
