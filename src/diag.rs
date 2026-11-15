@@ -64,13 +64,21 @@ pub fn is_law(code: &str) -> bool {
     matches!(code, "LAW001" | "LAW002" | "LAW006")
 }
 
-/// Whether a diagnostic code names an error: not a lint, an example result, or a law
-/// result.
-pub fn is_error(code: &str) -> bool {
-    !is_lint(code) && !is_example(code) && !is_law(code)
+/// Whether a diagnostic code reports a site (`crate::stops`): `STP001`, a site that is
+/// not proved, where the check or the module asks for proof, and `STP002`, a site that
+/// stops every run that reaches it. Like examples and laws, these do not block a commit
+/// or a run, because they change nothing a run does, but `rift check` fails on them.
+pub fn is_stop(code: &str) -> bool {
+    matches!(code, "STP001" | "STP002")
 }
 
-/// The severity of a diagnostic code: `error`, `lint`, `example`, or `law`.
+/// Whether a diagnostic code names an error: not a lint, an example result, a law
+/// result, or a site.
+pub fn is_error(code: &str) -> bool {
+    !is_lint(code) && !is_example(code) && !is_law(code) && !is_stop(code)
+}
+
+/// The severity of a diagnostic code: `error`, `lint`, `example`, `law`, or `stop`.
 pub fn severity(code: &str) -> &'static str {
     if is_lint(code) {
         "lint"
@@ -78,6 +86,8 @@ pub fn severity(code: &str) -> &'static str {
         "example"
     } else if is_law(code) {
         "law"
+    } else if is_stop(code) {
+        "stop"
     } else {
         "error"
     }

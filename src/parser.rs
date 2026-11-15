@@ -57,6 +57,9 @@ pub fn split_file(text: &str) -> FileSplit {
 pub struct Preamble {
     pub module: Option<Ident>,
     pub imports: Vec<Ident>,
+    /// The `proved` line after the `module` line: every open site of the module
+    /// (`crate::stops`) is a diagnostic.
+    pub proved: Option<Span>,
     /// Each import statement, from `import` to the end of the module name, in the same
     /// order as `imports`.
     pub import_spans: Vec<Span>,
@@ -375,6 +378,12 @@ impl<'a> P<'a> {
         let m = self.ident("a module name")?;
         pre.insert_at = m.span.end;
         pre.module = Some(m);
+        // `proved` is a word only here, so a program may use it as a name.
+        if self.at(Tok::Ident) && self.src(self.tok()) == "proved" {
+            let t = self.bump();
+            pre.insert_at = t.span.end;
+            pre.proved = Some(t.span);
+        }
         while self.at(Tok::Kw(Kw::Import)) {
             let start = self.tok().span.start;
             self.bump();
@@ -385,7 +394,9 @@ impl<'a> P<'a> {
             pre.imports.push(i);
         }
         if !self.at(Tok::Eof) {
-            return Err(self.unexpected("`import`, or a definition at column 0"));
+            return Err(self.unexpected(
+                "`import`, `proved` after the module name, or a definition at column 0",
+            ));
         }
         Ok(())
     }

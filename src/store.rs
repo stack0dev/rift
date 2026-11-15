@@ -93,6 +93,10 @@ pub struct DefEntry {
     /// The results before those, so that undoing a change does not run the examples or
     /// the law again.
     results_before: Option<TestResults>,
+    /// The sites of the body (`crate::stops`), as of the last `prove_stops`.
+    pub stops: Option<StopResults>,
+    /// The sites before those, so that undoing a change decides nothing again.
+    stops_before: Option<StopResults>,
     /// The exhaustiveness work the last check of the body did; see `Workspace::match_work`.
     match_work: DefBudget,
 }
@@ -125,6 +129,14 @@ pub const LAW_STEPS: u64 = 4_000_000;
 
 /// A law whose `requires` lets fewer cases than this through gets LAW006.
 const LAW_MIN_CASES: usize = 20;
+
+/// The sites of a function's or a law's body, each with its verdict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StopResults {
+    /// The hash of the texts the sites were decided from; see `Workspace::stops_key`.
+    key: u64,
+    pub sites: Vec<crate::stops::Site>,
+}
 
 /// What running a function's examples, or a law, found.
 #[derive(Clone, Debug, PartialEq)]
@@ -329,6 +341,12 @@ pub struct Workspace {
     /// Definitions whose text, names, or diagnostics may have changed since examples and
     /// laws last ran.
     examples_dirty: BTreeSet<SymbolId>,
+    /// Definitions whose diagnostics changed since the last `prove_stops`.
+    stops_dirty: BTreeSet<SymbolId>,
+    /// How many definitions `prove_stops` has decided the sites of.
+    stops_decided: u64,
+    /// Whether every open site is a diagnostic (`STP001`): `rift check --deny-open`.
+    pub deny_open: bool,
     /// During `run_examples`, what each entry id from `EXAMPLE_IDS` runs: the function,
     /// the example, and 0 for the condition, 1 and 2 for the sides of a comparison. For
     /// a law: the law, the `requires` line, and 0, then the law, 0, and `LAW_BODY` for
@@ -475,6 +493,9 @@ impl Workspace {
             with_diags: std::collections::BTreeSet::new(),
             recording: None,
             examples_dirty: BTreeSet::new(),
+            stops_dirty: BTreeSet::new(),
+            stops_decided: 0,
+            deny_open: false,
             example_entries: Vec::new(),
             examples_executed: 0,
             laws_executed: 0,
@@ -918,14 +939,15 @@ impl Workspace {
     /// examples that can reach the definition to run again.
     fn note_diags(&mut self, id: SymbolId) {
         self.examples_dirty.insert(id);
+        self.stops_dirty.insert(id);
         self.index_diags(id);
     }
 
     /// Keeps `with_diags` in step with one definition's diagnostics.
     fn index_diags(&mut self, id: SymbolId) {
-        let has = self.defs[id as usize]
-            .as_ref()
-            .is_some_and(|e| entry_diags(e).next().is_some() || failed_tests(e));
+        let has = self.defs[id as usize].as_ref().is_some_and(|e| {
+            entry_diags(e).next().is_some() || failed_tests(e) || !self.stop_diags(e).is_empty()
+        });
         if has {
             self.with_diags.insert(id);
         } else {
@@ -1551,8 +1573,8 @@ impl Workspace {
                     out.push(locate(f, d, &e.text, base, symbol.clone()));
                 }
                 if lints {
-                    for d in self.test_diags(e) {
-                        out.push(locate(f, &d, &e.text, base, symbol.clone()));
+                    for d in self.test_diags(e).iter().chain(&self.stop_diags(e)) {
+                        out.push(locate(f, d, &e.text, base, symbol.clone()));
                     }
                 }
                 base += count_newlines(&e.text);
@@ -2288,6 +2310,188 @@ impl Workspace {
             *fid = self.lookup(m, n)?;
         }
         Some(r)
+    }
+
+    /// Decides the sites (`crate::stops`) of every function and law that changed, or
+    /// that names a definition that changed, since the last call, unless the sites kept
+    /// were decided from the same texts (`stops_key`). A definition has no sites while
+    /// it or a definition it names has an error. Returns the definitions decided, in id
+    /// order.
+    pub fn prove_stops(&mut self) -> Vec<SymbolId> {
+        let dirty = std::mem::take(&mut self.stops_dirty);
+        // The sites of a definition read the contracts of the functions it names, and
+        // a contract is typed by the signatures of what it names: two steps of users.
+        let mut affected: BTreeSet<SymbolId> = dirty;
+        for _ in 0..2 {
+            let mut more = Vec::new();
+            for &id in &affected {
+                for users in [&self.iface_dependents, &self.body_dependents] {
+                    if let Some(set) = users.get(id as usize) {
+                        more.extend(set.iter().copied());
+                    }
+                }
+            }
+            affected.extend(more);
+        }
+        let mut hashes = HashMap::new();
+        let mut todo = Vec::new();
+        let mut changed = Vec::new();
+        for id in affected {
+            let key = self.stops_key(id, &mut hashes);
+            let Some(e) = self.defs.get_mut(id as usize).and_then(Option::as_mut) else {
+                continue;
+            };
+            match key {
+                None => {
+                    if e.stops.take().is_some() {
+                        changed.push(id);
+                    }
+                }
+                Some(k) if e.stops.as_ref().is_some_and(|r| r.key == k) => {}
+                Some(k) if e.stops_before.as_ref().is_some_and(|r| r.key == k) => {
+                    std::mem::swap(&mut e.stops, &mut e.stops_before);
+                    changed.push(id);
+                }
+                Some(k) => todo.push((id, k)),
+            }
+        }
+        let decided = {
+            let ws = &*self;
+            par_map(&todo, self.threads, |_, &(id, _)| {
+                crate::stops::analyse(ws, id)
+            })
+        };
+        for (&(id, key), sites) in todo.iter().zip(decided) {
+            self.stops_decided += 1;
+            let e = self.defs[id as usize].as_mut().expect("decided its sites");
+            let new = sites.map(|sites| StopResults { key, sites });
+            e.stops_before = std::mem::replace(&mut e.stops, new);
+            changed.push(id);
+        }
+        changed.sort_unstable();
+        for &id in &changed {
+            self.index_diags(id);
+        }
+        changed
+    }
+
+    /// A hash of what the sites of `id` are decided from: its text, the text of each
+    /// definition it names, and the text of each definition those name. `None` for a
+    /// definition without a body, and while it or one of those has an error.
+    fn stops_key(&self, id: SymbolId, hashes: &mut HashMap<SymbolId, u64>) -> Option<u64> {
+        let e = self.defs.get(id as usize)?.as_ref()?;
+        let has_body = match &e.parsed.as_ref()?.kind {
+            DefKind::Function(f) | DefKind::Law(f) => f.body.is_some(),
+            _ => false,
+        };
+        if !has_body || has_error(e) {
+            return None;
+        }
+        let mut hash_of = |s: SymbolId, e: &DefEntry| {
+            *hashes.entry(s).or_insert_with(|| {
+                use std::hash::Hasher;
+                let mut h = Fnv::new();
+                h.write(self.files[e.file as usize].path.as_bytes());
+                h.write(&[0]);
+                h.write(e.text.as_bytes());
+                h.finish()
+            })
+        };
+        let mut key = hash_of(id, e).wrapping_mul(3);
+        let mut seen = HashSet::from([id]);
+        let mut level = vec![e];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for from in level {
+                for &d in from.iface_deps.syms.iter().chain(&from.body_deps.syms) {
+                    if !seen.insert(d) {
+                        continue;
+                    }
+                    let Some(dep) = self.defs.get(d as usize).and_then(Option::as_ref) else {
+                        continue;
+                    };
+                    if has_error(dep) {
+                        return None;
+                    }
+                    key = key.wrapping_add(hash_of(d, dep));
+                    next.push(dep);
+                }
+            }
+            level = next;
+        }
+        Some(key)
+    }
+
+    /// The sites of a definition, as of the last `prove_stops`.
+    pub fn stop_sites(&self, id: SymbolId) -> Option<&[crate::stops::Site]> {
+        let e = self.defs.get(id as usize)?.as_ref()?;
+        e.stops.as_ref().map(|r| &r.sites[..])
+    }
+
+    /// How many definitions `prove_stops` has decided the sites of, counting each time.
+    pub fn stops_decided(&self) -> u64 {
+        self.stops_decided
+    }
+
+    /// Takes the sites of `old` for the definitions of the same name, so that a rebuilt
+    /// workspace decides only the definitions whose texts changed (`stops_key`).
+    pub fn adopt_stops(&mut self, old: &Workspace) {
+        for id in 0..self.defs.len() as SymbolId {
+            if self.defs[id as usize].is_none() {
+                continue;
+            }
+            let name = self.qualified_name(id);
+            let kept = name
+                .split_once('.')
+                .and_then(|(m, n)| old.lookup(m, n))
+                .and_then(|o| old.defs[o as usize].as_ref())
+                .and_then(|prev| prev.stops.clone());
+            if let Some(e) = self.defs[id as usize].as_mut() {
+                e.stops = kept;
+            }
+        }
+    }
+
+    /// The diagnostics of a definition's sites: `STP002` for a site that stops every
+    /// run that reaches it, and `STP001` for a site that is not proved when the check
+    /// denies open sites (`deny_open`) or the file has a `proved` line.
+    fn stop_diags(&self, e: &DefEntry) -> Vec<Diag> {
+        let Some(r) = &e.stops else {
+            return Vec::new();
+        };
+        if has_error(e) {
+            return Vec::new();
+        }
+        let deny = self.deny_open || self.files[e.file as usize].preamble.proved.is_some();
+        let mut out = Vec::new();
+        for site in &r.sites {
+            match &site.verdict {
+                crate::stops::Verdict::Proved => {}
+                crate::stops::Verdict::Fails => out.push(Diag::error(
+                    "STP002",
+                    format!(
+                        "`{}` stops every run that reaches it: {}",
+                        site.what,
+                        site.kind.describe()
+                    ),
+                    site.span,
+                )),
+                crate::stops::Verdict::Open(condition) if deny => {
+                    let mut d = Diag::error(
+                        "STP001",
+                        format!("`{}` is not proved: {}", site.what, site.kind.describe()),
+                        site.span,
+                    )
+                    .note(format!("proved when: {condition}"));
+                    if site.gave_up {
+                        d = d.note("the engine reached its bound on work for this definition");
+                    }
+                    out.push(d);
+                }
+                crate::stops::Verdict::Open(_) => {}
+            }
+        }
+        out
     }
 
     /// LNT005: imports that no definition in the file names as a qualifier. Left out

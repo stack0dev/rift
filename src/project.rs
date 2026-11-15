@@ -1150,7 +1150,9 @@ impl Project {
         let mut names: Vec<String> = self.revisions.keys().cloned().collect();
         let mut ws = Workspace::build(inputs, self.threads).0;
         ws.adopt_examples(&self.ws);
+        ws.adopt_stops(&self.ws);
         ws.run_examples();
+        ws.prove_stops();
         self.ws = ws;
         names.extend(self.all_names());
         names.sort();
@@ -1646,6 +1648,7 @@ impl Project {
             Err(reason) => return Ok(TxResult::rejected(self.snapshot, reason, Vec::new())),
         };
         let ran = self.ws.run_examples();
+        self.ws.prove_stops();
         let (failed_laws, failed_examples) = self
             .ws
             .test_diagnostics(&ran)
@@ -2623,6 +2626,7 @@ impl Project {
         inputs.sort_by(|a, b| a.0.cmp(&b.0));
         let mut new_ws = Workspace::build(inputs, self.threads).0;
         new_ws.adopt_examples(&self.ws);
+        new_ws.adopt_stops(&self.ws);
         let old_ws = std::mem::replace(&mut self.ws, new_ws);
         Ok(Applied::Rebuilt(Box::new(old_ws)))
     }
@@ -2862,6 +2866,7 @@ impl Applied {
             Applied::Rebuilt(old) => p.ws = *old,
         }
         p.ws.run_examples();
+        p.ws.prove_stops();
     }
 }
 

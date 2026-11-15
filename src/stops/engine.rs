@@ -59,8 +59,6 @@ pub(super) const MAX_PASSES: usize = 6;
 pub(super) const BUDGET: u64 = 200_000;
 /// The most bounds of each direction an integer value keeps.
 const MAX_BOUNDS: usize = 4;
-/// How deep the contracts of functions called from contracts are read.
-const MAX_FOREIGN: usize = 4;
 
 /// The largest length of a list, bytes, text, or map. An allocation is at most
 /// `isize::MAX` bytes (the rule of `std::alloc::Layout`), every element takes at least
@@ -2950,7 +2948,10 @@ impl<'a> Engine<'a> {
             return top_of(&ty);
         }
         let name = self.symbol_name(sym);
-        if self.frames.len() > MAX_FOREIGN {
+        // A contract is read only from the definition analysed: the sites of a
+        // definition then depend on what it names and no further
+        // (`Workspace::stops_key`).
+        if self.frames.len() > 1 {
             for i in 0..callee.f.requires.len() {
                 self.record(
                     s,

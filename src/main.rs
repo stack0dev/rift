@@ -58,6 +58,16 @@ Commands:
   check [PATH...]     Check .rift files (default: the current directory)
       --json          Print diagnostics as JSON
       --timing        Print phase timings
+      --deny-open     Report each site that is not proved as STP001
+  stops [PATH...]     Print each place where a run-time error can start, and
+                      whether it is proved that the error cannot happen
+      --fn NAME       Only the sites of this function (NAME or MODULE.NAME)
+      --kind KIND     Only the sites of this kind: overflow, zero_division,
+                      shift, index, range, separator, requires, ensures,
+                      argument
+      --open          Only the sites that are not proved
+      --prelude       The sites of the prelude's own code too
+      --format F      text (the default) or json
   run [PATH...] [-- ARG...]
                       Check, then run the program's `main` function.
                       `program_args()` returns the ARGs.
@@ -722,7 +732,7 @@ fn cmd_trace(raw: &[String]) -> Result<ExitCode, String> {
 }
 
 fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
-    let Some(args) = parse_args(raw, &["threads"], &["json", "timing"], false)? else {
+    let Some(args) = parse_args(raw, &["threads"], &["json", "timing", "deny-open"], false)? else {
         return Ok(ExitCode::SUCCESS);
     };
     let threads = args.num("threads", default_threads())?;
@@ -730,7 +740,11 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let file_count = inputs.len();
     let start = Instant::now();
     let (mut ws, t) = Workspace::build(inputs, threads);
+    ws.deny_open = args.has("deny-open");
     ws.run_examples();
+    let before_stops = Instant::now();
+    ws.prove_stops();
+    let stops_time = before_stops.elapsed();
     let elapsed = start.elapsed();
     let diags = user_diagnostics(&ws);
     let errors = diags
@@ -740,7 +754,9 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let lints = diags.iter().filter(|d| rift::diag::is_lint(d.code)).count();
     let (examples_run, examples_failed) = ws.example_counts();
     let (laws_run, laws_failed) = ws.law_counts();
-    let ok = errors == 0 && examples_failed == 0 && laws_failed == 0;
+    let stop_diags = diags.iter().filter(|d| rift::diag::is_stop(d.code)).count();
+    let stops = rift::stops::report::counts(&ws);
+    let ok = errors == 0 && examples_failed == 0 && laws_failed == 0 && stop_diags == 0;
     let defs = ws.definition_count();
     if args.has("json") {
         let mut out = String::from("{");
@@ -761,6 +777,14 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             json::field_num(&mut out, &mut f, "failed", failed);
             out.push('}');
         }
+        json::key(&mut out, &mut first, "stops");
+        out.push('{');
+        let mut f = true;
+        json::field_num(&mut out, &mut f, "sites", stops.sites);
+        json::field_num(&mut out, &mut f, "proved", stops.proved);
+        json::field_num(&mut out, &mut f, "open", stops.open);
+        json::field_num(&mut out, &mut f, "fail", stops.fails);
+        out.push('}');
         json::field_num(&mut out, &mut first, "definitions", defs);
         json::field_num(
             &mut out,
@@ -809,12 +833,77 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
                 t.bodies.as_secs_f64() * 1000.0,
                 t.index.as_secs_f64() * 1000.0
             );
+            say!("  stops {:.1} ms", stops_time.as_secs_f64() * 1000.0);
         }
+        say!("{}", rift::stops::report::summary(&stops));
+        say!("{}", rift::stops::report::not_analysed());
     }
     Ok(if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    })
+}
+
+/// `rift stops`: the sites of the program, one per line.
+fn cmd_stops(raw: &[String]) -> Result<ExitCode, String> {
+    let Some(args) = parse_args(
+        raw,
+        &["threads", "fn", "kind", "format"],
+        &["open", "prelude"],
+        false,
+    )?
+    else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    let threads = args.num("threads", default_threads())?;
+    let kind = match args.value("kind") {
+        Some(k) => Some(rift::stops::Kind::from_name(k).ok_or_else(|| {
+            let names: Vec<&str> = rift::stops::Kind::ALL.iter().map(|k| k.name()).collect();
+            format!("--kind needs one of {}, found `{k}`", names.join(", "))
+        })?),
+        None => None,
+    };
+    let as_json = match args.value("format") {
+        None | Some("text") => false,
+        Some("json") => true,
+        Some(other) => return Err(format!("--format needs json or text, found `{other}`")),
+    };
+    let inputs = named_texts(&read_sources(&args.positional)?);
+    let (mut ws, _) = Workspace::build(inputs, threads);
+    let errors: Vec<Located> = user_diagnostics(&ws)
+        .into_iter()
+        .filter(|d| rift::diag::is_error(d.code))
+        .collect();
+    if !errors.is_empty() {
+        for d in &errors {
+            report!("{}", human(d).trim_end());
+        }
+        return Err(format!(
+            "the program has {} error(s); sites are decided for a program without errors",
+            errors.len()
+        ));
+    }
+    ws.prove_stops();
+    let filter = rift::stops::report::Filter {
+        function: args.value("fn").map(str::to_string),
+        kind,
+        open: args.has("open"),
+        prelude: args.has("prelude"),
+    };
+    let rows = rift::stops::report::rows(&ws, &filter);
+    if as_json {
+        say!("{}", rift::stops::report::json(&rows));
+    } else {
+        say_raw!("{}", rift::stops::report::text(&rows));
+    }
+    let fails = rows
+        .iter()
+        .any(|r| r.site.verdict == rift::stops::Verdict::Fails);
+    Ok(if fails {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     })
 }
 
@@ -1138,6 +1227,7 @@ fn main() -> ExitCode {
     let rest = raw.get(1..).unwrap_or(&[]);
     let result = match raw.first().map(String::as_str) {
         Some("check") => cmd_check(rest),
+        Some("stops") => cmd_stops(rest),
         Some("run") => cmd_run(rest),
         Some("trace") => cmd_trace(rest),
         Some("mcp") => cmd_mcp(rest),

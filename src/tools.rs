@@ -30,6 +30,7 @@ const DEFINITIONS: &str = r#"[
 {"name":"rift_fix","description":"Apply one repair of an error from rift_diagnostics.","inputSchema":{"type":"object","properties":{"diagnostic":{"type":"string","description":"The error id from rift_diagnostics."},"repair":{"type":"integer","description":"The index of the repair. The default is 0."},"dry_run":{"type":"boolean"}},"required":["diagnostic"],"additionalProperties":false}},
 {"name":"rift_migrations","description":"Return the old versions of functions, their signatures, and the definitions that still call them. Remove an old version when no definition calls it.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
 {"name":"rift_run","description":"Run a function that takes no parameters and returns Unit or Result<Unit, Text>. Return its output, or the run-time error and the call stack. An Err the function returns is in returned_error.","inputSchema":{"type":"object","properties":{"entry":{"type":"string","description":"The function as module.name. The default is the only main."},"max_steps":{"type":"integer","description":"Stop after this many loop passes and calls. The default is 10000000."},"record":{"type":"boolean","description":"Write every effect to a trace file."},"replay":{"type":"string","description":"A trace file to replay, relative to the project root."},"stdin":{"type":"string","description":"Text the program reads with read_line. The default is no input."},"tasks":{"type":"integer","description":"Run tasks on up to this many threads. The default is the number of cores. A replay uses 1."},"timeout_ms":{"type":"integer","description":"Stop the program after this many milliseconds. The default is 60000 and the most is 600000."}},"additionalProperties":false}},
+{"name":"rift_stops","description":"Return each place where a run-time error can start (an overflow, a division by zero, an index outside a list, a false requires, and the rest) and whether it is proved that the error cannot happen. A site is proved, open, or fails. An open site has the condition that would prove it, as Rift source.","inputSchema":{"type":"object","properties":{"fn":{"type":"string","description":"Only the sites of this function, as name or module.name."},"kind":{"type":"string","enum":["overflow","zero_division","shift","index","range","separator","requires","ensures","argument"]},"open":{"type":"boolean","description":"Only the sites that are not proved."},"prelude":{"type":"boolean","description":"The sites of the prelude's own code too."},"limit":{"type":"integer","description":"The most sites to return. The default is 200."}},"additionalProperties":false}},
 {"name":"rift_trace_events","description":"Replay a trace file and return what each task did, one event per item: effects, channel operations with their values, spawns, waits, the end of each task, and the error that ended the run. Each event has seq, task, fn, kind, and at. The filters narrow the events. An event must match every filter given.","inputSchema":{"type":"object","properties":{"replay":{"type":"string","description":"The trace file, relative to the project root."},"entry":{"type":"string","description":"The function the trace was recorded for, as module.name. The default is the only main."},"tasks":{"type":"integer","description":"Replay on up to this many threads. The default is 1. The events are the same on any number."},"task":{"type":"array","items":{"type":"string"},"description":"Only the events of these tasks. The entry's id is the empty text."},"fn":{"type":"string","description":"Only the tasks spawned with this function, as module.name or name."},"channel":{"type":"string","description":"Only the operations on this channel, such as #2."},"effect":{"type":"string","description":"Only the calls of this effect, such as print."},"from":{"type":"integer","description":"Only the events from this seq."},"to":{"type":"integer","description":"Only the events up to this seq."},"grep":{"type":"string","description":"Only the events whose JSON text holds this text."},"around":{"type":"integer","description":"Only the events near the event with this seq, of the tasks that took part in it."},"context":{"type":"integer","description":"How many events before and after around. The default is 5."},"message":{"type":"string","description":"Only the send and the receive of one message, as CHANNEL:N, such as #2:5."},"summary":{"type":"boolean","description":"Return counts per task and per channel instead of events."},"limit":{"type":"integer","description":"The most events to return. The default is 100 and the most is 10000."},"value_bytes":{"type":"integer","description":"Cut each value to this many bytes. The default is 200."},"timeout_ms":{"type":"integer","description":"Stop the replay after this many milliseconds. The default is 60000 and the most is 600000."}},"required":["replay"],"additionalProperties":false}}
 ]"#;
 
@@ -122,6 +123,7 @@ pub fn call(p: &mut Project, tool: &str, args: &Json, client: &str) -> Result<Js
         "rift_migrations" => Ok(migrations(p)),
         "rift_run" => run(p, args),
         "rift_trace_events" => trace_events(p, args),
+        "rift_stops" => stops(p, args),
         other => Err(format!("there is no tool `{other}`")),
     }
 }
@@ -139,6 +141,7 @@ fn status(p: &Project) -> Json {
         ),
         ("examples", examples_json(p)),
         ("laws", laws_json(p)),
+        ("stops", stops_json(p)),
         ("migrations", n(p.migrations().len())),
     ])
 }
@@ -153,6 +156,46 @@ fn examples_json(p: &Project) -> Json {
 fn laws_json(p: &Project) -> Json {
     let (run, failed) = p.ws.law_counts();
     obj(vec![("run", n(run)), ("failed", n(failed))])
+}
+
+/// How many sites the program has, by verdict.
+fn stops_json(p: &Project) -> Json {
+    let c = crate::stops::report::counts(&p.ws);
+    obj(vec![
+        ("sites", n(c.sites)),
+        ("proved", n(c.proved)),
+        ("open", n(c.open)),
+        ("fail", n(c.fails)),
+    ])
+}
+
+/// `rift_stops`: the sites of the program, as `rift stops --format json` prints them.
+/// The counts are of every site that passes the filters; `sites` holds the first
+/// `limit` of them, and `more` how many were left out.
+fn stops(p: &Project, args: &Json) -> Result<Json, String> {
+    let kind = match arg_str(args, "kind")? {
+        Some(k) => Some(
+            crate::stops::Kind::from_name(k).ok_or_else(|| format!("there is no kind `{k}`"))?,
+        ),
+        None => None,
+    };
+    let filter = crate::stops::report::Filter {
+        function: arg_str(args, "fn")?.map(str::to_string),
+        kind,
+        open: arg_bool(args, "open")?,
+        prelude: arg_bool(args, "prelude")?,
+    };
+    let limit = arg_u64(args, "limit")?.unwrap_or(200) as usize;
+    let rows = crate::stops::report::rows(&p.ws, &filter);
+    let Json::Object(mut fields) = crate::stops::report::json(&rows) else {
+        unreachable!("the report is an object");
+    };
+    if let Some((_, Json::Array(sites))) = fields.first_mut() {
+        sites.truncate(limit);
+    }
+    fields.push(("more".into(), n(rows.len().saturating_sub(limit))));
+    fields.insert(0, ("snapshot".into(), n(p.snapshot)));
+    Ok(Json::Object(fields))
 }
 
 fn migrations(p: &Project) -> Json {

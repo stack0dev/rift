@@ -29,6 +29,7 @@ use crate::store::Workspace;
 
 mod engine;
 pub(crate) mod facts;
+pub mod report;
 #[cfg(test)]
 mod tests;
 mod zone;
@@ -80,6 +81,21 @@ impl Kind {
             Kind::Requires => "requires",
             Kind::Ensures => "ensures",
             Kind::Argument => "argument",
+        }
+    }
+
+    /// The run-time error of the kind, for a diagnostic.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Kind::Overflow => "the result may not fit the integer type",
+            Kind::ZeroDivision => "the divisor may be zero",
+            Kind::Shift => "the count may be outside 0 to the width of the type less one",
+            Kind::Index => "the index may be outside the list or the bytes",
+            Kind::Range => "the range may be outside the list, the bytes, or the text",
+            Kind::Separator => "the separator may be empty",
+            Kind::Requires => "a `requires` of the function called may be false",
+            Kind::Ensures => "the `ensures` may be false at a `return`",
+            Kind::Argument => "the argument may be one the function stops on",
         }
     }
 
