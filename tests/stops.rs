@@ -657,7 +657,19 @@ fn kept_sites_do_not_outlive_the_process_so_a_new_table_of_the_prelude_decides_a
         p.close().unwrap();
         n
     };
-    let p = Project::load(&dir, 1).unwrap();
+    // The second load is of a copy of the folder, saved state included and the lock
+    // file left out: the lock of the first can still be held for a moment by a child
+    // that another test of this file started (a child between fork and exec has a
+    // copy of the descriptor).
+    let copy = TestDir::with_files("stops-process-copy", &[("chain.rift", CHAIN)]);
+    std::fs::create_dir_all(copy.join(".rift")).unwrap();
+    for entry in std::fs::read_dir(dir.join(".rift")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() && path.file_name().is_some_and(|n| n != "lock") {
+            std::fs::copy(&path, copy.join(".rift").join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let p = Project::load(&copy, 1).unwrap();
     assert_eq!(p.ws.stops_decided(), first);
     assert!(first > 4);
     for entry in std::fs::read_dir(dir.join(".rift")).unwrap() {
