@@ -99,6 +99,21 @@ impl Kind {
         }
     }
 
+    /// The run-time error of the kind at a site where it always happens.
+    pub fn happens(self) -> &'static str {
+        match self {
+            Kind::Overflow => "the result does not fit the integer type",
+            Kind::ZeroDivision => "the divisor is zero",
+            Kind::Shift => "the count is outside 0 to the width of the type less one",
+            Kind::Index => "the index is outside the list or the bytes",
+            Kind::Range => "the range is outside the list, the bytes, or the text",
+            Kind::Separator => "the separator is empty",
+            Kind::Requires => "a `requires` of the function called is false",
+            Kind::Ensures => "the `ensures` is false",
+            Kind::Argument => "the argument is one the function stops on",
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.name() == name)
     }

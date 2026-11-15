@@ -2472,7 +2472,7 @@ impl Workspace {
                     format!(
                         "`{}` stops every run that reaches it: {}",
                         site.what,
-                        site.kind.describe()
+                        site.kind.happens()
                     ),
                     site.span,
                 )),

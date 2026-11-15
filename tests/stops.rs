@@ -1,0 +1,440 @@
+//! Proved sites (plan 096) where they show: `rift check`, `rift stops`, the tool
+//! `rift_stops`, the `proved` line of a module, and the sites the workspace keeps. The
+//! engine's own tests are in `src/stops/tests`.
+
+mod common;
+
+use std::process::Command;
+
+use common::TestDir;
+use rift::json::{self, Json};
+use rift::project::{Op, Project, TxOptions};
+use rift::stops::{Kind, Verdict};
+use rift::store::Workspace;
+
+const APP: &str = "module app
+
+function get(xs: List<I64>, i: I64) -> I64 {
+  return xs[i]
+}
+
+function safe(xs: List<I64>, i: I64) -> I64 {
+  if i >= 0 && i < list_length<I64>(xs) {
+    return xs[i]
+  }
+  return 0
+}
+";
+
+const BAD: &str = "module bad
+
+function zero() -> I64 {
+  return 1 / 0
+}
+";
+
+fn rift(args: &[&str], dir: &TestDir) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(args)
+        .arg(dir)
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn rift_check_ends_with_the_count_of_sites_and_the_kinds_not_analysed() {
+    let dir = TestDir::with_files("stops-check", &[("app.rift", APP)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(ok, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[lines.len() - 2],
+        "stops: 2 sites, 1 proved, 1 open, 0 fail"
+    );
+    let last = lines[lines.len() - 1];
+    assert!(last.starts_with("stops: not analysed: "), "{last}");
+    for kind in [
+        "nested calls",
+        "step limit",
+        "closed channel",
+        "every task waiting",
+    ] {
+        assert!(last.contains(kind), "{last}");
+    }
+    assert_eq!(out.matches("not analysed").count(), 1);
+    let (ok, out, _) = rift(&["check", "--json"], &dir);
+    assert!(ok);
+    let j = json::parse(out.trim()).unwrap();
+    assert_eq!(
+        j.get("stops").map(Json::to_string).as_deref(),
+        Some(r#"{"sites":2,"proved":1,"open":1,"fail":0}"#)
+    );
+}
+
+#[test]
+fn an_open_site_is_a_diagnostic_only_with_deny_open_or_a_proved_line() {
+    let dir = TestDir::with_files("stops-deny", &[("app.rift", APP)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(ok && !out.contains("STP001"), "{out}");
+    let (ok, out, _) = rift(&["check", "--deny-open"], &dir);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("app.rift:4:10: stop[STP001] `[]` is not proved: the index may be outside the list or the bytes"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  note: proved when: i >= 0 && i < list_length<I64>(xs)"),
+        "{out}"
+    );
+    assert_eq!(out.matches("STP001").count(), 1, "{out}");
+    assert!(out.contains("0 error(s)"), "{out}");
+
+    // The line `proved` does the same for its module, and for no other.
+    let other = "module other\n\nfunction head(xs: List<I64>) -> I64 {\n  return xs[0]\n}\n";
+    let dir = TestDir::with_files(
+        "stops-proved",
+        &[
+            (
+                "app.rift",
+                &APP.replace("module app\n", "module app\nproved\n"),
+            ),
+            ("other.rift", other),
+        ],
+    );
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(!ok, "{out}");
+    assert_eq!(out.matches("STP001").count(), 1, "{out}");
+    assert!(out.contains("app.rift:5:10: stop[STP001]"), "{out}");
+    // The condition the note gives proves the site when it is written as a `requires`.
+    let fixed = APP.replace("module app\n", "module app\nproved\n").replace(
+        "function get(xs: List<I64>, i: I64) -> I64 {",
+        "function get(xs: List<I64>, i: I64) -> I64\nrequires i >= 0 && i < list_length<I64>(xs)\n{",
+    );
+    let dir = TestDir::with_files("stops-fixed", &[("app.rift", &fixed)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("stops: 2 sites, 2 proved, 0 open, 0 fail"),
+        "{out}"
+    );
+    // A file is formatted with its `proved` line kept.
+    let (ok, out, _) = rift(&["fmt", "--check"], &dir);
+    assert!(ok, "{out}");
+    // `proved` is a word only after the module name: it is still a name elsewhere.
+    let named = "module m\n\nfunction proved(proved: I64) -> I64 {\n  return proved\n}\n";
+    let dir = TestDir::with_files("stops-name", &[("m.rift", named)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_site_that_stops_every_run_is_always_a_diagnostic() {
+    let dir = TestDir::with_files("stops-fails", &[("bad.rift", BAD)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(
+            "bad.rift:4:10: stop[STP002] `/` stops every run that reaches it: the divisor is zero"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("0 error(s)"), "{out}");
+    assert!(
+        out.contains("stops: 2 sites, 1 proved, 0 open, 1 fail"),
+        "{out}"
+    );
+}
+
+#[test]
+fn rift_stops_prints_one_line_per_site_and_takes_its_filters() {
+    let dir = TestDir::with_files("stops-cmd", &[("app.rift", APP), ("bad.rift", BAD)]);
+    let (ok, out, _) = rift(&["stops"], &dir);
+    assert!(!ok, "a site that fails makes the command fail");
+    let name = |file: &str| format!("{}/{file}", dir.display());
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines[..4],
+        [
+            format!(
+                "app.get {}:4:10 index `[]` open: i >= 0 && i < list_length<I64>(xs)",
+                name("app.rift")
+            ),
+            format!("app.safe {}:9:12 index `[]` proved", name("app.rift")),
+            format!("bad.zero {}:4:10 overflow `/` proved", name("bad.rift")),
+            format!("bad.zero {}:4:10 zero_division `/` fails", name("bad.rift")),
+        ]
+    );
+    assert!(
+        out.contains("index: 2 sites, 1 proved, 1 open, 0 fail\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("stops: 4 sites, 2 proved, 1 open, 1 fail\n"),
+        "{out}"
+    );
+
+    let (_, out, _) = rift(&["stops", "--open"], &dir);
+    assert_eq!(
+        out.lines().filter(|l| l.contains(".rift:")).count(),
+        2,
+        "{out}"
+    );
+    let (ok, out, _) = rift(&["stops", "--kind", "index"], &dir);
+    assert!(ok);
+    assert_eq!(
+        out.lines().filter(|l| l.contains(".rift:")).count(),
+        2,
+        "{out}"
+    );
+    let (_, out, _) = rift(&["stops", "--fn", "safe"], &dir);
+    assert_eq!(
+        out.lines().filter(|l| l.contains(".rift:")).count(),
+        1,
+        "{out}"
+    );
+    let (_, out, _) = rift(&["stops", "--fn", "bad.zero", "--kind", "overflow"], &dir);
+    assert_eq!(
+        out.lines().filter(|l| l.contains(".rift:")).count(),
+        1,
+        "{out}"
+    );
+    let (_, out, _) = rift(&["stops", "--prelude", "--fn", "list_sort_by"], &dir);
+    assert!(out.contains("prelude.list_sort_by <prelude>:"), "{out}");
+    let (_, out, _) = rift(&["stops", "--format", "json", "--open"], &dir);
+    let j = json::parse(out.trim()).unwrap();
+    let Some(Json::Array(sites)) = j.get("sites") else {
+        panic!("{out}");
+    };
+    assert_eq!(sites.len(), 2);
+    assert_eq!(sites[0].get("function"), Some(&Json::Str("app.get".into())));
+    assert_eq!(sites[0].get("kind"), Some(&Json::Str("index".into())));
+    assert_eq!(sites[0].get("verdict"), Some(&Json::Str("open".into())));
+    assert_eq!(
+        sites[0].get("condition"),
+        Some(&Json::Str("i >= 0 && i < list_length<I64>(xs)".into()))
+    );
+    assert_eq!(sites[1].get("verdict"), Some(&Json::Str("fails".into())));
+    assert_eq!(sites[1].get("condition"), None);
+    assert_eq!(
+        j.get("counts").map(Json::to_string).as_deref(),
+        Some(r#"{"sites":2,"proved":0,"open":1,"fail":1}"#)
+    );
+
+    let (ok, _, err) = rift(&["stops", "--kind", "nothing"], &dir);
+    assert!(!ok && err.contains("--kind needs one of overflow"), "{err}");
+    let (ok, _, err) = rift(&["stops", "--format", "xml"], &dir);
+    assert!(!ok && err.contains("--format needs json or text"), "{err}");
+    // A program with an error has no sites.
+    let broken = TestDir::with_files(
+        "stops-broken",
+        &[(
+            "m.rift",
+            "module m\n\nfunction f() -> I64 {\n  return x\n}\n",
+        )],
+    );
+    let (ok, out, err) = rift(&["stops"], &broken);
+    assert!(!ok && out.is_empty(), "{out}");
+    assert!(
+        err.contains("NAM001") && err.contains("sites are decided for a program without errors"),
+        "{err}"
+    );
+}
+
+fn tool(p: &mut Project, name: &str, args: &str) -> Json {
+    rift::tools::call(p, name, &json::parse(args).unwrap(), "t").unwrap()
+}
+
+#[test]
+fn the_tool_rift_stops_gives_what_the_command_gives() {
+    let dir = TestDir::with_files("stops-tool", &[("app.rift", APP), ("bad.rift", BAD)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let all = tool(&mut p, "rift_stops", "{}");
+    assert_eq!(
+        all.get("counts").map(Json::to_string).as_deref(),
+        Some(r#"{"sites":4,"proved":2,"open":1,"fail":1}"#)
+    );
+    let open = tool(&mut p, "rift_stops", r#"{"open":true,"kind":"index"}"#);
+    let Some(Json::Array(sites)) = open.get("sites") else {
+        panic!("{open}");
+    };
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].get("function"), Some(&Json::Str("app.get".into())));
+    assert_eq!(sites[0].get("file"), Some(&Json::Str("app.rift".into())));
+    assert_eq!(
+        sites[0].get("condition"),
+        Some(&Json::Str("i >= 0 && i < list_length<I64>(xs)".into()))
+    );
+    let one = tool(&mut p, "rift_stops", r#"{"limit":1}"#);
+    let Some(Json::Array(sites)) = one.get("sites") else {
+        panic!("{one}");
+    };
+    assert_eq!(sites.len(), 1);
+    assert_eq!(one.get("more").map(Json::to_string).as_deref(), Some("3"));
+    let err = rift::tools::call(
+        &mut p,
+        "rift_stops",
+        &json::parse(r#"{"kind":"x"}"#).unwrap(),
+        "t",
+    );
+    assert_eq!(err, Err("there is no kind `x`".to_string()));
+    // The status has the counts, and the diagnostics the site that fails.
+    let status = tool(&mut p, "rift_status", "{}");
+    assert_eq!(
+        status.get("stops").map(Json::to_string).as_deref(),
+        Some(r#"{"sites":4,"proved":2,"open":1,"fail":1}"#)
+    );
+    assert_eq!(
+        status.get("errors").map(Json::to_string).as_deref(),
+        Some("0")
+    );
+    let diags = tool(&mut p, "rift_diagnostics", "{}").to_string();
+    assert!(
+        diags.contains("\"code\":\"STP002\"") && diags.contains("\"severity\":\"stop\""),
+        "{diags}"
+    );
+    // The tool is listed.
+    let Json::Array(tools) = rift::tools::definitions() else {
+        panic!();
+    };
+    assert!(
+        tools
+            .iter()
+            .any(|t| t.get("name") == Some(&Json::Str("rift_stops".into())))
+    );
+}
+
+const CHAIN: &str = "module chain
+
+function at(xs: List<I64>, i: I64) -> I64
+requires i >= 0
+requires i < list_length<I64>(xs)
+{
+  return xs[i]
+}
+
+function first(xs: List<I64>) -> I64 {
+  if list_length<I64>(xs) > 0 {
+    return at(xs, 0)
+  }
+  return 0
+}
+
+function twice(xs: List<I64>) -> I64 {
+  return first(xs) + first(xs)
+}
+
+function alone(n: I64) -> I64 {
+  return n / 2
+}
+";
+
+fn verdicts(ws: &Workspace, name: &str) -> Vec<String> {
+    let id = ws.lookup("chain", name).unwrap();
+    ws.stop_sites(id)
+        .unwrap_or_default()
+        .iter()
+        .map(|s| format!("{} {}", s.kind.name(), s.verdict.name()))
+        .collect()
+}
+
+#[test]
+fn the_sites_of_a_definition_are_decided_again_only_when_it_or_a_definition_it_uses_changes() {
+    let dir = TestDir::with_files("stops-kept", &[("chain.rift", CHAIN)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    assert_eq!(
+        verdicts(&p.ws, "first"),
+        ["requires proved", "requires proved"]
+    );
+    let before = p.ws.stops_decided();
+    // Nothing changed: nothing is decided.
+    p.ws.prove_stops();
+    assert_eq!(p.ws.stops_decided(), before);
+
+    let replace = |p: &mut Project, symbol: &str, from: &str, to: &str| {
+        let id = p.resolve(symbol).unwrap();
+        let text = p.ws.def_text(id).replace(from, to);
+        let op = Op::Replace {
+            symbol: symbol.into(),
+            text,
+            expected: p.revision(symbol).unwrap(),
+        };
+        let r = p.transact(vec![op], &TxOptions::default()).unwrap();
+        assert!(r.committed, "{:?}", r.reason);
+    };
+    // A change to `alone` decides `alone` and nothing else.
+    replace(&mut p, "chain.alone", "n / 2", "n / 3");
+    assert_eq!(p.ws.stops_decided(), before + 1);
+    // A change to the `requires` of `at` decides `at`, its caller `first`, and the
+    // caller of that, whose key holds what `first` names; and the verdict of the call
+    // changes.
+    let before = p.ws.stops_decided();
+    replace(&mut p, "chain.at", "requires i >= 0\n", "requires i >= 1\n");
+    assert_eq!(p.ws.stops_decided(), before + 3);
+    assert_eq!(
+        verdicts(&p.ws, "first"),
+        ["requires fails", "requires proved"]
+    );
+    assert_eq!(
+        verdicts(&p.ws, "alone"),
+        ["overflow proved", "zero_division proved"]
+    );
+    assert!(p.diagnostics().iter().any(|d| d.code == "STP002"));
+    // Changing it back takes the sites kept from before and decides nothing.
+    let before = p.ws.stops_decided();
+    replace(&mut p, "chain.at", "requires i >= 1\n", "requires i >= 0\n");
+    assert_eq!(p.ws.stops_decided(), before);
+    assert_eq!(
+        verdicts(&p.ws, "first"),
+        ["requires proved", "requires proved"]
+    );
+    assert!(p.diagnostics().iter().all(|d| d.code != "STP002"));
+    // A definition with an error has no sites, and neither has its caller.
+    replace(
+        &mut p,
+        "chain.first",
+        "return at(xs, 0)",
+        "return at(xs, nothing)",
+    );
+    assert!(verdicts(&p.ws, "first").is_empty());
+    assert!(verdicts(&p.ws, "twice").is_empty());
+    assert_eq!(verdicts(&p.ws, "at"), ["index proved"]);
+}
+
+#[test]
+fn a_dry_run_leaves_the_sites_as_they_were() {
+    let dir = TestDir::with_files("stops-dry", &[("chain.rift", CHAIN)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    let id = p.resolve("chain.alone").unwrap();
+    let op = Op::Replace {
+        symbol: "chain.alone".into(),
+        text: p.ws.def_text(id).replace("n / 2", "n / 0"),
+        expected: p.revision("chain.alone").unwrap(),
+    };
+    let opts = TxOptions {
+        dry_run: true,
+        ..TxOptions::default()
+    };
+    let r = p.transact(vec![op], &opts).unwrap();
+    assert!(!r.committed);
+    assert_eq!(
+        verdicts(&p.ws, "alone"),
+        ["overflow proved", "zero_division proved"]
+    );
+    assert!(p.diagnostics().iter().all(|d| d.code != "STP002"));
+}
+
+#[test]
+fn the_kinds_have_names_that_the_filters_read_back() {
+    for kind in Kind::ALL {
+        assert_eq!(Kind::from_name(kind.name()), Some(kind));
+    }
+    assert_eq!(Kind::from_name("nothing"), None);
+    assert_eq!(Verdict::Proved.name(), "proved");
+    assert_eq!(Verdict::Open(String::new()).name(), "open");
+    assert_eq!(Verdict::Fails.name(), "fails");
+}
