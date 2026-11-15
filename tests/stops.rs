@@ -508,3 +508,175 @@ fn print_the_check_times() {
         );
     }
 }
+
+const SPAWNS: &str = "module sp
+
+function third(i: I64) -> I64
+requires i >= 0
+requires i < 3
+{
+  return [1, 2, 3][i]
+}
+
+function main() -> Unit
+effects { io }
+{
+  const t = spawn third(7)
+  print(\"done\")
+}
+";
+
+#[test]
+fn a_spawned_call_that_always_stops_is_reported_as_the_task_stopping() {
+    let dir = TestDir::with_files("stops-spawn", &[("sp.rift", SPAWNS)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(
+            "sp.rift:13:13: stop[STP002] the task spawned here stops every time it runs: a `requires` of the function called is false"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("note: the function that spawns the task goes on; a `wait` for the task stops with this error"),
+        "{out}"
+    );
+    assert!(!out.contains("stops every run that reaches it"), "{out}");
+    let (_, out, _) = rift(&["stops"], &dir);
+    assert!(
+        out.contains(":13:13 requires `third` fails in the spawned task\n"),
+        "{out}"
+    );
+    let (_, out, _) = rift(&["stops", "--format", "json", "--open"], &dir);
+    let j = json::parse(out.trim()).unwrap();
+    let Some(Json::Array(sites)) = j.get("sites") else {
+        panic!("{out}");
+    };
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0].get("task"), Some(&Json::Bool(true)));
+    assert_eq!(sites[0].get("verdict"), Some(&Json::Str("fails".into())));
+    // The run that never waits for the task ends well.
+    let run = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run", "--tasks", "1"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "done\n");
+}
+
+#[test]
+fn a_change_two_calls_away_decides_the_kept_sites_again_also_over_a_rebuild() {
+    let dir = TestDir::with_files("stops-two-away", &[("chain.rift", CHAIN)]);
+    let mut p = Project::load(&dir, 1).unwrap();
+    // 4 functions of the program and the prelude's own.
+    let all = p.ws.stops_decided();
+    let prelude_functions = all - 4;
+    assert!(prelude_functions > 5, "{all}");
+    let site_text = |ws: &Workspace, name: &str| -> Vec<String> {
+        let id = ws.lookup("chain", name).unwrap();
+        ws.stop_sites(id)
+            .unwrap_or_default()
+            .iter()
+            .map(|s| format!("{} {:?}", s.kind.name(), s.verdict))
+            .collect()
+    };
+    let before = site_text(&p.ws, "twice");
+    // `twice` calls `first`, which calls `at`. The key of `twice` holds the text of
+    // `at` (what `first` names), so a change of `at` decides `twice` again. The sites
+    // kept for it are replaced, not read: the count goes up by the three.
+    let id = p.resolve("chain.at").unwrap();
+    let text =
+        p.ws.def_text(id)
+            .replace("requires i >= 0\n", "requires i >= 0 && i < 100\n");
+    let op = Op::Replace {
+        symbol: "chain.at".into(),
+        text,
+        expected: p.revision("chain.at").unwrap(),
+    };
+    assert!(
+        p.transact(vec![op], &TxOptions::default())
+            .unwrap()
+            .committed
+    );
+    assert_eq!(p.ws.stops_decided(), all + 3);
+    assert_eq!(site_text(&p.ws, "twice"), before);
+
+    // A whole file written again rebuilds the workspace. The new workspace takes the
+    // kept sites of the definitions whose keys are the same (`alone`, the prelude) and
+    // decides the others: with `at` changed, `at`, `first`, and `twice`.
+    let file = CHAIN.replace("requires i >= 0\n", "requires i >= 1\n");
+    let op = Op::WriteFile {
+        file: "chain.rift".into(),
+        text: file,
+        expected: p.file_revision("chain.rift"),
+    };
+    assert!(
+        p.transact(vec![op], &TxOptions::default())
+            .unwrap()
+            .committed
+    );
+    assert_eq!(p.ws.stops_decided(), 3, "a rebuilt workspace counts from 0");
+    assert_eq!(
+        verdicts(&p.ws, "first"),
+        ["requires fails", "requires proved"]
+    );
+    assert_eq!(
+        verdicts(&p.ws, "alone"),
+        ["overflow proved", "zero_division proved"]
+    );
+    // The same file again: every key is the same, nothing is decided.
+    let op = Op::WriteFile {
+        file: "chain.rift".into(),
+        text: CHAIN.replace("requires i >= 0\n", "requires i >= 1\n") + "\n",
+        expected: p.file_revision("chain.rift"),
+    };
+    assert!(
+        p.transact(vec![op], &TxOptions::default())
+            .unwrap()
+            .committed
+    );
+    assert_eq!(p.ws.stops_decided(), 0);
+    assert_eq!(
+        verdicts(&p.ws, "first"),
+        ["requires fails", "requires proved"]
+    );
+}
+
+#[test]
+fn kept_sites_do_not_outlive_the_process_so_a_new_table_of_the_prelude_decides_all_again() {
+    // The facts of the prelude (`src/stops/facts.rs`) and the prelude's text are part
+    // of the binary. The sites are kept in memory only: nothing of them is in
+    // `.rift/`, so a new binary, with another table or another prelude, starts with
+    // none and decides every definition.
+    let dir = TestDir::with_files("stops-process", &[("chain.rift", CHAIN)]);
+    let first = {
+        let mut p = Project::load(&dir, 1).unwrap();
+        let n = p.ws.stops_decided();
+        p.save().unwrap();
+        p.close().unwrap();
+        n
+    };
+    let p = Project::load(&dir, 1).unwrap();
+    assert_eq!(p.ws.stops_decided(), first);
+    assert!(first > 4);
+    for entry in std::fs::read_dir(dir.join(".rift")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+            assert!(!text.contains("zero_division"), "{}", path.display());
+        }
+    }
+    // Within a process the key of a definition holds the text of each prelude
+    // function it names: `stops_key` reads the prelude's definitions as any other.
+    let ws = &p.ws;
+    let id = ws.lookup("chain", "first").unwrap();
+    let names_prelude = ws.defs[id as usize]
+        .as_ref()
+        .unwrap()
+        .body_deps
+        .syms
+        .iter()
+        .any(|&d| ws.qualified_name(d) == "prelude.list_length");
+    assert!(names_prelude);
+}

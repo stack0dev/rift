@@ -1661,6 +1661,12 @@ a function with a `requires`, or an `ensures` line. The checker decides each sit
   source over the names in scope.
 - `fails`: the error happens on every run that reaches the site. This is `STP002`.
 
+The rule the verdicts keep: a program with no `open` site and no site that `fails`
+does not stop with an error of one of the kinds below, wherever the error is raised, in
+its own code or in the prelude's, in a run or in a replay of a trace. A replay makes
+the checks of a run: `random_below`, `net_read`, and `set_exit_status` stop on a bad
+argument also when the trace has a result for the call.
+
 ```
 $ rift stops app
 app.get app/app.rift:4:10 index `[]` open: i >= 0 && i < list_length<I64>(xs)
@@ -1685,9 +1691,9 @@ The kinds:
 | `index` | An index outside a list or bytes: `items[i]`, `list_set`, `list_update`, `list_insert`, `list_remove`, `bytes_set`, and the reading functions such as `bytes_u16_le` |
 | `range` | A range outside a list, bytes, or text (`list_slice`, `bytes_slice`, `text_slice`), and a `bytes_find` or `bytes_find_byte` start outside the bytes |
 | `separator` | An empty separator of `text_split` or `text_replace` |
-| `requires` | A false `requires` of the function called |
+| `requires` | A false `requires` of the function called, of a function used as a value, or of the function behind a function value |
 | `ensures` | A false `ensures` at a `return` |
-| `argument` | Another argument a prelude function stops on: `random_below`, `set_exit_status`, `channel`, `net_read`, `text_of_f64_fixed`, `int_of_f64`, `text_of_codes`, `list_sort_by_keys`, `bytes_push_u16_le`, `bytes_push_u16_be` |
+| `argument` | Another argument a prelude function stops on: `random_below`, `set_exit_status`, `channel`, `net_read`, `text_of_f64_fixed`, `int_of_f64`, `text_of_codes`, `list_sort_by_keys`, `bytes_push_u16_le`, `bytes_push_u16_be`, `int_abs` of the smallest `I64`; and every call of `list_sort_by` and `list_index_by`, whose own code has sites that are not proved |
 
 No site stands for these errors, and none of them is proved not to happen: more than
 100,000 nested calls, the step limit, a `send` to a closed channel, a second `close`,
@@ -1724,8 +1730,19 @@ What it does not know, so that a site that depends on it stays open:
 - `F64` values.
 - The function behind a function value, unless the value is a named function or a
   function value written in the same function. A call of an unknown function value is
-  an open site of kind `requires`.
-- What a task does: a `spawn` gives the function that spawns no fact.
+  an open site of kind `requires`. A call through a name bound to a named function
+  (`const cut = text_slice`) has the sites of a direct call.
+- Who calls a function that is used as a value. So a named function that stops on some
+  arguments (it has a `requires`, or it is a prelude function with a check) is an open
+  site of kind `requires` where it is used as a value: `list_map<I64, I64>(xs, third)`
+  when `third` has a `requires`. Pass a function value written in place that makes the
+  test (`fn(i: I64) -> I64 { if i >= 0 && i < 3 { return third(i) } return 0 }`), or
+  a function without a `requires`.
+- What a task does: a `spawn` gives the function that spawns no fact. The `requires`
+  of a spawned call is a site of the task: the report says `in the spawned task`
+  (`"task":true` in JSON), because its error stops the task, and the function that
+  spawned it only at a `wait` for the task. When it fails, `STP002` says that the task
+  stops every time it runs.
 
 The checker gives up on a definition after a fixed amount of work and leaves the sites
 it has not decided open; `rift stops` marks them.

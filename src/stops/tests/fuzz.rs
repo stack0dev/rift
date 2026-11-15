@@ -690,9 +690,7 @@ impl Gen {
                     _ => {
                         let k = self.name("k");
                         let at = self.off();
-                        self.line(&format!(
-                            "match list_index_by<I64>(xs, fn(x: I64) -> Bool {{ return x > n }}) {{"
-                        ));
+                        self.line("match list_index_by<I64>(xs, fn(x: I64) -> Bool { return x > n }) {");
                         self.line(&format!("Some({k}) => {{"));
                         self.sink(&format!("xs[{}]", Gen::plus(&k, at)));
                         self.line("}");

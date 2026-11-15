@@ -478,3 +478,169 @@ fn every_prelude_function_has_a_row_or_a_reason_to_have_none() {
         assert!(names.contains(n), "`{n}` is not in the prelude");
     }
 }
+
+/// The open sites inside a prelude function written in Rift that a check of its row
+/// stands for at each call, with the check: the caller gets a site, and the calls of
+/// `every_row_holds_on_small_arguments_and_every_wrong_row_is_caught` at the ends of
+/// each type show that the function stops only where that site is not proved.
+const COVERED_BY_A_CHECK: &[(&str, Kind, &str)] = &[(
+    "int_abs",
+    Kind::Overflow,
+    "the argument is above the smallest I64",
+)];
+
+#[test]
+fn every_open_site_inside_a_prelude_function_is_a_site_of_its_callers() {
+    // A stop inside the prelude's own Rift code must have a site in the code that
+    // called it, or a program without an open site could stop. So for each prelude
+    // function with a body, each site of the body that is not proved is covered by
+    // its row: a call of a function value by `Check::Calls` for that parameter, a
+    // site listed in `COVERED_BY_A_CHECK` by a check on an argument, and any other
+    // only by `Check::Unproved`, which makes every call an open site.
+    let p = Program::files(Vec::new());
+    let prelude = p.ws.prelude.expect("the prelude is a module");
+    let mut with_open = Vec::new();
+    for id in 0..p.ws.defs.len() as SymbolId {
+        let Some(h) = p.ws.headers[id as usize].as_ref() else {
+            continue;
+        };
+        let Some(Iface::Function(sig)) = &p.ws.ifaces[id as usize] else {
+            continue;
+        };
+        if h.module != prelude {
+            continue;
+        }
+        let open: Vec<Site> = p
+            .sites(id)
+            .into_iter()
+            .filter(|s| s.verdict != Verdict::Proved)
+            .collect();
+        if open.is_empty() {
+            continue;
+        }
+        with_open.push(h.name.to_string());
+        let row = facts::find(&h.name)
+            .unwrap_or_else(|| panic!("`{}` has an open site and no row", h.name));
+        let unproved = row
+            .checks
+            .iter()
+            .any(|c| matches!(c, Check::Unproved { .. }));
+        for site in open {
+            let covered = if site.kind == Kind::Requires && site.part == ANY_REQUIRES {
+                // The call of a parameter: every function parameter has its check.
+                sig.params.iter().enumerate().all(|(i, (_, t))| {
+                    !matches!(t, Ty::Fn(_))
+                        || row
+                            .checks
+                            .iter()
+                            .any(|c| matches!(c, Check::Calls { f } if *f as usize == i))
+                })
+            } else {
+                unproved
+                    || (COVERED_BY_A_CHECK
+                        .iter()
+                        .any(|(n, k, _)| *n == &*h.name && *k == site.kind)
+                        && row.checks.iter().any(|c| matches!(c, Check::Within { .. })))
+            };
+            assert!(
+                covered,
+                "`{}` has an open site its row does not cover: {} `{}` {:?}",
+                h.name,
+                site.kind.name(),
+                site.what,
+                site.verdict
+            );
+        }
+    }
+    // The functions this was written for; a new one must be looked at.
+    assert_eq!(
+        with_open,
+        [
+            "int_abs",
+            "list_map",
+            "list_filter",
+            "list_fold",
+            "list_any",
+            "list_all",
+            "list_find",
+            "list_sort_by",
+            "list_index_by",
+            "list_min_by",
+            "list_max_by"
+        ]
+    );
+}
+
+#[test]
+fn a_replay_stops_on_a_bad_argument_of_every_function_with_effects_that_has_a_check() {
+    // The engine takes the check of an argument for a fact after the call. A live run
+    // makes the check; a replay must make it too, whatever result the trace holds for
+    // the call. Each case: the call with a bad argument, the trace lines that give the
+    // call a result, and the error of a live run.
+    let cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "random_below",
+            "const _ = random_below(k(0))",
+            r#"{"effect":"random_below","args":[0],"result":0}"#,
+            "`random_below` needs a limit above 0, but got 0",
+        ),
+        (
+            "set_exit_status",
+            "set_exit_status(k(256))",
+            r#"{"effect":"set_exit_status","args":[256],"result":null}"#,
+            "`set_exit_status` needs a status from 0 to 255, but got 256",
+        ),
+        (
+            "net_read",
+            "match net_connect(\"x\") {\nOk(c) => {\nconst _ = net_read(c, k(0))\n}\nErr(e) => {\nprint(e)\n}\n}",
+            "{\"effect\":\"net_connect\",\"args\":[\"x\"],\"result\":{\"tag\":0,\"values\":[{\"conn\":\"#1\"}]}}\n{\"effect\":\"net_read\",\"args\":[{\"conn\":\"#1\"},0],\"result\":{\"tag\":0,\"values\":[{\"bytes\":\"ab\"}]}}",
+            "`net_read` needs a `max` of at least 1, but got 0",
+        ),
+    ];
+    let base = Workspace::build(Vec::new(), 1).0;
+    for row in facts::rows() {
+        let id = base.lookup("prelude", row.name).unwrap();
+        let Some(Iface::Function(sig)) = &base.ifaces[id as usize] else {
+            continue;
+        };
+        let checked = row
+            .checks
+            .iter()
+            .any(|c| !matches!(c, Check::Calls { .. } | Check::Unproved { .. }));
+        if sig.effects.0 != 0 && checked {
+            assert!(
+                cases.iter().any(|c| c.0 == row.name),
+                "`{}` has effects and a check, and no case here",
+                row.name
+            );
+        }
+    }
+    for (name, body, lines, error) in cases {
+        let p = Program::new(&format!(
+            "module t\nfunction k(n: I64) -> I64 {{\nreturn n\n}}\nfunction main() -> Unit\neffects {{ io, random, net }}\n{{\n{body}\n}}\n"
+        ));
+        // The call is a site that is not proved, so the stop is allowed.
+        assert!(
+            p.sites_of("main")
+                .iter()
+                .any(|s| s.what == *name && s.verdict != Verdict::Proved),
+            "{name}"
+        );
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            let text = format!(
+                "{{\"rift_trace\":1,\"version\":\"0.0.1\",\"entry\":\"t.main\",\"program\":\"0\"}}\n{lines}\n"
+            );
+            let trace = crate::host::read_trace(&text).unwrap();
+            let mut host = crate::host::ReplayHost::new(Vec::new(), trace);
+            let limits = Limits {
+                max_steps: Some(10_000),
+                native,
+                tasks: 1,
+            };
+            let trap = vm::run(&p.ws, p.id("main"), Vec::new(), &mut host, limits)
+                .expect_err("the replay must stop");
+            assert_eq!(trap.message, *error, "{name} in {native:?}");
+            assert_eq!(p.judge(&trap), Judged::Fine, "{name} in {native:?}");
+        }
+    }
+}
