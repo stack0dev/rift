@@ -1,0 +1,194 @@
+//! Proved sites (plan 096): for each place in a function where a run-time error of the
+//! guide's list can start, whether the error can happen.
+//!
+//! A site is one operator, index, call of a prelude function that stops on bad
+//! arguments, call of a function with a `requires`, or `ensures` line. Each gets a
+//! verdict: `proved` (the error cannot happen on any run that passes the function's
+//! `requires`), `fails` (it happens on every run that reaches the site), or `open` (not
+//! proved), with the condition that would prove it as Rift source.
+//!
+//! This plan changes no run: every check still runs. A later plan removes the checks at
+//! proved sites, so a wrong `proved` is the one result that must not happen; an `open`
+//! site that could have been proved costs nothing.
+//!
+//! The engine (`engine.rs`) works on the checked syntax tree, not on the typed form
+//! (`src/tir`). The typed form has no names for the condition of an open site; one
+//! source index is one of five instructions there (`Index`, `ListGet`, `BytesGet`,
+//! `Borrow`, `ListTakeAt`) after `borrow.rs` and `own.rs`; the body of a function value
+//! passed to `list_update` is copied into its caller, so one source site is several
+//! instructions; and a function's form depends on which parameters its callees borrow.
+//! The syntax tree with the checker's annotations has one node per site.
+//!
+//! `zone.rs` holds the facts at a program point, `facts.rs` the table of the prelude,
+//! and `tests.rs` the tests: the edges by hand, the mutations, the table against the
+//! interpreter, and the differential fuzz.
+
+use crate::check::SymbolId;
+use crate::span::Span;
+use crate::store::Workspace;
+
+mod engine;
+pub(crate) mod facts;
+#[cfg(test)]
+mod tests;
+mod zone;
+
+/// The kind of run-time error that can start at a site.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// The result of `+`, `-`, `*`, `/`, `%`, or `-x` does not fit the integer type.
+    Overflow,
+    /// `/` or `%` by zero.
+    ZeroDivision,
+    /// A count of `<<` or `>>` below 0 or not below the width of the type.
+    Shift,
+    /// An index outside a list or bytes.
+    Index,
+    /// A range outside a list, bytes, or text, and a start outside bytes.
+    Range,
+    /// An empty separator of `text_split` or `text_replace`.
+    Separator,
+    /// A false `requires` of the function called.
+    Requires,
+    /// A false `ensures` when the function returns.
+    Ensures,
+    /// Another argument a prelude function stops on.
+    Argument,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 9] = [
+        Kind::Overflow,
+        Kind::ZeroDivision,
+        Kind::Shift,
+        Kind::Index,
+        Kind::Range,
+        Kind::Separator,
+        Kind::Requires,
+        Kind::Ensures,
+        Kind::Argument,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Overflow => "overflow",
+            Kind::ZeroDivision => "zero_division",
+            Kind::Shift => "shift",
+            Kind::Index => "index",
+            Kind::Range => "range",
+            Kind::Separator => "separator",
+            Kind::Requires => "requires",
+            Kind::Ensures => "ensures",
+            Kind::Argument => "argument",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
+/// The kinds of run-time error this plan does not analyse. No site of these is proved.
+pub const NOT_ANALYSED: [&str; 7] = [
+    "more than 100,000 nested calls",
+    "the step limit",
+    "a `send` to a closed channel",
+    "a second `close` of a channel",
+    "every task waiting",
+    "a `list_range` that needs more memory than there is",
+    "`channel` on a platform without stack switching",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The error cannot happen.
+    Proved,
+    /// Not proved. The text is the condition that would prove it, as Rift source over
+    /// the names in scope.
+    Open(String),
+    /// The error happens on every run that reaches the site.
+    Fails,
+}
+
+impl Verdict {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Verdict::Proved => "proved",
+            Verdict::Open(_) => "open",
+            Verdict::Fails => "fails",
+        }
+    }
+}
+
+/// The part of a `Requires` site of a call whose target is not known where it is
+/// written.
+pub const ANY_REQUIRES: u16 = u16::MAX;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Site {
+    /// Where the error is reported: the operator's expression, the call, or the
+    /// `ensures` line, in the definition's text.
+    pub span: Span,
+    pub kind: Kind,
+    /// For `Requires`, which `requires` line of the function called, from 0, or
+    /// `ANY_REQUIRES`. Else 0.
+    pub part: u16,
+    /// The operator or the function, such as `+` or `list_slice`.
+    pub what: String,
+    pub verdict: Verdict,
+    /// Why the engine stopped short, when it did: its bound on work was reached.
+    pub gave_up: bool,
+}
+
+/// The sites of function or law `id`, in source order, or `None` when it has no body.
+/// The workspace must have no errors in `id` or in a definition it can reach.
+pub fn analyse(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
+    engine::run(ws, id)
+}
+
+/// How many sites of each verdict.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub sites: usize,
+    pub proved: usize,
+    pub open: usize,
+    pub fails: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, site: &Site) {
+        self.sites += 1;
+        match site.verdict {
+            Verdict::Proved => self.proved += 1,
+            Verdict::Open(_) => self.open += 1,
+            Verdict::Fails => self.fails += 1,
+        }
+    }
+
+    pub fn of<'a>(sites: impl IntoIterator<Item = &'a Site>) -> Counts {
+        let mut c = Counts::default();
+        for s in sites {
+            c.add(s);
+        }
+        c
+    }
+}
+
+/// Which rule of the engine a test has made wrong on this thread; 0 for none.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MUTANT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether a test has made rule `n` wrong. Always false outside tests.
+#[inline(always)]
+fn mutant(_n: u32) -> bool {
+    #[cfg(test)]
+    {
+        MUTANT.with(|m| m.get()) == _n
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}

@@ -1,0 +1,2962 @@
+//! The engine: one pass over a checked function body that keeps, at each program point,
+//! facts about its integers and lengths, and decides each site from them.
+//!
+//! The facts:
+//!
+//! - A `Zone` (`zone.rs`): for each pair of terms, an upper bound of their difference.
+//!   A term is an integer local, the length of a list, bytes, text, or map local, or
+//!   zero. Integers never wrap, so a term is a mathematical integer.
+//! - A value that is not in a local (the value of an expression) is an `AVal`. An
+//!   integer is an `AInt`: a range, and bounds `value <= term + k` and `value >= term +
+//!   k`. A container has a length, which is an `AInt`, and, for a list of integers, a
+//!   range that holds every element. An `Option` or a `Result` has the `AVal` of each
+//!   case's value. A function value may be a named function.
+//! - A local that is not an integer or a container (an `Option`, say) keeps its `AVal`
+//!   in `State::shapes`. Nothing is kept about a record's fields or about the elements
+//!   of a list in the heap beyond the one range: there is no heap model.
+//!
+//! Where facts come from: the `requires` of the function (assumed, in order), the
+//! conditions of `if`, `while`, and `match` on the path, the check of each site (after
+//! `items[i]`, `i` is inside `items`, because the run stopped otherwise), the
+//! `requires` and `ensures` of a function called (its `ensures` is a fact about the
+//! result because the run still checks it), the type of each value, and the table of
+//! the prelude (`facts.rs`).
+//!
+//! A bound names a term by its slot and the slot's generation. Every assignment to a
+//! local and every end of a scope gives the slot a new generation, so a bound made
+//! before is never read as a bound on the new value.
+//!
+//! Loops: the loop head starts as the state before the loop. Each pass runs the
+//! condition and the body from the head and joins the result with the state before the
+//! loop. When that is within the head, the head holds on every pass and the sites are
+//! decided from it. Otherwise the head becomes the join (after the first pass) or is
+//! widened (after the later ones): every bound the pass did not keep is dropped for
+//! good. After `MAX_PASSES` passes without a stable head, the head is the state before
+//! the loop without any fact about a local the loop assigns, which holds on every pass
+//! by construction. Sites are recorded only in the pass over the final head.
+//!
+//! The bound on work: `BUDGET` expressions and statements per definition, counting
+//! every pass, and `MAX_TERMS` terms at once. Past the first, every site not yet
+//! decided is `open`. Past the second, a local gets no term: it is known by its range
+//! when it was last assigned.
+
+use std::collections::BTreeMap;
+
+use crate::ast::*;
+use crate::check::{Annotations, Iface, IntKind, Res, SymbolId, Ty};
+use crate::span::Span;
+use crate::store::Workspace;
+
+use super::facts::{self, Base, Check, Elem, Gives, Lin, Num, Row};
+use super::zone::{INF, ZERO, Zone};
+use super::{ANY_REQUIRES, Kind, Site, Verdict, mutant};
+
+/// The most terms a function's facts hold at once, zero included.
+pub(super) const MAX_TERMS: usize = 48;
+/// The most passes over a loop before its head is taken without iteration.
+pub(super) const MAX_PASSES: usize = 6;
+/// The most expressions and statements the engine reads for one definition.
+pub(super) const BUDGET: u64 = 200_000;
+/// The most bounds of each direction an integer value keeps.
+const MAX_BOUNDS: usize = 4;
+/// How deep the contracts of functions called from contracts are read.
+const MAX_FOREIGN: usize = 4;
+
+/// The largest length of a list, bytes, text, or map. An allocation is at most
+/// `isize::MAX` bytes (the rule of `std::alloc::Layout`), every element takes at least
+/// one byte, and the allocation of a list, bytes, or text starts with a header of more
+/// than 8 bytes (`value::layout::LIST_DATA`, `THIN_DATA`); a text's length in
+/// characters is at most its length in bytes, and a map's entries take more than a
+/// byte each. So a length plus a number up to 8 does not overflow `I64`.
+pub(super) const MAX_LEN: i128 = i64::MAX as i128 - 8;
+
+/// `value <= term + k` or `value >= term + k`, for the term in `slot` while the slot
+/// has this generation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bound {
+    slot: u16,
+    generation: u32,
+    k: i128,
+}
+
+/// What is known about an integer value. `lo > hi` means no value: the code that
+/// would make it is never reached.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct AInt {
+    lo: i128,
+    hi: i128,
+    lows: Vec<Bound>,
+    ups: Vec<Bound>,
+}
+
+impl AInt {
+    fn constant(c: i128) -> AInt {
+        AInt::range(c, c)
+    }
+
+    fn range(lo: i128, hi: i128) -> AInt {
+        AInt {
+            lo,
+            hi,
+            lows: Vec::new(),
+            ups: Vec::new(),
+        }
+    }
+
+    fn any() -> AInt {
+        AInt::range(-INF, INF)
+    }
+
+    /// No value at all: the elements of an empty list.
+    fn none() -> AInt {
+        AInt::range(INF, -INF)
+    }
+
+    fn is_none(&self) -> bool {
+        self.lo > self.hi
+    }
+
+    fn as_constant(&self) -> Option<i128> {
+        (self.lo == self.hi && self.lo.abs() < INF).then_some(self.lo)
+    }
+
+    fn plus(&self, c: i128) -> AInt {
+        if self.is_none() {
+            return self.clone();
+        }
+        let shift = |b: &Bound| Bound { k: b.k + c, ..*b };
+        AInt {
+            lo: add_lo(self.lo, c),
+            hi: add_hi(self.hi, c),
+            lows: self.lows.iter().map(shift).collect(),
+            ups: self.ups.iter().map(shift).collect(),
+        }
+    }
+
+    fn clamp(mut self, lo: i128, hi: i128) -> AInt {
+        if self.is_none() {
+            return self;
+        }
+        self.lo = self.lo.max(lo);
+        self.hi = self.hi.min(hi);
+        self
+    }
+}
+
+fn add_lo(a: i128, b: i128) -> i128 {
+    if a <= -INF || b <= -INF {
+        -INF
+    } else {
+        (a + b).max(-INF)
+    }
+}
+
+fn add_hi(a: i128, b: i128) -> i128 {
+    if a >= INF || b >= INF {
+        INF
+    } else {
+        (a + b).min(INF)
+    }
+}
+
+fn push(list: &mut Vec<Bound>, b: Bound) {
+    if list.len() < MAX_BOUNDS && b.k.abs() < INF {
+        list.push(b);
+    }
+}
+
+/// The range of an integer type.
+fn range_of(k: IntKind) -> (i128, i128) {
+    match k {
+        IntKind::I32 => (i32::MIN as i128, i32::MAX as i128),
+        IntKind::I64 => (i64::MIN as i128, i64::MAX as i128),
+        IntKind::U8 => (0, u8::MAX as i128),
+        IntKind::U32 => (0, u32::MAX as i128),
+        IntKind::U64 => (0, u64::MAX as i128),
+    }
+}
+
+/// What is known about a value.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum AVal {
+    /// Nothing but the type.
+    Top,
+    /// No value: the value of a case that the value is known not to be.
+    Never,
+    Int(AInt),
+    /// A list, bytes, text, or map: its length and, for a list of integers, a range
+    /// that holds every element.
+    Seq {
+        len: AInt,
+        elem: Option<Box<AInt>>,
+    },
+    /// An `Option`: the value of `Some`.
+    Opt(Box<AVal>),
+    /// A `Result`: the values of `Ok` and `Err`.
+    Res(Box<AVal>, Box<AVal>),
+    /// A named function.
+    Func(SymbolId),
+    /// A function value written in place. It has no `requires`.
+    Lambda,
+}
+
+fn is_seq(t: &Ty) -> bool {
+    matches!(t, Ty::List(_) | Ty::Bytes | Ty::Text | Ty::Map(..))
+}
+
+fn int_list(t: &Ty) -> bool {
+    matches!(t, Ty::List(e) if matches!(**e, Ty::Int(_)))
+}
+
+/// What the type alone says about a value.
+fn top_of(t: &Ty) -> AVal {
+    match t {
+        Ty::Int(k) => {
+            let (lo, hi) = range_of(*k);
+            AVal::Int(AInt::range(lo, hi))
+        }
+        Ty::List(e) => AVal::Seq {
+            len: AInt::range(0, MAX_LEN),
+            elem: match &**e {
+                Ty::Int(k) => {
+                    let (lo, hi) = range_of(*k);
+                    Some(Box::new(AInt::range(lo, hi)))
+                }
+                _ => None,
+            },
+        },
+        Ty::Bytes | Ty::Text | Ty::Map(..) => AVal::Seq {
+            len: AInt::range(0, MAX_LEN),
+            elem: None,
+        },
+        Ty::Option(x) => AVal::Opt(Box::new(top_of(x))),
+        Ty::Result(a, b) => AVal::Res(Box::new(top_of(a)), Box::new(top_of(b))),
+        _ => AVal::Top,
+    }
+}
+
+fn len_of(v: &AVal) -> AInt {
+    match v {
+        AVal::Seq { len, .. } => len.clone().clamp(0, MAX_LEN),
+        _ => AInt::range(0, MAX_LEN),
+    }
+}
+
+fn elem_of(v: &AVal) -> Option<AInt> {
+    match v {
+        AVal::Seq { elem, .. } => elem.as_deref().cloned(),
+        _ => None,
+    }
+}
+
+fn join_int(a: &AInt, b: &AInt) -> AInt {
+    if a.is_none() {
+        return b.clone();
+    }
+    if b.is_none() {
+        return a.clone();
+    }
+    let both = |x: &[Bound], y: &[Bound], pick: fn(i128, i128) -> i128| -> Vec<Bound> {
+        x.iter()
+            .filter_map(|p| {
+                y.iter()
+                    .find(|q| q.slot == p.slot && q.generation == p.generation)
+                    .map(|q| Bound {
+                        k: pick(p.k, q.k),
+                        ..*p
+                    })
+            })
+            .collect()
+    };
+    AInt {
+        lo: a.lo.min(b.lo),
+        hi: a.hi.max(b.hi),
+        lows: both(&a.lows, &b.lows, i128::min),
+        ups: both(&a.ups, &b.ups, i128::max),
+    }
+}
+
+fn join_val(a: &AVal, b: &AVal) -> AVal {
+    match (a, b) {
+        (AVal::Never, x) | (x, AVal::Never) => x.clone(),
+        (AVal::Int(x), AVal::Int(y)) => AVal::Int(join_int(x, y)),
+        (AVal::Seq { len: l1, elem: e1 }, AVal::Seq { len: l2, elem: e2 }) => AVal::Seq {
+            len: join_int(l1, l2),
+            elem: match (e1, e2) {
+                (Some(x), Some(y)) => Some(Box::new(join_int(x, y))),
+                _ => None,
+            },
+        },
+        (AVal::Opt(x), AVal::Opt(y)) => AVal::Opt(Box::new(join_val(x, y))),
+        (AVal::Res(a1, b1), AVal::Res(a2, b2)) => {
+            AVal::Res(Box::new(join_val(a1, a2)), Box::new(join_val(b1, b2)))
+        }
+        (AVal::Func(x), AVal::Func(y)) if x == y => AVal::Func(*x),
+        (AVal::Lambda, AVal::Lambda) => AVal::Lambda,
+        _ => AVal::Top,
+    }
+}
+
+/// Whether `a` says at least what `b` says.
+fn int_within(a: &AInt, b: &AInt) -> bool {
+    if a.is_none() {
+        return true;
+    }
+    if b.is_none() {
+        return false;
+    }
+    let has = |mine: &[Bound], q: &Bound, tighter: fn(i128, i128) -> bool| {
+        mine.iter()
+            .any(|p| p.slot == q.slot && p.generation == q.generation && tighter(p.k, q.k))
+    };
+    a.lo >= b.lo
+        && a.hi <= b.hi
+        && b.lows.iter().all(|q| has(&a.lows, q, |p, q| p >= q))
+        && b.ups.iter().all(|q| has(&a.ups, q, |p, q| p <= q))
+}
+
+fn val_within(a: &AVal, b: &AVal) -> bool {
+    match (a, b) {
+        (_, AVal::Top) | (AVal::Never, _) => true,
+        (AVal::Int(x), AVal::Int(y)) => int_within(x, y),
+        (AVal::Seq { len: l1, elem: e1 }, AVal::Seq { len: l2, elem: e2 }) => {
+            int_within(l1, l2)
+                && match (e1, e2) {
+                    (_, None) => true,
+                    (Some(x), Some(y)) => int_within(x, y),
+                    (None, Some(_)) => false,
+                }
+        }
+        (AVal::Opt(x), AVal::Opt(y)) => val_within(x, y),
+        (AVal::Res(a1, b1), AVal::Res(a2, b2)) => val_within(a1, a2) && val_within(b1, b2),
+        _ => a == b,
+    }
+}
+
+/// The facts at one program point.
+#[derive(Clone, Debug)]
+struct State {
+    zone: Zone,
+    /// What is known about each local that has no term, and the element range of each
+    /// list local, by the local's id.
+    shapes: BTreeMap<u32, AVal>,
+}
+
+impl State {
+    fn new() -> State {
+        State {
+            zone: Zone::new(),
+            shapes: BTreeMap::new(),
+        }
+    }
+
+    fn dead() -> State {
+        let mut s = State::new();
+        s.zone.kill();
+        s
+    }
+
+    fn is_dead(&self) -> bool {
+        self.zone.is_dead()
+    }
+
+    fn kill(&mut self) {
+        self.zone.kill();
+    }
+
+    fn join(&mut self, other: &State) {
+        if other.is_dead() {
+            return;
+        }
+        if self.is_dead() {
+            *self = other.clone();
+            return;
+        }
+        self.zone.join(&other.zone);
+        let mut shapes = BTreeMap::new();
+        for (id, a) in &self.shapes {
+            if let Some(b) = other.shapes.get(id) {
+                let j = join_val(a, b);
+                if j != AVal::Top {
+                    shapes.insert(*id, j);
+                }
+            }
+        }
+        self.shapes = shapes;
+    }
+
+    fn widen(&mut self, next: &State) {
+        if next.is_dead() {
+            return;
+        }
+        if self.is_dead() {
+            *self = next.clone();
+            return;
+        }
+        self.zone.widen(&next.zone);
+        self.shapes
+            .retain(|id, mine| next.shapes.get(id).is_some_and(|n| val_within(n, mine)));
+    }
+
+    fn within(&self, other: &State) -> bool {
+        if self.is_dead() {
+            return true;
+        }
+        self.zone.within(&other.zone)
+            && other
+                .shapes
+                .iter()
+                .all(|(id, b)| self.shapes.get(id).is_some_and(|a| val_within(a, b)))
+    }
+}
+
+struct Local<'a> {
+    name: &'a str,
+    ty: Ty,
+    /// The term of an integer's value or of a container's length.
+    slot: Option<u16>,
+    id: u32,
+}
+
+/// The definition whose expressions are being read: the one analysed, or a function
+/// called, while its `requires` and `ensures` are read at the call.
+#[derive(Clone, Copy)]
+struct Frame<'a> {
+    f: &'a FnDef,
+    ann: &'a Annotations,
+    text: &'a str,
+    /// The first local of the frame. Names are looked up from here.
+    base: usize,
+}
+
+#[derive(Default)]
+struct Loop {
+    breaks: Vec<State>,
+    continues: Vec<State>,
+}
+
+/// What the passes over one site found.
+struct Seen {
+    what: String,
+    reached: bool,
+    proved: bool,
+    fails: bool,
+    condition: Option<String>,
+    gave_up: bool,
+}
+
+type Key = (u32, u32, Kind, u16);
+
+/// A loop variable: its name, its type, and what is known about each element.
+type LoopVar<'a> = (&'a str, Ty, AVal);
+
+struct Engine<'a> {
+    ws: &'a Workspace,
+    frames: Vec<Frame<'a>>,
+    locals: Vec<Local<'a>>,
+    /// The generation of each slot, and whether a local holds it.
+    gens: Vec<u32>,
+    live: Vec<bool>,
+    next_gen: u32,
+    next_id: u32,
+    sites: BTreeMap<Key, Seen>,
+    /// Above 0, no site is recorded: a pass over a loop head that may not hold, or the
+    /// contract of another function.
+    quiet: u32,
+    budget: u64,
+    gave_up: bool,
+    loops: Vec<Loop>,
+    lambdas: u32,
+    ret_ty: Ty,
+    /// Set by a call of a prelude function whose `true` says something
+    /// (`Gives::TrueWhen`): the two numbers.
+    true_when: Option<(AInt, AInt)>,
+}
+
+pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
+    let e = ws.defs.get(id as usize)?.as_ref()?;
+    let def = e.parsed.as_ref()?;
+    let (DefKind::Function(f) | DefKind::Law(f)) = &def.kind else {
+        return None;
+    };
+    let body = f.body.as_ref()?;
+    let ann = e.ann.as_deref()?;
+    let (Iface::Function(sig) | Iface::Law(sig)) = ws.ifaces.get(id as usize)?.as_ref()? else {
+        return None;
+    };
+    let mut en = Engine {
+        ws,
+        frames: vec![Frame {
+            f,
+            ann,
+            text: &e.text,
+            base: 0,
+        }],
+        locals: Vec::new(),
+        gens: vec![0],
+        live: vec![true],
+        next_gen: 1,
+        next_id: 0,
+        sites: BTreeMap::new(),
+        quiet: 0,
+        budget: BUDGET,
+        gave_up: false,
+        loops: Vec::new(),
+        lambdas: 0,
+        ret_ty: sig.ret.clone(),
+        true_when: None,
+    };
+    let mut s = State::new();
+    for (i, (name, _)) in f.params.iter().enumerate() {
+        let ty = sig.params.get(i).map_or(Ty::Error, |p| p.1.clone());
+        let v = top_of(&ty);
+        en.declare(&name.text, &ty, v, &mut s);
+    }
+    for &r in &f.requires {
+        s = en.cond(r, s).0;
+    }
+    en.block(body, &mut s);
+    if !s.is_dead() {
+        en.ret(AVal::Top, &s);
+    }
+    // The sites inside the `ensures` lines exist even when no `return` is reached.
+    en.ret(AVal::Top, &State::dead());
+    Some(
+        en.sites
+            .into_iter()
+            .map(|((start, end, kind, part), seen)| Site {
+                span: Span { start, end },
+                kind,
+                part,
+                what: seen.what,
+                verdict: if !seen.reached || seen.proved {
+                    Verdict::Proved
+                } else if seen.fails {
+                    Verdict::Fails
+                } else {
+                    Verdict::Open(seen.condition.unwrap_or_default())
+                },
+                gave_up: seen.gave_up,
+            })
+            .collect(),
+    )
+}
+
+/// The expressions of a block, and of the blocks inside them, and the names assigned.
+fn walk_block<'a>(
+    f: &'a FnDef,
+    b: &'a Block,
+    exprs: &mut Vec<ExprId>,
+    assigned: &mut Vec<&'a str>,
+) {
+    for st in &b.stmts {
+        walk_stmt(f, st, exprs, assigned);
+    }
+}
+
+fn walk_stmt<'a>(f: &'a FnDef, st: &'a Stmt, exprs: &mut Vec<ExprId>, assigned: &mut Vec<&'a str>) {
+    match st {
+        Stmt::Let { value, .. } => walk_expr(f, *value, exprs, assigned),
+        Stmt::Assign { target, value, .. } => {
+            assigned.push(&target.text);
+            walk_expr(f, *value, exprs, assigned);
+        }
+        Stmt::If {
+            cond, then, els, ..
+        } => {
+            walk_expr(f, *cond, exprs, assigned);
+            walk_block(f, then, exprs, assigned);
+            match els.as_deref() {
+                Some(Else::Block(b)) => walk_block(f, b, exprs, assigned),
+                Some(Else::If(s)) => walk_stmt(f, s, exprs, assigned),
+                None => {}
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            walk_expr(f, *cond, exprs, assigned);
+            walk_block(f, body, exprs, assigned);
+        }
+        Stmt::For { iter, body, .. } => {
+            walk_expr(f, *iter, exprs, assigned);
+            walk_block(f, body, exprs, assigned);
+        }
+        Stmt::Break { .. } | Stmt::Continue { .. } => {}
+        Stmt::Match { scrut, arms, .. } => {
+            walk_expr(f, *scrut, exprs, assigned);
+            for arm in arms {
+                walk_block(f, &arm.body, exprs, assigned);
+            }
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(v) = value {
+                walk_expr(f, *v, exprs, assigned);
+            }
+        }
+        Stmt::Expr { expr, .. } => walk_expr(f, *expr, exprs, assigned),
+    }
+}
+
+fn walk_expr<'a>(f: &'a FnDef, id: ExprId, exprs: &mut Vec<ExprId>, assigned: &mut Vec<&'a str>) {
+    exprs.push(id);
+    let mut kids: Vec<ExprId> = Vec::new();
+    match &f.exprs[id.0 as usize].kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Text(_)
+        | ExprKind::Byte(_)
+        | ExprKind::Bytes(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Name(_)
+        | ExprKind::Unit => {}
+        ExprKind::Field(x, _) | ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) => {
+            kids.push(*x)
+        }
+        ExprKind::Call { callee, args, .. } => {
+            kids.push(*callee);
+            kids.extend(args);
+        }
+        ExprKind::Record { base, fields, .. } => {
+            kids.extend(base);
+            kids.extend(fields.iter().map(|(_, v)| *v));
+        }
+        ExprKind::If(c, a, b) => kids.extend([*c, *a, *b]),
+        ExprKind::Match(s, arms) => {
+            kids.push(*s);
+            kids.extend(arms.iter().map(|(_, v)| *v));
+        }
+        ExprKind::Block(b, v) => {
+            walk_block(f, b, exprs, assigned);
+            kids.extend(v);
+        }
+        ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => kids.extend([*l, *r]),
+        ExprKind::List(items) => kids.extend(items),
+        ExprKind::Lambda(l) => walk_block(f, &l.body, exprs, assigned),
+    }
+    for k in kids {
+        walk_expr(f, k, exprs, assigned);
+    }
+}
+
+/// A truncating division of every number of `[a_lo, a_hi]` by every number of
+/// `[b_lo, b_hi]`, which does not hold zero unless it holds numbers of both signs.
+fn div_range(a_lo: i128, a_hi: i128, b_lo: i128, b_hi: i128) -> (i128, i128) {
+    if b_lo >= 1 {
+        // The quotient grows with `a`. For `a >= 0` it shrinks as `b` grows; for
+        // `a < 0` it grows toward zero as `b` grows.
+        let lo = if a_lo >= 0 {
+            if mutant(38) {
+                a_lo / b_lo
+            } else if b_hi >= INF {
+                0
+            } else {
+                a_lo / b_hi
+            }
+        } else if a_lo <= -INF {
+            -INF
+        } else {
+            a_lo / b_lo
+        };
+        let hi = if a_hi >= 0 {
+            if a_hi >= INF { INF } else { a_hi / b_lo }
+        } else if b_hi >= INF {
+            0
+        } else {
+            a_hi / b_hi
+        };
+        (lo, hi)
+    } else if b_hi <= -1 {
+        div_range(-a_hi, -a_lo, -b_hi, -b_lo)
+    } else {
+        let m = if a_lo <= -INF || a_hi >= INF {
+            INF
+        } else {
+            a_lo.abs().max(a_hi.abs())
+        };
+        (-m, m)
+    }
+}
+
+/// A truncating remainder: it has the sign of `a`, is smaller than `b` in size, and is
+/// no larger than `a` in size.
+fn rem_range(a_lo: i128, a_hi: i128, b_lo: i128, b_hi: i128) -> (i128, i128) {
+    let m = if b_lo <= -INF || b_hi >= INF {
+        INF
+    } else {
+        b_lo.abs().max(b_hi.abs())
+    };
+    let most = if m >= INF {
+        INF
+    } else if mutant(39) {
+        m
+    } else {
+        m - 1
+    };
+    let lo = if a_lo >= 0 {
+        0
+    } else if a_lo <= -INF {
+        -most
+    } else {
+        -((-a_lo).min(most))
+    };
+    let hi = if a_hi <= 0 { 0 } else { a_hi.min(most) };
+    (lo, hi)
+}
+
+fn mul(a: &AInt, b: &AInt) -> AInt {
+    if a.is_none() || b.is_none() {
+        return AInt::none();
+    }
+    let finite = |x: i128| x.abs() < INF;
+    if finite(a.lo) && finite(a.hi) && finite(b.lo) && finite(b.hi) {
+        let mut lo = INF;
+        let mut hi = -INF;
+        for x in [a.lo, a.hi] {
+            for y in [b.lo, b.hi] {
+                match x.checked_mul(y) {
+                    Some(p) => {
+                        lo = lo.min(p.max(-INF));
+                        hi = hi.max(p.min(INF));
+                    }
+                    None if (x < 0) != (y < 0) => lo = -INF,
+                    None => hi = INF,
+                }
+            }
+        }
+        return AInt::range(lo, hi);
+    }
+    if a.lo >= 0 && b.lo >= 0 && finite(a.lo) && finite(b.lo) {
+        return AInt::range(a.lo.checked_mul(b.lo).map_or(INF, |p| p.min(INF)), INF);
+    }
+    AInt::any()
+}
+
+fn add(a: &AInt, b: &AInt) -> AInt {
+    if a.is_none() || b.is_none() {
+        return AInt::none();
+    }
+    let mut r = AInt::range(add_lo(a.lo, b.lo), add_hi(a.hi, b.hi));
+    if b.hi < INF {
+        for u in &a.ups {
+            push(
+                &mut r.ups,
+                Bound {
+                    k: u.k + b.hi,
+                    ..*u
+                },
+            );
+        }
+    }
+    if a.hi < INF {
+        for u in &b.ups {
+            push(
+                &mut r.ups,
+                Bound {
+                    k: u.k + a.hi,
+                    ..*u
+                },
+            );
+        }
+    }
+    if b.lo > -INF {
+        for l in &a.lows {
+            push(
+                &mut r.lows,
+                Bound {
+                    k: l.k + b.lo,
+                    ..*l
+                },
+            );
+        }
+    }
+    if a.lo > -INF {
+        for l in &b.lows {
+            push(
+                &mut r.lows,
+                Bound {
+                    k: l.k + a.lo,
+                    ..*l
+                },
+            );
+        }
+    }
+    r
+}
+
+impl<'a> Engine<'a> {
+    fn frame(&self) -> Frame<'a> {
+        *self.frames.last().expect("the engine has a frame")
+    }
+
+    fn tick(&mut self) {
+        if self.budget == 0 {
+            self.gave_up = true;
+        } else {
+            self.budget -= 1;
+        }
+    }
+
+    fn fresh(&mut self) -> u32 {
+        self.next_gen += 1;
+        self.next_gen
+    }
+
+    /// The source of an expression of the frame, in parentheses when it is an
+    /// operation.
+    fn src(&self, id: ExprId) -> String {
+        let fr = self.frame();
+        let e = &fr.f.exprs[id.0 as usize];
+        let text = &fr.text[e.span.start as usize..e.span.end as usize];
+        match e.kind {
+            ExprKind::Binary(..)
+            | ExprKind::Unary(..)
+            | ExprKind::If(..)
+            | ExprKind::Match(..)
+            | ExprKind::Lambda(_) => format!("({text})"),
+            _ => text.to_string(),
+        }
+    }
+
+    /// The source of the length of a container expression.
+    fn len_text(&self, id: ExprId) -> String {
+        let fr = self.frame();
+        let f = match &fr.ann.tys[id.0 as usize] {
+            Ty::Bytes => "bytes_length",
+            Ty::Text => "text_length",
+            Ty::Map(..) => "map_size",
+            _ => "list_length",
+        };
+        let span = fr.f.exprs[id.0 as usize].span;
+        format!("{f}({})", &fr.text[span.start as usize..span.end as usize])
+    }
+
+    // Locals and terms.
+
+    fn alloc(&mut self, s: &mut State) -> Option<u16> {
+        for i in 1..MAX_TERMS {
+            if i == self.live.len() {
+                self.live.push(false);
+                self.gens.push(0);
+            }
+            if !self.live[i] {
+                self.live[i] = true;
+                self.gens[i] = self.fresh();
+                s.zone.forget(i);
+                return Some(i as u16);
+            }
+        }
+        None
+    }
+
+    fn release(&mut self, slot: u16, s: &mut State) {
+        s.zone.forget(slot as usize);
+        self.live[slot as usize] = false;
+        self.gens[slot as usize] = self.fresh();
+    }
+
+    /// Drops the facts about terms no local holds from a state kept from inside a
+    /// scope that has ended (the state of a `break` or a `continue`).
+    fn scrub(&self, s: &mut State) {
+        for i in 1..self.live.len() {
+            if !self.live[i] {
+                s.zone.forget(i);
+            }
+        }
+    }
+
+    fn valid(&self, b: &Bound) -> bool {
+        self.gens.get(b.slot as usize) == Some(&b.generation)
+    }
+
+    /// `(term, k)` for each `a <= term + k` known.
+    fn uppers(&self, a: &AInt) -> Vec<(usize, i128)> {
+        let mut out = Vec::new();
+        if a.hi < INF {
+            out.push((ZERO, a.hi));
+        }
+        out.extend(
+            a.ups
+                .iter()
+                .filter(|b| self.valid(b))
+                .map(|b| (b.slot as usize, b.k)),
+        );
+        out
+    }
+
+    /// `(term, k)` for each `a >= term + k` known.
+    fn lowers(&self, a: &AInt) -> Vec<(usize, i128)> {
+        let mut out = Vec::new();
+        if a.lo > -INF {
+            out.push((ZERO, a.lo));
+        }
+        out.extend(
+            a.lows
+                .iter()
+                .filter(|b| self.valid(b))
+                .map(|b| (b.slot as usize, b.k)),
+        );
+        out
+    }
+
+    /// Whether `a + off <= b` holds at `s`.
+    fn implies_le(&self, s: &State, a: &AInt, off: i128, b: &AInt) -> bool {
+        if s.is_dead() || a.is_none() || b.is_none() {
+            return true;
+        }
+        let lows = self.lowers(b);
+        self.uppers(a).iter().any(|&(ta, ka)| {
+            lows.iter().any(|&(tb, kb)| {
+                let u = s.zone.upper(ta, tb);
+                u < INF && u + ka + off <= kb
+            })
+        })
+    }
+
+    /// Adds the fact `a + off <= b` to `s`.
+    fn assume_le(&self, s: &mut State, a: &AInt, off: i128, b: &AInt) {
+        if a.is_none() || b.is_none() {
+            s.kill();
+            return;
+        }
+        let ups = self.uppers(b);
+        for (ta, ka) in self.lowers(a) {
+            for &(tb, kb) in &ups {
+                s.zone.add(ta, tb, kb - ka - off);
+            }
+        }
+    }
+
+    fn assume_ne(&self, s: &mut State, a: &AInt, b: &AInt) {
+        if mutant(17) || self.implies_le(s, a, 0, b) {
+            self.assume_le(s, a, 1, b);
+        } else if self.implies_le(s, b, 0, a) {
+            self.assume_le(s, b, 1, a);
+        }
+    }
+
+    /// The facts of an integer value, given to the term in `slot`.
+    fn bind(&self, slot: u16, a: &AInt, s: &mut State) {
+        if a.is_none() {
+            s.kill();
+            return;
+        }
+        let t = slot as usize;
+        s.zone.add(t, ZERO, a.hi);
+        if a.lo > -INF {
+            s.zone.add(ZERO, t, -a.lo);
+        }
+        for b in a.ups.iter().filter(|b| self.valid(b) && b.slot != slot) {
+            s.zone.add(t, b.slot as usize, b.k);
+        }
+        for b in a.lows.iter().filter(|b| self.valid(b) && b.slot != slot) {
+            s.zone.add(b.slot as usize, t, -b.k);
+        }
+    }
+
+    /// The number in the term of `slot`.
+    fn term(&self, slot: u16, s: &State) -> AInt {
+        let b = Bound {
+            slot,
+            generation: self.gens[slot as usize],
+            k: 0,
+        };
+        AInt {
+            lo: s.zone.lo(slot as usize),
+            hi: s.zone.hi(slot as usize),
+            lows: vec![b],
+            ups: vec![b],
+        }
+    }
+
+    fn int_of(&self, v: &AVal, t: &Ty) -> AInt {
+        match (v, t) {
+            (AVal::Int(a), Ty::Int(k)) => {
+                let (lo, hi) = range_of(*k);
+                a.clone().clamp(lo, hi)
+            }
+            (AVal::Int(a), _) => a.clone(),
+            (_, Ty::Int(k)) => {
+                let (lo, hi) = range_of(*k);
+                AInt::range(lo, hi)
+            }
+            _ => AInt::any(),
+        }
+    }
+
+    /// A new local. An integer or a container gets a term while there is one free.
+    fn declare(&mut self, name: &'a str, ty: &Ty, v: AVal, s: &mut State) {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut slot = None;
+        if matches!(v, AVal::Never) {
+            s.kill();
+        } else if matches!(ty, Ty::Int(_)) {
+            let a = self.int_of(&v, ty);
+            match self.alloc(s) {
+                Some(t) => {
+                    self.bind(t, &a, s);
+                    slot = Some(t);
+                }
+                None => {
+                    s.shapes.insert(id, AVal::Int(a));
+                }
+            }
+        } else if is_seq(ty) {
+            let len = len_of(&v);
+            let elem = if int_list(ty) { elem_of(&v) } else { None };
+            match self.alloc(s) {
+                Some(t) => {
+                    self.bind(t, &len, s);
+                    slot = Some(t);
+                    if let Some(e) = elem {
+                        s.shapes.insert(
+                            id,
+                            AVal::Seq {
+                                len: AInt::range(0, MAX_LEN),
+                                elem: Some(Box::new(e)),
+                            },
+                        );
+                    }
+                }
+                None => {
+                    s.shapes.insert(
+                        id,
+                        AVal::Seq {
+                            len,
+                            elem: elem.map(Box::new),
+                        },
+                    );
+                }
+            }
+        } else if v != AVal::Top {
+            s.shapes.insert(id, v);
+        }
+        self.locals.push(Local {
+            name,
+            ty: ty.clone(),
+            slot,
+            id,
+        });
+    }
+
+    fn pop_locals(&mut self, mark: usize, s: &mut State) {
+        while self.locals.len() > mark {
+            let l = self.locals.pop().expect("checked above");
+            if let Some(t) = l.slot {
+                if mutant(36) {
+                    self.live[t as usize] = false;
+                } else {
+                    self.release(t, s);
+                }
+            }
+            s.shapes.remove(&l.id);
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<usize> {
+        let base = self.frame().base;
+        if mutant(35) {
+            return (base..self.locals.len()).find(|&i| self.locals[i].name == name);
+        }
+        (base..self.locals.len())
+            .rev()
+            .find(|&i| self.locals[i].name == name)
+    }
+
+    fn read_local(&self, i: usize, s: &State) -> AVal {
+        let l = &self.locals[i];
+        match l.slot {
+            Some(t) if matches!(l.ty, Ty::Int(_)) => AVal::Int(self.term(t, s)),
+            Some(t) => AVal::Seq {
+                len: self.term(t, s),
+                elem: match s.shapes.get(&l.id) {
+                    Some(AVal::Seq { elem, .. }) => elem.clone(),
+                    _ => match top_of(&l.ty) {
+                        AVal::Seq { elem, .. } => elem,
+                        _ => None,
+                    },
+                },
+            },
+            None => s
+                .shapes
+                .get(&l.id)
+                .cloned()
+                .unwrap_or_else(|| top_of(&l.ty)),
+        }
+    }
+
+    /// Drops every fact about a local: a loop assigns it.
+    fn havoc(&mut self, i: usize, s: &mut State) {
+        let (slot, id, ty) = {
+            let l = &self.locals[i];
+            (l.slot, l.id, l.ty.clone())
+        };
+        s.shapes.remove(&id);
+        if let Some(t) = slot {
+            s.zone.forget(t as usize);
+            self.gens[t as usize] = self.fresh();
+            let a = match &ty {
+                Ty::Int(k) => {
+                    let (lo, hi) = range_of(*k);
+                    AInt::range(lo, hi)
+                }
+                _ => AInt::range(0, MAX_LEN),
+            };
+            self.bind(t, &a, s);
+        }
+    }
+
+    fn assign(&mut self, i: usize, v: AVal, s: &mut State) {
+        let (slot, id, ty) = {
+            let l = &self.locals[i];
+            (l.slot, l.id, l.ty.clone())
+        };
+        let Some(t) = slot else {
+            let kept = match (&ty, v) {
+                (Ty::Int(_), v) => AVal::Int(self.int_of(&v, &ty)),
+                (_, v) => v,
+            };
+            if kept == AVal::Top {
+                s.shapes.remove(&id);
+            } else {
+                s.shapes.insert(id, kept);
+            }
+            return;
+        };
+        let (a, elem) = if matches!(ty, Ty::Int(_)) {
+            (self.int_of(&v, &ty), None)
+        } else {
+            (len_of(&v), if int_list(&ty) { elem_of(&v) } else { None })
+        };
+        if a.is_none() {
+            s.kill();
+            return;
+        }
+        if mutant(25) {
+            self.bind(t, &a, s);
+            return;
+        }
+        let on_itself = |list: &[Bound]| {
+            list.iter()
+                .find(|b| b.slot == t && self.valid(b))
+                .map(|b| b.k)
+        };
+        match (on_itself(&a.lows), on_itself(&a.ups)) {
+            // `x = x + k`: every fact about `x` moves by `k`.
+            (Some(k), Some(k2)) if k == k2 => {
+                if !mutant(24) {
+                    s.zone.shift(t as usize, k);
+                }
+                self.gens[t as usize] = self.fresh();
+                self.bind(t, &AInt::range(a.lo, a.hi), s);
+            }
+            _ => match self.alloc(s) {
+                // The new number gets a term of its own first, so what it is known to
+                // be against the old one is kept against every other term.
+                Some(tmp) => {
+                    self.bind(tmp, &a, s);
+                    s.zone.copy_term(tmp as usize, t as usize);
+                    self.release(tmp, s);
+                    self.gens[t as usize] = self.fresh();
+                }
+                None => {
+                    s.zone.forget(t as usize);
+                    self.gens[t as usize] = self.fresh();
+                    self.bind(t, &a, s);
+                }
+            },
+        }
+        match elem {
+            Some(e) => {
+                s.shapes.insert(
+                    id,
+                    AVal::Seq {
+                        len: AInt::range(0, MAX_LEN),
+                        elem: Some(Box::new(e)),
+                    },
+                );
+            }
+            None => {
+                s.shapes.remove(&id);
+            }
+        }
+    }
+
+    // Sites.
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        s: &State,
+        span: Span,
+        kind: Kind,
+        part: u16,
+        what: &str,
+        proved: bool,
+        fails: bool,
+        condition: &dyn Fn(&Self) -> String,
+    ) {
+        if self.quiet > 0 {
+            return;
+        }
+        let key = (span.start, span.end, kind, part);
+        let reached = !s.is_dead();
+        let (proved, fails) = if self.gave_up {
+            (false, false)
+        } else {
+            (proved, fails && !proved)
+        };
+        let text = (reached && !proved).then(|| condition(self));
+        let gave_up = self.gave_up;
+        let seen = self.sites.entry(key).or_insert_with(|| Seen {
+            what: what.to_string(),
+            reached: false,
+            proved: true,
+            fails: true,
+            condition: None,
+            gave_up: false,
+        });
+        if !reached {
+            return;
+        }
+        seen.reached = true;
+        seen.proved &= proved;
+        seen.fails &= fails;
+        seen.gave_up |= gave_up && !proved;
+        if seen.condition.is_none() {
+            seen.condition = text;
+        }
+    }
+
+    /// The site of an index or a start: `from <= i` and `i + width <= len`. After it,
+    /// both hold.
+    #[allow(clippy::too_many_arguments)]
+    fn check_at(
+        &mut self,
+        s: &mut State,
+        span: Span,
+        kind: Kind,
+        what: &str,
+        i: &AInt,
+        len: &AInt,
+        width: i128,
+        from: i128,
+        texts: &dyn Fn(&Self) -> (String, String),
+    ) {
+        let low = AInt::constant(from);
+        let lower = self.implies_le(s, &low, 0, i);
+        let upper = self.implies_le(s, i, width, len);
+        let fails = self.implies_le(s, i, 1, &low) || self.implies_le(s, len, 1 - width, i);
+        self.record(s, span, kind, 0, what, lower && upper, fails, &|me| {
+            let (it, lt) = texts(me);
+            let mut parts = Vec::new();
+            if !lower {
+                parts.push(format!("{it} >= {from}"));
+            }
+            if !upper {
+                parts.push(match width {
+                    0 => format!("{it} <= {lt}"),
+                    1 => format!("{it} < {lt}"),
+                    w => format!("{it} + {w} <= {lt}"),
+                });
+            }
+            parts.join(" && ")
+        });
+        self.assume_le(s, &low, 0, i);
+        self.assume_le(s, i, width, len);
+    }
+
+    // Arithmetic.
+
+    fn sub(&self, s: &State, a: &AInt, b: &AInt) -> AInt {
+        if a.is_none() || b.is_none() {
+            return AInt::none();
+        }
+        let mut r = AInt::range(add_lo(a.lo, -b.hi), add_hi(a.hi, -b.lo));
+        if !s.is_dead() {
+            // `a <= ta + ka` and `b >= tb + kb` give `a - b <= (ta - tb) + ka - kb`.
+            let lows = self.lowers(b);
+            for (ta, ka) in self.uppers(a) {
+                for &(tb, kb) in &lows {
+                    let u = s.zone.upper(ta, tb);
+                    if u < INF {
+                        r.hi = r.hi.min(u + ka - kb);
+                    }
+                }
+            }
+            let ups = self.uppers(b);
+            for (ta, ka) in self.lowers(a) {
+                for &(tb, kb) in &ups {
+                    let u = s.zone.upper(tb, ta);
+                    if u < INF {
+                        r.lo = r.lo.max(ka - kb - u);
+                    }
+                }
+            }
+        }
+        if b.lo > -INF {
+            for u in &a.ups {
+                push(
+                    &mut r.ups,
+                    Bound {
+                        k: u.k - b.lo,
+                        ..*u
+                    },
+                );
+            }
+        }
+        if b.hi < INF {
+            for l in &a.lows {
+                push(
+                    &mut r.lows,
+                    Bound {
+                        k: l.k - b.hi,
+                        ..*l
+                    },
+                );
+            }
+        }
+        r
+    }
+
+    /// `a / b` or `a % b` where `b` is not zero.
+    fn divide(&self, rem: bool, a: &AInt, b: &AInt) -> AInt {
+        if a.is_none() || b.is_none() {
+            return AInt::none();
+        }
+        let b_lo = if b.lo == 0 { 1 } else { b.lo };
+        let b_hi = if b.hi == 0 { -1 } else { b.hi };
+        if b_lo > b_hi {
+            return AInt::none();
+        }
+        if rem {
+            let (lo, hi) = rem_range(a.lo, a.hi, b_lo, b_hi);
+            let mut r = AInt::range(lo, hi);
+            if a.lo >= 0 {
+                r.ups = a.ups.clone();
+            }
+            if b_lo >= 1 {
+                for u in &b.ups {
+                    push(&mut r.ups, Bound { k: u.k - 1, ..*u });
+                }
+            }
+            r
+        } else {
+            let (lo, hi) = div_range(a.lo, a.hi, b_lo, b_hi);
+            let mut r = AInt::range(lo, hi);
+            if a.lo >= 0 && b_lo >= 1 {
+                r.ups = a.ups.clone();
+            }
+            r
+        }
+    }
+
+    /// The source of the condition under which `l op r` fits `k`.
+    fn fits_text(
+        &self,
+        op: BinOp,
+        k: IntKind,
+        l: ExprId,
+        r: ExprId,
+        up: bool,
+        down: bool,
+    ) -> String {
+        let (a, b) = (self.src(l), self.src(r));
+        let (min, max) = range_of(k);
+        let literal = match self.frame().f.exprs[r.0 as usize].kind {
+            ExprKind::Int(v) => Some(v as i128),
+            _ => None,
+        };
+        match (op, literal) {
+            (BinOp::Add, Some(c)) if up && !down => return format!("{a} <= {}", max - c),
+            (BinOp::Sub, Some(c)) if down && !up => return format!("{a} >= {}", min + c),
+            _ => {}
+        }
+        if !k.signed() {
+            return match op {
+                BinOp::Add => format!("{a} <= {max} - {b}"),
+                BinOp::Sub => format!("{a} >= {b}"),
+                _ => format!("{b} == 0 || {a} <= {max} / {b}"),
+            };
+        }
+        if k == IntKind::I64 {
+            let f = match op {
+                BinOp::Add => "int_add_checked",
+                BinOp::Sub => "int_sub_checked",
+                _ => "int_mul_checked",
+            };
+            return format!("{f}({a}, {b}) != None");
+        }
+        let sym = op.symbol();
+        let wide = format!("int_of_i32({a}) {sym} int_of_i32({b})");
+        let mut parts = Vec::new();
+        if down {
+            parts.push(format!("{wide} >= {min}"));
+        }
+        if up {
+            parts.push(format!("{wide} <= {max}"));
+        }
+        parts.join(" && ")
+    }
+
+    /// `l op r` on integers of kind `k`: its sites and its number.
+    #[allow(clippy::too_many_arguments)]
+    fn arith(
+        &mut self,
+        s: &mut State,
+        span: Span,
+        op: BinOp,
+        k: IntKind,
+        l: ExprId,
+        r: ExprId,
+        a: &AInt,
+        b: &AInt,
+    ) -> AInt {
+        let (min, max) = range_of(k);
+        let raw = match op {
+            BinOp::Add => add(a, b),
+            BinOp::Sub => self.sub(s, a, b),
+            BinOp::Mul => mul(a, b),
+            _ => {
+                let one = AInt::constant(1);
+                let zero = AInt::constant(0);
+                let above = if mutant(8) {
+                    self.implies_le(s, &zero, 0, b)
+                } else {
+                    self.implies_le(s, &one, 0, b)
+                };
+                let below = self.implies_le(s, b, 1, &zero);
+                self.record(
+                    s,
+                    span,
+                    Kind::ZeroDivision,
+                    0,
+                    op.symbol(),
+                    above || below,
+                    b.as_constant() == Some(0),
+                    &|me| format!("{} != 0", me.src(r)),
+                );
+                if b.as_constant() == Some(0) {
+                    s.kill();
+                } else if self.implies_le(s, &zero, 0, b) {
+                    self.assume_le(s, &one, 0, b);
+                } else if self.implies_le(s, b, 0, &zero) {
+                    self.assume_le(s, b, 1, &zero);
+                }
+                if k.signed() {
+                    // The one overflow: the smallest number by -1.
+                    let safe = a.lo > min || b.lo > -1 || b.hi < -1;
+                    let drop = if op == BinOp::Div { 6 } else { 7 };
+                    self.record(
+                        s,
+                        span,
+                        Kind::Overflow,
+                        0,
+                        op.symbol(),
+                        safe || mutant(drop),
+                        a.as_constant() == Some(min) && b.as_constant() == Some(-1),
+                        &|me| format!("{} != {min} || {} != -1", me.src(l), me.src(r)),
+                    );
+                }
+                return self.divide(op == BinOp::Rem, a, b).clamp(min, max);
+            }
+        };
+        let up = raw.hi > max;
+        let down = raw.lo < min;
+        let dropped = match op {
+            BinOp::Add => mutant(3) && !down,
+            BinOp::Sub => mutant(4) && !up,
+            _ => mutant(5),
+        };
+        self.record(
+            s,
+            span,
+            Kind::Overflow,
+            0,
+            op.symbol(),
+            (!up && !down) || dropped,
+            raw.lo > max || raw.hi < min,
+            &|me| me.fits_text(op, k, l, r, up, down),
+        );
+        let out = raw.clamp(min, max);
+        if out.is_none() {
+            s.kill();
+        }
+        out
+    }
+
+    /// `a op b` for a bit operator: the site of a shift's count, and the number.
+    #[allow(clippy::too_many_arguments)]
+    fn bits(
+        &mut self,
+        s: &mut State,
+        span: Span,
+        op: BinOp,
+        k: IntKind,
+        r: ExprId,
+        a: &AInt,
+        b: &AInt,
+    ) -> AInt {
+        let (min, max) = range_of(k);
+        let any = AInt::range(min, max);
+        if a.is_none() || b.is_none() {
+            return AInt::none();
+        }
+        match op {
+            BinOp::BitAnd => {
+                // `x & m` with `m >= 0` is from 0 to `m`.
+                let known: Vec<&AInt> = [a, b].into_iter().filter(|x| x.lo >= 0).collect();
+                if known.is_empty() {
+                    return any;
+                }
+                let hi = if mutant(41) {
+                    known.iter().map(|x| x.hi).max().unwrap_or(INF)
+                } else {
+                    known.iter().map(|x| x.hi).min().unwrap_or(INF)
+                };
+                let mut out = AInt::range(0, hi);
+                if !mutant(41) {
+                    for x in known {
+                        for u in &x.ups {
+                            push(&mut out.ups, *u);
+                        }
+                    }
+                }
+                out.clamp(min, max)
+            }
+            BinOp::BitOr | BinOp::BitXor => {
+                if a.lo >= 0 && b.lo >= 0 && a.hi < INF && b.hi < INF {
+                    // Both are below a power of two, so the result is.
+                    let top = a.hi.max(b.hi);
+                    let mut p: i128 = 1;
+                    while p <= top {
+                        p <<= 1;
+                    }
+                    let lo = if op == BinOp::BitOr {
+                        a.lo.max(b.lo)
+                    } else {
+                        0
+                    };
+                    AInt::range(lo, p - 1).clamp(min, max)
+                } else {
+                    any
+                }
+            }
+            _ => {
+                let width = k.bits() as i128;
+                let zero = AInt::constant(0);
+                let last = AInt::constant(if mutant(10) { width } else { width - 1 });
+                let lower = self.implies_le(s, &zero, 0, b) || mutant(11);
+                let upper = self.implies_le(s, b, 0, &last);
+                let fails = self.implies_le(s, b, 1, &zero)
+                    || self.implies_le(s, &AInt::constant(width), 0, b);
+                self.record(
+                    s,
+                    span,
+                    Kind::Shift,
+                    0,
+                    op.symbol(),
+                    lower && upper,
+                    fails,
+                    &|me| {
+                        let n = me.src(r);
+                        let mut parts = Vec::new();
+                        if !lower {
+                            parts.push(format!("{n} >= 0"));
+                        }
+                        if !upper {
+                            parts.push(format!("{n} < {width}"));
+                        }
+                        parts.join(" && ")
+                    },
+                );
+                self.assume_le(s, &zero, 0, b);
+                self.assume_le(s, b, 0, &AInt::constant(width - 1));
+                let n_lo = b.lo.clamp(0, width - 1) as u32;
+                let n_hi = b.hi.clamp(0, width - 1) as u32;
+                if op == BinOp::Shr {
+                    if a.lo >= 0 {
+                        let mut out =
+                            AInt::range(a.lo >> n_hi, if a.hi >= INF { INF } else { a.hi >> n_lo });
+                        out.ups = a.ups.clone();
+                        out.clamp(min, max)
+                    } else {
+                        // A negative number shifted right stays negative and is no
+                        // smaller.
+                        AInt::range(a.lo.min(0), a.hi.max(0)).clamp(min, max)
+                    }
+                } else {
+                    // When no bit leaves the type, the shift is a multiplication.
+                    let stays = a.lo >= 0 && a.hi < INF && (mutant(40) || (a.hi << n_hi) <= max);
+                    if stays {
+                        AInt::range(a.lo << n_lo, a.hi << n_hi)
+                    } else {
+                        any
+                    }
+                }
+            }
+        }
+    }
+
+    // Conditions.
+
+    fn assume_rel(&self, s: &mut State, op: BinOp, a: &AInt, b: &AInt) {
+        match op {
+            BinOp::Lt => self.assume_le(s, a, if mutant(12) { 0 } else { 1 }, b),
+            BinOp::Le => self.assume_le(s, a, 0, b),
+            BinOp::Gt => self.assume_le(s, b, 1, a),
+            BinOp::Ge => self.assume_le(s, b, 0, a),
+            BinOp::Eq => {
+                self.assume_le(s, a, 0, b);
+                self.assume_le(s, b, 0, a);
+            }
+            BinOp::Ne => self.assume_ne(s, a, b),
+            _ => {}
+        }
+    }
+
+    /// The states in which a `Bool` expression is true and in which it is false.
+    fn cond(&mut self, id: ExprId, mut s: State) -> (State, State) {
+        self.tick();
+        let fr = self.frame();
+        let e = &fr.f.exprs[id.0 as usize];
+        match &e.kind {
+            ExprKind::Bool(b) => {
+                let mut other = s.clone();
+                other.kill();
+                if *b { (s, other) } else { (other, s) }
+            }
+            ExprKind::Unary(UnOp::Not, x) => {
+                let (t, f) = self.cond(*x, s);
+                if mutant(14) { (t, f) } else { (f, t) }
+            }
+            ExprKind::Binary(BinOp::And, l, r) => {
+                let (lt, mut lf) = self.cond(*l, s);
+                let (rt, rf) = self.cond(*r, lt);
+                if !mutant(15) {
+                    lf.join(&rf);
+                }
+                (rt, lf)
+            }
+            ExprKind::Binary(BinOp::Or, l, r) => {
+                let (mut lt, lf) = self.cond(*l, s);
+                let (rt, rf) = self.cond(*r, lf);
+                if !mutant(16) {
+                    lt.join(&rt);
+                }
+                (lt, rf)
+            }
+            ExprKind::Binary(
+                op @ (BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne),
+                l,
+                r,
+            ) => {
+                let lt = &fr.ann.tys[l.0 as usize];
+                let lv = self.value(*l, &mut s);
+                let rv = self.value(*r, &mut s);
+                if !matches!(lt, Ty::Int(_)) {
+                    return (s.clone(), s);
+                }
+                let a = self.int_of(&lv, lt);
+                let b = self.int_of(&rv, lt);
+                let not = match op {
+                    BinOp::Lt => BinOp::Ge,
+                    BinOp::Le if mutant(13) => BinOp::Ge,
+                    BinOp::Le => BinOp::Gt,
+                    BinOp::Gt => BinOp::Le,
+                    BinOp::Ge => BinOp::Lt,
+                    BinOp::Eq => BinOp::Ne,
+                    _ => BinOp::Eq,
+                };
+                let mut t = s.clone();
+                self.assume_rel(&mut t, *op, &a, &b);
+                self.assume_rel(&mut s, not, &a, &b);
+                (t, s)
+            }
+            ExprKind::Call { .. } => {
+                self.true_when = None;
+                self.value(id, &mut s);
+                let mut t = s.clone();
+                if let Some((lo, hi)) = self.true_when.take() {
+                    self.assume_le(&mut t, &lo, 0, &hi);
+                }
+                (t, s)
+            }
+            _ => {
+                self.value(id, &mut s);
+                (s.clone(), s)
+            }
+        }
+    }
+
+    // Statements.
+
+    fn block(&mut self, b: &'a Block, s: &mut State) {
+        let mark = self.locals.len();
+        for st in &b.stmts {
+            self.stmt(st, s);
+        }
+        self.pop_locals(mark, s);
+    }
+
+    fn stmt(&mut self, st: &'a Stmt, s: &mut State) {
+        self.tick();
+        let fr = self.frame();
+        match st {
+            Stmt::Let { name, value, .. } => {
+                let v = self.value(*value, s);
+                let ty = &fr.ann.tys[value.0 as usize];
+                self.declare(&name.text, ty, v, s);
+            }
+            Stmt::Assign { target, value, .. } => {
+                let v = self.value(*value, s);
+                if let Some(i) = self.lookup(&target.text) {
+                    self.assign(i, v, s);
+                }
+            }
+            Stmt::If {
+                cond, then, els, ..
+            } => {
+                let (mut t, mut f) = self.cond(*cond, std::mem::replace(s, State::dead()));
+                self.block(then, &mut t);
+                match els.as_deref() {
+                    Some(Else::Block(b)) => self.block(b, &mut f),
+                    Some(Else::If(next)) => self.stmt(next, &mut f),
+                    None => {}
+                }
+                if !mutant(18) {
+                    t.join(&f);
+                }
+                *s = t;
+            }
+            Stmt::While { cond, body, .. } => self.looping(Some(*cond), None, body, s),
+            Stmt::For {
+                name, iter, body, ..
+            } => {
+                let it = self.value(*iter, s);
+                let elem_ty = match &fr.ann.tys[iter.0 as usize] {
+                    Ty::List(t) => (**t).clone(),
+                    _ => Ty::Error,
+                };
+                let v = match elem_of(&it) {
+                    Some(e) if matches!(elem_ty, Ty::Int(_)) => AVal::Int(e),
+                    _ => top_of(&elem_ty),
+                };
+                self.looping(None, Some((&name.text, elem_ty, v)), body, s);
+            }
+            Stmt::Break { .. } => {
+                if let Some(l) = self.loops.last_mut() {
+                    l.breaks.push(s.clone());
+                }
+                if !mutant(43) {
+                    s.kill();
+                }
+            }
+            Stmt::Continue { .. } => {
+                if let Some(l) = self.loops.last_mut() {
+                    l.continues.push(s.clone());
+                }
+                s.kill();
+            }
+            Stmt::Match { scrut, arms, .. } => {
+                let v = self.value(*scrut, s);
+                let ty = &fr.ann.tys[scrut.0 as usize];
+                let mut rest = std::mem::replace(s, State::dead());
+                for arm in arms {
+                    let mut a = rest.clone();
+                    let mark = self.locals.len();
+                    self.pattern(&arm.pat, &v, ty, &mut a, Some(&mut rest));
+                    self.block(&arm.body, &mut a);
+                    self.pop_locals(mark, &mut a);
+                    s.join(&a);
+                }
+            }
+            Stmt::Return { value, .. } => {
+                let v = match value {
+                    Some(v) => self.value(*v, s),
+                    None => AVal::Top,
+                };
+                self.ret(v, s);
+                if !mutant(44) {
+                    s.kill();
+                }
+            }
+            Stmt::Expr { expr, .. } => {
+                self.value(*expr, s);
+            }
+        }
+    }
+
+    /// A loop. `cond` is the condition of a `while`; `var` is the variable of a `for`.
+    fn looping(
+        &mut self,
+        cond: Option<ExprId>,
+        var: Option<LoopVar<'a>>,
+        body: &'a Block,
+        s: &mut State,
+    ) {
+        let entry = std::mem::replace(s, State::dead());
+        let mut head = entry.clone();
+        let mut stable = entry.is_dead();
+        if !stable && !self.gave_up {
+            self.quiet += 1;
+            for pass in 0..MAX_PASSES {
+                let (back, _) = self.pass(&head, cond, &var, body);
+                if self.gave_up {
+                    break;
+                }
+                let mut next = entry.clone();
+                next.join(&back);
+                if next.within(&head) {
+                    stable = true;
+                    break;
+                }
+                if pass == 0 {
+                    head.join(&next);
+                } else {
+                    head.widen(&next);
+                }
+            }
+            self.quiet -= 1;
+        }
+        if !stable {
+            // No head was found that holds on every pass: take the state before the
+            // loop without the locals the loop assigns.
+            head = entry.clone();
+            let fr = self.frame();
+            let (mut exprs, mut assigned) = (Vec::new(), Vec::new());
+            walk_block(fr.f, body, &mut exprs, &mut assigned);
+            if let Some(c) = cond {
+                walk_expr(fr.f, c, &mut exprs, &mut assigned);
+            }
+            for name in assigned {
+                if let Some(i) = self.lookup(name) {
+                    self.havoc(i, &mut head);
+                }
+            }
+        }
+        if mutant(19) {
+            head = entry;
+        }
+        *s = self.pass(&head, cond, &var, body).1;
+    }
+
+    /// One pass over a loop from `head`: the state at the end of the body (and at each
+    /// `continue`), and the state after the loop.
+    fn pass(
+        &mut self,
+        head: &State,
+        cond: Option<ExprId>,
+        var: &Option<LoopVar<'a>>,
+        body: &'a Block,
+    ) -> (State, State) {
+        let (mut t, f) = match cond {
+            Some(c) => self.cond(c, head.clone()),
+            None => (head.clone(), head.clone()),
+        };
+        self.loops.push(Loop::default());
+        let mark = self.locals.len();
+        if let Some((name, ty, v)) = var {
+            self.declare(name, ty, v.clone(), &mut t);
+        }
+        self.block(body, &mut t);
+        self.pop_locals(mark, &mut t);
+        let ctx = self.loops.pop().expect("pushed above");
+        let mut back = t;
+        if !mutant(21) {
+            for mut c in ctx.continues {
+                self.scrub(&mut c);
+                back.join(&c);
+            }
+        }
+        let mut exit = f;
+        if mutant(46) && cond.is_none() {
+            exit = back.clone();
+        }
+        if let (true, Some(c)) = (mutant(47), cond) {
+            exit = self.cond(c, head.clone()).0;
+        }
+        if !mutant(20) {
+            for mut b in ctx.breaks {
+                self.scrub(&mut b);
+                exit.join(&b);
+            }
+        }
+        (back, exit)
+    }
+
+    /// Binds the names of a pattern to the parts of `v` in the arm's state `s`. For a
+    /// number pattern at the top, `rest` (the state of the arms after) learns that the
+    /// number is another.
+    fn pattern(
+        &mut self,
+        pat: &'a Pattern,
+        v: &AVal,
+        ty: &Ty,
+        s: &mut State,
+        rest: Option<&mut State>,
+    ) {
+        let fr = self.frame();
+        match &pat.kind {
+            PatKind::Wild | PatKind::Text(_) | PatKind::Bool(_) | PatKind::Or(_) => {}
+            PatKind::Bind(name) => {
+                let ty = fr
+                    .ann
+                    .bindings
+                    .get(&name.span.start)
+                    .cloned()
+                    .unwrap_or_else(|| ty.clone());
+                self.declare(&name.text, &ty, v.clone(), s);
+            }
+            PatKind::Int { value, negative } => {
+                if let (AVal::Int(a), Ty::Int(_)) = (v, ty) {
+                    let n = if *negative {
+                        -(*value as i128)
+                    } else {
+                        *value as i128
+                    };
+                    let c = AInt::constant(n);
+                    self.assume_rel(s, BinOp::Eq, a, &c);
+                    if let Some(rest) = rest {
+                        let op = if mutant(29) { BinOp::Eq } else { BinOp::Ne };
+                        self.assume_rel(rest, op, a, &c);
+                    }
+                }
+            }
+            PatKind::Ctor { path, args } => {
+                let name = path.last().map_or("", |i| &*i.text);
+                let part: Option<(&AVal, &Ty)> = match (v, ty, name, path.len()) {
+                    (AVal::Opt(p), Ty::Option(t), "Some", 1) => Some((p, t)),
+                    (AVal::Res(o, _), Ty::Result(t, _), "Ok", 1) => Some((o, t)),
+                    (AVal::Res(_, e), Ty::Result(_, t), "Err", 1) => Some((e, t)),
+                    _ => None,
+                };
+                for (i, sub) in args.iter().enumerate() {
+                    match part {
+                        Some((p, t)) if i == 0 => {
+                            if matches!(p, AVal::Never) {
+                                s.kill();
+                                self.pattern(sub, &AVal::Top, t, s, None);
+                            } else {
+                                self.pattern(sub, p, t, s, None);
+                            }
+                        }
+                        _ => self.pattern(sub, &AVal::Top, &Ty::Error, s, None),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A `return` of `v` at `s`: each `ensures` line is a site.
+    fn ret(&mut self, v: AVal, s: &State) {
+        if self.lambdas > 0 || self.frames.len() != 1 {
+            return;
+        }
+        let fr = self.frame();
+        if fr.f.ensures.is_empty() {
+            return;
+        }
+        let mut st = s.clone();
+        let mark = self.locals.len();
+        let ty = self.ret_ty.clone();
+        self.declare("result", &ty, v, &mut st);
+        for &e in &fr.f.ensures {
+            let span = fr.f.exprs[e.0 as usize].span;
+            let (t, f) = self.cond(e, st.clone());
+            let proved = f.is_dead() || mutant(27);
+            self.record(
+                &st,
+                span,
+                Kind::Ensures,
+                0,
+                "ensures",
+                proved,
+                t.is_dead(),
+                &|me| me.frame().text[span.start as usize..span.end as usize].to_string(),
+            );
+            st = t;
+        }
+        self.pop_locals(mark, &mut st);
+    }
+
+    // Expressions.
+
+    /// What is known about the value of an expression. The state moves past the
+    /// expression: its sites are recorded and their checks are assumed.
+    fn value(&mut self, id: ExprId, s: &mut State) -> AVal {
+        self.tick();
+        let fr = self.frame();
+        let e = &fr.f.exprs[id.0 as usize];
+        let ty = &fr.ann.tys[id.0 as usize];
+        let res = &fr.ann.res[id.0 as usize];
+        match &e.kind {
+            ExprKind::Int(v) => AVal::Int(AInt::constant(*v as i128)),
+            ExprKind::Byte(b) => AVal::Int(AInt::constant(*b as i128)),
+            ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Unit => AVal::Top,
+            ExprKind::Text(t) => AVal::Seq {
+                len: AInt::constant(t.chars().count() as i128),
+                elem: None,
+            },
+            ExprKind::Bytes(b) => AVal::Seq {
+                len: AInt::constant(b.len() as i128),
+                elem: None,
+            },
+            ExprKind::Name(n) => match res {
+                Res::FuncRef(sym) => AVal::Func(*sym),
+                Res::Variant(_) => match ty {
+                    Ty::Option(_) => AVal::Opt(Box::new(AVal::Never)),
+                    _ => AVal::Top,
+                },
+                _ => match self.lookup(&n.text) {
+                    Some(i) => self.read_local(i, s),
+                    None => top_of(ty),
+                },
+            },
+            ExprKind::Field(base, _) => match res {
+                Res::FuncRef(sym) => AVal::Func(*sym),
+                Res::Variant(_) => AVal::Top,
+                Res::NominalValue => match self.value(*base, s) {
+                    AVal::Top => top_of(ty),
+                    v => v,
+                },
+                Res::Field(_) => {
+                    self.value(*base, s);
+                    top_of(ty)
+                }
+                _ => top_of(ty),
+            },
+            ExprKind::Call { callee, args, .. } => self.call(id, e.span, *callee, args, s),
+            ExprKind::Record { base, fields, .. } => {
+                if let Some(b) = base {
+                    self.value(*b, s);
+                }
+                for (_, v) in fields {
+                    self.value(*v, s);
+                }
+                AVal::Top
+            }
+            ExprKind::If(c, a, b) => {
+                let (mut t, mut f) = self.cond(*c, std::mem::replace(s, State::dead()));
+                let va = self.value(*a, &mut t);
+                let vb = self.value(*b, &mut f);
+                let v = match (t.is_dead(), f.is_dead()) {
+                    (true, _) => vb,
+                    (_, true) => va,
+                    _ => join_val(&va, &vb),
+                };
+                if !mutant(50) {
+                    t.join(&f);
+                }
+                *s = t;
+                v
+            }
+            ExprKind::Match(scrut, arms) => {
+                let v = self.value(*scrut, s);
+                let sty = &fr.ann.tys[scrut.0 as usize];
+                let mut rest = std::mem::replace(s, State::dead());
+                let mut out = AVal::Never;
+                for (pat, arm) in arms {
+                    let mut a = rest.clone();
+                    let mark = self.locals.len();
+                    self.pattern(pat, &v, sty, &mut a, Some(&mut rest));
+                    let av = self.value(*arm, &mut a);
+                    self.pop_locals(mark, &mut a);
+                    if !a.is_dead() {
+                        out = join_val(&out, &av);
+                    }
+                    s.join(&a);
+                }
+                match out {
+                    AVal::Never => top_of(ty),
+                    v => v,
+                }
+            }
+            ExprKind::Block(b, last) => {
+                let mark = self.locals.len();
+                for st in &b.stmts {
+                    self.stmt(st, s);
+                }
+                let v = match last {
+                    Some(v) => self.value(*v, s),
+                    None => AVal::Top,
+                };
+                self.pop_locals(mark, s);
+                v
+            }
+            ExprKind::Unary(UnOp::Neg, x) => {
+                let v = self.value(*x, s);
+                let Ty::Int(k) = ty else {
+                    return AVal::Top;
+                };
+                let a = match &v {
+                    AVal::Int(a) => a.clone(),
+                    _ => self.int_of(&v, ty),
+                };
+                if a.is_none() {
+                    return AVal::Int(a);
+                }
+                let (min, max) = range_of(*k);
+                let raw = AInt::range(-a.hi, -a.lo);
+                let fits = raw.lo >= min && raw.hi <= max;
+                let x = *x;
+                self.record(
+                    s,
+                    e.span,
+                    Kind::Overflow,
+                    0,
+                    "-",
+                    fits || mutant(9),
+                    raw.lo > max || raw.hi < min,
+                    &|me| format!("{} != {min}", me.src(x)),
+                );
+                AVal::Int(raw.clamp(min, max))
+            }
+            ExprKind::Unary(UnOp::BitNot, x) => {
+                let v = self.value(*x, s);
+                let Ty::Int(k) = ty else {
+                    return AVal::Top;
+                };
+                let a = self.int_of(&v, ty);
+                let (min, max) = range_of(*k);
+                if a.is_none() {
+                    return AVal::Int(a);
+                }
+                AVal::Int(if k.signed() {
+                    AInt::range(-a.hi - 1, -a.lo - 1).clamp(min, max)
+                } else {
+                    AInt::range(max - a.hi, max - a.lo).clamp(min, max)
+                })
+            }
+            ExprKind::Unary(UnOp::Not, _)
+            | ExprKind::Binary(
+                BinOp::And
+                | BinOp::Or
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::Eq
+                | BinOp::Ne,
+                _,
+                _,
+            ) => {
+                let (mut t, f) = self.cond(id, std::mem::replace(s, State::dead()));
+                t.join(&f);
+                *s = t;
+                AVal::Top
+            }
+            ExprKind::Binary(op, l, r) => {
+                let lt = &fr.ann.tys[l.0 as usize];
+                let rt = &fr.ann.tys[r.0 as usize];
+                let lv = self.value(*l, s);
+                let rv = self.value(*r, s);
+                match lt {
+                    Ty::Int(k) => {
+                        let a = self.int_of(&lv, lt);
+                        let b = self.int_of(&rv, rt);
+                        AVal::Int(if op.is_bit() {
+                            self.bits(s, e.span, *op, *k, *r, &a, &b)
+                        } else {
+                            self.arith(s, e.span, *op, *k, *l, *r, &a, &b)
+                        })
+                    }
+                    Ty::Text if *op == BinOp::Add => AVal::Seq {
+                        len: if mutant(37) {
+                            len_of(&lv)
+                        } else {
+                            add(&len_of(&lv), &len_of(&rv)).clamp(0, MAX_LEN)
+                        },
+                        elem: None,
+                    },
+                    _ => top_of(ty),
+                }
+            }
+            ExprKind::List(items) => {
+                let mut elem = int_list(ty).then(AInt::none);
+                for &item in items {
+                    let v = self.value(item, s);
+                    if let (Some(e), Ty::List(t)) = (&mut elem, ty) {
+                        *e = join_int(e, &self.int_of(&v, t));
+                    }
+                }
+                AVal::Seq {
+                    len: AInt::constant(items.len() as i128),
+                    elem: elem.map(Box::new),
+                }
+            }
+            ExprKind::Index(base, index) => {
+                let bv = self.value(*base, s);
+                let iv = self.value(*index, s);
+                let i = self.int_of(&iv, &Ty::Int(IntKind::I64));
+                let len = len_of(&bv);
+                let (base, index) = (*base, *index);
+                let width = if mutant(1) { 0 } else { 1 };
+                let from = if mutant(2) { -(1 << 70) } else { 0 };
+                self.check_at(s, e.span, Kind::Index, "[]", &i, &len, width, from, &|me| {
+                    (me.src(index), me.len_text(base))
+                });
+                match elem_of(&bv) {
+                    Some(el) if matches!(ty, Ty::Int(_)) && !el.is_none() => AVal::Int(el),
+                    _ => top_of(ty),
+                }
+            }
+            ExprKind::Lambda(l) => {
+                // The body runs later, with the locals it captured as they are now: a
+                // function value cannot read or change a `var` of its function
+                // (`CLO001`), and a value never changes.
+                let mut b = s.clone();
+                let mark = self.locals.len();
+                if let Ty::Fn(ft) = ty {
+                    for ((name, _), pt) in l.params.iter().zip(&ft.params) {
+                        let v = if mutant(45) {
+                            AVal::Int(AInt::constant(0))
+                        } else {
+                            top_of(pt)
+                        };
+                        self.declare(&name.text, pt, v, &mut b);
+                    }
+                }
+                let loops = std::mem::take(&mut self.loops);
+                self.lambdas += 1;
+                self.block(&l.body, &mut b);
+                self.lambdas -= 1;
+                self.loops = loops;
+                self.pop_locals(mark, &mut b);
+                AVal::Lambda
+            }
+            ExprKind::Try(inner) => {
+                let v = self.value(*inner, s);
+                let (kept, returned) = match v {
+                    AVal::Opt(p) => (*p, AVal::Opt(Box::new(AVal::Never))),
+                    AVal::Res(o, e) => (*o, AVal::Res(Box::new(AVal::Never), e)),
+                    _ => (top_of(ty), AVal::Top),
+                };
+                if !mutant(28) {
+                    self.ret(returned, s);
+                }
+                if matches!(kept, AVal::Never) {
+                    s.kill();
+                    return top_of(ty);
+                }
+                kept
+            }
+            ExprKind::Spawn(call) => {
+                self.value(*call, s);
+                AVal::Top
+            }
+        }
+    }
+
+    fn symbol_name(&self, sym: SymbolId) -> &'a str {
+        let ws: &'a Workspace = self.ws;
+        ws.headers
+            .get(sym as usize)
+            .and_then(Option::as_ref)
+            .map_or("", |h| &h.name)
+    }
+
+    fn in_prelude(&self, sym: SymbolId) -> bool {
+        let module = self
+            .ws
+            .headers
+            .get(sym as usize)
+            .and_then(Option::as_ref)
+            .map(|h| h.module);
+        module.is_some() && module == self.ws.prelude
+    }
+
+    /// The definition of a function, to read its contract.
+    fn callee(&self, sym: SymbolId) -> Option<Frame<'a>> {
+        let ws: &'a Workspace = self.ws;
+        let e = ws.defs.get(sym as usize)?.as_ref()?;
+        let DefKind::Function(f) = &e.parsed.as_ref()?.kind else {
+            return None;
+        };
+        Some(Frame {
+            f,
+            ann: e.ann.as_deref()?,
+            text: &e.text,
+            base: 0,
+        })
+    }
+
+    fn has_requires(&self, sym: SymbolId) -> bool {
+        self.callee(sym).is_none_or(|c| !c.f.requires.is_empty())
+    }
+
+    fn call(
+        &mut self,
+        id: ExprId,
+        span: Span,
+        callee: ExprId,
+        args: &'a [ExprId],
+        s: &mut State,
+    ) -> AVal {
+        let fr = self.frame();
+        let ty = &fr.ann.tys[id.0 as usize];
+        let res = &fr.ann.res[id.0 as usize];
+        self.true_when = None;
+        match res {
+            Res::Variant(_) => {
+                let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
+                let name = match &fr.f.exprs[callee.0 as usize].kind {
+                    ExprKind::Name(n) => &*n.text,
+                    _ => "",
+                };
+                let first = vals.into_iter().next().unwrap_or(AVal::Top);
+                match (name, ty) {
+                    ("Some", Ty::Option(_)) => AVal::Opt(Box::new(first)),
+                    ("Ok", Ty::Result(..)) => AVal::Res(Box::new(first), Box::new(AVal::Never)),
+                    ("Err", Ty::Result(..)) => AVal::Res(Box::new(AVal::Never), Box::new(first)),
+                    _ => AVal::Top,
+                }
+            }
+            Res::Nominal => {
+                let mut out = AVal::Top;
+                for a in args {
+                    out = self.value(*a, s);
+                }
+                out
+            }
+            Res::CallValue => {
+                let target = match &fr.f.exprs[callee.0 as usize].kind {
+                    ExprKind::Name(n) => match self.lookup(&n.text) {
+                        Some(i) => self.read_local(i, s),
+                        None => AVal::Top,
+                    },
+                    _ => self.value(callee, s),
+                };
+                let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
+                self.true_when = None;
+                match target {
+                    AVal::Func(sym) => self.call_user(id, span, sym, args, vals, s),
+                    AVal::Lambda => top_of(ty),
+                    _ => {
+                        self.record(
+                            s,
+                            span,
+                            Kind::Requires,
+                            ANY_REQUIRES,
+                            "a function value",
+                            false,
+                            false,
+                            &|_| {
+                                "the function called is a named function without `requires`".into()
+                            },
+                        );
+                        top_of(ty)
+                    }
+                }
+            }
+            Res::Call(sym) => {
+                let vals: Vec<AVal> = args.iter().map(|a| self.value(*a, s)).collect();
+                self.true_when = None;
+                let row = if self.in_prelude(*sym) {
+                    facts::find(self.symbol_name(*sym))
+                } else {
+                    None
+                };
+                match row {
+                    Some(row) => {
+                        self.row_checks(span, &row, args, &vals, s);
+                        match self.row_result(id, &row, args, &vals, s) {
+                            Some(v) => v,
+                            None => {
+                                s.kill();
+                                top_of(ty)
+                            }
+                        }
+                    }
+                    None => self.call_user(id, span, *sym, args, vals, s),
+                }
+            }
+            _ => {
+                for a in args {
+                    self.value(*a, s);
+                }
+                top_of(ty)
+            }
+        }
+    }
+
+    /// A number of a row, from the arguments of the call.
+    fn lin(&self, l: Lin, vals: &[AVal], s: &State) -> AInt {
+        let int = |i: u8| match vals.get(i as usize) {
+            Some(AVal::Int(a)) => a.clone(),
+            _ => AInt::any(),
+        };
+        let len = |i: u8| vals.get(i as usize).map_or(AInt::range(0, MAX_LEN), len_of);
+        let base = match l.base {
+            Base::Zero => AInt::constant(0),
+            Base::Arg(i) => int(i),
+            Base::Len(i) => len(i),
+            Base::LenSum(a, b) => add(&len(a), &len(b)),
+            Base::LenLess(a, b) => self.sub(s, &len(a), &len(b)),
+            Base::Diff(a, b) => self.sub(s, &int(a), &int(b)),
+        };
+        base.plus(l.k as i128)
+    }
+
+    fn num(&self, n: Num, vals: &[AVal], s: &State) -> AInt {
+        match n {
+            Num::Exactly(l) => self.lin(l, vals, s),
+            Num::Between(a, b) => {
+                let (a, b) = (self.lin(a, vals, s), self.lin(b, vals, s));
+                if a.is_none() || b.is_none() {
+                    return AInt::none();
+                }
+                AInt {
+                    lo: a.lo,
+                    lows: a.lows,
+                    hi: b.hi,
+                    ups: b.ups,
+                }
+            }
+            Num::AtLeast(a) => {
+                let a = self.lin(a, vals, s);
+                if a.is_none() {
+                    return a;
+                }
+                AInt {
+                    lo: a.lo,
+                    lows: a.lows,
+                    hi: INF,
+                    ups: Vec::new(),
+                }
+            }
+            Num::AtMost(b) => {
+                let b = self.lin(b, vals, s);
+                if b.is_none() {
+                    return b;
+                }
+                AInt {
+                    lo: -INF,
+                    lows: Vec::new(),
+                    hi: b.hi,
+                    ups: b.ups,
+                }
+            }
+        }
+    }
+
+    /// The integer argument at position `i` of a call.
+    fn arg_int(&self, args: &[ExprId], vals: &[AVal], i: u8) -> AInt {
+        let fr = self.frame();
+        match (vals.get(i as usize), args.get(i as usize)) {
+            (Some(v), Some(a)) => self.int_of(v, &fr.ann.tys[a.0 as usize]),
+            _ => AInt::any(),
+        }
+    }
+
+    /// The sites of a call of a prelude function with a row.
+    fn row_checks(&mut self, span: Span, row: &Row, args: &[ExprId], vals: &[AVal], s: &mut State) {
+        let len = |i: u8| vals.get(i as usize).map_or(AInt::range(0, MAX_LEN), len_of);
+        for check in &row.checks {
+            match *check {
+                Check::At {
+                    seq,
+                    at,
+                    width,
+                    from,
+                    kind,
+                } => {
+                    let (Some(&se), Some(&ae)) = (args.get(seq as usize), args.get(at as usize))
+                    else {
+                        continue;
+                    };
+                    let i = self.arg_int(args, vals, at);
+                    self.check_at(
+                        s,
+                        span,
+                        kind,
+                        row.name,
+                        &i,
+                        &len(seq),
+                        width as i128,
+                        from as i128,
+                        &|me| (me.src(ae), me.len_text(se)),
+                    );
+                }
+                Check::Slice {
+                    seq,
+                    start,
+                    end,
+                    low,
+                    gap,
+                    over,
+                } => {
+                    let (Some(&qe), Some(&se), Some(&ee)) = (
+                        args.get(seq as usize),
+                        args.get(start as usize),
+                        args.get(end as usize),
+                    ) else {
+                        continue;
+                    };
+                    let a = self.arg_int(args, vals, start);
+                    let b = self.arg_int(args, vals, end);
+                    let n = len(seq);
+                    let (low, gap, over) = (low as i128, gap as i128, over as i128);
+                    let lowc = AInt::constant(low);
+                    let p1 = self.implies_le(s, &lowc, 0, &a);
+                    let p2 = self.implies_le(s, &a, -gap, &b);
+                    let p3 = self.implies_le(s, &b, -over, &n);
+                    let fails = self.implies_le(s, &a, 1, &lowc)
+                        || self.implies_le(s, &b, 1 + gap, &a)
+                        || self.implies_le(s, &n, 1 + over, &b);
+                    self.record(
+                        s,
+                        span,
+                        Kind::Range,
+                        0,
+                        row.name,
+                        p1 && p2 && p3,
+                        fails,
+                        &|me| {
+                            let (st, et, lt) = (me.src(se), me.src(ee), me.len_text(qe));
+                            let mut parts = Vec::new();
+                            if !p1 {
+                                parts.push(format!("{st} >= 0"));
+                            }
+                            if !p2 {
+                                parts.push(format!("{st} <= {et}"));
+                            }
+                            if !p3 {
+                                parts.push(format!("{et} <= {lt}"));
+                            }
+                            parts.join(" && ")
+                        },
+                    );
+                    self.assume_le(s, &lowc, 0, &a);
+                    self.assume_le(s, &a, -gap, &b);
+                    self.assume_le(s, &b, -over, &n);
+                }
+                Check::NotEmpty { seq, least } => {
+                    let Some(&qe) = args.get(seq as usize) else {
+                        continue;
+                    };
+                    let (n, c) = (len(seq), AInt::constant(least as i128));
+                    let proved = self.implies_le(s, &c, 0, &n);
+                    let fails = self.implies_le(s, &n, 1, &c);
+                    self.record(
+                        s,
+                        span,
+                        Kind::Separator,
+                        0,
+                        row.name,
+                        proved,
+                        fails,
+                        &|me| format!("{} >= {least}", me.len_text(qe)),
+                    );
+                    self.assume_le(s, &c, 0, &n);
+                }
+                Check::Within { arg, lo, hi } => {
+                    let Some(&ae) = args.get(arg as usize) else {
+                        continue;
+                    };
+                    let a = self.arg_int(args, vals, arg);
+                    let (lc, hc) = (AInt::constant(lo as i128), AInt::constant(hi as i128));
+                    let p1 = self.implies_le(s, &lc, 0, &a);
+                    let p2 = hi == i64::MAX || self.implies_le(s, &a, 0, &hc);
+                    let fails = self.implies_le(s, &a, 1, &lc) || self.implies_le(s, &hc, 1, &a);
+                    self.record(
+                        s,
+                        span,
+                        Kind::Argument,
+                        0,
+                        row.name,
+                        p1 && p2,
+                        fails,
+                        &|me| {
+                            let t = me.src(ae);
+                            let mut parts = Vec::new();
+                            if !p1 {
+                                parts.push(format!("{t} >= {lo}"));
+                            }
+                            if !p2 {
+                                parts.push(format!("{t} <= {hi}"));
+                            }
+                            parts.join(" && ")
+                        },
+                    );
+                    self.assume_le(s, &lc, 0, &a);
+                    self.assume_le(s, &a, 0, &hc);
+                }
+                Check::SameLength { a, b, slack } => {
+                    let (Some(&xe), Some(&ye)) = (args.get(a as usize), args.get(b as usize))
+                    else {
+                        continue;
+                    };
+                    let (x, y, k) = (len(a), len(b), slack as i128);
+                    let proved = self.implies_le(s, &x, -k, &y) && self.implies_le(s, &y, -k, &x);
+                    let fails =
+                        self.implies_le(s, &x, 1 + k, &y) || self.implies_le(s, &y, 1 + k, &x);
+                    self.record(s, span, Kind::Argument, 0, row.name, proved, fails, &|me| {
+                        format!("{} == {}", me.len_text(xe), me.len_text(ye))
+                    });
+                    self.assume_le(s, &x, -k, &y);
+                    self.assume_le(s, &y, -k, &x);
+                }
+                Check::Unproved { why } => {
+                    self.record(s, span, Kind::Argument, 0, row.name, false, false, &|_| {
+                        why.to_string()
+                    });
+                }
+                Check::Calls { f } => {
+                    let known = match vals.get(f as usize) {
+                        Some(AVal::Lambda) => true,
+                        Some(AVal::Func(sym)) => !self.has_requires(*sym),
+                        _ => false,
+                    };
+                    if !known {
+                        self.record(
+                            s,
+                            span,
+                            Kind::Requires,
+                            ANY_REQUIRES,
+                            row.name,
+                            false,
+                            false,
+                            &|_| "the function value is a named function without `requires`".into(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a row says about the result of a call, or `None` when it says that the
+    /// call gives no value.
+    fn row_result(
+        &mut self,
+        id: ExprId,
+        row: &Row,
+        args: &[ExprId],
+        vals: &[AVal],
+        s: &State,
+    ) -> Option<AVal> {
+        let fr = self.frame();
+        let ty = &fr.ann.tys[id.0 as usize];
+        let i64t = Ty::Int(IntKind::I64);
+        let typed = |a: AInt, t: &Ty| -> AVal {
+            let a = match t {
+                Ty::Int(k) => {
+                    let (lo, hi) = range_of(*k);
+                    a.clamp(lo, hi)
+                }
+                _ => a,
+            };
+            if a.is_none() {
+                AVal::Never
+            } else {
+                AVal::Int(a)
+            }
+        };
+        let seq = |me: &Self, n: Num, elem: Elem| -> AVal {
+            let len = me.num(n, vals, s).clamp(0, MAX_LEN);
+            if len.is_none() {
+                return AVal::Never;
+            }
+            let of = |i: u8| vals.get(i as usize).and_then(elem_of);
+            let elem = if !int_list(ty) {
+                None
+            } else {
+                match elem {
+                    Elem::Unknown => None,
+                    Elem::Of(i) => of(i),
+                    Elem::OfAnd(i, j) => of(i).map(|e| join_int(&e, &me.arg_int(args, vals, j))),
+                    Elem::OfBoth(i, j) => match (of(i), of(j)) {
+                        (Some(a), Some(b)) => Some(join_int(&a, &b)),
+                        _ => None,
+                    },
+                    Elem::Between(lo, hi) => Some(AInt::range(lo as i128, hi as i128)),
+                }
+            };
+            AVal::Seq {
+                len,
+                elem: elem.map(Box::new),
+            }
+        };
+        let some = |v: AVal| Some(AVal::Opt(Box::new(v)));
+        let never = |v: AVal| (v != AVal::Never).then_some(v);
+        let inner = match ty {
+            Ty::Option(t) => &**t,
+            _ => &Ty::Error,
+        };
+        match row.gives {
+            Gives::Top => Some(top_of(ty)),
+            Gives::Int(n) => never(typed(self.num(n, vals, s), ty)),
+            Gives::Seq(n, elem) => never(seq(self, n, elem)),
+            Gives::SomeInt(n) => some(typed(self.num(n, vals, s), inner)),
+            Gives::SomeSeq(n) => some(seq(self, n, Elem::Unknown)),
+            Gives::Same(i) => {
+                let Ty::Int(k) = ty else {
+                    return Some(top_of(ty));
+                };
+                let a = self.arg_int(args, vals, i);
+                let (lo, hi) = range_of(*k);
+                if mutant(30) || (a.lo >= lo && a.hi <= hi) {
+                    Some(AVal::Int(a))
+                } else {
+                    Some(top_of(ty))
+                }
+            }
+            Gives::SomeSame(i) => some(typed(self.arg_int(args, vals, i), inner)),
+            Gives::Checked(op) => {
+                let (a, b) = (self.arg_int(args, vals, 0), self.arg_int(args, vals, 1));
+                let raw = match op {
+                    facts::Op::Add => add(&a, &b),
+                    facts::Op::Sub if mutant(31) => add(&a, &b),
+                    facts::Op::Sub => self.sub(s, &a, &b),
+                    facts::Op::Mul => mul(&a, &b),
+                    facts::Op::Div => self.divide(false, &a, &b),
+                    facts::Op::Rem => self.divide(true, &a, &b),
+                };
+                some(typed(raw, &i64t))
+            }
+            Gives::Min | Gives::Max => {
+                let (a, b) = (self.arg_int(args, vals, 0), self.arg_int(args, vals, 1));
+                let min = (row.gives == Gives::Min) != mutant(32);
+                let j = join_int(&a, &b);
+                let mut r = if min {
+                    AInt {
+                        lo: a.lo.min(b.lo),
+                        hi: a.hi.min(b.hi),
+                        lows: j.lows,
+                        ups: a.ups.clone(),
+                    }
+                } else {
+                    AInt {
+                        lo: a.lo.max(b.lo),
+                        hi: a.hi.max(b.hi),
+                        lows: a.lows.clone(),
+                        ups: j.ups,
+                    }
+                };
+                let (more, list) = if min {
+                    (&b.ups, &mut r.ups)
+                } else {
+                    (&b.lows, &mut r.lows)
+                };
+                for x in more {
+                    push(list, *x);
+                }
+                never(typed(r, ty))
+            }
+            Gives::Abs => {
+                let a = self.arg_int(args, vals, 0);
+                if mutant(33) {
+                    return Some(AVal::Int(a));
+                }
+                let r = if a.lo >= 0 {
+                    a
+                } else if a.hi <= 0 {
+                    AInt::range(-a.hi, -a.lo)
+                } else {
+                    AInt::range(0, (-a.lo).max(a.hi))
+                };
+                never(typed(r, ty))
+            }
+            Gives::RangeList => {
+                let (a, b) = (self.arg_int(args, vals, 0), self.arg_int(args, vals, 1));
+                let d = self.sub(s, &b, &a);
+                let len = AInt {
+                    lo: d.lo.max(0),
+                    hi: d.hi.max(0),
+                    lows: d.lows.clone(),
+                    // `b - a <= term + k` says the same of the length only when the
+                    // length is `b - a`, not 0.
+                    ups: if d.lo >= 0 || mutant(23) {
+                        d.ups.clone()
+                    } else {
+                        Vec::new()
+                    },
+                };
+                let top = b.plus(if mutant(22) { 0 } else { -1 });
+                let elem = AInt {
+                    lo: a.lo,
+                    lows: a.lows,
+                    hi: top.hi,
+                    ups: top.ups,
+                };
+                Some(AVal::Seq {
+                    len: len.clamp(0, MAX_LEN),
+                    elem: Some(Box::new(elem)),
+                })
+            }
+            Gives::TrueWhen(lo, hi) => {
+                self.true_when = Some((self.lin(lo, vals, s), self.lin(hi, vals, s)));
+                Some(AVal::Top)
+            }
+        }
+    }
+
+    /// The source of one `requires` line of a function called, with each parameter
+    /// replaced by the argument written at the call.
+    fn requires_text(&self, callee: Frame<'a>, line: ExprId, args: &[ExprId]) -> String {
+        let span = callee.f.exprs[line.0 as usize].span;
+        let mut text = callee.text[span.start as usize..span.end as usize].to_string();
+        let (mut exprs, mut assigned) = (Vec::new(), Vec::new());
+        walk_expr(callee.f, line, &mut exprs, &mut assigned);
+        let mut places: Vec<(Span, String)> = Vec::new();
+        for id in exprs {
+            let e = &callee.f.exprs[id.0 as usize];
+            let ExprKind::Name(n) = &e.kind else {
+                continue;
+            };
+            let at = callee.f.params.iter().position(|(p, _)| p.text == n.text);
+            if let Some(&a) = at.and_then(|i| args.get(i)) {
+                places.push((e.span, self.src(a)));
+            }
+        }
+        places.sort_by_key(|(sp, _)| std::cmp::Reverse(sp.start));
+        places.dedup_by_key(|(sp, _)| sp.start);
+        for (sp, with) in places {
+            let (from, to) = (
+                (sp.start - span.start) as usize,
+                (sp.end - span.start) as usize,
+            );
+            if to <= text.len() {
+                text.replace_range(from..to, &with);
+            }
+        }
+        text
+    }
+
+    /// A call of a function with a body: each `requires` line is a site, and each
+    /// `ensures` line is a fact about the result.
+    fn call_user(
+        &mut self,
+        id: ExprId,
+        span: Span,
+        sym: SymbolId,
+        args: &[ExprId],
+        vals: Vec<AVal>,
+        s: &mut State,
+    ) -> AVal {
+        let ty = self.frame().ann.tys[id.0 as usize].clone();
+        let Some(mut callee) = self.callee(sym) else {
+            return top_of(&ty);
+        };
+        if callee.f.requires.is_empty() && callee.f.ensures.is_empty() {
+            return top_of(&ty);
+        }
+        let name = self.symbol_name(sym);
+        if self.frames.len() > MAX_FOREIGN {
+            for i in 0..callee.f.requires.len() {
+                self.record(
+                    s,
+                    span,
+                    Kind::Requires,
+                    i as u16,
+                    name,
+                    false,
+                    false,
+                    &|_| format!("the `requires` of `{name}`"),
+                );
+            }
+            return top_of(&ty);
+        }
+        let ws: &'a Workspace = self.ws;
+        let Some(Iface::Function(sig)) = ws.ifaces.get(sym as usize).and_then(Option::as_ref)
+        else {
+            return top_of(&ty);
+        };
+        let mark = self.locals.len();
+        callee.base = mark;
+        for ((p, _), (v, (_, pt))) in callee
+            .f
+            .params
+            .iter()
+            .zip(vals.into_iter().zip(&sig.params))
+        {
+            self.declare(&p.text, pt, v, s);
+        }
+        for (i, &line) in callee.f.requires.iter().enumerate() {
+            self.frames.push(callee);
+            self.quiet += 1;
+            let (t, f) = self.cond(line, s.clone());
+            self.quiet -= 1;
+            self.frames.pop();
+            let proved = f.is_dead() || mutant(26);
+            let text = if self.quiet == 0 && !proved && !s.is_dead() {
+                self.requires_text(callee, line, args)
+            } else {
+                String::new()
+            };
+            self.record(
+                s,
+                span,
+                Kind::Requires,
+                i as u16,
+                name,
+                proved,
+                t.is_dead(),
+                &|_| text.clone(),
+            );
+            *s = t;
+        }
+        let mut out = top_of(&ty);
+        if !callee.f.ensures.is_empty() {
+            self.declare("result", &ty, AVal::Top, s);
+            let result = self.locals.len() - 1;
+            self.frames.push(callee);
+            self.quiet += 1;
+            for &line in &callee.f.ensures {
+                let t = self.cond(line, s.clone()).0;
+                *s = t;
+            }
+            self.quiet -= 1;
+            self.frames.pop();
+            out = self.export(result, mark, s);
+        }
+        self.pop_locals(mark, s);
+        self.true_when = None;
+        out
+    }
+
+    /// What is known about local `i` in terms of the locals below `mark`: the result
+    /// of a call once the callee's frame is gone.
+    fn export(&self, i: usize, mark: usize, s: &State) -> AVal {
+        let l = &self.locals[i];
+        let Some(t) = l.slot else {
+            return s
+                .shapes
+                .get(&l.id)
+                .cloned()
+                .unwrap_or_else(|| top_of(&l.ty));
+        };
+        let t = t as usize;
+        let mut a = AInt::range(s.zone.lo(t), s.zone.hi(t));
+        for other in &self.locals[..mark] {
+            let Some(o) = other.slot else {
+                continue;
+            };
+            let b = |k: i128| Bound {
+                slot: o,
+                generation: self.gens[o as usize],
+                k,
+            };
+            // Only a bound that says more than the two ranges do.
+            let o = o as usize;
+            let up = s.zone.upper(t, o);
+            if up < INF && up < add_hi(s.zone.upper(t, ZERO), s.zone.upper(ZERO, o)) {
+                push(&mut a.ups, b(up));
+            }
+            let down = s.zone.upper(o, t);
+            if down < INF && down < add_hi(s.zone.upper(o, ZERO), s.zone.upper(ZERO, t)) {
+                push(&mut a.lows, b(-down));
+            }
+        }
+        if matches!(l.ty, Ty::Int(_)) {
+            AVal::Int(a)
+        } else {
+            AVal::Seq {
+                len: a,
+                elem: match s.shapes.get(&l.id) {
+                    Some(AVal::Seq { elem, .. }) => elem.clone(),
+                    _ => None,
+                },
+            }
+        }
+    }
+}

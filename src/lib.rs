@@ -39,6 +39,7 @@ pub mod project;
 pub mod report;
 pub mod search;
 pub mod span;
+pub mod stops;
 pub mod store;
 pub mod synth;
 pub mod tasks;
