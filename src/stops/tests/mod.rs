@@ -88,17 +88,6 @@ impl Program {
         self.sites(self.id(name))
     }
 
-    /// One line per site of a function: `kind what verdict condition`.
-    pub fn shown(&self, name: &str) -> Vec<String> {
-        self.sites_of(name)
-            .iter()
-            .map(|s| match &s.verdict {
-                Verdict::Open(c) => format!("{} {} open: {c}", s.kind.name(), s.what),
-                v => format!("{} {} {}", s.kind.name(), s.what, v.name()),
-            })
-            .collect()
-    }
-
     /// Runs a function in the bytecode interpreter.
     pub fn run(&self, id: SymbolId, args: Vec<Value>, steps: u64) -> Result<Value, Trap> {
         let mut out = Vec::new();

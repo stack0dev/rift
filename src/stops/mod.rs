@@ -205,9 +205,9 @@ impl Counts {
     }
 }
 
-/// Which rule of the engine a test has made wrong on this thread; 0 for none.
 #[cfg(test)]
 thread_local! {
+    /// Which rule of the engine a test has made wrong on this thread; 0 for none.
     pub(crate) static MUTANT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
