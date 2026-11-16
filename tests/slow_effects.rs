@@ -1086,8 +1086,9 @@ fn rift_run_writes_a_workers_line_to_a_pipe_before_the_next_input_comes() {
             if got.len() < 4 {
                 let _ = child.kill();
             }
-            let out = child.wait_with_output().unwrap();
-            reader.join().unwrap();
+            let out = common::bounded("the end of the `rift` process", || child.wait_with_output())
+                .unwrap();
+            common::bounded("the thread that reads the output", || reader.join()).unwrap();
             got.extend(read.try_iter());
             let expected: Vec<String> = (1..=4)
                 .map(|k| format!("handled {k} line{k}"))

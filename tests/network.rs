@@ -38,10 +38,16 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// every call the test left on a thread for blocking calls has ended, and no thread for
 /// blocking calls and no poller thread panicked: a panic there reaches no task, so only
 /// these counts show it.
-struct Serial(#[allow(dead_code)] MutexGuard<'static, ()>);
+struct Serial(
+    #[allow(dead_code)] MutexGuard<'static, ()>,
+    #[allow(dead_code)] common::Bound,
+);
 
 fn serial() -> Serial {
-    let s = Serial(SERIAL.lock().unwrap_or_else(PoisonError::into_inner));
+    let s = Serial(
+        SERIAL.lock().unwrap_or_else(PoisonError::into_inner),
+        common::Bound::new("the end of the test", common::TEST_BOUND),
+    );
     enough_descriptors();
     // The poller and its descriptor live as long as the process: started before any
     // test counts descriptors or threads.
@@ -500,7 +506,8 @@ fn a_client_that_sends_a_megabyte_in_pieces_with_pauses_and_reads_slowly_gets_ev
                     let mut got = Vec::new();
                     let mut buf = [0u8; 1000];
                     loop {
-                        let n = reader.read(&mut buf).unwrap();
+                        let n =
+                            common::bounded("bytes of the echo", || reader.read(&mut buf)).unwrap();
                         if n == 0 {
                             return got;
                         }
@@ -522,8 +529,9 @@ fn a_client_that_sends_a_megabyte_in_pieces_with_pauses_and_reads_slowly_gets_ev
                     }
                 }
                 w.shutdown(Shutdown::Write).unwrap();
-                let got = back.join().unwrap();
-                let r = run.join().unwrap();
+                let got =
+                    common::bounded("the thread that reads the echo", || back.join()).unwrap();
+                let r = common::bounded("the end of the run", || run.join()).unwrap();
                 assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
                 got
             });
@@ -657,7 +665,8 @@ fn nine_hundred_idle_connections_cost_no_thread_while_one_more_is_served() {
                 for _ in 0..10 {
                     busy.write_all(b"ping").unwrap();
                     let mut pong = [0u8; 4];
-                    busy.read_exact(&mut pong).unwrap();
+                    common::bounded("the pong of the server", || busy.read_exact(&mut pong))
+                        .unwrap();
                     assert_eq!(&pong, b"pong", "{what}");
                 }
                 // The run's threads: the pool's (the test's thread that runs it is one of
@@ -680,7 +689,7 @@ fn nine_hundred_idle_connections_cost_no_thread_while_one_more_is_served() {
                 );
                 drop(busy);
                 drop(idle);
-                run.join().unwrap()
+                common::bounded("the end of the run", || run.join()).unwrap()
             });
             assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
             assert!(out.text().ends_with("\n10\n"), "{what}: {}", out.text());
@@ -745,7 +754,8 @@ fn when_the_other_side_closes_a_read_gives_the_end_and_a_write_fails_with_no_sig
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let address = listener.local_addr().unwrap().to_string();
             let peer = std::thread::spawn(move || {
-                let (c, _) = listener.accept().unwrap();
+                let (c, _) =
+                    common::bounded("the connection of the program", || listener.accept()).unwrap();
                 drop(c);
             });
             let (ended, end) = mpsc::channel();
@@ -766,9 +776,9 @@ fn when_the_other_side_closes_a_read_gives_the_end_and_a_write_fails_with_no_sig
                     eprintln!("{what}: no write failed in 120 seconds");
                     std::process::exit(101);
                 }
-                run.join().unwrap()
+                common::bounded("the end of the run", || run.join()).unwrap()
             });
-            peer.join().unwrap();
+            common::bounded("the thread of the other side", || peer.join()).unwrap();
             assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
             assert_eq!(
                 String::from_utf8(out).unwrap(),
@@ -971,8 +981,11 @@ fn a_connection_that_no_value_refers_to_is_closed_and_no_descriptor_is_left() {
                 let mut c = connect(&address);
                 let mut got = Vec::new();
                 // The end of the stream comes when the server dropped the connection.
-                c.read_to_end(&mut got).unwrap();
-                (got, run.join().unwrap())
+                common::bounded("the end of the stream", || c.read_to_end(&mut got)).unwrap();
+                (
+                    got,
+                    common::bounded("the end of the run", || run.join()).unwrap(),
+                )
             });
             assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
             assert_eq!(got, b"hi", "{what}");
@@ -1202,7 +1215,7 @@ fn every_task_waiting_is_not_reported_while_a_task_waits_on_a_socket_but_is_afte
                 let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
                 std::thread::sleep(Duration::from_millis(300));
                 let c = connect(&address);
-                let r = run.join().unwrap();
+                let r = common::bounded("the end of the run", || run.join()).unwrap();
                 drop(c);
                 r
             });
@@ -1440,7 +1453,8 @@ fn two_tasks_that_read_one_connection_at_once_replay_with_no_order_of_their_read
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let peer = std::thread::spawn(move || {
-            let (mut c, _) = listener.accept().unwrap();
+            let (mut c, _) =
+                common::bounded("the connection of the program", || listener.accept()).unwrap();
             for k in 0..2000u32 {
                 c.write_all(format!("{k:07}.").as_bytes()).unwrap();
             }
@@ -1450,7 +1464,7 @@ fn two_tasks_that_read_one_connection_at_once_replay_with_no_order_of_their_read
         let r = vm::run(&ws, main, Vec::new(), &mut host, limits(mode, None, 8));
         let trace = trace_of(host.recorded.take().unwrap(), &r);
         drop(host);
-        peer.join().unwrap();
+        common::bounded("the thread of the other side", || peer.join()).unwrap();
         assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
         let out = String::from_utf8(out).unwrap();
         assert!(out.ends_with("\n16000\n"), "{what}");
@@ -1546,8 +1560,9 @@ effects { io, net }
             if ready.is_err() || connected.is_none() {
                 let _ = child.kill();
             }
-            let out = child.wait_with_output().unwrap();
-            reader.join().unwrap();
+            let out = common::bounded("the end of the `rift` process", || child.wait_with_output())
+                .unwrap();
+            common::bounded("the thread that reads the output", || reader.join()).unwrap();
             let stderr = String::from_utf8_lossy(&out.stderr);
             assert_eq!(ready.as_deref(), Ok("worker ready"), "{what}: {stderr}");
             let rest: Vec<String> = read.try_iter().collect();
@@ -2083,7 +2098,11 @@ fn the_program_of_the_end_of_main_ends_when_the_system_refuses_connections() {
                 let _ = sent.send(Some((String::from_utf8(out).unwrap(), message)));
             });
             // The workspace is built before the limit is lowered.
-            assert!(got.recv().unwrap().is_none());
+            assert!(
+                common::bounded("the thread that builds the run", || got.recv())
+                    .unwrap()
+                    .is_none()
+            );
             let before = descriptors();
             let limit = DescriptorLimit::set(before + 64);
             limited.send(()).unwrap();
@@ -2091,7 +2110,12 @@ fn the_program_of_the_end_of_main_ends_when_the_system_refuses_connections() {
             drop(limit);
             let ended = ended.ok().flatten();
             let (out, message) = ended.unwrap_or_else(|| panic!("{what}: the run did not end"));
-            assert!(out.contains("Too many open files"), "{what}: {out}");
+            // The system refuses with its limit of descriptors, or, when the machine has
+            // no loopback port left (each closed connection holds one for 30 seconds),
+            // with that: either way the program's connections are refused and it ends.
+            let refused = out.contains("Too many open files")
+                || out.contains("Can't assign requested address");
+            assert!(refused, "{what}: {out}");
             assert!(message.is_some(), "{what}: {out}");
             descriptors_back(before, &what);
         }
@@ -2206,7 +2230,7 @@ fn a_listener_closed_while_its_task_accepts_leaves_no_descriptor_open() {
                         break;
                     }
                 }
-                run.join().unwrap()
+                common::bounded("the end of the run", || run.join()).unwrap()
             });
             assert!(r.is_ok(), "{what}: {:?}", r.err().map(|t| t.message));
             descriptors_back(before, &what);
@@ -2257,7 +2281,7 @@ fn a_replay_of_a_recording_ended_from_outside_while_the_entry_accepts_says_the_t
                 let address = lines.recv_timeout(Duration::from_secs(120)).unwrap();
                 let a = connect(&address);
                 let b = connect(&address);
-                let (r, entries) = run.join().unwrap();
+                let (r, entries) = common::bounded("the end of the run", || run.join()).unwrap();
                 drop((a, b));
                 assert!(r.is_ok(), "{what}");
                 entries

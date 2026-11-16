@@ -27,10 +27,14 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// Holds the other tests of this file back while it lives: the test of the bug needs
 /// the machine's threads for the race to happen, and the others start hundreds of
 /// connections.
-fn serial() -> MutexGuard<'static, ()> {
+fn serial() -> (MutexGuard<'static, ()>, common::Bound) {
     let s = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
     enough_descriptors();
-    s
+    // No test of the file waits for ever (`common::Bound`).
+    (
+        s,
+        common::Bound::new("the end of the test", common::TEST_BOUND),
+    )
 }
 
 /// Lets this process, and the `rift` processes it starts, open 200 connections and
@@ -590,7 +594,9 @@ fn two_hundred_connections_of_fifty_mixed_requests_get_right_answers_in_every_mo
                         scope.spawn(move || client(address, me, 50))
                     })
                     .collect();
-                clients.into_iter().map(|t| t.join().unwrap()).sum()
+                (clients.into_iter())
+                    .map(|t| common::bounded("a client of the service", || t.join()).unwrap())
+                    .sum()
             });
             let mut c = Client::new(&s.address);
             let sum: i64 = c.call("GET", "/sum", b"").text().parse().unwrap();
@@ -671,7 +677,10 @@ fn shutdown_ends_within_the_read_limit_while_a_client_stays_silent() {
     // The service closed the silent connection: the client reads the end, having sent
     // nothing.
     let mut rest = Vec::new();
-    silent.read_to_end(&mut rest).unwrap();
+    common::bounded("the end of the silent connection", || {
+        silent.read_to_end(&mut rest)
+    })
+    .unwrap();
     assert_eq!(rest, b"");
 }
 

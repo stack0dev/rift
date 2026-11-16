@@ -35,10 +35,16 @@ static SERIAL: Mutex<()> = Mutex::new(());
 /// Holds the other tests of this file back while it lives. When it is dropped at the end
 /// of a test that passed, no timer is left set, and no thread for blocking calls and no
 /// poller thread panicked.
-struct Serial(#[allow(dead_code)] MutexGuard<'static, ()>);
+struct Serial(
+    #[allow(dead_code)] MutexGuard<'static, ()>,
+    #[allow(dead_code)] common::Bound,
+);
 
 fn serial() -> Serial {
-    let s = Serial(SERIAL.lock().unwrap_or_else(PoisonError::into_inner));
+    let s = Serial(
+        SERIAL.lock().unwrap_or_else(PoisonError::into_inner),
+        common::Bound::new("the end of the test", common::TEST_BOUND),
+    );
     rift::poller::start().unwrap();
     s
 }
@@ -758,8 +764,8 @@ effects { io, clock }
             // output before it sleeps. The bound is a guard against a hang.
             let line = read.recv_timeout(Duration::from_secs(120));
             child.kill().unwrap();
-            child.wait().unwrap();
-            reader.join().unwrap();
+            common::bounded("the end of the `rift` process", || child.wait()).unwrap();
+            common::bounded("the thread that reads the output", || reader.join()).unwrap();
             assert_eq!(line.as_deref(), Ok("before the sleep"), "{what}");
             let rest: Vec<String> = read.try_iter().collect();
             assert!(rest.is_empty(), "{what}: {rest:?}");
@@ -2061,4 +2067,35 @@ effects { io, net, clock }
         // mapped.
         every_stack_unmapped(&what);
     }
+}
+
+/// A wait of a test that passes its bound ends the test's process with what it waited
+/// for (`common::Bound`), where a panic would leave the test's threads waiting. The test
+/// runs itself as a child process, which waits past a bound of 200 ms.
+#[test]
+fn a_wait_past_its_bound_ends_the_process_and_says_what_it_waited_for() {
+    const NAME: &str = "a_wait_past_its_bound_ends_the_process_and_says_what_it_waited_for";
+    if std::env::var("RIFT_BOUND_PROBE").is_ok() {
+        let _bound = common::Bound::new("a probe that never comes", Duration::from_millis(200));
+        std::thread::sleep(Duration::from_secs(120));
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env("RIFT_BOUND_PROBE", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let out = common::bounded("the end of the probe", || child.wait_with_output()).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(101), "{said}");
+    assert!(
+        said.contains("waited more than 0 s for a probe that never comes"),
+        "{said}"
+    );
+    // A bound that is dropped in time ends nothing.
+    drop(common::Bound::new("nothing", Duration::from_millis(1)));
+    std::thread::sleep(Duration::from_millis(50));
 }

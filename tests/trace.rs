@@ -654,7 +654,7 @@ fn a_recording_ended_from_outside_gives_its_events_and_the_trace_ended_error() {
             let address = rx.recv_timeout(Duration::from_secs(120)).unwrap();
             let a = connect(&address);
             let b = connect(&address);
-            let (r, entries) = run.join().unwrap();
+            let (r, entries) = common::bounded("the end of the run", || run.join()).unwrap();
             drop((a, b));
             assert!(r.is_ok(), "{mode:?}");
             entries

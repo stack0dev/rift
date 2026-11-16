@@ -92,6 +92,55 @@ pub fn threads(name: Option<&str>) -> i32 {
     named
 }
 
+/// How long a wait of a test for a helper thread, a child process, or the other side of
+/// a connection may last: a guard against a hang, far above what a loaded machine needs.
+pub const WAIT_BOUND: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Ends the process when it lives longer than its bound: a wait of a test that would
+/// never end. Plan 094: a connection that the system refused left a helper thread in
+/// `accept` and the test in `join` on it for 19 hours, with the file's lock held. The
+/// process exits, with what was waited for, because a panic would leave the scope of
+/// the test's threads waiting for the one that hangs.
+pub struct Bound {
+    done: Option<std::sync::mpsc::Sender<()>>,
+}
+
+impl Bound {
+    /// A bound of `limit` on what the caller does until it drops this: `what` names it.
+    pub fn new(what: &str, limit: std::time::Duration) -> Bound {
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let test = std::thread::current().name().unwrap_or("?").to_string();
+        let what = what.to_string();
+        std::thread::spawn(move || {
+            if wait.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                eprintln!(
+                    "{test}: waited more than {} s for {what}; the test would wait for ever",
+                    limit.as_secs()
+                );
+                std::process::exit(101);
+            }
+        });
+        Bound { done: Some(done) }
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        drop(self.done.take());
+    }
+}
+
+/// Runs `wait`, a call that waits for something outside the test's thread (`what`), for
+/// at most `WAIT_BOUND` (`Bound`).
+pub fn bounded<T>(what: &str, wait: impl FnOnce() -> T) -> T {
+    let _bound = Bound::new(what, WAIT_BOUND);
+    wait()
+}
+
+/// The bound on a whole test of a file whose tests take turns (`serial`): no test of
+/// the suite comes near it, also under ThreadSanitizer.
+pub const TEST_BOUND: std::time::Duration = std::time::Duration::from_secs(1800);
+
 /// A directory for one test, under Cargo's test directory. It is removed when the value
 /// is dropped, also when the test fails. If the project has a daemon record, the daemon
 /// is stopped first.
