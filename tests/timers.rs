@@ -2099,3 +2099,74 @@ fn a_wait_past_its_bound_ends_the_process_and_says_what_it_waited_for() {
     drop(common::Bound::new("nothing", Duration::from_millis(1)));
     std::thread::sleep(Duration::from_millis(50));
 }
+
+/// Plan 094, review: a sleep too far for the clock never ends, so it is a wait like one
+/// for a message nobody sends: it keeps no run alive after the entry returned, and the
+/// run that settles with it lists it.
+#[test]
+fn a_sleep_too_far_for_the_clock_is_listed_when_every_task_waits_and_keeps_no_run_alive() {
+    let _s = serial();
+    // The entry sleeps for ever and a task waits for a message nobody sends.
+    let both_wait = "function waiter(c: Channel<I64>) -> Unit {
+  const _ = receive<I64>(c)
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const c = channel<I64>(1)
+  const t = spawn waiter(c)
+  print(\"before\")
+  sleep_ms(9223372036854775807)
+  print(\"after\")
+}
+";
+    // The entry returns while a task sleeps for ever.
+    let returned = "function sleeper() -> Unit
+effects { io, clock }
+{
+  sleep_ms(9223372036854775807)
+  print(\"after\")
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const t = spawn sleeper()
+  sleep_ms(20)
+  print(\"main returns\")
+}
+";
+    for (src, out_want, listed) in [
+        (both_wait, "before\n", vec![" sleep_ms", "1 receive"]),
+        (returned, "main returns\n", vec!["1 sleep_ms"]),
+    ] {
+        let ws = workspace(&[("t.rift", &program(src))]);
+        for mode in MODES {
+            for tasks in TASKS {
+                let what = format!("{mode:?} on {tasks}");
+                let start = Instant::now();
+                let (out, r, trace) = record(&ws, mode, None, tasks);
+                let trap = r.expect_err("every task waits");
+                assert_eq!(trap.message, rift::tasks::EVERY_TASK_WAITS, "{what}");
+                assert_eq!(out, out_want, "{what}");
+                let waiting: Vec<String> = (trap.waiting.iter())
+                    .map(|w| format!("{} {}", w.task, w.waits))
+                    .collect();
+                assert_eq!(waiting, listed, "{what}");
+                assert!(start.elapsed() < GUARD, "{what}");
+                assert_eq!(rift::poller::timers_set(), 0, "{what}: a timer is left set");
+                // The sleep has no line, and the replay stops the same way.
+                assert!(!trace.contains("9223372036854775807"), "{what}: {trace}");
+                for on in [1, 8] {
+                    assert_eq!(
+                        replay_on(&ws, mode, None, on, &trace),
+                        Ok((out.clone(), Some(rift::tasks::EVERY_TASK_WAITS.into()))),
+                        "{what}, replayed on {on}"
+                    );
+                }
+                every_stack_unmapped(&what);
+            }
+        }
+    }
+}

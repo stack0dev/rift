@@ -1317,6 +1317,13 @@ impl<W: Write + Send> Host for ReplayHost<W> {
     /// slept when the recorded run ended, and the line of a sleep is written at its end.
     /// Any other call is matched by `effect`; a `sleep_ms` with a line returns at once.
     fn begin(&mut self, task: &TaskId, name: &str, args: &[Value]) -> Begun {
+        // A sleep too far for the clock never ended in any run, whatever the trace says
+        // of how the run ended.
+        if name == crate::tasks::SLEEP_MS
+            && crate::poller::deadline(args[0].as_int()) == crate::poller::NEVER
+        {
+            return Begun::Never;
+        }
         let waits = net::is_net(name) || name == crate::tasks::SLEEP_MS;
         // In a trace whose every line is the entry's, a spawned task has no line.
         let none_left = |h: &Self| h.next_of(task).0.is_none() || (h.in_order && !task.is_root());

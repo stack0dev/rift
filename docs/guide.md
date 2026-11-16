@@ -562,6 +562,12 @@ thread.
   gives `the entry returned while tasks waited on the network`. When `main` stopped
   with a run-time error or returned `Err` and nothing but sleeping tasks and tasks that
   wait on the network is left, the run stops at once and ends with `main`'s error.
+- A sleep too far for the clock (more than about 292 years of milliseconds, such as
+  the largest `I64`) never ends. Its task waits as a task that waits for a message
+  nobody sends: the run does not go on for it after `main` returned, and when no other
+  task can go on the run stops with `every task is waiting`, which lists it
+  (`task 1 waits for a time in `sleep_ms``). It has no line in a trace, and a replay
+  waits and stops the same way.
 - When the run stops (the step limit, a panic, a replay that diverged), every sleep
   ends at once. `timeout_ms` of `rift_run` and Ctrl-C end the process.
 - Output is written before the run sleeps while tasks sleep.

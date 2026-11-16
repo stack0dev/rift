@@ -3153,9 +3153,14 @@ impl Here<'_, '_> {
         unused: &mut dyn FnMut() -> u64,
     ) -> Result<Value, String> {
         let ms = args[0].as_int();
+        let deadline = poller::deadline(ms);
+        // On a stack run; a task without one waits on its thread until the run stops.
+        if deadline == poller::NEVER && self.leave.is_some() {
+            return self.sleep_for_ever(unused);
+        }
         match ms <= 0 {
             true => self.give_up_thread(unused),
-            false => self.sleep_until(poller::deadline(ms), unused)?,
+            false => self.sleep_until(deadline, unused)?,
         }
         let result = Ok(Value::Unit);
         if record {
@@ -3432,19 +3437,40 @@ impl Here<'_, '_> {
     /// A call `name` that never ends (`Begun::Never`): the task waits until the run stops,
     /// and then leaves through its stop path.
     fn never(&mut self, name: &str, unused: &mut dyn FnMut() -> u64) -> Result<Value, String> {
-        let Some(leave) = self.leave else {
-            return Err(NO_STACK.into());
-        };
         let waits = match name {
             SLEEP_MS => Waits::Time(SLEEP_MS),
             RECEIVE_WITHIN => Waits::Time(RECEIVE_WITHIN),
             _ => net::waits(name),
         };
+        self.run.never.fetch_add(1, Ordering::SeqCst);
+        let r = self.wait_for_the_stop(waits, unused);
+        self.run.never.fetch_sub(1, Ordering::SeqCst);
+        r
+    }
+
+    /// A `sleep_ms` whose time is too far for the clock (`poller::NEVER`): a wait that
+    /// nothing in the run can end. The task waits as a task in a channel operation that
+    /// cannot go on: it counts nowhere, so it does not keep the run alive after the entry
+    /// returned, and when every task waits it is listed with `sleep_ms`. It leaves when
+    /// the run stops. A live run and a replay both come here: the sleep has no line in a
+    /// trace, as it never ended.
+    fn sleep_for_ever(&mut self, unused: &mut dyn FnMut() -> u64) -> Result<Value, String> {
+        self.wait_for_the_stop(Waits::Time(SLEEP_MS), unused)
+    }
+
+    /// Suspends the task until the run stops, in a wait for `waits` that never ends.
+    fn wait_for_the_stop(
+        &mut self,
+        waits: Waits,
+        unused: &mut dyn FnMut() -> u64,
+    ) -> Result<Value, String> {
+        let Some(leave) = self.leave else {
+            return Err(NO_STACK.into());
+        };
         // As `wait_running`: a task that waits holds no steps.
         self.run.give_back(unused());
         self.publish();
         self.run.release();
-        self.run.never.fetch_add(1, Ordering::SeqCst);
         let r = loop {
             if self.run.stopping() {
                 break Err(self.stopped_waiting(waits));
@@ -3455,7 +3481,6 @@ impl Here<'_, '_> {
                 break Err(NO_STACK.into());
             }
         };
-        self.run.never.fetch_sub(1, Ordering::SeqCst);
         self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
         r
     }
@@ -3995,6 +4020,12 @@ impl Effects for Here<'_, '_> {
         let perform = match begun {
             Begun::Done(result) => return result,
             Begun::Perform(p) => p,
+            // A sleep that could never end has no line in any trace.
+            Begun::Never
+                if name == SLEEP_MS && poller::deadline(args[0].as_int()) == poller::NEVER =>
+            {
+                return self.sleep_for_ever(unused);
+            }
             Begun::Never => return self.never(name, unused),
         };
         let result = self.perform_slow(perform, unused)?;
