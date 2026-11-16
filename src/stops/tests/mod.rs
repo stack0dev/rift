@@ -276,7 +276,7 @@ pub(super) fn kind_of(message: &str) -> Option<Kind> {
         || has("a channel needs a capacity")
         || message.starts_with("text_of_f64_fixed")
         || message.starts_with("int_of_f64")
-        || has("`net_read` needs a `max`")
+        || has("needs a `max` of at least 1")
     {
         Some(Kind::Argument)
     } else {

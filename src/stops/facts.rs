@@ -272,6 +272,9 @@ pub(crate) fn rows() -> Vec<Row> {
         row("set_exit_status", &[within(0, 0, 255)], Top),
         row("channel", &[within(0, 1, i64::MAX)], Top),
         row("net_read", &[within(1, 1, i64::MAX)], Top),
+        // The time limit of a call (`ms`) has no check: 0 or less does not wait, and a
+        // time too far for the clock is no limit.
+        row("net_read_within", &[within(1, 1, i64::MAX)], Top),
         // Integers.
         row("int_min", &[], Gives::Min),
         row("int_max", &[], Gives::Max),
@@ -499,6 +502,15 @@ pub(crate) const NO_ROW: &[&str] = &[
     "net_peer_address",
     "net_close",
     "net_close_listener",
+    "net_close_write",
+    "net_accept_within",
+    "net_connect_within",
+    "net_write_within",
+    "sleep_ms",
+    // Its `Err` is a time that ended or a closed channel; any `ms` returns.
+    "receive_within",
+    // Rift code without a site: the text of a time that ended.
+    "timed_out",
     // Results about which no fact of lengths or ranges holds.
     "int_add_wrapping",
     "int_sub_wrapping",

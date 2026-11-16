@@ -817,7 +817,9 @@ fn bad_limit(limit: i64) -> String {
 fn refused_arguments(name: &str, args: &[Value]) -> Option<String> {
     match name {
         "random_below" => Some(args[0].as_int()).filter(|&l| l <= 0).map(bad_limit),
-        "net_read" => Some(args[1].as_int()).filter(|&m| m < 1).map(net::bad_max),
+        "net_read" | "net_read_within" => Some(args[1].as_int())
+            .filter(|&max| max < 1)
+            .map(|max| net::bad_max(name, max)),
         _ => None,
     }
 }

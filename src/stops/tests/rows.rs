@@ -18,10 +18,16 @@ use crate::check::{Iface, IntKind, Ty, subst};
 use crate::stops::facts::{self, Check, Row};
 
 /// Rows this test cannot call, each with the reason.
-const NOT_CALLED: &[(&str, &str)] = &[(
-    "net_read",
-    "it needs a connection; `edges.rs` checks its site without a run",
-)];
+const NOT_CALLED: &[(&str, &str)] = &[
+    (
+        "net_read",
+        "it needs a connection; `edges.rs` checks its site without a run",
+    ),
+    (
+        "net_read_within",
+        "it needs a connection; the replay test below runs its check",
+    ),
+];
 
 /// The arguments tried for a parameter of type `t`, as source.
 fn candidates(t: &Ty, ints: &[i64]) -> Vec<String> {
@@ -596,6 +602,12 @@ fn a_replay_stops_on_a_bad_argument_of_every_function_with_effects_that_has_a_ch
             "{\"effect\":\"net_connect\",\"args\":[\"x\"],\"result\":{\"tag\":0,\"values\":[{\"conn\":\"#1\"}]}}\n{\"effect\":\"net_read\",\"args\":[{\"conn\":\"#1\"},0],\"result\":{\"tag\":0,\"values\":[{\"bytes\":\"ab\"}]}}",
             "`net_read` needs a `max` of at least 1, but got 0",
         ),
+        (
+            "net_read_within",
+            "match net_connect(\"x\") {\nOk(c) => {\nconst _ = net_read_within(c, k(0), k(5))\n}\nErr(e) => {\nprint(e)\n}\n}",
+            "{\"effect\":\"net_connect\",\"args\":[\"x\"],\"result\":{\"tag\":0,\"values\":[{\"conn\":\"#1\"}]}}\n{\"effect\":\"net_read_within\",\"args\":[{\"conn\":\"#1\"},0,5],\"result\":{\"tag\":0,\"values\":[{\"bytes\":\"ab\"}]}}",
+            "`net_read_within` needs a `max` of at least 1, but got 0",
+        ),
     ];
     let base = Workspace::build(Vec::new(), 1).0;
     for row in facts::rows() {
@@ -617,7 +629,7 @@ fn a_replay_stops_on_a_bad_argument_of_every_function_with_effects_that_has_a_ch
     }
     for (name, body, lines, error) in cases {
         let p = Program::new(&format!(
-            "module t\nfunction k(n: I64) -> I64 {{\nreturn n\n}}\nfunction main() -> Unit\neffects {{ io, random, net }}\n{{\n{body}\n}}\n"
+            "module t\nfunction k(n: I64) -> I64 {{\nreturn n\n}}\nfunction main() -> Unit\neffects {{ io, random, net, clock }}\n{{\n{body}\n}}\n"
         ));
         // The call is a site that is not proved, so the stop is allowed.
         assert!(
