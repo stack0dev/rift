@@ -430,12 +430,44 @@ pub const CHUNK: u64 = 4096;
 /// before it; `Run::take_steps` takes from the budget once more after the comparison, so
 /// it finds them. With the budget then empty, every task that holds steps waits for steps
 /// and holds none, and a task that holds none holds no steps it could give back: every
-/// step the limit allows was counted. A task that starts holding again (`holding`
-/// grows after a resume, or `job_here`) holds no steps yet and takes them from the budget
-/// itself, so it does not change that.
+/// step the limit allows was counted.
+///
+/// A task that starts holding again (after a resume, or `job_here`) holds no steps yet
+/// and takes them from the budget itself. It can do both between the waiter's comparison
+/// and the waiter's last take: a task gave back steps and stopped holding, the waiter
+/// read the counts equal, another task started to hold and took those steps, and the
+/// waiter's take found the budget empty. The waiter then took the run as over while
+/// that task held steps nobody had counted (plan 094: a run with a limit equal to its
+/// steps stopped with 605 to 3,221 of its 4,062 steps counted, about once in 20,000
+/// runs under load). So `holding` also counts its changes, in its high half
+/// (`HOLD_CHANGE`), and the run is over only when the whole word is the same before
+/// and after the take that found the budget empty: no task started or stopped to hold
+/// between, so at that take every holder waited and held nothing. The reads are kept in
+/// the order of the code by fences (`Run::take_steps`).
 struct Holders {
-    holding: AtomicUsize,
+    /// The count in the low half, and how many times it changed in the high half.
+    holding: AtomicU64,
     waiting: AtomicUsize,
+}
+
+/// What one change of `Holders::holding` adds to its high half.
+const HOLD_CHANGE: u64 = 1 << 32;
+
+impl Holders {
+    /// A task starts to hold steps.
+    fn hold(&self) {
+        self.holding.fetch_add(HOLD_CHANGE + 1, Ordering::SeqCst);
+    }
+
+    /// A task stops holding steps.
+    fn let_go(&self) {
+        self.holding.fetch_add(HOLD_CHANGE - 1, Ordering::SeqCst);
+    }
+
+    /// How many tasks hold steps, in a word `holding` gave.
+    fn count(word: u64) -> usize {
+        (word & (HOLD_CHANGE - 1)) as usize
+    }
 }
 
 /// What the run's mutex (`Run::pool`) guards: the tasks on the queue, the stack runs
@@ -1195,6 +1227,10 @@ pub struct Run<'h> {
     /// the comparison of the counts of `Holders`.
     #[cfg(test)]
     between_take_and_count: Mutex<Option<fn(&Run<'_>)>>,
+    /// For a test: runs in `take_steps` between the comparison of the counts of `Holders`
+    /// that found them equal and the take after it.
+    #[cfg(test)]
+    between_count_and_take: Mutex<Option<fn(&Run<'_>)>>,
     /// Steps came back, a task stopped holding steps, or the run is stopping.
     changed: Condvar,
     /// A task found the run over its limit.
@@ -1318,12 +1354,14 @@ impl<'h> Run<'h> {
             budget: AtomicU64::new(max_steps),
             max_steps,
             holders: Holders {
-                holding: AtomicUsize::new(1),
+                holding: AtomicU64::new(1),
                 waiting: AtomicUsize::new(0),
             },
             steps_lock: Mutex::new(()),
             #[cfg(test)]
             between_take_and_count: Mutex::new(None),
+            #[cfg(test)]
+            between_count_and_take: Mutex::new(None),
             changed: Condvar::new(),
             over: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -1468,7 +1506,7 @@ impl<'h> Run<'h> {
     /// The `Here` of a thread that runs a job it took from the queue: it holds steps
     /// until it is dropped. `run_job` gives it the job's id.
     pub fn job_here(&self) -> Here<'_, 'h> {
-        self.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.holders.hold();
         Here {
             run: self,
             levels: Vec::new(),
@@ -1569,11 +1607,34 @@ impl<'h> Run<'h> {
                 hook(self);
                 g = lock(&self.steps_lock);
             }
-            if h.waiting.load(Ordering::SeqCst) == h.holding.load(Ordering::SeqCst) {
+            // The three reads below, of `holding`, of the budget, and of `holding`
+            // again, must happen in that order, and a processor may make two loads in
+            // the other order: on arm64 a load that comes later in the code can read
+            // before an earlier one. The budget read then came from before a task gave
+            // its steps back, and the count from after it stopped holding: an empty
+            // budget with the counts equal, in a run that had 820 steps left (plan
+            // 094, from the log of such a run). A fence between the reads keeps them in
+            // order.
+            fence(Ordering::SeqCst);
+            let holding = h.holding.load(Ordering::SeqCst);
+            if h.waiting.load(Ordering::SeqCst) == Holders::count(holding) {
+                fence(Ordering::SeqCst);
+                #[cfg(test)]
+                let hook = *lock(&self.between_count_and_take);
+                #[cfg(test)]
+                if let Some(hook) = hook {
+                    hook(self);
+                }
                 // The steps a task gave back before it stopped holding (`Holders`).
                 let n = self.take();
                 if n > 0 {
                     break Ok(n);
+                }
+                // A task started or stopped to hold steps since the comparison: it may
+                // have taken the steps this take did not find. Looked at again.
+                fence(Ordering::SeqCst);
+                if h.holding.load(Ordering::SeqCst) != holding {
+                    continue;
                 }
                 self.over.store(true, Ordering::Release);
                 h.waiting.fetch_sub(1, Ordering::SeqCst);
@@ -1611,7 +1672,7 @@ impl<'h> Run<'h> {
         if self.tasks == 1 {
             return;
         }
-        self.holders.holding.fetch_sub(1, Ordering::SeqCst);
+        self.holders.let_go();
         // As in `give_back`.
         fence(Ordering::SeqCst);
         if self.holders.waiting.load(Ordering::SeqCst) > 0 {
@@ -3001,7 +3062,7 @@ impl Here<'_, '_> {
         self.publish();
         self.run.release();
         let r = self.run.wait_for(task);
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         r.map_err(|()| "the run stopped while the task waited".to_string())
     }
 
@@ -3100,7 +3161,7 @@ impl Here<'_, '_> {
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
         // comment in `Leave::suspend` for what is live across the switch.
         unsafe { self.suspend_with(leave, Wait::Effect(Arc::clone(&flight)), scheduler) };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         let ended = flight.take();
         self.run.unboard(&flight);
         if let Some(id) = timer {
@@ -3196,7 +3257,7 @@ impl Here<'_, '_> {
         // comment in `Leave::suspend` for what is live across the switch. A thread
         // resumed `leave` before, so no scheduler has to start.
         unsafe { self.suspend_with(leave, Wait::Yield, None) };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
     }
 
     /// Suspends the task until the clock of the timers is at `deadline`: a flight with no
@@ -3218,7 +3279,7 @@ impl Here<'_, '_> {
             self.run.release();
             let _ = self.run.host(|h| h.flush());
             let slept = self.run.wait_until(deadline);
-            self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+            self.run.holders.hold();
             return slept.map_err(|()| STOPPED.into());
         };
         let flight = Arc::new(Flight {
@@ -3246,7 +3307,7 @@ impl Here<'_, '_> {
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
         // comment in `Leave::suspend` for what is live across the switch.
         unsafe { self.suspend_with(leave, Wait::Effect(Arc::clone(&flight)), scheduler) };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         let ended = flight.take();
         self.run.unboard(&flight);
         // A stop that abandoned the flight left its timer set, unless it took it out.
@@ -3430,7 +3491,7 @@ impl Here<'_, '_> {
                 Tried::Waits(_) => {}
             }
         };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         r
     }
 
@@ -3481,7 +3542,7 @@ impl Here<'_, '_> {
                 break Err(NO_STACK.into());
             }
         };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         r
     }
 
@@ -3860,7 +3921,7 @@ impl Here<'_, '_> {
                     Ok(id) => Some(id),
                     Err(e) => {
                         self.run.timed_leave();
-                        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+                        self.run.holders.hold();
                         // The stack of the scheduler that this wait would have started.
                         if let Some(s) = scheduler {
                             self.run.give_spare(s);
@@ -3883,7 +3944,7 @@ impl Here<'_, '_> {
         // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
         // comment in `Leave::suspend` for what is live across the switch.
         unsafe { self.suspend_with(leave, wait, scheduler) };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         let timed_out = match timer {
             None => false,
             Some(id) => {
@@ -4165,7 +4226,7 @@ impl Effects for Here<'_, '_> {
                 break Err(NO_STACK.into());
             }
         };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         r
     }
 
@@ -4248,7 +4309,7 @@ impl Effects for Here<'_, '_> {
                 Tried::Waits(p) => op = p.op,
             }
         };
-        self.run.holders.holding.fetch_add(1, Ordering::SeqCst);
+        self.run.holders.hold();
         r
     }
 
@@ -4388,6 +4449,46 @@ mod tests {
         }
         *lock(&run.between_take_and_count) = Some(give_back_and_release);
         assert_eq!(run.take_steps(ROOT), Ok(5));
+        assert!(!run.over() && !run.stopping());
+    }
+
+    /// Plan 094: between the waiter's comparison of the counts and its last take, a
+    /// task gave back steps and stopped holding (so the counts were equal), and another
+    /// started to hold and took those steps. The waiter found the budget empty and took
+    /// the run as over, though the other task held 5 steps nobody had counted.
+    #[test]
+    fn a_task_that_starts_to_hold_and_takes_the_steps_given_back_does_not_end_the_run() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, Some(10), 2);
+        let other = run.job_here();
+        std::mem::forget(other);
+        assert_eq!(run.take(), 10);
+        fn give_back_and_release(run: &Run<'_>) {
+            *lock(&run.between_take_and_count) = None;
+            run.give_back(5);
+            run.release();
+        }
+        fn hold_and_take(run: &Run<'_>) {
+            // A resumed task: it starts to hold, then takes the steps.
+            run.holders.hold();
+            assert_eq!(run.take(), 5);
+            // Last, so the test's thread gives back only after the take.
+            *lock(&run.between_count_and_take) = None;
+        }
+        *lock(&run.between_take_and_count) = Some(give_back_and_release);
+        *lock(&run.between_count_and_take) = Some(hold_and_take);
+        let run = &run;
+        std::thread::scope(|s| {
+            let waiter = s.spawn(|| run.take_steps(ROOT));
+            // The resumed task holds the 5 steps while the waiter looks; then it counts
+            // 2 of them, gives 3 back, and stops holding, as a task that waits does.
+            while lock(&run.between_count_and_take).is_some() {
+                std::thread::yield_now();
+            }
+            run.give_back(3);
+            run.release();
+            assert_eq!(waiter.join().unwrap(), Ok(3));
+        });
         assert!(!run.over() && !run.stopping());
     }
 
