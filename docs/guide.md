@@ -1664,8 +1664,9 @@ a function with a `requires`, or an `ensures` line. The checker decides each sit
 The rule the verdicts keep: a program with no `open` site and no site that `fails`
 does not stop with an error of one of the kinds below, wherever the error is raised, in
 its own code or in the prelude's, in a run or in a replay of a trace. A replay makes
-the checks of a run: `random_below`, `net_read`, and `set_exit_status` stop on a bad
-argument also when the trace has a result for the call.
+the checks of a run: `random_below`, `net_read`, `net_read_within`, and
+`set_exit_status` stop on a bad argument also when the trace has a result for the call.
+The time limit of a call (`ms`) is no site: no value of it stops a run.
 
 ```
 $ rift stops app
@@ -1693,7 +1694,7 @@ The kinds:
 | `separator` | An empty separator of `text_split` or `text_replace` |
 | `requires` | A false `requires` of the function called, of a function used as a value, or of the function behind a function value |
 | `ensures` | A false `ensures` at a `return` |
-| `argument` | Another argument a prelude function stops on: `random_below`, `set_exit_status`, `channel`, `net_read`, `text_of_f64_fixed`, `int_of_f64`, `text_of_codes`, `list_sort_by_keys`, `bytes_push_u16_le`, `bytes_push_u16_be`, `int_abs` of the smallest `I64`; and every call of `list_sort_by` and `list_index_by`, whose own code has sites that are not proved |
+| `argument` | Another argument a prelude function stops on: `random_below`, `set_exit_status`, `channel`, `net_read` and `net_read_within` (their `max`), `text_of_f64_fixed`, `int_of_f64`, `text_of_codes`, `list_sort_by_keys`, `bytes_push_u16_le`, `bytes_push_u16_be`, `int_abs` of the smallest `I64`; and every call of `list_sort_by` and `list_index_by`, whose own code has sites that are not proved |
 
 No site stands for these errors, and none of them is proved not to happen: more than
 100,000 nested calls, the step limit, a `send` to a closed channel, a second `close`,

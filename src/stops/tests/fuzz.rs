@@ -15,7 +15,10 @@
 //! function, each bound to a name and called through it, and each passed to a prelude
 //! function written in Rift), function values written in place, `spawn` with and
 //! without a `wait`, and `random_below`. A function that spawns is called by no other
-//! function, so a run has a handful of tasks at most. Each run that made an effect is
+//! function, so a run has a handful of tasks at most. `sleep_ms` with any time is
+//! there too; the host of the test answers it at once. The calls with a time limit are
+//! not: `receive_within` and the `net_*_within` calls are answered by the host unless
+//! the host is the live one, which would make real waits and use the network. Each run that made an effect is
 //! run again as a replay of its trace with the recorded results changed: a result may
 //! be any number, and a call that the live run refused has a result.
 //!
@@ -319,7 +322,7 @@ impl Gen {
         let mut choice = if depth == 0 {
             self.rng.below(9)
         } else {
-            self.rng.below(31)
+            self.rng.below(32)
         };
         // The shapes a careful program leaves out: a division by a name that may be
         // -1, a product, a call without the test its `requires` asks for, and a
@@ -762,6 +765,12 @@ impl Gen {
                     _ => self.sink("[10, 20, 30][random_below(3)]"),
                 }
             }
+            // A sleep of any length: the host of the test answers it at once, and no
+            // value of `ms` stops a run.
+            31 => {
+                let v = self.int_name();
+                self.line(&format!("sleep_ms({v})"));
+            }
             _ => {
                 let e = self.int(2);
                 self.sink(&e);
@@ -833,7 +842,7 @@ impl Gen {
     fn function(&mut self) {
         let f = self.name("f");
         self.line(&format!("function {f}({PARAMS}) -> I64"));
-        self.line("effects { random }");
+        self.line("effects { random, clock }");
         self.spawns = false;
         if self.rng.chance(35) {
             let r = self.rng.pick(&[
@@ -979,6 +988,7 @@ impl Host for Recording {
                 )),
                 limit => Ok(Value::Int((self.rng.next() % limit as u64) as i64)),
             },
+            "sleep_ms" => Ok(Value::Unit),
             other => Err(format!("the generated programs do not call `{other}`")),
         };
         self.entries.push(TraceEntry {
@@ -999,6 +1009,9 @@ fn edited(entries: &[TraceEntry], rng: &mut Rng) -> Trace {
     let entries = entries
         .iter()
         .map(|e| {
+            if e.effect != "random_below" {
+                return e.clone();
+            }
             let limit = e.args.first().map_or(1, Value::as_int);
             let result = match (&e.result, rng.below(6)) {
                 (Err(_), _) => 0,

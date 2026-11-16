@@ -292,6 +292,8 @@ fn not_analysed(message: &str) -> bool {
         || message.contains("closed channel")
         || message == "every task is waiting"
         || message.starts_with("replay diverged")
+        // A replay of a trace that has no line left for a call that waits.
+        || message.starts_with("the trace ended while")
 }
 
 /// Runs `f` with rule `n` of the engine made wrong.
