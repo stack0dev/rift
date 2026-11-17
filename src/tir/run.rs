@@ -377,7 +377,14 @@ enum Ins {
         a: u32,
         b: u32,
     },
-    /// `IntArith` of any kind whose every check is proved (plan 097): no stop.
+    /// `IntArith` of `I64` whose every check is proved (plan 097): no stop.
+    I64Proved {
+        op: Arith,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    /// `IntArith` of another kind whose every check is proved.
     ArithProved {
         kind: IntKind,
         op: Arith,
@@ -1422,6 +1429,18 @@ fn translate<'f>(
                     continue;
                 }
                 Op::IntArith {
+                    kind: IntKind::I64,
+                    op,
+                    a,
+                    b,
+                    proved,
+                } if !audit && proved.all(IntKind::I64, *op) => Ins::I64Proved {
+                    op: *op,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::IntArith {
                     kind,
                     op,
                     a,
@@ -2214,6 +2233,46 @@ fn run<'w>(
     }
 }
 
+/// `a op b` on two integers of kind `k` at a site the engine proved (plan 097): the
+/// result of `int_arith` or `i64_arith` when their checks pass, with no stop. Were the
+/// proof wrong, the result is still an integer of the kind: the low bits of a sum, a
+/// difference, a product, or a quotient, and 0 for a division by zero. Machine code
+/// has the same results.
+#[inline(always)]
+fn int_arith_proved(op: Arith, k: IntKind, a: i64, b: i64) -> i64 {
+    match (op, k) {
+        (Arith::Add | Arith::Sub | Arith::Mul, _) => vm::int_wrapping(k, op, a, b),
+        (Arith::Div, IntKind::U64) => (a as u64).checked_div(b as u64).unwrap_or(0) as i64,
+        (Arith::Rem, IntKind::U64) => match b {
+            0 => a,
+            _ => ((a as u64) % (b as u64)) as i64,
+        },
+        (Arith::Div, _) => vm::int_wrap(k, if b == 0 { 0 } else { a.wrapping_div(b) }),
+        // The remainder as machine code computes it: `a - (a / b) * b`.
+        (Arith::Rem, _) => vm::int_wrap(k, if b == 0 { a } else { a.wrapping_rem(b) }),
+    }
+}
+
+/// `-a` on an integer of signed kind `k` at a site the engine proved, as
+/// `int_arith_proved`.
+#[inline(always)]
+fn int_neg_proved(k: IntKind, a: i64) -> i64 {
+    vm::int_wrap(k, a.wrapping_neg())
+}
+
+/// `a << b` or `a >> b` on an integer of kind `k` at a site the engine proved: the
+/// result of `int_bit` when the count is in range, with no stop. Were the proof wrong,
+/// the count is taken modulo 64, as the shift instructions of arm64 take it.
+#[inline(always)]
+fn int_shift_proved(op: BitOp, k: IntKind, a: i64, b: i64) -> i64 {
+    let n = b as u32;
+    match (op, k.signed()) {
+        (BitOp::Shl, _) => vm::int_wrap(k, a.wrapping_shl(n)),
+        (_, true) => a.wrapping_shr(n),
+        (_, false) => (a as u64).wrapping_shr(n) as i64,
+    }
+}
+
 /// In a run that audits proofs: the instruction before `pc` of `code` stopped with
 /// `message`. Panics when the instruction's site is proved and the error is of a kind
 /// its flags name (`stops::audit::flagged_stop`).
@@ -2352,9 +2411,13 @@ fn run_until_error<'w>(
                 let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
                 w[d as usize] = check!(vm::int_bit(op, kind, x, y)) as u64;
             }
+            Ins::I64Proved { op, d, a, b } => {
+                let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
+                w[d as usize] = int_arith_proved(op, IntKind::I64, x, y) as u64;
+            }
             Ins::ArithProved { kind, op, d, a, b } => {
                 let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
-                w[d as usize] = vm::int_arith_proved(op, kind, x, y) as u64;
+                w[d as usize] = int_arith_proved(op, kind, x, y) as u64;
             }
             Ins::DivPartly {
                 kind,
@@ -2369,7 +2432,7 @@ fn run_until_error<'w>(
                 // when the divisor's check is the proved one, and only for a divisor of
                 // zero when the quotient's is.
                 let r = if (y == 0) == zero {
-                    vm::int_arith_proved(op, kind, x, y)
+                    int_arith_proved(op, kind, x, y)
                 } else if kind == IntKind::I64 {
                     check!(vm::i64_arith(op, x, y))
                 } else {
@@ -2378,11 +2441,11 @@ fn run_until_error<'w>(
                 w[d as usize] = r as u64;
             }
             Ins::NegProved { kind, d, a } => {
-                w[d as usize] = vm::int_neg_proved(kind, w[a as usize] as i64) as u64;
+                w[d as usize] = int_neg_proved(kind, w[a as usize] as i64) as u64;
             }
             Ins::ShiftProved { kind, op, d, a, b } => {
                 let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
-                w[d as usize] = vm::int_shift_proved(op, kind, x, y) as u64;
+                w[d as usize] = int_shift_proved(op, kind, x, y) as u64;
             }
             Ins::IntNot { kind, d, a } => {
                 w[d as usize] = vm::int_not(kind, w[a as usize] as i64) as u64;

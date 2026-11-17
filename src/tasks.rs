@@ -1421,6 +1421,11 @@ impl<'h> Run<'h> {
         self
     }
 
+    /// Whether the run audits proofs. A run that does not takes no lock for it.
+    pub fn audits(&self) -> bool {
+        self.judge.is_some()
+    }
+
     /// In a run that audits proofs: judges `trap`, the run-time error that ended a task
     /// or the entry. A stop at a proved site is written to stderr now, since the task
     /// may be one nobody waits for and the run may go on for long, and kept for the

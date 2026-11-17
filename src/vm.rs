@@ -391,46 +391,6 @@ pub(crate) fn int_wrapping(k: IntKind, op: Arith, a: i64, b: i64) -> i64 {
     )
 }
 
-/// `a op b` on two integers of kind `k` at a site the engine proved (plan 097): the
-/// result of `int_arith` or `i64_arith` when their checks pass, with no stop. Were the
-/// proof wrong, the result is still an integer of the kind: the low bits of a sum, a
-/// difference, a product, or a quotient, and 0 for a division by zero. The typed
-/// interpreter computes a proved instruction here; machine code has the same results.
-#[inline(always)]
-pub(crate) fn int_arith_proved(op: Arith, k: IntKind, a: i64, b: i64) -> i64 {
-    match (op, k) {
-        (Arith::Add | Arith::Sub | Arith::Mul, _) => int_wrapping(k, op, a, b),
-        (Arith::Div, IntKind::U64) => (a as u64).checked_div(b as u64).unwrap_or(0) as i64,
-        (Arith::Rem, IntKind::U64) => match b {
-            0 => a,
-            _ => ((a as u64) % (b as u64)) as i64,
-        },
-        (Arith::Div, _) => int_wrap(k, if b == 0 { 0 } else { a.wrapping_div(b) }),
-        // The remainder as machine code computes it: `a - (a / b) * b`.
-        (Arith::Rem, _) => int_wrap(k, if b == 0 { a } else { a.wrapping_rem(b) }),
-    }
-}
-
-/// `-a` on an integer of signed kind `k` at a site the engine proved, as
-/// `int_arith_proved`.
-#[inline(always)]
-pub(crate) fn int_neg_proved(k: IntKind, a: i64) -> i64 {
-    int_wrap(k, a.wrapping_neg())
-}
-
-/// `a << b` or `a >> b` on an integer of kind `k` at a site the engine proved: the
-/// result of `int_bit` when the count is in range, with no stop. Were the proof wrong,
-/// the count is taken modulo 64, as the shift instructions of arm64 take it.
-#[inline(always)]
-pub(crate) fn int_shift_proved(op: BitOp, k: IntKind, a: i64, b: i64) -> i64 {
-    let n = b as u32;
-    match (op, k.signed()) {
-        (BitOp::Shl, _) => int_wrap(k, a.wrapping_shl(n)),
-        (_, true) => a.wrapping_shr(n),
-        (_, false) => (a as u64).wrapping_shr(n) as i64,
-    }
-}
-
 /// `~a` on an integer of kind `k`.
 #[inline(always)]
 pub(crate) fn int_not(k: IntKind, a: i64) -> i64 {
@@ -2906,13 +2866,8 @@ fn end_run(
     if let Some(payload) = panic.or(lost) {
         resume_unwind(payload);
     }
-    // A run that audits proofs (plan 097) ends with a panic when a run-time error of a
-    // task or of the entry started at a proved site: a defect of Rift.
-    for t in result.as_ref().err().into_iter().chain(&trap) {
-        run.audit(t);
-    }
-    if let Some(report) = run.take_defect() {
-        panic!("{report}");
+    if run.audits() {
+        end_audit(run, result.as_ref().err().into_iter().chain(&trap));
     }
     for (ended, message) in [
         (run.stranded(), tasks::STRANDED),
@@ -2952,6 +2907,19 @@ fn end_run(
         t.message.push_str(STEPS_ON_THREADS);
     }
     result
+}
+
+/// The end of a run that audits proofs (plan 097): judges `traps`, the run-time errors
+/// of the entry and of the task that made the run stop, and panics when one of them, or
+/// the error of a task before, started at a proved site: a defect of Rift.
+#[cold]
+fn end_audit<'t>(run: &Run, traps: impl Iterator<Item = &'t Trap>) {
+    for t in traps {
+        run.audit(t);
+    }
+    if let Some(report) = run.take_defect() {
+        panic!("{report}");
+    }
 }
 
 /// Runs the jobs on the queue of `here`, the one `Here` of a run on one thread, the oldest

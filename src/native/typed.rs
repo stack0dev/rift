@@ -4039,7 +4039,7 @@ impl<'g> FnGen<'g> {
     /// `IntArith` with every check proved (plan 097): the instruction alone. A sum, a
     /// difference, and a product are the wrapping ones, and a quotient of a signed kind
     /// is put in the form of the kind, so the value is an integer of the kind even if
-    /// the proof were wrong, as `vm::int_arith_proved` has it; `sdiv` and `udiv` give 0
+    /// the proof were wrong, as `tir::run::int_arith_proved` has it; `sdiv` and `udiv` give 0
     /// for a divisor of zero and do not trap.
     fn int_arith_proved(&mut self, kind: IntKind, op: Arith, v: Val, a: Val, b: Val) {
         if !matches!(op, Arith::Div | Arith::Rem) {
