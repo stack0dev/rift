@@ -647,6 +647,15 @@ fn a_run_that_audits_proofs_reports_a_wrong_flag_of_each_kind_and_any_other_run_
                     && report.ends_with(error),
                 "{what} in {native:?}: {report}"
             );
+            // The report of a `requires` names the line that failed and the call.
+            if *kind == Kind::Requires {
+                assert!(
+                    report.contains(
+                        "requires in `t.g` at 2:10 (`x > 0`), called from `t.f` at 2:8 (`g(x)`): "
+                    ),
+                    "{native:?}: {report}"
+                );
+            }
             // The same flag without the audit: the check is gone, and the run goes on
             // with a number or past a contract that the program does not allow.
             let ran = forced(*kind, || run_in(&build(&src), "main", native, 10_000));

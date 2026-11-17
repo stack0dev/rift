@@ -1792,7 +1792,8 @@ their call stacks, the step counts, and the traces are the same in the three mod
 site. A check that fails at a proved site is a defect of Rift, not of the program. The
 run then ends with `internal: a proved site stopped`, the kind, the function, the
 position and source of the site, and the error, and the exit status is 101. For a
-`requires` the position is the line that failed. Report such a run.
+`requires` it names the line that failed and the call. Report such a run. The
+environment variable `RIFT_AUDIT_PROOFS=1` does the same for every run of a process.
 
 ### The last `Err`
 

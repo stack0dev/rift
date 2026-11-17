@@ -102,31 +102,49 @@ pub fn kind_of(message: &str) -> Option<Kind> {
     }
 }
 
-/// The report of a stop with `message` at the site of `kind` at `span` of definition
-/// `id`: the kind, the definition, the position, and the source of the site.
-fn report(ws: &Workspace, id: SymbolId, span: Span, kind: Kind, message: &str) -> String {
-    let text = ws.def_text(id);
-    let (line, col) = crate::span::line_col(text, span.start);
-    let source = text
-        .get(span.start as usize..(span.end as usize).min(text.len()))
-        .unwrap_or("");
+/// A place in a definition: the definition and a span of its text.
+pub type Place = (SymbolId, Span);
+
+/// The report of a stop with `message` at the site of `kind` at `at`: the kind, the
+/// definition, the position, and the source of the site. For a `requires`, `at` is the
+/// line that failed, and `call` the call whose site is proved, when it is known.
+fn report(ws: &Workspace, at: Place, call: Option<Place>, kind: Kind, message: &str) -> String {
+    let place = |(id, span): Place| {
+        let text = ws.def_text(id);
+        let (line, col) = crate::span::line_col(text, span.start);
+        let source = text
+            .get(span.start as usize..(span.end as usize).min(text.len()))
+            .unwrap_or("");
+        format!("`{}` at {line}:{col} (`{source}`)", ws.qualified_name(id))
+    };
+    let called = call.map_or(String::new(), |c| format!(", called from {}", place(c)));
     format!(
-        "{REPORT}: {} in `{}` at {line}:{col} (`{source}`): {message}",
+        "{REPORT}: {} in {}{called}: {message}",
         kind.name(),
-        ws.qualified_name(id),
+        place(at)
     )
 }
 
-/// A check failed with `message` at an instruction of definition `id` at `span` whose
-/// flags name the kinds of `flagged`, in a run that audits proofs. Panics with the
-/// report when the error is of a flagged kind: the engine proved that it cannot happen.
+/// A check failed with `message` at an instruction at `at` whose flags name the kinds
+/// of `flagged`, in a run that audits proofs. Panics with the report when the error is
+/// of a flagged kind: the engine proved that it cannot happen. `call` is the call that
+/// entered the function, for the report of a `requires`, when the caller's frame is at
+/// hand.
 #[cold]
-pub fn flagged_stop(ws: &Workspace, id: SymbolId, span: Span, flagged: u16, message: &str) {
+pub fn flagged_stop(ws: &Workspace, at: Place, call: Option<Place>, flagged: u16, message: &str) {
     if let Some(kind) = kind_of(message)
         && flagged & mask(kind) != 0
     {
-        panic!("{}", report(ws, id, span, kind, message));
+        let call = call.filter(|_| kind == Kind::Requires);
+        panic!("{}", report(ws, at, call, kind, message));
     }
+}
+
+/// Whether a stop with `message` at an instruction flagged for `flagged` is a failed
+/// `requires` on the side of proved calls: its report names the call, so machine code
+/// makes it when the caller adds its frame.
+pub fn waits_for_the_call(flagged: u16, message: &str) -> bool {
+    flagged & mask(Kind::Requires) != 0 && kind_of(message) == Some(Kind::Requires)
 }
 
 /// The report of the run-time error `trap` when it started at a site the engine proved,
@@ -172,7 +190,10 @@ pub fn judge(ws: &Workspace, trap: &Trap) -> Option<String> {
     });
     let found: &Site = found?;
     if found.verdict == Verdict::Proved {
-        return Some(report(ws, holder, place, kind, &trap.message));
+        return Some(match kind {
+            Kind::Requires => report(ws, (at, span), Some((holder, place)), kind, &trap.message),
+            _ => report(ws, (holder, place), None, kind, &trap.message),
+        });
     }
     // A stop raised inside the prelude belongs to the code that called the prelude too:
     // the call that led there, in the first function outside the prelude, has a site
@@ -193,7 +214,7 @@ pub fn judge(ws: &Workspace, trap: &Trap) -> Option<String> {
         if proved {
             return Some(format!(
                 "{}, raised in the prelude",
-                report(ws, user, call, kind, &trap.message)
+                report(ws, (user, call), None, kind, &trap.message)
             ));
         }
     }

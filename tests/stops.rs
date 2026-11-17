@@ -753,4 +753,13 @@ fn rift_run_audit_proofs_gives_what_a_run_gives_in_every_mode() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8(out.stdout).unwrap(), "30\n");
     assert_eq!(String::from_utf8(out.stderr).unwrap(), seen[0]);
+    // Any other value is no audit, and the run is the same.
+    let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run"])
+        .arg(&dir)
+        .env("RIFT_AUDIT_PROOFS", "0")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), seen[0]);
 }

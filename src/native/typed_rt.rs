@@ -127,6 +127,10 @@ pub struct Rust<'c> {
     limit: u64,
     /// The error that stopped the program, and its frames so far.
     stop: Option<Stopped>,
+    /// In code that audits proofs: `stop` is a failed `requires` on the side of proved
+    /// calls, at this place with these flags (`Site::flagged`). The report names the
+    /// call, so it is made when the caller adds its frame (`rt_frame`).
+    proved_requires: Option<(SymbolId, Span, u16)>,
     /// A runtime function caught this panic.
     panic: Option<Box<dyn Any + Send>>,
     /// The lowest usable byte of the stack the code runs on.
@@ -204,6 +208,7 @@ impl<'c> Context<'c> {
                 args: Vec::new(),
                 limit,
                 stop: None,
+                proved_requires: None,
                 panic: None,
                 stack_low: 0,
                 job_code: None,
@@ -451,12 +456,15 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
             };
-            if s.flagged != 0 {
+            let waits = crate::stops::audit::waits_for_the_call(s.flagged, &message);
+            if s.flagged != 0 && !waits {
                 // Panics for a stop the engine proved cannot happen; `with_context`
                 // keeps the panic and the run raises it again.
-                crate::stops::audit::flagged_stop(cx.rust.ws, s.func, s.span, s.flagged, &message);
+                let here = (s.func, s.span);
+                crate::stops::audit::flagged_stop(cx.rust.ws, here, None, s.flagged, &message);
             }
             let mut stop = Stopped::new(message, past_limit);
+            cx.rust.proved_requires = waits.then_some((s.func, s.span, s.flagged));
             stop.push_site(s);
             cx.rust.stop = Some(stop);
         });
@@ -509,6 +517,17 @@ unsafe extern "C" fn rt_frame(raw: *mut RawContext, site: u64) {
             let s = cx.rust.tables.site(site);
             // After a panic there is no stop; the code returns all the same.
             if let Some(stop) = &mut cx.rust.stop {
+                // A proved call whose `requires` failed: the report, with the call.
+                if let Some((func, span, flagged)) = cx.rust.proved_requires.take() {
+                    let (here, call) = ((func, span), Some((s.func, s.span)));
+                    crate::stops::audit::flagged_stop(
+                        cx.rust.ws,
+                        here,
+                        call,
+                        flagged,
+                        &stop.message,
+                    );
+                }
                 stop.push_site(s);
             }
         });

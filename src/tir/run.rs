@@ -2219,10 +2219,23 @@ fn run<'w>(
 /// its flags name (`stops::audit::flagged_stop`).
 #[cold]
 #[inline(never)]
-fn flagged_stop(ws: &Workspace, code: &Code, pc: usize, message: &str) {
+fn flagged_stop(
+    ws: &Workspace,
+    codes: &[Arc<Code>],
+    caller: Option<&Frame>,
+    code: &Code,
+    pc: usize,
+    message: &str,
+) {
     let at = (pc - 1) as u32;
     if let Some(&(_, kinds)) = code.flagged.iter().find(|(i, _)| *i == at) {
-        crate::stops::audit::flagged_stop(ws, code.symbol, code.spans[pc - 1], kinds, message);
+        // The frame below is the call that entered the function.
+        let call = caller.map(|f| {
+            let c = &codes[f.code as usize];
+            (c.symbol, c.spans[f.pc as usize - 1])
+        });
+        let here = (code.symbol, code.spans[pc - 1]);
+        crate::stops::audit::flagged_stop(ws, here, call, kinds, message);
     }
 }
 
@@ -2266,7 +2279,7 @@ fn run_until_error<'w>(
         ($message:expr) => {{
             let message: String = $message;
             if !code.flagged.is_empty() {
-                flagged_stop(env.ws, code, pc, &message);
+                flagged_stop(env.ws, codes, st.frames.last(), code, pc, &message);
             }
             fail!(message, None)
         }};
