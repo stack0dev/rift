@@ -160,3 +160,18 @@ This builds twenty-six binaries (the ten programs, `tasks`, `tree`, and `hash`) 
 `-C overflow-checks=on` as well. Rust always checks list indexes, so `NAME-checked`
 keeps two of Rift's run-time checks: integer overflow and index range. `run.rift` does
 not run the Rust programs yet.
+
+## C
+
+`bench/lang/c/` has three of the ten programs in C: `loop`, `sieve`, and `nbody`, with
+the same algorithm and sizes and the same checksum line as the Rift programs. C checks
+no overflow and no index, so they are what a program costs with none of Rift's run-time
+checks (plan 097).
+
+```
+sh bench/lang/c/build.sh
+for p in loop sieve nbody; do /usr/bin/time -l target/langbench-c/$p; done
+```
+
+This builds three binaries into `target/langbench-c/` with `cc -O2`. `run.rift` does
+not run the C programs.
