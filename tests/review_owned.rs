@@ -150,7 +150,7 @@ b8:
   v24 = const true              ; 18:50
   step                          ; 18:21
   v25 = list_set.Bool v21, v22, v24 ; 18:21
-  v26 = add.I64 v22, v14        ; 19:13
+  v26 = add.I64 v22, v14 proved ; 19:13
   step                          ; 17:13
   jump b7(v25, v26)
 ";

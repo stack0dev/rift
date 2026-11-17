@@ -23,4 +23,7 @@ libc = "0.2"
 [lints.rust]
 # `rift_tsan`: a build for ThreadSanitizer, which tells it of each switch of stacks
 # (`tasks::StackRun`).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rift_tsan)"] }
+# `rift_stage2`: a build that measures what leaving out the index checks of proved
+# sites would save (plan 097, `tir::prove::stage2`). Memory safety depends on the
+# engine of `src/stops` in that build. It is never a default and is never shipped.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(rift_tsan)", "cfg(rift_stage2)"] }

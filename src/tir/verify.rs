@@ -3,7 +3,7 @@
 
 use super::{Block, Builtin, Const, End, Func, Kind, Op, Part, Target, Use, Val};
 use crate::check::IntKind;
-use crate::compile::{ChannelOp, Rel};
+use crate::compile::{Arith, ChannelOp, Rel};
 
 /// Where a value is defined: its block, and 0 for a parameter or `i + 1` for the
 /// instruction at index `i`.
@@ -120,6 +120,16 @@ pub fn verify(func: &Func) -> Result<(), String> {
                     "branches on {cond}, which is {}",
                     func.kind(*cond)
                 )));
+            }
+            End::Entry { .. } if bi != 0 => {
+                return Err(here("an entry end outside the first block".into()));
+            }
+            // Machine code writes the first block of such a function once for each
+            // side, after a prologue of its own.
+            End::Entry { .. } if b.insts.iter().any(|i| !matches!(i.op, Op::Drop { .. })) => {
+                return Err(here(
+                    "the first block of a function with an entry end holds an instruction that is not a drop".into(),
+                ));
             }
             _ => {}
         }
@@ -714,15 +724,41 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             (Const::Bool(_), _) => Kind::Bool,
             (Const::Unit, _) => Kind::Unit,
         }),
-        Op::IntArith { kind: k, a, b, .. } => {
+        Op::IntArith {
+            kind: k,
+            op,
+            a,
+            b,
+            proved,
+        } => {
+            // A flag only where there is a check to leave out (plan 097).
+            let divides = matches!(op, Arith::Div | Arith::Rem);
+            if proved.zero && !divides {
+                return Err("a proved divisor on an instruction that does not divide".into());
+            }
+            if proved.overflow && divides && !k.signed() {
+                return Err(format!(
+                    "a proved overflow on a division of {}, which cannot overflow",
+                    k.name()
+                ));
+            }
             expect(*a, Kind::Int(*k))?;
             expect(*b, Kind::Int(*k))?;
             Some(Kind::Int(*k))
         }
-        Op::IntBit { kind: k, op, a, b } => {
+        Op::IntBit {
+            kind: k,
+            op,
+            a,
+            b,
+            proved,
+        } => {
             expect(*a, Kind::Int(*k))?;
             let count = match op {
                 crate::compile::BitOp::Shl | crate::compile::BitOp::Shr => IntKind::I64,
+                _ if *proved => {
+                    return Err("a proved count on a bit operator that is not a shift".into());
+                }
                 _ => *k,
             };
             expect(*b, Kind::Int(count))?;
@@ -732,7 +768,7 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
             expect(*a, Kind::Int(*k))?;
             Some(Kind::Int(*k))
         }
-        Op::IntNeg { kind: k, a } => {
+        Op::IntNeg { kind: k, a, .. } => {
             if !matches!(k, IntKind::I32 | IntKind::I64) {
                 return Err(format!("negation of {}, which has no sign", k.name()));
             }
@@ -1132,6 +1168,7 @@ mod tests {
                         inst(
                             Some(4),
                             Op::IntArith {
+                                proved: crate::tir::Proved::NONE,
                                 kind: IntKind::I64,
                                 op: Arith::Add,
                                 a: Val(0),
@@ -1202,6 +1239,7 @@ mod tests {
     fn an_instruction_with_operands_of_the_wrong_kind_fails() {
         let mut f = good();
         f.blocks[2].insts[1].op = Op::IntArith {
+            proved: crate::tir::Proved::NONE,
             kind: IntKind::I64,
             op: Arith::Add,
             a: Val(0),
@@ -1234,10 +1272,91 @@ mod tests {
         let mut f = good();
         f.kinds[4] = Kind::Int(IntKind::U8);
         f.blocks[2].insts[1].op = Op::IntNeg {
+            proved: false,
             kind: IntKind::U8,
             a: Val(0),
         };
         fails(&f, "negation of U8, which has no sign");
+    }
+
+    #[test]
+    fn a_flag_of_a_proved_site_passes_only_where_a_check_can_be_left_out() {
+        use crate::tir::Proved;
+        let add = |proved: Proved| Op::IntArith {
+            proved,
+            kind: IntKind::I64,
+            op: Arith::Add,
+            a: Val(0),
+            b: Val(3),
+        };
+        // A sum whose overflow is proved.
+        let mut f = good();
+        f.blocks[2].insts[1].op = add(Proved {
+            overflow: true,
+            zero: false,
+        });
+        assert_eq!(verify(&f), Ok(()));
+        // A sum has no divisor.
+        f.blocks[2].insts[1].op = add(Proved {
+            overflow: false,
+            zero: true,
+        });
+        fails(
+            &f,
+            "a proved divisor on an instruction that does not divide",
+        );
+        // An unsigned quotient always fits, so no site proves it.
+        let mut f = good();
+        f.kinds = vec![Kind::Int(IntKind::U64); 6];
+        let divide = Op::IntArith {
+            proved: Proved {
+                overflow: true,
+                zero: true,
+            },
+            kind: IntKind::U64,
+            op: Arith::Div,
+            a: Val(0),
+            b: Val(3),
+        };
+        let refused = check_inst(&f, Some(Val(4)), &divide).unwrap_err();
+        assert_eq!(
+            refused,
+            "a proved overflow on a division of U64, which cannot overflow"
+        );
+        // `&` has no count to prove.
+        let mut f = good();
+        f.blocks[2].insts[1].op = Op::IntBit {
+            proved: true,
+            kind: IntKind::I64,
+            op: crate::compile::BitOp::And,
+            a: Val(0),
+            b: Val(3),
+        };
+        fails(&f, "a proved count on a bit operator that is not a shift");
+    }
+
+    #[test]
+    fn an_entry_end_passes_only_as_the_end_of_a_first_block_that_holds_drops() {
+        let entry = |checked: u32, proved: u32| End::Entry {
+            checked: Target {
+                block: BlockId(checked),
+                args: vec![],
+            },
+            proved: Target {
+                block: BlockId(proved),
+                args: vec![],
+            },
+        };
+        // The first block of `good` computes a compare.
+        let mut f = good();
+        f.blocks[0].end = entry(1, 2);
+        fails(
+            &f,
+            "the first block of a function with an entry end holds an instruction that is not a drop",
+        );
+        let mut f = good();
+        f.blocks[1].end = entry(3, 3);
+        fails(&f, "an entry end outside the first block");
     }
 
     #[test]
@@ -1341,6 +1460,7 @@ mod tests {
         f.blocks[2].insts.push(inst(
             None,
             Op::Check {
+                proved: false,
                 cond: Val(3),
                 message: "no".into(),
             },
@@ -1907,6 +2027,7 @@ b3(v4: I64):
                         inst(
                             Some(10),
                             Op::IntArith {
+                                proved: crate::tir::Proved::NONE,
                                 kind: IntKind::I64,
                                 op: Arith::Add,
                                 a: Val(8),
@@ -2169,6 +2290,7 @@ b3(v4: I64):
 
     fn call(args: &[u32], borrows: &[usize]) -> Op {
         Op::Call {
+            proved: false,
             func: 0,
             args: args.iter().map(|&a| Val(a)).collect(),
             borrows: (borrows.iter()).fold(crate::tir::Borrows::NONE, |b, &i| b.with(i)),

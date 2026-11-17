@@ -4,6 +4,7 @@
 
 use super::arm64::{Asm, Cond, D, Label, X, XZR};
 use crate::compile::{Arith, Src};
+use crate::tir::Proved;
 use crate::value::Value;
 
 // Registers a call may change. The code uses them only inside one instruction.
@@ -85,8 +86,18 @@ pub fn d_of(g: &mut impl Operands, s: Src, scratch: D) -> D {
 
 /// `I64Bin`: `dst = a op b`. Branches to `fail`, with nothing written, where the
 /// interpreter would stop the program. The result goes to `T2` first, so a slot's
-/// register keeps its value on that branch.
-pub fn i64_bin(g: &mut impl Operands, op: Arith, dst: u16, a: Src, b: Src, fail: Label) {
+/// register keeps its value on that branch. The checks of `skip` are left out (plan
+/// 097): the caller passes only what a division has left when one of its two checks is
+/// proved, and computes an instruction with no check left itself.
+pub fn i64_bin(
+    g: &mut impl Operands,
+    op: Arith,
+    dst: u16,
+    a: Src,
+    b: Src,
+    fail: Label,
+    skip: Proved,
+) {
     let x = x_of(g, a, T0);
     let y = x_of(g, b, T1);
     let divisor = const_int(g, b);
@@ -110,24 +121,28 @@ pub fn i64_bin(g: &mut impl Operands, op: Arith, dst: u16, a: Src, b: Src, fail:
         }
         Arith::Div | Arith::Rem => {
             match divisor {
-                Some(0) => {
+                Some(0) if !skip.zero => {
                     asm.b(fail);
                     return;
                 }
-                Some(-1) => {
+                Some(-1) if !skip.overflow => {
                     // Only the smallest `I64` has no quotient by -1.
                     asm.negs(XZR, x);
                     asm.b_cond(Cond::Vs, fail);
                 }
                 Some(_) => {}
                 None => {
-                    let fits = asm.label();
-                    asm.cbz(y, fail);
-                    asm.cmn_imm(y, 1);
-                    asm.b_cond(Cond::Ne, fits);
-                    asm.negs(XZR, x);
-                    asm.b_cond(Cond::Vs, fail);
-                    asm.bind(fits);
+                    if !skip.zero {
+                        asm.cbz(y, fail);
+                    }
+                    if !skip.overflow {
+                        let fits = asm.label();
+                        asm.cmn_imm(y, 1);
+                        asm.b_cond(Cond::Ne, fits);
+                        asm.negs(XZR, x);
+                        asm.b_cond(Cond::Vs, fail);
+                        asm.bind(fits);
+                    }
                 }
             }
             asm.sdiv(T2, x, y);

@@ -23,6 +23,8 @@ mod edges;
 mod fuzz;
 mod mutations;
 mod programs;
+mod removed;
+mod removed_fuzz;
 mod rows;
 
 /// A checked program and the sites of its functions.
@@ -50,7 +52,11 @@ impl Program {
     }
 
     pub fn files(files: Vec<(String, String)>) -> Program {
-        let ws = Workspace::build(files, 1).0;
+        let mut ws = Workspace::build(files, 1).0;
+        // These tests judge each stop themselves, and many make the engine wrong on
+        // purpose: an audit of proofs (`RIFT_AUDIT_PROOFS`) would end those runs with
+        // its report. A test that wants the audit turns it on.
+        ws.set_audit_proofs(false);
         let errors: Vec<String> = ws
             .errors()
             .iter()
@@ -243,45 +249,7 @@ impl Program {
 
 /// The kind of site a run-time error message belongs to.
 pub(super) fn kind_of(message: &str) -> Option<Kind> {
-    let has = |part: &str| message.contains(part);
-    if message == "division by zero" {
-        Some(Kind::ZeroDivision)
-    } else if message.starts_with("integer overflow") {
-        Some(Kind::Overflow)
-    } else if message.starts_with("the count of") {
-        Some(Kind::Shift)
-    } else if message.starts_with("`requires ") {
-        Some(Kind::Requires)
-    } else if message.starts_with("`ensures ") {
-        Some(Kind::Ensures)
-    } else if (message.starts_with("index ") && has("is outside the"))
-        || message.starts_with("list_insert at")
-        || (message.starts_with("bytes_") && has(" reads "))
-    {
-        Some(Kind::Index)
-    } else if message.starts_with("list_slice from")
-        || message.starts_with("bytes_slice from")
-        || message.starts_with("text_slice from")
-        || message.starts_with("bytes_find from")
-        || message.starts_with("bytes_find_byte from")
-    {
-        Some(Kind::Range)
-    } else if has("needs a separator") || has("needs a text to replace") {
-        Some(Kind::Separator)
-    } else if message.starts_with("list_sort_by_keys")
-        || has("is not a Unicode character code")
-        || has("which is outside 0 to 65535")
-        || has("needs a limit above 0")
-        || has("needs a status from 0 to 255")
-        || has("a channel needs a capacity")
-        || message.starts_with("text_of_f64_fixed")
-        || message.starts_with("int_of_f64")
-        || has("needs a `max` of at least 1")
-    {
-        Some(Kind::Argument)
-    } else {
-        None
-    }
+    audit::kind_of(message)
 }
 
 /// Whether a message is of a kind this plan does not analyse.

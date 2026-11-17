@@ -116,9 +116,33 @@ impl Func {
     fn inst(&self, inst: &Inst) -> String {
         let op = match &inst.op {
             Op::Const(c) => format!("const {}", constant(*c)),
-            Op::IntArith { kind, op, a, b } => format!("{}.{} {a}, {b}", arith(*op), kind.name()),
-            Op::IntNeg { kind, a } => format!("neg.{} {a}", kind.name()),
-            Op::IntBit { kind, op, a, b } => format!("{}.{} {a}, {b}", bit(*op), kind.name()),
+            Op::IntArith {
+                kind,
+                op,
+                a,
+                b,
+                proved,
+            } => {
+                // What is left out: every check of the instruction, or one of the two
+                // of a division.
+                let flag = match (proved.all(*kind, *op), proved.overflow, proved.zero) {
+                    (true, _, _) => " proved",
+                    (false, true, _) => " proved(overflow)",
+                    (false, _, true) => " proved(zero)",
+                    (false, false, false) => "",
+                };
+                format!("{}.{} {a}, {b}{flag}", arith(*op), kind.name())
+            }
+            Op::IntNeg { kind, a, proved } => {
+                format!("neg.{} {a}{}", kind.name(), flag(*proved))
+            }
+            Op::IntBit {
+                kind,
+                op,
+                a,
+                b,
+                proved,
+            } => format!("{}.{} {a}, {b}{}", bit(*op), kind.name(), flag(*proved)),
             Op::IntNot { kind, a } => format!("bitnot.{} {a}", kind.name()),
             Op::F64Arith { op, a, b } => format!("{}.F64 {a}, {b}", arith(*op)),
             Op::F64Neg { a } => format!("neg.F64 {a}"),
@@ -128,10 +152,12 @@ impl Func {
                 func,
                 args,
                 borrows,
+                proved,
             } => format!(
-                "call {}({})",
+                "call {}({}){}",
                 self.callee_name(*func),
-                lent_list(args, *borrows)
+                lent_list(args, *borrows),
+                flag(*proved)
             ),
             Op::CallBuiltin { builtin, args } => {
                 format!("builtin {}({})", builtin.name(), list(args))
@@ -173,7 +199,11 @@ impl Func {
             Op::Step => "step".to_string(),
             Op::Enter => "enter".to_string(),
             Op::Leave => "leave".to_string(),
-            Op::Check { cond, message } => format!("check {cond}, {message:?}"),
+            Op::Check {
+                cond,
+                message,
+                proved,
+            } => format!("check {cond}, {message:?}{}", flag(*proved)),
             Op::ConstValue(i) => match self.values.get(*i as usize) {
                 Some(Value::Text(_)) => {
                     format!("const {:?}", self.values[*i as usize].as_text())
@@ -321,12 +351,20 @@ fn lent_list(vals: &[Val], borrows: Borrows) -> String {
     parts.join(", ")
 }
 
+/// How the printed form shows an instruction whose site is proved (plan 097).
+fn flag(proved: bool) -> &'static str {
+    if proved { " proved" } else { "" }
+}
+
 fn target(t: &Target) -> String {
     format!("b{}({})", t.block.0, list(&t.args))
 }
 
 fn end(e: &End) -> String {
     match e {
+        End::Entry { checked, proved } => {
+            format!("entry {}, proved {}", target(checked), target(proved))
+        }
         End::Jump(t) => format!("jump {}", target(t)),
         End::Branch { cond, then, els } => {
             format!("branch {cond}, {}, {}", target(then), target(els))

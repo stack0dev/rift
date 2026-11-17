@@ -28,6 +28,8 @@ Print it with `rift guide`. It always matches the installed compiler.
   typed interpreter). `tir` runs every function in the
   typed interpreter. `off` runs the program in the bytecode interpreter. The results
   are the same. The environment variable `RIFT_NATIVE` sets the default.
+- `rift run --audit-proofs` runs with every check kept and reports a check that fails
+  at a proved site (see "Proved sites").
 - `rift run PATH -- ARG...` passes the ARGs to the program; `program_args()` returns
   them. The exit status is the one set with `set_exit_status`, 0 by default. It is 1
   after a run-time error, and when the entry returns `Err` and the program set no
@@ -1775,8 +1777,22 @@ report only, unless `rift check --deny-open` is used or the file has the line `p
 after its module name: then it is `STP001`, with the condition as a note. `rift_status`
 has the counts in `stops`.
 
-A proved site still has its check when the program runs. A run does not change with
-what is proved.
+A proved site of the kinds `overflow`, `zero_division`, `shift`, `requires`, and
+`ensures` has no check when the program runs as machine code or in the typed
+interpreter (`--native typed`, the default, and `tir`). A call whose `requires` sites
+are all proved enters the function after its `requires` checks. Every other call is
+checked as before, and so is every way into a function from outside the program: the
+entry of a run, `rift_run`, an example, a function value, a `spawn`. A `requires` or
+`ensures` line that calls a function still makes the call, so a run counts the same
+steps. An index, a range, and the arguments of the prelude functions keep their checks.
+The bytecode interpreter (`--native off`) keeps every check. The output, the errors with
+their call stacks, the step counts, and the traces are the same in the three modes.
+
+`rift run --audit-proofs` keeps every check in every mode and watches every proved
+site. A check that fails at a proved site is a defect of Rift, not of the program. The
+run then ends with `internal: a proved site stopped`, the kind, the function, the
+position and source of the site, and the error, and the exit status is 101. For a
+`requires` the position is the line that failed. Report such a run.
 
 ### The last `Err`
 

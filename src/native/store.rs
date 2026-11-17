@@ -592,7 +592,10 @@ impl CodeStore {
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         let generated = (!good.is_empty())
-            .then(|| typed::generate(id, &good, &number_set, &outside, &named_funcs))
+            .then(|| {
+                let audit = ws.audits_proofs();
+                typed::generate(id, &good, &number_set, &outside, &named_funcs, audit)
+            })
             .flatten();
         let mapped = generated.and_then(|g| Some((ExecMem::linked(&g.words, &g.far)?, g)));
         let Some((mem, g)) = mapped else {

@@ -27,6 +27,14 @@
 //! that led there from the program's own code is a site that is not proved too. So a
 //! program whose every site is proved does not stop with such an error at all.
 //!
+//! Since plan 097 the typed interpreter and machine code leave out the checks of proved
+//! sites, so each run is made again in the `tir` and `typed` modes and must give what
+//! the bytecode interpreter gave with every check: the result or the error with its
+//! call stack, the step count, and the trace (`modes_agree`). It is made a third time
+//! in a workspace that audits proofs, in the three modes, where a stop at a proved site
+//! ends the run with a report. The replays of edited traces are held to the same.
+//! `removed_fuzz.rs` has a second generator, aimed at the shapes of that plan.
+//!
 //! The short form runs in `cargo test`. The long form:
 //!   RIFT_STOPS_FUZZ=20000 cargo test --release --lib stops::tests::fuzz -- --nocapture
 
@@ -38,10 +46,10 @@ use crate::tasks::TaskId;
 /// How many steps one run of a generated function may take.
 const STEPS: u64 = 5_000;
 
-struct Rng(u64);
+pub(super) struct Rng(pub u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -49,12 +57,12 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
 
     /// True `percent` times in a hundred.
-    fn chance(&mut self, percent: usize) -> bool {
+    pub(super) fn chance(&mut self, percent: usize) -> bool {
         self.below(100) < percent
     }
 
@@ -64,7 +72,7 @@ impl Rng {
 }
 
 /// The parameters every generated function has.
-const PARAMS: &str = "xs: List<I64>, b: Bytes, t: Text, n: I64, m: I64";
+pub(super) const PARAMS: &str = "xs: List<I64>, b: Bytes, t: Text, n: I64, m: I64";
 const LEN: &str = "list_length<I64>(xs)";
 
 struct Gen {
@@ -1045,11 +1053,104 @@ fn limits() -> Limits {
     }
 }
 
+/// What a run gave, as far as the modes must agree on it.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    /// The value returned, or the error's message and call stack.
+    result: Result<Value, (String, Vec<(SymbolId, Span)>)>,
+    steps: u64,
+    /// The effects of a live run, in order.
+    entries: Vec<TraceEntry>,
+}
+
+impl Seen {
+    fn of(result: &Result<Value, Trap>, steps: u64, entries: &[TraceEntry]) -> Seen {
+        Seen {
+            result: match result {
+                Ok(v) => Ok(v.clone()),
+                Err(t) => Err((t.message.clone(), t.frames.clone())),
+            },
+            steps,
+            entries: entries.to_vec(),
+        }
+    }
+}
+
+/// How a run gets the results of its effects: from a `Recording` host with this seed,
+/// or from these trace lines.
+enum Play<'a> {
+    Live(u64),
+    Replay(&'a [TraceEntry]),
+}
+
+fn play(ws: &Workspace, id: SymbolId, args: &[Value], native: Native, how: &Play) -> Seen {
+    let limits = Limits { native, ..limits() };
+    match how {
+        Play::Live(seed) => {
+            let mut host = Recording {
+                rng: Rng(*seed),
+                entries: Vec::new(),
+            };
+            let (result, stats) = vm::run_with_stats(ws, id, args.to_vec(), &mut host, limits);
+            Seen::of(&result, stats.steps, &host.entries)
+        }
+        Play::Replay(entries) => {
+            let trace = Trace {
+                entry: String::new(),
+                program: String::new(),
+                entries: entries.to_vec(),
+                returned: None,
+                waiting: false,
+            };
+            let mut host = ReplayHost::new(Vec::new(), trace);
+            let (result, stats) = vm::run_with_stats(ws, id, args.to_vec(), &mut host, limits);
+            Seen::of(&result, stats.steps, &[])
+        }
+    }
+}
+
+/// The rule of plan 097 for one run: `tir` and `typed`, which leave out the checks of
+/// proved sites, give what `off` gave with every check (`off`), and so do the three
+/// modes in the workspace of `audited`, which keeps every check and ends a run that
+/// stops at a proved site with a panic. `Err` with the first difference or report.
+fn modes_agree(
+    p: &Program,
+    audited: &Program,
+    id: SymbolId,
+    args: &[Value],
+    how: &Play,
+    off: &Seen,
+) -> Result<(), String> {
+    for native in [Native::Tir, Native::Typed] {
+        let seen = play(&p.ws, id, args, native, how);
+        if seen != *off {
+            return Err(format!(
+                "{native:?} without the proved checks differs from off:\n  off: {off:?}\n  {native:?}: {seen:?}"
+            ));
+        }
+    }
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let run = || play(&audited.ws, id, args, native, how);
+        let seen = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(|p| {
+            let text = (p.downcast_ref::<String>().map(String::as_str))
+                .or_else(|| p.downcast_ref::<&str>().copied())
+                .unwrap_or("a panic that is not text");
+            format!("the audited run in {native:?} ended with: {text}")
+        })?;
+        if seen != *off {
+            return Err(format!(
+                "the audited run in {native:?} differs from off:\n  off: {off:?}\n  audited: {seen:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Totals {
     programs: usize,
-    runs: usize,
-    stops: usize,
+    pub(super) runs: usize,
+    pub(super) stops: usize,
     /// Replays of a trace with changed results, and how many of them stopped.
     replays: usize,
     replay_stops: usize,
@@ -1060,16 +1161,58 @@ pub(super) struct Totals {
     clean_stops: usize,
     by_kind: std::collections::BTreeMap<&'static str, Counts>,
     all: Counts,
+    /// The runs, live and replayed, made again in the other modes and audited
+    /// (`modes_agree`): five more runs each.
+    compared: usize,
+    /// The instructions of integer arithmetic and the shifts of the typed forms of the
+    /// programs' functions, how many of them have a flag, and how many calls are
+    /// proved (`flags`).
+    pub(super) flaggable: usize,
+    pub(super) flagged: usize,
+    pub(super) proved_calls: usize,
 }
 
-/// Generates `count` programs from `first`, runs each function of each on `runs`
-/// inputs. `Err` with the program and the inputs at the first stop that shows the engine
-/// wrong.
+/// How many instructions of integer arithmetic and shifts the typed form of `id` and
+/// of its function values has, how many of them have a flag of plan 097, and how many
+/// of its calls are proved: the printed form marks them.
+fn flags(ws: &Workspace, id: SymbolId) -> (usize, usize, usize) {
+    let form = ws.typed(id).map(|f| f.to_string()).unwrap_or_default();
+    let op = |l: &str| l.split(" = ").nth(1).unwrap_or("").to_string();
+    let stops = [
+        "add.", "sub.", "mul.", "div.", "rem.", "neg.", "shl.", "shr.",
+    ];
+    let can = |l: &&str| stops.iter().any(|s| op(l).starts_with(s)) && !op(l).contains(".F64 ");
+    let lines: Vec<&str> = form.lines().filter(can).collect();
+    let flagged = lines.iter().filter(|l| l.contains(" proved")).count();
+    let calls = (form.lines())
+        .filter(|l| op(l).starts_with("call ") && l.contains(") proved"))
+        .count();
+    (lines.len(), flagged, calls)
+}
+
+/// Generates `count` programs from `first` with the generator of this file, and runs
+/// each function of each on `runs` inputs (`fuzz_with`).
 pub(super) fn fuzz(first: u64, count: u64, runs: usize) -> Result<Totals, String> {
+    fuzz_with(program, first, count, runs)
+}
+
+/// Generates `count` programs from `first` with `program`, which gives the source and
+/// the names of its functions (one whose name starts with `f` takes `PARAMS`), and runs
+/// each function of each on `runs` inputs. `Err` with the program and the inputs at the
+/// first stop that shows the engine wrong, and at the first run that the modes do not
+/// agree on.
+pub(super) fn fuzz_with(
+    program: fn(u64) -> (String, Vec<String>),
+    first: u64,
+    count: u64,
+    runs: usize,
+) -> Result<Totals, String> {
     let mut totals = Totals::default();
     for seed in first..first + count {
         let (src, names) = program(seed);
         let p = Program::new(&src);
+        let mut audited = Program::new(&src);
+        audited.ws.audit_proofs();
         totals.programs += 1;
         let mut rng = Rng(seed ^ 0xfeed_f00d);
         let clean = names.iter().all(|name| {
@@ -1088,6 +1231,10 @@ pub(super) fn fuzz(first: u64, count: u64, runs: usize) -> Result<Totals, String
                     .or_default()
                     .add(&site);
             }
+            let (flaggable, flagged, calls) = flags(&p.ws, id);
+            totals.flaggable += flaggable;
+            totals.flagged += flagged;
+            totals.proved_calls += calls;
             for _ in 0..runs {
                 let args = if name.starts_with('f') {
                     inputs(&mut rng)
@@ -1097,11 +1244,19 @@ pub(super) fn fuzz(first: u64, count: u64, runs: usize) -> Result<Totals, String
                 totals.runs += 1;
                 totals.clean_runs += usize::from(clean);
                 let shown = format!("{args:?}");
+                let host_seed = rng.next();
                 let mut host = Recording {
-                    rng: Rng(rng.next()),
+                    rng: Rng(host_seed),
                     entries: Vec::new(),
                 };
-                if let Err(trap) = vm::run(&p.ws, id, args.clone(), &mut host, limits()) {
+                let (result, stats) =
+                    vm::run_with_stats(&p.ws, id, args.clone(), &mut host, limits());
+                let off = Seen::of(&result, stats.steps, &host.entries);
+                totals.compared += 1;
+                modes_agree(&p, &audited, id, &args, &Play::Live(host_seed), &off).map_err(
+                    |e| format!("seed {seed}, function {name}, inputs {shown}: {e}\n{src}"),
+                )?;
+                if let Err(trap) = result {
                     totals.stops += 1;
                     totals.clean_stops += usize::from(clean);
                     // With every site proved, a run stops only because the inputs
@@ -1128,8 +1283,20 @@ pub(super) fn fuzz(first: u64, count: u64, runs: usize) -> Result<Totals, String
                 totals.replays += 1;
                 let trace = edited(&host.entries, &mut rng);
                 let lines = format!("{:?}", trace.entries);
+                let changed = trace.entries.clone();
                 let mut replay = ReplayHost::new(Vec::new(), trace);
-                if let Err(trap) = vm::run(&p.ws, id, args, &mut replay, limits()) {
+                let (result, stats) =
+                    vm::run_with_stats(&p.ws, id, args.clone(), &mut replay, limits());
+                let off = Seen::of(&result, stats.steps, &[]);
+                totals.compared += 1;
+                modes_agree(&p, &audited, id, &args, &Play::Replay(&changed), &off).map_err(
+                    |e| {
+                        format!(
+                            "seed {seed}, function {name}, inputs {shown}, a replay of {lines}: {e}\n{src}"
+                        )
+                    },
+                )?;
+                if let Err(trap) = result {
                     totals.replay_stops += 1;
                     let own_requires =
                         kind_of(&trap.message) == Some(Kind::Requires) && trap.frames.len() == 1;
@@ -1152,7 +1319,15 @@ pub(super) fn fuzz(first: u64, count: u64, runs: usize) -> Result<Totals, String
     Ok(totals)
 }
 
-fn report(t: &Totals) {
+pub(super) fn report(t: &Totals) {
+    println!(
+        "  {} runs made again in tir and typed without the proved checks, and audited in the three modes: 0 differences, 0 reports; {} of {} instructions of integer arithmetic have a flag ({:.1}%), and {} calls are proved",
+        t.compared,
+        t.flagged,
+        t.flaggable,
+        100.0 * t.flagged as f64 / t.flaggable.max(1) as f64,
+        t.proved_calls
+    );
     println!(
         "fuzz: {} programs, {} runs, {} stopped; {} sites, {} proved ({:.1}%), {} open, {} fail",
         t.programs,
@@ -1186,6 +1361,12 @@ fn no_generated_program_stops_at_a_proved_site() {
     assert!(t.stops * 20 > t.runs, "under 5% of the runs stopped");
     assert!(t.replays > 500, "{} replays", t.replays);
     assert!(t.clean >= 10, "{} programs with every site proved", t.clean);
+    // The comparison of the modes shows nothing unless checks were left out.
+    assert!(
+        t.flagged * 5 > t.flaggable,
+        "under 20% of the instructions have a flag"
+    );
+    assert!(t.proved_calls > 100, "{} proved calls", t.proved_calls);
 }
 
 /// The long form: `RIFT_STOPS_FUZZ` programs, from seed `RIFT_STOPS_FUZZ_FROM`.

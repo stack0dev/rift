@@ -145,6 +145,17 @@ pub struct StopResults {
     /// The hash of the texts the sites were decided from; see `Workspace::stops_key`.
     key: u64,
     pub sites: Vec<crate::stops::Site>,
+    /// Whether the engine reached its bound on work in the definition.
+    pub gave_up: bool,
+}
+
+/// What the typed form of a definition reads of its sites (plan 097): the proved sites
+/// its flags come from, and, in a workspace that audits proofs, every site, for the
+/// report of a stop at a proved one (`crate::stops::audit`).
+#[derive(Debug, Default)]
+pub struct Analysed {
+    pub proofs: tir::Proofs,
+    pub sites: Vec<crate::stops::Site>,
 }
 
 /// What running a function's examples, or a law, found.
@@ -313,6 +324,12 @@ pub struct Workspace {
     /// the bytecode, or when an answer of `lending` it follows is dropped. `Err` for a
     /// definition that is not a checked function with a body.
     typed: Vec<OnceLock<Result<tir::Func, String>>>,
+    /// The sites the typed form of each definition was made from (`analysed`), decided
+    /// the first time the form is made and dropped with it.
+    analysed: Vec<OnceLock<Analysed>>,
+    /// Whether runs keep every check and report a stop at a proved site as a defect of
+    /// Rift (`rift run --audit-proofs`, `audit_proofs`).
+    audit: bool,
     /// How each definition's forms use their parameters (`tir::param_uses`), found the
     /// first time an answer of `lending` needs it, and dropped with the bytecode.
     uses: Vec<OnceLock<Result<tir::Uses, String>>>,
@@ -493,6 +510,8 @@ impl Workspace {
             name_sets_body: HashMap::new(),
             code: Vec::new(),
             typed: Vec::new(),
+            analysed: Vec::new(),
+            audit: audit_from_env(),
             uses: Vec::new(),
             bodies: Vec::new(),
             lending: tir::Lending::default(),
@@ -543,6 +562,7 @@ impl Workspace {
         ws.body_dependents = vec![BTreeSet::new(); n];
         ws.code = (0..n).map(|_| OnceLock::new()).collect();
         ws.typed = (0..n).map(|_| OnceLock::new()).collect();
+        ws.analysed = (0..n).map(|_| OnceLock::new()).collect();
         ws.uses = (0..n).map(|_| OnceLock::new()).collect();
         ws.bodies = (0..n).map(|_| Mutex::new(None)).collect();
         ws.lending = tir::Lending::new(n);
@@ -1028,6 +1048,7 @@ impl Workspace {
         self.body_dependents.push(BTreeSet::new());
         self.code.push(OnceLock::new());
         self.typed.push(OnceLock::new());
+        self.analysed.push(OnceLock::new());
         self.uses.push(OnceLock::new());
         self.bodies.push(Mutex::new(None));
         self.lending.push();
@@ -1120,6 +1141,24 @@ impl Workspace {
                 self.drop_typed(r);
             }
         }
+        // The flags of a typed form come from the sites of its definition (plan 097),
+        // which read the `requires` and `ensures` of each definition it names, and
+        // whether that one has a `requires` at all. A definition whose signature
+        // changed is checked again, and so are its users, so one step of users is
+        // every form whose sites can differ now.
+        let made = |u: SymbolId| {
+            self.typed[u as usize].get().is_some() || self.analysed[u as usize].get().is_some()
+        };
+        let users: Vec<SymbolId> = [&self.iface_dependents, &self.body_dependents]
+            .into_iter()
+            .filter_map(|d| d.get(id as usize))
+            .flatten()
+            .copied()
+            .filter(|&u| u != id && made(u))
+            .collect();
+        for u in users {
+            self.drop_typed(u);
+        }
     }
 
     /// Drops the typed form and the typed forms of the tests of a definition, every
@@ -1128,6 +1167,7 @@ impl Workspace {
     /// not change.
     fn drop_typed(&mut self, id: SymbolId) {
         self.typed[id as usize] = OnceLock::new();
+        self.analysed[id as usize] = OnceLock::new();
         self.tests[id as usize] = OnceLock::new();
         self.answers.forget(id);
         self.machine.forget(id);
@@ -1157,6 +1197,63 @@ impl Workspace {
         })
         .as_ref()
         .map_err(String::as_str)
+    }
+
+    /// The sites the typed form of definition `id` is made from: the ones the last
+    /// `prove_stops` kept when nothing changed since, so that a check and a run of one
+    /// session decide them once, and else decided now, for this definition alone. The
+    /// workspace must have no errors.
+    pub fn analysed(&self, id: SymbolId) -> &Analysed {
+        static NONE: OnceLock<Analysed> = OnceLock::new();
+        let Some(cell) = self.analysed.get(id as usize) else {
+            return NONE.get_or_init(Analysed::default);
+        };
+        cell.get_or_init(|| {
+            let kept = (self.stops_dirty.is_empty())
+                .then(|| self.defs[id as usize].as_ref()?.stops.as_ref())
+                .flatten();
+            let (sites, gave_up) = match kept {
+                Some(r) => (r.sites.clone(), r.gave_up),
+                None => match crate::stops::analyse_whole(self, id) {
+                    Some(a) => (a.sites, a.gave_up),
+                    None => return Analysed::default(),
+                },
+            };
+            Analysed {
+                proofs: tir::Proofs::of(&sites, gave_up),
+                sites: if self.audit { sites } else { Vec::new() },
+            }
+        })
+    }
+
+    /// The proved sites the typed form of definition `id` takes its flags from.
+    pub fn proofs(&self, id: SymbolId) -> &tir::Proofs {
+        &self.analysed(id).proofs
+    }
+
+    /// Whether runs of this workspace keep every check and report a stop at a proved
+    /// site as a defect of Rift.
+    pub fn audits_proofs(&self) -> bool {
+        self.audit
+    }
+
+    /// Makes every run of this workspace keep every check and report a stop at a proved
+    /// site (`rift run --audit-proofs`).
+    pub fn audit_proofs(&mut self) {
+        self.set_audit_proofs(true);
+    }
+
+    /// Sets whether runs of this workspace audit proofs, whatever `RIFT_AUDIT_PROOFS`
+    /// says. The typed forms and the code made so far were made for the other answer,
+    /// so they are dropped.
+    pub fn set_audit_proofs(&mut self, audit: bool) {
+        if self.audit == audit {
+            return;
+        }
+        self.audit = audit;
+        for id in 0..self.typed.len() as SymbolId {
+            self.drop_typed(id);
+        }
     }
 
     /// How the forms of definition `id` use their parameters (`tir::param_uses`), found
@@ -2379,13 +2476,17 @@ impl Workspace {
         let decided = {
             let ws = &*self;
             par_map(&todo, self.threads, |_, &(id, _)| {
-                crate::stops::analyse(ws, id)
+                crate::stops::analyse_whole(ws, id)
             })
         };
-        for (&(id, key), sites) in todo.iter().zip(decided) {
+        for (&(id, key), whole) in todo.iter().zip(decided) {
             self.stops_decided += 1;
             let e = self.defs[id as usize].as_mut().expect("decided its sites");
-            let new = sites.map(|sites| StopResults { key, sites });
+            let new = whole.map(|a| StopResults {
+                key,
+                sites: a.sites,
+                gave_up: a.gave_up,
+            });
             e.stops_before = std::mem::replace(&mut e.stops, new);
             changed.push(id);
         }
@@ -2629,6 +2730,13 @@ fn import_line(text: &str, span: Span) -> Span {
 }
 
 /// Whether a definition has an error, wherever it comes from.
+/// Whether the environment asks every workspace to audit proofs: `RIFT_AUDIT_PROOFS=1`,
+/// read once. `scripts/verify.sh` runs the whole suite so, as it does with `RIFT_NATIVE`.
+fn audit_from_env() -> bool {
+    static AUDIT: OnceLock<bool> = OnceLock::new();
+    *AUDIT.get_or_init(|| std::env::var_os("RIFT_AUDIT_PROOFS").is_some_and(|v| v == "1"))
+}
+
 fn has_error(e: &DefEntry) -> bool {
     entry_diags(e).any(|d| is_error(d.code))
 }

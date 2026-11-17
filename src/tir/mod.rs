@@ -50,6 +50,7 @@ mod live;
 mod lower;
 mod own;
 mod print;
+pub(crate) mod prove;
 mod qualify;
 pub mod run;
 mod verify;
@@ -57,6 +58,7 @@ mod verify;
 pub use lend::{Lending, ParamUse, Taken, To, Uses, param_uses};
 pub use live::{Liveness, Values, liveness};
 pub use lower::{finish, lower_body, lower_tests};
+pub use prove::Proofs;
 pub use qualify::{Answer, Answers, Qualified, Start, qualifies};
 pub use verify::verify;
 
@@ -245,31 +247,35 @@ pub enum Op {
     /// Defines a constant.
     Const(Const),
     /// Integer arithmetic of one kind. Stops the program on overflow and on division by
-    /// zero.
+    /// zero, unless `proved` says the check is left out (`Proved`).
     IntArith {
         kind: IntKind,
         op: Arith,
         a: Val,
         b: Val,
+        proved: Proved,
     },
     /// A bit operator on integers of one kind (`vm::int_bit`). A shift's `b` is an `I64`
-    /// count; a count below 0 or not below the kind's width stops the program. `&`, `|`,
-    /// and `^` never stop it.
+    /// count; a count below 0 or not below the kind's width stops the program, unless
+    /// the count's site is `proved`. `&`, `|`, and `^` never stop it.
     IntBit {
         kind: IntKind,
         op: BitOp,
         a: Val,
         b: Val,
+        proved: bool,
     },
     /// `~a`: every bit of an integer of the kind flipped. Never stops the program.
     IntNot {
         kind: IntKind,
         a: Val,
     },
-    /// Integer negation of a signed kind. Stops the program on overflow.
+    /// Integer negation of a signed kind. Stops the program on overflow, unless the
+    /// site is `proved`.
     IntNeg {
         kind: IntKind,
         a: Val,
+        proved: bool,
     },
     /// `F64` arithmetic. Follows IEEE rules and never stops the program.
     F64Arith {
@@ -294,11 +300,14 @@ pub enum Op {
     },
     /// Calls a function with a typed form. A `Step` comes before it. Stops the program
     /// when the call would nest too deeply. The arguments at the positions of `borrows`,
-    /// the parameters the callee borrows, are passed without being given up.
+    /// the parameters the callee borrows, are passed without being given up. A `proved`
+    /// call is one whose every `requires` site is proved: it goes on at the `proved`
+    /// side of the callee's `End::Entry`, which runs no `requires` check.
     Call {
         func: SymbolId,
         args: Vec<Val>,
         borrows: Borrows,
+        proved: bool,
     },
     /// Calls a prelude function on numbers that the runtime implements. A `Step` comes
     /// before it.
@@ -600,11 +609,46 @@ pub enum Op {
     /// start of a loop.
     Step,
     /// Stops the program with `message` when `cond` is false: a `requires` or `ensures`
-    /// check.
+    /// check. A `proved` check is one the engine proved (an `ensures`, or a `requires`
+    /// on the side of `End::Entry` that proved calls take): only a run that audits
+    /// proofs has one, and there a false `cond` is a defect of Rift. Every other form
+    /// has the check and what only computed its condition removed (`prove::drop_checks`).
     Check {
         cond: Val,
         message: Box<str>,
+        proved: bool,
     },
+}
+
+/// Which checks of an `IntArith` its sites proved (plan 097, `prove`). A proved check is
+/// left out by the typed interpreter and by machine code; a run that audits proofs keeps
+/// it and reports a failure as a defect of Rift.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Proved {
+    /// The result fits the kind: no check of `+`, `-`, `*`, or of the smallest number
+    /// of a signed kind divided by -1.
+    pub overflow: bool,
+    /// The divisor of `/` or `%` is not zero.
+    pub zero: bool,
+}
+
+impl Proved {
+    pub const NONE: Proved = Proved {
+        overflow: false,
+        zero: false,
+    };
+
+    pub fn any(self) -> bool {
+        self.overflow || self.zero
+    }
+
+    /// Whether no check of `op` on `kind` is left: the instruction cannot stop.
+    pub fn all(self, kind: IntKind, op: Arith) -> bool {
+        match op {
+            Arith::Add | Arith::Sub | Arith::Mul => self.overflow,
+            Arith::Div | Arith::Rem => self.zero && (self.overflow || !kind.signed()),
+        }
+    }
 }
 
 /// What `Op::Borrow` reads of its holder.
@@ -659,6 +703,15 @@ pub enum Const {
 /// How a block ends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
+    /// The end of the entry block of a function with `requires` lines (plan 097): a
+    /// call whose `requires` sites are all proved (`Op::Call::proved`) goes to `proved`,
+    /// and every other way into the function (a call that is not proved, a function
+    /// value, a `spawn`, the entry of a run, an example) goes to `checked`. Both sides
+    /// run the `requires` lines; only `checked` has their checks. Only block 0 ends so.
+    Entry {
+        checked: Target,
+        proved: Target,
+    },
     Jump(Target),
     /// Goes to `then` when `cond` is true, else to `els`.
     Branch {
@@ -1131,6 +1184,7 @@ impl End {
         let (a, b) = match self {
             End::Jump(t) => (Some(t), None),
             End::Branch { then, els, .. } => (Some(then), Some(els)),
+            End::Entry { checked, proved } => (Some(checked), Some(proved)),
             End::Return(_) | End::Stop { .. } => (None, None),
         };
         a.into_iter().chain(b)
@@ -1160,13 +1214,19 @@ impl End {
         match self {
             End::Branch { cond, .. } => f(cond),
             End::Return(v) => f(v),
-            End::Jump(_) | End::Stop { .. } => {}
+            End::Jump(_) | End::Entry { .. } | End::Stop { .. } => {}
         }
         match self {
             End::Jump(t) => t.args.iter_mut().for_each(f),
-            End::Branch { then, els, .. } => {
-                then.args.iter_mut().for_each(&mut f);
-                els.args.iter_mut().for_each(f);
+            End::Branch {
+                then: a, els: b, ..
+            }
+            | End::Entry {
+                checked: a,
+                proved: b,
+            } => {
+                a.args.iter_mut().for_each(&mut f);
+                b.args.iter_mut().for_each(f);
             }
             End::Return(_) | End::Stop { .. } => {}
         }
@@ -1178,7 +1238,7 @@ impl End {
         match self {
             End::Branch { cond, .. } => f(*cond, Use::Borrow),
             End::Return(v) => f(*v, Use::Take),
-            End::Jump(_) | End::Stop { .. } => {}
+            End::Jump(_) | End::Entry { .. } | End::Stop { .. } => {}
         }
         for t in self.each_target() {
             for &a in &t.args {

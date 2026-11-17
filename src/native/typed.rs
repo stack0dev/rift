@@ -96,7 +96,8 @@ use super::typed_rt::{
 };
 use crate::check::{IntKind, SymbolId};
 use crate::compile::{Arith, BitOp, Rel, Src};
-use crate::tir::{Borrows, Builtin, Const, End, Func, Inst, Kind, Op, Part, Target, Val};
+use crate::stops::{self, audit::mask};
+use crate::tir::{Borrows, Builtin, Const, End, Func, Inst, Kind, Op, Part, Proved, Target, Val};
 use crate::value::{Value, layout};
 use crate::vm::{self, MAX_FRAMES};
 
@@ -484,12 +485,23 @@ struct CodeTables {
 /// whose target is in its reach once the batch's address is known (`far`).
 struct Linker {
     labels: HashMap<Key, Label>,
+    /// Where a proved call enters each function of the batch whose form starts with an
+    /// `End::Entry` (plan 097): its second prologue, which goes on at the side without
+    /// `requires` checks. The word before such a function's own start is a branch
+    /// there, so a proved call from a later batch calls the address before the
+    /// function's (`PROVED_ENTRY`).
+    proved: HashMap<SymbolId, Label>,
     /// The batch's `steps_trampoline`.
     steps: Label,
     outside: HashMap<SymbolId, u64>,
-    veneers: Vec<(SymbolId, Label)>,
+    /// The veneers: the function, whether the veneer is for proved calls, its label.
+    veneers: Vec<(SymbolId, bool, Label)>,
     far: Vec<(usize, u64)>,
 }
+
+/// How many bytes before the start of a function with an `End::Entry` its entry for
+/// proved calls is: one instruction, a branch to the second prologue.
+const PROVED_ENTRY: u64 = 4;
 
 impl Linker {
     /// Whether code can call function `func`.
@@ -497,18 +509,24 @@ impl Linker {
         self.labels.contains_key(&(func, None)) || self.outside.contains_key(&func)
     }
 
-    /// `bl` to the normal code of function `func`.
-    fn call(&mut self, a: &mut Asm, func: SymbolId) {
-        if let Some(&l) = self.labels.get(&(func, None)) {
+    /// `bl` to the normal code of function `func`, or, for a `proved` call, to where
+    /// its form goes on without `requires` checks.
+    fn call(&mut self, a: &mut Asm, func: SymbolId, proved: bool) {
+        let inside = match proved {
+            true => self.proved.get(&func),
+            false => self.labels.get(&(func, None)),
+        };
+        if let Some(&l) = inside {
             a.bl(l);
             return;
         }
-        let address = self.outside[&func];
-        let l = match self.veneers.iter().find(|(s, _)| *s == func) {
-            Some(&(_, l)) => l,
+        let address = self.address(func, proved);
+        let known = (self.veneers.iter()).find(|(s, p, _)| *s == func && *p == proved);
+        let l = match known {
+            Some(&(_, _, l)) => l,
             None => {
                 let l = a.label();
-                self.veneers.push((func, l));
+                self.veneers.push((func, proved, l));
                 l
             }
         };
@@ -516,11 +534,16 @@ impl Linker {
         a.bl(l);
     }
 
+    /// The address a call of function `func` of an earlier batch goes to.
+    fn address(&self, func: SymbolId, proved: bool) -> u64 {
+        self.outside[&func] - if proved { PROVED_ENTRY } else { 0 }
+    }
+
     /// The veneers, after the rest of the batch.
     fn emit_veneers(&self, a: &mut Asm) {
-        for &(func, l) in &self.veneers {
+        for &(func, proved, l) in &self.veneers {
             a.bind(l);
-            a.mov_imm(TARGET, self.outside[&func]);
+            a.mov_imm(TARGET, self.address(func, proved));
             a.br(TARGET);
         }
     }
@@ -555,13 +578,16 @@ pub(super) struct Generated {
 /// entries of the function values it makes, then the value entries of the functions of
 /// `named`, then the veneers. `numbers` holds every function the batch's code calls whose
 /// own graph holds only numbers; `outside` the address of each function of an earlier
-/// batch it calls. `None` when a branch is too far for its instruction.
+/// batch it calls. `None` when a branch is too far for its instruction. With `audit`
+/// the code keeps the check of every instruction whose site is proved and marks its
+/// site (`Site::flagged`); without, it leaves the check out (plan 097).
 pub(super) fn generate(
     batch: BatchId,
     units: &[Prepared],
     numbers: &HashSet<SymbolId>,
     outside: &HashMap<SymbolId, u64>,
     named: &[(SymbolId, &Func)],
+    audit: bool,
 ) -> Option<Generated> {
     // Room for the code at once, so that the buffer is not copied as it grows: about 13
     // words per instruction in the benchmarks, and twice that as a margin. Pages of the
@@ -583,6 +609,7 @@ pub(super) fn generate(
     steps_trampoline(&mut a);
     let mut link = Linker {
         labels: HashMap::new(),
+        proved: HashMap::new(),
         steps,
         outside: outside.clone(),
         veneers: Vec::new(),
@@ -590,6 +617,11 @@ pub(super) fn generate(
     };
     for p in units.iter().flat_map(|u| &u.items) {
         link.labels.insert(p.item.key, a.label());
+        if let (func, None) = p.item.key
+            && has_proved_entry(p.item.func)
+        {
+            link.proved.insert(func, a.label());
+        }
     }
     let mut tables = CodeTables {
         batch,
@@ -602,6 +634,12 @@ pub(super) fn generate(
         let begin = a.position();
         let mut starts = HashMap::with_capacity(u.items.len());
         for p in &u.items {
+            if let (func, None) = p.item.key
+                && let Some(&proved) = link.proved.get(&func)
+            {
+                // `PROVED_ENTRY` before the function's start.
+                a.b(proved);
+            }
             starts.insert(p.item.key, a.position());
             a.bind(link.labels[&p.item.key]);
             let value_base = values.len();
@@ -617,6 +655,7 @@ pub(super) fn generate(
             )?;
             g.own_numbers = p.numbers;
             g.value_base = value_base;
+            g.audit = audit;
             g.emit();
         }
         let mut entries = HashMap::with_capacity(u.lambda_targets.len());
@@ -746,7 +785,7 @@ pub(super) fn generate_graph(
     let by_symbol: HashMap<SymbolId, &Func> = graph.iter().map(|f| (f.symbol, *f)).collect();
     let named_funcs: Vec<(SymbolId, &Func)> = named.iter().map(|&s| (s, by_symbol[&s])).collect();
     let units = std::slice::from_ref(&unit);
-    let generated = generate(0, units, &numbers, &HashMap::new(), &named_funcs)?;
+    let generated = generate(0, units, &numbers, &HashMap::new(), &named_funcs, false)?;
     let words = &generated.units[0];
     let starts = words.starts.clone();
     let lambdas = (graph.iter())
@@ -1110,7 +1149,7 @@ fn value_entry(a: &mut Asm, target: &Func, link: &mut Linker, key: Key, captures
         a.ldr_x(RESULT, SP, result_word);
     }
     match key {
-        (s, None) => link.call(a, s),
+        (s, None) => link.call(a, s, false),
         key => a.bl(link.labels[&key]),
     }
     a.cbnz(STOP, stopped);
@@ -1376,6 +1415,19 @@ struct FnGen<'g> {
     /// By the `Val` of the `|` of each rotation, the second shift's `Val`, which holds the
     /// rotated value.
     rotated: HashMap<Val, Val>,
+    /// Whether the code audits proofs (`generate`): it then keeps the check of each
+    /// instruction whose site is proved and marks the check's site.
+    audit: bool,
+    /// In the build that measures stage 2 of plan 097 (`tir::prove::stage2`): the span
+    /// of the instruction being written.
+    #[cfg(rift_stage2)]
+    current: crate::span::Span,
+}
+
+/// Whether the form of `f` starts with an `End::Entry`: it then has a second prologue
+/// for proved calls.
+fn has_proved_entry(f: &Func) -> bool {
+    matches!(f.blocks.first().map(|b| &b.end), Some(End::Entry { .. }))
 }
 
 /// `(x >> n) | (x << (w - n))`, or the same with the two shifts the other way, on a `U32`
@@ -1413,7 +1465,7 @@ fn rotations(
         let mut shifts: HashMap<Val, (usize, IntKind, BitOp, Val, i64)> = HashMap::new();
         for (at, inst) in block.insts.iter().enumerate() {
             let Some(d) = inst.dst else { continue };
-            let Op::IntBit { kind, op, a, b } = inst.op else {
+            let Op::IntBit { kind, op, a, b, .. } = inst.op else {
                 continue;
             };
             if !matches!(kind, IntKind::U32 | IntKind::U64) {
@@ -1670,6 +1722,9 @@ impl<'g> FnGen<'g> {
             written,
             rotations,
             rotated,
+            audit: false,
+            #[cfg(rift_stage2)]
+            current: crate::span::Span::default(),
         })
     }
 
@@ -1991,20 +2046,44 @@ impl<'g> FnGen<'g> {
 
     /// A new site of this function, and its index.
     fn site(&mut self, span: crate::span::Span, kind: SiteKind) -> u64 {
+        self.site_flagged(span, kind, 0)
+    }
+
+    /// A site whose instruction is flagged for the kinds of `flagged`
+    /// (`Site::flagged`). Code that does not audit proofs flags none.
+    fn site_flagged(&mut self, span: crate::span::Span, kind: SiteKind, flagged: u16) -> u64 {
         let sites = &mut self.tables.sites;
         sites.push(Site {
             func: self.f.symbol,
             span,
             kind,
             around: self.around.clone(),
+            flagged: if self.audit { flagged } else { 0 },
         });
         table_index(self.tables.batch, sites.len() - 1)
+    }
+
+    /// The checks of an instruction that the code leaves out: the ones its site
+    /// proved, or none in code that audits proofs.
+    fn left_out(&self, proved: Proved) -> Proved {
+        if self.audit { Proved::NONE } else { proved }
     }
 
     /// A label for a block after the function's blocks that stops the program at
     /// `span` with `kind`, after storing `operands` in the context.
     fn stop_at(&mut self, span: crate::span::Span, kind: SiteKind, operands: Vec<Val>) -> Label {
-        let site = self.site(span, kind);
+        self.stop_flagged(span, kind, operands, 0)
+    }
+
+    /// `stop_at` for an instruction flagged for the kinds of `flagged`.
+    fn stop_flagged(
+        &mut self,
+        span: crate::span::Span,
+        kind: SiteKind,
+        operands: Vec<Val>,
+        flagged: u16,
+    ) -> Label {
+        let site = self.site_flagged(span, kind, flagged);
         let l = self.a.label();
         self.cold.push((l, Cold::Stop { site, operands }));
         l
@@ -2021,6 +2100,23 @@ impl<'g> FnGen<'g> {
                 self.inst(inst);
             }
             self.end(bi, &block.end);
+        }
+        // Where a proved call enters (plan 097): the prologue again, the first block's
+        // instructions again, which are drops of parameters no side reads (`verify`),
+        // and then the side without `requires` checks. Every value has one place in
+        // the whole function, so both prologues leave the parameters where each side
+        // reads them.
+        if let Some(End::Entry { proved, .. }) = self.f.blocks.first().map(|b| &b.end)
+            && let Some(&entry) = self.link.proved.get(&self.f.symbol)
+        {
+            self.a.bind(entry);
+            self.prologue();
+            self.around = Box::new([]);
+            for inst in &self.f.blocks[0].insts {
+                self.inst(inst);
+            }
+            self.pass(proved);
+            self.a.b(self.blocks[proved.block.0 as usize]);
         }
         // Cold code can add more of it: a slow path's stop.
         while !self.cold.is_empty() {
@@ -2384,6 +2480,13 @@ impl<'g> FnGen<'g> {
 
     fn inst(&mut self, inst: &Inst) {
         let span = inst.span;
+        // The kinds the instruction's sites proved: the mark of its stop in code that
+        // audits proofs.
+        let flagged = stops::audit::flags(&inst.op);
+        #[cfg(rift_stage2)]
+        {
+            self.current = span;
+        }
         let dst = inst.dst;
         let out = || dst.expect("the instruction has a result");
         if cfg!(debug_assertions) {
@@ -2396,15 +2499,41 @@ impl<'g> FnGen<'g> {
         match &inst.op {
             Op::Const(_) if !self.written[out().0 as usize] => {}
             Op::Const(c) => self.constant(out(), *c),
-            Op::IntArith { kind, op, a, b } => {
-                let fail = self.stop_at(span, SiteKind::Arith(*kind, *op), vec![*a, *b]);
+            Op::IntArith {
+                kind,
+                op,
+                a,
+                b,
+                proved,
+            } => {
+                let skip = self.left_out(*proved);
+                if skip.all(*kind, *op) {
+                    self.int_arith_proved(*kind, *op, out(), *a, *b);
+                    return;
+                }
+                let site = SiteKind::Arith(*kind, *op);
+                let fail = self.stop_flagged(span, site, vec![*a, *b], flagged);
                 match kind {
-                    IntKind::I64 => num::i64_bin(self, *op, slot(out()), src(*a), src(*b), fail),
-                    _ => self.int_arith(*kind, *op, out(), *a, *b, fail),
+                    IntKind::I64 => {
+                        num::i64_bin(self, *op, slot(out()), src(*a), src(*b), fail, skip);
+                    }
+                    _ => self.int_arith(*kind, *op, out(), *a, *b, fail, skip),
                 }
             }
-            Op::IntNeg { kind, a } => {
-                let fail = self.stop_at(span, SiteKind::Neg(*kind), vec![*a]);
+            Op::IntNeg {
+                kind,
+                a,
+                proved: true,
+            } if !self.audit => {
+                // No check: the low bits of the negation, in the form of the kind.
+                let x = self.read_x(*a, T0);
+                let r = self.dst_x(out(), T2);
+                self.a.negs(r, x);
+                self.narrow(*kind, r);
+                self.write_x(out(), r);
+            }
+            Op::IntNeg { kind, a, .. } => {
+                let fail = self.stop_flagged(span, SiteKind::Neg(*kind), vec![*a], flagged);
                 match kind {
                     IntKind::I64 => num::i64_neg(self, slot(out()), src(*a), fail),
                     IntKind::I32 => {
@@ -2442,7 +2571,13 @@ impl<'g> FnGen<'g> {
                 let x = self.read_x(self.rotated[&out()], T0);
                 self.write_x(out(), x);
             }
-            Op::IntBit { kind, op, a, b } => self.int_bit(span, *kind, *op, out(), *a, *b),
+            Op::IntBit {
+                kind,
+                op,
+                a,
+                b,
+                proved,
+            } => self.int_bit(span, *kind, *op, out(), *a, *b, *proved),
             Op::IntNot { kind, a } => {
                 let x = self.read_x(*a, T0);
                 let r = self.dst_x(out(), T2);
@@ -2475,10 +2610,12 @@ impl<'g> FnGen<'g> {
                 self.a.eor_one(r, x);
                 self.write_x(out(), r);
             }
-            Op::Call { func, args, .. } => self.call(span, dst, (*func, None), args),
+            Op::Call {
+                func, args, proved, ..
+            } => self.call(span, dst, (*func, None), args, *proved),
             Op::CallLambda { index, args, .. } => {
                 // A function value's own form has its definition's symbol.
-                self.call(span, dst, (self.f.symbol, Some(*index)), args);
+                self.call(span, dst, (self.f.symbol, Some(*index)), args, false);
             }
             // The start and the end of a function value's body lowered in place of its
             // call: the nesting check and the count of `call`, without the call.
@@ -2510,8 +2647,11 @@ impl<'g> FnGen<'g> {
                 self.a.cbz(STEPS, l);
                 self.a.sub_imm(STEPS, STEPS, 1);
             }
-            Op::Check { cond, message } => {
-                let l = self.stop_at(span, SiteKind::Check(message.clone()), Vec::new());
+            // A proved check is only in a form that audits proofs
+            // (`tir::prove::drop_checks`), and is kept here whatever the code audits.
+            Op::Check { cond, message, .. } => {
+                let kind = SiteKind::Check(message.clone());
+                let l = self.stop_flagged(span, kind, Vec::new(), flagged);
                 let c = self.read_x(*cond, T0);
                 self.a.cbz(c, l);
             }
@@ -3201,6 +3341,11 @@ impl<'g> FnGen<'g> {
     /// Branches to `slow` unless the index in `i` is below the length of the list at
     /// `head`, compared unsigned. Uses `T1`.
     fn unless_list_index(&mut self, head: X, i: X, slow: Label) {
+        // The measurement build of stage 2 leaves the compare out at a proved site.
+        #[cfg(rift_stage2)]
+        if crate::tir::prove::stage2::proved(self.f.symbol, self.current) {
+            return;
+        }
         self.a.ldr_x(T1, head, LIST_LEN_WORD);
         self.a.cmp(i, T1);
         self.a.b_cond(Cond::Hs, slow);
@@ -3304,17 +3449,24 @@ impl<'g> FnGen<'g> {
         let site = self.site(span, SiteKind::BytesIndex);
         let head = self.payload(bytes, T0);
         let i = self.read_x(index, T2);
-        self.a.ldr_x(T1, head, LIST_LEN_WORD);
-        self.a.cmp(i, T1);
-        let fail = self.a.label();
-        self.cold.push((
-            fail,
-            Cold::StopWords {
-                site,
-                words: [i, T1],
-            },
-        ));
-        self.a.b_cond(Cond::Hs, fail);
+        // The measurement build of stage 2 leaves the compare out at a proved site.
+        #[cfg(rift_stage2)]
+        let checked = !crate::tir::prove::stage2::proved(self.f.symbol, span);
+        #[cfg(not(rift_stage2))]
+        let checked = true;
+        if checked {
+            self.a.ldr_x(T1, head, LIST_LEN_WORD);
+            self.a.cmp(i, T1);
+            let fail = self.a.label();
+            self.cold.push((
+                fail,
+                Cold::StopWords {
+                    site,
+                    words: [i, T1],
+                },
+            ));
+            self.a.b_cond(Cond::Hs, fail);
+        }
         self.a.add_imm(T0, head, layout::LIST_DATA as u32);
         let r = self.dst_x(v, T1);
         self.a.ldrb_indexed(r, T0, i);
@@ -3860,7 +4012,71 @@ impl<'g> FnGen<'g> {
     /// kind overflows, and the result fits in the kind when it equals its own low bits
     /// widened as the kind is (`cmp_extended`). `U64` tests the carry of `adds` and
     /// `subs` and the high half of the product.
-    fn int_arith(&mut self, kind: IntKind, op: Arith, v: Val, a: Val, b: Val, fail: Label) {
+    /// `+`, `-`, or `*` on two integers of `kind`, keeping the low bits of the result in
+    /// the form of the kind: the `_wrapping` functions of the prelude, and an
+    /// instruction whose overflow site is proved (plan 097), which then has the result
+    /// of the checked instruction.
+    fn wrapping(&mut self, kind: IntKind, op: Arith, v: Val, a: Val, b: Val) {
+        let x = self.read_x(a, T0);
+        let y = self.read_x(b, T1);
+        let r = self.dst_x(v, T2);
+        // The 32-bit forms write zeros above bit 31 themselves.
+        match (op, kind == IntKind::U32) {
+            (Arith::Add, true) => self.a.add_w(r, x, y),
+            (Arith::Sub, true) => self.a.sub_w(r, x, y),
+            (Arith::Mul, true) => self.a.mul_w(r, x, y),
+            (Arith::Add, false) => self.a.adds(r, x, y),
+            (Arith::Sub, false) => self.a.subs(r, x, y),
+            (Arith::Mul, false) => self.a.mul(r, x, y),
+            (Arith::Div | Arith::Rem, _) => unreachable!("no wrapping division"),
+        }
+        if kind != IntKind::U32 {
+            self.narrow(kind, r);
+        }
+        self.write_x(v, r);
+    }
+
+    /// `IntArith` with every check proved (plan 097): the instruction alone. A sum, a
+    /// difference, and a product are the wrapping ones, and a quotient of a signed kind
+    /// is put in the form of the kind, so the value is an integer of the kind even if
+    /// the proof were wrong, as `vm::int_arith_proved` has it; `sdiv` and `udiv` give 0
+    /// for a divisor of zero and do not trap.
+    fn int_arith_proved(&mut self, kind: IntKind, op: Arith, v: Val, a: Val, b: Val) {
+        if !matches!(op, Arith::Div | Arith::Rem) {
+            return self.wrapping(kind, op, v, a, b);
+        }
+        let x = self.read_x(a, T0);
+        let y = self.read_x(b, T1);
+        let r = self.dst_x(v, T2);
+        // The quotient goes to a register that holds neither operand: the remainder
+        // reads both after it.
+        let q = if op == Arith::Rem { T2 } else { r };
+        if kind.signed() {
+            self.a.sdiv(q, x, y);
+        } else {
+            self.a.udiv(q, x, y);
+        }
+        if op == Arith::Rem {
+            self.a.msub(r, q, y, x);
+        } else if kind.signed() {
+            self.narrow(kind, r);
+        }
+        self.write_x(v, r);
+    }
+
+    /// `IntArith` of a kind other than `I64`, with its checks but the ones of `skip`: a
+    /// division with one of its two checks proved.
+    #[allow(clippy::too_many_arguments)]
+    fn int_arith(
+        &mut self,
+        kind: IntKind,
+        op: Arith,
+        v: Val,
+        a: Val,
+        b: Val,
+        fail: Label,
+        skip: Proved,
+    ) {
         let x = self.read_x(a, T0);
         let y = self.read_x(b, T1);
         let narrow = match kind {
@@ -3883,7 +4099,9 @@ impl<'g> FnGen<'g> {
                 a.mul(T2, x, y);
             }
             Arith::Div | Arith::Rem => {
-                a.cbz(y, fail);
+                if !skip.zero {
+                    a.cbz(y, fail);
+                }
                 if signed {
                     a.sdiv(T2, x, y);
                 } else {
@@ -3894,6 +4112,12 @@ impl<'g> FnGen<'g> {
         match (op, narrow) {
             // An unsigned quotient is never larger than the dividend.
             (Arith::Div | Arith::Rem, _) if !signed => {}
+            // The quotient's check is proved: the quotient in the form of the kind.
+            (Arith::Div | Arith::Rem, Some(_)) if skip.overflow => {
+                if op == Arith::Div {
+                    a.sxtw(T2, T2);
+                }
+            }
             // The only signed quotient that does not fit is the smallest `I32` by -1,
             // and its remainder fails with it, as `vm::int_arith` has it.
             (_, Some(extend)) => {
@@ -3915,6 +4139,7 @@ impl<'g> FnGen<'g> {
     /// sign of a signed kind and fills an unsigned one with zeros, and `<<` drops the
     /// bits above the kind's width. A count that is not a constant from 0 to the width
     /// less one is checked with one unsigned compare, which a negative count fails too.
+    #[allow(clippy::too_many_arguments)]
     fn int_bit(
         &mut self,
         span: crate::span::Span,
@@ -3923,6 +4148,7 @@ impl<'g> FnGen<'g> {
         v: Val,
         a: Val,
         b: Val,
+        proved: bool,
     ) {
         let width = kind.bits();
         let x = self.read_x(a, T0);
@@ -3952,10 +4178,16 @@ impl<'g> FnGen<'g> {
                 }
             }
             None => {
-                let fail = self.stop_at(span, SiteKind::Bit(kind, op), vec![a, b]);
                 let y = self.read_x(b, T1);
-                self.a.cmp_imm(y, width);
-                self.a.b_cond(Cond::Hs, fail);
+                // A count whose site is proved is not compared (plan 097), but in code
+                // that audits proofs.
+                if !proved || self.audit {
+                    let flagged = if proved { mask(stops::Kind::Shift) } else { 0 };
+                    let site = SiteKind::Bit(kind, op);
+                    let fail = self.stop_flagged(span, site, vec![a, b], flagged);
+                    self.a.cmp_imm(y, width);
+                    self.a.b_cond(Cond::Hs, fail);
+                }
                 match op {
                     BitOp::Shl if narrow_shl => self.a.lslv_w(r, x, y),
                     BitOp::Shl => self.a.lslv(r, x, y),
@@ -4037,7 +4269,14 @@ impl<'g> FnGen<'g> {
     /// empties, or, at a position the callee borrows, copies and leaves as it is; a
     /// borrowed value goes as the address of its borrowed slot. An owned result comes back
     /// in the slot whose address is in `x8`.
-    fn call(&mut self, span: crate::span::Span, dst: Option<Val>, callee: Key, args: &[Val]) {
+    fn call(
+        &mut self,
+        span: crate::span::Span,
+        dst: Option<Val>,
+        callee: Key,
+        args: &[Val],
+        proved: bool,
+    ) {
         let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
         self.a.cbz(CALLS, nesting);
         self.a.sub_imm(CALLS, CALLS, 1);
@@ -4073,7 +4312,7 @@ impl<'g> FnGen<'g> {
             self.address(RESULT, to);
         }
         match callee {
-            (func, None) => self.link.call(self.a, func),
+            (func, None) => self.link.call(self.a, func, proved),
             key => self.a.bl(self.link.labels[&key]),
         }
         self.a.add_imm(CALLS, CALLS, 1);
@@ -4230,25 +4469,7 @@ impl<'g> FnGen<'g> {
                 }
                 self.write_x(v, r);
             }
-            Builtin::Wrapping { kind, op } => {
-                let x = self.read_x(arg, T0);
-                let y = self.read_x(args[1], T1);
-                let r = self.dst_x(v, T2);
-                // The 32-bit forms write zeros above bit 31 themselves.
-                match (op, kind == IntKind::U32) {
-                    (Arith::Add, true) => self.a.add_w(r, x, y),
-                    (Arith::Sub, true) => self.a.sub_w(r, x, y),
-                    (Arith::Mul, true) => self.a.mul_w(r, x, y),
-                    (Arith::Add, false) => self.a.adds(r, x, y),
-                    (Arith::Sub, false) => self.a.subs(r, x, y),
-                    (Arith::Mul, false) => self.a.mul(r, x, y),
-                    (Arith::Div | Arith::Rem, _) => unreachable!("no wrapping division"),
-                }
-                if kind != IntKind::U32 {
-                    self.narrow(kind, r);
-                }
-                self.write_x(v, r);
-            }
+            Builtin::Wrapping { kind, op } => self.wrapping(kind, op, v, arg, args[1]),
             Builtin::IntOfF64 => {
                 let from = self.loc(arg).expect("an F64 has a place");
                 regs::emit_all(self.a, &[(from, Loc::D(0))]);
@@ -4319,7 +4540,9 @@ impl<'g> FnGen<'g> {
                 let l = self.stop_at(*span, SiteKind::Stop(message.clone()), Vec::new());
                 self.a.b(l);
             }
-            End::Jump(t) => {
+            // The function's own start goes on at the side with the checks; `emit`
+            // makes the start for proved calls.
+            End::Jump(t) | End::Entry { checked: t, .. } => {
                 self.pass(t);
                 if t.block.0 as usize != next {
                     self.a.b(self.blocks[t.block.0 as usize]);
@@ -5200,9 +5423,10 @@ function reads(s: Text, words: List<Text>, m: Map<Text, I64>, n: I64) -> I64 {
         // trampoline.
         assert_eq!(words.iter().filter(|&&w| is_bl(w)).count(), 4);
         assert_eq!(step_calls(words, start), 2);
-        // Out of line: the overflow of `<`'s operands never stops, but `-`, `-`, `+`, two
+        // Out of line: the overflow of `<`'s operands never stops, and neither do the
+        // two `-`, whose sites are proved after `n < 2` returned (plan 097); `+`, two
         // nested-call checks, and two unwinds each call the runtime.
-        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 7);
+        assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), 5);
         // No slot: nothing is loaded from or stored at `sp` but the saved pairs.
         let slot_access = |w: u32| {
             let base = (w >> 5) & 31;
@@ -5525,6 +5749,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
                         inst(
                             Some(14),
                             Op::IntArith {
+                                proved: crate::tir::Proved::NONE,
                                 kind: IntKind::I64,
                                 op: Arith::Add,
                                 a: Val(10),
@@ -5560,6 +5785,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         inst(
             Some(dst),
             Op::IntArith {
+                proved: crate::tir::Proved::NONE,
                 kind: IntKind::I64,
                 op: Arith::Add,
                 a: Val(a),
@@ -5612,6 +5838,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
                         inst(
                             Some(6),
                             Op::Call {
+                                proved: false,
                                 func: 0,
                                 args: vec![Val(0), Val(5)],
                                 borrows: Borrows::NONE,
@@ -5696,6 +5923,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
                     inst(
                         Some(2),
                         Op::Call {
+                            proved: false,
                             func: 1,
                             args: vec![Val(0), Val(1)],
                             borrows: Borrows::NONE,
@@ -6346,6 +6574,7 @@ function run(p: P, steps: I64) -> P {
                     inst(
                         Some(5),
                         Op::Call {
+                            proved: false,
                             func: 1,
                             args: vec![Val(0)],
                             borrows: Borrows::NONE,
@@ -6566,6 +6795,7 @@ function run(p: P, steps: I64) -> P {
                 inst(
                     Some(11),
                     Op::IntArith {
+                        proved: crate::tir::Proved::NONE,
                         kind: IntKind::I64,
                         op: Arith::Div,
                         a: Val(0),
@@ -7778,6 +8008,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
                     inst(
                         Some(2),
                         Op::Call {
+                            proved: false,
                             func: 1,
                             args: vec![Val(1)],
                             borrows: Borrows::NONE,

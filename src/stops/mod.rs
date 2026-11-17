@@ -7,9 +7,11 @@
 //! `requires`), `fails` (it happens on every run that reaches the site), or `open` (not
 //! proved), with the condition that would prove it as Rift source.
 //!
-//! This plan changes no run: every check still runs. A later plan removes the checks at
-//! proved sites, so a wrong `proved` is the one result that must not happen; an `open`
-//! site that could have been proved costs nothing.
+//! Since plan 097 the typed interpreter and machine code leave out the check of a
+//! proved site of the kinds `overflow`, `zero_division`, `shift`, `requires`, and
+//! `ensures` (`tir::prove`), so a wrong `proved` is the one result that must not
+//! happen; an `open` site that could have been proved costs nothing. `audit.rs` is the
+//! way to run with every check kept and every proved site watched.
 //!
 //! The engine (`engine.rs`) works on the checked syntax tree, not on the typed form
 //! (`src/tir`). The typed form has no names for the condition of an open site; one
@@ -27,6 +29,7 @@ use crate::check::SymbolId;
 use crate::span::Span;
 use crate::store::Workspace;
 
+pub mod audit;
 mod engine;
 pub(crate) mod facts;
 pub mod report;
@@ -177,6 +180,20 @@ pub struct Site {
 /// The sites of function or law `id`, in source order, or `None` when it has no body.
 /// The workspace must have no errors in `id` or in a definition it can reach.
 pub fn analyse(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
+    engine::run(ws, id).map(|a| a.sites)
+}
+
+/// The sites of a definition and whether the engine reached its bound on work in it.
+pub struct Analysis {
+    pub sites: Vec<Site>,
+    /// The engine gave up somewhere in the definition. A site decided before that is
+    /// right; a site it did not reach after that counts as proved without being so, so
+    /// no check of such a definition is left out (`tir::Proofs::of`).
+    pub gave_up: bool,
+}
+
+/// `analyse`, with whether the engine gave up.
+pub fn analyse_whole(ws: &Workspace, id: SymbolId) -> Option<Analysis> {
     engine::run(ws, id)
 }
 

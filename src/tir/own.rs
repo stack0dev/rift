@@ -276,7 +276,7 @@ fn rewrite_edges(
         .last()
         .map_or(Span::default(), |i| i.span);
     let targets: Vec<Target> = func.blocks[b].end.targets().into_iter().cloned().collect();
-    let is_branch = matches!(func.blocks[b].end, End::Branch { .. });
+    let is_branch = matches!(func.blocks[b].end, End::Branch { .. } | End::Entry { .. });
     for (side, t) in targets.into_iter().enumerate() {
         let to = t.block.0 as usize;
         let target = &func.blocks[to];
@@ -333,9 +333,11 @@ fn rewrite_edges(
             args: Vec::new(),
         };
         match &mut func.blocks[b].end {
-            End::Branch { then, .. } if side == 0 => *then = edge,
-            End::Branch { els, .. } => *els = edge,
-            _ => unreachable!("only a branch has two sides"),
+            End::Branch { then: first, .. } | End::Entry { checked: first, .. } if side == 0 => {
+                *first = edge;
+            }
+            End::Branch { els: second, .. } | End::Entry { proved: second, .. } => *second = edge,
+            _ => unreachable!("only a branch and an entry have two sides"),
         }
     }
 }

@@ -81,6 +81,8 @@ Commands:
                       default; every function as machine code), tir
                       (every function in the typed interpreter), or off
                       (the bytecode interpreter)
+      --audit-proofs  Keep every check, and report a check that fails at a
+                      site that is proved not to stop
       --json          Print a run-time error as JSON on stderr
   trace [PATH...] --replay FILE
                       Replay a trace and print what each task did, one event
@@ -433,7 +435,7 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
             "native",
             "tasks",
         ],
-        &["json"],
+        &["json", "audit-proofs"],
         true,
     )?
     else {
@@ -441,7 +443,10 @@ fn cmd_run(raw: &[String]) -> Result<ExitCode, String> {
     };
     let threads = args.num("threads", default_threads())?;
     let sources = read_sources(&args.positional)?;
-    let (ws, _) = Workspace::build(named_texts(&sources), threads);
+    let (mut ws, _) = Workspace::build(named_texts(&sources), threads);
+    if args.has("audit-proofs") {
+        ws.audit_proofs();
+    }
     let hash = program_hash(&sources);
     let errors: Vec<Located> = user_diagnostics(&ws)
         .into_iter()
@@ -1225,6 +1230,11 @@ fn cmd_fmt(raw: &[String]) -> Result<ExitCode, String> {
 }
 
 fn main() -> ExitCode {
+    // The measurement build of stage 2 of plan 097 says what it is, every time.
+    #[cfg(rift_stage2)]
+    report!(
+        "rift: this build leaves out the index checks of proved sites (--cfg rift_stage2). It is for measurement only: memory safety depends on the checker here. Do not ship it."
+    );
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let rest = raw.get(1..).unwrap_or(&[]);
     let result = match raw.first().map(String::as_str) {

@@ -233,6 +233,10 @@ pub struct Site {
     /// lowered in place of, innermost first (`tir::Func::calls_around`): a stop there
     /// reports a frame of `func` at each, below the site's own.
     pub around: Box<[Span]>,
+    /// In code that audits proofs (plan 097): the kinds of proved site the instruction
+    /// is flagged for (`stops::audit::mask`), whose checks the code keeps. A stop here
+    /// of one of those kinds is a defect of Rift. 0 in every other site.
+    pub flagged: u16,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -447,6 +451,11 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
             };
+            if s.flagged != 0 {
+                // Panics for a stop the engine proved cannot happen; `with_context`
+                // keeps the panic and the run raises it again.
+                crate::stops::audit::flagged_stop(cx.rust.ws, s.func, s.span, s.flagged, &message);
+            }
             let mut stop = Stopped::new(message, past_limit);
             stop.push_site(s);
             cx.rust.stop = Some(stop);

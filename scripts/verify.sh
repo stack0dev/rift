@@ -8,14 +8,21 @@ cargo fmt --check
 cargo clippy --release --all-targets -- -D warnings
 # The default mode, `typed`: every function as machine code built from the typed form.
 # The suite has the short form of the fuzz of proved sites (plan 096): 300 generated
-# programs, in `src/stops/tests/fuzz.rs`. The long form:
+# programs, in `src/stops/tests/fuzz.rs`, and 200 of the shapes of plan 097, in
+# `src/stops/tests/removed_fuzz.rs`. The long forms:
 #   RIFT_STOPS_FUZZ=20000 cargo test --release --lib stops::tests::fuzz::the_long -- --ignored --nocapture
+#   RIFT_STOPS_FUZZ=20000 cargo test --release --lib stops::tests::removed_fuzz::the_long -- --ignored --nocapture
 cargo test --release
 # The whole suite again with every function in the typed interpreter (src/tir/), the
 # reference for machine code. The results must be the same as in the default mode.
 RIFT_NATIVE=tir cargo test --release
 # And in the bytecode interpreter, the oracle the comparison tests use.
 RIFT_NATIVE=off cargo test --release
+# And with every check kept and every proved site watched (plan 097): the typed
+# interpreter and machine code leave out the checks of proved sites, and here a check
+# that fails at one ends its test with a panic. Measured on 2026-11-17: about as long
+# as one of the three passes above.
+RIFT_AUDIT_PROOFS=1 cargo test --release
 
 # The end of an entry while tasks wait on the network, many times under load (plan 093):
 # the short form, under a minute.

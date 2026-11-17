@@ -497,7 +497,7 @@ struct Engine<'a> {
     true_when: Option<(AInt, AInt)>,
 }
 
-pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
+pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
     let e = ws.defs.get(id as usize)?.as_ref()?;
     let def = e.parsed.as_ref()?;
     let (DefKind::Function(f) | DefKind::Law(f)) = &def.kind else {
@@ -547,26 +547,25 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<Vec<Site>> {
     }
     // The sites inside the `ensures` lines exist even when no `return` is reached.
     en.ret(AVal::Top, &State::dead());
-    Some(
-        en.sites
-            .into_iter()
-            .map(|((start, end, kind, part), seen)| Site {
-                span: Span { start, end },
-                kind,
-                part,
-                what: seen.what,
-                verdict: if !seen.reached || seen.proved {
-                    Verdict::Proved
-                } else if seen.fails {
-                    Verdict::Fails
-                } else {
-                    Verdict::Open(seen.condition.unwrap_or_default())
-                },
-                gave_up: seen.gave_up,
-                in_task: seen.in_task,
-            })
-            .collect(),
-    )
+    let gave_up = en.gave_up;
+    let sites = (en.sites.into_iter())
+        .map(|((start, end, kind, part), seen)| Site {
+            span: Span { start, end },
+            kind,
+            part,
+            what: seen.what,
+            verdict: if !seen.reached || seen.proved {
+                Verdict::Proved
+            } else if seen.fails {
+                Verdict::Fails
+            } else {
+                Verdict::Open(seen.condition.unwrap_or_default())
+            },
+            gave_up: seen.gave_up,
+            in_task: seen.in_task,
+        })
+        .collect();
+    Some(super::Analysis { sites, gave_up })
 }
 
 /// The expressions of a block, and of the blocks inside them, and the names assigned.

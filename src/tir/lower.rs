@@ -46,8 +46,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::{
-    Block, BlockId, Borrows, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Target,
-    Tests, Val,
+    Block, BlockId, Borrows, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Proved,
+    Target, Tests, Val,
 };
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
@@ -93,9 +93,21 @@ pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
 /// gets the parameters it borrows, and each call the positions its callee borrows, from
 /// the workspace's answers (`Workspace::lent`); then the borrowed reads of the borrow
 /// rule and the `Dup` and `Drop` instructions of the ownership rule, checked by `verify`.
+/// Before those, each stopping instruction gets the flag of its proved site
+/// (`prove::mark`), and a proved `requires` or `ensures` check goes with what only
+/// computed its condition (`prove::drop_checks`), unless the workspace audits proofs.
 ///
 /// Panics when `verify` rejects a form: that is a bug in this lowering.
 pub fn finish(ws: &Workspace, id: SymbolId, mut func: Func) -> Func {
+    // The sites of a definition are decided only when its form has an instruction
+    // that one of them could flag: most small functions have none, and a run pays for
+    // the analysis of what it runs.
+    if super::prove::has_flags(ws, &func) {
+        super::prove::mark(ws, &mut func, ws.proofs(id));
+    }
+    if !ws.audits_proofs() {
+        super::prove::drop_checks(&mut func);
+    }
     let own = ws.lent(id, id);
     let at = |k: usize| own.get(k).copied().unwrap_or(Borrows::NONE);
     func.borrows = at(0);
@@ -146,6 +158,36 @@ fn complete(func: &mut Func) {
 
 fn not_a_body() -> String {
     "it is not a checked function with a body or a checked law".to_string()
+}
+
+/// How many `requires` lines function `func` has, when its form starts with an
+/// `End::Entry`: a call of it whose `requires` sites are all proved may then be
+/// `proved`. `None` for a function without a body or without `requires`, and for a law.
+pub(super) fn proved_entry(ws: &Workspace, func: SymbolId) -> Option<usize> {
+    let def = Checked::of(ws, func).ok()?;
+    entry_lines(def.f, def.law)
+}
+
+/// The number of `requires` lines that the form of `f` runs on each side of an
+/// `End::Entry`. `None` when the form has no such end: a law (its `requires` lines are
+/// lines of its tests), a function without `requires`, and a function with a function
+/// value written in a `requires` line, whose form is made once and so cannot be
+/// lowered on both sides.
+fn entry_lines(f: &FnDef, law: bool) -> Option<usize> {
+    if law || f.requires.is_empty() {
+        return None;
+    }
+    let lines: Vec<Span> = (f.requires.iter())
+        .map(|r| f.exprs[r.0 as usize].span)
+        .collect();
+    let written_in_a_line = |e: &ast::Expr| {
+        matches!(e.kind, ExprKind::Lambda(_))
+            && (lines.iter()).any(|l| l.start <= e.span.start && e.span.end <= l.end)
+    };
+    if f.exprs.iter().any(written_in_a_line) {
+        return None;
+    }
+    Some(f.requires.len())
 }
 
 /// A checked function with a body, or a checked law, as lowering reads it.
@@ -1295,9 +1337,42 @@ impl<'a> Lowerer<'a> {
     /// `Unit` function, and the `ensures` checks. A law's `requires` lines are not
     /// checks: they are lines of its tests (`lower_tests`).
     fn body(&mut self, body: &'a ast::Block, ret: Kind, law: bool) {
-        if !law {
+        if entry_lines(self.f, law).is_some() {
+            // The `requires` lines twice (plan 097): with their checks for every way
+            // into the function but a proved call, and with checks that are proved for
+            // a call whose `requires` sites the engine proved. Both sides run the same
+            // instructions, so the steps, the effects, and every other stop are the
+            // same; `prove::drop_checks` then removes the proved checks.
+            let (checked, proved) = (self.new_block(), self.new_block());
+            let to = |block: usize| Target {
+                block: BlockId(block as u32),
+                args: Vec::new(),
+            };
+            self.end(End::Entry {
+                checked: to(checked),
+                proved: to(proved),
+            });
+            let mut join = Join {
+                vars: self.vars.len(),
+                extra: Vec::new(),
+                edges: Vec::new(),
+            };
+            for (side, is_proved) in [(checked, false), (proved, true)] {
+                self.enter(side);
+                for &r in &self.f.requires {
+                    if self.cur.is_none() {
+                        break;
+                    }
+                    self.contract(r, "requires", is_proved);
+                }
+                if self.cur.is_some() {
+                    self.jump_to(&mut join, Vec::new());
+                }
+            }
+            self.finish(join);
+        } else if !law {
             for &r in &self.f.requires {
-                self.contract(r, "requires");
+                self.contract(r, "requires", false);
             }
         }
         if !self.f.ensures.is_empty() {
@@ -1328,14 +1403,15 @@ impl<'a> Lowerer<'a> {
                 value: result[0],
             });
             for &e in &self.f.ensures {
-                self.contract(e, "ensures");
+                self.contract(e, "ensures", false);
             }
             self.end(End::Return(result[0]));
         }
     }
 
-    /// A `requires` or `ensures` check, with the bytecode's message.
-    fn contract(&mut self, cond: ExprId, kind: &str) {
+    /// A `requires` or `ensures` check, with the bytecode's message. `proved` for a
+    /// `requires` line on the side of the entry that proved calls take.
+    fn contract(&mut self, cond: ExprId, kind: &str, proved: bool) {
         let span = self.ex(cond).span;
         let c = self.expr(cond);
         let message = format!("`{kind} {}` failed", self.source(span));
@@ -1343,6 +1419,7 @@ impl<'a> Lowerer<'a> {
             Op::Check {
                 cond: c,
                 message: message.into(),
+                proved,
             },
             None,
             span,
@@ -1689,6 +1766,7 @@ impl<'a> Lowerer<'a> {
                     op: Arith::Add,
                     a: index,
                     b: one,
+                    proved: Proved::NONE,
                 },
                 i64,
                 span,
@@ -1823,7 +1901,15 @@ impl<'a> Lowerer<'a> {
                 }
                 (_, Kind::Int(k)) => {
                     let a = self.expr(*x);
-                    self.value(Op::IntNeg { kind: k, a }, kind, span)
+                    self.value(
+                        Op::IntNeg {
+                            kind: k,
+                            a,
+                            proved: false,
+                        },
+                        kind,
+                        span,
+                    )
                 }
                 (_, Kind::F64) => {
                     let a = self.expr(*x);
@@ -2371,6 +2457,7 @@ impl<'a> Lowerer<'a> {
                 func,
                 args: vals,
                 borrows: Borrows::NONE,
+                proved: false,
             };
             return match kind_of(self.ws, &sig.ret) {
                 Some(Kind::Value) => {
@@ -2683,6 +2770,7 @@ impl<'a> Lowerer<'a> {
                     op: bit,
                     a,
                     b,
+                    proved: false,
                 },
                 kind,
                 span,
@@ -2697,7 +2785,13 @@ impl<'a> Lowerer<'a> {
             _ => None,
         };
         let op = match (arith, operand) {
-            (Some(op), Kind::Int(k)) => Op::IntArith { kind: k, op, a, b },
+            (Some(op), Kind::Int(k)) => Op::IntArith {
+                kind: k,
+                op,
+                a,
+                b,
+                proved: Proved::NONE,
+            },
             (Some(op), Kind::F64) => Op::F64Arith { op, a, b },
             // `TYP008`.
             (Some(_), _) => self.bug("arithmetic on a value that is not a number"),

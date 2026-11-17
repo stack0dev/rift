@@ -692,3 +692,65 @@ fn kept_sites_do_not_outlive_the_process_so_a_new_table_of_the_prelude_decides_a
         .any(|&d| ws.qualified_name(d) == "prelude.list_length");
     assert!(names_prelude);
 }
+
+const RUNS: &str = "module app
+
+function at(xs: List<I64>, i: I64) -> I64
+requires i >= 0 && i < list_length<I64>(xs)
+{
+  return xs[i]
+}
+
+function main() -> Unit
+effects { io }
+{
+  const xs = [4, 5, 6]
+  var total = 0
+  for i in list_range(0, 3) {
+    total = (total + at(xs, i) * 2) % 1000
+  }
+  print(text_of_int(total))
+  print(text_of_int(at(xs, total)))
+}
+";
+
+#[test]
+fn rift_run_audit_proofs_gives_what_a_run_gives_in_every_mode() {
+    // The loop's call of `at` is proved and the last one is not: it fails its
+    // `requires`. A run that audits proofs keeps every check and reports only a check
+    // that fails at a proved site, so here it prints and stops as any run does.
+    let dir = TestDir::with_files("stops-audit", &[("app.rift", RUNS)]);
+    let (_, sites, _) = rift(&["stops"], &dir);
+    assert!(
+        sites.contains("requires: 2 sites, 1 proved, 1 open, 0 fail"),
+        "{sites}"
+    );
+    let mut seen = Vec::new();
+    for mode in ["off", "tir", "typed"] {
+        for audit in [&[][..], &["--audit-proofs"]] {
+            let args = [&["run", "--native", mode], audit].concat();
+            let (ok, out, err) = rift(&args, &dir);
+            assert!(!ok, "{mode} {audit:?}");
+            assert_eq!(out, "30\n", "{mode} {audit:?}");
+            assert!(
+                err.starts_with(
+                    "rift: run-time error: `requires i >= 0 && i < list_length<I64>(xs)` failed\n  at app.at ("
+                ),
+                "{mode} {audit:?}: {err}"
+            );
+            assert_eq!(err.lines().count(), 3, "{mode} {audit:?}: {err}");
+            seen.push(err);
+        }
+    }
+    assert!(seen.iter().all(|e| *e == seen[0]), "{seen:#?}");
+    // The variable does what the flag does, for every workspace of the process.
+    let out = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .args(["run"])
+        .arg(&dir)
+        .env("RIFT_AUDIT_PROOFS", "1")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "30\n");
+    assert_eq!(String::from_utf8(out.stderr).unwrap(), seen[0]);
+}

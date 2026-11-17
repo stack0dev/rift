@@ -554,6 +554,7 @@ fn check_calls(ws: &Workspace, f: &Func, lambdas: &[Func]) {
             func,
             args,
             borrows,
+            proved,
         } = &inst.op
         else {
             continue;
@@ -561,6 +562,12 @@ fn check_calls(ws: &Workspace, f: &Func, lambdas: &[Func]) {
         let Ok(callee) = ws.typed(*func) else {
             continue;
         };
+        assert!(
+            !proved || matches!(callee.blocks[0].end, super::End::Entry { .. }),
+            "the typed form of `{}` has a proved call of `{}`, whose form has no side for one",
+            f.name,
+            callee.name
+        );
         let given: Vec<_> = args.iter().map(|&a| f.kind(a)).collect();
         let taken: Vec<_> = callee.params.iter().map(|&p| callee.kind(p)).collect();
         let result = inst.dst.map(|d| f.kind(d));

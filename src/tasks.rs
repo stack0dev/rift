@@ -1315,7 +1315,15 @@ pub struct Run<'h> {
     /// limit. Each counts in `running` as `SOCKET` too. A task counts here from before it
     /// counts there until after it was resumed.
     timed: AtomicU64,
+    /// In a run that audits proofs (plan 097): answers with a report when a run-time
+    /// error started at a site the engine proved (`stops::audit::judge`).
+    judge: Option<Judge<'h>>,
+    /// The first such report. The run panics with it when it ends (`vm::end_run`).
+    defect: Mutex<Option<String>>,
 }
+
+/// What judges each run-time error of a run that audits proofs.
+pub type Judge<'h> = Box<dyn Fn(&Trap) -> Option<String> + Send + Sync + 'h>;
 
 /// What one change of `Run::timed` adds to its high half, which counts the changes.
 const TIMED_CHANGE: u64 = 1 << 32;
@@ -1401,7 +1409,36 @@ impl<'h> Run<'h> {
             trace_ended: AtomicBool::new(false),
             stranded: AtomicBool::new(false),
             timed: AtomicU64::new(0),
+            judge: None,
+            defect: Mutex::new(None),
         }
+    }
+
+    /// The run with `judge` for the run-time errors of its tasks: a run that audits
+    /// proofs.
+    pub fn judged_by(mut self, judge: Judge<'h>) -> Run<'h> {
+        self.judge = Some(judge);
+        self
+    }
+
+    /// In a run that audits proofs: judges `trap`, the run-time error that ended a task
+    /// or the entry. A stop at a proved site is written to stderr now, since the task
+    /// may be one nobody waits for and the run may go on for long, and kept for the
+    /// end of the run.
+    pub fn audit(&self, trap: &Trap) {
+        let Some(report) = self.judge.as_ref().and_then(|judge| judge(trap)) else {
+            return;
+        };
+        let mut defect = lock(&self.defect);
+        if defect.is_none() {
+            eprintln!("rift: {report}");
+            *defect = Some(report);
+        }
+    }
+
+    /// The first report of `audit`, if any.
+    pub fn take_defect(&self) -> Option<String> {
+        lock(&self.defect).take()
     }
 
     /// A task starts to wait with a timer set (`timed`).
@@ -2621,6 +2658,9 @@ impl<'h> Run<'h> {
     /// On one thread no task blocks, and until a task waited (`switched`) no stack run
     /// waits, so it only sets the outcome, with plain stores (`Task::finish_alone`).
     pub fn finish(&self, task: &Task, outcome: Outcome, at: usize) {
+        if let Outcome::Failed(trap) = &outcome {
+            self.audit(trap);
+        }
         if self.observes {
             self.host(|h| {
                 h.observe(

@@ -145,11 +145,11 @@ b1:
   return v0
 b2:
   v3 = const 1                  ; 5:18
-  v4 = sub.I64 v0, v3           ; 5:14
+  v4 = sub.I64 v0, v3 proved    ; 5:14
   step                          ; 5:10
   v5 = call t.fib(v4)           ; 5:10
   v6 = const 2                  ; 5:31
-  v7 = sub.I64 v0, v6           ; 5:27
+  v7 = sub.I64 v0, v6 proved    ; 5:27
   step                          ; 5:23
   v8 = call t.fib(v7)           ; 5:23
   v9 = add.I64 v5, v8           ; 5:10
@@ -173,19 +173,19 @@ b1(v3: I64, v4: I64):
   branch v5, b2(), b5()
 b2:
   v6 = const 3                  ; 5:12
-  v7 = rem.I64 v4, v6           ; 5:8
+  v7 = rem.I64 v4, v6 proved    ; 5:8
   v8 = const 0                  ; 5:17
   v9 = eq.I64 v7, v8            ; 5:8
   branch v9, b3(), b4()
 b3:
   v10 = const 1                 ; 6:15
-  v11 = add.I64 v4, v10         ; 6:11
+  v11 = add.I64 v4, v10 proved  ; 6:11
   step                          ; 7:7
   jump b1(v3, v11)
 b4:
   v12 = add.I64 v3, v4          ; 9:13
   v13 = const 1                 ; 10:13
-  v14 = add.I64 v4, v13         ; 10:9
+  v14 = add.I64 v4, v13 proved  ; 10:9
   step                          ; 4:9
   jump b1(v12, v14)
 b5:

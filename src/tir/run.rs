@@ -292,6 +292,9 @@ struct CallSite {
     /// The call enters a graph of number functions from a function whose graph holds
     /// owned values: machine code can run it.
     enters_numbers: bool,
+    /// The call's `requires` sites are proved (`Op::Call::proved`): it starts the
+    /// callee at `Code::proved_start`.
+    proved: bool,
 }
 
 /// A `spawn` (`Op::Spawn`): the callee's index in `Program::codes` and its symbol, the
@@ -368,6 +371,38 @@ enum Ins {
         a: u32,
     },
     IntBit {
+        kind: IntKind,
+        op: BitOp,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    /// `IntArith` of any kind whose every check is proved (plan 097): no stop.
+    ArithProved {
+        kind: IntKind,
+        op: Arith,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    /// A division or a remainder with one of its two checks proved: the divisor is not
+    /// zero (`zero`), or else the quotient fits.
+    DivPartly {
+        kind: IntKind,
+        op: Arith,
+        zero: bool,
+        d: u32,
+        a: u32,
+        b: u32,
+    },
+    /// `IntNeg` at a proved site.
+    NegProved {
+        kind: IntKind,
+        d: u32,
+        a: u32,
+    },
+    /// A shift whose count is proved.
+    ShiftProved {
         kind: IntKind,
         op: BitOp,
         d: u32,
@@ -684,6 +719,14 @@ struct Code {
     updates: Vec<(Vec<UpdateValue>, Box<[u16]>)>,
     /// The messages of `Check` and `Stop`.
     messages: Vec<Box<str>>,
+    /// Where a proved call starts the function (`End::Entry`): the first instruction
+    /// of the side without `requires` checks. 0 for a function without such an end,
+    /// which no proved call names.
+    proved_start: u32,
+    /// In a run that audits proofs: each instruction whose site is proved, in order,
+    /// with the kinds it is flagged for (`stops::audit::mask`). Its check is kept, and
+    /// a stop there of a flagged kind is a defect of Rift (`flagged_stop`).
+    flagged: Vec<(u32, u16)>,
 }
 
 impl Code {
@@ -711,6 +754,8 @@ impl Code {
             lists: Vec::new(),
             updates: Vec::new(),
             messages: Vec::new(),
+            proved_start: 0,
+            flagged: Vec::new(),
         }
     }
 }
@@ -1298,7 +1343,12 @@ fn translate<'f>(
         lists: Vec::new(),
         updates: Vec::new(),
         messages: Vec::new(),
+        proved_start: 0,
+        flagged: Vec::new(),
     };
+    // A run that audits proofs keeps the check of every flagged instruction and notes
+    // the instruction (plan 097); any other run leaves the check out.
+    let audit = ws.audits_proofs();
     // Each parameter the function borrows is a view of the place its caller gave.
     for (j, p) in func.borrowed_params().enumerate() {
         let view = owned_of(p) & !VIEW;
@@ -1357,6 +1407,10 @@ fn translate<'f>(
             }
             let span = inst.span;
             let d = || inst.dst.expect("the instruction has a result");
+            let kinds = crate::stops::audit::flags(&inst.op);
+            if audit && kinds != 0 {
+                code.flagged.push((code.ins.len() as u32, kinds));
+            }
             let ins = match &inst.op {
                 Op::Const(c) => {
                     code.template[word_of(d()) as usize] = match *c {
@@ -1368,29 +1422,79 @@ fn translate<'f>(
                     continue;
                 }
                 Op::IntArith {
+                    kind,
+                    op,
+                    a,
+                    b,
+                    proved,
+                } if !audit && proved.all(*kind, *op) => Ins::ArithProved {
+                    kind: *kind,
+                    op: *op,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::IntArith {
+                    kind,
+                    op: op @ (Arith::Div | Arith::Rem),
+                    a,
+                    b,
+                    proved,
+                } if !audit && proved.any() => Ins::DivPartly {
+                    kind: *kind,
+                    op: *op,
+                    zero: proved.zero,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::IntArith {
                     kind: IntKind::I64,
                     op,
                     a,
                     b,
+                    ..
                 } => Ins::I64Arith {
                     op: *op,
                     d: word_of(d()),
                     a: word_of(*a),
                     b: word_of(*b),
                 },
-                Op::IntArith { kind, op, a, b } => Ins::IntArith {
+                Op::IntArith { kind, op, a, b, .. } => Ins::IntArith {
                     kind: *kind,
                     op: *op,
                     d: word_of(d()),
                     a: word_of(*a),
                     b: word_of(*b),
                 },
-                Op::IntNeg { kind, a } => Ins::IntNeg {
+                Op::IntNeg {
+                    kind,
+                    a,
+                    proved: true,
+                } if !audit => Ins::NegProved {
                     kind: *kind,
                     d: word_of(d()),
                     a: word_of(*a),
                 },
-                Op::IntBit { kind, op, a, b } => Ins::IntBit {
+                Op::IntNeg { kind, a, .. } => Ins::IntNeg {
+                    kind: *kind,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                },
+                Op::IntBit {
+                    kind,
+                    op,
+                    a,
+                    b,
+                    proved: true,
+                } if !audit => Ins::ShiftProved {
+                    kind: *kind,
+                    op: *op,
+                    d: word_of(d()),
+                    a: word_of(*a),
+                    b: word_of(*b),
+                },
+                Op::IntBit { kind, op, a, b, .. } => Ins::IntBit {
                     kind: *kind,
                     op: *op,
                     d: word_of(d()),
@@ -1432,7 +1536,18 @@ fn translate<'f>(
                 Op::Step => Ins::Step,
                 Op::Enter => Ins::Enter,
                 Op::Leave => Ins::Leave,
-                Op::Check { cond, message } => {
+                Op::Check {
+                    cond,
+                    message,
+                    proved,
+                } => {
+                    // `prove::drop_checks` removed every proved check of a form that
+                    // is not audited.
+                    assert!(
+                        audit || !proved,
+                        "a proved check in `{}`, which is not audited",
+                        func.name
+                    );
                     code.messages.push(message.clone());
                     Ins::Check {
                         cond: word_of(*cond),
@@ -1443,6 +1558,7 @@ fn translate<'f>(
                     func: callee,
                     args,
                     borrows,
+                    proved,
                 } => {
                     code.calls.push(CallSite {
                         callee: index[callee],
@@ -1450,6 +1566,7 @@ fn translate<'f>(
                         lent: *borrows,
                         dst: places[d().0 as usize],
                         enters_numbers: enters[callee],
+                        proved: *proved,
                     });
                     Ins::Call(code.calls.len() as u32 - 1)
                 }
@@ -1467,6 +1584,7 @@ fn translate<'f>(
                         lent: *borrows,
                         dst: places[d().0 as usize],
                         enters_numbers: false,
+                        proved: false,
                     });
                     Ins::Call(code.calls.len() as u32 - 1)
                 }
@@ -1744,6 +1862,22 @@ fn translate<'f>(
                 }
             }
             End::Return(v) => Ins::Return(places[v.0 as usize]),
+            // Every way into the function but a proved call starts at instruction 0
+            // and goes on at the side with the checks. The proved side is made after
+            // the blocks.
+            End::Entry { checked, proved } => {
+                assert!(
+                    checked.args.is_empty() && proved.args.is_empty(),
+                    "an entry end passes no argument"
+                );
+                Ins::Jump {
+                    to: checked.block.0,
+                    moves: 0,
+                    len: 0,
+                    step: false,
+                    parallel: false,
+                }
+            }
             End::Jump(t) => {
                 let (moves, len, parallel) = moves_of(&mut code, t);
                 Ins::Jump {
@@ -1805,6 +1939,26 @@ fn translate<'f>(
         });
         code.spans.push(span);
         // A jump of a stub stops nothing.
+        code.inlined.push(0);
+    }
+    // Where a proved call starts: the drops of the first block again, then the side
+    // without checks (`verify` holds that the first block has nothing else).
+    if let Some(End::Entry { proved, .. }) = func.blocks.first().map(|b| &b.end) {
+        code.proved_start = code.ins.len() as u32;
+        for i in 0..func.blocks[0].insts.len() {
+            let at = starts[0] as usize + i;
+            code.ins.push(code.ins[at]);
+            code.spans.push(code.spans[at]);
+            code.inlined.push(0);
+        }
+        code.ins.push(Ins::Jump {
+            to: proved.block.0,
+            moves: 0,
+            len: 0,
+            step: false,
+            parallel: false,
+        });
+        code.spans.push(Span::default());
         code.inlined.push(0);
     }
     let at = |t: u32| {
@@ -2060,6 +2214,18 @@ fn run<'w>(
     }
 }
 
+/// In a run that audits proofs: the instruction before `pc` of `code` stopped with
+/// `message`. Panics when the instruction's site is proved and the error is of a kind
+/// its flags name (`stops::audit::flagged_stop`).
+#[cold]
+#[inline(never)]
+fn flagged_stop(ws: &Workspace, code: &Code, pc: usize, message: &str) {
+    let at = (pc - 1) as u32;
+    if let Some(&(_, kinds)) = code.flagged.iter().find(|(i, _)| *i == at) {
+        crate::stops::audit::flagged_stop(ws, code.symbol, code.spans[pc - 1], kinds, message);
+    }
+}
+
 /// A run-time error of the interpreter, before its call stack is known: the code and the
 /// instruction after the one that failed, and its message, or the error of machine code
 /// called there or of a task at a `wait`.
@@ -2097,7 +2263,13 @@ fn run_until_error<'w>(
     }
     // The error at the instruction before `pc`.
     macro_rules! stop {
-        ($message:expr) => {{ fail!($message, None) }};
+        ($message:expr) => {{
+            let message: String = $message;
+            if !code.flagged.is_empty() {
+                flagged_stop(env.ws, code, pc, &message);
+            }
+            fail!(message, None)
+        }};
     }
     macro_rules! check {
         ($e:expr) => {
@@ -2166,6 +2338,38 @@ fn run_until_error<'w>(
             Ins::IntBit { kind, op, d, a, b } => {
                 let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
                 w[d as usize] = check!(vm::int_bit(op, kind, x, y)) as u64;
+            }
+            Ins::ArithProved { kind, op, d, a, b } => {
+                let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
+                w[d as usize] = vm::int_arith_proved(op, kind, x, y) as u64;
+            }
+            Ins::DivPartly {
+                kind,
+                op,
+                zero,
+                d,
+                a,
+                b,
+            } => {
+                let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
+                // The check that is left can fail only for a divisor that is not zero
+                // when the divisor's check is the proved one, and only for a divisor of
+                // zero when the quotient's is.
+                let r = if (y == 0) == zero {
+                    vm::int_arith_proved(op, kind, x, y)
+                } else if kind == IntKind::I64 {
+                    check!(vm::i64_arith(op, x, y))
+                } else {
+                    check!(vm::int_arith(op, num(kind), x, y))
+                };
+                w[d as usize] = r as u64;
+            }
+            Ins::NegProved { kind, d, a } => {
+                w[d as usize] = vm::int_neg_proved(kind, w[a as usize] as i64) as u64;
+            }
+            Ins::ShiftProved { kind, op, d, a, b } => {
+                let (x, y) = (w[a as usize] as i64, w[b as usize] as i64);
+                w[d as usize] = vm::int_shift_proved(op, kind, x, y) as u64;
             }
             Ins::IntNot { kind, d, a } => {
                 w[d as usize] = vm::int_not(kind, w[a as usize] as i64) as u64;
@@ -2305,7 +2509,12 @@ fn run_until_error<'w>(
                     lent: lb,
                     top,
                 });
-                (ci, wb, ob, lb, pc) = (site.callee, nwb, nob, nlb, 0);
+                let start = if site.proved {
+                    callee.proved_start as usize
+                } else {
+                    0
+                };
+                (ci, wb, ob, lb, pc) = (site.callee, nwb, nob, nlb, start);
                 code = callee;
             }
             Ins::Return(place) => {
