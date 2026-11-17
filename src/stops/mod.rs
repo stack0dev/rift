@@ -192,9 +192,72 @@ pub struct Analysis {
     pub gave_up: bool,
 }
 
-/// `analyse`, with whether the engine gave up.
+/// `analyse`, with whether the engine gave up. The engine follows the definition by
+/// recursion, and since plan 097 it runs wherever a typed form is first made, which
+/// can be a thread with a small stack. So a definition that is nested deeply
+/// (`is_deep`) is decided on a thread of its own with the stack of a checker thread.
 pub fn analyse_whole(ws: &Workspace, id: SymbolId) -> Option<Analysis> {
-    engine::run(ws, id)
+    if !is_deep(ws, id) {
+        return engine::run(ws, id);
+    }
+    #[cfg(test)]
+    let wrong = MUTANT.with(|m| m.get());
+    std::thread::scope(|s| {
+        let decide = move || {
+            #[cfg(test)]
+            MUTANT.with(|m| m.set(wrong));
+            engine::run(ws, id)
+        };
+        std::thread::Builder::new()
+            .stack_size(crate::par::STACK_BYTES)
+            .spawn_scoped(s, decide)
+            .expect("cannot start a thread for the engine")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// The most levels of expressions, one inside another, and of braces that the engine
+/// follows on the stack it was called on. In a debug build it used about 2 MB for a
+/// chain of 199 additions, and a test's thread has 2 MB.
+const DEEP: usize = 48;
+
+/// Whether definition `id` has expressions or blocks nested more than `DEEP` levels:
+/// the parser allows 500 and 200.
+fn is_deep(ws: &Workspace, id: SymbolId) -> bool {
+    use crate::ast::DefKind;
+    let Some(e) = ws.defs.get(id as usize).and_then(Option::as_ref) else {
+        return false;
+    };
+    let Some(DefKind::Function(f) | DefKind::Law(f)) = e.parsed.as_ref().map(|d| &d.kind) else {
+        return false;
+    };
+    let mut braces = 0usize;
+    for b in e.text.bytes() {
+        match b {
+            b'{' => braces += 1,
+            b'}' => braces = braces.saturating_sub(1),
+            _ => {}
+        }
+        if braces > DEEP {
+            return true;
+        }
+    }
+    // The spans in the order a walk of the tree meets them: an expression before the
+    // ones inside it. The ones still open are the levels above the next.
+    let mut spans: Vec<Span> = f.exprs.iter().map(|x| x.span).collect();
+    spans.sort_unstable_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+    let mut open: Vec<u32> = Vec::new();
+    for s in spans {
+        while open.last().is_some_and(|&end| end <= s.start) {
+            open.pop();
+        }
+        open.push(s.end);
+        if open.len() > DEEP {
+            return true;
+        }
+    }
+    false
 }
 
 /// How many sites of each verdict.

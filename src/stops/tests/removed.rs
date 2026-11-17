@@ -746,6 +746,30 @@ fn a_definition_whose_analysis_gave_up_gets_no_flag() {
 }
 
 #[test]
+fn a_deep_definition_is_decided_on_a_stack_of_its_own() {
+    // The engine follows a definition by recursion, and a run decides the sites of a
+    // definition on the thread that first makes its form. A chain of 199 additions
+    // took the 2 MB of a test's thread in a debug build.
+    let sum: String = (0..199).map(|k| format!(" + (n % 7 - {k})")).collect();
+    let src = format!(
+        "module t\nfunction f(n: I64) -> I64 {{\nreturn n % 7{sum}\n}}\nfunction main() -> Unit\neffects {{ io }}\n{{\nprint(text_of_int(f(3)))\n}}\n"
+    );
+    let ws = build(&src);
+    let small = std::thread::Builder::new().stack_size(1 << 20);
+    std::thread::scope(|s| {
+        let run = || {
+            assert!(
+                lines(&form(&ws, "f"), "add.I64")
+                    .iter()
+                    .all(|l| l.contains(" proved"))
+            );
+            assert!(agree(&ws, "main", 10_000).result.is_ok());
+        };
+        small.spawn_scoped(s, run).unwrap().join().unwrap();
+    });
+}
+
+#[test]
 fn a_proved_call_from_a_later_batch_of_machine_code_enters_past_the_checks() {
     let src = r#"module t
 function g(x: I64) -> I64
