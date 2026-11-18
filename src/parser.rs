@@ -132,6 +132,22 @@ pub fn parse_def(text: &str) -> ParsedDef {
     }
 }
 
+/// Where each time arm of a `select` starts in `text`, one definition: the offset of the
+/// `after` of each `after MS => ...`, in written order. Empty when the text does not
+/// parse. For the formatter, which writes a space after that word and after no other
+/// name before a bracket.
+pub fn time_arms(text: &str) -> Vec<u32> {
+    let (toks, lex_diags) = lex(text);
+    if !lex_diags.is_empty() {
+        return Vec::new();
+    }
+    let mut p = P::new(text, toks);
+    match p.def() {
+        Ok(_) => p.time_arms,
+        Err(_) => Vec::new(),
+    }
+}
+
 type PResult<T> = Result<T, Diag>;
 
 struct P<'a> {
@@ -148,6 +164,8 @@ struct P<'a> {
     heights: Vec<u16>,
     /// Whether each expression was written in parentheses, indexed like `exprs`.
     grouped: Vec<bool>,
+    /// Where each time arm of a `select` starts: the `after` of `after MS => ...`.
+    time_arms: Vec<u32>,
 }
 
 /// Deeper nesting is rejected, so checking and running stay within stack limits.
@@ -200,6 +218,7 @@ impl<'a> P<'a> {
             depth: 0,
             heights: Vec::new(),
             grouped: Vec::new(),
+            time_arms: Vec::new(),
         }
     }
 
@@ -1586,9 +1605,11 @@ impl<'a> P<'a> {
                 self.bump();
                 (SelectOn::Otherwise, head.span)
             // `after` as the first word of a head is the time arm, whatever its
-            // expression starts with: `after (limit)`, `after (a + b) * 2`. No arm is a
-            // call of a function named `after`: an arm's call is one of three functions.
-            } else if word == "after" && !alone {
+            // expression starts with: `after (limit)`, `after (a + b) * 2`, and
+            // `after as`, the time in a name `as`. No arm is a call of a function named
+            // `after`: an arm's call is one of three functions.
+            } else if word == "after" && self.peek_at(1) != Tok::FatArrow {
+                self.time_arms.push(head.span.start);
                 self.bump();
                 let ms = self.expr(false)?;
                 (SelectOn::After(ms), self.span_of(ms))

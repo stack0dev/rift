@@ -2161,13 +2161,12 @@ effects { io, clock }
     );
     assert_eq!(output(&src), "first\nsecond\n42\n2\n");
     // The formatter keeps the time arm apart from a call.
-    let laid_out = src.trim_end();
-    assert_eq!(rift::format::format_chunk(laid_out), laid_out);
-    let tight = laid_out
+    assert_eq!(rift::format::format_file(&src), src);
+    let tight = src
         .replace("after (5)", "after(5)")
         .replace("after (a + b)", "after(a+b)");
-    assert_ne!(tight, laid_out);
-    assert_eq!(rift::format::format_chunk(&tight), laid_out);
+    assert_ne!(tight, src);
+    assert_eq!(rift::format::format_file(&tight), src);
 }
 
 /// Eight tasks wait in a select on `a` (`#1`). `main` sends a value for each, which
@@ -2475,11 +2474,19 @@ effects { io }
 }
 ",
     );
-    let ws = workspace(&[("t.rift", &src)]);
+    replays_everywhere(&src);
+}
+
+/// Records `main` of `src` in every mode on 1 and on 8 threads, and replays each
+/// recording in every mode on 1 and on 8 threads: every replay prints what the recorded
+/// run printed. The runs on one thread print the same in every mode.
+fn replays_everywhere(src: &str) {
+    let ws = workspace(&[("t.rift", src)]);
     let mut on_one: Option<String> = None;
     for mode in MODES {
         for recorded_on in [1, 8] {
-            let (out, error, trace, _) = record(&ws, mode, recorded_on);
+            let (out, error, trace, _) =
+                common::bounded("a recording", || record(&ws, mode, recorded_on));
             assert_eq!(error, None, "{mode:?} on {recorded_on}: {out}");
             // One thread takes the arms in one order, in every mode.
             if recorded_on == 1 {
@@ -2490,7 +2497,8 @@ effects { io }
             }
             for replayed_in in MODES {
                 for tasks in [1, 8] {
-                    let got = replay_on(&ws, replayed_in, tasks, &trace);
+                    let got =
+                        common::bounded("a replay", || replay_on(&ws, replayed_in, tasks, &trace));
                     let what = format!(
                         "recorded in {mode:?} on {recorded_on}, replayed in {replayed_in:?} on {tasks}"
                     );
@@ -2969,4 +2977,186 @@ law a_return_in_an_arm_is_a_return_of_the_law(x: I64)
         assert_eq!(field(v, "verdict"), "tried", "{text}");
         assert_eq!(field(v, "run"), "passed", "{text}");
     }
+}
+
+/// A task that gave the others a turn while another task that did so is aside: `main`
+/// waits for `echo`, spawns `idle`, and wakes `echo`, which is ready when `main` gives
+/// its turn and gives one itself before `main` goes on.
+const TWO_TURNS: &str =
+    "function echo(ready: Channel<I64>, x: Channel<I64>, y: Channel<I64>) -> I64 {
+  send<I64>(ready, 1)
+  const _ = receive<I64>(x)
+  select {
+    receive<I64>(y) as _ => {}
+    otherwise => {}
+  }
+  return 1
+}
+
+function idle() -> I64 {
+  return 0
+}
+
+function main() -> Unit
+effects { io }
+{
+  const ready = channel<I64>(1)
+  const x = channel<I64>(1)
+  const y = channel<I64>(1)
+  const z = channel<I64>(1)
+  const b = spawn echo(ready, x, y)
+  const _ = receive<I64>(ready)
+  const w = spawn idle()
+  send<I64>(x, 1)
+  select {
+    receive<I64>(z) as _ => {}
+    otherwise => {}
+  }
+  print(text_of_int(wait<I64>(b) + wait<I64>(w)))
+}
+";
+
+/// Two tasks that only poll: `main` until `x` has a value, `poll` five times on a
+/// channel that never has one, and then it sends on `x`.
+const TWO_POLL: &str = "function poll(never: Channel<I64>, out: Channel<I64>, n: I64) -> I64 {
+  var k = 0
+  while k < n {
+    select {
+      receive<I64>(never) as _ => {}
+      otherwise => {}
+    }
+    k = k + 1
+  }
+  send<I64>(out, 1)
+  return k
+}
+
+function main() -> Unit
+effects { io }
+{
+  const x = channel<I64>(1)
+  const never = channel<I64>(1)
+  const b = spawn poll(never, x, 5)
+  var going = true
+  while going {
+    select {
+      receive<I64>(x) as _ => {
+        going = false
+      }
+      otherwise => {}
+    }
+  }
+  print(text_of_int(wait<I64>(b)))
+}
+";
+
+/// Three tasks that only poll, in a chain: `first` polls five times and sends on `y`,
+/// `pass` polls `y` until it has a value and sends on `x`, and `main` polls `x`.
+const THREE_POLL: &str = "function first(never: Channel<I64>, out: Channel<I64>, n: I64) -> I64 {
+  var k = 0
+  while k < n {
+    select {
+      receive<I64>(never) as _ => {}
+      otherwise => {}
+    }
+    k = k + 1
+  }
+  send<I64>(out, 1)
+  return k
+}
+
+function pass(from: Channel<I64>, out: Channel<I64>) -> I64 {
+  var going = true
+  while going {
+    select {
+      receive<I64>(from) as _ => {
+        going = false
+      }
+      otherwise => {}
+    }
+  }
+  send<I64>(out, 1)
+  return 10
+}
+
+function main() -> Unit
+effects { io }
+{
+  const x = channel<I64>(1)
+  const y = channel<I64>(1)
+  const never = channel<I64>(1)
+  const b = spawn pass(y, x)
+  const c = spawn first(never, y, 5)
+  var going = true
+  while going {
+    select {
+      receive<I64>(x) as _ => {
+        going = false
+      }
+      otherwise => {}
+    }
+  }
+  print(text_of_int(wait<I64>(b) + wait<I64>(c)))
+}
+";
+
+#[test]
+fn tasks_that_all_poll_with_otherwise_each_go_on_and_none_is_left_aside() {
+    let _s = serial();
+    under_load(TWO_TURNS, 10, |out, _| out == "1\n");
+    under_load(TWO_POLL, 10, |out, _| out == "5\n");
+    under_load(THREE_POLL, 10, |out, _| out == "15\n");
+    every_stack_unmapped("tasks that all poll with otherwise");
+}
+
+#[test]
+fn recordings_of_tasks_that_all_poll_replay_on_one_and_on_eight_threads() {
+    let _s = serial();
+    for src in [TWO_TURNS, TWO_POLL, THREE_POLL] {
+        replays_everywhere(&program(src));
+    }
+}
+
+#[test]
+fn a_name_as_is_the_time_of_an_after_arm_and_a_call_of_after_keeps_its_layout() {
+    let _s = serial();
+    // `as` is a name anywhere but after the head of an arm: here it is the time.
+    let src = program(
+        "function after(x: I64) -> I64 {
+  return x + 1
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const c = channel<I64>(1)
+  const as = 5
+  select {
+    receive<I64>(c) as _ => print(\"value\")
+    after as => print(\"timed out\")
+  }
+  const n = select {
+    receive<I64>(c) as _ => 0
+    otherwise => {
+      after(1)
+    }
+  }
+  const m = select {
+    receive<I64>(c) as _ => 0
+    after (as) => after(2)
+  }
+  print(text_of_int(n + m))
+}
+",
+    );
+    assert_eq!(output(&src), "timed out\n5\n");
+    // The formatter writes a space after the `after` of a time arm, which the parser
+    // names, and none after the name of a function that a line starts with.
+    assert_eq!(rift::format::format_file(&src), src);
+    let tight = src.replace("after (as)", "after(as)");
+    assert_ne!(tight, src);
+    assert_eq!(rift::format::format_file(&tight), src);
+    let apart = src.replace("      after(1)", "      after (1)");
+    assert_ne!(apart, src);
+    assert_eq!(rift::format::format_file(&apart), src);
 }

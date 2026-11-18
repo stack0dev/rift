@@ -553,9 +553,40 @@ struct Pool {
     spares: Vec<RunPtr>,
     /// The run is over: the threads of the pool leave.
     closed: bool,
-    /// On one thread: the stack run of a task that gave the others a turn (`Wait::Turn`),
-    /// until the thread looks for a job (`next_work`). It counts in `running` meanwhile.
-    turn: Option<RunPtr>,
+    /// On one thread: the stack runs of the tasks that gave the others a turn
+    /// (`Wait::Turn`), until the thread finds no stack run ready (`Run::end_turn`).
+    aside: Aside,
+}
+
+/// The stack runs kept aside while the others have a turn (`Wait::Turn`), oldest first.
+/// Each counts in `Run::running` while it is here, so one that left this list without
+/// going on a queue would keep the run from its end for good: a stack run is only added
+/// (`push`), and all are taken at once by the one function that puts them on a queue
+/// (`Run::end_turn`). No slot is written over.
+#[derive(Default)]
+struct Aside(Vec<RunPtr>);
+
+impl Aside {
+    /// Adds `run` behind the ones already aside: how many are aside now.
+    fn push(&mut self, run: RunPtr) -> usize {
+        self.0.push(run);
+        self.0.len()
+    }
+
+    /// Every stack run aside, oldest first, for the caller to put on a queue.
+    #[must_use = "each stack run aside counts in `running` until it is on a queue"]
+    fn take(&mut self) -> Vec<RunPtr> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        debug_assert!(
+            self.0.is_empty() || std::thread::panicking(),
+            "a stack run that gave a turn was left aside"
+        );
+    }
 }
 
 /// The stack runs ready to resume on one thread of the pool (`Run::queues`), first in
@@ -700,9 +731,10 @@ enum Wait {
     Yield,
     /// Nothing, on a run with one thread: the task is about to take the `otherwise` of a
     /// `select`, or an `after` whose time is over, while other tasks wait for the thread
-    /// (`Here::gives_a_turn`). Its stack run is kept aside (`Pool::turn`) while every
-    /// stack run that is ready runs, and goes on the queue when the thread looks for a
-    /// job: behind the job it takes then, which so starts before the task goes on.
+    /// (`Here::gives_a_turn`). Its stack run is kept aside (`Pool::aside`) while every
+    /// stack run that is ready runs, some of which may go aside behind it, and goes on
+    /// the queue when the thread finds none ready (`Run::end_turn`): behind the job the
+    /// thread takes then, which so starts before the task goes on.
     Turn,
     /// The first of the arms of a `select` to be able to go on, or its time: the stack
     /// run is in no list itself, and a node of `sel` stands for it in the list of each
@@ -1699,6 +1731,9 @@ pub struct Run<'h> {
     judge: Option<Judge<'h>>,
     /// The first such report. The run panics with it when it ends (`vm::end_run`).
     defect: Mutex<Option<String>>,
+    /// How many stack runs are aside (`Pool::aside`), for a thread that looks for work
+    /// and for a task that asks whether another can run (`Here::gives_a_turn`).
+    aside: AtomicUsize,
     /// The carriers whose job no thread took yet (`carry`), each with the task its job
     /// finishes. A pair leaves when a thread takes the carrier's job (`finishes`), and
     /// all leave when a stop drops the jobs on the queue (`next_work`).
@@ -1764,8 +1799,9 @@ impl<'h> Run<'h> {
                 live: Vec::new(),
                 spares: Vec::new(),
                 closed: false,
-                turn: None,
+                aside: Aside::default(),
             }),
+            aside: AtomicUsize::new(0),
             queues: (0..tasks).map(|_| Ready::new()).collect(),
             running: AtomicUsize::new(0),
             idle: AtomicUsize::new(0),
@@ -2197,7 +2233,7 @@ impl<'h> Run<'h> {
                 Some(Wait::Yield) => {
                     unreachable!("a stack run that gave up its thread is on a queue")
                 }
-                // It counts in `running` until it is on a queue (`next_work`).
+                // It counts in `running` until it is on a queue (`end_turn`).
                 Some(Wait::Turn) => {
                     unreachable!("a stack run that gave a turn lives when the run settled")
                 }
@@ -2260,6 +2296,15 @@ impl<'h> Run<'h> {
             if let Some(run) = self.take_ready(me) {
                 return Some(Work::Resume(run));
             }
+            // Every stack run that was ready ran: the tasks that gave them a turn go on,
+            // behind one job when one is queued. Before this thread spins or sleeps:
+            // they count in `running`, and nothing else would put them on a queue.
+            if self.aside.load(Ordering::Relaxed) != 0 {
+                match self.end_turn(me, until_done) {
+                    Some(job) => return Some(job),
+                    None => continue,
+                }
+            }
             // With no job queued and a thread that runs work, the pool's lock has nothing
             // for this thread yet: it looks for work without it first.
             let quiet = self.jobs_len.load(Ordering::Relaxed) == 0
@@ -2285,14 +2330,6 @@ impl<'h> Run<'h> {
                 true => p.jobs.pop_front(),
                 false => p.jobs.pop_back(),
             };
-            // A task that gave the others a turn (`Wait::Turn`) goes on behind the job
-            // taken here, or at once when there is none. It counts in `running` already.
-            if let Some(run) = p.turn.take() {
-                self.queues[me].push(run);
-                if job.is_none() {
-                    continue;
-                }
-            }
             if let Some(task) = job {
                 self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
                 self.running.fetch_add(1, Ordering::AcqRel);
@@ -2356,6 +2393,30 @@ impl<'h> Run<'h> {
             }
             self.idle.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    /// The turn the tasks aside gave is over (`Wait::Turn`, `Pool::aside`): no stack run
+    /// is ready on thread `me`. Puts every one of them on its queue, oldest first, where
+    /// the count each holds in `running` is the queue's, and takes a job when one is
+    /// queued and the run is not stopping: the job is the thread's next work, so it
+    /// starts before the tasks that gave the turn go on. Out of line, for `next_work`.
+    #[cold]
+    #[inline(never)]
+    fn end_turn(&self, me: usize, until_done: bool) -> Option<Work> {
+        let mut p = lock(&self.pool);
+        let job = match (self.stopping(), until_done) {
+            (true, _) => None,
+            (false, true) => p.jobs.pop_front(),
+            (false, false) => p.jobs.pop_back(),
+        };
+        for run in p.aside.take() {
+            self.queues[me].push(run);
+        }
+        self.aside.store(0, Ordering::Release);
+        let task = job?;
+        self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
+        self.running.fetch_add(1, Ordering::AcqRel);
+        Some(Work::Job(task))
     }
 
     /// Writes the host's buffered output, before a thread of the run sleeps while slow
@@ -2646,12 +2707,14 @@ impl<'h> Run<'h> {
             }
             // It only gave up its thread: to the end of the queue.
             Wait::Yield => false,
-            // Aside until this thread looks for a job, and counted as on a queue from
-            // now on, while this thread still counts as running: the run does not
-            // settle meanwhile.
+            // Aside until this thread finds no stack run ready (`end_turn`), behind the
+            // ones aside already, and counted as on a queue from now on, while this
+            // thread still counts as running: the run does not settle meanwhile.
             Wait::Turn => {
                 self.running.fetch_add(1, Ordering::AcqRel);
-                lock(&self.pool).turn = Some(run);
+                let mut p = lock(&self.pool);
+                let aside = p.aside.push(run);
+                self.aside.store(aside, Ordering::Release);
                 return;
             }
             // Woken only when the run settles while stopping (`wake_live`).
@@ -4888,8 +4951,9 @@ impl Here<'_, '_> {
 
     /// Whether this task, about to take the last arm of a `select` without having
     /// waited, gives the other tasks a turn first (`Wait::Turn`): on a run with one
-    /// thread, when a job is queued or a stack run is ready. On more threads another
-    /// thread runs them.
+    /// thread, when a job is queued, a stack run is ready, or a task that gave a turn
+    /// itself is aside (it goes on only when this thread looks for work). On more
+    /// threads another thread runs them.
     fn gives_a_turn(&self) -> bool {
         if self.run.tasks != 1 || self.leave.is_none() {
             return false;
@@ -4897,7 +4961,11 @@ impl Here<'_, '_> {
         // The newest job this task spawned is not on a queue yet (`next`).
         let queued = match self.run.alone() {
             true => !self.queue.is_empty(),
-            false => self.run.jobs_len.load(Ordering::Relaxed) > 0 || self.run.any_ready(),
+            false => {
+                self.run.jobs_len.load(Ordering::Relaxed) > 0
+                    || self.run.any_ready()
+                    || self.run.aside.load(Ordering::Relaxed) > 0
+            }
         };
         self.next.is_some() || queued
     }
