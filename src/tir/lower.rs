@@ -126,9 +126,10 @@ pub fn finish(ws: &Workspace, id: SymbolId, mut func: Func) -> Func {
     for l in &mut func.lambdas {
         give_calls(ws, id, l, &lambdas);
     }
-    complete(&mut func);
+    let audited = ws.audits_proofs();
+    complete(&mut func, audited);
     for l in func.lambdas.iter_mut().filter(|l| l.has_code()) {
-        complete(l);
+        complete(l, audited);
     }
     func
 }
@@ -149,13 +150,14 @@ fn give_calls(ws: &Workspace, reader: SymbolId, f: &mut Func, lambdas: &[Borrows
 }
 
 /// Marks the borrowed reads of `func`, inserts the `Dup` and `Drop` instructions of the
-/// ownership rule, and checks the result with `verify`.
+/// ownership rule, and checks the result with `verify`, as the form of a workspace
+/// that audits proofs or of one that does not.
 ///
 /// Panics when `verify` rejects it: that is a bug in this lowering.
-fn complete(func: &mut Func) {
+fn complete(func: &mut Func, audited: bool) {
     super::borrow::mark(func);
     super::own::insert(func);
-    if let Err(e) = super::verify(func) {
+    if let Err(e) = super::verify(func, audited) {
         panic!(
             "the typed form of `{}` is not well formed: {e}\n{func}",
             func.name
@@ -320,7 +322,7 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
         lambda.externs = externs.clone();
         give_calls(ws, id, &mut lambda, &lambdas);
         if lambda.has_code() {
-            complete(&mut lambda);
+            complete(&mut lambda, ws.audits_proofs());
         }
         owner.lambdas.push(lambda);
     }
@@ -330,7 +332,7 @@ pub fn lower_tests(ws: &Workspace, id: SymbolId) -> Result<Tests, String> {
             form.callees = callees.clone();
             form.externs = externs.clone();
             give_calls(ws, id, form, &lambdas);
-            complete(form);
+            complete(form, ws.audits_proofs());
         }
     }
     Ok(Tests {
@@ -1767,6 +1769,9 @@ impl<'a> Lowerer<'a> {
         if self.cur.is_some() {
             let one = self.value(Op::Const(Const::Int(1)), i64, span);
             let index = self.vars[outer].value;
+            // The addition has no site: the engine does not read it. Its span is the
+            // empty one where the list's expression starts, which no site has, so
+            // `prove::mark` can give it no flag (`Proofs::has`).
             let after = self.value(
                 Op::IntArith {
                     kind: IntKind::I64,
@@ -1776,7 +1781,10 @@ impl<'a> Lowerer<'a> {
                     proved: Proved::NONE,
                 },
                 i64,
-                span,
+                Span {
+                    start: span.start,
+                    end: span.start,
+                },
             );
             self.vars[outer].value = after;
             self.back_edge(header, &assigned, span);

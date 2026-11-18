@@ -5585,7 +5585,7 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             lambdas: Vec::new(),
             inlined: Vec::new(),
         };
-        assert_eq!(crate::tir::verify(&f), Ok(()), "{f}");
+        assert_eq!(crate::tir::verify(&f, false), Ok(()), "{f}");
         f
     }
 

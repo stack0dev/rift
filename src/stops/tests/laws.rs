@@ -71,7 +71,7 @@ impl Case {
 pub(super) fn build(src: &str) -> Result<Program, String> {
     let files = vec![("t.rift".to_string(), format!("module t\n{src}\n"))];
     let mut ws = Workspace::build(files, 1).0;
-    ws.set_audit_proofs(false);
+    ws.no_audit_of_proofs();
     if let Some(d) = ws.errors().first() {
         return Err(format!("{}: {} {}", d.at.line, d.code, d.message));
     }
@@ -1284,7 +1284,11 @@ fn every_wrong_rule_of_laws_proves_a_law_that_is_false_or_stops() {
 fn checked(src: &str, audit: bool) -> Workspace {
     let files = vec![("t.rift".to_string(), format!("module t\n{src}\n"))];
     let mut ws = Workspace::build(files, 1).0;
-    ws.set_audit_proofs(audit);
+    if audit {
+        ws.audit_proofs();
+    } else {
+        ws.no_audit_of_proofs();
+    }
     ws.run_examples();
     ws.prove_stops();
     ws
@@ -1465,7 +1469,7 @@ law overflows(a: I64) {
 }";
     let files = || vec![("t.rift".to_string(), format!("module t\n{src}\n"))];
     let mut ws = Workspace::build(files(), 1).0;
-    ws.set_audit_proofs(false);
+    ws.no_audit_of_proofs();
     ws.prove_stops();
     let form = |name: &str| {
         let id = ws.lookup("t", name).unwrap();
@@ -1488,7 +1492,7 @@ law overflows(a: I64) {
     let mut seen = Vec::new();
     for native in [Native::Off, Native::Tir, Native::Typed] {
         let mut ws = Workspace::build(files(), 1).0;
-        ws.set_audit_proofs(false);
+        ws.no_audit_of_proofs();
         ws.examples_native = native;
         ws.run_examples();
         ws.prove_stops();
@@ -1513,7 +1517,7 @@ fn sites_decided_before_an_edit_say_nothing_about_the_law_after_it() {
         "module t\nlaw holds(a: I64) {\n  return a <= a\n}\n".to_string(),
     )];
     let mut ws = Workspace::build(files, 1).0;
-    ws.set_audit_proofs(true);
+    ws.audit_proofs();
     ws.run_examples();
     ws.prove_stops();
     let id = ws.lookup("t", "holds").unwrap();
@@ -1537,7 +1541,7 @@ fn a_law_gives_no_stop_diagnostic_and_its_sites_are_in_the_report() {
     let src = "law open(xs: List<I64>) {\n  var n = 0\n  for x in xs {\n    n = n + 1\n  }\n  return n == list_length<I64>(xs)\n}\nlaw wrong(a: I64) {\n  return a < a\n}\nlaw right(a: I64) {\n  return a <= a\n}";
     let files = vec![("t.rift".to_string(), format!("module t\nproved\n{src}\n"))];
     let mut ws = Workspace::build(files, 1).0;
-    ws.set_audit_proofs(false);
+    ws.no_audit_of_proofs();
     ws.deny_open = true;
     ws.stops_of_prelude = false;
     ws.run_examples();
@@ -1607,7 +1611,7 @@ fn print_the_laws_of_the_examples_and_the_guide() {
             continue;
         }
         let mut ws = Workspace::build(files, 1).0;
-        ws.set_audit_proofs(false);
+        ws.no_audit_of_proofs();
         ws.stops_of_prelude = false;
         ws.prove_stops();
         print(&ws);
@@ -1621,7 +1625,7 @@ fn print_the_laws_of_the_examples_and_the_guide() {
             if !ws.errors().is_empty() {
                 continue;
             }
-            ws.set_audit_proofs(false);
+            ws.no_audit_of_proofs();
             ws.stops_of_prelude = false;
             ws.prove_stops();
             print(&ws);

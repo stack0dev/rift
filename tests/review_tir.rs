@@ -262,7 +262,7 @@ fn lower_all(ws: &Workspace, keep: &dyn Fn(&str) -> bool) -> (Vec<String>, usize
         let whole = rift::tir::qualifies(ws, id);
         if own.is_ok() {
             // A function's own form passes `verify`, or lowering panics.
-            assert!(rift::tir::verify(ws.typed(id).unwrap()).is_ok());
+            assert!(rift::tir::verify(ws.typed(id).unwrap(), ws.audits_proofs()).is_ok());
             common::assert_lambdas_numbered_as_bytecode(ws, id);
         }
         match whole {

@@ -920,7 +920,7 @@ fn audited(src: &str) -> Result<(), String> {
     let files = vec![("t.rift".to_string(), format!("module t\n{src}\n"))];
     let run = || {
         let mut ws = Workspace::build(files, 1).0;
-        ws.set_audit_proofs(true);
+        ws.audit_proofs();
         ws.stops_of_prelude = false;
         ws.run_examples();
         ws.prove_stops();

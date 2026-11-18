@@ -244,11 +244,13 @@ fn is_deep(ws: &Workspace, id: SymbolId) -> bool {
     let Some(DefKind::Function(f) | DefKind::Law(f)) = e.parsed.as_ref().map(|d| &d.kind) else {
         return false;
     };
+    // The braces of the definition's tokens: one in a text or bytes literal or in a
+    // comment is no token, so it opens and closes nothing here.
     let mut braces = 0usize;
-    for b in e.text.bytes() {
-        match b {
-            b'{' => braces += 1,
-            b'}' => braces = braces.saturating_sub(1),
+    for t in crate::lexer::lex(&e.text).0 {
+        match t.tok {
+            crate::lexer::Tok::LBrace => braces += 1,
+            crate::lexer::Tok::RBrace => braces = braces.saturating_sub(1),
             _ => {}
         }
         if braces > DEEP {

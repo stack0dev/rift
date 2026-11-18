@@ -2262,11 +2262,15 @@ fn int_neg_proved(k: IntKind, a: i64) -> i64 {
 
 /// `a << b` or `a >> b` on an integer of kind `k` at a site the engine proved: the
 /// result of `int_bit` when the count is in range, with no stop. Were the proof wrong,
-/// the count is taken modulo 64, as the shift instructions of arm64 take it.
+/// the count is taken as the instruction of machine code takes it (`FnGen::int_bit`):
+/// modulo 32 for `<<` of a `U32`, which is the 32-bit `lslv`, and modulo 64 for every
+/// other shift, which is a 64-bit `lslv`, `lsrv`, or `asrv`. So the two modes give the
+/// same number for any count.
 #[inline(always)]
 fn int_shift_proved(op: BitOp, k: IntKind, a: i64, b: i64) -> i64 {
     let n = b as u32;
     match (op, k.signed()) {
+        (BitOp::Shl, _) if k == IntKind::U32 => i64::from((a as u32).wrapping_shl(n)),
         (BitOp::Shl, _) => vm::int_wrap(k, a.wrapping_shl(n)),
         (_, true) => a.wrapping_shr(n),
         (_, false) => (a as u64).wrapping_shr(n) as i64,

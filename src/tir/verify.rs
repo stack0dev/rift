@@ -13,6 +13,26 @@ struct Def {
     at: usize,
 }
 
+/// Each `Received` reads what the `Receive` before it in the block kept, with only `Dup`
+/// and `Drop` between them, which receive nothing.
+fn check_received(b: &Block) -> Result<(), String> {
+    let mut kept = false;
+    for (ii, inst) in b.insts.iter().enumerate() {
+        match inst.op {
+            Op::Receive { .. } => kept = true,
+            Op::Received if !kept => {
+                return Err(format!(
+                    "instruction {ii}: `received` without a `receive.value` before it"
+                ));
+            }
+            Op::Received => kept = false,
+            Op::Dup { .. } | Op::Drop { .. } => {}
+            _ => kept = false,
+        }
+    }
+    Ok(())
+}
+
 /// Checks the rules of the form:
 ///
 /// - every value is defined exactly once, by a function parameter (in the entry block),
@@ -34,30 +54,12 @@ struct Def {
 /// - every parameter the function borrows, and every argument a call passes borrowed, is
 ///   an owned value, and no argument of a call takes or writes the owned value that an
 ///   argument the call passes borrowed is, or is borrowed from (`check_call_roots`): the
-///   callee reads that argument until it returns.
+///   callee reads that argument until it returns;
+/// - an entry end passes no argument, and a `proved` check is only where every mode
+///   may leave it out (`proved_checks`), for a form that is `audited` or not.
 ///
 /// Every block ends by construction: `Block::end` is not optional.
-/// Each `Received` reads what the `Receive` before it in the block kept, with only `Dup`
-/// and `Drop` between them, which receive nothing.
-fn check_received(b: &Block) -> Result<(), String> {
-    let mut kept = false;
-    for (ii, inst) in b.insts.iter().enumerate() {
-        match inst.op {
-            Op::Receive { .. } => kept = true,
-            Op::Received if !kept => {
-                return Err(format!(
-                    "instruction {ii}: `received` without a `receive.value` before it"
-                ));
-            }
-            Op::Received => kept = false,
-            Op::Dup { .. } | Op::Drop { .. } => {}
-            _ => kept = false,
-        }
-    }
-    Ok(())
-}
-
-pub fn verify(func: &Func) -> Result<(), String> {
+pub fn verify(func: &Func, audited: bool) -> Result<(), String> {
     if func.blocks.is_empty() {
         return Err("the function has no blocks".into());
     }
@@ -124,6 +126,13 @@ pub fn verify(func: &Func) -> Result<(), String> {
             End::Entry { .. } if bi != 0 => {
                 return Err(here("an entry end outside the first block".into()));
             }
+            // The two sides start with the function's parameters and nothing else: the
+            // interpreter and machine code go to a side with no move.
+            End::Entry { checked, proved }
+                if !checked.args.is_empty() || !proved.args.is_empty() =>
+            {
+                return Err(here("an entry end passes an argument".into()));
+            }
             // Machine code writes the first block of such a function once for each
             // side, after a prologue of its own.
             End::Entry { .. } if b.insts.iter().any(|i| !matches!(i.op, Op::Drop { .. })) => {
@@ -137,8 +146,58 @@ pub fn verify(func: &Func) -> Result<(), String> {
             check_target(func, t).map_err(here)?;
         }
     }
+    proved_checks(func, audited)?;
     ownership(func, &order)?;
     borrows(func, &order)
+}
+
+/// Checks the flag of each `Check` (plan 097). A `proved` check is one the modes may
+/// leave out, so it passes only where every mode agrees on what that means:
+///
+/// - in a form that is audited. Any other form had its proved checks removed
+///   (`prove::drop_checks`); one left over would stop the interpreter's translation
+///   and be a check that machine code runs.
+/// - as an `ensures`, or as a `requires` on the side of `End::Entry` that only a
+///   proved call enters. A `requires` that a call from anywhere else runs (the
+///   `checked` side and what it reaches, or a form with no entry end, such as a
+///   function value's) is the one check such a call has.
+fn proved_checks(func: &Func, audited: bool) -> Result<(), String> {
+    // The blocks a call that is not proved runs.
+    let mut checked = vec![false; func.blocks.len()];
+    let mut todo = vec![match &func.blocks[0].end {
+        End::Entry { checked, .. } => checked.block.0 as usize,
+        _ => 0,
+    }];
+    while let Some(b) = todo.pop() {
+        if std::mem::replace(&mut checked[b], true) {
+            continue;
+        }
+        todo.extend(func.blocks[b].end.each_target().map(|t| t.block.0 as usize));
+    }
+    for (bi, b) in func.blocks.iter().enumerate() {
+        for (ii, inst) in b.insts.iter().enumerate() {
+            let Op::Check {
+                message,
+                proved: true,
+                ..
+            } = &inst.op
+            else {
+                continue;
+            };
+            let at = |what: &str| Err(format!("b{bi}, instruction {ii}: {what}"));
+            if !audited {
+                return at("a proved check in a form that is not audited");
+            }
+            if message.starts_with("`requires ") {
+                if checked[bi] {
+                    return at("a proved `requires` check that a call that is not proved runs");
+                }
+            } else if !message.starts_with("`ensures ") {
+                return at("a proved check that is not a `requires` or an `ensures`");
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks the ownership rule of the typed form (`Op::operands`, `End::operands`): every
@@ -1184,13 +1243,13 @@ mod tests {
     }
 
     fn fails(f: &Func, part: &str) {
-        let e = verify(f).expect_err("the function breaks a rule");
+        let e = verify(f, false).expect_err("the function breaks a rule");
         assert!(e.contains(part), "{e}");
     }
 
     #[test]
     fn a_well_formed_function_passes() {
-        assert_eq!(verify(&good()), Ok(()));
+        assert_eq!(verify(&good(), false), Ok(()));
     }
 
     #[test]
@@ -1295,7 +1354,7 @@ mod tests {
             overflow: true,
             zero: false,
         });
-        assert_eq!(verify(&f), Ok(()));
+        assert_eq!(verify(&f, false), Ok(()));
         // A sum has no divisor.
         f.blocks[2].insts[1].op = add(Proved {
             overflow: false,
@@ -1357,6 +1416,139 @@ mod tests {
         let mut f = good();
         f.blocks[1].end = entry(3, 3);
         fails(&f, "an entry end outside the first block");
+    }
+
+    fn check(cond: u32, message: &str, proved: bool) -> Inst {
+        inst(
+            None,
+            Op::Check {
+                cond: Val(cond),
+                message: message.into(),
+                proved,
+            },
+        )
+    }
+
+    /// `f(v0)` with `requires v0 > 0`, written on both sides of an entry end: b1 for
+    /// every call that is not proved, b2 for a proved one.
+    fn with_entry() -> Func {
+        let side = |zero: u32, cond: u32, proved: bool| {
+            block(
+                &[],
+                vec![
+                    inst(Some(zero), Op::Const(Const::Int(0))),
+                    inst(
+                        Some(cond),
+                        Op::Compare {
+                            kind: I64,
+                            rel: Rel::Lt,
+                            a: Val(zero),
+                            b: Val(0),
+                        },
+                    ),
+                    check(cond, "`requires x > 0` failed", proved),
+                ],
+                jump(3, vec![]),
+            )
+        };
+        func(
+            &[0],
+            I64,
+            vec![I64, I64, Kind::Bool, I64, Kind::Bool],
+            vec![
+                block(
+                    &[],
+                    vec![],
+                    End::Entry {
+                        checked: Target {
+                            block: BlockId(1),
+                            args: vec![],
+                        },
+                        proved: Target {
+                            block: BlockId(2),
+                            args: vec![],
+                        },
+                    },
+                ),
+                side(1, 2, false),
+                side(3, 4, true),
+                block(&[], vec![], End::Return(Val(0))),
+            ],
+        )
+    }
+
+    fn fails_audited(f: &Func, part: &str) {
+        let e = verify(f, true).expect_err("the function breaks a rule");
+        assert!(e.contains(part), "{e}");
+    }
+
+    #[test]
+    fn a_proved_check_passes_only_in_a_form_that_is_audited() {
+        let f = with_entry();
+        assert_eq!(verify(&f, true), Ok(()));
+        fails(
+            &f,
+            "b2, instruction 2: a proved check in a form that is not audited",
+        );
+        // An `ensures` too.
+        let mut f = good();
+        f.blocks[0]
+            .insts
+            .push(check(2, "`ensures result < 2` failed", true));
+        assert_eq!(verify(&f, true), Ok(()));
+        fails(&f, "a proved check in a form that is not audited");
+    }
+
+    #[test]
+    fn a_proved_requires_check_on_the_side_of_calls_that_are_not_proved_fails() {
+        let mut f = with_entry();
+        f.blocks[1].insts[2] = check(2, "`requires x > 0` failed", true);
+        fails_audited(
+            &f,
+            "b1, instruction 2: a proved `requires` check that a call that is not proved runs",
+        );
+        // Past the two sides, every call runs the block.
+        let mut f = with_entry();
+        f.kinds.push(Kind::Bool);
+        f.blocks[3].insts = vec![
+            inst(Some(5), Op::Const(Const::Bool(true))),
+            check(5, "`requires x > 0` failed", true),
+        ];
+        fails_audited(
+            &f,
+            "b3, instruction 1: a proved `requires` check that a call that is not proved runs",
+        );
+        // A form with no entry end has one way in, for every call.
+        let mut f = good();
+        f.blocks[0]
+            .insts
+            .push(check(2, "`requires x < 2` failed", true));
+        fails_audited(
+            &f,
+            "a proved `requires` check that a call that is not proved runs",
+        );
+    }
+
+    #[test]
+    fn a_proved_check_that_is_no_contract_fails() {
+        let mut f = good();
+        f.blocks[0].insts.push(check(2, "something else", true));
+        fails_audited(
+            &f,
+            "a proved check that is not a `requires` or an `ensures`",
+        );
+    }
+
+    #[test]
+    fn an_entry_end_that_passes_an_argument_fails() {
+        for side in 0..2 {
+            let mut f = with_entry();
+            let End::Entry { checked, proved } = &mut f.blocks[0].end else {
+                unreachable!("`with_entry` starts with an entry end");
+            };
+            [checked, proved][side].args.push(Val(0));
+            fails_audited(&f, "b0: an entry end passes an argument");
+        }
     }
 
     #[test]
@@ -1533,7 +1725,7 @@ b3(v5: I64):
 
     #[test]
     fn a_function_that_gives_up_each_owned_value_once_passes() {
-        assert_eq!(verify(&owning()), Ok(()));
+        assert_eq!(verify(&owning(), false), Ok(()));
     }
 
     #[test]
@@ -1692,7 +1884,7 @@ b3(v5: I64):
 
     #[test]
     fn a_function_with_records_cases_and_a_stop_passes() {
-        assert_eq!(verify(&shaped()), Ok(()));
+        assert_eq!(verify(&shaped(), false), Ok(()));
     }
 
     #[test]
@@ -1758,7 +1950,7 @@ b3(v5: I64):
         f.blocks.push(block(&[], rest, ret));
         // b3 drops v2 again; take it out of `rest`.
         f.blocks[3].insts.retain(|i| i.op != Op::Drop { a: Val(2) });
-        assert_eq!(verify(&f), Ok(()));
+        assert_eq!(verify(&f, false), Ok(()));
         f.blocks[2].insts.push(inst(None, Op::Drop { a: Val(0) }));
         fails(
             &f,
@@ -1799,7 +1991,7 @@ b3(v5: I64):
 
     #[test]
     fn a_function_that_makes_and_calls_a_function_value_passes() {
-        assert_eq!(verify(&calling()), Ok(()));
+        assert_eq!(verify(&calling(), false), Ok(()));
     }
 
     #[test]
@@ -1887,7 +2079,7 @@ b0:
 
     #[test]
     fn a_list_update_that_puts_the_new_element_back_passes() {
-        assert_eq!(verify(&updating()), Ok(()));
+        assert_eq!(verify(&updating(), false), Ok(()));
         assert_eq!(
             updating().to_string(),
             "func t.f(v0: Value, v1: I64, v2: Value) -> Value
@@ -2053,7 +2245,7 @@ b3(v4: I64):
 
     #[test]
     fn a_function_that_reads_borrowed_values_while_the_root_is_held_passes() {
-        assert_eq!(verify(&borrowing()), Ok(()));
+        assert_eq!(verify(&borrowing(), false), Ok(()));
     }
 
     #[test]
@@ -2189,7 +2381,7 @@ b3(v4: I64):
         let mut g = f.clone();
         g.blocks[2].insts.clear();
         g.kinds.pop();
-        assert_eq!(verify(&g), Ok(()));
+        assert_eq!(verify(&g, false), Ok(()));
     }
 
     #[test]
@@ -2203,7 +2395,7 @@ b3(v4: I64):
                 index: 0,
             },
         );
-        assert_eq!(verify(&f), Ok(()));
+        assert_eq!(verify(&f, false), Ok(()));
         f.blocks[3].insts.remove(1);
         let insts = vec![
             inst(
@@ -2319,7 +2511,7 @@ b3(v4: I64):
 
     #[test]
     fn a_function_that_only_reads_and_lends_its_borrowed_parameter_passes() {
-        assert_eq!(verify(&lending_good()), Ok(()));
+        assert_eq!(verify(&lending_good(), false), Ok(()));
     }
 
     #[test]
