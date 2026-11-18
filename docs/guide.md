@@ -736,8 +736,8 @@ When every task waits and none can go on, the program stops with the run-time er
 effect or on the network (see "Tasks") does not wait in this sense: the run goes on until
 the effect ends or the socket can go on.
 The error lists
-each waiting task by its id, with what it waits for (`send`, `receive`, or `wait`) and
-its call stack, which ends with the lines of its spawns:
+each waiting task by its id, with what it waits for (`send`, `receive`, `wait`, or a
+`select`, see "Select") and its call stack, which ends with the lines of its spawns:
 
 ```
 rift: run-time error: every task is waiting
@@ -749,6 +749,134 @@ rift: run-time error: every task is waiting
 The entry's task is listed as `the entry`. With `--json` and in `rift_run`, the error
 has `waiting`: one object per task with `task` (the id, `""` for the entry), `waits`,
 and `trace`.
+
+### Select
+
+`select` waits for the first of several operations and runs the code written for it.
+
+```rift
+type Ask = record {
+  key: Text
+  reply: Channel<I64>
+}
+
+function serve(asks: Channel<Ask>, stop: Channel<Text>) -> I64
+effects { io, clock }
+{
+  var served = 0
+  var going = true
+  while going {
+    select {
+      receive<Text>(stop) as _ => {
+        going = false
+      }
+      receive<Ask>(asks) as got => {
+        match got {
+          Some(ask) => {
+            send<I64>(ask.reply, text_length(ask.key))
+            served = served + 1
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+      after 500 => {
+        print("idle")
+      }
+    }
+  }
+  return served
+}
+```
+
+- An arm is `receive<T>(channel)`, `send<T>(channel, value)`, or `wait<T>(task)`, then
+  `=>` and a block or one statement. Any other call is `SEL001`. `as name` after a
+  `receive` or a `wait` names the arm's result in the arm: the `Option<T>` the `receive`
+  got, or the result of the task. A `send` has no result (`SEL003`).
+- `after MS` is taken when no other arm could go on in `MS` milliseconds, an `I64`. It
+  needs the `clock` effect. With 0 or less it is taken at once when no other arm can go
+  on. `otherwise` is taken at once when no other arm can go on, so a `select` with it
+  never waits. A `select` has one `after` or one `otherwise` at most, not both
+  (`SEL002`), and at least one arm (`SEL004`). A `select` with only `after` waits that
+  long.
+- Exactly one arm runs. The operations of the other arms do not happen: no value is
+  taken and none is sent. The channel and the task of each arm, the value of each
+  `send`, and the time of `after` are computed once, in written order, before the
+  `select` waits, whether their arm is taken or not.
+- When several arms can go on, the first in written order is taken. An arm that can
+  always go on (a `receive` on a closed channel, a `wait` for a task that finished) is
+  then taken every time and the arms after it never are: write such an arm last, or
+  leave the loop when it is taken.
+- A closed channel: a `receive` arm can go on and gives `None`. A `send` arm can go on
+  too, and when it is the arm taken, the program stops there with `send to a closed
+  channel`.
+- A `wait` arm can go on when its task finished. The `select` does not run a task that
+  has not started, as a `wait` alone does: the task runs as one nobody waits for, while
+  the `select` waits. When the task stopped with a run-time error, the arm stops the
+  program with that error, as `wait` does.
+- `select` is a statement or a value. As a value it gives the value of the arm it takes,
+  by the rules of a `match` value: each arm is one expression or a block that ends in
+  its value, the arms have one type (`TYP001`), and `break` and `continue` cannot leave
+  the block (`LOP001`). In a statement, `break`, `continue`, and `return` work in an arm
+  as in an arm of a `match` statement.
+
+  ```rift
+  const next = select {
+    receive<I64>(numbers) as got => match got {
+      Some(n) => n
+      None => 0
+    }
+    otherwise => 0 - 1
+  }
+  ```
+
+- The same channel can be in two arms. `select` is a keyword; `after`, `otherwise`, and
+  `as` are words only in the head of an arm, and names anywhere else.
+- A `select` counts one step, and a `wait` arm that is taken one more.
+- With no `after` and no `otherwise`, a `select` whose arms never can go on waits for
+  good. When every task waits, it is listed with what each arm waits for:
+
+  ```
+  rift: run-time error: every task is waiting
+    task 2 waits in a `select` (receive, send)
+      at app.relay (app.rift:9:5)
+      task spawned at app.main (app.rift:30:13)
+  ```
+
+  With `--json` and in `rift_run`, the task has `"waits":"select"` and `arms`, the list
+  (`["receive","send"]`). A `select` with `after` does not wait in that sense, and the
+  run waits for its time after `main` returned, as for a `sleep_ms`. A time too far for
+  the clock (more than about 292 years of milliseconds) is no time: the `select` waits
+  as one without `after`.
+- With `--tasks 1` the arm taken is fixed by the program, as the order of everything
+  else is, but when the time of an `after` ends as another arm becomes able to go on:
+  then the first of the two that happens decides.
+- A socket is no arm. A task that reads the connection and sends what it read on a
+  channel makes it one:
+
+  ```rift
+  function reads(conn: Conn, chunks: Channel<Bytes>) -> Unit
+  effects { net }
+  {
+    var going = true
+    while going {
+      match net_read(conn, 4096) {
+        Ok(bytes) => {
+          if bytes_length(bytes) == 0 {
+            going = false
+          } else {
+            send<Bytes>(chunks, bytes)
+          }
+        }
+        Err(_) => {
+          going = false
+        }
+      }
+    }
+    close<Bytes>(chunks)
+  }
+  ```
 
 ## Laws
 
@@ -1897,6 +2025,17 @@ replay takes no time and decides nothing: it follows the line, so a `receive_wit
 waits for its turn as a `receive` does or returns `Err(timed_out())` at once, and the
 output is the recorded one on any number of threads. `rift trace` shows the second as
 an event of kind `timed_out` with its channel.
+A `select` writes one line, for the arm it took. A `receive` or a `send` arm writes the
+line the operation writes alone, with its channel and its number. Any other arm writes a
+line of its task: `{"effect":"select","args":["after"],"result":null}` for `after`,
+`["otherwise"]` for `otherwise`, and `["wait",2]` for a `wait` arm, with the arm's number
+among the `receive`, `send`, and `wait` arms of the `select`, from 1. A replay takes the
+arm the line names and performs no other: a channel line names the first arm with that
+operation on that channel, which is the one a run takes when two arms have it. It waits
+for no time: an `after` that was taken is taken at once. A line that names no arm of the
+`select` is a divergence. In a trace of a run that did not end well, a `select` with no
+line left had not taken an arm when the run ended: in the replay it waits until the run
+stops.
 A failed effect call is recorded too, and replay reproduces the failure. A trace
 result that does not have the effect's return type stops the program with an error.
 
@@ -1949,8 +2088,8 @@ Each event has:
   texts, or `Bool`s, and `null` for each other argument, so `worker(3, _)` can be told
   from `worker(4, _)`.
 - `at`: the function, file, line, and column of the call that did it.
-- `kind`: `effect`, `send`, `receive`, `close`, `spawn`, `wait`, `return`, `error`, or
-  `timed_out`.
+- `kind`: `effect`, `send`, `receive`, `close`, `spawn`, `wait`, `return`, `error`,
+  `timed_out`, or `select`.
 - For an effect: `effect`, `args`, and `result` or `error`, as the trace has them.
 - For `send`, `receive`, and `close`: `channel`, `n` (the operation's number in the
   channel's order), and `value`, the message as an example's note writes values
@@ -1962,6 +2101,12 @@ Each event has:
   time ended first is a `timed_out`, with `channel` only.
 - For `spawn`: `child` and `child_fn`. For `wait`: `waited`, the task waited for. For
   `return`: `result`, or `failed` with the message of the task's run-time error.
+- A `select` is one event, of the arm it took: a `receive`, a `send`, or a `wait` as
+  above, or, for `after` and `otherwise`, an event of kind `select` with `took`
+  (`"after"` or `"otherwise"`). Each has `select_arm`, the number of the arm among the
+  `receive`, `send`, and `wait` arms of the `select`, from 1 (the number after the last
+  of them for `after` and `otherwise`), `at` the arm, and `trace_line`. The `wait` of
+  an arm comes at its line, as an effect does.
 - For an effect and a channel operation: `trace_line`, its line in the trace file.
 
 A value longer than `--value-bytes` (200 by default) is cut, and the event has
@@ -2107,6 +2252,10 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | TSK003 | `spawn` of a prelude function of the runtime |
 | TSK004 | `spawn` of a function with `..name` in its effects |
 | CHN002 | `channel` with a literal capacity below 1 |
+| SEL001 | An arm of a `select` that is not `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `after MS`, or `otherwise` |
+| SEL002 | A `select` with two `after` arms, two `otherwise` arms, or one of each |
+| SEL003 | `as name` on an arm with no result: a `send`, `after`, or `otherwise` |
+| SEL004 | A `select` with no arm |
 | STP001 | Stop: a site is not proved, with `rift check --deny-open` or in a file with a `proved` line. The note has the condition that would prove it. |
 | STP002 | Stop: a site stops every run that reaches it |
 
@@ -2114,8 +2263,10 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 
 These do not exist yet. Do not write them:
 
-- `select` over channels, timeouts, and channels without room (capacity 0)
-- TLS, UDP, Unix sockets, and timeouts on a network call
+- Channels without room (capacity 0), a random choice among the arms of a `select` that
+  can go on, and a socket as an arm of a `select`
+- Cancelling a task
+- TLS, UDP, and Unix sockets
 - Methods, traits, interfaces
 - Exceptions; use `Result` and `?`
 - Mutable records or fields, references, pointers

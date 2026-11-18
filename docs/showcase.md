@@ -9,8 +9,10 @@ with the values of the messages.
 
 ## The service
 
-- `main` listens on the address of its first argument, prints the address, and accepts
-  connections in a loop. It sends each connection on a `Channel<Conn>`.
+- `main` listens on the address of its first argument and prints the address. One task
+  accepts connections and sends each on a channel. `main` waits with a `select` for a
+  connection or for a stop, and sends each connection on a `Channel<Conn>` to the
+  workers.
 - A fixed number of worker tasks (the second argument, 8 by default) take connections
   from that channel. A worker serves every request of a kept-alive connection, then takes
   the next connection.
@@ -229,8 +231,13 @@ does instead.
 - ~~A function that returns a `Conn`~~ (plan 092): the load's `open` returns its
   connections, and `main` gives one to each client task. The three directories went
   from 3,047 to 3,043 lines of Rift with these two.
-- `select`: `/shutdown` closes the listener from the worker, and `main` stops when
-  `net_accept` returns `the listener is closed`.
+- ~~`select`~~ (plan 095): one task accepts and sends each connection on a channel, a
+  worker that serves `/shutdown` sends on a stop channel, and `main` waits for the first
+  of the two with a `select`, the stop as its first arm. `main` closes the listener, in
+  one place. Before, the worker closed the listener, and `main` stopped when
+  `net_accept` returned `the listener is closed`. `kv.rift` went from 378 to 429 lines
+  in `kv` and from 374 to 425 in `kv_fixed`, and the three directories from 2,545 to
+  2,647.
 - ~~A timeout on a read~~ (plan 094): a worker reads each request with
   `net_read_within` and a limit of 30 seconds (`read_limit_ms`), so a kept-alive
   connection whose client stays silent holds its worker, and the shutdown, for 30

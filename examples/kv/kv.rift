@@ -289,9 +289,10 @@ effects { net, clock }
 }
 
 /// A worker: serves one connection at a time, taken from `conns`, until `conns` is
-/// closed. Closes the listener when a request asks the service to stop, which ends
-/// `main`'s accept loop. Returns how many connections it served.
-function worker(conns: Channel<Conn>, asks: Channel<store.Ask>, l: Listener) -> I64
+/// closed. Tells `main` on `stop` when a request asks the service to stop. One stop is
+/// enough: when `stop` holds one already, this one is dropped. Returns how many
+/// connections it served.
+function worker(conns: Channel<Conn>, asks: Channel<store.Ask>, stop: Channel<Bool>) -> I64
 effects { net, clock }
 {
   const reply = channel<store.Answer>(1)
@@ -301,7 +302,10 @@ effects { net, clock }
     match receive<Conn>(conns) {
       Some(c) => {
         if serve(c, asks, reply) {
-          net_close_listener(l)
+          select {
+            send<Bool>(stop, true) => {}
+            otherwise => {}
+          }
         }
         served = served + 1
       }
@@ -311,6 +315,32 @@ effects { net, clock }
     }
   }
   return served
+}
+
+/// Accepts connections on `l` and sends each on `found`, until the listener is closed.
+/// Then closes `found`. Returns how many connections it accepted.
+function accept_all(l: Listener, found: Channel<Conn>) -> I64
+effects { io, net }
+{
+  var accepted = 0
+  var going = true
+  while going {
+    match net_accept(l) {
+      Ok(c) => {
+        send<Conn>(found, c)
+        accepted = accepted + 1
+      }
+      Err(e) => {
+        if e == "the listener is closed" {
+          going = false
+        } else {
+          print("accept: " + e)
+        }
+      }
+    }
+  }
+  close<Conn>(found)
+  return accepted
 }
 
 /// The number of workers from the second argument, 8 without one.
@@ -330,7 +360,9 @@ example workers_of(["a", "0"]) == Err("the number of workers is 1 to 1024")
 
 /// A key-value service over HTTP/1.1. Listens on the address of the first argument,
 /// prints the address, and gives each connection it accepts to one of a fixed number
-/// of workers (the second argument, 8 by default). One store task owns the data.
+/// of workers (the second argument, 8 by default). One store task owns the data, and
+/// one task accepts. `main` waits for a connection or for a stop, whichever comes
+/// first; the stop is the first arm, so it is seen while connections keep coming.
 /// Ends after `POST /shutdown`, when every worker has ended its connections, which a
 /// silent client holds for `read_limit_ms` at most.
 function main() -> Result<Unit, Text>
@@ -345,28 +377,47 @@ effects { io, env, net, clock }
   print(net_listener_address(l))
   const conns = channel<Conn>(1024)
   const asks = channel<store.Ask>(64)
+  const found = channel<Conn>(64)
+  const stop = channel<Bool>(1)
   const keeper = spawn store.serve(asks)
   var workers: List<Task<I64>> = []
   for _ in list_range(0, count) {
-    workers = list_push<Task<I64>>(workers, spawn worker(conns, asks, l))
+    workers = list_push<Task<I64>>(workers, spawn worker(conns, asks, stop))
   }
-  var accepted = 0
+  const accepting = spawn accept_all(l, found)
   var going = true
   while going {
-    match net_accept(l) {
-      Ok(c) => {
-        send<Conn>(conns, c)
-        accepted = accepted + 1
+    select {
+      receive<Bool>(stop) as _ => {
+        going = false
       }
-      Err(e) => {
-        if e == "the listener is closed" {
-          going = false
-        } else {
-          print("accept: " + e)
+      receive<Conn>(found) as got => {
+        match got {
+          Some(c) => {
+            send<Conn>(conns, c)
+          }
+          None => {
+            going = false
+          }
         }
       }
     }
   }
+  // The one place that closes the listener. The accepting task then ends, and the
+  // connections it accepted before that are served.
+  net_close_listener(l)
+  var late = true
+  while late {
+    match receive<Conn>(found) {
+      Some(c) => {
+        send<Conn>(conns, c)
+      }
+      None => {
+        late = false
+      }
+    }
+  }
+  const accepted = wait<I64>(accepting)
   close<Conn>(conns)
   for w in workers {
     const _ = wait<I64>(w)
