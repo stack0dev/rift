@@ -59,6 +59,9 @@ pub(super) const MAX_PASSES: usize = 6;
 pub(super) const BUDGET: u64 = 200_000;
 /// The most bounds of each direction an integer value keeps.
 const MAX_BOUNDS: usize = 4;
+/// The most `Bool` names read again one inside another (`const b = !a`, `const c = !b`):
+/// each level is a level of recursion in `cond`. Past it a name says nothing.
+const MAX_REREADS: u32 = 8;
 
 /// The largest length of a list, bytes, text, or map. An allocation is at most
 /// `isize::MAX` bytes (the rule of `std::alloc::Layout`), every element takes at least
@@ -434,6 +437,21 @@ struct Local<'a> {
     /// The term of an integer's value or of a container's length.
     slot: Option<u16>,
     id: u32,
+    /// A new number at each assignment to the local, and before each loop that assigns
+    /// it: what a `Bool` name was computed from is the same while this is.
+    version: u32,
+}
+
+/// The local a name means at one point: its place in `Engine::locals`, its id, and its
+/// version.
+type Meant = (usize, u32, u32);
+
+/// What a `Bool` name of a law was computed from (`Engine::bools`): the expression, and
+/// each name the expression reads with the local it meant where the name was declared,
+/// or `None` for a name that was no local there.
+struct BoolDef<'a> {
+    expr: ExprId,
+    reads: Vec<(&'a str, Option<Meant>)>,
 }
 
 /// The definition whose expressions are being read: the one analysed, or a function
@@ -495,6 +513,19 @@ struct Engine<'a> {
     /// Set by a call of a prelude function whose `true` says something
     /// (`Gives::TrueWhen`): the two numbers.
     true_when: Option<(AInt, AInt)>,
+    /// The definition analysed is a law (plan 098). Each `return` of its body is then a
+    /// site of kind `law`, and two more forms of a condition are read (`cond`): an `if`
+    /// expression of type `Bool`, and a `Bool` name. They are read in a law only: a
+    /// wrong fact in a function leaves a check out of a run (plan 097), and the fuzz
+    /// of plan 096, which holds the rules of functions, does not write these forms.
+    /// In a law they can leave no check out: the typed form of a law's body gets no
+    /// flag (`tir::finish`), so its run keeps every check and every call from it
+    /// enters its function on the checked side.
+    law: bool,
+    /// The `Bool` names of a law in scope, by the local's id.
+    bools: BTreeMap<u32, BoolDef<'a>>,
+    /// How many `Bool` names are being read again, one inside another.
+    rereads: u32,
 }
 
 pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
@@ -531,6 +562,9 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
         module: ws.headers.get(id as usize)?.as_ref()?.module,
         spawning: None,
         true_when: None,
+        law: matches!(def.kind, DefKind::Law(_)),
+        bools: BTreeMap::new(),
+        rereads: 0,
     };
     let mut s = State::new();
     for (i, (name, _)) in f.params.iter().enumerate() {
@@ -1316,6 +1350,7 @@ impl<'a> Engine<'a> {
             ty: ty.clone(),
             slot,
             id,
+            version: 0,
         });
     }
 
@@ -1326,6 +1361,7 @@ impl<'a> Engine<'a> {
                 self.release(t, s);
             }
             s.shapes.remove(&l.id);
+            self.bools.remove(&l.id);
         }
     }
 
@@ -1360,6 +1396,7 @@ impl<'a> Engine<'a> {
 
     /// Drops every fact about a local: a loop assigns it.
     fn havoc(&mut self, i: usize, s: &mut State) {
+        self.touch(i);
         let (slot, id, ty) = {
             let l = &self.locals[i];
             (l.slot, l.id, l.ty.clone())
@@ -1380,6 +1417,7 @@ impl<'a> Engine<'a> {
     }
 
     fn assign(&mut self, i: usize, v: AVal, s: &mut State) {
+        self.touch(i);
         let (slot, id, ty) = {
             let l = &self.locals[i];
             (l.slot, l.id, l.ty.clone())
@@ -1962,6 +2000,31 @@ impl<'a> Engine<'a> {
                 self.assume_rel(&mut s, not, &a, &b);
                 (t, s)
             }
+            // `if c { a } else { b }` is true where `c` and `a` are, or `b` without `c`.
+            ExprKind::If(c, a, b) if self.law => {
+                let (t, f) = self.cond(*c, s);
+                let (mut at, mut af) = self.cond(*a, t);
+                let (bt, bf) = self.cond(*b, f);
+                at.join(&bt);
+                if !mutant(82) {
+                    af.join(&bf);
+                }
+                (at, af)
+            }
+            // A `Bool` name is what its expression was, while the names the expression
+            // reads are what they were: the expression is read again here, for its
+            // facts only.
+            ExprKind::Name(n) if self.law => match self.bool_source(&n.text) {
+                Some(source) if self.rereads < MAX_REREADS => {
+                    self.quiet += 1;
+                    self.rereads += 1;
+                    let out = self.cond(source, s);
+                    self.rereads -= 1;
+                    self.quiet -= 1;
+                    out
+                }
+                _ => (s.clone(), s),
+            },
             ExprKind::Call { .. } => {
                 self.true_when = None;
                 self.value(id, &mut s);
@@ -1976,6 +2039,69 @@ impl<'a> Engine<'a> {
                 (s.clone(), s)
             }
         }
+    }
+
+    // The `Bool` names of a law.
+
+    /// The local at `i` has a new value, or a loop gives it one: a `Bool` name computed
+    /// from it is no longer known by its expression, and neither is the local itself.
+    fn touch(&mut self, i: usize) {
+        self.locals[i].version = self.fresh();
+        let id = self.locals[i].id;
+        self.bools.remove(&id);
+    }
+
+    /// Keeps what the `Bool` name about to be declared is computed from. Called before
+    /// the name is declared, so a name the expression reads is the one in scope there.
+    ///
+    /// Only an expression that can be read a second time is kept: one that has no
+    /// statement (an assignment, a `return`, a `break`) and binds no name, so no block,
+    /// function value, `match`, `select`, or `?`. A `select` binds what an arm received,
+    /// and reading it a second time would be a second wait.
+    fn keep_bool(&mut self, value: ExprId) {
+        if !self.law || self.frames.len() != 1 {
+            return;
+        }
+        let f: &'a FnDef = self.frame().f;
+        let (mut exprs, mut assigned) = (Vec::new(), Vec::new());
+        walk_expr(f, value, &mut exprs, &mut assigned);
+        let mut reads = Vec::new();
+        for x in exprs {
+            match &f.exprs[x.0 as usize].kind {
+                ExprKind::Match(..)
+                | ExprKind::Block(..)
+                | ExprKind::Lambda(_)
+                | ExprKind::Try(_)
+                | ExprKind::Select(_)
+                | ExprKind::Spawn(_) => return,
+                ExprKind::Name(n) => {
+                    let name: &'a str = &n.text;
+                    reads.push((name, self.local_now(name)));
+                }
+                _ => {}
+            }
+        }
+        // The local declared next has the next id.
+        self.bools
+            .insert(self.next_id, BoolDef { expr: value, reads });
+    }
+
+    /// The local a name means here: its place, its id, and its version.
+    fn local_now(&self, name: &str) -> Option<Meant> {
+        let i = self.lookup(name)?;
+        Some((i, self.locals[i].id, self.locals[i].version))
+    }
+
+    /// The expression a `Bool` name of a law was computed from, when every name the
+    /// expression reads still means the same local with the same value.
+    fn bool_source(&self, name: &str) -> Option<ExprId> {
+        if self.frames.len() != 1 {
+            return None;
+        }
+        let i = self.lookup(name)?;
+        let def = self.bools.get(&self.locals[i].id)?;
+        let same = (def.reads.iter()).all(|&(read, was)| self.local_now(read) == was);
+        (same || mutant(83)).then_some(def.expr)
     }
 
     // Statements.
@@ -1995,6 +2121,9 @@ impl<'a> Engine<'a> {
             Stmt::Let { name, value, .. } => {
                 let v = self.value(*value, s);
                 let ty = &fr.ann.tys[value.0 as usize];
+                if *ty == Ty::Bool {
+                    self.keep_bool(*value);
+                }
                 self.declare(&name.text, ty, v, s);
             }
             Stmt::Assign { target, value, .. } => {
@@ -2057,6 +2186,12 @@ impl<'a> Engine<'a> {
                     self.pop_locals(mark, &mut a);
                     s.join(&a);
                 }
+            }
+            Stmt::Return { value: Some(v), .. }
+                if self.law && self.lambdas == 0 && self.frames.len() == 1 =>
+            {
+                self.law_return(*v, s);
+                s.kill();
             }
             Stmt::Return { value, .. } => {
                 let v = match value {
@@ -2125,6 +2260,21 @@ impl<'a> Engine<'a> {
         body: &'a Block,
         s: &mut State,
     ) {
+        if self.law && !mutant(85) {
+            // A pass reads the body before the assignments of the pass before it are
+            // in sight: no `Bool` name is read from a local the loop assigns.
+            let fr = self.frame();
+            let (mut exprs, mut assigned) = (Vec::new(), Vec::new());
+            walk_block(fr.f, body, &mut exprs, &mut assigned);
+            if let Some(c) = cond {
+                walk_expr(fr.f, c, &mut exprs, &mut assigned);
+            }
+            for name in assigned {
+                if let Some(i) = self.lookup(name) {
+                    self.touch(i);
+                }
+            }
+        }
         let entry = std::mem::replace(s, State::dead());
         let mut head = entry.clone();
         let mut stable = entry.is_dead();
@@ -2276,6 +2426,26 @@ impl<'a> Engine<'a> {
                 }
             }
         }
+    }
+
+    /// A `return` of a law's body: a site of kind `law`, proved when the value returned
+    /// is `true` on every run that reaches it. The site is reached when the value is
+    /// computed: a `return` whose expression always stops returns nothing.
+    fn law_return(&mut self, value: ExprId, s: &mut State) {
+        let span = self.frame().f.exprs[value.0 as usize].span;
+        let (mut t, f) = self.cond(value, std::mem::replace(s, State::dead()));
+        let proved = f.is_dead() || mutant(84);
+        let fails = t.is_dead();
+        t.join(&f);
+        // The condition is the expression returned. A report has one line per site, so
+        // an expression of several lines is cut after its first.
+        self.record(&t, span, Kind::Law, 0, "return", proved, fails, &|me| {
+            let text = &me.frame().text[span.start as usize..span.end as usize];
+            match text.split_once('\n') {
+                Some((first, _)) => format!("{} ...", first.trim_end()),
+                None => text.to_string(),
+            }
+        });
     }
 
     /// A `return` of `v` at `s`: each `ensures` line is a site.

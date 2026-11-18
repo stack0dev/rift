@@ -611,3 +611,37 @@ fn check_extern(ws: &Workspace, f: &Func, func: SymbolId, args: &[Val], dst: Opt
         kind(&sig.ret)
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proved_call_of_a_function_whose_form_has_no_entry_end_is_refused() {
+        // `prove::mark` never makes one (`lower::proved_entry`); this is the check
+        // that would find it. Such a call would enter at `Code::proved_start` of a
+        // form that has none in the interpreter, and at the word before the function
+        // in machine code.
+        let src = "module t\nfunction h(x: I64) -> I64 {\nreturn x\n}\nfunction f(x: I64) -> I64 {\nreturn h(x)\n}\n";
+        let ws = Workspace::build(vec![("t.rift".to_string(), src.to_string())], 1).0;
+        assert!(ws.errors().is_empty());
+        let mut f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap().clone();
+        check_calls(&ws, &f, &[]);
+        let call = (f.blocks.iter_mut().flat_map(|b| &mut b.insts))
+            .find_map(|i| match &mut i.op {
+                Op::Call { proved, .. } => Some(proved),
+                _ => None,
+            })
+            .expect("`f` calls `h`");
+        *call = true;
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_calls(&ws, &f, &[]);
+        }));
+        let message = refused.expect_err("the call is refused");
+        let message = message.downcast_ref::<String>().expect("a message");
+        assert_eq!(
+            message,
+            "the typed form of `t.f` has a proved call of `t.h`, whose form has no side for one"
+        );
+    }
+}

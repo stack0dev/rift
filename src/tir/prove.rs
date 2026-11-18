@@ -21,11 +21,18 @@
 //! in place of its call (`Lowerer::inline`) and, past `MAX_INLINED`, as a form of its
 //! own; each copy has the span of its source and gets its flag. Three stopping
 //! instructions have no site and keep their check: the addition of a `for` loop's index,
-//! which has the span of the loop; the addition of `x = x + -k`, to which lowering
-//! gives the span of `x` as bytecode reports it (`Lowerer::add_local_span`); and every
-//! instruction of an `example` line or of a law's `requires` line (`lower_tests`), which
-//! the engine does not read. `CallBuiltin`, `CallExtern`, `Index`, `ListGet`, `BytesGet`,
-//! `Borrow`, and `ListTakeAt` get no flag in this plan: their checks keep memory safe.
+//! to which lowering gives the empty span where the loop's list starts, a key no site
+//! has (`Proofs::has` answers false for an empty span, and `Proofs::of` keeps no site
+//! with one); the addition of `x = x + -k`, which is the `overflow` site of the
+//! expression `x + -k` in the engine, but to which lowering gives the span of the name
+//! `x`, as bytecode reports it (`Lowerer::add_local_span`), where no `overflow` site
+//! is, so a proved one keeps its check too; and every instruction of an `example` line,
+//! which the engine does not read. A law gets no flag at all (plan 098): the engine
+//! reads its `requires` lines and its body and decides their sites, for the report and
+//! the verdict of the law, but neither the form of its body (`finish`) nor the forms of
+//! its `requires` lines (`lower_tests`) are marked. `CallBuiltin`, `CallExtern`,
+//! `Index`, `ListGet`, `BytesGet`, `Borrow`, and `ListTakeAt` get no flag in this plan:
+//! their checks keep memory safe.
 //!
 //! `Select` (plan 095) has no flag and no site, and neither have the stops lowering writes
 //! after it. The instruction stops the program only when the run stops while its task
@@ -69,6 +76,7 @@ impl Proofs {
         Proofs {
             proved: (sites.iter())
                 .filter(|s| s.verdict == Verdict::Proved && !s.in_task)
+                .filter(|s| s.span.start < s.span.end)
                 .map(|s| (s.span, s.kind, s.part))
                 .collect(),
         }
@@ -78,7 +86,13 @@ impl Proofs {
         self.proved.is_empty()
     }
 
+    /// Whether the site of `kind` and `part` at `span` is proved. Never for an empty
+    /// span: every site is an expression or a line, and lowering gives an empty span to
+    /// a stopping instruction that has no site (the addition of a `for` loop's index).
     fn has(&self, span: Span, kind: Kind, part: u16) -> bool {
+        if span.start == span.end {
+            return false;
+        }
         #[cfg(test)]
         if FORCED.with(|f| f.get()) == Some(kind) {
             return true;

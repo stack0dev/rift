@@ -7,10 +7,13 @@ mod common;
 use std::process::Command;
 
 use common::TestDir;
+use rift::host::LiveHost;
 use rift::json::{self, Json};
 use rift::project::{Op, Project, TxOptions};
 use rift::stops::{Kind, Verdict};
 use rift::store::Workspace;
+use rift::value::Value;
+use rift::vm::{self, Limits, Native};
 
 const APP: &str = "module app
 
@@ -762,4 +765,277 @@ fn rift_run_audit_proofs_gives_what_a_run_gives_in_every_mode() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8(out.stderr).unwrap(), seen[0]);
+}
+
+/// The guide's law of `clamp`, with the `ensures` lines that make it a law the checker
+/// proves, a law it only tries, and a law that is false.
+const LAWS: &str = "module laws
+
+function clamp(value: I64, low: I64, high: I64) -> I64
+requires low <= high
+ensures result >= low
+ensures result <= high
+{
+  if value < low {
+    return low
+  }
+  if value > high {
+    return high
+  }
+  return value
+}
+
+law clamp_stays_in_range(value: I64, low: I64, high: I64)
+requires low <= high
+{
+  const r = clamp(value, low, high)
+  return r >= low && r <= high
+}
+
+law upper_of_lower_is_upper(t: Text) {
+  return text_upper_ascii(text_lower_ascii(t)) == text_upper_ascii(t)
+}
+";
+
+#[test]
+fn the_verdict_of_each_law_is_in_the_check_the_status_and_the_sites() {
+    let dir = TestDir::with_files("stops-laws", &[("laws.rift", LAWS)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(ok, "{out}");
+    // A proved law has no diagnostic; the count of proved laws is in the last line of
+    // the check, and the `return` of each law is a site.
+    assert!(
+        out.contains(", 0 of 2 law(s) failed, 1 law(s) proved for every input in "),
+        "{out}"
+    );
+    assert!(
+        out.contains("stops: 5 sites, 4 proved, 1 open, 0 fail"),
+        "{out}"
+    );
+    let (ok, out, _) = rift(&["check", "--json"], &dir);
+    assert!(ok);
+    let j = json::parse(out.trim()).unwrap();
+    assert_eq!(
+        j.get("laws").map(Json::to_string).as_deref(),
+        Some(r#"{"run":2,"failed":0}"#)
+    );
+    let Some(Json::Array(verdicts)) = j.get("law_verdicts") else {
+        panic!("{out}");
+    };
+    assert_eq!(verdicts.len(), 2, "{out}");
+    let field = |v: &Json, name: &str| match v.get(name) {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(field(&verdicts[0], "law"), "laws.clamp_stays_in_range");
+    assert_eq!(field(&verdicts[0], "verdict"), "proved");
+    assert_eq!(verdicts[0].get("why"), None);
+    assert_eq!(
+        verdicts[0].get("line").map(Json::to_string).as_deref(),
+        Some("17")
+    );
+    assert_eq!(field(&verdicts[1], "law"), "laws.upper_of_lower_is_upper");
+    assert_eq!(field(&verdicts[1], "verdict"), "tried");
+    let why = field(&verdicts[1], "why");
+    assert!(
+        why.starts_with("the value returned at ") && why.contains("laws.rift:25:10"),
+        "{why}"
+    );
+    assert!(
+        why.ends_with(
+            "is not proved to be true: text_upper_ascii(text_lower_ascii(t)) == text_upper_ascii(t)"
+        ),
+        "{why}"
+    );
+    // `rift stops` lists the sites of kind `law` and counts them.
+    let (ok, out, _) = rift(&["stops", "--kind", "law"], &dir);
+    assert!(ok, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines[0].starts_with("laws.clamp_stays_in_range ")
+            && lines[0].ends_with(":21:10 law `return` proved"),
+        "{out}"
+    );
+    assert!(
+        lines[1].starts_with("laws.upper_of_lower_is_upper ")
+            && lines[1].contains(":25:10 law `return` open: text_upper_ascii("),
+        "{out}"
+    );
+    assert_eq!(lines[2], "law: 2 sites, 1 proved, 1 open, 0 fail");
+    // A law that is tried is no `STP001`, also where every site must be proved.
+    let (ok, out, _) = rift(&["check", "--deny-open"], &dir);
+    assert!(ok, "{out}");
+    assert!(!out.contains("STP001"), "{out}");
+    // The status of a project has the verdicts too.
+    let mut p = Project::load(&dir, 1).unwrap();
+    let status = tool(&mut p, "rift_status", "{}");
+    let Some(Json::Array(verdicts)) = status.get("law_verdicts") else {
+        panic!("{status}");
+    };
+    assert_eq!(field(&verdicts[0], "verdict"), "proved");
+    assert_eq!(field(&verdicts[0], "run"), "passed");
+    assert_eq!(field(&verdicts[1], "verdict"), "tried");
+}
+
+/// A law that is true and has a `return false` no run reaches, and a law that is proved
+/// wherever it returns and ends at the step limit for a large input.
+const LIMITS: &str = "module laws
+
+law concat_keeps(t: Text) {
+  if t + \"\" != t {
+    return false
+  }
+  return true
+}
+
+law counts(n: I64)
+requires n >= 0
+{
+  var i = 0
+  while i < n {
+    i = i + 1
+  }
+  return i >= 0
+}
+";
+
+#[test]
+fn a_return_no_run_reaches_and_a_law_that_ends_at_a_limit_are_not_counted_wrong() {
+    let dir = TestDir::with_files("stops-law-limits", &[("laws.rift", LIMITS)]);
+    // The `return false` of `concat_keeps` fails as a site. No input reaches it: the
+    // law is tried, it has no diagnostic, and `rift stops` does not fail for it.
+    let (ok, out, _) = rift(&["stops"], &dir);
+    assert!(ok, "{out}");
+    assert!(out.contains(":5:12 law `return` fails"), "{out}");
+    let (ok, out, _) = rift(&["check", "--json"], &dir);
+    assert!(!ok, "{out}");
+    let j = json::parse(out.trim()).unwrap();
+    let Some(Json::Array(verdicts)) = j.get("law_verdicts") else {
+        panic!("{out}");
+    };
+    let field = |v: &Json, name: &str| match v.get(name) {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(field(&verdicts[0], "law"), "laws.concat_keeps");
+    assert_eq!(field(&verdicts[0], "verdict"), "tried");
+    assert_eq!(field(&verdicts[0], "run"), "passed");
+    assert!(
+        field(&verdicts[0], "why").ends_with("and no input tried was false"),
+        "{out}"
+    );
+    // `counts` is proved and its run ended at the step limit: the verdict says both,
+    // the only diagnostic is its `LAW002`, and the check does not count it as proved.
+    assert_eq!(field(&verdicts[1], "law"), "laws.counts");
+    assert_eq!(field(&verdicts[1], "verdict"), "proved");
+    assert_eq!(field(&verdicts[1], "run"), "limit");
+    assert!(
+        out.contains("\"code\":\"LAW002\"") && !out.contains("LAW001"),
+        "{out}"
+    );
+    assert!(!out.contains("internal"), "{out}");
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(!ok, "{out}");
+    assert!(out.contains(", 1 of 2 law(s) failed in "), "{out}");
+    assert!(!out.contains("proved for every input"), "{out}");
+}
+
+/// `a` calls `g(p)` at a `requires` site that is proved only because `count` is a
+/// `U8`. `a` names `g` and `source`, and nothing that names `Inner`.
+const FAR: &str = "module far
+
+type Inner = record { count: U8 }
+
+type Outer = record { inner: Inner }
+
+function g(p: Outer) -> I64
+requires p.inner.count >= 0
+{
+  return 1
+}
+
+function make() -> Outer {
+  return Outer { inner: Inner { count: 5 } }
+}
+
+function middle() -> Outer {
+  return make()
+}
+
+function source() -> Outer {
+  return middle()
+}
+
+function a() -> I64 {
+  const p = source()
+  return g(p)
+}
+";
+
+/// `far.a` in one mode: its result, or the message of its run-time error.
+fn run_far(ws: &Workspace, native: Native) -> Result<Value, String> {
+    let id = ws.lookup("far", "a").unwrap();
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let limits = Limits {
+        max_steps: Some(10_000),
+        native,
+        tasks: 1,
+    };
+    vm::run(ws, id, Vec::new(), &mut host, limits).map_err(|t| t.message)
+}
+
+#[test]
+fn a_rebuilt_workspace_keeps_no_flag_of_a_call_whose_proof_an_edit_far_away_took() {
+    // The sites a rebuilt workspace takes over (`adopt_stops`) are the ones the typed
+    // interpreter and machine code leave checks out for (plan 097). `count` becomes an
+    // `I32` that `make` sets to -1, in a file written again through a transaction and
+    // in a file changed on the disk; the texts of `a`, of `g`, and of what `a` names
+    // stay the same. The call in `a` must run its check in the new workspace.
+    let changed = FAR
+        .replace("count: U8", "count: I32")
+        .replace("count: 5", "count: -1");
+    assert_ne!(changed, FAR);
+    for how in ["a transaction", "the disk"] {
+        let dir = TestDir::with_files("stops-far", &[("far.rift", FAR)]);
+        let mut p = Project::load(&dir, 1).unwrap();
+        let call = |ws: &Workspace| {
+            let a = ws.lookup("far", "a").unwrap();
+            let sites = ws.stop_sites(a).unwrap();
+            assert_eq!(sites.len(), 1, "{how}: {sites:?}");
+            let form = ws.typed(a).unwrap().to_string();
+            let line = form.lines().find(|l| l.contains("call far.g(")).unwrap();
+            (sites[0].verdict.clone(), line.contains("proved"))
+        };
+        assert_eq!(call(&p.ws), (Verdict::Proved, true), "{how}");
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            assert_eq!(
+                run_far(&p.ws, native),
+                Ok(Value::Int(1)),
+                "{how}, {native:?}"
+            );
+        }
+        if how == "the disk" {
+            std::fs::write(dir.join("far.rift"), &changed).unwrap();
+            assert!(p.sync().unwrap());
+        } else {
+            let op = Op::WriteFile {
+                file: "far.rift".into(),
+                text: changed.clone(),
+                expected: p.file_revision("far.rift"),
+            };
+            let done = p.transact(vec![op], &TxOptions::default()).unwrap();
+            assert!(done.committed, "{how}");
+        }
+        assert!(p.ws.errors().is_empty(), "{how}: {:?}", p.ws.errors());
+        let (verdict, flag) = call(&p.ws);
+        assert!(verdict != Verdict::Proved && !flag, "{how}: {verdict:?}");
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            assert_eq!(
+                run_far(&p.ws, native),
+                Err("`requires p.inner.count >= 0` failed".to_string()),
+                "{how}, {native:?}"
+            );
+        }
+    }
 }

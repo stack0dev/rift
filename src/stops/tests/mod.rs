@@ -9,6 +9,8 @@
 //!   arguments, and each row made wrong.
 //! - `fuzz.rs`: generated programs on generated inputs.
 //! - `programs.rs`: the examples, the benchmarks, the guide, and the prelude.
+//! - `laws.rs` and `law_fuzz.rs`: the verdict of a law (plan 098), by hand and on
+//!   generated laws.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +23,8 @@ use crate::vm::{self, Limits, Native, Trap};
 
 mod edges;
 mod fuzz;
+mod law_fuzz;
+mod laws;
 mod mutations;
 mod programs;
 mod removed;
@@ -53,10 +57,13 @@ impl Program {
 
     pub fn files(files: Vec<(String, String)>) -> Program {
         let mut ws = Workspace::build(files, 1).0;
-        // These tests judge each stop themselves, and many make the engine wrong on
-        // purpose: an audit of proofs (`RIFT_AUDIT_PROOFS`) would end those runs with
-        // its report. A test that wants the audit turns it on.
-        ws.set_audit_proofs(false);
+        // These tests judge each stop themselves (`Program::judge`, the rule the audit
+        // applies), and many make the engine or a flag wrong on purpose and look at
+        // what a run without the audit then does: an audit of proofs
+        // (`RIFT_AUDIT_PROOFS`) would end those runs with its report. So under that
+        // variable these workspaces run as they do without it, and the tests that are
+        // about the audit turn it on themselves (`Workspace::audit_proofs`).
+        ws.no_audit_of_proofs();
         let errors: Vec<String> = ws
             .errors()
             .iter()

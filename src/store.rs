@@ -1238,15 +1238,23 @@ impl Workspace {
     }
 
     /// Makes every run of this workspace keep every check and report a stop at a proved
-    /// site (`rift run --audit-proofs`).
+    /// site (`rift run --audit-proofs`). Nothing outside the tests turns the audit off
+    /// again, so the audit only adds checks.
     pub fn audit_proofs(&mut self) {
-        self.set_audit_proofs(true);
+        self.set_audit(true);
     }
 
-    /// Sets whether runs of this workspace audit proofs, whatever `RIFT_AUDIT_PROOFS`
-    /// says. The typed forms and the code made so far were made for the other answer,
-    /// so they are dropped.
-    pub fn set_audit_proofs(&mut self, audit: bool) {
+    /// Turns the audit of proofs off for this workspace, whatever `RIFT_AUDIT_PROOFS`
+    /// says. Only for the tests that make the engine or a flag wrong on purpose and
+    /// look at what a run without the audit then does.
+    #[cfg(test)]
+    pub(crate) fn no_audit_of_proofs(&mut self) {
+        self.set_audit(false);
+    }
+
+    /// Sets whether runs of this workspace audit proofs. The typed forms and the code
+    /// made so far were made for the other answer, so they are dropped.
+    fn set_audit(&mut self, audit: bool) {
         if self.audit == audit {
             return;
         }
@@ -1683,7 +1691,7 @@ impl Workspace {
                     out.push(locate(f, d, &e.text, base, symbol.clone()));
                 }
                 if lints {
-                    for d in self.test_diags(e).iter().chain(&self.stop_diags(e)) {
+                    for d in self.test_diags(id, e).iter().chain(&self.stop_diags(e)) {
                         out.push(locate(f, d, &e.text, base, symbol.clone()));
                     }
                 }
@@ -2229,7 +2237,7 @@ impl Workspace {
 
     /// The diagnostics of the examples of a definition, or of a law, that failed when they
     /// last ran.
-    fn test_diags(&self, e: &DefEntry) -> Vec<Diag> {
+    fn test_diags(&self, id: SymbolId, e: &DefEntry) -> Vec<Diag> {
         let (Some(r), Some(def)) = (&e.results, &e.parsed) else {
             return Vec::new();
         };
@@ -2239,7 +2247,7 @@ impl Workspace {
         let name = &def.name.text;
         let (DefKind::Function(f), Found::Examples { failures, .. }) = (&def.kind, &r.found) else {
             if let Found::Law(Some(failure)) = &r.found {
-                return vec![self.law_diag(name, def.name.span, failure)];
+                return vec![self.law_diag(id, name, def.name.span, failure)];
             }
             return Vec::new();
         };
@@ -2274,32 +2282,47 @@ impl Workspace {
         out
     }
 
-    /// The diagnostic of a law that failed, on the law's name.
-    fn law_diag(&self, name: &str, span: Span, failure: &LawFailure) -> Diag {
-        let with_case = |mut d: Diag, case: &LawCase, frames: &[(SymbolId, Span)]| {
-            for input in &case.inputs {
-                d = d.note(input.clone());
-            }
-            for &(fid, fspan) in frames {
-                d = d.note(self.frame_note(fid, fspan));
-            }
-            d.note(format!("case {} of {}", case.number, case.of))
-        };
-        match failure {
-            LawFailure::False(case) => {
-                let d = Diag::error("LAW001", format!("law `{name}` is false"), span);
-                with_case(d, case, &[])
-            }
+    /// The diagnostic of a law that failed, on the law's name. A law the checker proved
+    /// for every input (`stops::law`) that is false, or that stops with an error a site
+    /// stands for, shows a defect of Rift: the message is then the report of that, and
+    /// a workspace that audits proofs panics with it, as for a proved site that stopped.
+    fn law_diag(&self, id: SymbolId, name: &str, span: Span, failure: &LawFailure) -> Diag {
+        let (code, case, stopped, frames) = match failure {
+            LawFailure::False(case) => ("LAW001", case, None, &[][..]),
             LawFailure::Stopped(case, message, frames) => {
-                let msg = format!("law `{name}` stopped: {message}");
-                with_case(Diag::error("LAW002", msg, span), case, frames)
+                ("LAW002", case, Some(message.as_str()), &frames[..])
             }
-            LawFailure::Rejected { rejected, cases } => Diag::error(
-                "LAW006",
-                format!("the `requires` of law `{name}` rejected {rejected} of {cases} inputs"),
-                span,
-            ),
+            LawFailure::Rejected { rejected, cases } => {
+                return Diag::error(
+                    "LAW006",
+                    format!("the `requires` of law `{name}` rejected {rejected} of {cases} inputs"),
+                    span,
+                );
+            }
+        };
+        let report = crate::stops::law::failed_proof(self, id, stopped, &case.inputs);
+        if let (Some(report), true) = (&report, self.audit) {
+            panic!("{report}");
         }
+        let defect = report.is_some();
+        let message = report.unwrap_or_else(|| match stopped {
+            Some(message) => format!("law `{name}` stopped: {message}"),
+            None => format!("law `{name}` is false"),
+        });
+        let mut d = Diag::error(code, message, span);
+        for input in &case.inputs {
+            d = d.note(input.clone());
+        }
+        for &(fid, fspan) in frames {
+            d = d.note(self.frame_note(fid, fspan));
+        }
+        d = d.note(format!("case {} of {}", case.number, case.of));
+        if defect {
+            d = d.note(
+                "the checker proved this law for every input: this is a defect of Rift, not of the program",
+            );
+        }
+        d
     }
 
     /// A note for one call frame: `at m.f (file.rift:3:10)`.
@@ -2326,7 +2349,7 @@ impl Workspace {
             let symbol = self.headers[id as usize]
                 .as_ref()
                 .map(|h| h.name.to_string());
-            for d in self.test_diags(e) {
+            for d in self.test_diags(id, e) {
                 out.push(locate(f, &d, &e.text, base, symbol.clone()));
             }
         }
@@ -2566,6 +2589,12 @@ impl Workspace {
         part
     }
 
+    /// Whether the sites kept are those of the definitions as they are now: no
+    /// definition changed since the last `prove_stops`.
+    pub fn stops_current(&self) -> bool {
+        self.stops_dirty.is_empty()
+    }
+
     /// The sites of a definition, as of the last `prove_stops`.
     pub fn stop_sites(&self, id: SymbolId) -> Option<&[crate::stops::Site]> {
         let e = self.defs.get(id as usize)?.as_ref()?;
@@ -2608,7 +2637,9 @@ impl Workspace {
         }
         let deny = self.deny_open || self.files[e.file as usize].preamble.proved.is_some();
         let mut out = Vec::new();
-        for site in &r.sites {
+        // A `return` of a law stops no run: a law that is false is `LAW001`, with the
+        // input, and a law that is not proved is a law that was tried.
+        for site in (r.sites.iter()).filter(|s| s.kind != crate::stops::Kind::Law) {
             match &site.verdict {
                 crate::stops::Verdict::Proved => {}
                                 // The error of a spawned call stays in its task: the function that
@@ -2729,7 +2760,6 @@ fn import_line(text: &str, span: Span) -> Span {
     }
 }
 
-/// Whether a definition has an error, wherever it comes from.
 /// Whether the environment asks every workspace to audit proofs: `RIFT_AUDIT_PROOFS=1`,
 /// read once. `scripts/verify.sh` runs the whole suite so, as it does with `RIFT_NATIVE`.
 fn audit_from_env() -> bool {
@@ -2737,6 +2767,7 @@ fn audit_from_env() -> bool {
     *AUDIT.get_or_init(|| std::env::var_os("RIFT_AUDIT_PROOFS").is_some_and(|v| v == "1"))
 }
 
+/// Whether a definition has an error, wherever it comes from.
 fn has_error(e: &DefEntry) -> bool {
     entry_diags(e).any(|d| is_error(d.code))
 }

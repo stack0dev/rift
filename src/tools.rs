@@ -142,6 +142,10 @@ fn status(p: &Project) -> Json {
         ("examples", examples_json(p)),
         ("laws", laws_json(p)),
         ("stops", stops_json(p)),
+        (
+            "law_verdicts",
+            crate::stops::law::json(&crate::stops::law::rows(&p.ws)),
+        ),
         ("migrations", n(p.migrations().len())),
     ])
 }
