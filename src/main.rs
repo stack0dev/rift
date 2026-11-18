@@ -825,7 +825,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
             tests.push_str(&format!(", {laws_failed} of {laws_run} law(s) failed"));
         }
         let laws_proved = (law_verdicts.iter())
-            .filter(|r| r.verdict == rift::stops::law::LawVerdict::Proved)
+            .filter(|r| r.proved_and_passed())
             .count();
         if laws_proved > 0 {
             tests.push_str(&format!(", {laws_proved} law(s) proved for every input"));
@@ -913,9 +913,11 @@ fn cmd_stops(raw: &[String]) -> Result<ExitCode, String> {
     } else {
         say_raw!("{}", rift::stops::report::text(&rows));
     }
-    let fails = rows
-        .iter()
-        .any(|r| r.site.verdict == rift::stops::Verdict::Fails);
+    // A `return` of a law that fails as a site stops no run, and may be reached by
+    // none: a law that is false is `LAW001` in `rift check`.
+    let fails = rows.iter().any(|r| {
+        r.site.verdict == rift::stops::Verdict::Fails && r.site.kind != rift::stops::Kind::Law
+    });
     Ok(if fails {
         ExitCode::FAILURE
     } else {

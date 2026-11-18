@@ -815,9 +815,12 @@ sites"):
   the 200 tried. Each `return` of the law gives `true`, and no site of the law or of a
   function the law can reach is open, so no input stops the law with an error a site
   stands for.
-- `fails`: the value is `false` on every run that reaches one of the `return`s. The
-  run on generated inputs gives the input (`LAW001`).
-- `tried`: neither. The law is known by the inputs it ran on.
+- `fails`: the run on generated inputs found an input for which the law is false
+  (`LAW001`), and the checker shows that one of the `return`s gives `false` on every
+  run that reaches it.
+- `tried`: neither. The law is known by the inputs it ran on. A `return false` that no
+  input reached does not make a law `fails`: the checker may not know that the test
+  before it is never true.
 
 The law above is proved when `clamp` says what it returns:
 
@@ -847,7 +850,8 @@ What the checker reads in the value a law returns:
 - An `if` expression of type `Bool`: `if a < b { a + 1 <= b } else { a >= b }`.
 - A `Bool` name made with `const` or `var` from an expression of these forms, while no
   name the expression reads has been assigned since, and outside a loop that assigns
-  one. The expression has no block, `match`, function value, or `?`.
+  one. The expression has no block, `match`, function value, or `?`. A `Bool` name
+  made from other `Bool` names is read through eight of them, one inside another.
 - A `return` behind an `if`, a `match`, or a loop: each `return` is decided with what
   is true where it is.
 - A call of a prelude function that returns `Bool` (`list_contains`, `text_starts_with`,
@@ -863,22 +867,31 @@ not read.
 at the step limit, or at 100,000 nested calls, for a large input: that is `LAW002` as
 before.
 
-A proved law has no diagnostic, like any law that passes. `rift check` counts the
-proved laws in its line of counts (`1 law(s) proved for every input`), and
-`rift check --json` and `rift_status` have `law_verdicts`, one object per law:
+A proved law has no diagnostic, like any law that passes. `rift check` counts the laws
+that are proved and whose run gave no diagnostic in its line of counts (`1 law(s)
+proved for every input`), and `rift check --json` and `rift_status` have
+`law_verdicts`, one object per law:
 
 ```json
 "law_verdicts":[
  {"law":"laws.clamp_stays_in_range","file":"laws.rift","line":17,"column":5,
-  "verdict":"proved"},
+  "verdict":"proved","run":"passed"},
  {"law":"laws.round_trip","file":"laws.rift","line":24,"column":5,"verdict":"tried",
-  "why":"the value returned at laws.rift:25:10 is not proved to be true: decode(encode(t)) == t"}]
+  "why":"the value returned at laws.rift:25:10 is not proved to be true: decode(encode(t)) == t",
+  "run":"passed"}]
 ```
 
 `why` names the first thing that is missing: the `return` whose value is not proved,
 or an open site of the law or of a function it can reach, with the condition that
-would prove it. `rift stops --kind law` lists each `return` of each law with its own
-verdict.
+would prove it. `run` says how the run on generated inputs ended: `passed`, `false`
+(`LAW001`), `stopped` (`LAW002` with a run-time error a site stands for), `limit`
+(`LAW002` at the step limit or the nesting limit), or `rejected` (`LAW006`). A law can
+be `proved` with the run `limit`: it is true wherever it returns, and some input did
+not return in the steps a law has. `rift stops --kind law` lists each `return` of each
+law with its own verdict.
+
+A law's own code runs with every check, in every mode: what the checker proves about
+a law is for the report, and takes no check out of the law's run.
 
 A proved law still runs on its 200 inputs. If one of them is false, or stops with an
 error a site stands for, the checker was wrong: the diagnostic (`LAW001` or `LAW002`)
@@ -1787,8 +1800,9 @@ The kinds:
 
 A site of kind `law` is in the report and in the counts, and is never `STP001` or
 `STP002`: a law that is not proved is a law that was tried, and a law that is false is
-`LAW001`. The exit status of `rift stops` is 1 for one that fails, as for any site.
-The other sites of a law are sites like those of a function.
+`LAW001`. One that fails does not make the exit status of `rift stops` 1: it may be
+a `return false` that no run reaches. The other sites of a law are sites like those of
+a function.
 
 No site stands for these errors, and none of them is proved not to happen: more than
 100,000 nested calls, the step limit, a `send` to a closed channel, a second `close`,
@@ -1868,7 +1882,7 @@ A proved site of the kinds `overflow`, `zero_division`, `shift`, `requires`, and
 interpreter (`--native typed`, the default, and `tir`). A call whose `requires` sites
 are all proved enters the function after its `requires` checks. Every other call is
 checked as before, and so is every way into a function from outside the program: the
-entry of a run, `rift_run`, an example, a function value, a `spawn`. A `requires` or
+entry of a run, `rift_run`, an example, a law, a function value, a `spawn`. A `requires` or
 `ensures` line that calls a function still makes the call, so a run counts the same
 steps. An index, a range, and the arguments of the prelude functions keep their checks.
 The bytecode interpreter (`--native off`) keeps every check. The output, the errors with

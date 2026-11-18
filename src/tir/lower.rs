@@ -93,8 +93,8 @@ pub fn lower_body(ws: &Workspace, id: SymbolId) -> Result<Func, String> {
 /// gets the parameters it borrows, and each call the positions its callee borrows, from
 /// the workspace's answers (`Workspace::lent`); then the borrowed reads of the borrow
 /// rule and the `Dup` and `Drop` instructions of the ownership rule, checked by `verify`.
-/// Before those, each stopping instruction gets the flag of its proved site
-/// (`prove::mark`), and a proved `requires` or `ensures` check goes with what only
+/// Before those, each stopping instruction of a function gets the flag of its proved
+/// site (`prove::mark`), and a proved `requires` or `ensures` check goes with what only
 /// computed its condition (`prove::drop_checks`), unless the workspace audits proofs.
 ///
 /// Panics when `verify` rejects a form: that is a bug in this lowering.
@@ -102,7 +102,14 @@ pub fn finish(ws: &Workspace, id: SymbolId, mut func: Func) -> Func {
     // The sites of a definition are decided only when its form has an instruction
     // that one of them could flag: most small functions have none, and a run pays for
     // the analysis of what it runs.
-    if super::prove::has_flags(ws, &func) {
+    // A law's body gets no flag: its run keeps every check, and each call from it
+    // enters its function on the checked side. The engine reads more forms of a
+    // condition in a law than in a function (plan 098), and those must not be able to
+    // leave a check out; a law runs 200 times in a check and is not hot code.
+    let law = (ws.defs.get(id as usize).and_then(Option::as_ref))
+        .and_then(|e| e.parsed.as_ref())
+        .is_some_and(|d| matches!(d.kind, ast::DefKind::Law(_)));
+    if !law && super::prove::has_flags(ws, &func) {
         super::prove::mark(ws, &mut func, ws.proofs(id));
     }
     if !ws.audits_proofs() {

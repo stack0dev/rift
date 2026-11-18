@@ -1,9 +1,13 @@
 //! The differential fuzz of laws (plan 098): generated laws over `I64`, `I32`, lengths,
 //! and calls of small functions with `ensures`. Each law with the verdict `proved` runs
 //! on the ends of every integer parameter and on 2,000 generated inputs in the bytecode
-//! interpreter; a run that is false, or that stops with an error of an analysed kind,
-//! fails the test with the program and the input. A law with the verdict `fails` and
-//! one `return` must be true for no input.
+//! interpreter; a run that is false, or that stops with an error that is not known to
+//! be one no site stands for, fails the test with the program and the input. The ends
+//! include each number written in the program, the one below, and the one above.
+//!
+//! Every law, whatever its verdict, also runs as a function that says which `return`
+//! a run took (`coded`): a `return` whose site is proved must give `true` on every
+//! run that takes it, and one whose site fails must give `false`.
 //!
 //! Each program is also checked as `rift check` checks it, in a workspace that audits
 //! proofs: its laws run on Rift's own 200 inputs in the default mode, where a stop at a
@@ -20,7 +24,9 @@
 //!     stops::tests::law_fuzz::the_long -- --ignored --nocapture --test-threads=2
 
 use super::fuzz::Rng;
-use super::laws::{Case, Ran, build, corners, random, run_law, shown, verdict_of};
+use super::laws::{
+    Case, Ran, STEPS, build, constants, corners, near, random, shown, stopped, verdict_of,
+};
 use super::*;
 use crate::check::{IntKind, Ty};
 use crate::stops::law::{self, LawVerdict};
@@ -547,7 +553,7 @@ ensures result <= hi
             out.push_str(&text);
             out.push('\n');
         };
-        match self.rng.below(13) {
+        match self.rng.below(20) {
             0..=2 => line(format!("return {}", self.claim(2))),
             // A result in a name, then a claim about it.
             3 => {
@@ -659,11 +665,146 @@ ensures result <= hi
             // A claim about which nothing is known.
             11 => line(format!("return {}", self.any_claim(2))),
             // Two names for one fact.
-            _ => {
+            12 => {
                 let (one, two) = (self.fresh("ok"), self.fresh("ok"));
                 line(format!("const {one} = {}", self.claim(0)));
                 line(format!("const {two} = {one} && {}", self.claim(0)));
                 line(format!("return {two}"));
+            }
+            // A `Bool` name read in a `while` loop that changes what it was made from,
+            // or does not, with a `return` inside the loop.
+            13 => {
+                let (x, ok, n) = (self.fresh("x"), self.fresh("ok"), self.fresh("n"));
+                line(format!("var {x} = a"));
+                line(format!("const {ok} = {x} <= b"));
+                line(format!("var {n} = 0"));
+                line(format!("while {n} < 2 {{"));
+                line(format!("  if {ok} {{"));
+                line(format!("    if {x} > b {{"));
+                line("      return false".to_string());
+                line("    }".to_string());
+                line("  }".to_string());
+                if !self.careful && self.rng.chance(50) {
+                    line(format!("  {x} = {}", self.atom()));
+                }
+                line(format!("  {n} = {n} + 1"));
+                line("}".to_string());
+                line(format!("return {}", self.claim(0)));
+            }
+            // A loop inside a loop, `continue`, `break`, and a `return` inside the
+            // outer loop behind a `Bool` name.
+            14 => {
+                let (ok, n, m) = (self.fresh("ok"), self.fresh("n"), self.fresh("m"));
+                line(format!("const {ok} = a {} b", self.op("<", &["<=", ">="])));
+                line(format!("var {n} = 0"));
+                line("for e in xs {".to_string());
+                line("  if e == 0 {".to_string());
+                line("    continue".to_string());
+                line("  }".to_string());
+                line(format!("  var {m} = 0"));
+                line(format!("  while {m} < 3 {{"));
+                line(format!("    if {m} == 1 {{"));
+                line("      break".to_string());
+                line("    }".to_string());
+                line(format!("    {m} = {m} + 1"));
+                line("  }".to_string());
+                line(format!("  if {ok} {{"));
+                line(format!(
+                    "    return a + 1 <= b && {m} == {}",
+                    1 + self.off()
+                ));
+                line("  }".to_string());
+                line(format!("  if {n} < 5 {{"));
+                line(format!("    {n} = {n} + 1"));
+                line("  }".to_string());
+                line("}".to_string());
+                line(format!("return {n} <= {}", 5 + self.off()));
+            }
+            // One name for two `Bool`s, each in its own scope. (Rift refuses a name
+            // that hides one still in scope, `NAM006`.)
+            15 => {
+                line(format!("if a {} b {{", self.op("<", &["<=", ">"])));
+                line("  const same = a <= b".to_string());
+                line("  return same".to_string());
+                line("}".to_string());
+                line("const same = a >= b".to_string());
+                line("return same".to_string());
+            }
+            // A `match` with a `return` in each case, and a `Bool` name read in both.
+            16 => {
+                let ok = self.fresh("ok");
+                line(format!("const {ok} = a <= b"));
+                if self.rng.chance(50) {
+                    line("match list_index_of<I64>(xs, a) {".to_string());
+                    line("  Some(at) => {".to_string());
+                    line(format!(
+                        "    return at >= {} && ({ok} || a > b)",
+                        self.off()
+                    ));
+                    line("  }".to_string());
+                    line("  None => {".to_string());
+                    line(format!(
+                        "    return {ok} || a {} b",
+                        self.op(">", &[">=", "<"])
+                    ));
+                    line("  }".to_string());
+                    line("}".to_string());
+                } else {
+                    line("match k {".to_string());
+                    line("  0 => {".to_string());
+                    line(format!("    return k <= {} && ({ok} || a > b)", self.off()));
+                    line("  }".to_string());
+                    line("  _ => {".to_string());
+                    line(format!("    return k != 0 && {}", self.claim(0)));
+                    line("  }".to_string());
+                    line("}".to_string());
+                }
+            }
+            // A `Bool` variable assigned again.
+            17 => {
+                let ok = self.fresh("ok");
+                line(format!("var {ok} = a <= b"));
+                if self.careful || self.rng.chance(50) {
+                    line(format!("{ok} = {ok} && b <= c"));
+                    line(format!("if {ok} {{"));
+                    line("  return a <= c".to_string());
+                    line("}".to_string());
+                    line("return a > b || b > c".to_string());
+                } else {
+                    line(format!("{ok} = a > b"));
+                    line(format!("if {ok} {{"));
+                    line("  return a <= b".to_string());
+                    line("}".to_string());
+                    line("return true".to_string());
+                }
+            }
+            // A `Bool` name made from an index, a division, a remainder, or a call of
+            // a function with a `requires`: its expression has a site.
+            _ => {
+                let ok = self.fresh("ok");
+                match self.rng.below(4) {
+                    0 => {
+                        let at = self.off().max(0);
+                        line(format!("const {ok} = xs[{at}] <= int_max(xs[0], a)"));
+                    }
+                    1 => line(format!(
+                        "const {ok} = a / 2 {} a",
+                        self.op("<=", &["<", ">"])
+                    )),
+                    2 => line(format!("const {ok} = b % 3 < {}", 3 + self.off())),
+                    _ => line(format!(
+                        "const {ok} = step(a, b) {} b",
+                        self.op("<=", &["<", ">"])
+                    )),
+                }
+                if self.rng.chance(50) {
+                    line(format!("return {ok}"));
+                } else {
+                    line(format!("if {ok} {{"));
+                    line(format!("  return {}", self.claim(0)));
+                    line("}".to_string());
+                    line(format!("return {}", self.claim(0)));
+                }
             }
         }
         out.pop();
@@ -698,8 +839,38 @@ ensures result <= hi
     }
 }
 
-/// One generated program: its text and its laws.
-fn program(seed: u64) -> (String, Vec<Case>) {
+/// The body of a law as a function `name_w` that says which `return` a run took and
+/// what it gave: twice the number of the `return`, from 0 in the order written, and one
+/// more when the value is `true`. And how many `return`s the body has.
+fn coded(c: &Case, name: &str) -> (String, usize) {
+    let mut returns = 0;
+    let mut body = String::new();
+    for l in c.body.lines() {
+        let rest = l.trim_start();
+        match rest.strip_prefix("return ") {
+            Some(value) => {
+                let indent = &l[..l.len() - rest.len()];
+                body.push_str(&format!(
+                    "{indent}return if ({value}) {{ {} }} else {{ {} }}\n",
+                    2 * returns + 1,
+                    2 * returns
+                ));
+                returns += 1;
+            }
+            None => {
+                body.push_str(l);
+                body.push('\n');
+            }
+        }
+    }
+    (
+        format!("function {name}_w({PARAMS}) -> I64 {{\n{body}}}\n"),
+        returns,
+    )
+}
+
+/// One generated program: its text, its laws, and how many `return`s each has.
+fn program(seed: u64) -> (String, Vec<(Case, usize)>) {
     let mut g = Gen {
         rng: Rng(seed.wrapping_mul(0x9e6c_63d0_876a_3f5b) ^ 0x1a35),
         careful: false,
@@ -711,8 +882,11 @@ fn program(seed: u64) -> (String, Vec<Case>) {
     let mut laws = Vec::new();
     for n in 0..LAWS {
         let law = g.law();
-        src.push_str(&law.text(&format!("l{n}")));
-        laws.push(law);
+        let name = format!("l{n}");
+        src.push_str(&law.text(&name));
+        let (twin, returns) = coded(&law, &name);
+        src.push_str(&twin);
+        laws.push((law, returns));
     }
     (src, laws)
 }
@@ -725,11 +899,17 @@ pub(super) struct Tally {
     pub proved: usize,
     pub tried: usize,
     pub fails: usize,
-    /// The tried laws that are false or stop for some input of the first 300.
+    /// The tried laws that are false or stop for some input.
     pub tried_refuted: usize,
+    /// The `return`s of all laws by the verdict of their site.
+    pub returns_proved: usize,
+    pub returns_open: usize,
+    pub returns_fail: usize,
     /// The runs of proved laws, and how many of those a `requires` rejected.
     pub runs: usize,
     pub rejected: usize,
+    /// The runs of all laws that reached a `return`.
+    pub returned: usize,
     /// The checks made as `rift check` makes them, with the audit of proofs.
     pub checks: usize,
 }
@@ -759,8 +939,35 @@ fn audited(src: &str) -> Result<(), String> {
     }
 }
 
+/// The inputs of one law beyond those of its program: for each integer parameter, each
+/// number written in the law or in the program's functions, the one below it, and the
+/// one above it, once with the other parameters moved toward the `requires` lines and
+/// once with them at random.
+fn inputs_near(consts: &[i128], rng: &mut Rng) -> Vec<Vec<Value>> {
+    let types = types();
+    let mut out = Vec::new();
+    for at in 0..5 {
+        for value in near(&types[at], consts) {
+            for aimed in [true, false] {
+                let mut one: Vec<Value> = types.iter().map(|t| random(t, rng)).collect();
+                if aimed {
+                    aim(&mut one, rng, true, true);
+                }
+                one[at] = value.clone();
+                out.push(one);
+            }
+        }
+    }
+    out
+}
+
 /// Generates programs from seed `from` until `laws` laws were decided and run. `Err`
 /// with the first finding.
+///
+/// Each law, whatever its verdict, runs on every input, and each run says which
+/// `return` it took (`coded`). A run of a proved law that is false or stops is a
+/// finding, and so is a run that takes a `return` whose site is proved and gives
+/// `false`, or one whose site fails and gives `true`.
 pub(super) fn fuzz(from: u64, laws: usize) -> Result<Tally, String> {
     let mut t = Tally::default();
     let mut seed = from;
@@ -770,10 +977,29 @@ pub(super) fn fuzz(from: u64, laws: usize) -> Result<Tally, String> {
             .map_err(|e| format!("seed {seed}: the generated program has an error: {e}\n{src}"))?;
         let mut rng = Rng(seed ^ 0x7f4a_7c15);
         let all = inputs(&mut rng);
+        let helper_end = src.find("law l0(").unwrap_or(0);
         t.programs += 1;
-        for (n, c) in cases.iter().enumerate() {
+        for (n, (c, returns)) in cases.iter().enumerate() {
             let name = format!("l{n}");
             let verdict = verdict_of(&p, &name);
+            let mut sites: Vec<Site> = (p.ws.stop_sites(p.id(&name)).unwrap_or_default().iter())
+                .filter(|s| s.kind == Kind::Law)
+                .cloned()
+                .collect();
+            sites.sort_by_key(|s| s.span.start);
+            if sites.len() != *returns {
+                return Err(format!(
+                    "seed {seed}, law {name}: {} sites for {returns} `return`s\n{src}",
+                    sites.len()
+                ));
+            }
+            for s in &sites {
+                match s.verdict {
+                    Verdict::Proved => t.returns_proved += 1,
+                    Verdict::Open(_) => t.returns_open += 1,
+                    Verdict::Fails => t.returns_fail += 1,
+                }
+            }
             let finding = |what: &str, args: &[Value], ran: &Ran| {
                 format!(
                     "seed {seed}, law {name}: {what}: {ran:?} for {}\n{}\n\n{src}",
@@ -781,36 +1007,69 @@ pub(super) fn fuzz(from: u64, laws: usize) -> Result<Tally, String> {
                     c.text(&name)
                 )
             };
+            let mut consts = constants(&src[..helper_end]);
+            for k in c.constants() {
+                if !consts.contains(&k) {
+                    consts.push(k);
+                }
+            }
+            let near = inputs_near(&consts, &mut rng);
+            let proved = verdict == LawVerdict::Proved;
+            let mut refuted = false;
             t.laws += 1;
-            match verdict {
-                LawVerdict::Proved => {
-                    t.proved += 1;
-                    for args in &all {
-                        let ran = run_law(&p, &name, c.requires.len(), args);
-                        t.runs += 1;
-                        if ran == Ran::Rejected {
-                            t.rejected += 1;
+            for args in all.iter().chain(&near) {
+                let mut ran = None;
+                for i in 0..c.requires.len() {
+                    match p.run(p.id(&format!("{name}_r{i}")), args.to_vec(), STEPS) {
+                        Ok(Value::Bool(true)) => {}
+                        Ok(_) => {
+                            ran = Some(Ran::Rejected);
+                            break;
                         }
-                        if ran.refutes() {
-                            return Err(finding("a proved law", args, &ran));
+                        Err(trap) => {
+                            ran = Some(stopped(trap));
+                            break;
                         }
                     }
                 }
-                LawVerdict::Fails => {
-                    t.fails += 1;
-                    if c.body.matches("return ").count() == 1 {
-                        for args in &all {
-                            let ran = run_law(&p, &name, c.requires.len(), args);
-                            if ran == Ran::True {
-                                return Err(finding("a law that fails", args, &ran));
+                let ran = match ran {
+                    Some(ran) => ran,
+                    None => match p.run(p.id(&format!("{name}_w")), args.to_vec(), STEPS) {
+                        Ok(Value::Int(code)) => {
+                            let (at, truth) = ((code / 2) as usize, code % 2 == 1);
+                            let ran = if truth { Ran::True } else { Ran::False };
+                            t.returned += 1;
+                            match sites[at].verdict {
+                                Verdict::Proved if !truth => {
+                                    let what = format!("`return` {at}, whose site is proved");
+                                    return Err(finding(&what, args, &ran));
+                                }
+                                Verdict::Fails if truth => {
+                                    let what = format!("`return` {at}, whose site fails");
+                                    return Err(finding(&what, args, &ran));
+                                }
+                                _ => {}
                             }
+                            ran
                         }
+                        Ok(_) => return Err(format!("seed {seed}: {name}_w gave no number")),
+                        Err(trap) => stopped(trap),
+                    },
+                };
+                if proved {
+                    t.runs += 1;
+                    t.rejected += usize::from(ran == Ran::Rejected);
+                    if ran.refutes() {
+                        return Err(finding("a proved law", args, &ran));
                     }
                 }
+                refuted |= ran.refutes();
+            }
+            match verdict {
+                LawVerdict::Proved => t.proved += 1,
+                LawVerdict::Fails => t.fails += 1,
                 LawVerdict::Tried(_) => {
                     t.tried += 1;
-                    let refuted = (all.iter().take(300))
-                        .any(|args| run_law(&p, &name, c.requires.len(), args).refutes());
                     t.tried_refuted += usize::from(refuted);
                 }
             }
@@ -830,6 +1089,10 @@ fn report(t: &Tally) {
     println!(
         "  {} runs of proved laws, {} rejected by a `requires`; {} checks with the audit of proofs",
         t.runs, t.rejected, t.checks
+    );
+    println!(
+        "  `return`s: {} proved, {} open, {} fail; {} runs of all laws reached one",
+        t.returns_proved, t.returns_open, t.returns_fail, t.returned
     );
 }
 
@@ -856,7 +1119,7 @@ fn no_generated_law_that_is_proved_is_false_or_stops() {
 fn the_fuzz_of_laws_finds_each_wrong_rule() {
     let mut not_found = Vec::new();
     for n in 82..=86 {
-        if with_mutant(n, || fuzz(1, 800)).is_ok() {
+        if with_mutant(n, || fuzz(1, 400)).is_ok() {
             not_found.push(n);
         }
     }

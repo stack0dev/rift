@@ -23,9 +23,12 @@
 //! instructions have no site and keep their check: the addition of a `for` loop's index,
 //! which has the span of the loop; the addition of `x = x + -k`, to which lowering
 //! gives the span of `x` as bytecode reports it (`Lowerer::add_local_span`); and every
-//! instruction of an `example` line or of a law's `requires` line (`lower_tests`), which
-//! the engine does not read. `CallBuiltin`, `CallExtern`, `Index`, `ListGet`, `BytesGet`,
-//! `Borrow`, and `ListTakeAt` get no flag in this plan: their checks keep memory safe.
+//! instruction of an `example` line, which the engine does not read. A law gets no flag
+//! at all (plan 098): the engine reads its `requires` lines and its body and decides
+//! their sites, for the report and the verdict of the law, but neither the form of its
+//! body (`finish`) nor the forms of its `requires` lines (`lower_tests`) are marked.
+//! `CallBuiltin`, `CallExtern`, `Index`, `ListGet`, `BytesGet`, `Borrow`, and
+//! `ListTakeAt` get no flag in this plan: their checks keep memory safe.
 //!
 //! A definition whose analysis gave up gets no flag (`Proofs::of`).
 //!

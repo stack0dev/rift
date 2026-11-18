@@ -5,9 +5,15 @@
 //!   the law's `requires`), every other site of the law is proved, and so is every site
 //!   of every function the law can reach. So no input makes the law false, and no input
 //!   stops it with an error of an analysed kind (`Kind`).
-//! - `fails`: a `law` site fails: the value is `false` on every run that reaches that
-//!   `return`.
+//! - `fails`: a `law` site fails (the value is `false` on every run that reaches that
+//!   `return`) and the run on generated inputs found an input for which the law is
+//!   false. The site alone is not enough: a `return false` behind a test the engine
+//!   cannot decide (`if t + "" != t { return false }`) fails as a site and is reached
+//!   by no run.
 //! - `tried`: neither. The law is known only by the inputs it ran on.
+//!
+//! The verdict is read from the sites of the last `prove_stops`, and there is none
+//! while a definition changed since (`Workspace::stops_current`).
 //!
 //! `proved` says nothing about the errors no site stands for (`NOT_ANALYSED`): a proved
 //! law can still end at the step limit or at 100,000 nested calls, which is `LAW002`.
@@ -27,7 +33,7 @@ use super::{Kind, Site, Verdict, mutant};
 use crate::ast::DefKind;
 use crate::check::SymbolId;
 use crate::json::Json;
-use crate::store::{Location, PRELUDE_PATH, Workspace};
+use crate::store::{Found, LawFailure, Location, PRELUDE_PATH, Workspace};
 
 /// How the report of a proved law that failed starts.
 pub const REPORT: &str = "internal: a proved law failed";
@@ -68,6 +74,9 @@ fn missing(ws: &Workspace, id: SymbolId, site: &Site) -> String {
             format!("{what} at {place} is not proved to be true: {condition}")
         }
         Verdict::Open(condition) => format!("{what} at {place} is open: {condition}"),
+        _ if site.kind == Kind::Law => format!(
+            "{what} at {place} is false on every run that reaches it, and no input tried was false"
+        ),
         _ => format!("{what} at {place} fails"),
     }
 }
@@ -90,16 +99,65 @@ fn unproved(ws: &Workspace, id: SymbolId) -> Option<String> {
         .map(|s| missing(ws, id, s))
 }
 
+/// How the run of a law on generated inputs ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    /// True for every input tried.
+    Passed,
+    /// False for an input (`LAW001`).
+    False,
+    /// Stopped by a run-time error a site stands for (`LAW002`).
+    Stopped,
+    /// Ended at the step limit, the nesting of calls, or another error no site stands
+    /// for (`LAW002`).
+    Limit,
+    /// The `requires` let too few inputs through (`LAW006`).
+    Rejected,
+}
+
+impl Run {
+    pub fn name(self) -> &'static str {
+        match self {
+            Run::Passed => "passed",
+            Run::False => "false",
+            Run::Stopped => "stopped",
+            Run::Limit => "limit",
+            Run::Rejected => "rejected",
+        }
+    }
+}
+
+/// How the last run of law `id` ended, or `None` when it has not run.
+pub fn run_of(ws: &Workspace, id: SymbolId) -> Option<Run> {
+    let e = ws.defs.get(id as usize)?.as_ref()?;
+    match &e.results.as_ref()?.found {
+        Found::Law(None) => Some(Run::Passed),
+        Found::Law(Some(LawFailure::False(_))) => Some(Run::False),
+        Found::Law(Some(LawFailure::Stopped(_, message, _))) => {
+            Some(match super::audit::kind_of(message) {
+                Some(_) => Run::Stopped,
+                None => Run::Limit,
+            })
+        }
+        Found::Law(Some(LawFailure::Rejected { .. })) => Some(Run::Rejected),
+        Found::Examples { .. } => None,
+    }
+}
+
 /// The verdict of law `id`, or `None` for a definition that is not a law or whose sites
-/// are not decided (it or a definition it names has an error).
+/// are not decided: it or a definition it names has an error, or a definition changed
+/// since the sites were decided.
 pub fn verdict(ws: &Workspace, id: SymbolId) -> Option<LawVerdict> {
+    if !ws.stops_current() {
+        return None;
+    }
     let e = ws.defs.get(id as usize)?.as_ref()?;
     if !matches!(e.parsed.as_ref()?.kind, DefKind::Law(_)) {
         return None;
     }
     let results = e.stops.as_ref()?;
     let fails = |s: &Site| s.kind == Kind::Law && s.verdict == Verdict::Fails;
-    if results.sites.iter().any(fails) {
+    if results.sites.iter().any(fails) && run_of(ws, id) == Some(Run::False) {
         return Some(LawVerdict::Fails);
     }
     if let Some(why) = unproved(ws, id) {
@@ -186,6 +244,16 @@ pub struct Row {
     pub law: String,
     pub at: Location,
     pub verdict: LawVerdict,
+    /// How the law's run on generated inputs ended, when it ran.
+    pub run: Option<Run>,
+}
+
+impl Row {
+    /// The law is proved and its run gave no diagnostic. A proved law can still end at
+    /// the step limit for every input; `rift check` does not count that one.
+    pub fn proved_and_passed(&self) -> bool {
+        self.verdict == LawVerdict::Proved && self.run == Some(Run::Passed)
+    }
 }
 
 /// The verdict of every law of the user's files whose sites are decided, in file order.
@@ -209,14 +277,15 @@ pub fn rows(ws: &Workspace) -> Vec<Row> {
                 law: ws.qualified_name(id),
                 at,
                 verdict,
+                run: run_of(ws, id),
             });
         }
     }
     out
 }
 
-/// The rows as JSON: for each law its name, the position of its name, the verdict, and
-/// for a law that is `tried` what is missing (`why`).
+/// The rows as JSON: for each law its name, the position of its name, the verdict, for
+/// a law that is `tried` what is missing (`why`), and how its run ended (`run`).
 pub fn json(rows: &[Row]) -> Json {
     let num = |v: u32| Json::Num(v.to_string());
     Json::Array(
@@ -231,6 +300,9 @@ pub fn json(rows: &[Row]) -> Json {
                 ];
                 if let LawVerdict::Tried(why) = &r.verdict {
                     fields.push(("why".to_string(), Json::Str(why.clone())));
+                }
+                if let Some(run) = r.run {
+                    fields.push(("run".to_string(), Json::Str(run.name().into())));
                 }
                 Json::Object(fields)
             })

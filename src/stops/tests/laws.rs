@@ -22,7 +22,7 @@ use crate::items::Items;
 use crate::stops::law::{self, LawVerdict};
 
 /// How many steps one run of a twin may take.
-const STEPS: u64 = 20_000;
+pub(super) const STEPS: u64 = 20_000;
 
 /// A law of a test: the functions it calls, its parameters, its `requires` lines, and
 /// its body.
@@ -66,7 +66,8 @@ impl Case {
     }
 }
 
-/// Checks a program and decides its sites. `Err` with the first error when it has one.
+/// Checks a program, runs its laws on Rift's own inputs, and decides its sites, as
+/// `rift check` does. `Err` with the first error when it has one.
 pub(super) fn build(src: &str) -> Result<Program, String> {
     let files = vec![("t.rift".to_string(), format!("module t\n{src}\n"))];
     let mut ws = Workspace::build(files, 1).0;
@@ -75,6 +76,7 @@ pub(super) fn build(src: &str) -> Result<Program, String> {
         return Err(format!("{}: {} {}", d.at.line, d.code, d.message));
     }
     ws.stops_of_prelude = false;
+    ws.run_examples();
     ws.prove_stops();
     Ok(Program {
         ws,
@@ -93,7 +95,7 @@ pub(super) enum Ran {
     Rejected,
     True,
     False,
-    /// A run-time error of an analysed kind.
+    /// A run-time error of an analysed kind, or of a kind the tests do not know.
     Stopped(String),
     /// The step limit, or another error no site stands for.
     Limit,
@@ -106,11 +108,17 @@ impl Ran {
     }
 }
 
+/// What a stop of a twin says: only an error that is known to be of a kind no site
+/// stands for is a limit. An error of no known kind counts against a proved law.
+pub(super) fn stopped(t: Trap) -> Ran {
+    if kind_of(&t.message).is_none() && not_analysed(&t.message) {
+        Ran::Limit
+    } else {
+        Ran::Stopped(t.message)
+    }
+}
+
 pub(super) fn run_law(p: &Program, name: &str, requires: usize, args: &[Value]) -> Ran {
-    let stopped = |t: Trap| match kind_of(&t.message) {
-        Some(_) => Ran::Stopped(t.message),
-        None => Ran::Limit,
-    };
     for i in 0..requires {
         match p.run(p.id(&format!("{name}_r{i}")), args.to_vec(), STEPS) {
             Ok(Value::Bool(true)) => {}
@@ -133,25 +141,89 @@ pub(super) fn param_types(p: &Program, name: &str) -> Vec<Ty> {
     }
 }
 
-/// The ends of a type: for an integer the smallest and largest numbers and the ones
-/// beside them, and the numbers around zero.
-pub(super) fn corners(t: &Ty) -> Vec<Value> {
-    let ints = |lo: i64, hi: i64| -> Vec<Value> {
-        let mut all = vec![lo, lo + 1, -1, 0, 1, hi - 1, hi];
-        all.retain(|v| *v >= lo && *v <= hi);
-        all.dedup();
-        all.into_iter().map(Value::Int).collect()
+/// The smallest and the largest number of an integer type.
+fn int_range(t: &Ty) -> Option<(i128, i128)> {
+    Some(match t {
+        Ty::Int(IntKind::I64) => (i64::MIN as i128, i64::MAX as i128),
+        Ty::Int(IntKind::I32) => (i32::MIN as i128, i32::MAX as i128),
+        Ty::Int(IntKind::U8) => (0, u8::MAX as i128),
+        Ty::Int(IntKind::U32) => (0, u32::MAX as i128),
+        Ty::Int(IntKind::U64) => (0, u64::MAX as i128),
+        _ => return None,
+    })
+}
+
+/// A number as a value. A `U64` above the largest `I64` is held as its bits.
+fn int_value(n: i128) -> Value {
+    Value::Int(n as u64 as i64)
+}
+
+/// The numbers written in a text, each also with a minus sign.
+pub(super) fn constants(text: &str) -> Vec<i128> {
+    let bytes = text.as_bytes();
+    let mut out: Vec<i128> = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let starts = bytes[i].is_ascii_digit()
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        if let Ok(v) = text[i..end].parse::<i128>() {
+            for c in [v, -v] {
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+        }
+        i = end;
+    }
+    out
+}
+
+/// The values of an integer type at each of `consts`, one below, and one above.
+pub(super) fn near(t: &Ty, consts: &[i128]) -> Vec<Value> {
+    let Some((lo, hi)) = int_range(t) else {
+        return Vec::new();
     };
+    let mut all: Vec<i128> = Vec::new();
+    for &c in consts {
+        for n in [c - 1, c, c + 1] {
+            if n >= lo && n <= hi && !all.contains(&n) {
+                all.push(n);
+            }
+        }
+    }
+    all.into_iter().map(int_value).collect()
+}
+
+/// The ends of a type: for an integer the smallest and largest numbers and the ones
+/// beside them, and the numbers around zero; for a list, lengths up to 9.
+pub(super) fn corners(t: &Ty) -> Vec<Value> {
+    if let Some((lo, hi)) = int_range(t) {
+        let mut all = vec![lo, lo + 1, -1, 0, 1, hi - 1, hi];
+        if hi > i64::MAX as i128 {
+            // The two numbers where the bits of a `U64` change sign as an `I64`.
+            all.extend([i64::MAX as i128, i64::MAX as i128 + 1]);
+        }
+        all.retain(|v| *v >= lo && *v <= hi);
+        all.sort_unstable();
+        all.dedup();
+        return all.into_iter().map(int_value).collect();
+    }
     match t {
-        Ty::Int(IntKind::I64) => ints(i64::MIN, i64::MAX),
-        Ty::Int(IntKind::I32) => ints(i32::MIN as i64, i32::MAX as i64),
-        Ty::Int(IntKind::U8) => ints(0, 255),
-        Ty::Int(IntKind::U32) => ints(0, u32::MAX as i64),
         Ty::Bool => vec![Value::Bool(false), Value::Bool(true)],
         Ty::List(_) => vec![
             Value::List(Items::from_ints(&[])),
             Value::List(Items::from_ints(&[0])),
             Value::List(Items::from_ints(&[i64::MIN, i64::MAX])),
+            Value::List(Items::from_ints(&[3, -1, 0, 7, 2, 2, -5, 1])),
+            Value::List(Items::from_ints(&[1, 2, 3, 4, 5, 6, 7, 8, 9])),
         ],
         Ty::Text => vec![Value::text(""), Value::text("a")],
         Ty::F64 => vec![Value::F64(0.0), Value::F64(-1.5), Value::F64(1e300)],
@@ -167,11 +239,11 @@ pub(super) fn random(t: &Ty, rng: &mut Rng) -> Value {
     }
     let small = |rng: &mut Rng| rng.below(14) as i64 - 4;
     match t {
-        Ty::Int(IntKind::U8 | IntKind::U32) => Value::Int(rng.below(10) as i64),
+        Ty::Int(IntKind::U8 | IntKind::U32 | IntKind::U64) => Value::Int(rng.below(10) as i64),
         Ty::Int(_) => Value::Int(small(rng)),
         Ty::Bool => Value::Bool(rng.chance(50)),
         Ty::List(_) => {
-            let len = rng.below(5);
+            let len = rng.below(10);
             let xs: Vec<i64> = (0..len).map(|_| small(rng)).collect();
             Value::List(Items::from_ints(&xs))
         }
@@ -181,11 +253,19 @@ pub(super) fn random(t: &Ty, rng: &mut Rng) -> Value {
     }
 }
 
-/// The inputs a law is tried on: every combination of the ends of its parameters while
-/// there are at most 2,500, else each end of each parameter with the others at random,
-/// and then `more` inputs at random.
-pub(super) fn inputs(types: &[Ty], more: usize, rng: &mut Rng) -> Vec<Vec<Value>> {
-    let ends: Vec<Vec<Value>> = types.iter().map(corners).collect();
+/// The inputs a law is tried on. The ends of a parameter are the ends of its type and,
+/// for an integer, each number of `consts` with the one below and the one above (the
+/// numbers written in the law). Every combination of the ends while there are at most
+/// 2,500, else each end of each parameter with the others at random; then `more` inputs
+/// at random.
+pub(super) fn inputs(types: &[Ty], consts: &[i128], more: usize, rng: &mut Rng) -> Vec<Vec<Value>> {
+    let ends: Vec<Vec<Value>> = (types.iter())
+        .map(|t| {
+            let mut all = corners(t);
+            all.extend(near(t, consts));
+            all
+        })
+        .collect();
     let all: usize = ends.iter().map(Vec::len).product();
     let mut out: Vec<Vec<Value>> = Vec::new();
     if types.is_empty() {
@@ -227,16 +307,29 @@ pub(super) fn shown(p: &Program, name: &str, args: &[Value]) -> String {
     parts.join(", ")
 }
 
-/// The first input for which the law is false or stops, and what the run gave.
+impl Case {
+    /// The numbers written in the law and in the functions it calls.
+    pub(super) fn constants(&self) -> Vec<i128> {
+        constants(&format!(
+            "{}\n{}\n{}",
+            self.helpers,
+            self.requires.join("\n"),
+            self.body
+        ))
+    }
+}
+
+/// The first input for which the law `name` of `c` is false or stops, and what the run
+/// gave.
 pub(super) fn refuted(
     p: &Program,
     name: &str,
-    requires: usize,
+    c: &Case,
     more: usize,
     rng: &mut Rng,
 ) -> Option<(String, Ran)> {
-    for args in inputs(&param_types(p, name), more, rng) {
-        let ran = run_law(p, name, requires, &args);
+    for args in inputs(&param_types(p, name), &c.constants(), more, rng) {
+        let ran = run_law(p, name, c.requires.len(), &args);
         if ran.refutes() {
             return Some((shown(p, name, &args), ran));
         }
@@ -839,6 +932,55 @@ fn cases() -> Vec<(&'static str, Expect, Case)> {
             Proved,
             case("", "", &[], "  return true"),
         ),
+        // A `return false` that no run reaches. The site fails (the value is `false`
+        // wherever it is reached); the law is true, and is `tried`.
+        (
+            "return false behind a test the engine cannot decide",
+            Tried,
+            case(
+                "",
+                "t: Text",
+                &[],
+                "  if t + \"\" != t {\n    return false\n  }\n  return true",
+            ),
+        ),
+        (
+            "return false in a case that never comes",
+            Tried,
+            case(
+                "",
+                "xs: List<I64>, x: I64",
+                &[],
+                "  match list_index_of<I64>(list_push<I64>(xs, x), x) {\n    None => {\n      return false\n    }\n    Some(i) => {\n      return i >= 0\n    }\n  }",
+            ),
+        ),
+        // `U64`, at the ends of its range.
+        (
+            "every U64 is 0 or more",
+            Proved,
+            case("", "u: U64", &[], "  return u >= 0"),
+        ),
+        (
+            "false for the largest U64 only",
+            Refuted,
+            case("", "u: U64", &[], "  return u < 18446744073709551615"),
+        ),
+        // A number in the middle of the type: the inputs take it from the law's text.
+        (
+            "false for one number that is no end of the type",
+            Refuted,
+            case("", "a: I64", &[], "  return a != 123456789"),
+        ),
+        (
+            "false for lists of exactly eight",
+            Refuted,
+            case(
+                "",
+                "xs: List<I64>",
+                &[],
+                "  return list_length<I64>(xs) != 8",
+            ),
+        ),
         // What stays `tried` though it is true, and what a later plan would need.
         // Text contents: a model of the characters of a text, not only of its length.
         (
@@ -916,7 +1058,7 @@ fn each_form_of_a_claim_has_its_verdict_at_its_edges() {
         let p = build(&text).unwrap_or_else(|e| panic!("{what}: {e}\n{text}"));
         let verdict = verdict_of(&p, &name);
         let mut rng = Rng(n as u64 + 1);
-        let found = refuted(&p, &name, c.requires.len(), 400, &mut rng);
+        let found = refuted(&p, &name, c, 400, &mut rng);
         let ok = match expect {
             Expect::Proved => verdict == LawVerdict::Proved && found.is_none(),
             Expect::Refuted => matches!(verdict, LawVerdict::Tried(_)) && found.is_some(),
@@ -1040,7 +1182,7 @@ fn a_proved_law_changed_in_one_place_is_not_proved_when_it_is_false() {
             made += 1;
             let verdict = verdict_of(&p, name);
             let mut rng = Rng((n * 1000 + k) as u64);
-            let found = refuted(&p, name, v.requires.len(), 600, &mut rng);
+            let found = refuted(&p, name, v, 600, &mut rng);
             if found.is_some() {
                 refuted_count += 1;
             }
@@ -1119,7 +1261,7 @@ fn every_wrong_rule_of_laws_proves_a_law_that_is_false_or_stops() {
         let text = format!("{}{}", c.helpers, c.text(name));
         let p = build(&text).unwrap_or_else(|e| panic!("{what}: {e}\n{text}"));
         let mut rng = Rng(n as u64);
-        let found = refuted(&p, name, c.requires.len(), 2_000, &mut rng);
+        let found = refuted(&p, name, &c, 2_000, &mut rng);
         assert!(found.is_some(), "mutation {n} ({what}): the law holds");
         let right = verdict_of(&p, name);
         assert!(
@@ -1221,6 +1363,172 @@ requires n >= 0
         "{}",
         d.message
     );
+    // The verdict stays, with how the run ended; the law is not counted as proved by
+    // `rift check`, which counts the proved laws whose run gave no diagnostic.
+    let rows = law::rows(&ws);
+    assert_eq!(rows[0].run, Some(law::Run::Limit));
+    assert!(!rows[0].proved_and_passed());
+    let json = law::json(&rows).to_string();
+    assert!(
+        json.contains(r#""verdict":"proved","run":"limit""#),
+        "{json}"
+    );
+}
+
+#[test]
+fn a_law_is_fails_only_when_its_run_found_an_input_for_which_it_is_false() {
+    // The site of `return false` fails; no input reaches it.
+    let truthy =
+        "law keeps(t: Text) {\n  if t + \"\" != t {\n    return false\n  }\n  return true\n}";
+    let ws = checked(truthy, false);
+    let id = ws.lookup("t", "keeps").unwrap();
+    let sites = ws.stop_sites(id).unwrap();
+    assert!(
+        sites
+            .iter()
+            .any(|s| s.kind == Kind::Law && s.verdict == Verdict::Fails)
+    );
+    let Some(LawVerdict::Tried(why)) = law::verdict(&ws, id) else {
+        panic!("{:?}", law::verdict(&ws, id));
+    };
+    assert!(
+        why.ends_with("is false on every run that reaches it, and no input tried was false"),
+        "{why}"
+    );
+    assert!(ws.diagnostics().iter().all(|d| d.code != "LAW001"));
+    // The same shape with a test that some input passes.
+    let falsy =
+        "law short(t: Text) {\n  if text_length(t) > 3 {\n    return false\n  }\n  return true\n}";
+    let ws = checked(falsy, false);
+    let id = ws.lookup("t", "short").unwrap();
+    assert_eq!(law::verdict(&ws, id), Some(LawVerdict::Fails));
+    assert!(ws.diagnostics().iter().any(|d| d.code == "LAW001"));
+}
+
+#[test]
+fn a_long_chain_of_bool_names_is_read_to_a_fixed_depth() {
+    let chain = |n: usize| {
+        let mut body = String::from("  const b0 = a <= b");
+        for i in 1..=n {
+            body.push_str(&format!("\n  const b{i} = !(!b{})", i - 1));
+        }
+        body.push_str(&format!("\n  return b{n}"));
+        case("", "a: I64, b: I64", &["a <= b"], &body)
+    };
+    // A short chain is read to its start.
+    let short = chain(6);
+    let p = build(&short.text("s")).unwrap();
+    assert_eq!(verdict_of(&p, "s"), LawVerdict::Proved);
+    // A long one is not: the last name says nothing, and the engine ends. Without the
+    // bound each name was read through every name before it, one inside another.
+    // On the 2 MB stack of a test's thread that overflowed at 4,000 names.
+    let long = chain(4_000);
+    let p = build(&long.text("l")).unwrap();
+    let decided = verdict_of(&p, "l");
+    assert!(matches!(decided, LawVerdict::Tried(_)), "{decided:?}");
+}
+
+#[test]
+fn the_body_of_a_law_has_no_flag_and_runs_the_same_in_the_three_modes() {
+    // `a + 1` is a proved site in both: the law's through a `Bool` name, which a
+    // function does not read, so the function gets the test written out.
+    let src = "law grows(a: I64, b: I64)
+requires a < b
+{
+  const less = a < b
+  if less {
+    return a + 1 <= b
+  }
+  return false
+}
+function twin(a: I64, b: I64) -> Bool
+requires a < b
+{
+  if a < b {
+    return a + 1 <= b
+  }
+  return false
+}
+function half(n: I64) -> I64
+requires n >= 0
+ensures result <= n
+{
+  return n / 2
+}
+law halves(n: I64)
+requires n >= 0
+{
+  return half(n) <= n
+}
+law overflows(a: I64) {
+  return a + 1 > a
+}";
+    let files = || vec![("t.rift".to_string(), format!("module t\n{src}\n"))];
+    let mut ws = Workspace::build(files(), 1).0;
+    ws.set_audit_proofs(false);
+    ws.prove_stops();
+    let form = |name: &str| {
+        let id = ws.lookup("t", name).unwrap();
+        ws.typed(id).unwrap().to_string()
+    };
+    let proved_plus = |name: &str| {
+        let id = ws.lookup("t", name).unwrap();
+        (ws.stop_sites(id).unwrap().iter())
+            .any(|s| s.kind == Kind::Overflow && s.verdict == Verdict::Proved)
+    };
+    // The site is proved in both, and only the function's form has the flag.
+    assert!(proved_plus("grows") && proved_plus("twin"));
+    assert!(form("twin").contains(" proved"), "{}", form("twin"));
+    assert!(!form("grows").contains("proved"), "{}", form("grows"));
+    // A call from a law whose `requires` site is proved enters on the checked side.
+    let halves = form("halves");
+    assert!(halves.contains("call t.half("), "{halves}");
+    assert!(!halves.contains("proved"), "{halves}");
+    // The laws give the same diagnostics in the three modes.
+    let mut seen = Vec::new();
+    for native in [Native::Off, Native::Tir, Native::Typed] {
+        let mut ws = Workspace::build(files(), 1).0;
+        ws.set_audit_proofs(false);
+        ws.examples_native = native;
+        ws.run_examples();
+        ws.prove_stops();
+        let diags: Vec<String> = (ws.diagnostics().iter())
+            .filter(|d| !crate::diag::is_lint(d.code))
+            .map(|d| format!("{} {} {:?}", d.code, d.message, d.notes))
+            .collect();
+        seen.push(diags);
+    }
+    assert_eq!(seen[0].len(), 1, "{seen:#?}");
+    assert!(
+        seen[0][0].starts_with("LAW002 law `overflows` stopped: integer overflow"),
+        "{seen:#?}"
+    );
+    assert!(seen.iter().all(|d| *d == seen[0]), "{seen:#?}");
+}
+
+#[test]
+fn sites_decided_before_an_edit_say_nothing_about_the_law_after_it() {
+    let files = vec![(
+        "t.rift".to_string(),
+        "module t\nlaw holds(a: I64) {\n  return a <= a\n}\n".to_string(),
+    )];
+    let mut ws = Workspace::build(files, 1).0;
+    ws.set_audit_proofs(true);
+    ws.run_examples();
+    ws.prove_stops();
+    let id = ws.lookup("t", "holds").unwrap();
+    assert_eq!(law::verdict(&ws, id), Some(LawVerdict::Proved));
+    // The law changes and runs again; its sites are still those of the old text.
+    ws.replace_def(id, "law holds(a: I64) {\n  return a < 5\n}\n".to_string());
+    ws.run_examples();
+    assert!(!ws.stops_current());
+    assert_eq!(law::verdict(&ws, id), None);
+    let diags = ws.diagnostics();
+    let d = diags.iter().find(|d| d.code == "LAW001").expect("LAW001");
+    assert_eq!(d.message, "law `holds` is false");
+    // Decided again, the law is tried.
+    ws.prove_stops();
+    assert!(matches!(law::verdict(&ws, id), Some(LawVerdict::Tried(_))));
 }
 
 #[test]

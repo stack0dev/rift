@@ -870,5 +870,69 @@ fn the_verdict_of_each_law_is_in_the_check_the_status_and_the_sites() {
         panic!("{status}");
     };
     assert_eq!(field(&verdicts[0], "verdict"), "proved");
+    assert_eq!(field(&verdicts[0], "run"), "passed");
     assert_eq!(field(&verdicts[1], "verdict"), "tried");
+}
+
+/// A law that is true and has a `return false` no run reaches, and a law that is proved
+/// wherever it returns and ends at the step limit for a large input.
+const LIMITS: &str = "module laws
+
+law concat_keeps(t: Text) {
+  if t + \"\" != t {
+    return false
+  }
+  return true
+}
+
+law counts(n: I64)
+requires n >= 0
+{
+  var i = 0
+  while i < n {
+    i = i + 1
+  }
+  return i >= 0
+}
+";
+
+#[test]
+fn a_return_no_run_reaches_and_a_law_that_ends_at_a_limit_are_not_counted_wrong() {
+    let dir = TestDir::with_files("stops-law-limits", &[("laws.rift", LIMITS)]);
+    // The `return false` of `concat_keeps` fails as a site. No input reaches it: the
+    // law is tried, it has no diagnostic, and `rift stops` does not fail for it.
+    let (ok, out, _) = rift(&["stops"], &dir);
+    assert!(ok, "{out}");
+    assert!(out.contains(":5:12 law `return` fails"), "{out}");
+    let (ok, out, _) = rift(&["check", "--json"], &dir);
+    assert!(!ok, "{out}");
+    let j = json::parse(out.trim()).unwrap();
+    let Some(Json::Array(verdicts)) = j.get("law_verdicts") else {
+        panic!("{out}");
+    };
+    let field = |v: &Json, name: &str| match v.get(name) {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(field(&verdicts[0], "law"), "laws.concat_keeps");
+    assert_eq!(field(&verdicts[0], "verdict"), "tried");
+    assert_eq!(field(&verdicts[0], "run"), "passed");
+    assert!(
+        field(&verdicts[0], "why").ends_with("and no input tried was false"),
+        "{out}"
+    );
+    // `counts` is proved and its run ended at the step limit: the verdict says both,
+    // the only diagnostic is its `LAW002`, and the check does not count it as proved.
+    assert_eq!(field(&verdicts[1], "law"), "laws.counts");
+    assert_eq!(field(&verdicts[1], "verdict"), "proved");
+    assert_eq!(field(&verdicts[1], "run"), "limit");
+    assert!(
+        out.contains("\"code\":\"LAW002\"") && !out.contains("LAW001"),
+        "{out}"
+    );
+    assert!(!out.contains("internal"), "{out}");
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(!ok, "{out}");
+    assert!(out.contains(", 1 of 2 law(s) failed in "), "{out}");
+    assert!(!out.contains("proved for every input"), "{out}");
 }

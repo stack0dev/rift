@@ -59,6 +59,9 @@ pub(super) const MAX_PASSES: usize = 6;
 pub(super) const BUDGET: u64 = 200_000;
 /// The most bounds of each direction an integer value keeps.
 const MAX_BOUNDS: usize = 4;
+/// The most `Bool` names read again one inside another (`const b = !a`, `const c = !b`):
+/// each level is a level of recursion in `cond`. Past it a name says nothing.
+const MAX_REREADS: u32 = 8;
 
 /// The largest length of a list, bytes, text, or map. An allocation is at most
 /// `isize::MAX` bytes (the rule of `std::alloc::Layout`), every element takes at least
@@ -515,9 +518,14 @@ struct Engine<'a> {
     /// expression of type `Bool`, and a `Bool` name. They are read in a law only: a
     /// wrong fact in a function leaves a check out of a run (plan 097), and the fuzz
     /// of plan 096, which holds the rules of functions, does not write these forms.
+    /// In a law they can leave no check out: the typed form of a law's body gets no
+    /// flag (`tir::finish`), so its run keeps every check and every call from it
+    /// enters its function on the checked side.
     law: bool,
     /// The `Bool` names of a law in scope, by the local's id.
     bools: BTreeMap<u32, BoolDef<'a>>,
+    /// How many `Bool` names are being read again, one inside another.
+    rereads: u32,
 }
 
 pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
@@ -556,6 +564,7 @@ pub(super) fn run(ws: &Workspace, id: SymbolId) -> Option<super::Analysis> {
         true_when: None,
         law: matches!(def.kind, DefKind::Law(_)),
         bools: BTreeMap::new(),
+        rereads: 0,
     };
     let mut s = State::new();
     for (i, (name, _)) in f.params.iter().enumerate() {
@@ -1989,13 +1998,15 @@ impl<'a> Engine<'a> {
             // reads are what they were: the expression is read again here, for its
             // facts only.
             ExprKind::Name(n) if self.law => match self.bool_source(&n.text) {
-                Some(source) => {
+                Some(source) if self.rereads < MAX_REREADS => {
                     self.quiet += 1;
+                    self.rereads += 1;
                     let out = self.cond(source, s);
+                    self.rereads -= 1;
                     self.quiet -= 1;
                     out
                 }
-                None => (s.clone(), s),
+                _ => (s.clone(), s),
             },
             ExprKind::Call { .. } => {
                 self.true_when = None;

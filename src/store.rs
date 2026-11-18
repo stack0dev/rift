@@ -2581,6 +2581,12 @@ impl Workspace {
         part
     }
 
+    /// Whether the sites kept are those of the definitions as they are now: no
+    /// definition changed since the last `prove_stops`.
+    pub fn stops_current(&self) -> bool {
+        self.stops_dirty.is_empty()
+    }
+
     /// The sites of a definition, as of the last `prove_stops`.
     pub fn stop_sites(&self, id: SymbolId) -> Option<&[crate::stops::Site]> {
         let e = self.defs.get(id as usize)?.as_ref()?;
