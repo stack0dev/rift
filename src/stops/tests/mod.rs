@@ -9,6 +9,8 @@
 //!   arguments, and each row made wrong.
 //! - `fuzz.rs`: generated programs on generated inputs.
 //! - `programs.rs`: the examples, the benchmarks, the guide, and the prelude.
+//! - `laws.rs` and `law_fuzz.rs`: the verdict of a law (plan 098), by hand and on
+//!   generated laws.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -21,6 +23,8 @@ use crate::vm::{self, Limits, Native, Trap};
 
 mod edges;
 mod fuzz;
+mod law_fuzz;
+mod laws;
 mod mutations;
 mod programs;
 mod removed;

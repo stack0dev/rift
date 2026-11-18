@@ -762,6 +762,7 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
     let (laws_run, laws_failed) = ws.law_counts();
     let stop_diags = diags.iter().filter(|d| rift::diag::is_stop(d.code)).count();
     let stops = rift::stops::report::counts(&ws);
+    let law_verdicts = rift::stops::law::rows(&ws);
     let ok = errors == 0 && examples_failed == 0 && laws_failed == 0 && stop_diags == 0;
     let defs = ws.definition_count();
     if args.has("json") {
@@ -791,6 +792,8 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         json::field_num(&mut out, &mut f, "open", stops.open);
         json::field_num(&mut out, &mut f, "fail", stops.fails);
         out.push('}');
+        json::key(&mut out, &mut first, "law_verdicts");
+        out.push_str(&rift::stops::law::json(&law_verdicts).to_string());
         json::field_num(&mut out, &mut first, "definitions", defs);
         json::field_num(
             &mut out,
@@ -820,6 +823,12 @@ fn cmd_check(raw: &[String]) -> Result<ExitCode, String> {
         }
         if laws_run > 0 {
             tests.push_str(&format!(", {laws_failed} of {laws_run} law(s) failed"));
+        }
+        let laws_proved = (law_verdicts.iter())
+            .filter(|r| r.verdict == rift::stops::law::LawVerdict::Proved)
+            .count();
+        if laws_proved > 0 {
+            tests.push_str(&format!(", {laws_proved} law(s) proved for every input"));
         }
         say!(
             "{} error(s), {} lint(s){} in {} definition(s), {} file(s), {:.1} ms",

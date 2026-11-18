@@ -21,6 +21,10 @@
 //! instructions; and a function's form depends on which parameters its callees borrow.
 //! The syntax tree with the checker's annotations has one node per site.
 //!
+//! A law has one more kind of site (plan 098): each `return` of its body, proved when
+//! the value returned is `true` on every run that reaches it. `law.rs` makes the
+//! verdict of a law from its sites and the sites of the functions it can reach.
+//!
 //! `zone.rs` holds the facts at a program point, `facts.rs` the table of the prelude,
 //! and `tests.rs` the tests: the edges by hand, the mutations, the table against the
 //! interpreter, and the differential fuzz.
@@ -32,6 +36,7 @@ use crate::store::Workspace;
 pub mod audit;
 mod engine;
 pub(crate) mod facts;
+pub mod law;
 pub mod report;
 #[cfg(test)]
 mod tests;
@@ -58,10 +63,13 @@ pub enum Kind {
     Ensures,
     /// Another argument a prelude function stops on.
     Argument,
+    /// A `return` of a law's body whose value is `false` (plan 098). It stops no run:
+    /// the law is false for the input.
+    Law,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Overflow,
         Kind::ZeroDivision,
         Kind::Shift,
@@ -71,6 +79,7 @@ impl Kind {
         Kind::Requires,
         Kind::Ensures,
         Kind::Argument,
+        Kind::Law,
     ];
 
     pub fn name(self) -> &'static str {
@@ -84,6 +93,7 @@ impl Kind {
             Kind::Requires => "requires",
             Kind::Ensures => "ensures",
             Kind::Argument => "argument",
+            Kind::Law => "law",
         }
     }
 
@@ -99,6 +109,7 @@ impl Kind {
             Kind::Requires => "a `requires` of the function called may be false",
             Kind::Ensures => "the `ensures` may be false at a `return`",
             Kind::Argument => "the argument may be one the function stops on",
+            Kind::Law => "the law may be false at a `return`",
         }
     }
 
@@ -114,6 +125,7 @@ impl Kind {
             Kind::Requires => "a `requires` of the function called is false",
             Kind::Ensures => "the `ensures` is false",
             Kind::Argument => "the argument is one the function stops on",
+            Kind::Law => "the law is false",
         }
     }
 

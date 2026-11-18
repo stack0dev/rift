@@ -36,7 +36,7 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn rift_files(dir: &Path, out: &mut Vec<(String, String)>) {
+pub(super) fn rift_files(dir: &Path, out: &mut Vec<(String, String)>) {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
         .map(|e| e.unwrap().path())
@@ -191,7 +191,7 @@ fn the_prelude_has_sites_and_none_of_them_fails() {
 }
 
 /// The blocks of the guide marked as Rift code.
-fn guide_blocks() -> Vec<String> {
+pub(super) fn guide_blocks() -> Vec<String> {
     let mut blocks = Vec::new();
     let mut current: Option<String> = None;
     for line in crate::GUIDE.lines() {

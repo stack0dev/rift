@@ -763,3 +763,112 @@ fn rift_run_audit_proofs_gives_what_a_run_gives_in_every_mode() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8(out.stderr).unwrap(), seen[0]);
 }
+
+/// The guide's law of `clamp`, with the `ensures` lines that make it a law the checker
+/// proves, a law it only tries, and a law that is false.
+const LAWS: &str = "module laws
+
+function clamp(value: I64, low: I64, high: I64) -> I64
+requires low <= high
+ensures result >= low
+ensures result <= high
+{
+  if value < low {
+    return low
+  }
+  if value > high {
+    return high
+  }
+  return value
+}
+
+law clamp_stays_in_range(value: I64, low: I64, high: I64)
+requires low <= high
+{
+  const r = clamp(value, low, high)
+  return r >= low && r <= high
+}
+
+law upper_of_lower_is_upper(t: Text) {
+  return text_upper_ascii(text_lower_ascii(t)) == text_upper_ascii(t)
+}
+";
+
+#[test]
+fn the_verdict_of_each_law_is_in_the_check_the_status_and_the_sites() {
+    let dir = TestDir::with_files("stops-laws", &[("laws.rift", LAWS)]);
+    let (ok, out, _) = rift(&["check"], &dir);
+    assert!(ok, "{out}");
+    // A proved law has no diagnostic; the count of proved laws is in the last line of
+    // the check, and the `return` of each law is a site.
+    assert!(
+        out.contains(", 0 of 2 law(s) failed, 1 law(s) proved for every input in "),
+        "{out}"
+    );
+    assert!(
+        out.contains("stops: 5 sites, 4 proved, 1 open, 0 fail"),
+        "{out}"
+    );
+    let (ok, out, _) = rift(&["check", "--json"], &dir);
+    assert!(ok);
+    let j = json::parse(out.trim()).unwrap();
+    assert_eq!(
+        j.get("laws").map(Json::to_string).as_deref(),
+        Some(r#"{"run":2,"failed":0}"#)
+    );
+    let Some(Json::Array(verdicts)) = j.get("law_verdicts") else {
+        panic!("{out}");
+    };
+    assert_eq!(verdicts.len(), 2, "{out}");
+    let field = |v: &Json, name: &str| match v.get(name) {
+        Some(Json::Str(s)) => s.clone(),
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(field(&verdicts[0], "law"), "laws.clamp_stays_in_range");
+    assert_eq!(field(&verdicts[0], "verdict"), "proved");
+    assert_eq!(verdicts[0].get("why"), None);
+    assert_eq!(
+        verdicts[0].get("line").map(Json::to_string).as_deref(),
+        Some("17")
+    );
+    assert_eq!(field(&verdicts[1], "law"), "laws.upper_of_lower_is_upper");
+    assert_eq!(field(&verdicts[1], "verdict"), "tried");
+    let why = field(&verdicts[1], "why");
+    assert!(
+        why.starts_with("the value returned at ") && why.contains("laws.rift:25:10"),
+        "{why}"
+    );
+    assert!(
+        why.ends_with(
+            "is not proved to be true: text_upper_ascii(text_lower_ascii(t)) == text_upper_ascii(t)"
+        ),
+        "{why}"
+    );
+    // `rift stops` lists the sites of kind `law` and counts them.
+    let (ok, out, _) = rift(&["stops", "--kind", "law"], &dir);
+    assert!(ok, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(
+        lines[0].starts_with("laws.clamp_stays_in_range ")
+            && lines[0].ends_with(":21:10 law `return` proved"),
+        "{out}"
+    );
+    assert!(
+        lines[1].starts_with("laws.upper_of_lower_is_upper ")
+            && lines[1].contains(":25:10 law `return` open: text_upper_ascii("),
+        "{out}"
+    );
+    assert_eq!(lines[2], "law: 2 sites, 1 proved, 1 open, 0 fail");
+    // A law that is tried is no `STP001`, also where every site must be proved.
+    let (ok, out, _) = rift(&["check", "--deny-open"], &dir);
+    assert!(ok, "{out}");
+    assert!(!out.contains("STP001"), "{out}");
+    // The status of a project has the verdicts too.
+    let mut p = Project::load(&dir, 1).unwrap();
+    let status = tool(&mut p, "rift_status", "{}");
+    let Some(Json::Array(verdicts)) = status.get("law_verdicts") else {
+        panic!("{status}");
+    };
+    assert_eq!(field(&verdicts[0], "verdict"), "proved");
+    assert_eq!(field(&verdicts[1], "verdict"), "tried");
+}

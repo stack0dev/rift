@@ -1683,7 +1683,7 @@ impl Workspace {
                     out.push(locate(f, d, &e.text, base, symbol.clone()));
                 }
                 if lints {
-                    for d in self.test_diags(e).iter().chain(&self.stop_diags(e)) {
+                    for d in self.test_diags(id, e).iter().chain(&self.stop_diags(e)) {
                         out.push(locate(f, d, &e.text, base, symbol.clone()));
                     }
                 }
@@ -2229,7 +2229,7 @@ impl Workspace {
 
     /// The diagnostics of the examples of a definition, or of a law, that failed when they
     /// last ran.
-    fn test_diags(&self, e: &DefEntry) -> Vec<Diag> {
+    fn test_diags(&self, id: SymbolId, e: &DefEntry) -> Vec<Diag> {
         let (Some(r), Some(def)) = (&e.results, &e.parsed) else {
             return Vec::new();
         };
@@ -2239,7 +2239,7 @@ impl Workspace {
         let name = &def.name.text;
         let (DefKind::Function(f), Found::Examples { failures, .. }) = (&def.kind, &r.found) else {
             if let Found::Law(Some(failure)) = &r.found {
-                return vec![self.law_diag(name, def.name.span, failure)];
+                return vec![self.law_diag(id, name, def.name.span, failure)];
             }
             return Vec::new();
         };
@@ -2274,8 +2274,11 @@ impl Workspace {
         out
     }
 
-    /// The diagnostic of a law that failed, on the law's name.
-    fn law_diag(&self, name: &str, span: Span, failure: &LawFailure) -> Diag {
+    /// The diagnostic of a law that failed, on the law's name. A law the checker proved
+    /// for every input (`stops::law`) that is false, or that stops with an error a site
+    /// stands for, shows a defect of Rift: the message is then the report of that, and
+    /// a workspace that audits proofs panics with it, as for a proved site that stopped.
+    fn law_diag(&self, id: SymbolId, name: &str, span: Span, failure: &LawFailure) -> Diag {
         let with_case = |mut d: Diag, case: &LawCase, frames: &[(SymbolId, Span)]| {
             for input in &case.inputs {
                 d = d.note(input.clone());
@@ -2285,14 +2288,34 @@ impl Workspace {
             }
             d.note(format!("case {} of {}", case.number, case.of))
         };
-        match failure {
-            LawFailure::False(case) => {
-                let d = Diag::error("LAW001", format!("law `{name}` is false"), span);
-                with_case(d, case, &[])
+        let against_proof = |stopped: Option<&str>, case: &LawCase| {
+            let report = crate::stops::law::failed_proof(self, id, stopped, &case.inputs)?;
+            if self.audit {
+                panic!("{report}");
             }
+            Some(report)
+        };
+        let defect = "the checker proved this law for every input: this is a defect of Rift, not of the program";
+        match failure {
+            LawFailure::False(case) => match against_proof(None, case) {
+                Some(report) => {
+                    with_case(Diag::error("LAW001", report, span), case, &[]).note(defect)
+                }
+                None => {
+                    let d = Diag::error("LAW001", format!("law `{name}` is false"), span);
+                    with_case(d, case, &[])
+                }
+            },
             LawFailure::Stopped(case, message, frames) => {
-                let msg = format!("law `{name}` stopped: {message}");
-                with_case(Diag::error("LAW002", msg, span), case, frames)
+                match against_proof(Some(message), case) {
+                    Some(report) => {
+                        with_case(Diag::error("LAW002", report, span), case, frames).note(defect)
+                    }
+                    None => {
+                        let msg = format!("law `{name}` stopped: {message}");
+                        with_case(Diag::error("LAW002", msg, span), case, frames)
+                    }
+                }
             }
             LawFailure::Rejected { rejected, cases } => Diag::error(
                 "LAW006",
@@ -2326,7 +2349,7 @@ impl Workspace {
             let symbol = self.headers[id as usize]
                 .as_ref()
                 .map(|h| h.name.to_string());
-            for d in self.test_diags(e) {
+            for d in self.test_diags(id, e) {
                 out.push(locate(f, &d, &e.text, base, symbol.clone()));
             }
         }
@@ -2608,7 +2631,9 @@ impl Workspace {
         }
         let deny = self.deny_open || self.files[e.file as usize].preamble.proved.is_some();
         let mut out = Vec::new();
-        for site in &r.sites {
+        // A `return` of a law stops no run: a law that is false is `LAW001`, with the
+        // input, and a law that is not proved is a law that was tried.
+        for site in (r.sites.iter()).filter(|s| s.kind != crate::stops::Kind::Law) {
             match &site.verdict {
                 crate::stops::Verdict::Proved => {}
                                 // The error of a spawned call stays in its task: the function that
