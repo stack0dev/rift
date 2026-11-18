@@ -47,7 +47,7 @@ use std::rc::Rc;
 
 use super::{
     Block, BlockId, Borrows, Builtin, Callee, Const, End, Func, Inst, Kind, Line, Op, Proved,
-    Target, Tests, Val,
+    SelectArm, SelectLast, Target, Tests, Val,
 };
 use crate::ast::{self, BinOp, ExprId, ExprKind, FnDef, PatKind, Pattern, Stmt, UnOp};
 use crate::check::{Annotations, FnSig, FnTy, Iface, IntKind, Res, SymbolId, Ty};
@@ -370,7 +370,8 @@ impl Shared {
 fn lambda_indexes(f: &FnDef, law: bool) -> HashMap<ExprId, u32> {
     let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
     let span_of = |e: ExprId| f.exprs[e.0 as usize].span;
-    let mut found: Vec<(u32, u32, ExprId)> = Vec::new();
+    let selects = Selects::of(f);
+    let mut found: Vec<(u32, Place, ExprId)> = Vec::new();
     for (i, e) in f.exprs.iter().enumerate() {
         if !matches!(e.kind, ExprKind::Lambda(_)) {
             continue;
@@ -384,14 +385,102 @@ fn lambda_indexes(f: &FnDef, law: bool) -> HashMap<ExprId, u32> {
         } else {
             continue;
         };
-        found.push((section, e.span.start, ExprId(i as u32)));
+        found.push((section, selects.place(e.span.start), ExprId(i as u32)));
     }
-    found.sort_by_key(|&(section, start, _)| (section, start));
+    found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
     found
         .into_iter()
         .enumerate()
         .map(|(i, (_, _, id))| (id, i as u32))
         .collect()
+}
+
+/// The `select`s of a definition, to order its function values as the bytecode compiler
+/// compiles them. Everything else is compiled in written order; a `select` compiles the
+/// heads of all its arms first, then the bodies (`Gen::select` in `src/compile.rs`), so a
+/// function value written in the head of a later arm comes before one written in the
+/// body of an earlier arm.
+struct Selects {
+    /// Sorted by start, so the ones around a position come outermost first.
+    all: Vec<SelectSpans>,
+}
+
+/// A `select`: where it starts and ends, and the spans of its arms' bodies.
+type SelectSpans = (u32, u32, Vec<Span>);
+
+/// Where a function value is in the order of compilation (`Selects::place`).
+type Place = Vec<(u32, u32)>;
+
+impl Selects {
+    fn of(f: &FnDef) -> Selects {
+        fn block(b: &ast::Block, all: &mut Vec<SelectSpans>) {
+            for s in &b.stmts {
+                stmt(s, all);
+            }
+        }
+        fn stmt(s: &Stmt, all: &mut Vec<SelectSpans>) {
+            match s {
+                Stmt::If { then, els, .. } => {
+                    block(then, all);
+                    match els.as_deref() {
+                        Some(ast::Else::Block(b)) => block(b, all),
+                        Some(ast::Else::If(s)) => stmt(s, all),
+                        None => {}
+                    }
+                }
+                Stmt::While { body, .. } | Stmt::For { body, .. } => block(body, all),
+                Stmt::Match { arms, .. } => arms.iter().for_each(|a| block(&a.body, all)),
+                Stmt::Select { select, span } => {
+                    let bodies = select.arms.iter().map(|a| a.body.span).collect();
+                    all.push((span.start, span.end, bodies));
+                    select.arms.iter().for_each(|a| block(&a.body, all));
+                }
+                Stmt::Let { .. }
+                | Stmt::Assign { .. }
+                | Stmt::Break { .. }
+                | Stmt::Continue { .. }
+                | Stmt::Return { .. }
+                | Stmt::Expr { .. } => {}
+            }
+        }
+        let mut all = Vec::new();
+        // Each block of statements is in the body, in a value block, or in the body of a
+        // function value; the expressions hold the other two.
+        if let Some(b) = &f.body {
+            block(b, &mut all);
+        }
+        for e in &f.exprs {
+            match &e.kind {
+                ExprKind::Block(b, _) => block(b, &mut all),
+                ExprKind::Lambda(l) => block(&l.body, &mut all),
+                ExprKind::Select(s) => {
+                    let bodies = (s.arms.iter())
+                        .map(|a| f.exprs[a.body.0 as usize].span)
+                        .collect();
+                    all.push((s.kw.start, s.close.end, bodies));
+                }
+                _ => {}
+            }
+        }
+        all.sort_by_key(|s| s.0);
+        Selects { all }
+    }
+
+    /// The place of the function value written at `at` in the order of compilation: for
+    /// each `select` around it, outermost first, where that `select` starts and whether
+    /// `at` is in the body of one of its arms (1) or in a head (0); then `at` itself.
+    /// Two places compare as the function values are compiled.
+    fn place(&self, at: u32) -> Place {
+        let mut place = Vec::new();
+        for (start, end, bodies) in &self.all {
+            if *start <= at && at < *end {
+                let in_body = bodies.iter().any(|b| b.start <= at && at < b.end);
+                place.push((*start, u32::from(in_body)));
+            }
+        }
+        place.push((at, 0));
+        place
+    }
 }
 
 /// The index of each function value written in each of `parts`, the expressions of a
@@ -406,15 +495,16 @@ fn line_lambda_indexes(
     first: usize,
 ) -> Vec<(HashMap<ExprId, u32>, u32)> {
     let within = |inner: Span, outer: Span| outer.start <= inner.start && inner.end <= outer.end;
+    let selects = Selects::of(f);
     let mut next = first as u32;
     parts
         .map(|part| {
             let outer = f.exprs[part.0 as usize].span;
-            let mut found: Vec<(u32, ExprId)> = (f.exprs.iter().enumerate())
+            let mut found: Vec<(Place, ExprId)> = (f.exprs.iter().enumerate())
                 .filter(|(_, e)| matches!(e.kind, ExprKind::Lambda(_)) && within(e.span, outer))
-                .map(|(i, e)| (e.span.start, ExprId(i as u32)))
+                .map(|(i, e)| (selects.place(e.span.start), ExprId(i as u32)))
                 .collect();
-            found.sort_by_key(|&(start, _)| start);
+            found.sort_by(|a, b| a.0.cmp(&b.0));
             let order = (found.into_iter())
                 .map(|(_, id)| {
                     next += 1;
@@ -520,6 +610,10 @@ fn may_hold_list(t: &Ty) -> bool {
 /// `src/compile.rs`). The checker proves every `match` covers every case, so no run
 /// reaches it.
 const NO_ARM: &str = "no `match` arm matched";
+
+/// The bytecode's message after the arms of a `select` (`Gen::select` in
+/// `src/compile.rs`). `Select` gives the number of one of its arms, so no run reaches it.
+const NO_SELECT_ARM: &str = "no arm of the `select` was taken";
 
 /// A variable in scope and its value on the path being lowered.
 struct Var {
@@ -1571,7 +1665,155 @@ impl<'a> Lowerer<'a> {
                     .collect();
                 self.match_on(*scrut, &arms, None, *span);
             }
+            Stmt::Select { select, .. } => {
+                self.select(select, None, |l, b| {
+                    l.block(b);
+                    l.cur.is_some().then(Vec::new)
+                });
+            }
         }
+    }
+
+    /// A `select` statement or value (plan 095), as `Gen::select` in `src/compile.rs`
+    /// compiles it: the operands of every arm in written order, a step, the `Select`, and
+    /// the number of the arm it took (`Selected`); then, for each arm in order, a test of
+    /// that number, the arm's name, and its body. `body` lowers an arm's body and gives
+    /// the values the arm passes on (its value, for a `select` used as a value), or
+    /// `None` when no path reaches the body's end. A `wait` arm starts with a step and a
+    /// `Wait`, which reads the result of the task the `Select` found finished. After the
+    /// arms come the stops of the `send` arms whose channel is closed. Returns the value
+    /// of a `select` value.
+    fn select<B>(
+        &mut self,
+        s: &'a ast::Select<B>,
+        value: Option<Kind>,
+        mut body: impl FnMut(&mut Self, &'a B) -> Option<Vec<Val>>,
+    ) -> Option<Val> {
+        let span = s.kw;
+        let i64 = Kind::Int(IntKind::I64);
+        // The operations, each with the span of its call and the kind of its result.
+        let mut arms = Vec::new();
+        let mut spans = Vec::new();
+        let mut results = Vec::new();
+        let mut last = (SelectLast::None, None);
+        // Each written arm: its place among the operations, or `None` for `after` and
+        // `otherwise`, and its span.
+        let mut heads: Vec<(Option<usize>, Span)> = Vec::new();
+        for arm in &s.arms {
+            match arm.on {
+                ast::SelectOn::Call(call) => {
+                    let (ExprKind::Call { args, .. }, Res::Call(func)) =
+                        (&self.ex(call).kind, &self.ann.res[call.0 as usize])
+                    else {
+                        self.bug("an arm of a `select` the checker did not resolve");
+                    };
+                    let cspan = self.ex(call).span;
+                    let mut vals = Vec::with_capacity(args.len());
+                    for &a in args {
+                        vals.push(self.expr(a));
+                    }
+                    let arm = match (self.ws.call_kind(*func), &vals[..]) {
+                        (CallKind::Channel(ChannelOp::Receive), &[chan]) => {
+                            SelectArm::Receive { chan }
+                        }
+                        (CallKind::Channel(ChannelOp::Send), &[chan, v]) => SelectArm::Send {
+                            chan,
+                            value: self.boxed(v, cspan),
+                        },
+                        (CallKind::Wait, &[task]) => SelectArm::Wait { task },
+                        // `SEL001`.
+                        _ => {
+                            self.bug("an arm of a `select` that is no `receive`, `send`, or `wait`")
+                        }
+                    };
+                    heads.push((Some(arms.len()), cspan));
+                    arms.push(arm);
+                    spans.push(cspan);
+                    results.push(self.kind(call));
+                }
+                ast::SelectOn::After(ms) => {
+                    let ms = self.expr(ms);
+                    last = (SelectLast::After(ms), Some(arm.span));
+                    heads.push((None, arm.span));
+                }
+                ast::SelectOn::Otherwise => {
+                    last = (SelectLast::Otherwise, Some(arm.span));
+                    heads.push((None, arm.span));
+                }
+            }
+        }
+        let operations = arms.len();
+        self.emit(Op::Step, None, span);
+        let op = Op::Select {
+            arms: arms.clone().into(),
+            last: last.0,
+            at: spans.iter().copied().chain(last.1).collect(),
+        };
+        let got = self.value(op, Kind::Value, span);
+        let number = self.value(Op::Selected, i64, span);
+        let mut end = Join {
+            vars: self.vars.len(),
+            extra: value.into_iter().collect(),
+            edges: Vec::new(),
+        };
+        let before = self.snapshot(self.vars.len());
+        // Goes on at a block for the arm when `number` is `n`, and leaves the block for
+        // the other numbers as the one to go on from after the arm.
+        let test = |l: &mut Self, n: i64, at: Span| -> usize {
+            let k = l.value(Op::Const(Const::Int(n)), i64, at);
+            let eq = Op::Compare {
+                kind: i64,
+                rel: Rel::Eq,
+                a: number,
+                b: k,
+            };
+            let hit = l.value(eq, Kind::Bool, at);
+            let (then, els) = l.branch(hit);
+            l.enter(then);
+            els
+        };
+        for (arm, &(operation, at)) in s.arms.iter().zip(&heads) {
+            let els = test(self, operation.unwrap_or(operations) as i64, at);
+            let name = arm.bind.as_ref().filter(|n| &*n.text != "_");
+            let bound = match operation.map(|k| (arms[k], results[k])) {
+                Some((SelectArm::Receive { .. }, kind)) => Some((kind, got)),
+                Some((SelectArm::Wait { task }, kind)) => {
+                    self.emit(Op::Step, None, at);
+                    Some((kind, self.value(Op::Wait { task }, kind, at)))
+                }
+                Some((SelectArm::Send { .. }, _)) | None => None,
+            };
+            if let (Some(n), Some((kind, value))) = (name, bound) {
+                self.vars.push(Var {
+                    name: n.text.to_string(),
+                    kind,
+                    value,
+                });
+            }
+            if let Some(extra) = body(self, &arm.body) {
+                self.jump_to(&mut end, extra);
+            }
+            self.restore(&before);
+            self.enter(els);
+        }
+        for (place, arm) in arms.iter().enumerate() {
+            if matches!(arm, SelectArm::Send { .. }) {
+                let at = spans[place];
+                let els = test(self, crate::compile::select_closed(operations, place), at);
+                self.end(End::Stop {
+                    message: crate::channel::SEND_CLOSED.into(),
+                    span: at,
+                });
+                self.enter(els);
+            }
+        }
+        // `Select` gives one of the numbers tested above.
+        self.end(End::Stop {
+            message: NO_SELECT_ARM.into(),
+            span,
+        });
+        self.restore(&before);
+        self.finish(end).first().copied()
     }
 
     /// The span the bytecode gives an overflow in `target = value` when it is not the
@@ -1835,6 +2077,11 @@ impl<'a> Lowerer<'a> {
                         scan_block(l, &a.body, declared, out);
                     }
                 }
+                Stmt::Select { select, .. } => {
+                    for a in &select.arms {
+                        scan_block(l, &a.body, declared, out);
+                    }
+                }
                 Stmt::Break { .. }
                 | Stmt::Continue { .. }
                 | Stmt::Return { .. }
@@ -1970,6 +2217,9 @@ impl<'a> Lowerer<'a> {
             ExprKind::Lambda(l) => self.lambda(id, l, span),
             ExprKind::Try(inner) => self.try_value(*inner, kind, span),
             ExprKind::Spawn(call) => self.spawn(*call, span),
+            ExprKind::Select(s) => self
+                .select(s, Some(kind), |l, e| l.arm_value(*e).map(|v| vec![v]))
+                .unwrap_or_else(|| self.bug("a `select` value whose every arm never ends")),
         }
     }
 

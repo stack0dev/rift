@@ -27,6 +27,14 @@
 //! the engine does not read. `CallBuiltin`, `CallExtern`, `Index`, `ListGet`, `BytesGet`,
 //! `Borrow`, and `ListTakeAt` get no flag in this plan: their checks keep memory safe.
 //!
+//! `Select` (plan 095) has no flag and no site, and neither have the stops lowering writes
+//! after it. The instruction stops the program only when the run stops while its task
+//! waits, when every task waits, or when a replay diverges, and the `End::Stop` of a
+//! `send` arm whose channel is closed stops with `channel::SEND_CLOSED`: the errors of
+//! `send`, `receive`, and `wait` alone, none of an analysed kind (`stops::Kind`), which
+//! `rift check` names among what it does not analyse. The `Wait` of a `wait` arm is the
+//! instruction a `wait` alone is.
+//!
 //! A definition whose analysis gave up gets no flag (`Proofs::of`).
 //!
 //! A run that audits proofs (`Workspace::audits_proofs`) keeps every check: the flags

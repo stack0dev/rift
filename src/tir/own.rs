@@ -381,6 +381,10 @@ fn replace_take(op: &mut Op, v: Val, copy: Val) {
         Op::Channel {
             value: Some(value), ..
         } => Some(value).filter(|a| **a == v),
+        Op::Select { arms, .. } => arms.iter_mut().find_map(|arm| match arm {
+            super::SelectArm::Send { value, .. } if *value == v => Some(value),
+            _ => None,
+        }),
         Op::ListSet { list, value, .. } | Op::ListPush { list, value } => {
             [list, value].into_iter().find(|a| **a == v)
         }

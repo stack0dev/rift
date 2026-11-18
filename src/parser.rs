@@ -289,6 +289,13 @@ impl<'a> P<'a> {
                 .unwrap_or(0),
             ExprKind::If(c, a, b) => h(c).max(h(a)).max(h(b)),
             ExprKind::Match(s, arms) => arms.iter().map(|(_, e)| h(e)).fold(h(s), u16::max),
+            ExprKind::Select(s) => (s.arms.iter())
+                .map(|a| match a.on {
+                    SelectOn::Call(e) | SelectOn::After(e) => h(&e).max(h(&a.body)),
+                    SelectOn::Otherwise => h(&a.body),
+                })
+                .max()
+                .unwrap_or(0),
             ExprKind::List(items) => items.iter().map(h).max().unwrap_or(0),
             ExprKind::Index(b, i) => h(b).max(h(i)),
             // Leaves. A function value never reaches this arm: `lambda` supplies the
@@ -969,6 +976,23 @@ impl<'a> P<'a> {
                     span: start.to(close),
                 })
             }
+            Tok::Kw(Kw::Select) => {
+                let select = self.select(|p| {
+                    if p.at(Tok::LBrace) {
+                        return p.block();
+                    }
+                    // A one-statement arm nests like a block.
+                    let s = p.nested(Self::stmt)?;
+                    Ok(Block {
+                        span: s.span(),
+                        stmts: vec![s],
+                    })
+                })?;
+                Ok(Stmt::Select {
+                    span: start.to(select.close),
+                    select,
+                })
+            }
             Tok::Kw(Kw::Return) => {
                 self.bump();
                 let next = self.tok();
@@ -1441,6 +1465,23 @@ impl<'a> P<'a> {
                 }
                 Some(self.push(ExprKind::Match(scrut, values), span)?)
             }
+            Some(Stmt::Select { select, span }) => {
+                let mut arms = Vec::with_capacity(select.arms.len());
+                for arm in select.arms {
+                    arms.push(SelectArm {
+                        on: arm.on,
+                        bind: arm.bind,
+                        body: self.block_value(arm.body, first)?,
+                        span: arm.span,
+                    });
+                }
+                let select = Select {
+                    kw: select.kw,
+                    arms,
+                    close: select.close,
+                };
+                Some(self.push(ExprKind::Select(Box::new(select)), span)?)
+            }
             Some(other) => {
                 b.stmts.push(other);
                 None
@@ -1513,6 +1554,81 @@ impl<'a> P<'a> {
         self.push(ExprKind::Match(scrut, arms), kw.span.to(close.span))
     }
 
+    /// `select { arm => body ... }` (plan 095), from its keyword: each arm's head, then
+    /// its body, which `body` reads: a block or one statement for a statement, a value
+    /// or a value block for a `select` used as a value. An arm's head is a call
+    /// (`receive<T>(c)`, `send<T>(c, v)`, or `wait<T>(t)`, which the checker checks),
+    /// `after` and a number of milliseconds, or `otherwise`, each with an optional
+    /// `as name`. `after`, `otherwise`, and `as` are words only here: an arm that is an
+    /// operation starts with the name of its function.
+    fn select<B>(&mut self, mut body: impl FnMut(&mut Self) -> PResult<B>) -> PResult<Select<B>> {
+        let kw = self.bump().span;
+        self.expect(Tok::LBrace, "`{` to start the arms of the `select`")?;
+        let mut arms = Vec::new();
+        while !self.at(Tok::RBrace) {
+            if self.at(Tok::Eof) {
+                return Err(self.unexpected("`}`"));
+            }
+            self.room_for(arms.len())?;
+            let head = self.tok();
+            let word = match head.tok {
+                Tok::Ident => self.src(head),
+                _ => "",
+            };
+            // `otherwise` and then `=>`, or `as`, which the checker refuses there.
+            let after_word = self.toks.get(self.pos + 1).copied();
+            let alone = after_word.is_some_and(|t| match t.tok {
+                Tok::FatArrow => true,
+                Tok::Ident => self.src(t) == "as",
+                _ => false,
+            });
+            let (on, end) = if word == "otherwise" && alone {
+                self.bump();
+                (SelectOn::Otherwise, head.span)
+            } else if word == "after" && !matches!(self.peek_at(1), Tok::LParen | Tok::Lt) {
+                self.bump();
+                let ms = self.expr(false)?;
+                (SelectOn::After(ms), self.span_of(ms))
+            } else {
+                let call = self.expr(false)?;
+                if !matches!(self.exprs[call.0 as usize].kind, ExprKind::Call { .. }) {
+                    return Err(select_arm_error(self.span_of(call)));
+                }
+                (SelectOn::Call(call), self.span_of(call))
+            };
+            let next = self.tok();
+            let bind = if next.tok == Tok::Ident && self.src(next) == "as" && !next.nl_before {
+                self.bump();
+                Some(self.ident("a name for the arm's result")?)
+            } else {
+                None
+            };
+            self.expect(Tok::FatArrow, "`=>`")?;
+            let body = body(self)?;
+            arms.push(SelectArm {
+                on,
+                bind,
+                body,
+                span: head.span.to(end),
+            });
+            self.eat(Tok::Comma);
+        }
+        let close = self.bump().span;
+        Ok(Select { kw, arms, close })
+    }
+
+    /// `select { ... }` used as a value, where each arm's body is one expression or a
+    /// value block.
+    fn select_expr(&mut self) -> PResult<ExprId> {
+        let start = self.tok().span;
+        let select = self.select(|p| match p.at(Tok::LBrace) {
+            true => p.value_block(),
+            false => p.expr(false),
+        })?;
+        let span = start.to(select.close);
+        self.push(ExprKind::Select(Box::new(select)), span)
+    }
+
     /// The value of an integer literal token.
     fn int_value(&self, t: Token) -> PResult<u64> {
         let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();
@@ -1527,6 +1643,7 @@ impl<'a> P<'a> {
             Tok::Kw(Kw::Fn) => return self.lambda(),
             Tok::Kw(Kw::If) => return self.nested(|p| p.if_expr()),
             Tok::Kw(Kw::Match) => return self.nested(|p| p.match_expr()),
+            Tok::Kw(Kw::Select) => return self.nested(|p| p.select_expr()),
             Tok::Int => ExprKind::Int(self.int_value(t)?),
             Tok::Float => {
                 let digits: String = self.src(t).chars().filter(|c| *c != '_').collect();
@@ -1569,6 +1686,16 @@ impl<'a> P<'a> {
         self.bump();
         self.push(kind, t.span)
     }
+}
+
+/// `SEL001` for an arm of a `select` at `span` that is none of the forms an arm has. The
+/// parser reports an arm that is no call, and the checker a call of another function.
+pub fn select_arm_error(span: Span) -> Diag {
+    Diag::error(
+        "SEL001",
+        "an arm of `select` is `receive<T>(channel)`, `send<T>(channel, value)`, `wait<T>(task)`, `after MS`, or `otherwise`",
+        span,
+    )
 }
 
 /// The bytes of a byte literal (`b'%'`) or a bytes literal (`b"\r\n"`), `raw` with its

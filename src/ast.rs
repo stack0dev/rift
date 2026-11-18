@@ -161,6 +161,70 @@ pub enum Stmt {
         expr: ExprId,
         span: Span,
     },
+    /// `select { receive<T>(c) as v => { ... } ... }`: waits for the first of its arms
+    /// that can go on and runs that arm's block (plan 095).
+    Select {
+        select: Select<Block>,
+        span: Span,
+    },
+}
+
+/// A `select`: its arms, each with a block in a statement and a value in a `select` used
+/// as a value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Select<B> {
+    /// The keyword: where a task is when it waits in the `select`.
+    pub kw: Span,
+    pub arms: Vec<SelectArm<B>>,
+    /// The closing `}`.
+    pub close: Span,
+}
+
+impl<B> Select<B> {
+    /// The arms that are an operation, in written order: the calls of `receive`, `send`,
+    /// and `wait`, each with its place among all the arms.
+    pub fn calls(&self) -> impl Iterator<Item = (usize, ExprId)> + '_ {
+        self.arms
+            .iter()
+            .enumerate()
+            .filter_map(|(i, a)| match a.on {
+                SelectOn::Call(call) => Some((i, call)),
+                SelectOn::After(_) | SelectOn::Otherwise => None,
+            })
+    }
+
+    /// The `after` or `otherwise` arm, with its place among the arms. The checker allows
+    /// one at most.
+    pub fn last(&self) -> Option<(usize, &SelectArm<B>)> {
+        self.arms
+            .iter()
+            .enumerate()
+            .find(|(_, a)| !matches!(a.on, SelectOn::Call(_)))
+    }
+}
+
+/// One arm of a `select`: what it waits for, the name its result is bound to, and its
+/// body, a block in a statement and a value in a `select` used as a value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectArm<B> {
+    pub on: SelectOn,
+    /// `as name`: the `Option` a `receive` got, or the result of the task of a `wait`.
+    pub bind: Option<Ident>,
+    pub body: B,
+    /// The arm's head, from its first token to the end of its call, its time, or
+    /// `otherwise`.
+    pub span: Span,
+}
+
+/// What an arm of a `select` waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectOn {
+    /// `receive<T>(c)`, `send<T>(c, v)`, or `wait<T>(t)`: the call, an `ExprKind::Call`.
+    Call(ExprId),
+    /// `after ms`: taken when no other arm could go on in `ms` milliseconds.
+    After(ExprId),
+    /// `otherwise`: taken at once when no other arm can go on.
+    Otherwise,
 }
 
 impl Stmt {
@@ -175,7 +239,8 @@ impl Stmt {
             | Stmt::Continue { span }
             | Stmt::Match { span, .. }
             | Stmt::Return { span, .. }
-            | Stmt::Expr { span, .. } => *span,
+            | Stmt::Expr { span, .. }
+            | Stmt::Select { span, .. } => *span,
         }
     }
 }
@@ -288,6 +353,8 @@ pub enum ExprKind {
     Try(ExprId),
     /// `spawn f(args)`: a task that runs the call, which is an `ExprKind::Call`.
     Spawn(ExprId),
+    /// `select { ... }` used as a value: the value of the arm it takes (`Stmt::Select`).
+    Select(Box<Select<ExprId>>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

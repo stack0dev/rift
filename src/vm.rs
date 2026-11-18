@@ -75,6 +75,8 @@ pub enum Waits {
     /// A time, in the call it names (`sleep_ms`): in a replay of a run that stopped
     /// while the task waited there.
     Time(&'static str),
+    /// The first of the arms of a `select` (plan 095).
+    Select(SelectArms),
 }
 
 impl Waits {
@@ -85,7 +87,59 @@ impl Waits {
             Waits::Wait => "wait",
             Waits::Net(call) => call,
             Waits::Time(call) => call,
+            Waits::Select(_) => "select",
         }
+    }
+}
+
+/// What each arm of a `select` waits for, in the order of the arms: `receive`, `send`,
+/// or `wait`. It keeps the first `SelectArms::KEPT` arms and counts the rest, so that
+/// `Waits` stays a small value that is copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectArms {
+    /// Two bits for each arm kept, the first arm lowest.
+    kinds: u64,
+    /// How many arms the `select` has.
+    count: u32,
+}
+
+impl SelectArms {
+    /// How many arms are kept by kind.
+    pub const KEPT: usize = 32;
+
+    /// The arms that wait for `arms`, in order. Each is `Waits::Receive`, `Waits::Send`,
+    /// or `Waits::Wait`.
+    pub fn of(arms: impl Iterator<Item = Waits>) -> SelectArms {
+        let mut out = SelectArms { kinds: 0, count: 0 };
+        for (i, w) in arms.enumerate() {
+            let bits = match w {
+                Waits::Receive => 0,
+                Waits::Send => 1,
+                Waits::Wait => 2,
+                other => unreachable!("an arm of a `select` waits in `{other}`"),
+            };
+            if i < SelectArms::KEPT {
+                out.kinds |= bits << (2 * i);
+            }
+            out.count += 1;
+        }
+        out
+    }
+
+    /// What each arm kept waits for, in order.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        (0..(self.count as usize).min(SelectArms::KEPT)).map(move |i| {
+            match (self.kinds >> (2 * i)) & 3 {
+                0 => "receive",
+                1 => "send",
+                _ => "wait",
+            }
+        })
+    }
+
+    /// How many arms come after the ones `names` gives.
+    pub fn more(self) -> usize {
+        (self.count as usize).saturating_sub(SelectArms::KEPT)
     }
 }
 
@@ -2939,6 +2993,7 @@ fn run_queued_alone(
         let Some(job) = here.take_job(&task) else {
             continue;
         };
+        let task = run.finishes(task);
         match run_job(ws, native, here, job) {
             Ran::Done(v) => here.finished(&task, Outcome::Done(v)),
             Ran::Failed(trap) => here.finished(&task, Outcome::Failed(Box::new(trap))),
@@ -3111,6 +3166,8 @@ fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task, leave: Opti
     let Some(job) = task.take_job() else {
         return;
     };
+    // The job of a carrier finishes the task it was spawned as (`Run::carry`).
+    let task = run.finishes(task);
     let mut here = run.job_here();
     here.on_stack_run(leave);
     let token = here.token();
@@ -3170,6 +3227,36 @@ pub(crate) fn as_channel(v: &Value) -> crate::handle::Ref<'_, channel::Channel> 
     v.opaque::<channel::Channel>().unwrap_or_else(|| {
         panic!("expected a channel, found {v:?}; the checker should prevent this")
     })
+}
+
+/// The task `v` holds.
+pub(crate) fn as_task(v: &Value) -> crate::handle::Ref<'_, Task> {
+    v.opaque::<Task>()
+        .unwrap_or_else(|| panic!("expected a task, found {v:?}; the checker should prevent this"))
+}
+
+/// Runs a `select` of the task of `host` over `arms` and `last` (`Effects::select`), and
+/// gives what each way of running leaves for it: the `Option` a `receive` arm got, or
+/// `()` for any other arm, and the number of the arm taken (`compile::select_closed`).
+/// `Err` when the run stopped while the task waited, or a replay diverged.
+pub(crate) fn select(
+    host: &mut dyn Effects,
+    arms: &mut [tasks::SelectArm<'_>],
+    last: tasks::Last,
+    at: (SymbolId, &[Span]),
+    unused: &mut dyn FnMut() -> u64,
+) -> Result<(Value, i64), String> {
+    let operations = arms.len();
+    let chosen = host.select(arms, last, at, unused)?;
+    if chosen.closed {
+        let number = crate::compile::select_closed(operations, chosen.arm);
+        return Ok((Value::Unit, number));
+    }
+    let value = match arms.get(chosen.arm) {
+        Some(tasks::SelectArm::Receive(_)) => option_of(chosen.received),
+        _ => Value::Unit,
+    };
+    Ok((value, chosen.arm as i64))
 }
 
 /// The `Option` a `receive` gives: `Some(v)` or `None`.
@@ -3251,6 +3338,7 @@ fn job_return() -> &'static Chunk {
         messages: Vec::new(),
         types: Vec::new(),
         updates: Vec::new(),
+        selects: Vec::new(),
         nparams: 0,
         nlocals: 0,
         lambdas: Vec::new(),
@@ -3306,6 +3394,7 @@ fn no_code() -> &'static Chunk {
         messages: Vec::new(),
         types: Vec::new(),
         updates: Vec::new(),
+        selects: Vec::new(),
         nparams: 0,
         nlocals: 0,
         lambdas: Vec::new(),
@@ -3719,6 +3808,10 @@ impl<'w, 'h> Machine<'w, 'h> {
                     self.cur.pc = pc;
                     check!(self.channel(op));
                 }
+                Op::Select(table) => {
+                    self.cur.pc = pc;
+                    check!(self.select(table));
+                }
                 Op::Return => {
                     self.cur.pc = pc;
                     if let Some(v) = check!(self.ret()) {
@@ -3948,6 +4041,62 @@ impl<'w, 'h> Machine<'w, 'h> {
                 self.host.channel_wait(c, pending)
             }
         }
+    }
+
+    /// `Op::Select`: counts a step, pops the operands of the arms of table `i`, runs the
+    /// `select` (`select`), and pushes what a `receive` arm got, then the number of the
+    /// arm taken.
+    #[inline(never)]
+    fn select(&mut self, i: u32) -> Result<(), String> {
+        use crate::compile::SelectKind;
+        self.count_step()?;
+        let chunk = self.cur.chunk;
+        let table = &chunk.selects[i as usize];
+        let mut operands: Vec<Value> = self.take_top(table.args()).collect();
+        // The value of each `send` arm, in order, and the last arm.
+        let mut sends = Vec::new();
+        let mut last = tasks::Last::None;
+        let mut at = 0;
+        for k in table.kinds.iter() {
+            match k {
+                SelectKind::Send => sends.push(Some(take_unit(&mut operands[at + 1]))),
+                SelectKind::After => last = tasks::Last::After(operands[at].as_int()),
+                SelectKind::Otherwise => last = tasks::Last::Otherwise,
+                SelectKind::Receive | SelectKind::Wait => {}
+            }
+            at += k.args();
+        }
+        let mut arms = Vec::with_capacity(table.operations());
+        let mut sends = sends.into_iter();
+        let mut at = 0;
+        for k in table.kinds.iter() {
+            let v = operands.get(at);
+            match k {
+                SelectKind::Receive => {
+                    let c = as_channel(v.expect("a `receive` arm has its channel"));
+                    arms.push(tasks::SelectArm::Receive(c));
+                }
+                SelectKind::Send => {
+                    let c = as_channel(v.expect("a `send` arm has its channel"));
+                    let value = sends.next().expect("a `send` arm has its value");
+                    arms.push(tasks::SelectArm::Send(c, value));
+                }
+                SelectKind::Wait => arms.push(tasks::SelectArm::Wait(as_task(
+                    v.expect("a `wait` arm has its task"),
+                ))),
+                SelectKind::After | SelectKind::Otherwise => {}
+            }
+            at += k.args();
+        }
+        let (limit, steps) = (&mut self.limit, self.steps);
+        let unused = &mut || unused_steps(limit, steps);
+        let place = (chunk.symbol, &*table.at);
+        let (value, number) = select(&mut *self.host, &mut arms, last, place, unused)?;
+        drop(arms);
+        drop(operands);
+        self.push(value);
+        self.push(Value::Int(number));
+        Ok(())
     }
 
     /// `Op::Spawn`: counts a step and checks the nesting as a call does, takes the top
@@ -4720,6 +4869,7 @@ impl<'w, 'h> Machine<'w, 'h> {
             | Op::JobReturned
             | Op::Wait
             | Op::Channel(_)
+            | Op::Select(_)
             | Op::Return => unreachable!("{op:?} changes control flow; do_op does not run it"),
         }
         Ok(())

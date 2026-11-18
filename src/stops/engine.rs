@@ -619,6 +619,14 @@ fn walk_stmt<'a>(f: &'a FnDef, st: &'a Stmt, exprs: &mut Vec<ExprId>, assigned: 
             }
         }
         Stmt::Expr { expr, .. } => walk_expr(f, *expr, exprs, assigned),
+        Stmt::Select { select, .. } => {
+            for arm in &select.arms {
+                if let SelectOn::Call(e) | SelectOn::After(e) = arm.on {
+                    walk_expr(f, e, exprs, assigned);
+                }
+                walk_block(f, &arm.body, exprs, assigned);
+            }
+        }
     }
 }
 
@@ -649,6 +657,14 @@ fn walk_expr<'a>(f: &'a FnDef, id: ExprId, exprs: &mut Vec<ExprId>, assigned: &m
         ExprKind::Match(s, arms) => {
             kids.push(*s);
             kids.extend(arms.iter().map(|(_, v)| *v));
+        }
+        ExprKind::Select(s) => {
+            for arm in &s.arms {
+                if let SelectOn::Call(e) | SelectOn::After(e) = arm.on {
+                    kids.push(e);
+                }
+                kids.push(arm.body);
+            }
         }
         ExprKind::Block(b, v) => {
             walk_block(f, b, exprs, assigned);
@@ -843,6 +859,7 @@ impl<'a> Engine<'a> {
             | ExprKind::Unary(..)
             | ExprKind::If(..)
             | ExprKind::Match(..)
+            | ExprKind::Select(_)
             | ExprKind::Lambda(_) => format!("({text})"),
             _ => text.to_string(),
         }
@@ -2052,7 +2069,52 @@ impl<'a> Engine<'a> {
             Stmt::Expr { expr, .. } => {
                 self.value(*expr, s);
             }
+            Stmt::Select { select, .. } => {
+                let results = self.select_heads(select, s);
+                let entry = std::mem::replace(s, State::dead());
+                for (arm, v) in select.arms.iter().zip(results) {
+                    let mut a = entry.clone();
+                    let mark = self.locals.len();
+                    self.select_bind(arm.bind.as_ref(), v, &mut a);
+                    self.block(&arm.body, &mut a);
+                    self.pop_locals(mark, &mut a);
+                    s.join(&a);
+                }
+            }
         }
+    }
+
+    /// The heads of the arms of a `select` (plan 095), which all run, in written order,
+    /// before the task waits: the sites of the channel, the value, the task, and the time
+    /// of each are recorded as for the calls alone. Returns what is known of each arm's
+    /// result: of the `Option` of a `receive` and of the result of a `wait`, which are
+    /// nothing (`facts::NO_ROW`).
+    ///
+    /// A `select` is no site of its own. It stops the program only when the run stops
+    /// while it waits, when every task waits, or when a `send` arm's channel is closed,
+    /// as `send`, `receive`, and `wait` alone do: none of those is an error of an
+    /// analysed kind.
+    fn select_heads<B>(&mut self, select: &'a Select<B>, s: &mut State) -> Vec<AVal> {
+        (select.arms.iter())
+            .map(|arm| match arm.on {
+                SelectOn::Call(call) => self.value(call, s),
+                SelectOn::After(ms) => {
+                    self.value(ms, s);
+                    AVal::Top
+                }
+                SelectOn::Otherwise => AVal::Top,
+            })
+            .collect()
+    }
+
+    /// The local an arm's `as name` declares, with what is known of the arm's result.
+    fn select_bind(&mut self, name: Option<&'a Ident>, v: AVal, s: &mut State) {
+        let Some(name) = name.filter(|n| &*n.text != "_") else {
+            return;
+        };
+        let fr = self.frame();
+        let ty = (fr.ann.bindings.get(&name.span.start).cloned()).unwrap_or(Ty::Error);
+        self.declare(&name.text, &ty, v, s);
     }
 
     /// A loop. `cond` is the condition of a `while`; `var` is the variable of a `for`.
@@ -2333,6 +2395,27 @@ impl<'a> Engine<'a> {
                     let mark = self.locals.len();
                     self.pattern(pat, &v, sty, &mut a, Some(&mut rest));
                     let av = self.value(*arm, &mut a);
+                    let av = self.settle(av, mark, &a);
+                    self.pop_locals(mark, &mut a);
+                    if !a.is_dead() {
+                        out.push((av, a.clone()));
+                    }
+                    s.join(&a);
+                }
+                match self.join_in(&out) {
+                    AVal::Never => top_of(ty),
+                    v => v,
+                }
+            }
+            ExprKind::Select(select) => {
+                let results = self.select_heads(select, s);
+                let entry = std::mem::replace(s, State::dead());
+                let mut out: Vec<(AVal, State)> = Vec::new();
+                for (arm, v) in select.arms.iter().zip(results) {
+                    let mut a = entry.clone();
+                    let mark = self.locals.len();
+                    self.select_bind(arm.bind.as_ref(), v, &mut a);
+                    let av = self.value(arm.body, &mut a);
                     let av = self.settle(av, mark, &a);
                     self.pop_locals(mark, &mut a);
                     if !a.is_dead() {

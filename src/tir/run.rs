@@ -307,6 +307,31 @@ struct SpawnSite {
     dst: u32,
 }
 
+/// A `select` (`Op::Select`): the owned slot of the channel or the task of each arm, read
+/// as an operand that borrows, and of the value of a `send`, which it takes; the word
+/// slot of the milliseconds of `after`; the span of each arm, as `Effects::select` takes
+/// them; and the owned slot of what a `receive` arm got.
+struct SelectSite {
+    arms: Vec<SelectSlots>,
+    last: SelectEnd,
+    at: Box<[Span]>,
+    dst: u32,
+}
+
+#[derive(Clone, Copy)]
+enum SelectSlots {
+    Receive { chan: u32 },
+    Send { chan: u32, value: u32 },
+    Wait { task: u32 },
+}
+
+#[derive(Clone, Copy)]
+enum SelectEnd {
+    None,
+    After(u32),
+    Otherwise,
+}
+
 /// A job a `wait` runs in the frames above it: the length of `Stacks::frames` when its
 /// call started, so the frame that waits is the last of those; the depth of the frame
 /// that waits (`Counters::depth`); where the call's word slots, owned slots (its pins
@@ -628,6 +653,12 @@ enum Ins {
     Received {
         d: u32,
     },
+    /// `Op::Select`, by its index in `Code::selects`.
+    Select(u32),
+    /// `Op::Selected`: `Stacks::selected` to word slot `d`.
+    Selected {
+        d: u32,
+    },
     /// `Op::Enter`: checks the nesting and counts one call more.
     Enter,
     /// `Op::Leave`: counts one call fewer.
@@ -719,6 +750,7 @@ struct Code {
     value_calls: Vec<ValueSite>,
     externs: Vec<ExternSite>,
     spawns: Vec<SpawnSite>,
+    selects: Vec<SelectSite>,
     /// The owned slots of the items of a list, the fields of a record, or the values of
     /// a case.
     lists: Vec<Vec<u32>>,
@@ -758,6 +790,7 @@ impl Code {
             value_calls: Vec::new(),
             externs: Vec::new(),
             spawns: Vec::new(),
+            selects: Vec::new(),
             lists: Vec::new(),
             updates: Vec::new(),
             messages: Vec::new(),
@@ -1189,6 +1222,8 @@ struct Stacks {
     machine_args: Vec<u64>,
     /// Whether the last `Op::Receive` received a value, for the `Op::Received` after it.
     received: bool,
+    /// The number of the arm the last `Op::Select` took, for the `Op::Selected` after it.
+    selected: i64,
     /// How each prelude function called as a function value runs, by symbol, found on
     /// its first call.
     value_externs: Vec<Option<Extern>>,
@@ -1347,6 +1382,7 @@ fn translate<'f>(
         value_calls: Vec::new(),
         externs: Vec::new(),
         spawns: Vec::new(),
+        selects: Vec::new(),
         lists: Vec::new(),
         updates: Vec::new(),
         messages: Vec::new(),
@@ -1836,6 +1872,36 @@ fn translate<'f>(
                     split: true,
                 },
                 Op::Received => Ins::Received { d: word_of(d()) },
+                Op::Select { arms, last, at } => {
+                    use super::{SelectArm, SelectLast};
+                    let arms = (arms.iter())
+                        .map(|arm| match *arm {
+                            SelectArm::Receive { chan } => SelectSlots::Receive {
+                                chan: owned_of(chan),
+                            },
+                            SelectArm::Send { chan, value } => SelectSlots::Send {
+                                chan: owned_of(chan),
+                                value: owned_of(value),
+                            },
+                            SelectArm::Wait { task } => SelectSlots::Wait {
+                                task: owned_of(task),
+                            },
+                        })
+                        .collect();
+                    let last = match last {
+                        SelectLast::None => SelectEnd::None,
+                        SelectLast::After(ms) => SelectEnd::After(word_of(*ms)),
+                        SelectLast::Otherwise => SelectEnd::Otherwise,
+                    };
+                    code.selects.push(SelectSite {
+                        arms,
+                        last,
+                        at: at.clone(),
+                        dst: owned_of(d()),
+                    });
+                    Ins::Select(code.selects.len() as u32 - 1)
+                }
+                Op::Selected => Ins::Selected { d: word_of(d()) },
                 Op::ListTakeAt { list, index } => Ins::ListTakeAt {
                     d: owned_of(d()),
                     list: owned_of(*list),
@@ -3020,6 +3086,55 @@ fn run_until_error<'w>(
                 }
             }
             Ins::Received { d } => st.words[wb + d as usize] = st.received as u64,
+            Ins::Select(site) => {
+                use crate::tasks::{Last, SelectArm};
+                let site = &code.selects[site as usize];
+                // A copy of each channel and task, which the arms read while the task
+                // may wait: a borrowed one is read through its holder, in this frame.
+                let held: Vec<Value> = (site.arms.iter())
+                    .map(|arm| match *arm {
+                        SelectSlots::Receive { chan } | SelectSlots::Send { chan, .. } => {
+                            read!(chan).into_owned()
+                        }
+                        SelectSlots::Wait { task } => read!(task).into_owned(),
+                    })
+                    .collect();
+                let mut arms: Vec<SelectArm<'_>> = (site.arms.iter().zip(&held))
+                    .map(|(arm, v)| match *arm {
+                        SelectSlots::Receive { .. } => SelectArm::Receive(vm::as_channel(v)),
+                        SelectSlots::Send { value, .. } => {
+                            let value = take(&mut st.owned, ob + value as usize);
+                            SelectArm::Send(vm::as_channel(v), Some(value))
+                        }
+                        SelectSlots::Wait { .. } => SelectArm::Wait(vm::as_task(v)),
+                    })
+                    .collect();
+                let last = match site.last {
+                    SelectEnd::None => Last::None,
+                    SelectEnd::After(ms) => Last::After(st.words[wb + ms as usize] as i64),
+                    SelectEnd::Otherwise => Last::Otherwise,
+                };
+                let counters = &mut env.counters;
+                // This task holds no steps while it waits.
+                let unused = &mut || {
+                    let n = counters.limit.saturating_sub(counters.steps);
+                    counters.limit -= n;
+                    n
+                };
+                let place = (code.symbol, &*site.at);
+                let r = vm::select(&mut *env.host, &mut arms, last, place, unused);
+                limit = env.counters.limit;
+                drop(arms);
+                drop(held);
+                match r {
+                    Ok((got, number)) => {
+                        st.selected = number;
+                        st.owned[ob + site.dst as usize] = Some(got);
+                    }
+                    Err(m) => stop!(m),
+                }
+            }
+            Ins::Selected { d } => st.words[wb + d as usize] = st.selected as u64,
             Ins::Enter => {
                 if let Err(m) = vm::check_nesting(env.counters.depth) {
                     stop!(m);

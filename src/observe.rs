@@ -68,6 +68,10 @@ pub enum Seen<'a> {
         task: &'a Task,
         outcome: &'a Outcome,
     },
+    /// The line the task matched last is the line of a `select` (plan 095), which took
+    /// arm `arm`, counted from 0 among its `receive`, `send`, and `wait` arms, or their
+    /// count for `after` and `otherwise`; the arm is at `at`.
+    Selected { arm: usize, at: (SymbolId, Span) },
 }
 
 /// The kind of an event.
@@ -83,10 +87,14 @@ pub enum EventKind {
     Error,
     /// A `receive_within` whose time ended before a value came (plan 094).
     TimedOut,
+    /// A `select` that took its `after` or its `otherwise` arm (plan 095). A `select`
+    /// that took another arm is the event of that arm's operation (`send`, `receive`,
+    /// `wait`), with the arm's number.
+    Select,
 }
 
 impl EventKind {
-    pub const ALL: [EventKind; 9] = [
+    pub const ALL: [EventKind; 10] = [
         EventKind::Effect,
         EventKind::Send,
         EventKind::Receive,
@@ -96,6 +104,7 @@ impl EventKind {
         EventKind::Return,
         EventKind::Error,
         EventKind::TimedOut,
+        EventKind::Select,
     ];
 
     pub fn name(self) -> &'static str {
@@ -109,6 +118,7 @@ impl EventKind {
             EventKind::Return => "return",
             EventKind::Error => "error",
             EventKind::TimedOut => "timed_out",
+            EventKind::Select => "select",
         }
     }
 
@@ -143,6 +153,10 @@ struct Event {
     other: Option<TaskId>,
     /// For the end of a task whose call stopped with a run-time error: its message.
     failed: Option<String>,
+    /// For the event of a `select`: the number of the arm it took among the select's
+    /// `receive`, `send`, and `wait` arms, from 1; the number after the last of them for
+    /// `after` and `otherwise`.
+    arm: Option<usize>,
 }
 
 impl Event {
@@ -155,6 +169,7 @@ impl Event {
             value: None,
             other: None,
             failed: None,
+            arm: None,
         }
     }
 }
@@ -250,6 +265,14 @@ impl<'w, W: Write> Observer<'w, W> {
                 let mut e = Event::new(kind);
                 e.channel = Some((id.clone(), *n));
                 e
+            }
+            // The line of a `select` that took a `wait` arm is the event of that `wait`,
+            // which gets its task when the `wait` reads the result (`Seen::Waited`).
+            None if entry.effect == crate::host::SELECT => {
+                match crate::host::Took::of_args(&entry.args) {
+                    Some(crate::host::Took::Wait(_)) => Event::new(EventKind::Wait),
+                    _ => Event::new(EventKind::Select),
+                }
             }
             None => Event::new(EventKind::Effect),
         };
@@ -480,6 +503,18 @@ impl<W: Write + Send> Host for Observer<'_, W> {
         r
     }
 
+    fn select_turn(
+        &mut self,
+        task: &TaskId,
+        arms: &[crate::host::ArmOf<'_>],
+        last: crate::tasks::Last,
+    ) -> Result<crate::host::SelectTurn, String> {
+        let before = self.replay.matched();
+        let r = self.replay.select_turn(task, arms, last);
+        self.matched_line(task, before);
+        r
+    }
+
     fn channel_done(&mut self, task: &TaskId, channel: &ChannelId, kind: OpKind, n: u64) {
         self.replay.channel_done(task, channel, kind, n)
     }
@@ -554,10 +589,27 @@ impl<W: Write + Send> Host for Observer<'_, W> {
                 }
             },
             Seen::Waited { task: t, at } => {
+                let other = self.ids.get(&(t.as_ptr() as usize)).cloned();
+                // The `wait` of an arm of a `select` has its event already, from the
+                // select's line.
+                if let Some(e) = self.log(task).events.last_mut()
+                    && e.kind == EventKind::Wait
+                    && e.arm.is_some()
+                    && e.other.is_none()
+                {
+                    e.other = other;
+                    return;
+                }
                 let mut e = Event::new(EventKind::Wait);
                 e.at = Some(at);
-                e.other = self.ids.get(&(t.as_ptr() as usize)).cloned();
+                e.other = other;
                 self.log(task).events.push(e);
+            }
+            Seen::Selected { arm, at } => {
+                if let Some(e) = self.log(task).events.last_mut() {
+                    e.arm = Some(arm + 1);
+                    e.at = Some(at);
+                }
             }
             Seen::Returned { task: t, outcome } => {
                 let Some(id) = self.ids.get(&(t.as_ptr() as usize)).cloned() else {
@@ -611,6 +663,8 @@ pub struct Item {
     failed: Option<String>,
     /// For the error that ended the run: what each waiting task waited for.
     waiting: Vec<(TaskId, &'static str)>,
+    /// For the event of a `select`: the number of the arm it took (`Event::arm`).
+    arm: Option<usize>,
 }
 
 /// The events of a replay, in the run's order, and what a listing prints of them.
@@ -654,6 +708,7 @@ pub fn replay(
             waiting: (trap.waiting.iter())
                 .map(|w| (w.task.clone(), w.waits.name()))
                 .collect(),
+            arm: None,
         });
     }
     listing
@@ -745,6 +800,7 @@ fn order(ws: &Workspace, run: Run, value_bytes: usize) -> Listing<'_> {
                 other: e.other.clone(),
                 failed: e.failed.clone(),
                 waiting: Vec::new(),
+                arm: e.arm,
             }
         })
         .collect();
@@ -1107,6 +1163,14 @@ impl<'w> Listing<'w> {
                     f.push(("waiting".into(), Json::Array(waiting)));
                 }
             }
+            EventKind::Select => {
+                if let Some(took) = self.took(it) {
+                    f.push(("took".into(), s(took)));
+                }
+            }
+        }
+        if let Some(arm) = it.arm {
+            f.push(("select_arm".into(), n(arm as u64)));
         }
         if cut {
             f.push(("cut".into(), Json::Bool(true)));
@@ -1191,6 +1255,14 @@ impl<'w> Listing<'w> {
                 }
                 d
             }
+            EventKind::Select => self.took(it).unwrap_or("").to_string(),
+        };
+        let detail = match (it.arm, it.kind) {
+            (Some(arm), k) if k != EventKind::Select => {
+                let gap = if detail.is_empty() { "" } else { " " };
+                format!("{detail}{gap}(select arm {arm})")
+            }
+            _ => detail,
         };
         let mut line = format!(
             "{:>7}  {:<5} {:<24} {:<7} {}",
@@ -1208,6 +1280,17 @@ impl<'w> Listing<'w> {
             }
         }
         line
+    }
+
+    /// For the event of a `select` that took `after` or `otherwise`: which, from its
+    /// trace line.
+    fn took(&self, it: &Item) -> Option<&'static str> {
+        let e = &self.entries[it.line?];
+        match crate::host::Took::of_args(&e.args)? {
+            crate::host::Took::After => Some("after"),
+            crate::host::Took::Otherwise => Some("otherwise"),
+            crate::host::Took::Wait(_) => None,
+        }
     }
 
     /// A trace value as text, its JSON cut to the length of a value.

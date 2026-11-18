@@ -177,6 +177,86 @@ impl ChannelOp {
     }
 }
 
+/// An arm of a `select`, as `Op::Select` reads its operands (plan 095).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectKind {
+    /// `receive<T>(c)`: the channel.
+    Receive,
+    /// `send<T>(c, v)`: the channel, then the value.
+    Send,
+    /// `wait<T>(t)`: the task.
+    Wait,
+    /// `after ms`: the milliseconds.
+    After,
+    /// `otherwise`: no operand.
+    Otherwise,
+}
+
+impl SelectKind {
+    /// How many operands the arm has.
+    pub fn args(self) -> usize {
+        match self {
+            SelectKind::Receive | SelectKind::Wait | SelectKind::After => 1,
+            SelectKind::Send => 2,
+            SelectKind::Otherwise => 0,
+        }
+    }
+
+    /// Whether the arm is an operation: a `receive`, a `send`, or a `wait`.
+    pub fn is_operation(self) -> bool {
+        matches!(
+            self,
+            SelectKind::Receive | SelectKind::Send | SelectKind::Wait
+        )
+    }
+}
+
+/// The arms of one `select`, in written order, for `Op::Select`: what each is, and where
+/// it is in the source (the call of an operation, the head of `after` or `otherwise`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectTable {
+    pub kinds: Box<[SelectKind]>,
+    pub spans: Box<[Span]>,
+    /// The spans as `tasks::Effects::select` takes them: each operation's, in order, then
+    /// the one of `after` or `otherwise`.
+    pub at: Box<[Span]>,
+}
+
+impl SelectTable {
+    pub fn new(kinds: Vec<SelectKind>, spans: Vec<Span>) -> SelectTable {
+        let of = |operation: bool| {
+            (kinds.iter().zip(spans.iter()))
+                .filter(move |(k, _)| k.is_operation() == operation)
+                .map(|(_, s)| *s)
+        };
+        let at = of(true).chain(of(false)).collect();
+        SelectTable {
+            kinds: kinds.into(),
+            spans: spans.into(),
+            at,
+        }
+    }
+
+    /// How many operands the instruction pops.
+    pub fn args(&self) -> usize {
+        self.kinds.iter().map(|k| k.args()).sum()
+    }
+
+    /// How many arms are operations.
+    pub fn operations(&self) -> usize {
+        self.kinds.iter().filter(|k| k.is_operation()).count()
+    }
+}
+
+/// The number a `select` gives for the arm it took (`Op::Select`, the typed form's
+/// `Selected`), with `operations` arms that are operations: the place of an operation
+/// among them, from 0; `operations` for `after` and `otherwise`; and for a `send` arm
+/// whose channel is closed, `operations + 1` plus its place, where the program stops with
+/// `channel::SEND_CLOSED`.
+pub fn select_closed(operations: usize, arm: usize) -> i64 {
+    (operations + 1 + arm) as i64
+}
+
 /// Switches for the compiler. The default is what programs run with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -351,6 +431,12 @@ pub enum Op {
     /// A channel built-in (`ChannelOp`): pops its operands and pushes its result, after
     /// it waits when the channel is full or empty. It counts a step, as a built-in does.
     Channel(ChannelOp),
+    /// `select` (plan 095): pops the operands of the arms of `Chunk::selects[i]`, in
+    /// written order, waits until the first arm can go on, performs its operation, and
+    /// pushes the `Option` a `receive` arm got (`()` for every other arm), then the
+    /// number of the arm (`select_closed`). A `wait` arm is only found finished: the
+    /// `Wait` in the arm's code reads the result. It counts a step.
+    Select(u32),
     /// The stack holds a list, an index, and a function value. Stops the program when
     /// the index is outside the list. Otherwise it moves the element out of the list,
     /// which keeps a `Unit` in its place, and pushes it. The first half of
@@ -427,6 +513,8 @@ pub struct Chunk {
     /// For each record update, the declaration positions of the written fields, in
     /// written order.
     pub updates: Vec<Box<[u16]>>,
+    /// The arms of each `select`, which `Op::Select` names.
+    pub selects: Vec<SelectTable>,
     pub nparams: u16,
     pub nlocals: u32,
     /// The function values written in this definition, at any depth, by the index
@@ -450,6 +538,7 @@ impl Chunk {
             messages: Vec::new(),
             types: Vec::new(),
             updates: Vec::new(),
+            selects: Vec::new(),
             nparams: 0,
             nlocals: 0,
             lambdas: Vec::new(),
@@ -488,6 +577,7 @@ struct Gen<'a> {
     messages: Vec<String>,
     types: Vec<Box<[Ty]>>,
     updates: Vec<Box<[u16]>>,
+    selects: Vec<SelectTable>,
     /// Names in scope and their slots. Slots are never reused.
     scope: Vec<Local<'a>>,
     nlocals: u32,
@@ -695,6 +785,7 @@ impl<'a> Gen<'a> {
             messages: Vec::new(),
             types: Vec::new(),
             updates: Vec::new(),
+            selects: Vec::new(),
             scope: Vec::new(),
             nlocals: 0,
             result_slot: None,
@@ -719,6 +810,7 @@ impl<'a> Gen<'a> {
             messages: self.messages,
             types: self.types,
             updates: self.updates,
+            selects: self.selects,
             nparams: nparams as u16,
             nlocals: self.nlocals,
             ..Chunk::empty(self.symbol)
@@ -1217,6 +1309,7 @@ impl<'a> Gen<'a> {
                 self.expr(*expr);
                 self.emit(Op::Pop, *span);
             }
+            Stmt::Select { select, .. } => self.select(select, |g, b| g.block(b)),
         }
     }
 
@@ -1585,6 +1678,155 @@ impl<'a> Gen<'a> {
         self.end_scope(outer, span);
     }
 
+    /// A `select` (plan 095): the operands of every arm in written order (the channel of
+    /// a `receive`, the channel and the value of a `send`, the task of a `wait`, the
+    /// milliseconds of `after`), then `Op::Select`, which waits and leaves what a
+    /// `receive` arm got and the number of the arm taken. Then, for each arm in order, a
+    /// test of that number, the arm's name, and its body, which `body` compiles: a block
+    /// for a statement, a value left on the stack for a `select` used as a value.
+    ///
+    /// A `wait` arm keeps its task in a slot: `Op::Select` only finds the task finished,
+    /// and the `Wait` at the start of the arm's code reads the result, or stops with the
+    /// task's error, as a `wait` alone does. After the arms come the stops of the `send`
+    /// arms whose channel is closed (`select_closed`), each at its arm's call.
+    fn select<B>(&mut self, s: &'a Select<B>, mut body: impl FnMut(&mut Self, &'a B)) {
+        let span = s.kw;
+        let outer = self.scope.len();
+        let mut kinds = Vec::with_capacity(s.arms.len());
+        let mut spans = Vec::with_capacity(s.arms.len());
+        // The slot of the task of each `wait` arm, by the arm's place.
+        let mut tasks: Vec<(usize, u32)> = Vec::new();
+        for (i, arm) in s.arms.iter().enumerate() {
+            match arm.on {
+                SelectOn::Call(call) => {
+                    let (ExprKind::Call { args, .. }, Res::Call(func)) =
+                        (&self.ex(call).kind, self.res(call))
+                    else {
+                        panic!("an arm of a `select` the checker did not resolve");
+                    };
+                    let kind = match (self.call_kind)(*func) {
+                        CallKind::Channel(ChannelOp::Receive) => SelectKind::Receive,
+                        CallKind::Channel(ChannelOp::Send) => SelectKind::Send,
+                        CallKind::Wait => SelectKind::Wait,
+                        other => panic!("an arm of a `select` is {other:?}; `SEL001`"),
+                    };
+                    assert_eq!(args.len(), kind.args(), "`{kind:?}` with another arity");
+                    let at = self.ex(call).span;
+                    for &a in args {
+                        self.expr(a);
+                    }
+                    if kind == SelectKind::Wait {
+                        let slot = self.declare("$select", true);
+                        self.emit(Op::Dup, at);
+                        self.emit(Op::Store(slot), at);
+                        tasks.push((i, slot));
+                    }
+                    kinds.push(kind);
+                    spans.push(at);
+                }
+                SelectOn::After(ms) => {
+                    self.expr(ms);
+                    kinds.push(SelectKind::After);
+                    spans.push(arm.span);
+                }
+                SelectOn::Otherwise => {
+                    kinds.push(SelectKind::Otherwise);
+                    spans.push(arm.span);
+                }
+            }
+        }
+        let table = SelectTable::new(kinds, spans);
+        let operations = table.operations();
+        self.emit(Op::Select(self.selects.len() as u32), span);
+        // Before the arms, whose bodies may hold a `select` of their own.
+        self.selects.push(table.clone());
+        let index = self.temp();
+        self.emit(Op::Store(index), span);
+        let value = self.declare("$select", true);
+        self.emit(Op::Store(value), span);
+        let mut to_end = Vec::new();
+        let mut operation = 0;
+        for (i, arm) in s.arms.iter().enumerate() {
+            let (kind, at) = (table.kinds[i], table.spans[i]);
+            let number = match kind.is_operation() {
+                true => {
+                    operation += 1;
+                    operation - 1
+                }
+                false => operations,
+            };
+            self.emit(Op::Load(index), at);
+            self.constant(Value::Int(number as i64), at);
+            self.emit(Op::EqInt, at);
+            let skip = self.emit(Op::JumpIfFalse(0), at);
+            let mark = self.scope.len();
+            // The tasks of the other `wait` arms are given up.
+            for &(of, slot) in &tasks {
+                if of != i {
+                    self.clear(slot, at);
+                }
+            }
+            let name = arm.bind.as_ref().filter(|n| &*n.text != "_");
+            let declare = |g: &mut Self, n: &'a Ident| {
+                let clear = (g.ann.bindings.get(&n.span.start)).is_none_or(may_hold_list);
+                let slot = g.declare(&n.text, clear);
+                g.emit(Op::Store(slot), n.span);
+            };
+            match kind {
+                SelectKind::Receive => match name {
+                    Some(n) => {
+                        self.emit(Op::Take(value), n.span);
+                        declare(self, n);
+                    }
+                    None => self.clear(value, at),
+                },
+                SelectKind::Wait => {
+                    let slot = (tasks.iter().find(|(of, _)| *of == i))
+                        .expect("a `wait` arm has its task's slot")
+                        .1;
+                    self.emit(Op::Take(slot), at);
+                    self.emit(Op::Wait, at);
+                    match name {
+                        Some(n) => declare(self, n),
+                        None => {
+                            self.emit(Op::Pop, at);
+                        }
+                    }
+                }
+                SelectKind::Send | SelectKind::After | SelectKind::Otherwise => {}
+            }
+            body(self, &arm.body);
+            self.end_scope(mark, at);
+            to_end.push(self.emit(Op::Jump(0), at));
+            let next = self.here();
+            self.patch(skip, next);
+        }
+        // Each `send` arm, by its place among the operations.
+        let operation_arms = (table.kinds.iter().zip(table.spans.iter()))
+            .filter(|(k, _)| k.is_operation())
+            .enumerate();
+        let sends: Vec<(usize, Span)> = operation_arms
+            .filter(|(_, (k, _))| **k == SelectKind::Send)
+            .map(|(place, (_, at))| (place, *at))
+            .collect();
+        for (place, at) in sends {
+            self.emit(Op::Load(index), at);
+            self.constant(Value::Int(select_closed(operations, place)), at);
+            self.emit(Op::EqInt, at);
+            let skip = self.emit(Op::JumpIfFalse(0), at);
+            self.trap(crate::channel::SEND_CLOSED.into(), at);
+            let next = self.here();
+            self.patch(skip, next);
+        }
+        // `Op::Select` gives one of the numbers tested above.
+        self.trap("no arm of the `select` was taken".into(), span);
+        let after = self.here();
+        for j in to_end {
+            self.patch(j, after);
+        }
+        self.end_scope(outer, span);
+    }
+
     fn expr(&mut self, id: ExprId) {
         let e = self.ex(id);
         let span = e.span;
@@ -1825,6 +2067,7 @@ impl<'a> Gen<'a> {
                 self.emit(Op::MakeRecord(*total), span);
             }
             ExprKind::Match(scrut, arms) => self.match_expr(*scrut, arms, span),
+            ExprKind::Select(s) => self.select(s, |g, e| g.expr(*e)),
             ExprKind::Block(b, value) => self.value_block(b, *value, span),
             ExprKind::If(c, a, b) => {
                 let to_else = self.branch_unless(*c, span);

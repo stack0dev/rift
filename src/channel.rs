@@ -35,6 +35,19 @@
 //! task that went on, and the woken one finds the channel as a waiter would and parks
 //! again. In a replay a waiter may wait for its turn too, so each accepted operation wakes
 //! every waiter, and each tries again.
+//!
+//! A `select` that waits (plan 095, `tasks::Here::select`) has a node of its own in the
+//! list of each channel of its arms (`park_arm`), marked as an arm's (`WaitNode::is_arm`).
+//! Its task performs every operation itself, as any task does: a waker only takes the
+//! node out and claims the select (`tasks::claim_arm`), under this channel's lock, and
+//! the first claim wakes the task. So an operation of an arm that is not taken never
+//! happens, and no thread holds two channels' locks. The claim is the one test an
+//! operation that wakes a waiter pays for `select` (`Waiters::wake_first`); an operation
+//! that wakes none pays nothing. A waker that finds the select claimed already wakes the
+//! next waiter in its place. The task that selected takes its other nodes out before it
+//! goes on (`remove_arm`), and wakes the next waiter of each channel whose operation can
+//! go on then: the wakeup a channel gave the select is never lost when the select took
+//! another arm.
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -213,6 +226,41 @@ impl Waiters {
         node
     }
 
+    /// Unlinks the first waiter to wake, alone: the first node when it is a stack run's.
+    /// The node of an arm of a `select` (`WaitNode::is_arm`) is claimed for its select
+    /// (`wake_arm`).
+    #[inline(always)]
+    fn wake_first(&mut self) -> *mut WaitNode {
+        let node = self.pop();
+        // SAFETY: the node was in this list, which the caller's lock guards.
+        if node.is_null() || !unsafe { WaitNode::is_arm(node) } {
+            return node;
+        }
+        self.wake_arm(node)
+    }
+
+    /// `wake_first` when the first node, `node`, already unlinked, is an arm's: the node
+    /// of the stack run of the first select that this claims, or of the first stack run
+    /// after the arms whose select another event claimed, or null. Out of line: an
+    /// operation that wakes a task in a `send` or a `receive` pays one test for it.
+    #[cold]
+    #[inline(never)]
+    fn wake_arm(&mut self, mut node: *mut WaitNode) -> *mut WaitNode {
+        loop {
+            // SAFETY: `node` is an arm's node that this thread unlinked under the
+            // channel's lock, which it holds.
+            let owner = unsafe { crate::tasks::claim_arm(node) };
+            if !owner.is_null() {
+                return owner;
+            }
+            node = self.pop();
+            // SAFETY: as in `wake_first`.
+            if node.is_null() || !unsafe { WaitNode::is_arm(node) } {
+                return node;
+            }
+        }
+    }
+
     /// Unlinks every node: the list's first node, linked to the next as before.
     fn take(&mut self) -> *mut WaitNode {
         let head = self.head;
@@ -279,6 +327,42 @@ fn join(a: *mut WaitNode, b: *mut WaitNode) -> *mut WaitNode {
         WaitNode::set_next(last, b);
     }
     a
+}
+
+/// The stack runs to wake for `list`, a list of waiters taken whole under the channel's
+/// lock: each stack run's node as it is, and for each node of an arm of a `select` the
+/// node of the stack run of its select when this claims it (`tasks::claim_arm`), else
+/// nothing.
+fn claimed(list: *mut WaitNode) -> *mut WaitNode {
+    let mut head: *mut WaitNode = std::ptr::null_mut();
+    let mut last: *mut WaitNode = std::ptr::null_mut();
+    let mut node = list;
+    while !node.is_null() {
+        // SAFETY: the caller took the list under the channel's lock, which it holds, so
+        // no other thread reads or writes its nodes; an arm's node is claimed once, here.
+        let (next, keep) = unsafe {
+            let next = WaitNode::next(node);
+            let keep = match WaitNode::is_arm(node) {
+                true => crate::tasks::claim_arm(node),
+                false => node,
+            };
+            (next, keep)
+        };
+        if !keep.is_null() {
+            // SAFETY: `keep` is a stack run's node that this thread holds: it was in the
+            // list, or its select was just claimed here.
+            unsafe {
+                WaitNode::set_next(keep, std::ptr::null_mut());
+                match last.is_null() {
+                    true => head = keep,
+                    false => WaitNode::set_next(last, keep),
+                }
+            }
+            last = keep;
+        }
+        node = next;
+    }
+    head
 }
 
 /// What the lock guards.
@@ -444,14 +528,14 @@ impl Channel {
             Op::Send(v) => {
                 s.values.push_back(v);
                 s.sends = n;
-                (None, s.receivers.pop())
+                (None, s.receivers.wake_first())
             }
             Op::Receive => {
                 let v = s.values.pop_front();
                 s.receives = n;
                 // A value taken makes a place; `None` makes none.
                 let woken = match v {
-                    Some(_) => s.senders.pop(),
+                    Some(_) => s.senders.wake_first(),
                     None => std::ptr::null_mut(),
                 };
                 (v, woken)
@@ -460,12 +544,12 @@ impl Channel {
                 s.closed = true;
                 s.sends = n;
                 let senders = s.senders.take();
-                (None, join(senders, s.receivers.take()))
+                (None, claimed(join(senders, s.receivers.take())))
             }
         };
         let woken = match ordered {
             // In a replay each waiter may wait for its turn: each one checks.
-            true => join(woken, join(s.senders.take(), s.receivers.take())),
+            true => join(woken, claimed(join(s.senders.take(), s.receivers.take()))),
             false => woken,
         };
         (Attempt::Done(Done { n, received }), Woken(woken))
@@ -510,6 +594,60 @@ impl Channel {
         // SAFETY: as the caller guarantees; the lock is held.
         unsafe { s.receivers.push(node) };
         true
+    }
+
+    /// Links `node`, the node of an arm of a `select` that waits for an operation of
+    /// `kind` (`tasks::ArmNode`), in the list of its kind, unless the operation can go on
+    /// now. False when it can: the node is in no list, and the select goes on.
+    ///
+    /// # Safety
+    ///
+    /// `node` is an arm's node in no list, which stays alive until it is unlinked: by an
+    /// operation of the channel, which claims its select, or by `remove_arm`.
+    pub unsafe fn park_arm(&self, node: *mut WaitNode, kind: Kind) -> bool {
+        // SAFETY: as the caller guarantees.
+        unsafe { self.park(node, kind, Turn::Any) }
+    }
+
+    /// Unlinks `node`, the node of an arm of a `select` that waited for an operation of
+    /// `kind`, when it is in the list of its kind: whether it was. The select took
+    /// another arm or waits again, so the wakeup it got from this channel, if any, is
+    /// passed on: when an operation of `kind` can go on now, the first waiter of its
+    /// kind is woken in the select's place (`Woken`). A waiter woken for nothing tries
+    /// its operation and waits again.
+    ///
+    /// When this returns, no thread holds `node` for this channel: each thread that
+    /// takes a node out of a list is done with it before it lets the channel's lock go.
+    pub fn remove_arm(&self, node: *mut WaitNode, kind: Kind) -> (bool, Woken) {
+        let mut s = self.lock();
+        let can_go = s.can_go(kind, Turn::Any, self.0.capacity);
+        let waiters = match kind {
+            Kind::Send | Kind::Close => &mut s.senders,
+            Kind::Receive => &mut s.receivers,
+        };
+        let was = waiters.remove(node);
+        let woken = match can_go {
+            true => waiters.wake_first(),
+            false => std::ptr::null_mut(),
+        };
+        (was, Woken(woken))
+    }
+
+    /// How many nodes are in the channel's lists: the tasks that wait in an operation,
+    /// and the arms of the `select`s that wait.
+    #[cfg(test)]
+    pub(crate) fn waiters(&self) -> usize {
+        let s = self.lock();
+        let count = |w: &Waiters| {
+            let (mut n, mut at) = (0, w.head);
+            while !at.is_null() {
+                n += 1;
+                // SAFETY: `at` is a node of this list, which the lock guards.
+                at = unsafe { WaitNode::next(at) };
+            }
+            n
+        };
+        count(&s.senders) + count(&s.receivers)
     }
 
     /// The channel as the target of a timer of the poller (`ChannelData::expired`).

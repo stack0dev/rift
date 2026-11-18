@@ -141,6 +141,7 @@ fn calls(op: &Op) -> bool {
             | Op::MakeChannel { .. }
             | Op::Channel { .. }
             | Op::Receive { .. }
+            | Op::Select { .. }
     )
 }
 

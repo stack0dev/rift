@@ -92,14 +92,24 @@ pub fn trace(ws: &Workspace, trap: &Trap) -> Json {
 
 /// The `waiting` field of a run in which every task waited: for each waiting task its
 /// id (`""` for the entry), what it waits for, and its call stack as `trace` shows it.
+/// A task that waits in a `select` has `"waits":"select"` and `arms`: what each arm
+/// waits for, in order.
 pub fn waiting(ws: &Workspace, trap: &Trap) -> Json {
     let tasks = (trap.waiting.iter())
         .map(|w| {
-            Json::Object(vec![
+            let mut fields = vec![
                 ("task".into(), Json::Str(w.task.to_string())),
                 ("waits".into(), Json::Str(w.waits.name().into())),
-                ("trace".into(), trace(ws, &w.trap)),
-            ])
+            ];
+            if let crate::vm::Waits::Select(arms) = w.waits {
+                let names = arms.names().map(|n| Json::Str(n.into())).collect();
+                fields.push(("arms".into(), Json::Array(names)));
+                if arms.more() > 0 {
+                    fields.push(("arms_omitted".into(), Json::Num(arms.more().to_string())));
+                }
+            }
+            fields.push(("trace".into(), trace(ws, &w.trap)));
+            Json::Object(fields)
         })
         .collect();
     Json::Array(tasks)
@@ -120,6 +130,13 @@ pub fn waiting_lines(ws: &Workspace, trap: &Trap) -> Vec<String> {
             crate::vm::Waits::Wait => "waits for a task".to_string(),
             crate::vm::Waits::Net(call) => format!("waits on the network in `{call}`"),
             crate::vm::Waits::Time(call) => format!("waits for a time in `{call}`"),
+            crate::vm::Waits::Select(arms) => {
+                let mut names: Vec<String> = arms.names().map(str::to_string).collect();
+                if arms.more() > 0 {
+                    names.push(format!("{} more", arms.more()));
+                }
+                format!("waits in a `select` ({})", names.join(", "))
+            }
         };
         lines.push(format!("  {who} {what}"));
         lines.extend(

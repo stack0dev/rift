@@ -2629,6 +2629,12 @@ impl<'g> FnGen<'g> {
                 self.a.ldr_x(r, CONTEXT, typed_rt::RECEIVED);
                 self.write_x(out(), r);
             }
+            Op::Select { arms, last, at } => self.select(span, out(), arms, *last, at),
+            Op::Selected => {
+                let r = self.dst_x(out(), T0);
+                self.a.ldr_x(r, CONTEXT, typed_rt::SELECTED);
+                self.write_x(out(), r);
+            }
             Op::Enter => {
                 let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
                 self.a.cbz(CALLS, nesting);
@@ -4452,6 +4458,69 @@ impl<'g> FnGen<'g> {
         self.a.cbnz(X(0), stopped);
     }
 
+    /// `select` at `span` over `arms` and `last` (plan 095), which defines `v`: one call of
+    /// `rt_select`, with the frame's `sp`. The operands stay where they are: the site has
+    /// the offset of the slot of each channel and task, which the code keeps, and of the
+    /// value of each `send`, which `rt_select` takes. It writes what a `receive` arm got
+    /// to `v`'s slot and the number of the arm taken to the context, for the `Selected`
+    /// after it. It may wait, as `rt_channel` does: `x20` goes to the context around the
+    /// call.
+    fn select(
+        &mut self,
+        span: crate::span::Span,
+        v: Val,
+        arms: &[crate::tir::SelectArm],
+        last: crate::tir::SelectLast,
+        at: &[crate::span::Span],
+    ) {
+        use crate::tir::{SelectArm, SelectLast};
+        use typed_rt::{SelectAt, SelectEnd};
+        let slots = (arms.iter())
+            .map(|arm| match *arm {
+                SelectArm::Receive { chan } => SelectAt::Receive {
+                    chan: self.owned(chan),
+                },
+                SelectArm::Send { chan, value } => SelectAt::Send {
+                    chan: self.owned(chan),
+                    value: self.owned(value),
+                },
+                SelectArm::Wait { task } => SelectAt::Wait {
+                    task: self.owned(task),
+                },
+            })
+            .collect();
+        let end = match last {
+            SelectLast::None => SelectEnd::None,
+            SelectLast::After(_) => SelectEnd::After,
+            SelectLast::Otherwise => SelectEnd::Otherwise,
+        };
+        let kind = SiteKind::Select {
+            arms: slots,
+            last: end,
+            at: at.into(),
+        };
+        let site = self.site(span, kind);
+        match last {
+            SelectLast::After(ms) => {
+                let r = self.read_x(ms, X(3));
+                if r != X(3) {
+                    self.a.mov(X(3), r);
+                }
+            }
+            SelectLast::None | SelectLast::Otherwise => self.a.mov_imm(X(3), 0),
+        }
+        self.a.str_x(STEPS, CONTEXT, STEPS_LEFT);
+        self.a.mov(X(0), CONTEXT);
+        self.a.mov_imm(X(1), site);
+        self.address(X(2), 0);
+        let to = self.owned(v);
+        self.address(X(4), to);
+        self.call_runtime_status(typed_rt::select_address());
+        self.a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+        let stopped = self.stopped();
+        self.a.cbnz(X(0), stopped);
+    }
+
     fn builtin(&mut self, span: crate::span::Span, v: Val, builtin: Builtin, args: &[Val]) {
         let arg = args[0];
         match builtin {
@@ -4747,6 +4816,7 @@ function fib(n: I64) -> I64 {
             (wait_address(), "wait"),
             (make_channel_address(), "make_channel"),
             (channel_address(), "channel"),
+            (select_address(), "select"),
             (compare_value_address(), "compare_value"),
             (make_record_address(), "make_record"),
             (field_address(), "field"),
@@ -4976,6 +5046,7 @@ function fib(n: I64) -> I64 {
             (wait_address(), "wait"),
             (make_channel_address(), "make_channel"),
             (channel_address(), "channel"),
+            (select_address(), "select"),
             (stop_address(), "stop"),
             (steps_address(), "steps"),
             (frame_address(), "frame"),

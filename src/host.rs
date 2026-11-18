@@ -24,6 +24,14 @@
 //! A `receive_within` (plan 094) that got a value or the close is a `receive` line, with
 //! its number. One whose time ended first is a line of its task with no number, which
 //! takes no place in the channel's order: `{"channel":"#1","op":"timed_out","task":"2"}`.
+//!
+//! A `select` (plan 095) writes one line, for the arm it took. A `receive` or a `send`
+//! arm writes the line of its operation, as the operation alone does. Any other arm
+//! writes a line of its task with the effect `select` (`SELECT`, `Took`):
+//! `{"effect":"select","args":["after"],"result":null}`, `["otherwise"]`, or
+//! `["wait",2]`, the arm's number among the operations of the select, from 1. A replay
+//! reads the task's next line to know the arm (`Host::select_turn`) and performs that
+//! arm only.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -156,6 +164,27 @@ pub trait Host: Send {
     /// a value came.
     fn channel_timed_out(&mut self, _task: &TaskId, _channel: &ChannelId) {}
 
+    /// In a run that records or replays: how the next operation of `task`, a `select`
+    /// with these `arms` and this `last` arm, goes on. A recording gives
+    /// `SelectTurn::Any`: the select takes the first arm that can go on. A replay reads
+    /// the task's next line and gives the arm the recorded run took, which is the only
+    /// one the replay performs: the line of a channel operation names the first arm with
+    /// that operation on that channel, and a `select` line (`select_took`) names the
+    /// rest. No line left in a trace of a run that did not end well gives `Never`. `Err`
+    /// with the message of a divergence for any other line; the host has then ended.
+    fn select_turn(
+        &mut self,
+        _task: &TaskId,
+        _arms: &[ArmOf<'_>],
+        _last: crate::tasks::Last,
+    ) -> Result<SelectTurn, String> {
+        Ok(SelectTurn::Any)
+    }
+
+    /// In a recording: a `select` of `task` took an arm that is no channel operation
+    /// (a channel operation writes its own line, `channel_done`).
+    fn select_took(&mut self, _task: &TaskId, _took: Took) {}
+
     /// How the run makes the calls of the `net` effect (`crate::net::FUNCTIONS`).
     fn sockets(&self) -> Sockets {
         Sockets::Host
@@ -184,6 +213,72 @@ pub enum TimedReceive {
 
 /// The `op` of the trace line of a `receive_within` whose time ended first.
 pub const TIMED_OUT_OP: &str = "timed_out";
+
+/// An arm of a `select`, as a host that records or replays reads it (`Host::select_turn`).
+#[derive(Clone, Copy, Debug)]
+pub enum ArmOf<'a> {
+    /// A `receive` or a `send` (`Kind`) on this channel.
+    Channel(&'a ChannelId, Kind),
+    /// A `wait`.
+    Wait,
+}
+
+/// How a `select` goes on (`Host::select_turn`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectTurn {
+    /// The first arm that can go on.
+    Any,
+    /// Only the channel operation of this arm, at this turn.
+    Channel { arm: usize, turn: Turn },
+    /// Only the `wait` of this arm.
+    Wait(usize),
+    /// The `after` or `otherwise` arm, at once.
+    Last,
+    /// The recorded run stopped because every task waited, this select among them: it
+    /// waits until the run stops the same way, and is listed.
+    Waits,
+    /// The recorded run ended another way while the select waited: it waits until the
+    /// run stops, as a call of the network with no line left does (`Begun::Never`).
+    Never,
+}
+
+/// What a `select` took that is no channel operation (`Host::select_took`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Took {
+    /// The `wait` arm at this place among the arms, from 0.
+    Wait(usize),
+    After,
+    Otherwise,
+}
+
+/// The `effect` of the trace line of a `select` that took an arm that is no channel
+/// operation: `{"effect":"select","args":["after"],"result":null}`, `["otherwise"]`, or
+/// `["wait",2]` with the number of the arm among the select's arms, from 1. No effect of
+/// the prelude has this name: `select` is a keyword.
+pub const SELECT: &str = "select";
+
+impl Took {
+    /// The `args` of the trace line.
+    fn args(self) -> Vec<Value> {
+        match self {
+            Took::Wait(arm) => vec![Value::text("wait"), Value::Int(arm as i64 + 1)],
+            Took::After => vec![Value::text("after")],
+            Took::Otherwise => vec![Value::text("otherwise")],
+        }
+    }
+
+    /// What the `args` of a `select` line say, or `None` when they are no such line's.
+    pub fn of_args(args: &[Value]) -> Option<Took> {
+        match args {
+            [Value::Text(t), Value::Int(arm)] if t.as_str() == "wait" && *arm >= 1 => {
+                Some(Took::Wait(*arm as usize - 1))
+            }
+            [Value::Text(t)] if t.as_str() == "after" => Some(Took::After),
+            [Value::Text(t)] if t.as_str() == "otherwise" => Some(Took::Otherwise),
+            _ => None,
+        }
+    }
+}
 
 /// How the run makes the calls of the `net` effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1065,6 +1160,18 @@ impl<W: Write + Send> Host for LiveHost<W> {
         }
     }
 
+    fn select_took(&mut self, task: &TaskId, took: Took) {
+        if let Some(rec) = &mut self.recorded {
+            rec.push(TraceEntry {
+                task: task.clone(),
+                effect: SELECT.to_string(),
+                args: took.args(),
+                result: Ok(Value::Unit),
+                channel: None,
+            });
+        }
+    }
+
     fn exit_status(&self) -> u8 {
         self.exit_status
     }
@@ -1433,6 +1540,75 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         };
         self.matched_line(at, task, None)?;
         Ok(TimedReceive::Receive(Turn::At(n)))
+    }
+
+    fn select_turn(
+        &mut self,
+        task: &TaskId,
+        arms: &[ArmOf<'_>],
+        last: crate::tasks::Last,
+    ) -> Result<SelectTurn, String> {
+        use crate::tasks::Last;
+        let (at, task_at) = self.next_of(task);
+        let none_left = at.is_none() || (self.in_order && !task.is_root());
+        // The recorded run stopped with this select waiting. When every task waited, it
+        // waited with no time that could end (a timer set keeps a run from that end),
+        // and is listed among the tasks that wait.
+        if none_left && self.waiting {
+            return Ok(SelectTurn::Waits);
+        }
+        if none_left && self.stopped {
+            return Ok(SelectTurn::Never);
+        }
+        let called = Some("select".to_string());
+        let Some(at) = at else {
+            let d = Divergence {
+                at: self.entries.len() + 1,
+                task: task.clone(),
+                task_at,
+                recorded: None,
+                called,
+            };
+            return Err(self.diverged(d));
+        };
+        let e = &self.entries[at];
+        let turn = match &e.channel {
+            // The first arm with the recorded operation on the recorded channel: when
+            // two arms have it, the first is the one a run takes.
+            Some((id, n)) => Kind::parse(&e.effect).and_then(|kind| {
+                let arm = arms
+                    .iter()
+                    .position(|a| matches!(a, ArmOf::Channel(c, k) if *c == id && *k == kind))?;
+                Some(SelectTurn::Channel {
+                    arm,
+                    turn: Turn::At(*n),
+                })
+            }),
+            None if e.effect == SELECT => match (Took::of_args(&e.args), last) {
+                (Some(Took::Wait(arm)), _) if matches!(arms.get(arm), Some(ArmOf::Wait)) => {
+                    Some(SelectTurn::Wait(arm))
+                }
+                (Some(Took::After), Last::After(_)) | (Some(Took::Otherwise), Last::Otherwise) => {
+                    Some(SelectTurn::Last)
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        let Some(turn) = turn else {
+            let d = Divergence {
+                at: at + 1,
+                task: task.clone(),
+                task_at,
+                recorded: Some(e.shown()),
+                called,
+            };
+            return Err(self.diverged(d));
+        };
+        // The line of a channel operation is matched here, as `channel_turn` matches it:
+        // the select performs the operation at its turn without asking again.
+        self.matched_line(at, task, None)?;
+        Ok(turn)
     }
 
     fn channel_diverged(

@@ -2285,6 +2285,12 @@ impl Project {
                             walk(&arm.body, out);
                         }
                     }
+                    Stmt::Select { select, .. } => {
+                        for arm in &select.arms {
+                            out.extend(arm.bind.iter().map(|b| b.text.to_string()));
+                            walk(&arm.body, out);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2315,6 +2321,12 @@ impl Project {
                     crate::ast::ExprKind::Match(_, arms) => {
                         for (pat, _) in arms {
                             out.extend(pat.binds().iter().map(|b| b.text.to_string()));
+                        }
+                    }
+                    // So do the arms of a `select` value.
+                    crate::ast::ExprKind::Select(s) => {
+                        for arm in &s.arms {
+                            out.extend(arm.bind.iter().map(|b| b.text.to_string()));
                         }
                     }
                     _ => {}

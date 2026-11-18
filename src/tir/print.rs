@@ -11,7 +11,9 @@
 
 use std::fmt::{self, Display, Formatter, Write};
 
-use super::{Borrows, Const, End, Func, Inst, Kind, Op, Part, Target, Tests, Val};
+use super::{
+    Borrows, Const, End, Func, Inst, Kind, Op, Part, SelectArm, SelectLast, Target, Tests, Val,
+};
 use crate::check::Ty;
 use crate::compile::{Arith, Rel};
 use crate::span::line_col;
@@ -179,6 +181,22 @@ impl Func {
             } => format!("{} {chan}", channel_name(*op)),
             Op::Receive { chan } => format!("receive.value {chan}"),
             Op::Received => "received".to_string(),
+            Op::Select { arms, last, .. } => {
+                let mut parts: Vec<String> = (arms.iter())
+                    .map(|a| match a {
+                        SelectArm::Receive { chan } => format!("receive {chan}"),
+                        SelectArm::Send { chan, value } => format!("send {chan}, {value}"),
+                        SelectArm::Wait { task } => format!("wait {task}"),
+                    })
+                    .collect();
+                match last {
+                    SelectLast::None => {}
+                    SelectLast::After(ms) => parts.push(format!("after {ms}")),
+                    SelectLast::Otherwise => parts.push("otherwise".to_string()),
+                }
+                format!("select [{}]", parts.join("; "))
+            }
+            Op::Selected => "selected".to_string(),
             Op::CallExtern {
                 func,
                 types,

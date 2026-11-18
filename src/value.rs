@@ -459,20 +459,49 @@ const CLOSED: usize = 2;
 /// nothing. Many threads push to a list, one node at a time, and a list is taken whole
 /// (`TaskData::finish`, `Task::take_waiters`); a node is never popped alone, so a node
 /// pushed again cannot be mistaken for the one taken before (no ABA).
+///
+/// A node with `arm` set is not a stack run's: it is the first field of an arm of a
+/// `select` that waits (`tasks::ArmNode`, plan 095), which stands in the list for the
+/// stack run of the task that selects. Whoever takes such a node out of a list claims the
+/// select through it (`tasks::claim_arm`) and puts no stack run on a queue for the node
+/// itself.
 #[repr(C)]
 pub struct WaitNode {
     next: *mut WaitNode,
+    arm: bool,
 }
 
 impl Default for WaitNode {
     fn default() -> WaitNode {
         WaitNode {
             next: std::ptr::null_mut(),
+            arm: false,
         }
     }
 }
 
 impl WaitNode {
+    /// The node of an arm of a `select` (`tasks::ArmNode`).
+    pub(crate) fn of_arm() -> WaitNode {
+        WaitNode {
+            next: std::ptr::null_mut(),
+            arm: true,
+        }
+    }
+
+    /// Whether `node` is the node of an arm of a `select`, not a stack run's. It is set
+    /// when the node is made and never changes.
+    ///
+    /// # Safety
+    ///
+    /// `node` is alive: it is in a list whose lock this thread holds, or in a list this
+    /// thread took.
+    #[inline(always)]
+    pub unsafe fn is_arm(node: *mut WaitNode) -> bool {
+        // SAFETY: as the caller guarantees; `arm` is not written after the node is made.
+        unsafe { (*node).arm }
+    }
+
     /// The node after `node` in the list it was taken with, or null after the last.
     ///
     /// # Safety
@@ -635,7 +664,8 @@ impl TaskData {
     /// # Safety
     ///
     /// `node` is the node of a stack run that is suspended, waits for this task, and is in
-    /// no list; it stays alive until the list is taken.
+    /// no list, or the node of an arm of a `select` that is in no list
+    /// (`tasks::ArmNode`); it stays alive until the list is taken.
     unsafe fn push_waiter(&self, node: *mut WaitNode) -> bool {
         debug_assert!(
             node.addr() & (JOB | CLOSED) == 0,

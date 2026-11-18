@@ -1,7 +1,9 @@
 //! Checks that a function in the typed form is well formed. Lowering runs it on every
 //! function it builds; a failure is a bug in the compiler, not in the program.
 
-use super::{Block, Builtin, Const, End, Func, Kind, Op, Part, Target, Use, Val};
+use super::{
+    Block, Builtin, Const, End, Func, Kind, Op, Part, SelectArm, SelectLast, Target, Use, Val,
+};
 use crate::check::IntKind;
 use crate::compile::{Arith, ChannelOp, Rel};
 
@@ -41,17 +43,26 @@ struct Def {
 /// and `Drop` between them, which receive nothing.
 fn check_received(b: &Block) -> Result<(), String> {
     let mut kept = false;
+    // The same for each `Selected` and the `Select` before it.
+    let mut selected = false;
     for (ii, inst) in b.insts.iter().enumerate() {
         match inst.op {
-            Op::Receive { .. } => kept = true,
+            Op::Receive { .. } => (kept, selected) = (true, false),
+            Op::Select { .. } => (kept, selected) = (false, true),
             Op::Received if !kept => {
                 return Err(format!(
                     "instruction {ii}: `received` without a `receive.value` before it"
                 ));
             }
+            Op::Selected if !selected => {
+                return Err(format!(
+                    "instruction {ii}: `selected` without a `select` before it"
+                ));
+            }
             Op::Received => kept = false,
+            Op::Selected => selected = false,
             Op::Dup { .. } | Op::Drop { .. } => {}
-            _ => kept = false,
+            _ => (kept, selected) = (false, false),
         }
     }
     Ok(())
@@ -851,6 +862,31 @@ fn check_inst(func: &Func, dst: Option<Val>, op: &Op) -> Result<(), String> {
         }
         // Its place after a `Receive` is checked for the whole block (`check_received`).
         Op::Received => Some(Kind::Bool),
+        Op::Select { arms, last, at } => {
+            for arm in arms.iter() {
+                match *arm {
+                    SelectArm::Receive { chan } => expect(chan, Kind::Value)?,
+                    SelectArm::Send { chan, value } => {
+                        expect(chan, Kind::Value)?;
+                        expect(value, Kind::Value)?;
+                    }
+                    SelectArm::Wait { task } => expect(task, Kind::Value)?,
+                }
+            }
+            if let SelectLast::After(ms) = last {
+                expect(*ms, Kind::Int(IntKind::I64))?;
+            }
+            let spans = arms.len() + usize::from(*last != SelectLast::None);
+            if at.len() != spans {
+                return Err(format!(
+                    "a select of {spans} arm(s) with {} span(s)",
+                    at.len()
+                ));
+            }
+            Some(Kind::Value)
+        }
+        // Its place after a `Select` is checked for the whole block (`check_received`).
+        Op::Selected => Some(Kind::Int(IntKind::I64)),
         Op::ConstValue(i) => {
             if *i as usize >= func.values.len() {
                 return Err(format!("there is no constant value {i}"));

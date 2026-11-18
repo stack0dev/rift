@@ -572,6 +572,28 @@ pub enum Op {
     },
     /// Defines a `Bool`: whether the `Receive` before it received a value.
     Received,
+    /// `select` (plan 095): waits until the first of `arms` can go on, in order, performs
+    /// its operation and no other (`tasks::Effects::select`), and defines what a
+    /// `receive` arm got, the `Option`, owned; `Unit` for any other arm. It borrows each
+    /// channel and task and takes the value of each `send`, owned (boxed), whether that
+    /// arm is taken or not. With `SelectLast::After` it waits no longer than that many
+    /// milliseconds, and with `SelectLast::Otherwise` it does not wait. Which arm it took
+    /// is the result of the `Selected` right after it, with only `Dup` and `Drop` between
+    /// (`verify`). A `wait` arm is only found finished: lowering puts a `Wait` in the
+    /// arm's code, which reads the result or stops with the task's error; a `send` arm
+    /// whose channel is closed is a number of its own, where lowering puts an
+    /// `End::Stop`. So the instruction itself stops the program only when the run stops
+    /// while it waits, when every task waits, or when a replay diverges, none of which
+    /// has a site (`prove`). `at` has the span of each arm's call, then the span of the
+    /// last arm, for a host that observes. A `Step` comes before it.
+    Select {
+        arms: Box<[SelectArm]>,
+        last: SelectLast,
+        at: Box<[Span]>,
+    },
+    /// Defines an `I64`: the number of the arm the `Select` before it took
+    /// (`compile::select_closed`).
+    Selected,
     /// The first half of `list_update`: defines the element of `list` at `index`, moved
     /// out, which leaves `Unit` in its place, as the bytecode's `ListTakeAt` does. Stops
     /// the program when the index is outside the list. `list` changes in place when it
@@ -618,6 +640,27 @@ pub enum Op {
         message: Box<str>,
         proved: bool,
     },
+}
+
+/// An arm of `Op::Select` that is an operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectArm {
+    /// `receive` on the channel `chan`, which it borrows.
+    Receive { chan: Val },
+    /// `send` of `value`, owned (boxed), which it takes, on the channel `chan`, which it
+    /// borrows.
+    Send { chan: Val, value: Val },
+    /// The task `task`, which it borrows, has finished.
+    Wait { task: Val },
+}
+
+/// The arm of `Op::Select` that is no operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectLast {
+    None,
+    /// `after`: the milliseconds, an `I64`.
+    After(Val),
+    Otherwise,
 }
 
 /// Which checks of an `IntArith` its sites proved (plan 097, `prove`). A proved check is
@@ -926,7 +969,23 @@ impl Op {
             | Op::Step
             | Op::Enter
             | Op::Leave
-            | Op::Received => {}
+            | Op::Received
+            | Op::Selected => {}
+            Op::Select { arms, last, .. } => {
+                for arm in arms.iter() {
+                    match *arm {
+                        SelectArm::Receive { chan } => f(chan, Borrow),
+                        SelectArm::Send { chan, value } => {
+                            f(chan, Borrow);
+                            f(value, Take);
+                        }
+                        SelectArm::Wait { task } => f(task, Borrow),
+                    }
+                }
+                if let SelectLast::After(ms) = last {
+                    f(*ms, Borrow);
+                }
+            }
             Op::IntArith { a, b, .. }
             | Op::IntBit { a, b, .. }
             | Op::F64Arith { a, b, .. }
@@ -1052,7 +1111,23 @@ impl Op {
             | Op::Step
             | Op::Enter
             | Op::Leave
-            | Op::Received => {}
+            | Op::Received
+            | Op::Selected => {}
+            Op::Select { arms, last, .. } => {
+                for arm in arms.iter_mut() {
+                    match arm {
+                        SelectArm::Receive { chan } => f(chan),
+                        SelectArm::Send { chan, value } => {
+                            f(chan);
+                            f(value);
+                        }
+                        SelectArm::Wait { task } => f(task),
+                    }
+                }
+                if let SelectLast::After(ms) = last {
+                    f(ms);
+                }
+            }
             Op::IntArith { a, b, .. }
             | Op::IntBit { a, b, .. }
             | Op::F64Arith { a, b, .. }
@@ -1154,6 +1229,7 @@ impl Op {
                 | Op::Wait { .. }
                 | Op::Channel { .. }
                 | Op::Receive { .. }
+                | Op::Select { .. }
                 | Op::Call { .. }
                 | Op::CallLambda { .. }
                 | Op::CallExtern { .. }

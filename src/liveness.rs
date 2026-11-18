@@ -218,7 +218,31 @@ impl<'a> Analysis<'a> {
                 }
             }
             Stmt::Expr { expr, .. } => self.expr(*expr, out),
+            Stmt::Select { select, .. } => {
+                let mut live = Live::new();
+                for arm in &select.arms {
+                    let mut arm_live = self.block(&arm.body, out.clone());
+                    if let Some(b) = &arm.bind {
+                        arm_live.remove(&*b.text);
+                    }
+                    live.extend(arm_live);
+                }
+                self.select_heads(select, live)
+            }
         }
+    }
+
+    /// Live before the heads of the arms of a `select`, which run in written order before
+    /// any arm's body, given `live` after them: the channel of a `receive`, the channel
+    /// and the value of a `send`, the task of a `wait`, the time of an `after`.
+    fn select_heads<B>(&mut self, s: &'a Select<B>, mut live: Live<'a>) -> Live<'a> {
+        for arm in s.arms.iter().rev() {
+            match arm.on {
+                SelectOn::Call(e) | SelectOn::After(e) => live = self.expr(e, live),
+                SelectOn::Otherwise => {}
+            }
+        }
+        live
     }
 
     /// Live at the start of a loop body whose next iteration starts with `head` live and
@@ -352,6 +376,17 @@ impl<'a> Analysis<'a> {
                     live.extend(arm_live);
                 }
                 self.expr(*scrut, live)
+            }
+            ExprKind::Select(s) => {
+                let mut live = Live::new();
+                for arm in &s.arms {
+                    let mut arm_live = self.expr(arm.body, out.clone());
+                    if let Some(b) = &arm.bind {
+                        arm_live.remove(&*b.text);
+                    }
+                    live.extend(arm_live);
+                }
+                self.select_heads(s, live)
             }
             ExprKind::If(c, a, b) => {
                 let mut live = self.expr(*a, out.clone());
@@ -495,6 +530,12 @@ impl<'a> TakeScan<'a> {
             Stmt::While { body, .. } | Stmt::For { body, .. } => self.block(body),
             Stmt::Match { arms, .. } => {
                 for arm in arms {
+                    self.block(&arm.body);
+                }
+            }
+            // As a `match` statement: only the statements of its arms are candidates.
+            Stmt::Select { select, .. } => {
+                for arm in &select.arms {
                     self.block(&arm.body);
                 }
             }
@@ -647,6 +688,18 @@ impl<'a> TakeScan<'a> {
                 self.uses(*a, true, out);
                 self.uses(*b, true, out);
             }
+            // The heads of the arms of a `select` all run; one arm's value does.
+            ExprKind::Select(s) => {
+                for arm in &s.arms {
+                    match arm.on {
+                        SelectOn::Call(e) | SelectOn::After(e) => self.uses(e, conditional, out),
+                        SelectOn::Otherwise => {}
+                    }
+                }
+                for arm in &s.arms {
+                    self.uses(arm.body, true, out);
+                }
+            }
             // The block of an arm or a branch runs only when it is chosen.
             ExprKind::Block(b, value) => {
                 self.block_uses(b, out);
@@ -701,6 +754,15 @@ impl<'a> TakeScan<'a> {
             Stmt::Match { scrut, arms, .. } => {
                 self.uses(*scrut, true, out);
                 for arm in arms {
+                    self.block_uses(&arm.body, out);
+                }
+            }
+            Stmt::Select { select, .. } => {
+                for arm in &select.arms {
+                    match arm.on {
+                        SelectOn::Call(e) | SelectOn::After(e) => self.uses(e, true, out),
+                        SelectOn::Otherwise => {}
+                    }
                     self.block_uses(&arm.body, out);
                 }
             }

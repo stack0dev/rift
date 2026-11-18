@@ -92,6 +92,8 @@ pub fn effect(op: Op, chunk: &Chunk) -> (u32, u32) {
         // job and gives it to the frame that waits.
         Op::JobReturned | Op::Wait => (1, 1),
         Op::Channel(op) => (op.args() as u32, 1),
+        // The operands of every arm; what a `receive` arm got and the number of the arm.
+        Op::Select(i) => (chunk.selects[i as usize].args() as u32, 2),
         // The function value is below the arguments.
         Op::CallValue(argc) => (argc as u32 + 1, 1),
         Op::Return => (1, 0),
@@ -196,6 +198,7 @@ mod tests {
             messages: Vec::new(),
             types: Vec::new(),
             updates: vec![vec![0, 1].into_boxed_slice()],
+            selects: Vec::new(),
             nparams: 0,
             nlocals: 2,
             lambdas: Vec::new(),

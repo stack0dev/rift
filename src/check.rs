@@ -2334,6 +2334,7 @@ impl<'a> BodyCk<'a> {
             ExprKind::Block(b, value) => self.value_block(id, b, *value, expected),
             ExprKind::Try(inner) => self.try_expr(*inner, e.span),
             ExprKind::Spawn(call) => self.spawn(*call, expected),
+            ExprKind::Select(s) => self.select_expr(s, e.span, expected),
             ExprKind::Unary(UnOp::Neg, x) => {
                 if let ExprKind::Int(v) = self.ex(*x).kind {
                     let kind = match expected {
@@ -3814,7 +3815,140 @@ impl<'a> BodyCk<'a> {
                 }
                 Exit::Falls
             }
+            Stmt::Select { select, .. } => self.select_stmt(select),
         }
+    }
+
+    /// The heads of the arms of a `select` (plan 095): each call checked as a call, which
+    /// must be `receive`, `send`, or `wait` of the prelude (`SEL001`); the time of an
+    /// `after`, an `I64`, which needs the `clock` effect; at most one `after` or
+    /// `otherwise` (`SEL002`); `as` only where the arm has a result (`SEL003`); and at
+    /// least one arm (`SEL004`). Returns, for each arm, the type its `as` name gets: the
+    /// `Option` of a `receive`, the result of the task of a `wait`, and `None` for an arm
+    /// with no result.
+    fn select_heads<B>(&mut self, s: &'a Select<B>) -> Vec<Option<Ty>> {
+        if s.arms.is_empty() {
+            self.err(Diag::error(
+                "SEL004",
+                "this `select` has no arm; it would wait for nothing",
+                s.kw.to(s.close),
+            ));
+        }
+        let mut results = Vec::with_capacity(s.arms.len());
+        let mut last: Option<&'static str> = None;
+        for arm in &s.arms {
+            let (result, word) = match arm.on {
+                SelectOn::Call(call) => (self.select_call(call), None),
+                SelectOn::After(ms) => {
+                    self.expect_expr(ms, &Ty::Int(IntKind::I64));
+                    let clock = Effects::from_name("clock").expect("`clock` is an effect");
+                    self.require_effects(clock, "after", arm.span);
+                    (None, Some("after"))
+                }
+                SelectOn::Otherwise => (None, Some("otherwise")),
+            };
+            if let Some(word) = word {
+                if let Some(before) = last {
+                    let msg = match before == word {
+                        true => format!("a `select` has one `{word}` arm at most"),
+                        false => "a `select` has `after` or `otherwise`, not both: `otherwise` never waits, so the time of `after` would never end".to_string(),
+                    };
+                    self.err(Diag::error("SEL002", msg, arm.span));
+                }
+                last = Some(word);
+            }
+            if let (Some(name), None) = (&arm.bind, &result) {
+                let msg = match arm.on {
+                    SelectOn::Call(_) => {
+                        "`as` names the result of a `receive` or a `wait`; a `send` has none"
+                    }
+                    SelectOn::After(_) => {
+                        "`as` names the result of a `receive` or a `wait`; `after` has none"
+                    }
+                    SelectOn::Otherwise => {
+                        "`as` names the result of a `receive` or a `wait`; `otherwise` has none"
+                    }
+                };
+                // A call the checker already refused has no result either.
+                let refused = matches!(arm.on, SelectOn::Call(c) if self.select_op(c).is_none());
+                if !refused {
+                    self.err(Diag::error("SEL003", msg, name.span));
+                }
+            }
+            results.push(result);
+        }
+        results
+    }
+
+    /// Which of `receive`, `send`, and `wait` of the prelude the call `call` of an arm of
+    /// a `select` calls, once the call is checked.
+    fn select_op(&self, call: ExprId) -> Option<&'static str> {
+        let Res::Call(id) = self.ann.res[call.0 as usize] else {
+            return None;
+        };
+        let h = self.r.header(id)?;
+        if Some(h.module) != self.env.prelude {
+            return None;
+        }
+        ["receive", "send", "wait"]
+            .into_iter()
+            .find(|name| **name == *h.name)
+    }
+
+    /// Checks the call of an arm of a `select`, and returns the type of its result when it
+    /// has one: `Option<T>` for a `receive`, `T` for a `wait`. `SEL001` for a call of any
+    /// other function.
+    fn select_call(&mut self, call: ExprId) -> Option<Ty> {
+        let t = self.expr(call, None);
+        match self.select_op(call) {
+            Some("send") => None,
+            Some(_) => Some(t),
+            None => {
+                // A name that did not resolve has its own error.
+                if !matches!(self.ann.res[call.0 as usize], Res::None) {
+                    self.err(crate::parser::select_arm_error(self.ex(call).span));
+                }
+                None
+            }
+        }
+    }
+
+    /// The local an arm's `as name` declares, of the type of the arm's result, in scope in
+    /// the arm's body.
+    fn select_bind(&mut self, arm_bind: Option<&'a Ident>, result: Option<Ty>) {
+        if let (Some(name), Some(t)) = (arm_bind, result) {
+            self.ann.bindings.insert(name.span.start, t.clone());
+            self.bind(name, t, false, None, None);
+        }
+    }
+
+    /// A `select` statement: its heads, then each arm's block with the arm's name in
+    /// scope. Control leaves it as it leaves the arm that runs.
+    fn select_stmt(&mut self, s: &'a Select<Block>) -> Exit {
+        let results = self.select_heads(s);
+        let mut exit: Option<Exit> = None;
+        for (arm, result) in s.arms.iter().zip(results) {
+            let mark = self.locals.len();
+            self.select_bind(arm.bind.as_ref(), result);
+            let e = self.block(&arm.body);
+            exit = Some(exit.map_or(e, |x| x.either(e)));
+            self.drop_locals(mark);
+        }
+        exit.unwrap_or(Exit::Falls)
+    }
+
+    /// A `select` used as a value: the value of the arm it takes. The arms' types follow
+    /// the rule for the arms of a `match` value.
+    fn select_expr(&mut self, s: &'a Select<ExprId>, span: Span, expected: Option<&Ty>) -> Ty {
+        let results = self.select_heads(s);
+        let mut types = Arms::new(expected);
+        for (arm, result) in s.arms.iter().zip(results) {
+            let mark = self.locals.len();
+            self.select_bind(arm.bind.as_ref(), result);
+            self.arm(&mut types, arm.body);
+            self.drop_locals(mark);
+        }
+        self.arms_type(types, "arm", span)
     }
 
     /// The diagnostic of the `spawn` at `at`, whose result has type `result`, when its task

@@ -100,6 +100,8 @@ pub struct Context<'c> {
     /// Whether the last `receive` without an `Option` (`Op::Receive`, `RECEIVE_VALUE`)
     /// received a value: 1 or 0, for the `Op::Received` after it.
     pub received: u64,
+    /// The number of the arm the last `Op::Select` took, for the `Op::Selected` after it.
+    pub selected: u64,
     /// The rest is read and written only by Rust code.
     pub rust: Rust<'c>,
 }
@@ -163,6 +165,7 @@ pub const NO_ROOM: u64 = 2;
 pub const OPERANDS: u32 = word_of(std::mem::offset_of!(Context, operands));
 pub const ENTRIES: u32 = word_of(std::mem::offset_of!(Context, entries));
 pub const RECEIVED: u32 = word_of(std::mem::offset_of!(Context, received));
+pub const SELECTED: u32 = word_of(std::mem::offset_of!(Context, selected));
 
 /// The `op` of `rt_channel` for `Op::Receive`: a `receive` that writes the value
 /// received, or `Unit`, and sets `Context::received`.
@@ -198,6 +201,7 @@ impl<'c> Context<'c> {
             operands: [0; 2],
             entries: 0,
             received: 0,
+            selected: 0,
             rust: Rust {
                 tables,
                 ws: outside.ws,
@@ -292,6 +296,33 @@ pub enum SiteKind {
     /// A `spawn` of `func`, whose arguments have `kinds`: its runtime function makes the
     /// job.
     Spawn { func: SymbolId, kinds: Box<[Kind]> },
+    /// `Select`: where each arm's operands are in the frame, the last arm, and the span of
+    /// each arm (`tir::Op::Select::at`). Its runtime function, `rt_select`, records the
+    /// stop of a run that stopped while the task waited.
+    Select {
+        arms: Box<[SelectAt]>,
+        last: SelectEnd,
+        at: Box<[Span]>,
+    },
+}
+
+/// An arm of a `Select`, as `rt_select` finds its operands: the offset from the frame's
+/// `sp` of the slot of the channel or the task, which the code keeps, and of the value of
+/// a `send`, which the instruction takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectAt {
+    Receive { chan: u32 },
+    Send { chan: u32, value: u32 },
+    Wait { task: u32 },
+}
+
+/// The arm of a `Select` that is no operation. The milliseconds of `After` come in a
+/// register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectEnd {
+    None,
+    After,
+    Otherwise,
 }
 
 /// The error that stopped the program in machine code, and its frames, innermost first.
@@ -452,7 +483,8 @@ unsafe extern "C" fn rt_stop(raw: *mut RawContext, site: u64) {
                 | SiteKind::ListTakeAt
                 | SiteKind::Wait
                 | SiteKind::Channel
-                | SiteKind::Spawn { .. } => {
+                | SiteKind::Spawn { .. }
+                | SiteKind::Select { .. } => {
                     unreachable!("{:?} has its own runtime function", s.kind)
                 }
             };
@@ -1120,6 +1152,79 @@ unsafe extern "C" fn rt_channel(
 
 pub fn channel_address() -> u64 {
     rt_channel as *const () as u64
+}
+
+/// `select` at `site` (plan 095), whose arms' operands are in the frame at `frame`, the
+/// `sp` of the code, at the offsets of the site (`SiteKind::Select`): the channels and
+/// tasks stay in their slots, owned or borrowed, and the value of each `send` is taken.
+/// `ms` is the time of `after`. Writes what a `receive` arm got, or `Unit`, to `out`,
+/// and the number of the arm taken to `Context::selected`, and returns 0; or records the
+/// error of a run that stopped while the task waited and returns 1, as after a panic.
+///
+/// The task may wait, as in `rt_channel`: the code stored `x20` in `Context::steps_left`
+/// before the call and loads it after, and the stack run is suspended with this frame and
+/// every frame below it (`tasks::Here::select`). The arms this function builds point into
+/// the frame of the code, which nothing changes while the stack run is suspended, and the
+/// thread that parks the stack run reads them there (`tasks::Run::park`).
+unsafe extern "C" fn rt_select(
+    raw: *mut RawContext,
+    site: u64,
+    frame: *mut u8,
+    ms: i64,
+    out: SlotPtr,
+) -> u64 {
+    use crate::tasks::{Last, SelectArm};
+    // SAFETY: as in `rt_dup`; `frame` is the `sp` of the code that calls, each offset of
+    // the site is the offset of a slot of that frame that holds the arm's channel, task,
+    // or value (`FnGen::select`), and `out` is a slot of the frame that holds `Unit`.
+    let r = unsafe {
+        with_context(raw, |cx| {
+            let tables = cx.rust.tables;
+            let s = tables.site(site);
+            let SiteKind::Select { arms, last, at } = &s.kind else {
+                unreachable!("site {site} is a select");
+            };
+            let slot = |offset: u32| SlotPtr(frame.wrapping_add(offset as usize).cast());
+            let mut held: Vec<SelectArm<'_>> = (arms.iter())
+                .map(|arm| match *arm {
+                    SelectAt::Receive { chan } => {
+                        SelectArm::Receive(vm::as_channel(slot(chan).borrow()))
+                    }
+                    SelectAt::Send { chan, value } => SelectArm::Send(
+                        vm::as_channel(slot(chan).borrow()),
+                        Some(slot(value).take()),
+                    ),
+                    SelectAt::Wait { task } => SelectArm::Wait(vm::as_task(slot(task).borrow())),
+                })
+                .collect();
+            let last = match last {
+                SelectEnd::None => Last::None,
+                SelectEnd::After => Last::After(ms),
+                SelectEnd::Otherwise => Last::Otherwise,
+            };
+            let (left, limit) = (&mut cx.steps_left, &mut cx.rust.limit);
+            let unused = &mut || unused_steps(left, limit);
+            let place = (s.func, &**at);
+            match vm::select(&mut *cx.rust.host, &mut held, last, place, unused) {
+                Ok((got, number)) => {
+                    drop(held);
+                    cx.selected = number as u64;
+                    out.put(got);
+                    0
+                }
+                Err(message) => {
+                    drop(held);
+                    cx.stop_at(site, message);
+                    1
+                }
+            }
+        })
+    };
+    r.unwrap_or(1)
+}
+
+pub fn select_address() -> u64 {
+    rt_select as *const () as u64
 }
 
 /// Writes a copy of constant `index` (`Tables::value`) to `out`. Returns 0, or 1
@@ -2918,6 +3023,16 @@ mod tests {
             _: &crate::channel::Channel,
             _: crate::tasks::Pending,
         ) -> Result<Option<Value>, String> {
+            unreachable!("this test makes no channel")
+        }
+
+        fn select(
+            &mut self,
+            _: &mut [crate::tasks::SelectArm<'_>],
+            _: crate::tasks::Last,
+            _: (SymbolId, &[Span]),
+            _: &mut dyn FnMut() -> u64,
+        ) -> Result<crate::tasks::Chosen, String> {
             unreachable!("this test makes no channel")
         }
     }
