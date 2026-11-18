@@ -799,7 +799,12 @@ effects { io, clock }
   on. `otherwise` is taken at once when no other arm can go on, so a `select` with it
   never waits. A `select` has one `after` or one `otherwise` at most, not both
   (`SEL002`), and at least one arm (`SEL004`). A `select` with only `after` waits that
-  long.
+  long. The time is any `I64` expression: `after limit`, `after (a + b) * 2`.
+- A loop of `select`s that never wait (`otherwise`, or `after 0`) still lets the tasks
+  it polls run. With `--tasks 1` a task that is about to take such an arm without
+  having waited first gives the other tasks a turn, once: each task that is ready runs
+  until it waits or ends, and one task that has not started starts. Then the arms are
+  tried again. With more threads the other threads run them.
 - Exactly one arm runs. The operations of the other arms do not happen: no value is
   taken and none is sent. The channel and the task of each arm, the value of each
   `send`, and the time of `after` are computed once, in written order, before the
@@ -832,7 +837,8 @@ effects { io, clock }
   ```
 
 - The same channel can be in two arms. `select` is a keyword; `after`, `otherwise`, and
-  `as` are words only in the head of an arm, and names anywhere else.
+  `as` are words only in the head of an arm, and names anywhere else. An arm whose
+  first word is `after` is the time arm, so no arm calls a function named `after`.
 - A `select` counts one step, and a `wait` arm that is taken one more.
 - With no `after` and no `otherwise`, a `select` whose arms never can go on waits for
   good. When every task waits, it is listed with what each arm waits for:
