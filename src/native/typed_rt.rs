@@ -981,7 +981,6 @@ fn nested_run(cx: &mut Context, job: crate::tasks::Job) -> Result<vm::Ran, crate
                         depth,
                         spawn,
                         code: None,
-                        carries: None,
                     };
                     return Err(job);
                 }

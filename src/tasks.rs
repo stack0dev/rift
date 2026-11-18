@@ -261,21 +261,6 @@ pub struct Job {
     /// For the typed interpreter: the view the `spawn` ran in and the callee's code there,
     /// so that a `wait` in the same view runs the call in its own frames.
     pub code: Option<JobCode>,
-    /// For a job that a carrier keeps (`Run::carry`): the task the `spawn` made, which
-    /// the job finishes. `None` for every other job, which finishes the task it is in.
-    pub carries: Option<Task>,
-}
-
-impl Job {
-    /// The task this job finishes, taken from `task`: `task` itself, or, when `task` is
-    /// a carrier (`Run::carry`), the task the job was spawned as.
-    #[inline]
-    pub fn finishes(&mut self, task: Task) -> Task {
-        match self.carries.take() {
-            None => task,
-            Some(spawned) => spawned,
-        }
-    }
 }
 
 /// The id of a job's task, made only when it is read: the `k`-th spawn of the task with
@@ -1714,6 +1699,12 @@ pub struct Run<'h> {
     judge: Option<Judge<'h>>,
     /// The first such report. The run panics with it when it ends (`vm::end_run`).
     defect: Mutex<Option<String>>,
+    /// The carriers whose job no thread took yet (`carry`), each with the task its job
+    /// finishes. A pair leaves when a thread takes the carrier's job (`finishes`), and
+    /// all leave when a stop drops the jobs on the queue (`next_work`).
+    carriers: Mutex<Vec<(Task, Task)>>,
+    /// How many carriers are in that list, for `finishes`.
+    carried: AtomicUsize,
 }
 
 /// What judges each run-time error of a run that audits proofs.
@@ -1806,6 +1797,8 @@ impl<'h> Run<'h> {
             timed: AtomicU64::new(0),
             judge: None,
             defect: Mutex::new(None),
+            carriers: Mutex::new(Vec::new()),
+            carried: AtomicUsize::new(0),
         }
     }
 
@@ -2283,6 +2276,9 @@ impl<'h> Run<'h> {
                 self.work.notify_all();
                 drop(p);
                 drop(left);
+                if self.carried.load(Ordering::Acquire) != 0 {
+                    self.drop_carriers();
+                }
                 continue;
             }
             let job = match until_done {
@@ -3209,12 +3205,54 @@ impl<'h> Run<'h> {
     /// Keeps `job`, the job of `task`, which has not started, in a task of its own, the
     /// carrier, which goes on the queue in its place: `task` then has a list of waiters,
     /// which a `select` that waits for it needs (`Here::select`; a stack run waits only
-    /// for a task whose job a thread took, `value::TaskData`). The job keeps `task`
-    /// (`Job::carries`), and the thread that runs it finishes `task` (`Job::finishes`).
-    /// A carrier dropped with its job, when the run stops, gives `task` up with it.
-    fn carry(task: &Task, mut job: Job) -> Task {
-        job.carries = Some(task.clone());
-        Task::pending(job)
+    /// for a task whose job a thread took, `value::TaskData`). The thread that runs the
+    /// carrier's job finishes `task` (`finishes`).
+    ///
+    /// The pair is kept in the run and not in the job: a field of `Job` for it cost a
+    /// `spawn` and a `wait` of a program with no `select` 0.2% more instructions (one
+    /// million spawn-then-wait pairs, typed mode).
+    fn carry(&self, task: &Task, job: Job) -> Task {
+        let carrier = Task::pending(job);
+        let mut all = lock(&self.carriers);
+        all.push((carrier.clone(), task.clone()));
+        self.carried.store(all.len(), Ordering::Release);
+        carrier
+    }
+
+    /// The task that the job taken from `task` finishes: `task` itself, or, when `task`
+    /// is a carrier (`carry`), the task the job was spawned as. A run with no carrier
+    /// whose job is still to be taken pays one load.
+    pub fn finishes(&self, task: Task) -> Task {
+        if self.carried.load(Ordering::Acquire) == 0 {
+            return task;
+        }
+        self.carried_by(task)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn carried_by(&self, task: Task) -> Task {
+        let mut all = lock(&self.carriers);
+        let Some(i) = (all.iter()).position(|(carrier, _)| carrier.as_ptr() == task.as_ptr())
+        else {
+            return task;
+        };
+        let (_, real) = all.swap_remove(i);
+        self.carried.store(all.len(), Ordering::Release);
+        real
+    }
+
+    /// A stop dropped the jobs on the queue, the carriers among them: their pairs go
+    /// too, so that no task is kept for a job that will not run. A carrier whose job a
+    /// thread took before is not in the list. Out of line, for `next_work`.
+    #[cold]
+    #[inline(never)]
+    fn drop_carriers(&self) {
+        let mut all = lock(&self.carriers);
+        let dropped = std::mem::take(&mut *all);
+        self.carried.store(0, Ordering::Release);
+        drop(all);
+        drop(dropped);
     }
 
     /// On one thread, the stack run that will run the queue (`start_scheduler`): a spare
@@ -4930,7 +4968,7 @@ impl Here<'_, '_> {
     /// the task that selects, which other arms may wake first.
     fn carry(&mut self, task: &Task) {
         if let Some(job) = self.take_job(task) {
-            let carrier = Run::carry(task, job);
+            let carrier = self.run.carry(task, job);
             self.enqueue(carrier);
         }
     }
@@ -5214,7 +5252,6 @@ impl Effects for Here<'_, '_> {
             depth,
             spawn,
             code,
-            carries: None,
         });
         if let Some((parent, child, args)) = observed {
             let seen = Seen::Spawned {
