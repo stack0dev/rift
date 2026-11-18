@@ -23,9 +23,11 @@
 //! instructions have no site and keep their check: the addition of a `for` loop's index,
 //! to which lowering gives the empty span where the loop's list starts, a key no site
 //! has (`Proofs::has` answers false for an empty span, and `Proofs::of` keeps no site
-//! with one); the addition of `x = x + -k`, to which lowering gives the span of `x` as
-//! bytecode reports it (`Lowerer::add_local_span`), a name, where no `overflow` site
-//! is; and every instruction of an `example` line or of a law's `requires` line
+//! with one); the addition of `x = x + -k`, which is the `overflow` site of the
+//! expression `x + -k` in the engine, but to which lowering gives the span of the name
+//! `x`, as bytecode reports it (`Lowerer::add_local_span`), where no `overflow` site
+//! is, so a proved one keeps its check too; and every instruction of an `example` line
+//! or of a law's `requires` line
 //! (`lower_tests`), which the engine does not read. `CallBuiltin`, `CallExtern`,
 //! `Index`, `ListGet`, `BytesGet`, `Borrow`, and `ListTakeAt` get no flag in this plan:
 //! their checks keep memory safe.

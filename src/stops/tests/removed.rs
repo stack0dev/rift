@@ -1205,3 +1205,91 @@ fn an_edit_of_a_type_that_only_the_function_called_names_takes_the_flag_of_the_c
         );
     }
 }
+
+/// A function value at `list_update` that holds another, six deep, on lists of lists.
+/// Lowering puts four bodies one inside another and makes forms of their own for the
+/// two inside those (`MAX_INLINED`). The innermost calls `g`, whose `requires` holds
+/// by the test of `d` around the whole; `g` divides by `d - 1`.
+fn deep_values() -> String {
+    let ty = |n: usize| (0..n).fold("I64".to_string(), |t, _| format!("List<{t}>"));
+    let mut body = "return a1 + g(d)".to_string();
+    for k in 1..=6 {
+        let inner = ty(k - 1);
+        body = format!(
+            "return list_update<{inner}>(a{}, 0, fn(a{k}: {inner}) -> {inner} {{\n{body}\n}})",
+            k + 1
+        );
+    }
+    let value = (0..6).fold("5".to_string(), |v, _| format!("[{v}, {v}]"));
+    let first = (0..6).fold("ys".to_string(), |v, _| format!("{v}[0]"));
+    format!(
+        "module t\nfunction g(x: I64) -> I64\nrequires x > 0\n{{\nreturn 100 / (x - 1)\n}}\nfunction nest(a7: {outer}, d: I64) -> {outer} {{\nif d > 0 {{\n{body}\n}}\nreturn a7\n}}\nfunction show(d: I64) -> Unit\neffects {{ io }}\n{{\nconst ys = nest({value}, d)\nprint(text_of_int({first}))\n}}\nfunction main() -> Unit\neffects {{ io }}\n{{\nshow(5)\nshow(0)\n}}\nfunction stops() -> Unit\neffects {{ io }}\n{{\nshow(1)\n}}\n",
+        outer = ty(6),
+    )
+}
+
+#[test]
+fn a_proved_call_in_a_function_values_own_form_agrees_in_the_three_modes() {
+    let src = deep_values();
+    let ws = build(&src);
+    // The call of `g` is in the form of the fifth function value, and it is proved.
+    let form = form(&ws, "nest");
+    let own = form.split("func t.nest/fn4(").nth(1).expect("the form");
+    let own = own.split("\nfunc ").next().expect("its text");
+    assert_eq!(lines(&form, "call t.g(").len(), 1, "{form}");
+    assert!(lines(own, "call t.g(")[0].contains(") proved"), "{form}");
+    let mut audited = build(&src);
+    audited.audit_proofs();
+    // A run that ends well, and one that stops in `g` past the proved call.
+    for (entry, out, error) in [
+        ("main", "30\n5\n", None),
+        ("stops", "", Some("division by zero")),
+    ] {
+        let whole = agree(&ws, entry, 100_000);
+        assert_eq!(whole.out, out, "{entry}");
+        let stopped = whole.result.as_ref().err();
+        assert_eq!(stopped.map(|e| e.0.as_str()), error, "{entry}");
+        // `g`, the function value that calls it, the five around that one, `nest`,
+        // `show`, and the entry.
+        assert_eq!(stopped.map(|e| e.1.len()), error.map(|_| 10), "{entry}");
+        for max in 0..=whole.steps + 1 {
+            agree(&ws, entry, max);
+        }
+        for native in MODES {
+            assert_eq!(
+                whole,
+                run_in(&audited, entry, native, 100_000),
+                "{entry}, audited, {native:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_call_of_a_function_without_an_entry_for_proved_calls_gets_no_flag() {
+    // `h` has no `requires`, so its form has one way in. Even with every `requires`
+    // site taken as proved, `prove::mark` gives its call no flag
+    // (`lower::proved_entry`); `qualify::check_calls` refuses a form that has one.
+    let src = "module t\nfunction h(x: I64) -> I64 {\nreturn x\n}\nfunction f(x: I64) -> I64 {\nreturn h(x)\n}\n";
+    let form = forced(Kind::Requires, || form(&build(src), "f"));
+    assert_eq!(lines(&form, "call t.h(").len(), 1, "{form}");
+    assert!(lines(&form, "proved").is_empty(), "{form}");
+}
+
+#[test]
+fn the_addition_of_a_negated_literal_to_a_local_is_a_proved_site_without_a_flag() {
+    // `x = x + -3` is the `overflow` site of the expression `x + -3`, which the engine
+    // decides. Bytecode reports its overflow at the name `x`, so lowering gives the
+    // instruction that span (`Lowerer::add_local_span`), and `prove::mark` finds no
+    // site there: the check stays, in every mode, at a site that is proved.
+    let src = "module t\nfunction f(n: I64) -> I64 {\nvar x = n\nif x > 0 {\nx = x + -3\n}\nreturn x\n}\nfunction main() -> Unit\neffects { io }\n{\nprint(text_of_int(f(5)))\n}\n";
+    let program = Program::new(src);
+    let sites = program.sites_of("f");
+    let sums: Vec<&Site> = sites.iter().filter(|s| s.what == "+").collect();
+    assert_eq!(sums.len(), 1, "{sites:?}");
+    assert_eq!(sums[0].verdict, Verdict::Proved);
+    let form = form(&program.ws, "f");
+    assert_eq!(lines(&form, "add.I64").len(), 1, "{form}");
+    assert!(lines(&form, "proved").is_empty(), "{form}");
+    assert_eq!(agree(&program.ws, "main", 1_000).out, "2\n");
+}
