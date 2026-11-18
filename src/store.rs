@@ -1238,15 +1238,23 @@ impl Workspace {
     }
 
     /// Makes every run of this workspace keep every check and report a stop at a proved
-    /// site (`rift run --audit-proofs`).
+    /// site (`rift run --audit-proofs`). Nothing outside the tests turns the audit off
+    /// again, so the audit only adds checks.
     pub fn audit_proofs(&mut self) {
-        self.set_audit_proofs(true);
+        self.set_audit(true);
     }
 
-    /// Sets whether runs of this workspace audit proofs, whatever `RIFT_AUDIT_PROOFS`
-    /// says. The typed forms and the code made so far were made for the other answer,
-    /// so they are dropped.
-    pub fn set_audit_proofs(&mut self, audit: bool) {
+    /// Turns the audit of proofs off for this workspace, whatever `RIFT_AUDIT_PROOFS`
+    /// says. Only for the tests that make the engine or a flag wrong on purpose and
+    /// look at what a run without the audit then does.
+    #[cfg(test)]
+    pub(crate) fn no_audit_of_proofs(&mut self) {
+        self.set_audit(false);
+    }
+
+    /// Sets whether runs of this workspace audit proofs. The typed forms and the code
+    /// made so far were made for the other answer, so they are dropped.
+    fn set_audit(&mut self, audit: bool) {
         if self.audit == audit {
             return;
         }
@@ -2729,7 +2737,6 @@ fn import_line(text: &str, span: Span) -> Span {
     }
 }
 
-/// Whether a definition has an error, wherever it comes from.
 /// Whether the environment asks every workspace to audit proofs: `RIFT_AUDIT_PROOFS=1`,
 /// read once. `scripts/verify.sh` runs the whole suite so, as it does with `RIFT_NATIVE`.
 fn audit_from_env() -> bool {
@@ -2737,6 +2744,7 @@ fn audit_from_env() -> bool {
     *AUDIT.get_or_init(|| std::env::var_os("RIFT_AUDIT_PROOFS").is_some_and(|v| v == "1"))
 }
 
+/// Whether a definition has an error, wherever it comes from.
 fn has_error(e: &DefEntry) -> bool {
     entry_diags(e).any(|d| is_error(d.code))
 }

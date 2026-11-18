@@ -19,6 +19,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
+use crate::check::IntKind;
 use crate::host::{Host, ReplayHost, Trace, TraceEntry};
 use crate::tasks::TaskId;
 
@@ -665,6 +666,189 @@ fn a_run_that_audits_proofs_reports_a_wrong_flag_of_each_kind_and_any_other_run_
     }
 }
 
+/// The five integer types as a wrong flag's tests write them: the type, the function
+/// that makes a value of it from an `I64` word, and the one that gives the word back.
+const INTS: [(IntKind, &str, &str); 5] = [
+    (IntKind::I64, "", ""),
+    (IntKind::I32, "i32_wrap", "int_of_i32"),
+    (IntKind::U8, "u8_wrap", "int_of_u8"),
+    (IntKind::U32, "u32_wrap", "int_of_u32"),
+    (IntKind::U64, "u64_bits", "int_bits"),
+];
+
+/// A literal for any `I64`: the smallest has no literal of its own.
+fn literal(n: i64) -> String {
+    match n {
+        i64::MIN => "(-9223372036854775807 - 1)".to_string(),
+        n => format!("({n})"),
+    }
+}
+
+/// A program that prints `x op y` for each pair of `pairs` on each integer type, one
+/// line each, in the order of `INTS` and then of `pairs`. The count of a shift is an
+/// `I64`; any other right operand has the type of the left. `guard` is a condition on
+/// `y` that the function tests first (it returns `x` when it is false), so that the
+/// engine itself proves one of the two sites of a division.
+fn binary_program(op: &str, guard: Option<&str>, pairs: &[(i64, i64)]) -> String {
+    let shift = matches!(op, "<<" | ">>");
+    let mut src = String::from("module t\n");
+    let mut main = String::new();
+    for (kind, make, word) in INTS {
+        let name = kind.name();
+        let f = format!("f_{}", name.to_lowercase());
+        let right = if shift { "I64" } else { name };
+        let guard = guard.map_or(String::new(), |g| format!("if !({g}) {{\nreturn x\n}}\n"));
+        src.push_str(&format!(
+            "function {f}(x: {name}, y: {right}) -> {name} {{\n{guard}return x {op} y\n}}\n"
+        ));
+        for &(x, y) in pairs {
+            let y = match shift {
+                true => literal(y),
+                false => format!("{make}({})", literal(y)),
+            };
+            main.push_str(&format!(
+                "print(text_of_int({word}({f}({make}({}), {y}))))\n",
+                literal(x)
+            ));
+        }
+    }
+    src.push_str(&format!(
+        "function main() -> Unit\neffects {{ io }}\n{{\n{main}}}\n"
+    ));
+    src
+}
+
+/// The word of an integer of `kind` whose low bits are those of `n`.
+fn word(kind: IntKind, n: i64) -> i64 {
+    match kind {
+        IntKind::I64 | IntKind::U64 => n,
+        IntKind::I32 => i64::from(n as i32),
+        IntKind::U32 => i64::from(n as u32),
+        IntKind::U8 => i64::from(n as u8),
+    }
+}
+
+/// Checks that the division of `f_i64` in `src`, with every site of `kind` taken as
+/// proved, has both of its checks proved when the engine proves the other one (`whole`),
+/// and else only the one of `kind`.
+fn assert_division_flags(kind: Kind, src: &str, whole: bool) {
+    let form = forced(kind, || form(&build(src), "f_i64"));
+    let flags = lines(&form, " proved");
+    assert_eq!(flags.len(), 1, "{form}");
+    assert_eq!(flags[0].contains(" proved("), !whole, "{form}");
+}
+
+/// Runs `main` of `src` in `tir` and in `typed` with every site of `kind` taken as
+/// proved and no audit, checks that the two print the same, and returns the numbers
+/// printed, one row for each type of `INTS`.
+fn wrongly_proved(kind: Kind, src: &str, what: &str) -> Vec<Vec<i64>> {
+    let run = |native| forced(kind, || run_in(&build(src), "main", native, 1_000_000));
+    let (tir, typed) = (run(Native::Tir), run(Native::Typed));
+    assert!(tir.result.is_ok(), "{what}: {tir:?}");
+    assert_eq!(tir, typed, "{what}: `tir` and `typed` differ");
+    let numbers: Vec<i64> = (tir.out.lines())
+        .map(|l| l.parse().unwrap_or_else(|_| panic!("{what}: {l}")))
+        .collect();
+    assert_eq!(numbers.len() % INTS.len(), 0, "{what}");
+    numbers
+        .chunks(numbers.len() / INTS.len())
+        .map(<[i64]>::to_vec)
+        .collect()
+}
+
+#[test]
+fn a_wrong_flag_gives_the_same_number_in_the_typed_interpreter_and_in_machine_code() {
+    // The audit is what finds a wrong proof. Until it does, the two modes that leave
+    // the check out must at least give one answer, an integer of the type, or a
+    // comparison of the two would blame the wrong part. Each result is written out here
+    // as the rule of `int_shift_proved` and `int_arith_proved` has it.
+    let values = [0, 1, 5, -1, 0x1234_5678_9abc_def0, i64::MIN, i64::MAX];
+    // A shift: the count modulo 32 for `<<` of a `U32`, and modulo 64 for every other.
+    let counts = [-65, -1, 8, 31, 32, 33, 40, 63, 64, 65, 127, 4_294_967_297];
+    let pairs: Vec<(i64, i64)> = (values.iter())
+        .flat_map(|&x| counts.iter().map(move |&n| (x, n)))
+        .collect();
+    for op in ["<<", ">>"] {
+        let got = wrongly_proved(Kind::Shift, &binary_program(op, None, &pairs), op);
+        for ((kind, ..), row) in INTS.iter().zip(got) {
+            for (&(x, n), got) in pairs.iter().zip(row) {
+                let x = word(*kind, x);
+                let n = n as u32;
+                let expected = match (op, kind) {
+                    ("<<", IntKind::U32) => i64::from((x as u32).wrapping_shl(n)),
+                    ("<<", _) => word(*kind, x.wrapping_shl(n)),
+                    (_, IntKind::I64 | IntKind::I32) => x.wrapping_shr(n),
+                    _ => (x as u64).wrapping_shr(n) as i64,
+                };
+                assert_eq!(got, expected, "{x} {op} {n} on {}", kind.name());
+            }
+        }
+    }
+    // A sum, a difference, and a product: the low bits of the result.
+    let pairs: Vec<(i64, i64)> = (values.iter())
+        .flat_map(|&x| values.iter().map(move |&y| (x, y)))
+        .collect();
+    for op in ["+", "-", "*"] {
+        let got = wrongly_proved(Kind::Overflow, &binary_program(op, None, &pairs), op);
+        for ((kind, ..), row) in INTS.iter().zip(got) {
+            for (&(x, y), got) in pairs.iter().zip(row) {
+                let (x, y) = (word(*kind, x), word(*kind, y));
+                let expected = match op {
+                    "+" => x.wrapping_add(y),
+                    "-" => x.wrapping_sub(y),
+                    _ => x.wrapping_mul(y),
+                };
+                let expected = word(*kind, expected);
+                assert_eq!(got, expected, "{x} {op} {y} on {}", kind.name());
+            }
+        }
+    }
+    // A division by zero: 0, and the dividend for `%`. With the quotient's check kept
+    // (no guard: only the divisor's flag is forced), and with it proved by the engine
+    // (`y >= 0`), where the instruction has no check left.
+    let pairs: Vec<(i64, i64)> = values.iter().map(|&x| (x, 0)).collect();
+    for op in ["/", "%"] {
+        for guard in [None, Some("y >= 0")] {
+            let src = binary_program(op, guard, &pairs);
+            assert_division_flags(Kind::ZeroDivision, &src, guard.is_some());
+            let got = wrongly_proved(Kind::ZeroDivision, &src, op);
+            for ((kind, ..), row) in INTS.iter().zip(got) {
+                for (&(x, _), got) in pairs.iter().zip(row) {
+                    let expected = if op == "/" { 0 } else { word(*kind, x) };
+                    assert_eq!(got, expected, "{x} {op} 0 on {}, {guard:?}", kind.name());
+                }
+            }
+        }
+    }
+    // The smallest number of a signed type by -1: the low bits of the quotient, which
+    // is the smallest number again, and 0 for `%`. With the divisor's check kept, and
+    // with it proved by the engine (`y < 0`). An unsigned type has no such site; its
+    // rows are the plain quotients.
+    let pairs = [(i64::MIN, -1), (-2_147_483_648, -1), (7, -1), (-7, 2)];
+    for op in ["/", "%"] {
+        for guard in [None, Some("y < 0")] {
+            let src = binary_program(op, guard, &pairs);
+            assert_division_flags(Kind::Overflow, &src, guard.is_some());
+            let got = wrongly_proved(Kind::Overflow, &src, op);
+            for ((kind, ..), row) in INTS.iter().zip(got) {
+                for (&(x, y), got) in pairs.iter().zip(row) {
+                    let (x, y) = (word(*kind, x), word(*kind, y));
+                    // The guard `y < 0` returns `x` for any other `y`.
+                    let returned = guard.is_some() && !(kind.signed() && y < 0);
+                    let expected = match (op, kind.signed()) {
+                        _ if returned => x,
+                        ("/", true) => word(*kind, x.wrapping_div(y)),
+                        ("/", false) => ((x as u64) / (y as u64)) as i64,
+                        (_, true) => x.wrapping_rem(y),
+                        (_, false) => ((x as u64) % (y as u64)) as i64,
+                    };
+                    assert_eq!(got, expected, "{x} {op} {y} on {}, {guard:?}", kind.name());
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn an_audited_run_of_a_right_program_gives_what_every_mode_gives() {
     for (src, entries) in [
@@ -767,6 +951,57 @@ fn a_deep_definition_is_decided_on_a_stack_of_its_own() {
         };
         small.spawn_scoped(s, run).unwrap().join().unwrap();
     });
+}
+
+#[test]
+fn the_addition_of_a_for_loops_index_gets_no_flag_even_when_every_site_is_taken_as_proved() {
+    // The index of a `for` loop is not in the source, so the engine has no site for
+    // its addition. Lowering gives that instruction an empty span, a key no site has:
+    // with every `overflow` site forced, the sum of the body is flagged and the index
+    // is not.
+    let src = "module t\nfunction f(xs: List<I64>) -> I64 {\nvar n = 0\nfor x in xs {\nn = n + x\n}\nreturn n\n}\n";
+    let form = forced(Kind::Overflow, || form(&build(src), "f"));
+    let sums = lines(&form, "add.I64");
+    assert_eq!(sums.len(), 2, "{form}");
+    let flagged: Vec<bool> = sums.iter().map(|l| l.contains(" proved")).collect();
+    assert_eq!(flagged, [true, false], "{form}");
+}
+
+#[test]
+fn the_depth_of_a_definition_counts_no_brace_of_a_literal_or_a_comment() {
+    // `is_deep` sends a deeply nested definition to a thread with a larger stack. A
+    // `}` in a text, in bytes, or in a comment closes nothing: 60 blocks, each with
+    // such braces, are 60 deep. `#` in a line is the block's number.
+    let deep = |inside: &str| {
+        let mut src = String::from("module t\nfunction f(n: I64) -> I64 {\nvar total = 0\n");
+        for k in 0..60 {
+            let inside = inside.replace('#', &k.to_string());
+            src.push_str(&format!("if n > 0 {{\n{inside}\n"));
+        }
+        src.push_str("total = total + n % 7\n");
+        src.push_str(&"}\n".repeat(60));
+        src.push_str("return total\n}\nfunction main() -> Unit\neffects { io }\n{\nprint(text_of_int(f(3)))\n}\n");
+        src
+    };
+    for inside in [
+        "",
+        "const t# = \"}\"",
+        "const t# = \"}}}\"",
+        "const b# = b\"}}\"",
+        "const c# = b'}'",
+        "// } }",
+    ] {
+        let ws = build(&deep(inside));
+        assert!(is_deep(&ws, ws.lookup("t", "f").unwrap()), "{inside}");
+        assert_eq!(agree(&ws, "main", 10_000).out, "3\n", "{inside}");
+    }
+    // And a `{` in one opens nothing: this function is one block deep.
+    let open = "{".repeat(200);
+    let src = format!(
+        "module t\nfunction f(n: I64) -> I64 {{\n// {open}\nconst t = \"{open}\"\nconst b = b\"{open}\"\nreturn n % 7\n}}\n"
+    );
+    let ws = build(&src);
+    assert!(!is_deep(&ws, ws.lookup("t", "f").unwrap()));
 }
 
 #[test]
@@ -873,5 +1108,100 @@ fn a_trace_edited_to_break_the_fact_of_a_read_from_the_network_stops_at_the_read
             assert_eq!(frames.len(), 1, "{name} in {native:?}");
             assert_eq!(replay.out, "", "{name} in {native:?}");
         }
+    }
+}
+
+/// `a` calls `g(p)` at a `requires` site that is proved only because `count` is a
+/// `U8`. `a` names `g` and `source`, and nothing that names `Inner`: the record is
+/// named by `Outer`, which `g` names, and by `make`, three calls from `a`.
+const FAR: &str = r#"module t
+
+type Inner = record { count: U8 }
+
+type Outer = record { inner: Inner }
+
+function g(p: Outer) -> I64
+requires p.inner.count >= 0
+{
+  return 1
+}
+
+function make() -> Outer {
+  return Outer { inner: Inner { count: 5 } }
+}
+
+function middle() -> Outer {
+  return make()
+}
+
+function source() -> Outer {
+  return middle()
+}
+
+function a() -> I64 {
+  const p = source()
+  return g(p)
+}
+
+function main() -> Unit
+effects { io }
+{
+  print(text_of_int(a()))
+}
+"#;
+
+/// Makes `count` of `FAR` an `I32` that `make` sets below 0: the `requires` of `g` is
+/// then false at the call in `a`. The texts of `a`, of `g`, and of everything `a`
+/// names stay as they were.
+fn count_becomes_a_negative_i32(ws: &mut Workspace) {
+    for (name, from, to) in [
+        ("Inner", "count: U8", "count: I32"),
+        ("make", "count: 5", "count: -1"),
+    ] {
+        let id = ws.lookup("t", name).unwrap();
+        let text = ws.def_text(id).replace(from, to);
+        assert_ne!(text, ws.def_text(id), "{name}");
+        ws.replace_def(id, text);
+    }
+    assert!(ws.errors().is_empty(), "{:?}", ws.errors());
+}
+
+#[test]
+fn an_edit_of_a_type_that_only_the_function_called_names_takes_the_flag_of_the_call() {
+    // The flag of a call is kept in three places: the typed form of the caller, the
+    // sites `prove_stops` kept for it, and the sites a later `prove_stops` keeps when
+    // the caller's key is the same. Each is tried with the engine's answer already
+    // made, and then the edit, and then a run with no check of the program between.
+    for kept in ["form", "sites", "sites of the next check"] {
+        let mut ws = build(FAR);
+        ws.prove_stops();
+        let a = ws.lookup("t", "a").unwrap();
+        let sites = ws.stop_sites(a).unwrap();
+        assert!(
+            sites.len() == 1 && sites[0].verdict == Verdict::Proved,
+            "{sites:?}"
+        );
+        if kept == "form" {
+            assert!(
+                lines(&form(&ws, "a"), "call t.g(")[0].contains(") proved"),
+                "{kept}"
+            );
+            assert_eq!(agree(&ws, "main", 1_000).out, "1\n", "{kept}");
+        }
+        count_becomes_a_negative_i32(&mut ws);
+        if kept == "sites of the next check" {
+            ws.prove_stops();
+        }
+        assert!(
+            !lines(&form(&ws, "a"), "call t.g(")[0].contains("proved"),
+            "{kept}: {}",
+            form(&ws, "a")
+        );
+        let ran = agree(&ws, "main", 1_000);
+        assert_eq!(
+            ran.result.unwrap_err().0,
+            "`requires p.inner.count >= 0` failed",
+            "{kept}"
+        );
     }
 }
