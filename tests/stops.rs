@@ -7,10 +7,13 @@ mod common;
 use std::process::Command;
 
 use common::TestDir;
+use rift::host::LiveHost;
 use rift::json::{self, Json};
 use rift::project::{Op, Project, TxOptions};
 use rift::stops::{Kind, Verdict};
 use rift::store::Workspace;
+use rift::value::Value;
+use rift::vm::{self, Limits, Native};
 
 const APP: &str = "module app
 
@@ -762,4 +765,104 @@ fn rift_run_audit_proofs_gives_what_a_run_gives_in_every_mode() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8(out.stderr).unwrap(), seen[0]);
+}
+
+/// `a` calls `g(p)` at a `requires` site that is proved only because `count` is a
+/// `U8`. `a` names `g` and `source`, and nothing that names `Inner`.
+const FAR: &str = "module far
+
+type Inner = record { count: U8 }
+
+type Outer = record { inner: Inner }
+
+function g(p: Outer) -> I64
+requires p.inner.count >= 0
+{
+  return 1
+}
+
+function make() -> Outer {
+  return Outer { inner: Inner { count: 5 } }
+}
+
+function middle() -> Outer {
+  return make()
+}
+
+function source() -> Outer {
+  return middle()
+}
+
+function a() -> I64 {
+  const p = source()
+  return g(p)
+}
+";
+
+/// `far.a` in one mode: its result, or the message of its run-time error.
+fn run_far(ws: &Workspace, native: Native) -> Result<Value, String> {
+    let id = ws.lookup("far", "a").unwrap();
+    let mut out = Vec::new();
+    let mut host = LiveHost::new(&mut out, false);
+    let limits = Limits {
+        max_steps: Some(10_000),
+        native,
+        tasks: 1,
+    };
+    vm::run(ws, id, Vec::new(), &mut host, limits).map_err(|t| t.message)
+}
+
+#[test]
+fn a_rebuilt_workspace_keeps_no_flag_of_a_call_whose_proof_an_edit_far_away_took() {
+    // The sites a rebuilt workspace takes over (`adopt_stops`) are the ones the typed
+    // interpreter and machine code leave checks out for (plan 097). `count` becomes an
+    // `I32` that `make` sets to -1, in a file written again through a transaction and
+    // in a file changed on the disk; the texts of `a`, of `g`, and of what `a` names
+    // stay the same. The call in `a` must run its check in the new workspace.
+    let changed = FAR
+        .replace("count: U8", "count: I32")
+        .replace("count: 5", "count: -1");
+    assert_ne!(changed, FAR);
+    for how in ["a transaction", "the disk"] {
+        let dir = TestDir::with_files("stops-far", &[("far.rift", FAR)]);
+        let mut p = Project::load(&dir, 1).unwrap();
+        let call = |ws: &Workspace| {
+            let a = ws.lookup("far", "a").unwrap();
+            let sites = ws.stop_sites(a).unwrap();
+            assert_eq!(sites.len(), 1, "{how}: {sites:?}");
+            let form = ws.typed(a).unwrap().to_string();
+            let line = form.lines().find(|l| l.contains("call far.g(")).unwrap();
+            (sites[0].verdict.clone(), line.contains("proved"))
+        };
+        assert_eq!(call(&p.ws), (Verdict::Proved, true), "{how}");
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            assert_eq!(
+                run_far(&p.ws, native),
+                Ok(Value::Int(1)),
+                "{how}, {native:?}"
+            );
+        }
+        if how == "the disk" {
+            std::fs::write(dir.join("far.rift"), &changed).unwrap();
+            assert!(p.sync().unwrap());
+        } else {
+            let op = Op::WriteFile {
+                file: "far.rift".into(),
+                text: changed.clone(),
+                expected: p.file_revision("far.rift"),
+            };
+            let done = p.transact(vec![op], &TxOptions::default()).unwrap();
+            assert!(done.committed, "{how}");
+        }
+        assert!(p.ws.errors().is_empty(), "{how}: {:?}", p.ws.errors());
+        let (verdict, flag) = call(&p.ws);
+        assert!(verdict != Verdict::Proved && !flag, "{how}: {verdict:?}");
+        for native in [Native::Off, Native::Tir, Native::Typed] {
+            assert_eq!(
+                run_far(&p.ws, native),
+                Err("`requires p.inner.count >= 0` failed".to_string()),
+                "{how}, {native:?}"
+            );
+        }
+    }
 }
