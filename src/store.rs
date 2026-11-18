@@ -2279,50 +2279,42 @@ impl Workspace {
     /// stands for, shows a defect of Rift: the message is then the report of that, and
     /// a workspace that audits proofs panics with it, as for a proved site that stopped.
     fn law_diag(&self, id: SymbolId, name: &str, span: Span, failure: &LawFailure) -> Diag {
-        let with_case = |mut d: Diag, case: &LawCase, frames: &[(SymbolId, Span)]| {
-            for input in &case.inputs {
-                d = d.note(input.clone());
-            }
-            for &(fid, fspan) in frames {
-                d = d.note(self.frame_note(fid, fspan));
-            }
-            d.note(format!("case {} of {}", case.number, case.of))
-        };
-        let against_proof = |stopped: Option<&str>, case: &LawCase| {
-            let report = crate::stops::law::failed_proof(self, id, stopped, &case.inputs)?;
-            if self.audit {
-                panic!("{report}");
-            }
-            Some(report)
-        };
-        let defect = "the checker proved this law for every input: this is a defect of Rift, not of the program";
-        match failure {
-            LawFailure::False(case) => match against_proof(None, case) {
-                Some(report) => {
-                    with_case(Diag::error("LAW001", report, span), case, &[]).note(defect)
-                }
-                None => {
-                    let d = Diag::error("LAW001", format!("law `{name}` is false"), span);
-                    with_case(d, case, &[])
-                }
-            },
+        let (code, case, stopped, frames) = match failure {
+            LawFailure::False(case) => ("LAW001", case, None, &[][..]),
             LawFailure::Stopped(case, message, frames) => {
-                match against_proof(Some(message), case) {
-                    Some(report) => {
-                        with_case(Diag::error("LAW002", report, span), case, frames).note(defect)
-                    }
-                    None => {
-                        let msg = format!("law `{name}` stopped: {message}");
-                        with_case(Diag::error("LAW002", msg, span), case, frames)
-                    }
-                }
+                ("LAW002", case, Some(message.as_str()), &frames[..])
             }
-            LawFailure::Rejected { rejected, cases } => Diag::error(
-                "LAW006",
-                format!("the `requires` of law `{name}` rejected {rejected} of {cases} inputs"),
-                span,
-            ),
+            LawFailure::Rejected { rejected, cases } => {
+                return Diag::error(
+                    "LAW006",
+                    format!("the `requires` of law `{name}` rejected {rejected} of {cases} inputs"),
+                    span,
+                );
+            }
+        };
+        let report = crate::stops::law::failed_proof(self, id, stopped, &case.inputs);
+        if let (Some(report), true) = (&report, self.audit) {
+            panic!("{report}");
         }
+        let defect = report.is_some();
+        let message = report.unwrap_or_else(|| match stopped {
+            Some(message) => format!("law `{name}` stopped: {message}"),
+            None => format!("law `{name}` is false"),
+        });
+        let mut d = Diag::error(code, message, span);
+        for input in &case.inputs {
+            d = d.note(input.clone());
+        }
+        for &(fid, fspan) in frames {
+            d = d.note(self.frame_note(fid, fspan));
+        }
+        d = d.note(format!("case {} of {}", case.number, case.of));
+        if defect {
+            d = d.note(
+                "the checker proved this law for every input: this is a defect of Rift, not of the program",
+            );
+        }
+        d
     }
 
     /// A note for one call frame: `at m.f (file.rift:3:10)`.
