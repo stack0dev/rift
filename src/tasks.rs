@@ -737,8 +737,8 @@ const GONE: u8 = 2;
 /// again in order, itself, as a task woken from a `receive` does: a waker never performs
 /// an operation for it, so the operation of an arm that is not taken does not happen.
 ///
-/// The events, each a claim: an operation that lets an arm's operation go on (under that
-/// channel's lock), a task of a `wait` arm that finishes (`Run::finish`), the time of
+/// The events, each a claim: an operation that lets an arm's operation go on (by the
+/// thread of that operation, when it wakes the waiters the operation gave it), a task of a `wait` arm that finishes (`Run::finish`), the time of
 /// `after` (`expired`, under `gate`), and a stop of the run (`Run::wake_live`, when the
 /// run settled, or the timer's end for a select with a time).
 ///
@@ -750,9 +750,10 @@ const GONE: u8 = 2;
 /// stack run on a queue itself. So the task goes on a queue exactly once for each wait.
 ///
 /// The nodes after the wait: the resumed task takes every node out before it goes on
-/// (`Here::unregister`). A channel's list is under the channel's lock, and a thread that
-/// takes a node out there is done with it before it lets the lock go, so
-/// `Channel::remove_arm` leaves no thread with the node. A task's list has no lock and
+/// (`Here::unregister`). A channel's list is under the channel's lock: the node is in it,
+/// and `Channel::remove_arm` takes it out, or an operation took it out, and the thread
+/// of that operation holds it, with the list's reference to the select, until it claimed
+/// the select or found it claimed (`claim_arm`). A task's list has no lock and
 /// is taken whole (`value::WaitNode`): `Here::unwatch` takes the list, keeps its own node
 /// out, and pushes the others again, and when its node is not in it (a thread that
 /// finishes the task, or another select that does the same, holds it) it waits until
@@ -942,28 +943,25 @@ impl Expires for Selecting {
     }
 }
 
-/// Claims the select of the arm whose node is `node`, which the caller took out of a
-/// channel's list, and gives up the list's reference to the select. The node of the stack
-/// run to put on a queue, alone (its `next` is null), when this claimed the select; else
-/// null.
+/// Claims the select of the arm whose node is `node`, which an operation of a channel
+/// took out of the channel's list (`channel::Woken`), and gives up the list's reference
+/// to the select. The stack run to put on a queue when this claimed the select.
+///
+/// When another event claimed the select first, its task passes the channel's wakeup on
+/// when it takes its nodes out (`Channel::remove_arm`): the node was in the list until
+/// now, so the task has not done that yet for this channel.
 ///
 /// # Safety
 ///
 /// `node` is the node of an `ArmNode` that was linked in the list of a channel
-/// (`Run::park`), and the caller unlinked it under that channel's lock, which it still
-/// holds.
-pub(crate) unsafe fn claim_arm(node: *mut WaitNode) -> *mut WaitNode {
+/// (`Run::park`), and the caller holds it: an operation unlinked it under the channel's
+/// lock and gave it to the caller alone. The list's reference keeps the select, and the
+/// node in it, alive until this gives it up.
+unsafe fn claim_arm(node: *mut WaitNode) -> Option<RunPtr> {
     // SAFETY: as the caller guarantees: the list held a reference to the select
     // (`Selecting::link`), which this takes back; `select` is set before any link.
     let sel = unsafe { given_up_by_a_list((*node.cast::<ArmNode>()).select) };
-    if !sel.fire() {
-        return std::ptr::null_mut();
-    }
-    let owner: *mut WaitNode = sel.owner.as_ptr().cast();
-    // SAFETY: this thread claimed the select, so it holds the stack run, whose node is
-    // in no list.
-    unsafe { WaitNode::set_next(owner, std::ptr::null_mut()) };
-    owner
+    sel.fire().then(|| sel.owner())
 }
 
 /// `claim_arm` for a node that the caller took out of a task's list, which has no lock:
@@ -2915,16 +2913,41 @@ impl<'h> Run<'h> {
     }
 
     /// Puts the stack runs of a list of waiters that this thread took on the queue of
-    /// thread `at`.
+    /// thread `at`. The node of an arm of a `select` (`WaitNode::is_arm`) stands for the
+    /// stack run of its select, which goes on the queue when this thread claims the
+    /// select (`claim_arm`).
     fn wake_list(&self, at: usize, head: *mut WaitNode) {
         let mut node = head;
         while !node.is_null() {
             // SAFETY: this thread took the list, and the stack run of `node` is not on a
             // queue yet; its `next` is read before it is.
             let next = unsafe { WaitNode::next(node) };
-            // SAFETY: `node` is not null.
-            self.push_ready(at, RunPtr(unsafe { NonNull::new_unchecked(node.cast()) }));
+            // SAFETY: `node` is not null, and this thread holds it.
+            match unsafe { WaitNode::is_arm(node) } {
+                false => {
+                    self.push_ready(at, RunPtr(unsafe { NonNull::new_unchecked(node.cast()) }))
+                }
+                // SAFETY: an arm's node that this thread holds, claimed once, here.
+                true => unsafe { self.wake_arm(at, node) },
+            }
             node = next;
+        }
+    }
+
+    /// `wake_list` for `node`, the node of an arm of a `select`: puts the stack run of
+    /// its select on the queue of thread `at` when this thread claims the select. Out of
+    /// line, so that the loop of `wake_list` keeps the one test in the code of a `send`
+    /// and a `receive`.
+    ///
+    /// # Safety
+    ///
+    /// As for `claim_arm`.
+    #[cold]
+    #[inline(never)]
+    unsafe fn wake_arm(&self, at: usize, node: *mut WaitNode) {
+        // SAFETY: as the caller guarantees.
+        if let Some(run) = unsafe { claim_arm(node) } {
+            self.push_ready(at, run);
         }
     }
 
@@ -3514,12 +3537,19 @@ impl Here<'_, '_> {
     /// Puts the stack runs a channel operation woke on this thread's queue. On more than
     /// one thread, the first of them is kept in `ready_next` instead, with no lock taken,
     /// and the one kept before goes on the queue.
+    ///
+    /// In its callers, as it was while `attempt` was the only one: as a call, each
+    /// operation that wakes nobody paid for the call (the channels benchmark, part a,
+    /// 1.3% more instructions).
+    #[inline(always)]
     fn wake(&mut self, woken: Woken) {
         if woken.0.is_null() {
             return;
         }
         let at = self.thread();
-        if self.run.tasks == 1 || self.leave.is_none() {
+        // SAFETY: `woken.0` is not null, and the operation gave its nodes to this thread.
+        // An arm's node is no stack run to keep: `wake_list` claims its select.
+        if self.run.tasks == 1 || self.leave.is_none() || unsafe { WaitNode::is_arm(woken.0) } {
             self.run.wake(woken, at);
             return;
         }
@@ -5673,9 +5703,23 @@ mod tests {
         Value::handle(t)
     }
 
+    /// The stack run a thread wakes for `node`, which an operation of a channel gave it
+    /// alone, as `Run::wake_list` finds it: the node of an arm stands for the stack run of
+    /// its select, and for none when another event claimed the select.
+    fn woken_run(node: *mut WaitNode) -> *mut WaitNode {
+        // SAFETY: the test holds the node, which the operation took out of its list.
+        unsafe {
+            if node.is_null() || !WaitNode::is_arm(node) {
+                return node;
+            }
+            claim_arm(node).map_or(std::ptr::null_mut(), |run| run.0.as_ptr().cast())
+        }
+    }
+
+    /// A `send` of `v` on `c`: how it went, and the stack run it wakes.
     fn send(c: &Value, v: i64) -> (Attempt, *mut WaitNode) {
         let (a, w) = crate::vm::as_channel(c).attempt(Op::Send(Value::Int(v)), Turn::Any, false);
-        (a, w.0)
+        (a, woken_run(w.0))
     }
 
     /// A `select` over a `receive` on `a`, a `send` on `b`, and a `wait` for `t`.
@@ -5711,7 +5755,7 @@ mod tests {
         assert_eq!((select_arms_linked(), ca.waiters()), (2, 0));
         // A receive on `b` makes room and takes the select's node out: claimed already.
         let (got, woken) = cb.attempt(Op::Receive, Turn::Any, false);
-        assert!(matches!(got, Attempt::Done(_)) && woken.0.is_null());
+        assert!(matches!(got, Attempt::Done(_)) && woken_run(woken.0).is_null());
         assert_eq!((select_arms_linked(), cb.waiters()), (1, 0));
         // The task finishes: its list holds the select's node, claimed already.
         let task = crate::vm::as_task(&t);
@@ -5761,7 +5805,7 @@ mod tests {
         // node was first, and the sender behind it stays.
         let owner: *mut WaitNode = home.leave().0.as_ptr().cast();
         let (_, woken) = cb.attempt(Op::Receive, Turn::Any, false);
-        assert_eq!(woken.0, owner);
+        assert_eq!(woken_run(woken.0), owner);
         assert_eq!(cb.waiters(), 1);
         // The select takes another arm and does not send: the place in `b` goes to the
         // sender behind it.
