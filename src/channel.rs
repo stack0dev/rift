@@ -45,10 +45,12 @@
 //! does. So an operation of an arm that is not taken never happens, no thread holds two
 //! channels' locks, and `attempt` is the code it was before `select`: the one test a
 //! `send` or a `receive` pays is in the caller, at each waiter it wakes. The task that
-//! selected takes its nodes out before it goes on (`remove_arm`), and wakes the next
-//! waiter of each channel whose operation can go on then. So the wakeup a channel gave a
-//! select is never lost: when the select took another arm, or another event claimed it
-//! first, its task passes the wakeup on there.
+//! selected takes its nodes out before it goes on (`remove_arm`). A node that was not in
+//! its list any more was taken out by an operation, as the one waiter that operation
+//! woke: unless the select then performs that arm, it wakes the next waiter of that
+//! channel in its place (`pass_on`). So the wakeup a channel gave a select is never
+//! lost, whichever arm the select took and whichever event claimed it first, and a
+//! select that got no wakeup from a channel wakes nobody there.
 
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -541,27 +543,35 @@ impl Channel {
     }
 
     /// Unlinks `node`, the node of an arm of a `select` that waited for an operation of
-    /// `kind`, when it is in the list of its kind: whether it was. The select took
-    /// another arm or waits again, so the wakeup it got from this channel, if any, is
-    /// passed on: when an operation of `kind` can go on now, the first waiter of its
-    /// kind is woken in the select's place (`Woken`). A waiter woken for nothing tries
-    /// its operation and waits again.
-    ///
-    /// When the node was not in the list, an operation took it out, and its caller
-    /// holds it until it claimed the select or found it claimed.
-    pub fn remove_arm(&self, node: *mut WaitNode, kind: Kind) -> (bool, Woken) {
+    /// `kind`, when it is in the list of its kind: whether it was. When it was not, an
+    /// operation took it out as the waiter to wake, and its caller holds it until it
+    /// claimed the select or found it claimed: the select got a wakeup of this channel,
+    /// which it passes on unless it performs the arm (`pass_on`).
+    pub fn remove_arm(&self, node: *mut WaitNode, kind: Kind) -> bool {
         let mut s = self.lock();
-        let can_go = s.can_go(kind, Turn::Any, self.0.capacity);
-        let waiters = match kind {
-            Kind::Send | Kind::Close => &mut s.senders,
-            Kind::Receive => &mut s.receivers,
-        };
-        let was = waiters.remove(node);
-        let woken = match can_go {
-            true => waiters.pop(),
-            false => std::ptr::null_mut(),
-        };
-        (was, Woken(woken))
+        match kind {
+            Kind::Send | Kind::Close => s.senders.remove(node),
+            Kind::Receive => s.receivers.remove(node),
+        }
+    }
+
+    /// Wakes the first waiter for an operation of `kind` when such an operation can go on
+    /// now (`Woken`), for a `select` that an operation of this channel woke and that took
+    /// another arm, or none: the wakeup goes to the next waiter in its place. A waiter
+    /// woken for nothing tries its operation and waits again.
+    ///
+    /// A select whose node was still in the list got no wakeup from this channel and
+    /// passes none on: each operation that makes room or brings a value wakes one waiter,
+    /// so the waiters behind the select have theirs.
+    pub fn pass_on(&self, kind: Kind) -> Woken {
+        let mut s = self.lock();
+        if !s.can_go(kind, Turn::Any, self.0.capacity) {
+            return Woken(std::ptr::null_mut());
+        }
+        Woken(match kind {
+            Kind::Send | Kind::Close => s.senders.pop(),
+            Kind::Receive => s.receivers.pop(),
+        })
     }
 
     /// How many nodes are in the channel's lists: the tasks that wait in an operation,
@@ -623,13 +633,14 @@ impl crate::poller::Expires for ChannelData {
     /// nothing; the address is only compared then, never read. A node that is in the
     /// list may wait there for something else by now, when the poller took this timer
     /// out as the task went on: it is taken out only when it waits with this timer
-    /// (`tasks::waits_with`). The comment of `tasks::Here::receive_within` has the
-    /// states.
+    /// (`tasks::waits_with`), which the node of an arm of a `select` never does: the
+    /// stack run of the timer may be gone, and an arm's node at its address. The comment
+    /// of `tasks::Here::receive_within` has the states.
     fn expired(&self, timer: crate::poller::TimerId, node: usize, run: u64) {
         let mut s = self.state.lock();
         let node = node as *mut WaitNode;
         // SAFETY: this thread holds the channel's lock and found the node in the list,
-        // so its stack run is parked here.
+        // so its stack run is parked here, or it is the node of an arm that waits here.
         if s.receivers.contains(node) && unsafe { crate::tasks::waits_with(node, timer) } {
             s.receivers.remove(node);
             // SAFETY: this thread holds the channel's lock and took the node out of the

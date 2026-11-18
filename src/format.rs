@@ -116,8 +116,11 @@ fn layout(text: &str) -> Option<String> {
     let generic = generic_angles(text, toks);
 
     let mut out = String::with_capacity(text.len());
-    // The indent of the line on which each open bracket was opened.
-    let mut open: Vec<usize> = Vec::new();
+    // The indent of the line on which each open bracket was opened, and whether the
+    // bracket is the `{` of a `select`.
+    let mut open: Vec<(usize, bool)> = Vec::new();
+    // The first token of the line being written, when the last token written is it.
+    let mut line_first: Option<usize> = None;
     let mut prev_end = 0usize;
     let mut prev_tok: Option<usize> = None;
     let mut first = true;
@@ -134,8 +137,8 @@ fn layout(text: &str) -> Option<String> {
                 }
             }
             let indent = match it {
-                Item::Tok(i) if is_closer(toks[*i].tok) => open.last().copied().unwrap_or(0),
-                _ => open.last().map_or(0, |&i| i + 1),
+                Item::Tok(i) if is_closer(toks[*i].tok) => open.last().map_or(0, |o| o.0),
+                _ => open.last().map_or(0, |o| o.0 + 1),
             };
             for _ in 0..indent {
                 out.push_str("  ");
@@ -147,8 +150,16 @@ fn layout(text: &str) -> Option<String> {
             match it {
                 Item::Comment(_) => out.push(' '),
                 Item::Tok(i) => {
+                    // `after (limit) => ...`: the time arm of a `select`, whose time
+                    // starts with a bracket. `after` is no call there (`P::select`).
+                    let after_arm = line_first.is_some_and(|f| {
+                        toks[f].tok == Tok::Ident
+                            && &text[toks[f].span.start as usize..toks[f].span.end as usize]
+                                == "after"
+                            && open.last().is_some_and(|o| o.1)
+                    });
                     if let Some(p) = prev_tok
-                        && space_between(toks, &generic, p, *i)
+                        && (after_arm || space_between(toks, &generic, p, *i))
                     {
                         out.push(' ');
                     }
@@ -161,10 +172,16 @@ fn layout(text: &str) -> Option<String> {
                 let t = &toks[*i];
                 out.push_str(&text[t.span.start as usize..t.span.end as usize]);
                 if is_opener(t.tok) {
-                    open.push(line_indent);
+                    let of_select = t.tok == Tok::LBrace
+                        && prev_tok.is_some_and(|p| toks[p].tok == Tok::Kw(Kw::Select));
+                    open.push((line_indent, of_select));
                 } else if is_closer(t.tok) {
                     open.pop();
                 }
+                line_first = match prev_tok {
+                    None => Some(*i),
+                    Some(_) => None,
+                };
                 prev_tok = Some(*i);
             }
         }

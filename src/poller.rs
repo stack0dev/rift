@@ -266,6 +266,14 @@ pub struct TimerId {
     seq: u64,
 }
 
+#[cfg(test)]
+impl TimerId {
+    /// An id that names no timer the process set, for a test of a timer told late.
+    pub(crate) fn for_test(slot: u32, seq: u64) -> TimerId {
+        TimerId { slot, seq }
+    }
+}
+
 /// One timer of the heap: its deadline and its slot.
 #[derive(Clone, Copy)]
 struct Due {

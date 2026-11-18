@@ -261,6 +261,21 @@ pub struct Job {
     /// For the typed interpreter: the view the `spawn` ran in and the callee's code there,
     /// so that a `wait` in the same view runs the call in its own frames.
     pub code: Option<JobCode>,
+    /// For a job that a carrier keeps (`Run::carry`): the task the `spawn` made, which
+    /// the job finishes. `None` for every other job, which finishes the task it is in.
+    pub carries: Option<Task>,
+}
+
+impl Job {
+    /// The task this job finishes, taken from `task`: `task` itself, or, when `task` is
+    /// a carrier (`Run::carry`), the task the job was spawned as.
+    #[inline]
+    pub fn finishes(&mut self, task: Task) -> Task {
+        match self.carries.take() {
+            None => task,
+            Some(spawned) => spawned,
+        }
+    }
 }
 
 /// The id of a job's task, made only when it is read: the `k`-th spawn of the task with
@@ -553,6 +568,9 @@ struct Pool {
     spares: Vec<RunPtr>,
     /// The run is over: the threads of the pool leave.
     closed: bool,
+    /// On one thread: the stack run of a task that gave the others a turn (`Wait::Turn`),
+    /// until the thread looks for a job (`next_work`). It counts in `running` meanwhile.
+    turn: Option<RunPtr>,
 }
 
 /// The stack runs ready to resume on one thread of the pool (`Run::queues`), first in
@@ -695,6 +713,12 @@ enum Wait {
     /// Nothing: the task gave up its thread (`sleep_ms` of 0 or less), and its stack run
     /// goes to the end of the thread's queue at once (`Run::park`).
     Yield,
+    /// Nothing, on a run with one thread: the task is about to take the `otherwise` of a
+    /// `select`, or an `after` whose time is over, while other tasks wait for the thread
+    /// (`Here::gives_a_turn`). Its stack run is kept aside (`Pool::turn`) while every
+    /// stack run that is ready runs, and goes on the queue when the thread looks for a
+    /// job: behind the job it takes then, which so starts before the task goes on.
+    Turn,
     /// The first of the arms of a `select` to be able to go on, or its time: the stack
     /// run is in no list itself, and a node of `sel` stands for it in the list of each
     /// arm's channel or task (`Selecting`). `arms` are the arms in the frame of the task
@@ -778,6 +802,9 @@ pub struct Selecting {
     gate: Mutex<()>,
     /// The node of each arm, in the order of the arms.
     arms: Box<[ArmNode]>,
+    /// How many of the arms' nodes `link` linked, from the first: all of them, or the
+    /// ones before the arm that could go on as its node was to be linked.
+    linked: AtomicUsize,
 }
 
 /// The node of an arm of a `select` that waits, in the list of the arm's channel or task.
@@ -849,6 +876,7 @@ impl Selecting {
             run: NonNull::from(run).cast(),
             timed_out: AtomicBool::new(false),
             gate: Mutex::new(()),
+            linked: AtomicUsize::new(0),
             arms: (0..arms)
                 .map(|_| ArmNode {
                     node: std::cell::UnsafeCell::new(WaitNode::of_arm()),
@@ -893,7 +921,7 @@ impl Selecting {
     /// when the task goes on at once: an arm could go on as its node was linked (the
     /// nodes after it are not linked), or an event came meanwhile.
     fn link(sel: &Arc<Selecting>, arms: &[SelectArm<'_>]) -> bool {
-        for (arm, at) in arms.iter().zip(sel.arms.iter()) {
+        for (i, (arm, at)) in arms.iter().zip(sel.arms.iter()).enumerate() {
             // The list's reference to the select, which the thread that takes the node
             // out gives up (`claim_arm`, `claim_watch`, `Here::unregister`).
             let held = held_by_a_list(sel);
@@ -916,6 +944,7 @@ impl Selecting {
                 sel.fire();
                 return false;
             }
+            sel.linked.store(i + 1, Ordering::Release);
         }
         (sel.state)
             .compare_exchange(PARKING, ARMED, Ordering::AcqRel, Ordering::Acquire)
@@ -1270,13 +1299,21 @@ impl RunPtr {
 /// after the task may wait again in the same channel, in a `receive` or in a later
 /// `receive_within`: that wait is not this timer's.
 ///
+/// The node of an arm of a `select` (`WaitNode::is_arm`) waits with no such timer: the
+/// stack run of a `receive_within` that ended may be freed by the time its timer is told,
+/// and a `select` that waits in the same channel may have an arm at the address its node
+/// had. Such a node is the first field of an `ArmNode`, not of a stack run, and nothing
+/// after its node is read.
+///
 /// # Safety
 ///
 /// The caller holds the lock of a channel and found `node` in one of its lists under
-/// it: the stack run is parked there, and what it waits for does not change meanwhile.
+/// it: a stack run is parked there, or an arm of a select waits there, and what either
+/// waits for does not change meanwhile.
 pub(crate) unsafe fn waits_with(node: *mut WaitNode, timer: TimerId) -> bool {
-    // SAFETY: as the caller guarantees; the node is the first field of its stack run.
-    unsafe { (*node.cast::<StackRun>()).timer == Some(timer) }
+    // SAFETY: as the caller guarantees; a node that is no arm's is the first field of
+    // its stack run.
+    unsafe { !WaitNode::is_arm(node) && (*node.cast::<StackRun>()).timer == Some(timer) }
 }
 
 /// Wakes the stack run of `node`, which waited in a `receive_within` whose time ended:
@@ -1677,10 +1714,6 @@ pub struct Run<'h> {
     judge: Option<Judge<'h>>,
     /// The first such report. The run panics with it when it ends (`vm::end_run`).
     defect: Mutex<Option<String>>,
-    /// The carriers on the queue (`carry`), each with the task its job finishes.
-    carriers: Mutex<Vec<(Task, Task)>>,
-    /// How many carriers are in that list, for `finishes`.
-    carried: AtomicUsize,
 }
 
 /// What judges each run-time error of a run that audits proofs.
@@ -1740,6 +1773,7 @@ impl<'h> Run<'h> {
                 live: Vec::new(),
                 spares: Vec::new(),
                 closed: false,
+                turn: None,
             }),
             queues: (0..tasks).map(|_| Ready::new()).collect(),
             running: AtomicUsize::new(0),
@@ -1772,8 +1806,6 @@ impl<'h> Run<'h> {
             timed: AtomicU64::new(0),
             judge: None,
             defect: Mutex::new(None),
-            carriers: Mutex::new(Vec::new()),
-            carried: AtomicUsize::new(0),
         }
     }
 
@@ -2172,6 +2204,10 @@ impl<'h> Run<'h> {
                 Some(Wait::Yield) => {
                     unreachable!("a stack run that gave up its thread is on a queue")
                 }
+                // It counts in `running` until it is on a queue (`next_work`).
+                Some(Wait::Turn) => {
+                    unreachable!("a stack run that gave a turn lives when the run settled")
+                }
                 None => unreachable!("a stack run that lives when the run settled waits"),
             }
         }
@@ -2253,6 +2289,14 @@ impl<'h> Run<'h> {
                 true => p.jobs.pop_front(),
                 false => p.jobs.pop_back(),
             };
+            // A task that gave the others a turn (`Wait::Turn`) goes on behind the job
+            // taken here, or at once when there is none. It counts in `running` already.
+            if let Some(run) = p.turn.take() {
+                self.queues[me].push(run);
+                if job.is_none() {
+                    continue;
+                }
+            }
             if let Some(task) = job {
                 self.jobs_len.store(p.jobs.len(), Ordering::Relaxed);
                 self.running.fetch_add(1, Ordering::AcqRel);
@@ -2606,6 +2650,14 @@ impl<'h> Run<'h> {
             }
             // It only gave up its thread: to the end of the queue.
             Wait::Yield => false,
+            // Aside until this thread looks for a job, and counted as on a queue from
+            // now on, while this thread still counts as running: the run does not
+            // settle meanwhile.
+            Wait::Turn => {
+                self.running.fetch_add(1, Ordering::AcqRel);
+                lock(&self.pool).turn = Some(run);
+                return;
+            }
             // Woken only when the run settles while stopping (`wake_live`).
             Wait::Never => true,
             Wait::Select { sel, arms } => {
@@ -3157,37 +3209,12 @@ impl<'h> Run<'h> {
     /// Keeps `job`, the job of `task`, which has not started, in a task of its own, the
     /// carrier, which goes on the queue in its place: `task` then has a list of waiters,
     /// which a `select` that waits for it needs (`Here::select`; a stack run waits only
-    /// for a task whose job a thread took, `value::TaskData`). The thread that runs the
-    /// carrier's job finishes `task` (`finishes`).
-    fn carry(&self, task: &Task, job: Job) -> Task {
-        let carrier = Task::pending(job);
-        let mut all = lock(&self.carriers);
-        all.push((carrier.clone(), task.clone()));
-        self.carried.store(all.len(), Ordering::Release);
-        carrier
-    }
-
-    /// The task that the job taken from `task` finishes: `task` itself, or, when `task`
-    /// is a carrier (`carry`), the task the job was spawned as. A run in which no
-    /// `select` waited for a task that had not started pays one load.
-    pub fn finishes(&self, task: Task) -> Task {
-        if self.carried.load(Ordering::Acquire) == 0 {
-            return task;
-        }
-        self.carried_by(task)
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn carried_by(&self, task: Task) -> Task {
-        let mut all = lock(&self.carriers);
-        let Some(i) = (all.iter()).position(|(carrier, _)| carrier.as_ptr() == task.as_ptr())
-        else {
-            return task;
-        };
-        let (_, real) = all.swap_remove(i);
-        self.carried.store(all.len(), Ordering::Release);
-        real
+    /// for a task whose job a thread took, `value::TaskData`). The job keeps `task`
+    /// (`Job::carries`), and the thread that runs it finishes `task` (`Job::finishes`).
+    /// A carrier dropped with its job, when the run stops, gives `task` up with it.
+    fn carry(task: &Task, mut job: Job) -> Task {
+        job.carries = Some(task.clone());
+        Task::pending(job)
     }
 
     /// On one thread, the stack run that will run the queue (`start_scheduler`): a spare
@@ -4709,6 +4736,11 @@ impl Here<'_, '_> {
         let live = matches!(self.run.sockets, Sockets::Live { .. });
         let mut slept = false;
         let mut waited = false;
+        // Whether the task was suspended in this select: other tasks ran meanwhile.
+        let mut parked = false;
+        // The channel arms whose node an operation took out while the task waited: the
+        // wakeups this select got and has not used or passed on (`pass_on`).
+        let mut owed: Vec<usize> = Vec::new();
         let r = loop {
             match self.poll(arms) {
                 Ok(Some(chosen)) => break Ok(chosen),
@@ -4721,6 +4753,31 @@ impl Here<'_, '_> {
                 Last::None => false,
             };
             if at_last {
+                // On one thread no other task ran since this one last waited. Before it
+                // takes the last arm without having waited, the others get a turn, once,
+                // and the arms are tried again: a loop of such selects lets the tasks
+                // it polls run, as a loop of `wait` or `receive` does.
+                if !parked && self.gives_a_turn() {
+                    let Some(leave) = self.leave else {
+                        break Err(NO_STACK.into());
+                    };
+                    if !waited {
+                        self.run.give_back(unused());
+                        self.publish();
+                        self.run.release();
+                        waited = true;
+                    }
+                    parked = true;
+                    // SAFETY: as in `select_park`: this task runs on `leave`, and this
+                    // frame is on its stack.
+                    if unsafe { self.suspend(leave, Wait::Turn) }.is_err() {
+                        break Err(NO_STACK.into());
+                    }
+                    if self.run.stopping() {
+                        break Err(self.stopped_waiting(select_waits(arms)));
+                    }
+                    continue;
+                }
                 break Ok(Chosen {
                     arm: arms.len(),
                     received: None,
@@ -4755,10 +4812,23 @@ impl Here<'_, '_> {
                 self.run.release();
                 waited = true;
             }
-            if let Err(message) = self.select_park(leave, arms, deadline) {
-                break Err(message);
+            parked = true;
+            // It waits again: the wakeups of the wait before go to other waiters.
+            self.pass_on(arms, &mut owed, None);
+            match self.select_park(leave, arms, deadline) {
+                Ok(woken_by) => owed = woken_by,
+                Err(message) => break Err(message),
+            }
+            // A stop of the run may be what woke the task, or came while it was woken:
+            // it takes no arm then, performs no operation, and writes no line, though
+            // an arm could go on by now.
+            if self.run.stopping() {
+                break Err(self.stopped_waiting(select_waits(arms)));
             }
         };
+        // The arm it performed used its wakeup; any other goes to the next waiter.
+        let taken = r.as_ref().ok().map(|chosen: &Chosen| chosen.arm);
+        self.pass_on(arms, &mut owed, taken);
         if waited {
             self.run.holders.hold();
         }
@@ -4776,6 +4846,22 @@ impl Here<'_, '_> {
             }
         }
         r
+    }
+
+    /// Whether this task, about to take the last arm of a `select` without having
+    /// waited, gives the other tasks a turn first (`Wait::Turn`): on a run with one
+    /// thread, when a job is queued or a stack run is ready. On more threads another
+    /// thread runs them.
+    fn gives_a_turn(&self) -> bool {
+        if self.run.tasks != 1 || self.leave.is_none() {
+            return false;
+        }
+        // The newest job this task spawned is not on a queue yet (`next`).
+        let queued = match self.run.alone() {
+            true => !self.queue.is_empty(),
+            false => self.run.jobs_len.load(Ordering::Relaxed) > 0 || self.run.any_ready(),
+        };
+        self.next.is_some() || queued
     }
 
     /// Tries each arm once, in order, and stops at the first that goes on: a `receive`
@@ -4821,13 +4907,30 @@ impl Here<'_, '_> {
         Ok(None)
     }
 
+    /// Passes on each wakeup of `owed` but the one of arm `taken`, which the select used:
+    /// the next waiter of that arm's channel is woken when the operation can go on
+    /// (`Channel::pass_on`).
+    fn pass_on(&mut self, arms: &[SelectArm<'_>], owed: &mut Vec<usize>, taken: Option<usize>) {
+        for arm in owed.drain(..) {
+            if Some(arm) == taken {
+                continue;
+            }
+            let woken = match &arms[arm] {
+                SelectArm::Receive(c) => c.pass_on(Kind::Receive),
+                SelectArm::Send(c, _) => c.pass_on(Kind::Send),
+                SelectArm::Wait(_) => continue,
+            };
+            self.wake(woken);
+        }
+    }
+
     /// A `select` is about to wait for `task`, which has not finished: when its job has
     /// not started, the job goes on the queue in a carrier (`Run::carry`), so that the
     /// task has a list of waiters and the job runs as a task of its own, not nested in
     /// the task that selects, which other arms may wake first.
     fn carry(&mut self, task: &Task) {
         if let Some(job) = self.take_job(task) {
-            let carrier = self.run.carry(task, job);
+            let carrier = Run::carry(task, job);
             self.enqueue(carrier);
         }
     }
@@ -4835,8 +4938,9 @@ impl Here<'_, '_> {
     /// Suspends the task, which runs on `leave`, until the first event of one of `arms`
     /// or, with `deadline`, until the clock of the timers is there, and takes its nodes
     /// out of every list again (`Selecting`). The caller then tries the arms again: an
-    /// event only says that one of them may go on. `Err` when the run gave no stack or
-    /// no timer, or is stopping.
+    /// event only says that one of them may go on. Returns the channel arms whose node
+    /// an operation took out (`unregister`). `Err` when the run gave no stack or no
+    /// timer, or is stopping.
     ///
     /// With a time, the task counts in `Run::running` as `SOCKET` and in `Run::timed`, as
     /// a `receive_within` does (`Here::receive_within`): the thread that claims the
@@ -4848,7 +4952,7 @@ impl Here<'_, '_> {
         leave: Leave,
         arms: &mut [SelectArm<'_>],
         deadline: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<usize>, String> {
         for arm in arms.iter() {
             if let SelectArm::Wait(t) = arm
                 && t.outcome().is_none()
@@ -4909,14 +5013,18 @@ impl Here<'_, '_> {
         if suspended.is_err() {
             return Err(NO_STACK.into());
         }
-        self.unregister(&sel, arms);
-        Ok(())
+        Ok(self.unregister(&sel, arms))
     }
 
     /// Takes the node of each arm of `sel`, which waited and was resumed, out of the list
-    /// it is in, so that no list names the select when the task goes on.
-    fn unregister(&mut self, sel: &Arc<Selecting>, arms: &[SelectArm<'_>]) {
-        for (arm, at) in arms.iter().zip(sel.arms.iter()) {
+    /// it is in, so that no list names the select when the task goes on. Returns the
+    /// channel arms whose node was linked and is in its list no more: an operation took
+    /// each out as the waiter it woke, so the select owes that channel's next waiter a
+    /// wakeup unless it performs the arm (`pass_on`).
+    fn unregister(&mut self, sel: &Arc<Selecting>, arms: &[SelectArm<'_>]) -> Vec<usize> {
+        let mut woken_by = Vec::new();
+        let linked = sel.linked.load(Ordering::Acquire);
+        for (i, (arm, at)) in arms.iter().zip(sel.arms.iter()).enumerate() {
             let (c, kind) = match arm {
                 SelectArm::Receive(c) => (c, Kind::Receive),
                 SelectArm::Send(c, _) => (c, Kind::Send),
@@ -4925,14 +5033,15 @@ impl Here<'_, '_> {
                     continue;
                 }
             };
-            let (was, woken) = c.remove_arm(at.node(), kind);
-            if was {
+            if c.remove_arm(at.node(), kind) {
                 // SAFETY: the list held a reference to the select (`Selecting::link`),
                 // and this thread took the node out of it.
                 drop(unsafe { given_up_by_a_list(Arc::as_ptr(sel)) });
+            } else if i < linked {
+                woken_by.push(i);
             }
-            self.wake(woken);
         }
+        woken_by
     }
 
     /// Takes `at`, the node of an arm of `sel` that waited for `task`, out of the task's
@@ -5105,6 +5214,7 @@ impl Effects for Here<'_, '_> {
             depth,
             spawn,
             code,
+            carries: None,
         });
         if let Some((parent, child, args)) = observed {
             let seen = Seen::Spawned {
@@ -5809,10 +5919,12 @@ mod tests {
         assert_eq!(cb.waiters(), 1);
         // The select takes another arm and does not send: the place in `b` goes to the
         // sender behind it.
-        let (was, woken) = cb.remove_arm(sel.arms[1].node(), Kind::Send);
-        assert!(!was);
-        assert_eq!(woken.0, behind);
-        here.unregister(&sel, &arms);
+        assert!(!cb.remove_arm(sel.arms[1].node(), Kind::Send));
+        assert_eq!(cb.pass_on(Kind::Send).0, behind);
+        assert_eq!(cb.waiters(), 0);
+        // The node of the `send` arm is the one an operation took out; the select's
+        // other nodes were in their lists, and it owes nobody a wakeup for them.
+        assert_eq!(here.unregister(&sel, &arms), [1]);
         assert_eq!(select_arms_linked(), 0);
         assert_eq!(Arc::strong_count(&sel), 1);
         // The other waiter is in the task's list still.
@@ -5820,6 +5932,40 @@ mod tests {
         drop(arms);
         drop(here);
         drop((other, sender));
+    }
+
+    #[test]
+    fn a_late_timer_of_a_receive_within_leaves_the_arm_of_a_select_at_its_address() {
+        let _one = lock(&SELECTS);
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 2);
+        let home = StackRun::home();
+        let mut here = run.root();
+        here.on_stack_run(Some(home.leave()));
+        let (a, b) = (channel_of(1, 1), channel_of(2, 1));
+        let t = started_task(&mut here);
+        assert!(matches!(send(&b, 1).0, Attempt::Done(_)));
+        let arms = three_arms(&a, &b, &t);
+        let sel = Selecting::new(home.leave(), &run, arms.len());
+        assert!(Selecting::link(&sel, &arms));
+        let ca = crate::vm::as_channel(&a);
+        assert_eq!(ca.waiters(), 1);
+        // The timer of a `receive_within` on `a` that ended long ago, whose stack run's
+        // node had the address the select's arm has now.
+        let node = sel.arms[0].node();
+        let timer = poller::TimerId::for_test(3, 7);
+        // SAFETY: the node is in the list of `a`, and nothing changes it meanwhile.
+        assert!(!unsafe { waits_with(node, timer) });
+        let run_at = std::ptr::from_ref(&run).addr() as u64;
+        ca.expires().expired(timer, node.addr(), run_at);
+        assert_eq!(ca.waiters(), 1, "the arm is still in the list");
+        assert!(run.queues[0].pop().is_none(), "nobody was woken");
+        assert_eq!(sel.state.load(Ordering::Acquire), ARMED);
+        here.unregister(&sel, &arms);
+        assert_eq!(select_arms_linked(), 0);
+        assert_eq!(Arc::strong_count(&sel), 1);
+        drop(arms);
+        drop(here);
     }
 
     #[test]

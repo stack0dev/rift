@@ -1559,8 +1559,8 @@ impl<'a> P<'a> {
     /// or a value block for a `select` used as a value. An arm's head is a call
     /// (`receive<T>(c)`, `send<T>(c, v)`, or `wait<T>(t)`, which the checker checks),
     /// `after` and a number of milliseconds, or `otherwise`, each with an optional
-    /// `as name`. `after`, `otherwise`, and `as` are words only here: an arm that is an
-    /// operation starts with the name of its function.
+    /// `as name`. `after`, `otherwise`, and `as` are words only here, as the first word
+    /// of a head (`after`, `otherwise`) or after it (`as`): anywhere else they are names.
     fn select<B>(&mut self, mut body: impl FnMut(&mut Self) -> PResult<B>) -> PResult<Select<B>> {
         let kw = self.bump().span;
         self.expect(Tok::LBrace, "`{` to start the arms of the `select`")?;
@@ -1585,7 +1585,10 @@ impl<'a> P<'a> {
             let (on, end) = if word == "otherwise" && alone {
                 self.bump();
                 (SelectOn::Otherwise, head.span)
-            } else if word == "after" && !matches!(self.peek_at(1), Tok::LParen | Tok::Lt) {
+            // `after` as the first word of a head is the time arm, whatever its
+            // expression starts with: `after (limit)`, `after (a + b) * 2`. No arm is a
+            // call of a function named `after`: an arm's call is one of three functions.
+            } else if word == "after" && !alone {
                 self.bump();
                 let ms = self.expr(false)?;
                 (SelectOn::After(ms), self.span_of(ms))

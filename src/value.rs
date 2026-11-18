@@ -2140,6 +2140,7 @@ mod tests {
             depth: 1,
             spawn: (0, crate::span::Span::default()),
             code: None,
+            carries: None,
         }
     }
 

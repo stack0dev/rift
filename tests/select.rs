@@ -17,7 +17,7 @@ mod counting;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::modes::*;
 use counting::all_live;
@@ -31,9 +31,10 @@ use rift::vm::{self, Limits, Native, Trap};
 const MODES: [Native; 3] = [Native::Off, Native::Tir, Native::Typed];
 const TASKS: [usize; 3] = [1, 2, 8];
 
-/// The longest a run that must end at once may take: a guard against a hang, far above
-/// what a loaded machine needs and far below the times the run would wait for.
-const GUARD: Duration = Duration::from_secs(30);
+/// The time of the `after` arms of the tasks that wait when a run stops, in
+/// milliseconds: an hour, far above the bound on a wait of a test (`common::bounded`),
+/// so a run that waited for it would not pass.
+const LONG_MS: i64 = 3_600_000;
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -707,7 +708,8 @@ fn two_tasks_that_select_on_the_same_two_channels_in_opposite_order_lose_no_valu
 
 /// Two feeders and a `main` that takes their values with a select that does not wait,
 /// and, when neither channel has a value, with one that does. What `main` prints is the
-/// order of the arms it took.
+/// order of the arms it took. Its first select runs before any other task exists, so it
+/// takes `otherwise` on every thread count.
 const RACE: &str = "function feed(c: Channel<I64>, n: I64) -> I64 {
   var i = 0
   while i < n {
@@ -722,10 +724,18 @@ effects { io }
 {
   const a = channel<I64>(2)
   const b = channel<I64>(3)
+  var line = \"\"
+  select {
+    receive<I64>(a) as _ => {
+      line = line + \"!\"
+    }
+    otherwise => {
+      line = line + \"-\"
+    }
+  }
   const fa = spawn feed(a, 40)
   const fb = spawn feed(b, 40)
   var got = 0
-  var line = \"\"
   while got < 80 {
     select {
       receive<I64>(a) as _ => {
@@ -1350,19 +1360,16 @@ effects {{ io, clock }}
 fn the_step_limit_while_tasks_wait_in_a_select_with_and_without_a_time_ends_the_run_at_once() {
     let _s = serial();
     // `main` counts steps to the limit while the others wait.
-    let src = idle(60_000, "  var i = 0\n  while i >= 0 {\n    i = i + 1\n  }");
+    let src = idle(LONG_MS, "  var i = 0\n  while i >= 0 {\n    i = i + 1\n  }");
     let ws = workspace(&[("t.rift", &src)]);
     let main = vm::find_entry(&ws, None).unwrap();
     for mode in MODES {
         for tasks in TASKS {
             let run = || {
-                let start = Instant::now();
-                let (o, _) = run_entry_tasks(&ws, main, Vec::new(), mode, Some(20_000), tasks);
+                let (o, _) = common::bounded("a run that stops at the step limit", || {
+                    run_entry_tasks(&ws, main, Vec::new(), mode, Some(20_000), tasks)
+                });
                 assert!(by_step_limit(&o), "{mode:?} on {tasks}: {:?}", o.result);
-                assert!(
-                    start.elapsed() < GUARD,
-                    "{mode:?} on {tasks}: the run waited"
-                );
                 assert_eq!(rift::tasks::select_arms_linked(), 0, "{mode:?} on {tasks}");
                 assert_eq!(rift::poller::timers_set(), 0, "{mode:?} on {tasks}");
             };
@@ -1398,31 +1405,28 @@ impl Host for Panics {
 #[test]
 fn a_panic_while_tasks_wait_in_a_select_reaches_the_caller_and_leaves_nothing() {
     let _s = serial();
-    let src = idle(60_000, "  print(\"waiting\")");
+    let src = idle(LONG_MS, "  print(\"waiting\")");
     let ws = workspace(&[("t.rift", &src)]);
     let main = vm::find_entry(&ws, None).unwrap();
     for mode in MODES {
         for tasks in TASKS {
             let panic_once = || {
-                let start = Instant::now();
-                let r = catch_unwind(AssertUnwindSafe(|| {
-                    vm::run(
-                        &ws,
-                        main,
-                        Vec::new(),
-                        &mut Panics,
-                        limits(mode, STEPS, tasks),
-                    )
-                }));
+                let r = common::bounded("a run whose host panics", || {
+                    catch_unwind(AssertUnwindSafe(|| {
+                        vm::run(
+                            &ws,
+                            main,
+                            Vec::new(),
+                            &mut Panics,
+                            limits(mode, STEPS, tasks),
+                        )
+                    }))
+                });
                 let payload = r.expect_err("the run panics");
                 let message = payload.downcast::<String>().map(|m| *m).unwrap_or_default();
                 assert_eq!(
                     message, "the host cannot perform print",
                     "{mode:?} on {tasks}"
-                );
-                assert!(
-                    start.elapsed() < GUARD,
-                    "{mode:?} on {tasks}: the run waited"
                 );
                 assert_eq!(rift::tasks::select_arms_linked(), 0, "{mode:?} on {tasks}");
             };
@@ -1495,7 +1499,8 @@ effects { io }
   const go = channel<I64>(1)
   const other = channel<I64>(1)
   const t = spawn work(go, \"t\")
-  // The task cannot finish: `otherwise` is taken, and the select does not run it.
+  // The task cannot finish: `otherwise` is taken, and the select does not run the
+  // task in its own frames. On one thread the task gets a turn first, and starts.
   select {
     wait<I64>(t) as r => print(\"waited \" + text_of_int(r))
     otherwise => print(\"not finished\")
@@ -1536,7 +1541,7 @@ function watch(u: Task<I64>, other: Channel<I64>) -> I64 {
     // On one thread the order is the program's.
     assert_eq!(
         o.output,
-        "not finished\nt starts\nt ends\nwaited 5\nagain 5\n5\nu starts\nu ends\n55\n"
+        "t starts\nnot finished\nt ends\nwaited 5\nagain 5\n5\nu starts\nu ends\n55\n"
     );
 }
 
@@ -2120,4 +2125,848 @@ fn the_formatter_lays_a_select_out_and_is_stable() {
     let want = "function f(asks: Channel<Ask>, out: Channel<I64>, t: Task<I64>) -> Unit\neffects { io, clock }\n{\n  var sent = 0\n  select {\n    receive<Ask>(asks) as got => {\n      serve(got)\n    }\n    send<I64>(out, sent) => {\n      sent = sent + 1\n    }\n    wait<I64>(t) as r => {\n      print(text_of_int(r))\n    }\n    after 500 => {\n      print(\"idle\")\n    }\n  }\n  const x = select {\n    receive<I64>(out) as v => 1\n    otherwise => 0\n  }\n}";
     assert_eq!(rift::format::format_chunk(src), want);
     assert_eq!(rift::format::format_chunk(want), want);
+}
+
+// The review of plan 095.
+
+#[test]
+fn after_starts_the_time_arm_whatever_its_time_starts_with_and_is_a_name_elsewhere() {
+    let _s = serial();
+    let src = program(
+        "function after(x: I64) -> I64 {
+  return x + 1
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const c = channel<I64>(1)
+  const a = 1
+  const b = 2
+  select {
+    receive<I64>(c) as _ => print(\"value\")
+    after (5) => print(\"first\")
+  }
+  select {
+    receive<I64>(c) as _ => print(\"value\")
+    after (a + b) * 2 => print(\"second\")
+  }
+  const after_all = after(41)
+  print(text_of_int(after_all))
+  select {
+    otherwise => print(text_of_int(after(1)))
+  }
+}
+",
+    );
+    assert_eq!(output(&src), "first\nsecond\n42\n2\n");
+    // The formatter keeps the time arm apart from a call.
+    let laid_out = src.trim_end();
+    assert_eq!(rift::format::format_chunk(laid_out), laid_out);
+    let tight = laid_out
+        .replace("after (5)", "after(5)")
+        .replace("after (a + b)", "after(a+b)");
+    assert_ne!(tight, laid_out);
+    assert_eq!(rift::format::format_chunk(&tight), laid_out);
+}
+
+/// Eight tasks wait in a select on `a` (`#1`). `main` sends a value for each, which
+/// wakes each, and then does `last` without waiting.
+fn woken_then(last: &str) -> String {
+    program(&format!(
+        "function waiter(a: Channel<I64>, never: Channel<I64>, ready: Channel<I64>) -> I64 {{
+  send<I64>(ready, 1)
+  return select {{
+    receive<I64>(a) as _ => 1
+    receive<I64>(never) as _ => 2
+  }}
+}}
+
+function main() -> Unit
+effects {{ io }}
+{{
+  const a = channel<I64>(8)
+  const never = channel<I64>(1)
+  const ready = channel<I64>(8)
+  var ts: List<Task<I64>> = []
+  for _ in list_range(0, 8) {{
+    ts = list_push<Task<I64>>(ts, spawn waiter(a, never, ready))
+  }}
+  for _ in list_range(0, 8) {{
+    const _ = receive<I64>(ready)
+  }}
+  for i in list_range(0, 8) {{
+    send<I64>(a, i)
+  }}
+{last}
+}}
+"
+    ))
+}
+
+/// A host that notes each channel operation the run tells it of, and panics at `print`.
+struct Notes(std::sync::Arc<Mutex<Vec<String>>>);
+
+impl Host for Notes {
+    fn effect(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        name: &str,
+        _args: &[Value],
+    ) -> Result<Value, String> {
+        match name {
+            "print" => panic!("the host cannot perform {name}"),
+            _ => Ok(Value::Unit),
+        }
+    }
+
+    fn orders_channels(&self) -> bool {
+        true
+    }
+
+    fn channel_done(
+        &mut self,
+        _task: &rift::tasks::TaskId,
+        channel: &rift::channel::ChannelId,
+        kind: rift::channel::Kind,
+        _n: u64,
+    ) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.push(format!("{channel} {}", kind.name()));
+    }
+
+    fn sockets(&self) -> rift::host::Sockets {
+        rift::host::Sockets::Live { record: false }
+    }
+}
+
+#[test]
+fn a_select_that_a_stop_wakes_takes_no_arm_and_writes_no_line_though_an_arm_can_go_on() {
+    let _s = serial();
+    // The step limit: `main` counts to it after its sends.
+    let spins = woken_then("  var i = 0\n  while i >= 0 {\n    i = i + 1\n  }");
+    let ws = workspace(&[("t.rift", &spins)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in [1, 8] {
+            let mut out = Vec::new();
+            let mut host = LiveHost::new(&mut out, true);
+            let (r, _) = common::bounded("a run that stops at the step limit", || {
+                let limits = limits(mode, Some(20_000), tasks);
+                vm::run_with_stats(&ws, main, Vec::new(), &mut host, limits)
+            });
+            let trace = trace_of(host.recorded.take().unwrap(), &r);
+            drop(host);
+            let message = r.expect_err("the run stops").message;
+            assert!(
+                message.starts_with("the program ran more than"),
+                "{mode:?} on {tasks}: {message}"
+            );
+            let lines = |op: &str| {
+                let of = format!("\"channel\":\"#1\",\"op\":\"{op}\"");
+                trace.lines().filter(|l| l.contains(&of)).count()
+            };
+            assert_eq!(lines("send"), 8, "{mode:?} on {tasks}:\n{trace}");
+            // On one thread no waiter ran between its wakeup and the stop: none took
+            // its arm after the stop. On more, a waiter that ran before the stop did.
+            if tasks == 1 {
+                assert_eq!(lines("receive"), 0, "{mode:?}:\n{trace}");
+            }
+            assert_eq!(rift::tasks::select_arms_linked(), 0, "{mode:?} on {tasks}");
+        }
+    }
+    // A panic: `main` prints after its sends, and the host panics.
+    let prints = woken_then("  print(\"sent\")");
+    let ws = workspace(&[("t.rift", &prints)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in [1, 8] {
+            let notes = std::sync::Arc::new(Mutex::new(Vec::new()));
+            let r = common::bounded("a run whose host panics", || {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let mut host = Notes(notes.clone());
+                    vm::run(&ws, main, Vec::new(), &mut host, limits(mode, STEPS, tasks))
+                }))
+            });
+            assert!(r.is_err(), "{mode:?} on {tasks}: the run panics");
+            let all = notes.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            let count = |line: &str| all.iter().filter(|l| *l == line).count();
+            assert_eq!(count("#1 send"), 8, "{mode:?} on {tasks}: {all:?}");
+            if tasks == 1 {
+                assert_eq!(count("#1 receive"), 0, "{mode:?}: {all:?}");
+            }
+            assert_eq!(rift::tasks::select_arms_linked(), 0, "{mode:?} on {tasks}");
+        }
+    }
+    every_stack_unmapped("a stop that wakes selects whose arm can go on");
+}
+
+/// Runs `main` of `src` in every mode on one thread and, `rounds` times, on 8: each run
+/// ends with `Unit`, and `check` holds for what it printed and the number of threads.
+fn under_load(src: &str, rounds: usize, check: impl Fn(&str, usize) -> bool) {
+    let src = program(src);
+    let ws = workspace(&[("t.rift", &src)]);
+    assert_every_function_lowers(&ws, &src);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for (tasks, rounds) in [(1, 1), (8, rounds)] {
+            for round in 0..rounds {
+                let what = format!("{mode:?} on {tasks}, round {round}");
+                let (o, _) = common::bounded("a run of selects under load", || {
+                    run_entry_tasks(&ws, main, Vec::new(), mode, STEPS, tasks)
+                });
+                assert_eq!(o.result, Ok("Unit".into()), "{what}: {}", o.output);
+                assert!(check(&o.output, tasks), "{what}: {}", o.output);
+                assert_eq!(rift::tasks::select_arms_linked(), 0, "{what}");
+                assert_eq!(rift::poller::timers_set(), 0, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loop_of_selects_that_never_wait_lets_the_tasks_it_polls_run_on_one_thread() {
+    let _s = serial();
+    // A `wait` arm for a task whose job is queued: on one thread the job runs when the
+    // select gives it a turn, before the first `otherwise`.
+    under_load(
+        "function five() -> I64 {
+  return 5
+}
+
+function main() -> Unit
+effects { io }
+{
+  const t = spawn five()
+  var misses = 0
+  var going = true
+  while going {
+    select {
+      wait<I64>(t) as r => {
+        print(text_of_int(r))
+        going = false
+      }
+      otherwise => {
+        misses = misses + 1
+      }
+    }
+  }
+  if misses == 0 {
+    print(\"no miss\")
+  }
+}
+",
+        10,
+        |out, tasks| match tasks {
+            1 => out == "5\nno miss\n",
+            _ => out.starts_with("5\n"),
+        },
+    );
+    // A `receive` arm against a feeder that fills a small channel and waits: each
+    // `otherwise` on one thread comes after the feeder had its turn.
+    under_load(
+        "function feed(c: Channel<I64>, n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    send<I64>(c, i)
+    i = i + 1
+  }
+  close<I64>(c)
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(2)
+  const f = spawn feed(c, 50)
+  var sum = 0
+  var going = true
+  while going {
+    select {
+      receive<I64>(c) as v => {
+        match v {
+          Some(x) => {
+            sum = sum + x
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+      otherwise => {}
+    }
+  }
+  print(text_of_int(sum + wait<I64>(f)))
+}
+",
+        10,
+        |out, _| out == "1275\n",
+    );
+    // An `after` whose time is over when the select starts, with a real clock.
+    under_load(
+        "function five() -> I64 {
+  return 5
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const t = spawn five()
+  var going = true
+  while going {
+    select {
+      wait<I64>(t) as r => {
+        print(text_of_int(r))
+        going = false
+      }
+      after 0 => {}
+    }
+  }
+}
+",
+        10,
+        |out, _| out == "5\n",
+    );
+}
+
+#[test]
+fn a_recording_of_selects_that_never_wait_replays_on_one_and_on_eight_threads() {
+    let _s = serial();
+    let src = program(
+        "function feed(c: Channel<I64>, n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    send<I64>(c, i)
+    i = i + 1
+  }
+  close<I64>(c)
+  return n
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(2)
+  const f = spawn feed(c, 30)
+  var line = \"\"
+  var going = true
+  while going {
+    select {
+      receive<I64>(c) as v => {
+        match v {
+          Some(x) => {
+            line = line + text_of_int(x % 10)
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+      wait<I64>(f) as _ => {
+        line = line + \"w\"
+      }
+      otherwise => {
+        line = line + \".\"
+      }
+    }
+  }
+  print(line)
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let mut on_one: Option<String> = None;
+    for mode in MODES {
+        for recorded_on in [1, 8] {
+            let (out, error, trace, _) = record(&ws, mode, recorded_on);
+            assert_eq!(error, None, "{mode:?} on {recorded_on}: {out}");
+            // One thread takes the arms in one order, in every mode.
+            if recorded_on == 1 {
+                match &on_one {
+                    Some(first) => assert_eq!(&out, first, "{mode:?}"),
+                    None => on_one = Some(out.clone()),
+                }
+            }
+            for replayed_in in MODES {
+                for tasks in [1, 8] {
+                    let got = replay_on(&ws, replayed_in, tasks, &trace);
+                    let what = format!(
+                        "recorded in {mode:?} on {recorded_on}, replayed in {replayed_in:?} on {tasks}"
+                    );
+                    assert_eq!(got, Ok((out.clone(), None)), "{what}\n{trace}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_close_wakes_every_select_that_waits_on_the_channel() {
+    let _s = serial();
+    under_load(
+        "function watch(c: Channel<I64>, never: Channel<I64>, ready: Channel<I64>) -> I64 {
+  send<I64>(ready, 1)
+  var got = 0
+  select {
+    receive<I64>(never) as _ => {
+      got = 1000
+    }
+    receive<I64>(c) as v => {
+      match v {
+        Some(_) => {
+          got = 100
+        }
+        None => {
+          got = 1
+        }
+      }
+    }
+  }
+  return got
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(1)
+  const never = channel<I64>(1)
+  const ready = channel<I64>(12)
+  var ts: List<Task<I64>> = []
+  for _ in list_range(0, 12) {
+    ts = list_push<Task<I64>>(ts, spawn watch(c, never, ready))
+  }
+  for _ in list_range(0, 12) {
+    const _ = receive<I64>(ready)
+  }
+  close<I64>(c)
+  var sum = 0
+  for t in ts {
+    sum = sum + wait<I64>(t)
+  }
+  print(text_of_int(sum))
+}
+",
+        30,
+        |out, _| out == "12\n",
+    );
+}
+
+#[test]
+fn selects_and_plain_waiters_on_one_channel_lose_no_value_and_no_wakeup() {
+    let _s = serial();
+    under_load(
+        "function plain_send(c: Channel<I64>, from: I64, n: I64) -> I64 {
+  var i = 0
+  var sum = 0
+  while i < n {
+    send<I64>(c, from + i)
+    sum = sum + from + i
+    i = i + 1
+  }
+  return sum
+}
+
+function select_send(c: Channel<I64>, idle: Channel<I64>, from: I64, n: I64) -> I64 {
+  var i = 0
+  var sum = 0
+  while i < n {
+    select {
+      receive<I64>(idle) as _ => {}
+      send<I64>(c, from + i) => {
+        sum = sum + from + i
+        i = i + 1
+      }
+    }
+  }
+  return sum
+}
+
+function plain_receive(c: Channel<I64>) -> I64 {
+  var sum = 0
+  var going = true
+  while going {
+    match receive<I64>(c) {
+      Some(x) => {
+        sum = sum + x
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return sum
+}
+
+function select_receive(c: Channel<I64>, idle: Channel<I64>) -> I64 {
+  var sum = 0
+  var going = true
+  while going {
+    select {
+      receive<I64>(idle) as _ => {}
+      receive<I64>(c) as v => {
+        match v {
+          Some(x) => {
+            sum = sum + x
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+    }
+  }
+  return sum
+}
+
+function timed_receive(c: Channel<I64>) -> I64
+effects { clock }
+{
+  var sum = 0
+  var going = true
+  while going {
+    match receive_within<I64>(c, 3600000) {
+      Ok(v) => {
+        match v {
+          Some(x) => {
+            sum = sum + x
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+      Err(_) => {
+        going = false
+      }
+    }
+  }
+  return sum
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const c = channel<I64>(1)
+  const idle = channel<I64>(1)
+  var senders: List<Task<I64>> = []
+  var receivers: List<Task<I64>> = []
+  for k in list_range(0, 2) {
+    senders = list_push<Task<I64>>(senders, spawn plain_send(c, k * 1000, 300))
+    senders = list_push<Task<I64>>(senders, spawn select_send(c, idle, 5000 + k * 1000, 300))
+    receivers = list_push<Task<I64>>(receivers, spawn plain_receive(c))
+    receivers = list_push<Task<I64>>(receivers, spawn select_receive(c, idle))
+    receivers = list_push<Task<I64>>(receivers, spawn timed_receive(c))
+  }
+  var sent = 0
+  for t in senders {
+    sent = sent + wait<I64>(t)
+  }
+  close<I64>(c)
+  var got = 0
+  for t in receivers {
+    got = got + wait<I64>(t)
+  }
+  print(text_of_int(sent - got) + \" \" + text_of_int(sent))
+}
+",
+        20,
+        |out, _| out == "0 3779400\n",
+    );
+}
+
+#[test]
+fn selects_that_wait_for_one_task_all_see_it_finish_while_other_arms_wake_them() {
+    let _s = serial();
+    under_load(
+        "function slow(go: Channel<I64>) -> I64 {
+  const _ = receive<I64>(go)
+  return 5
+}
+
+function watcher(t: Task<I64>, tick: Channel<I64>, ready: Channel<I64>) -> I64 {
+  send<I64>(ready, 1)
+  var r = 0
+  var going = true
+  while going {
+    select {
+      receive<I64>(tick) as _ => {}
+      wait<I64>(t) as got => {
+        r = got
+        going = false
+      }
+    }
+  }
+  return r
+}
+
+function main() -> Unit
+effects { io }
+{
+  const go = channel<I64>(1)
+  const tick = channel<I64>(12)
+  const ready = channel<I64>(12)
+  const t = spawn slow(go)
+  var ts: List<Task<I64>> = []
+  for _ in list_range(0, 12) {
+    ts = list_push<Task<I64>>(ts, spawn watcher(t, tick, ready))
+  }
+  for _ in list_range(0, 12) {
+    const _ = receive<I64>(ready)
+  }
+  for i in list_range(0, 12) {
+    send<I64>(tick, i)
+  }
+  send<I64>(go, 1)
+  for i in list_range(0, 12) {
+    select {
+      send<I64>(tick, i) => {}
+      otherwise => {}
+    }
+  }
+  var sum = 0
+  for w in ts {
+    sum = sum + wait<I64>(w)
+  }
+  print(text_of_int(sum + wait<I64>(t)))
+}
+",
+        30,
+        |out, _| out == "65\n",
+    );
+}
+
+#[test]
+fn a_short_after_against_a_busy_channel_loses_no_value_and_leaves_no_timer() {
+    let _s = serial();
+    under_load(
+        "function feed(c: Channel<I64>, n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    send<I64>(c, i)
+    i = i + 1
+  }
+  close<I64>(c)
+  return n
+}
+
+function take(c: Channel<I64>) -> I64
+effects { clock }
+{
+  var sum = 0
+  var going = true
+  while going {
+    select {
+      receive<I64>(c) as v => {
+        match v {
+          Some(x) => {
+            sum = sum + x
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+      after 1 => {}
+    }
+  }
+  return sum
+}
+
+function main() -> Unit
+effects { io, clock }
+{
+  const c = channel<I64>(2)
+  const f = spawn feed(c, 3000)
+  var ts: List<Task<I64>> = []
+  for _ in list_range(0, 4) {
+    ts = list_push<Task<I64>>(ts, spawn take(c))
+  }
+  var sum = 0
+  for t in ts {
+    sum = sum + wait<I64>(t)
+  }
+  print(text_of_int(sum) + \" \" + text_of_int(wait<I64>(f)))
+}
+",
+        10,
+        |out, _| out == "4498500 3000\n",
+    );
+}
+
+#[test]
+fn receive_and_send_arms_on_the_same_channel_in_one_select_keep_the_count_of_its_values() {
+    let _s = serial();
+    under_load(
+        "function both(c: Channel<I64>, n: I64) -> I64 {
+  var k = 0
+  var net = 0
+  while k < n {
+    select {
+      receive<I64>(c) as _ => {
+        net = net - 1
+      }
+      send<I64>(c, k) => {
+        net = net + 1
+      }
+    }
+    k = k + 1
+  }
+  return net
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(4)
+  var ts: List<Task<I64>> = []
+  for _ in list_range(0, 8) {
+    ts = list_push<Task<I64>>(ts, spawn both(c, 2000))
+  }
+  var net = 0
+  for t in ts {
+    net = net + wait<I64>(t)
+  }
+  close<I64>(c)
+  var left = 0
+  var going = true
+  while going {
+    match receive<I64>(c) {
+      Some(_) => {
+        left = left + 1
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  print(text_of_int(net - left))
+}
+",
+        20,
+        |out, _| out == "0\n",
+    );
+}
+
+#[test]
+fn a_stop_while_the_carrier_of_a_task_a_select_waits_for_is_queued_leaves_nothing() {
+    let _s = serial();
+    // On one thread: `watch` runs first, spawns `t`, and waits for it in a select, so
+    // the job of `t` goes to the end of the queue in a carrier, behind `hog`, which
+    // counts to the step limit.
+    let src = program(
+        "function spin() -> I64 {
+  var i = 0
+  while i >= 0 {
+    i = i + 1
+  }
+  return i
+}
+
+function watch(never: Channel<I64>) -> I64 {
+  const t = spawn spin()
+  return select {
+    receive<I64>(never) as _ => 0
+    wait<I64>(t) as r => r
+  }
+}
+
+function main() -> Unit {
+  const never = channel<I64>(1)
+  const w = spawn watch(never)
+  const hog = spawn spin()
+  const _ = receive<I64>(never)
+  const _ = wait<I64>(w) + wait<I64>(hog)
+}
+",
+    );
+    let ws = workspace(&[("t.rift", &src)]);
+    let main = vm::find_entry(&ws, None).unwrap();
+    for mode in MODES {
+        for tasks in [1, 8] {
+            let run = || {
+                let (o, _) = common::bounded("a run that stops at the step limit", || {
+                    run_entry_tasks(&ws, main, Vec::new(), mode, Some(20_000), tasks)
+                });
+                assert!(by_step_limit(&o), "{mode:?} on {tasks}: {:?}", o.result);
+                assert_eq!(rift::tasks::select_arms_linked(), 0, "{mode:?} on {tasks}");
+            };
+            let before = common::threads(Some("rift-task"));
+            no_growth(run, &format!("{mode:?} on {tasks} with a carrier queued"));
+            no_thread_left(before, "a stop while a carrier is queued");
+            every_stack_unmapped("a stop while a carrier is queued");
+        }
+    }
+}
+
+#[test]
+fn a_law_with_a_select_runs_and_is_never_proved_by_what_the_select_gave() {
+    let _s = serial();
+    // The checker takes a `select` in a law as in a function: the law runs on its
+    // inputs, and the engine knows nothing of what an arm received, so the verdict is
+    // `tried`.
+    let src = "module t
+
+law a_select_takes_the_value_sent(x: I64)
+{
+  const c = channel<I64>(1)
+  send<I64>(c, x)
+  const got = select {
+    receive<I64>(c) as v => v
+    otherwise => None
+  }
+  return got == Some(x)
+}
+
+law a_bool_from_a_select_is_not_read_again(x: I64)
+{
+  const c = channel<I64>(1)
+  const empty = select {
+    receive<I64>(c) as _ => false
+    otherwise => true
+  }
+  if empty {
+    return true
+  }
+  return x != x
+}
+
+law a_return_in_an_arm_is_a_return_of_the_law(x: I64)
+{
+  const c = channel<I64>(1)
+  select {
+    receive<I64>(c) as _ => {
+      return false
+    }
+    otherwise => {}
+  }
+  return x == x
+}
+";
+    let dir = common::TestDir::with_files("select-in-a-law", &[("t.rift", src)]);
+    let out = common::bounded("rift check", || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_rift"))
+            .args(["check", "--json"])
+            .arg(&dir)
+            .output()
+            .unwrap()
+    });
+    let text = String::from_utf8(out.stdout).unwrap();
+    let j = json::parse(text.trim()).unwrap();
+    assert!(out.status.success(), "{text}");
+    assert_eq!(field(&j, "errors"), "0", "{text}");
+    let laws = j.get("laws").expect("the laws ran");
+    assert_eq!(
+        (field(laws, "run"), field(laws, "failed")),
+        ("3".to_string(), "0".to_string()),
+        "{text}"
+    );
+    let Some(Json::Array(verdicts)) = j.get("law_verdicts") else {
+        panic!("no verdicts: {text}");
+    };
+    assert_eq!(verdicts.len(), 3, "{text}");
+    for v in verdicts {
+        assert_eq!(field(v, "verdict"), "tried", "{text}");
+        assert_eq!(field(v, "run"), "passed", "{text}");
+    }
 }

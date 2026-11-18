@@ -2990,10 +2990,10 @@ fn run_queued_alone(
         && !run.switched()
         && let Some(task) = here.next_queued()
     {
-        let Some(job) = here.take_job(&task) else {
+        let Some(mut job) = here.take_job(&task) else {
             continue;
         };
-        let task = run.finishes(task);
+        let task = job.finishes(task);
         match run_job(ws, native, here, job) {
             Ran::Done(v) => here.finished(&task, Outcome::Done(v)),
             Ran::Failed(trap) => here.finished(&task, Outcome::Failed(Box::new(trap))),
@@ -3163,11 +3163,11 @@ fn abort_on_panic() -> impl Drop {
 /// with `None`. When the run is over, keeps the error for the run if this task made it
 /// stop (`Run::set_trap`); a panic is kept for the run's caller.
 fn run_queued(ws: &Workspace, native: Native, run: &Run, task: Task, leave: Option<Leave>) {
-    let Some(job) = task.take_job() else {
+    let Some(mut job) = task.take_job() else {
         return;
     };
     // The job of a carrier finishes the task it was spawned as (`Run::carry`).
-    let task = run.finishes(task);
+    let task = job.finishes(task);
     let mut here = run.job_here();
     here.on_stack_run(leave);
     let token = here.token();
