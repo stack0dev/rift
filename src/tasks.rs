@@ -4734,6 +4734,20 @@ fn select_waits(arms: &[SelectArm<'_>]) -> Waits {
     Waits::Select(SelectArms::of(arms.iter().map(SelectArm::waits)))
 }
 
+/// Whether arm `arm` of `arms` has the operation and the channel of an arm before it: it
+/// is never taken then (`Here::poll`).
+fn repeats(arms: &[SelectArm<'_>], arm: usize) -> bool {
+    let of = |a: &SelectArm<'_>| match a {
+        SelectArm::Receive(c) => Some((Kind::Receive, c.as_ptr())),
+        SelectArm::Send(c, _) => Some((Kind::Send, c.as_ptr())),
+        SelectArm::Wait(_) => None,
+    };
+    let Some(this) = of(&arms[arm]) else {
+        return false;
+    };
+    arms[..arm].iter().any(|a| of(a) == Some(this))
+}
+
 /// `select` (plan 095, `Effects::select`; the comment of `Selecting` has the wait).
 impl Here<'_, '_> {
     /// In a run that records or replays: how this `select` goes on (`Host::select_turn`).
@@ -4990,14 +5004,25 @@ impl Here<'_, '_> {
     /// that gets a value or finds the channel closed, a `send` that finds room or the
     /// channel closed, a `wait` whose task finished. A `send` that does not go on keeps
     /// its value.
+    ///
+    /// An arm with the operation and the channel of an earlier arm is not tried
+    /// (`repeats`): the arms are tried one after another, and another thread could let
+    /// the operation go on between the two, so the later arm would be taken though the
+    /// earlier one is first. A trace names the channel and not the arm, and a replay
+    /// takes the first arm with that operation on that channel (`Host::select_turn`).
     fn poll(&mut self, arms: &mut [SelectArm<'_>]) -> Result<Option<Chosen>, String> {
-        for (arm, a) in arms.iter_mut().enumerate() {
+        for arm in 0..arms.len() {
+            #[cfg(test)]
+            tests::before_arm(arm);
+            if repeats(arms, arm) {
+                continue;
+            }
             let chosen = |received, closed| Chosen {
                 arm,
                 received,
                 closed,
             };
-            match a {
+            match &mut arms[arm] {
                 SelectArm::Receive(c) => match self.attempt(c, Op::Receive, Turn::Any) {
                     Tried::Done(v) => return Ok(Some(chosen(v, false))),
                     Tried::Failed(message) => return Err(message),
@@ -5913,6 +5938,81 @@ mod tests {
         assert!(left.take_job().is_some());
         assert_eq!(run.take_cause().0, Some(7));
         drop(root);
+    }
+
+    thread_local! {
+        /// What a test does on this thread before `Here::poll` tries each arm, with the
+        /// arm's number: what another thread could do between two arms.
+        static BEFORE_ARM: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_arm(arm: usize) {
+        let hook = BEFORE_ARM.with(|h| h.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(arm);
+            BEFORE_ARM.with(|h| *h.borrow_mut() = Some(hook));
+        }
+    }
+
+    #[test]
+    fn an_arm_with_the_channel_and_the_operation_of_an_earlier_arm_is_never_taken() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 2);
+        let home = StackRun::home();
+        let mut here = run.root();
+        here.on_stack_run(Some(home.leave()));
+        // Two `receive` arms on one channel, which gets a value after the first arm
+        // was tried and before the second is.
+        let c = channel_of(1, 1);
+        let mut arms = vec![
+            SelectArm::Receive(crate::vm::as_channel(&c)),
+            SelectArm::Receive(crate::vm::as_channel(&c)),
+        ];
+        let sent = c.clone();
+        BEFORE_ARM.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |arm| {
+                if arm == 1 {
+                    assert!(matches!(send(&sent, 5).0, Attempt::Done(_)));
+                }
+            }))
+        });
+        let first = here.poll(&mut arms).unwrap();
+        BEFORE_ARM.with(|h| *h.borrow_mut() = None);
+        assert!(first.is_none(), "the second arm took the value");
+        let again = here.poll(&mut arms).unwrap().expect("the value is there");
+        assert_eq!((again.arm, again.received), (0, Some(Value::Int(5))));
+        drop(arms);
+        // Two `send` arms with different values on a full channel, which gets room
+        // between the two arms.
+        let d = channel_of(2, 1);
+        assert!(matches!(send(&d, 0).0, Attempt::Done(_)));
+        let mut arms = vec![
+            SelectArm::Send(crate::vm::as_channel(&d), Some(Value::Int(1))),
+            SelectArm::Send(crate::vm::as_channel(&d), Some(Value::Int(2))),
+        ];
+        let taken = d.clone();
+        BEFORE_ARM.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |arm| {
+                if arm == 1 {
+                    let (got, _) =
+                        crate::vm::as_channel(&taken).attempt(Op::Receive, Turn::Any, false);
+                    assert!(matches!(got, Attempt::Done(_)));
+                }
+            }))
+        });
+        let first = here.poll(&mut arms).unwrap();
+        BEFORE_ARM.with(|h| *h.borrow_mut() = None);
+        assert!(first.is_none(), "the second arm sent its value");
+        let again = here.poll(&mut arms).unwrap().expect("there is room");
+        assert_eq!(again.arm, 0);
+        let (got, _) = crate::vm::as_channel(&d).attempt(Op::Receive, Turn::Any, false);
+        let Attempt::Done(done) = got else {
+            panic!("the channel has the value of the first arm");
+        };
+        assert_eq!(done.received, Some(Value::Int(1)));
+        drop(arms);
+        drop(here);
     }
 
     /// The tests of a `select` that waits read `ARMS_LINKED`, which the whole process

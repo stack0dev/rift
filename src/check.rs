@@ -3823,7 +3823,8 @@ impl<'a> BodyCk<'a> {
     /// must be `receive`, `send`, or `wait` of the prelude (`SEL001`); the time of an
     /// `after`, an `I64`, which needs the `clock` effect; at most one `after` or
     /// `otherwise` (`SEL002`); `as` only where the arm has a result (`SEL003`); and at
-    /// least one arm (`SEL004`). Returns, for each arm, the type its `as` name gets: the
+    /// least one arm (`SEL004`); and no `receive` or `send` on a channel name that an
+    /// earlier arm has with the same operation (`SEL005`). Returns, for each arm, the type its `as` name gets: the
     /// `Option` of a `receive`, the result of the task of a `wait`, and `None` for an arm
     /// with no result.
     fn select_heads<B>(&mut self, s: &'a Select<B>) -> Vec<Option<Ty>> {
@@ -3836,6 +3837,8 @@ impl<'a> BodyCk<'a> {
         }
         let mut results = Vec::with_capacity(s.arms.len());
         let mut last: Option<&'static str> = None;
+        // The operation and the channel's name of each arm so far, for `SEL005`.
+        let mut on_names: Vec<(&'static str, &'a str)> = Vec::new();
         for arm in &s.arms {
             let (result, word) = match arm.on {
                 SelectOn::Call(call) => (self.select_call(call), None),
@@ -3875,9 +3878,34 @@ impl<'a> BodyCk<'a> {
                     self.err(Diag::error("SEL003", msg, name.span));
                 }
             }
+            if let SelectOn::Call(call) = arm.on
+                && let Some(on) = self.select_channel_name(call)
+            {
+                if on_names.contains(&on) {
+                    let msg = format!(
+                        "an earlier arm is a `{}` on `{}`: this arm is never taken, because the first arm that can go on is",
+                        on.0, on.1
+                    );
+                    self.err(Diag::error("SEL005", msg, arm.span));
+                }
+                on_names.push(on);
+            }
             results.push(result);
         }
         results
+    }
+
+    /// For an arm of a `select` that is a `receive` or a `send` whose channel is written
+    /// as a name: the operation and the name.
+    fn select_channel_name(&self, call: ExprId) -> Option<(&'static str, &'a str)> {
+        let op = self.select_op(call).filter(|op| *op != "wait")?;
+        let ExprKind::Call { args, .. } = &self.ex(call).kind else {
+            return None;
+        };
+        match &self.ex(*args.first()?).kind {
+            ExprKind::Name(n) => Some((op, &*n.text)),
+            _ => None,
+        }
     }
 
     /// Which of `receive`, `send`, and `wait` of the prelude the call `call` of an arm of

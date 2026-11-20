@@ -3160,3 +3160,128 @@ effects { io, clock }
     assert_ne!(apart, src);
     assert_eq!(rift::format::format_file(&apart), src);
 }
+
+/// Two arms with the same operation on one channel, which has two names so that the
+/// checker does not see it (`SEL005`), against feeders on other threads: `main` prints
+/// which arm took each value.
+const TWO_ARMS_ONE_CHANNEL: &str = "function feed(c: Channel<I64>, n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    send<I64>(c, i)
+    i = i + 1
+  }
+  return n
+}
+
+function drain(c: Channel<I64>, n: I64) -> I64 {
+  var sum = 0
+  var i = 0
+  while i < n {
+    match receive<I64>(c) {
+      Some(v) => {
+        sum = sum + v
+      }
+      None => {}
+    }
+    i = i + 1
+  }
+  return sum
+}
+
+function main() -> Unit
+effects { io }
+{
+  const c = channel<I64>(1)
+  const out = channel<I64>(1)
+  const c2 = c
+  const out2 = out
+  const f = spawn feed(c, 300)
+  const d = spawn drain(out, 300)
+  var line = \"\"
+  var got = 0
+  while got < 300 {
+    select {
+      receive<I64>(c) as _ => {
+        line = line + \"a\"
+        got = got + 1
+      }
+      receive<I64>(c2) as _ => {
+        line = line + \"B\"
+        got = got + 1
+      }
+    }
+  }
+  var sent = 0
+  while sent < 300 {
+    select {
+      send<I64>(out, 1) => {
+        line = line + \"c\"
+        sent = sent + 1
+      }
+      send<I64>(out2, 1000) => {
+        line = line + \"D\"
+        sent = sent + 1
+      }
+    }
+  }
+  print(line)
+  print(text_of_int(wait<I64>(f) + wait<I64>(d)))
+}
+";
+
+#[test]
+fn of_two_arms_with_one_operation_on_one_channel_the_first_is_the_one_taken_and_replayed() {
+    let _s = serial();
+    let ws = workspace(&[("t.rift", &program(TWO_ARMS_ONE_CHANNEL))]);
+    let want = format!("{}{}\n600\n", "a".repeat(300), "c".repeat(300));
+    for mode in MODES {
+        for round in 0..15 {
+            let (out, error, trace, _) = common::bounded("a recording", || record(&ws, mode, 8));
+            assert_eq!(error, None, "{mode:?}, round {round}: {out}");
+            for tasks in [1, 8] {
+                let got = common::bounded("a replay", || replay_on(&ws, mode, tasks, &trace));
+                assert_eq!(
+                    got,
+                    Ok((out.clone(), None)),
+                    "{mode:?}, round {round}, replayed on {tasks}"
+                );
+            }
+            assert_eq!(out, want, "{mode:?}, round {round}");
+        }
+    }
+}
+
+#[test]
+fn a_second_arm_with_the_operation_and_the_channel_name_of_an_earlier_arm_is_refused() {
+    let _s = serial();
+    let with = |arms: &str| {
+        program(&format!(
+            "function main() -> Unit {{
+  const c = channel<I64>(1)
+  const d = channel<I64>(1)
+  select {{
+{arms}
+  }}
+}}
+"
+        ))
+    };
+    let twice = with("    receive<I64>(c) as _ => {}\n    receive<I64>(c) as _ => {}");
+    let found = common::diags(&twice);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, "SEL005");
+    assert_eq!(
+        found[0].message,
+        "an earlier arm is a `receive` on `c`: this arm is never taken, because the first arm that can go on is"
+    );
+    let sends = with(
+        "    send<I64>(c, 1) => {}\n    receive<I64>(d) as _ => {}\n    send<I64>(c, 2) => {}",
+    );
+    assert_eq!(common::codes(&sends), ["SEL005"]);
+    // Another operation on the channel, or the operation on another channel, is an arm
+    // of its own.
+    let apart = with(
+        "    send<I64>(c, 1) => {}\n    receive<I64>(c) as _ => {}\n    receive<I64>(d) as _ => {}\n    send<I64>(d, 1) => {}",
+    );
+    assert_eq!(common::codes(&apart), [] as [&str; 0]);
+}

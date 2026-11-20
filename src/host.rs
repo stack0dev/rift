@@ -1574,7 +1574,8 @@ impl<W: Write + Send> Host for ReplayHost<W> {
         let e = &self.entries[at];
         let turn = match &e.channel {
             // The first arm with the recorded operation on the recorded channel: when
-            // two arms have it, the first is the one a run takes.
+            // two arms have it, a run never takes the later one (`tasks::Here::poll`
+            // does not try it).
             Some((id, n)) => Kind::parse(&e.effect).and_then(|kind| {
                 let arm = arms
                     .iter()
