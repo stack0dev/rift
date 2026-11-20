@@ -572,6 +572,36 @@ pub(super) struct Generated {
     pub sites: Vec<Site>,
     pub positions: Vec<Box<[u16]>>,
     pub values: Vec<Value>,
+    /// The items `RIFT_DUMP_CODE` names (`dump_name`): each one's name, the word where
+    /// it starts, and the word after its last. Empty when the variable is not set.
+    pub dumped: Vec<(Box<str>, usize, usize)>,
+}
+
+/// The function whose machine code `RIFT_DUMP_CODE=module.function` asks for, read
+/// once: a switch for developers, who read the code with `otool` (`AGENTS.md`). It
+/// changes no generated code.
+fn dump_name() -> Option<&'static str> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| std::env::var("RIFT_DUMP_CODE").ok().filter(|n| !n.is_empty()))
+        .as_deref()
+}
+
+/// Writes the code of each item of `g.dumped` to the standard error as assembler
+/// source: a comment with the item's name, its number of words, and its address in the
+/// batch mapped at `base`, then one `.inst` for each word. A call of a function of an
+/// earlier batch is printed as generated, a `bl` to a veneer at the end of the batch,
+/// though the mapped code may hold a direct `bl` there (`ExecMem::linked`).
+pub(super) fn write_dump(g: &Generated, base: u64) {
+    use std::fmt::Write;
+    for (name, start, end) in &g.dumped {
+        let mut text = String::new();
+        let at = base + 4 * *start as u64;
+        let _ = writeln!(text, "// {name}: {} words at {at:#x}", end - start);
+        for w in &g.words[*start..*end] {
+            let _ = writeln!(text, "  .inst {w:#010x}");
+        }
+        eprint!("{text}");
+    }
 }
 
 /// The words of batch `batch`: the entry stub, then each unit's items and the value
@@ -630,6 +660,8 @@ pub(super) fn generate(
     };
     let mut values = Vec::new();
     let mut out = Vec::with_capacity(units.len());
+    let dump = dump_name();
+    let mut dumped = Vec::new();
     for u in units {
         let begin = a.position();
         let mut starts = HashMap::with_capacity(u.items.len());
@@ -657,6 +689,10 @@ pub(super) fn generate(
             g.value_base = value_base;
             g.audit = audit;
             g.emit();
+            if dump == Some(&*p.item.func.name) {
+                let start = starts[&p.item.key];
+                dumped.push((p.item.func.name.clone(), start, a.position()));
+            }
         }
         let mut entries = HashMap::with_capacity(u.lambda_targets.len());
         for &(key, captures) in &u.lambda_targets {
@@ -686,6 +722,7 @@ pub(super) fn generate(
         sites: tables.sites,
         positions: tables.positions,
         values,
+        dumped,
     })
 }
 

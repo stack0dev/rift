@@ -608,6 +608,9 @@ impl CodeStore {
             }
             return;
         };
+        if !g.dumped.is_empty() {
+            typed::write_dump(&g, mem.address(0) as u64);
+        }
         let calls_into: Vec<Arc<Batch>> = {
             let mut ids: Vec<BatchId> = Vec::new();
             for &i in &good_at {

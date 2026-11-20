@@ -21,6 +21,17 @@ Rift is a programming language for AI agents. It has a checker, a bytecode inter
 
 The script skips the fault-injection tests and Miri with a message when the platform or the tools are missing.
 
+## Read the machine code of a function
+
+`RIFT_DUMP_CODE=module.function` makes a run in the `typed` mode write the machine code of that function, and of each function value written in it, to the standard error as assembler source: a comment with the name, the number of words, and the address, then one `.inst` line for each word (`typed::write_dump`). The variable is read once, adds no instruction to any generated code, and prints when the function's batch is generated, so a function that never runs prints nothing. To read it:
+
+```
+RIFT_DUMP_CODE=loop.main target/release/rift run bench/lang/rift/loop.rift 2> code.s
+cc -c code.s -o code.o && otool -tv code.o
+```
+
+A branch out of the function (a call of a function of the same batch, the step trampoline) shows as an address outside the listing, and a call of a function of an earlier batch shows as generated, a `bl` to a veneer at the end of the batch.
+
 ## Rules
 
 - One dependency: `libc`. Do not add a crate. The hand-written JSON (`src/json.rs`), write-ahead log (`src/wal.rs`), and MCP server (`src/mcp.rs`) exist because of this rule.
