@@ -236,17 +236,19 @@ impl Waiters {
         head
     }
 
-    /// Whether `node` is in the list.
-    fn contains(&self, node: *mut WaitNode) -> bool {
+    /// The node of the list at address `addr`, or null: the pointer the list holds,
+    /// which may be read, for a caller that has only the address (a timer's,
+    /// `ChannelData::expired`). An address is compared and never made into a pointer.
+    fn find(&self, addr: usize) -> *mut WaitNode {
         let mut at = self.head;
         while !at.is_null() {
-            if at == node {
-                return true;
+            if at.addr() == addr {
+                return at;
             }
             // SAFETY: `at` is a node of this list, which the caller's lock guards.
             at = unsafe { WaitNode::next(at) };
         }
-        false
+        std::ptr::null_mut()
     }
 
     /// Unlinks `node` if it is in the list.
@@ -263,11 +265,11 @@ impl Waiters {
                     // SAFETY: as above, for `prev`.
                     unsafe { WaitNode::set_next(prev, next) };
                 }
-                if self.tail == node {
+                if self.tail == at {
                     self.tail = prev;
                 }
-                // SAFETY: as above.
-                unsafe { WaitNode::set_next(node, std::ptr::null_mut()) };
+                // SAFETY: as above. Through the list's own pointer, not the caller's.
+                unsafe { WaitNode::set_next(at, std::ptr::null_mut()) };
                 return true;
             }
             prev = at;
@@ -627,25 +629,26 @@ impl Channel {
 
 impl crate::poller::Expires for ChannelData {
     /// The time of a `receive_within` ended, whose task's stack run has the node at
-    /// address `node` and belongs to the run at address `run`: when the node is in the
-    /// list of receivers, it is taken out and its task woken as timed out. When it is
-    /// not, a send or a close took it out first, or it was never linked, and this does
-    /// nothing; the address is only compared then, never read. A node that is in the
+    /// address `node`: when the node is in the list of receivers, it is taken out and
+    /// its task woken as timed out. When it is not, a send or a close took it out first,
+    /// or it was never linked, and this does nothing. The address is only compared, and
+    /// what is read is the node the list holds (`Waiters::find`): a pointer made from
+    /// the address would be one to memory that may be freed. A node that is in the
     /// list may wait there for something else by now, when the poller took this timer
     /// out as the task went on: it is taken out only when it waits with this timer
     /// (`tasks::waits_with`), which the node of an arm of a `select` never does: the
     /// stack run of the timer may be gone, and an arm's node at its address. The comment
     /// of `tasks::Here::receive_within` has the states.
-    fn expired(&self, timer: crate::poller::TimerId, node: usize, run: u64) {
+    fn expired(&self, timer: crate::poller::TimerId, node: usize, _: u64) {
         let mut s = self.state.lock();
-        let node = node as *mut WaitNode;
+        let node = s.receivers.find(node);
         // SAFETY: this thread holds the channel's lock and found the node in the list,
         // so its stack run is parked here, or it is the node of an arm that waits here.
-        if s.receivers.contains(node) && unsafe { crate::tasks::waits_with(node, timer) } {
+        if !node.is_null() && unsafe { crate::tasks::waits_with(node, timer) } {
             s.receivers.remove(node);
             // SAFETY: this thread holds the channel's lock and took the node out of the
             // list, so its stack run is parked and its run lives.
-            unsafe { crate::tasks::wake_timed_out(node, run as usize) };
+            unsafe { crate::tasks::wake_timed_out(node) };
         }
     }
 }

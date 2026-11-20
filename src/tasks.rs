@@ -681,6 +681,11 @@ pub struct StackRun {
     /// the lock it is parked under (`waits_with`). Kept here and not in `Wait`, so a wait
     /// without a time limit writes and reads what it did before there were timers.
     timer: Option<TimerId>,
+    /// The run of the task, while it waits in a `receive_within` with `timer`: set and
+    /// cleared with it (`Leave::set_timed`), for the thread that wakes the stack run when
+    /// the time ends (`wake_timed_out`), which has no other pointer to the run. Null
+    /// otherwise.
+    timed_run: *const Run<'static>,
     /// Its index in `Pool::live`, from its start until it finishes.
     live_at: Option<usize>,
     /// The thread of the pool that runs it, or ran it last (`Run::resume`): the queue
@@ -1339,18 +1344,19 @@ pub(crate) unsafe fn waits_with(node: *mut WaitNode, timer: TimerId) -> bool {
 ///
 /// # Safety
 ///
-/// The caller holds the lock of the channel the stack run was parked in and took `node`
-/// out of the channel's list under it; `run` is the address of the stack run's run, which
-/// lives: its task waits, and takes the channel's lock before it goes on
+/// The caller holds the lock of the channel the stack run was parked in and took `node`,
+/// the pointer the list held, out of the channel's list under it, and the stack run
+/// waits with a timer (`waits_with`), so `StackRun::timed_run` is its run, which lives:
+/// its task waits, and takes the channel's lock before it goes on
 /// (`Here::receive_within`), as for a task parked in a socket (`net::Socket::park`).
-pub(crate) unsafe fn wake_timed_out(node: *mut WaitNode, run: usize) {
+pub(crate) unsafe fn wake_timed_out(node: *mut WaitNode) {
     let stack_run = node.cast::<StackRun>();
     // SAFETY: as the caller guarantees: this thread holds the stack run, whose node is
     // its first field, and its run lives.
     unsafe {
         (*stack_run).timed_out = true;
         let at = (*stack_run).thread;
-        let run = &*(run as *const Run<'static>);
+        let run = &*(*stack_run).timed_run;
         run.deliver_socket(at, RunPtr(NonNull::new_unchecked(stack_run)));
     }
 }
@@ -1403,6 +1409,7 @@ impl StackRun {
             waits: None,
             timed_out: false,
             timer: None,
+            timed_run: std::ptr::null(),
             live_at: None,
             thread: 0,
             handoff: None,
@@ -1437,6 +1444,7 @@ impl StackRun {
             waits: None,
             timed_out: false,
             timer: None,
+            timed_run: std::ptr::null(),
             live_at: None,
             thread: 0,
             handoff: None,
@@ -1516,6 +1524,20 @@ impl Leave {
     fn set_timer(self, timer: Option<TimerId>) {
         // SAFETY: the task that runs on the stack run holds it.
         unsafe { (*self.0.as_ptr()).timer = timer };
+    }
+
+    /// `set_timer` for a `receive_within` of a task of `run`, with the run the thread of
+    /// the timer delivers the stack run to (`StackRun::timed_run`); `None` clears both.
+    fn set_timed(self, timed: Option<(TimerId, &Run<'_>)>) {
+        let (timer, run) = match timed {
+            Some((timer, run)) => (Some(timer), std::ptr::from_ref(run).cast()),
+            None => (None, std::ptr::null()),
+        };
+        // SAFETY: the task that runs on the stack run holds it.
+        unsafe {
+            (*self.0.as_ptr()).timer = timer;
+            (*self.0.as_ptr()).timed_run = run;
+        }
     }
 
     /// Whether a thread resumed this stack run: false only for a home run that never
@@ -4112,13 +4134,7 @@ impl Here<'_, '_> {
                 break Ok(None);
             }
             self.run.timed_enter();
-            let set = poller::set(
-                deadline,
-                self.run.owner(),
-                c.expires(),
-                node.addr(),
-                self.run.owner() as u64,
-            );
+            let set = poller::set(deadline, self.run.owner(), c.expires(), node.addr(), 0);
             let timer = match set {
                 Ok(timer) => timer,
                 Err(e) => {
@@ -4140,11 +4156,11 @@ impl Here<'_, '_> {
                 kind: Kind::Receive,
                 turn: Turn::Any,
             };
-            leave.set_timer(Some(timer));
+            leave.set_timed(Some((timer, self.run)));
             // SAFETY: this task runs on `leave`, and this frame is on its stack; see the
             // comment in `Leave::suspend` for what is live across the switch.
             let suspended = unsafe { self.suspend(leave, wait) };
-            leave.set_timer(None);
+            leave.set_timed(None);
             if suspended.is_err() {
                 self.run.running.fetch_sub(SOCKET, Ordering::AcqRel);
                 poller::cancel(timer);
@@ -6040,6 +6056,40 @@ mod tests {
     }
 
     #[test]
+    fn the_timer_of_a_receive_within_wakes_its_stack_run_through_the_node_in_the_list() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 2);
+        let home = StackRun::home();
+        let leave = home.leave();
+        let a = channel_of(1, 1);
+        let ca = crate::vm::as_channel(&a);
+        let node: *mut WaitNode = leave.0.as_ptr().cast();
+        let timer = poller::TimerId::for_test(3, 7);
+        let other = poller::TimerId::for_test(3, 8);
+        leave.set_timed(Some((timer, &run)));
+        // As a task that waits in a `receive_within` counts (`SOCKET`).
+        run.running.fetch_add(SOCKET, Ordering::AcqRel);
+        // SAFETY: the node of the home run, in no list, which lives to the end.
+        unsafe { assert!(ca.park(node, Kind::Receive, Turn::Any)) };
+        // The timer has the node's address only. Another timer's end leaves the node.
+        ca.expires().expired(other, node.addr(), 0);
+        assert_eq!(ca.waiters(), 1);
+        assert!(run.queues[0].pop().is_none());
+        // An address that is no node of the list is compared and never read.
+        ca.expires().expired(timer, node.addr() + 8, 0);
+        assert_eq!(ca.waiters(), 1);
+        ca.expires().expired(timer, node.addr(), 0);
+        assert_eq!(ca.waiters(), 0);
+        let woken = run.queues[0].pop().expect("the stack run is on its queue");
+        assert_eq!(woken.0, leave.0);
+        assert_eq!(run.running.load(Ordering::Acquire), 1);
+        assert!(leave.take_timed_out());
+        leave.set_timed(None);
+        // The count of the queue's place, which the thread that resumes it would hold.
+        run.running.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    #[test]
     fn a_late_timer_of_a_receive_within_leaves_the_arm_of_a_select_at_its_address() {
         let _one = lock(&SELECTS);
         let mut host = Quiet;
@@ -6061,8 +6111,7 @@ mod tests {
         let timer = poller::TimerId::for_test(3, 7);
         // SAFETY: the node is in the list of `a`, and nothing changes it meanwhile.
         assert!(!unsafe { waits_with(node, timer) });
-        let run_at = std::ptr::from_ref(&run).addr() as u64;
-        ca.expires().expired(timer, node.addr(), run_at);
+        ca.expires().expired(timer, node.addr(), 0);
         assert_eq!(ca.waiters(), 1, "the arm is still in the list");
         assert!(run.queues[0].pop().is_none(), "nobody was woken");
         assert_eq!(sel.state.load(Ordering::Acquire), ARMED);
