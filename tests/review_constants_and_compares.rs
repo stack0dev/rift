@@ -1,0 +1,286 @@
+//! Constants and comparisons in machine code (plan 099): immediate forms, a constant
+//! built once before a loop, a comparison and its branch as one, the loop test at the
+//! bottom, and fewer moves at the back edge. Each program runs in the `off`, `tir`, and
+//! `typed` modes, and the three runs must print the same output, end the same way with
+//! the same message and frames, and count the same steps.
+
+mod common;
+
+use common::modes::{self, Outcome};
+use rift::store::Workspace;
+use rift::value::Value;
+use rift::vm::Native;
+
+/// Runs `t.name` with `args` in the three modes and checks that the runs agree. On a
+/// platform with machine code, checks that the `typed` run ran it.
+fn agree(ws: &Workspace, name: &str, args: &[Value], max_steps: Option<u64>) -> Outcome {
+    let entry = ws.lookup("t", name).expect("the program defines the entry");
+    let what = format!("t.{name}({args:?}) at {max_steps:?}");
+    let (off, _) = modes::run_entry(ws, entry, args.to_vec(), Native::Off, max_steps);
+    let (tir, _) = modes::run_entry(ws, entry, args.to_vec(), Native::Tir, max_steps);
+    let (typed, stats) = modes::run_entry(ws, entry, args.to_vec(), Native::Typed, max_steps);
+    assert_eq!(off, typed, "`off` and `typed` differ: {what}");
+    assert_eq!(tir, typed, "`tir` and `typed` differ: {what}");
+    if cfg!(all(target_arch = "aarch64", target_os = "macos")) {
+        let ran = stats.machine_entries + stats.owned_machine_entries;
+        assert!(ran > 0, "no machine code ran: {what}");
+    }
+    typed
+}
+
+/// An integer kind, its range as the 64 bits that hold it, and the constants a test
+/// writes for it: around each limit of an immediate (12 bits, and 12 bits shifted by
+/// 12), powers of two, and the kind's own limits. A `U64` is its bit pattern.
+struct IntKind {
+    name: &'static str,
+    min: i128,
+    max: i128,
+    constants: Vec<i128>,
+}
+
+fn int_kinds() -> Vec<IntKind> {
+    // The largest immediate, the smallest shifted one, the first number past each that
+    // fits neither, and the largest shifted one with the first past it.
+    let edges: [i128; 12] = [
+        0,
+        1,
+        2,
+        7,
+        8,
+        4095,
+        4096,
+        4097,
+        8192,
+        4095 << 12,
+        1 << 24,
+        (1 << 24) + 4096,
+    ];
+    let both_signs = |values: &[i128]| -> Vec<i128> {
+        let mut out = values.to_vec();
+        out.extend(values.iter().filter(|&&v| v != 0).map(|v| -v));
+        out
+    };
+    let mut i64s = edges.to_vec();
+    i64s.extend([1 << 30, 1 << 62, i64::MAX as i128]);
+    let mut i32s = edges.to_vec();
+    i32s.extend([1 << 30, i32::MAX as i128]);
+    let mut u32s = edges.to_vec();
+    u32s.extend([1 << 31, u32::MAX as i128 - 4095, u32::MAX as i128]);
+    let mut u64s = edges.to_vec();
+    let top = u64::MAX as i128;
+    // The constants whose negation in 64 bits fits an immediate, and the first that
+    // does not.
+    u64s.extend([1 << 62, 1 << 63, top - 4096, top - 4095, top - 4094, top]);
+    vec![
+        IntKind {
+            name: "I64",
+            min: i64::MIN as i128,
+            max: i64::MAX as i128,
+            constants: both_signs(&i64s),
+        },
+        IntKind {
+            name: "I32",
+            min: i32::MIN as i128,
+            max: i32::MAX as i128,
+            constants: both_signs(&i32s),
+        },
+        IntKind {
+            name: "U8",
+            min: 0,
+            max: 255,
+            constants: vec![0, 1, 2, 7, 8, 16, 128, 254, 255],
+        },
+        IntKind {
+            name: "U32",
+            min: 0,
+            max: u32::MAX as i128,
+            constants: u32s,
+        },
+        IntKind {
+            name: "U64",
+            min: 0,
+            max: top,
+            constants: u64s,
+        },
+    ]
+}
+
+/// The operators a test writes with a constant on one side: the name of the function,
+/// its text with `x` and `C`, and whether it gives a `Bool`.
+const WITH_CONSTANT: [(&str, &str, bool); 19] = [
+    ("add", "x + C", false),
+    ("add_left", "C + x", false),
+    ("sub", "x - C", false),
+    ("sub_left", "C - x", false),
+    ("mul", "x * C", false),
+    ("mul_left", "C * x", false),
+    ("div", "x / C", false),
+    ("rem", "x % C", false),
+    ("lt", "x < C", true),
+    ("le", "x <= C", true),
+    ("gt", "x > C", true),
+    ("ge", "x >= C", true),
+    ("eq", "x == C", true),
+    ("ne", "x != C", true),
+    ("lt_left", "C < x", true),
+    ("le_left", "C <= x", true),
+    ("gt_left", "C > x", true),
+    ("ge_left", "C >= x", true),
+    ("ne_left", "C != x", true),
+];
+
+/// A constant as the program writes it: a negative one in parentheses.
+fn literal(c: i128) -> String {
+    if c < 0 {
+        format!("({c})")
+    } else {
+        c.to_string()
+    }
+}
+
+/// The values of `x` a test passes for constant `c` of `kind`: the kind's limits, the
+/// numbers around zero and around `c`, and the numbers next to where `x + c`, `x - c`,
+/// and `c - x` leave the kind's range.
+fn operands(kind: &IntKind, c: i128) -> Vec<i64> {
+    let (min, max) = (kind.min, kind.max);
+    let mut xs = vec![min, min + 1, max, max - 1, 0, 1, -1, 2, c, c - 1, c + 1, -c];
+    xs.extend([max - c, max - c + 1, min + c, min + c - 1, c - max, c - min]);
+    xs.retain(|x| (min..=max).contains(x));
+    xs.sort_unstable();
+    xs.dedup();
+    // A `U64` above `i64::MAX` is passed as its bit pattern.
+    xs.into_iter().map(|x| x as u64 as i64).collect()
+}
+
+#[test]
+fn every_operator_with_a_constant_agrees_at_the_limits_of_the_immediates() {
+    for kind in int_kinds() {
+        let k = kind.name;
+        let mut src = String::new();
+        for (ci, &c) in kind.constants.iter().enumerate() {
+            for (name, text, is_bool) in WITH_CONSTANT {
+                // The checker rejects a division by the constant zero.
+                if c == 0 && matches!(name, "div" | "rem") {
+                    continue;
+                }
+                let text = text.replace('C', &literal(c));
+                let ret = if is_bool { "Bool" } else { k };
+                src.push_str(&format!(
+                    "function {name}_{ci}(x: {k}) -> {ret} {{\n  return {text}\n}}\n\n"
+                ));
+            }
+        }
+        let ws = modes::workspace(&[("t.rift", &modes::program(&src))]);
+        let mut errors = std::collections::BTreeSet::new();
+        let mut results = 0u64;
+        for (ci, &c) in kind.constants.iter().enumerate() {
+            for (name, _, _) in WITH_CONSTANT {
+                if c == 0 && matches!(name, "div" | "rem") {
+                    continue;
+                }
+                for x in operands(&kind, c) {
+                    let o = agree(&ws, &format!("{name}_{ci}"), &[Value::Int(x)], None);
+                    match &o.result {
+                        Ok(_) => results += 1,
+                        Err(f) => {
+                            assert_eq!(f.frames.len(), 1, "{k} {name} {c} of {x}");
+                            errors.insert(f.message.clone());
+                        }
+                    }
+                }
+            }
+        }
+        // Each kind overflows on `+`, `-`, and `*` with a constant, and gives results.
+        assert!(results > 500, "{k}: {results}");
+        for sym in ["+", "-", "*"] {
+            let msg = format!("integer overflow: the result of `{sym}` does not fit in {k}");
+            assert!(errors.contains(&msg), "{msg}: {errors:#?}");
+        }
+        // Only the smallest signed number divided by -1 has no quotient.
+        let division: Vec<_> = errors.iter().filter(|e| e.contains("`/`")).collect();
+        assert_eq!(division.len(), usize::from(k.starts_with('I')), "{k}");
+    }
+}
+
+#[test]
+fn a_sum_and_a_product_with_a_constant_whose_check_is_proved_agree() {
+    // `requires` bounds `x`, so the overflow sites are proved and the `tir` and `typed`
+    // modes run the instructions without their checks.
+    for kind in int_kinds() {
+        let k = kind.name;
+        let mut src = String::new();
+        let mut names = Vec::new();
+        for (ci, &c) in kind.constants.iter().enumerate() {
+            // The results stay in the kind's range for `x` from 0 to 3, or from 100 to
+            // 103 where `x - c` would go below an unsigned zero.
+            let fits = |v: i128| (kind.min..=kind.max).contains(&v);
+            for (name, text, low) in [
+                ("add", "x + C", 0),
+                ("add_left", "C + x", 0),
+                ("sub", "x - C", 0),
+                ("sub", "x - C", 100),
+                ("mul", "x * C", 0),
+                ("mul_left", "C * x", 0),
+            ] {
+                let (lo, hi) = (low, low + 3);
+                let ends = match name {
+                    "add" | "add_left" => [lo + c, hi + c],
+                    "sub" => [lo - c, hi - c],
+                    _ => [lo * c, hi * c],
+                };
+                if !fits(ends[0]) || !fits(ends[1]) || !fits(hi) {
+                    continue;
+                }
+                let text = text.replace('C', &literal(c));
+                let f = format!("{name}_{ci}_{low}");
+                src.push_str(&format!(
+                    "function {f}(x: {k}) -> {k}\nrequires x >= {lo}\nrequires x <= {hi}\n{{\n  return {text}\n}}\n\n"
+                ));
+                names.push((f, lo));
+            }
+        }
+        let ws = modes::workspace(&[("t.rift", &modes::program(&src))]);
+        assert!(names.len() > 20, "{k}: {}", names.len());
+        for (f, lo) in names {
+            for x in lo..=lo + 3 {
+                let o = agree(&ws, &f, &[Value::Int(x as i64)], None);
+                assert!(o.result.is_ok(), "{k} {f}({x}): {:?}", o.result);
+            }
+            // Outside the bounds the `requires` stops the call in every mode.
+            let o = agree(&ws, &f, &[Value::Int(lo as i64 + 4)], None);
+            assert!(o.result.is_err(), "{k} {f}");
+        }
+    }
+}
+
+#[test]
+fn a_constant_used_as_an_immediate_and_in_a_register_agrees() {
+    // One constant is an immediate of `+` and of `<`, an operand of `*` and `%`, an
+    // argument of a call, and a value returned.
+    let src = modes::program(
+        "function twice(a: I64) -> I64 {
+  return a + a
+}
+
+function mix(x: I64) -> I64 {
+  const k = 4095
+  if x < k {
+    return (x + k) * k % 1000 + twice(k)
+  }
+  if k < x {
+    return k - x
+  }
+  return k
+}
+
+function same(x: I64) -> I64 {
+  return (7 + 7) * x + (5 - 5)
+}
+",
+    );
+    let ws = modes::workspace(&[("t.rift", &src)]);
+    for x in [i64::MIN, -1, 0, 1, 4094, 4095, 4096, i64::MAX] {
+        agree(&ws, "mix", &[Value::Int(x)], None);
+        agree(&ws, "same", &[Value::Int(x)], None);
+    }
+}

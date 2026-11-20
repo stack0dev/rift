@@ -86,7 +86,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Label, SP, X, XZR};
+use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
+use super::consts::{Immediate, Uses, immediate};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Held, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
@@ -582,8 +583,12 @@ pub(super) struct Generated {
 /// changes no generated code.
 fn dump_name() -> Option<&'static str> {
     static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| std::env::var("RIFT_DUMP_CODE").ok().filter(|n| !n.is_empty()))
-        .as_deref()
+    NAME.get_or_init(|| {
+        std::env::var("RIFT_DUMP_CODE")
+            .ok()
+            .filter(|n| !n.is_empty())
+    })
+    .as_deref()
 }
 
 /// Writes the code of each item of `g.dumped` to the standard error as assembler
@@ -1288,8 +1293,16 @@ fn give_up(a: &mut Asm, base: X, at: u32) {
 
 /// Code after the function's blocks, reached rarely.
 enum Cold {
-    /// Calls `rt_stop` for the site, after storing the operands in the context.
-    Stop { site: u64, operands: Vec<Val> },
+    /// Calls `rt_stop` for the site, after storing the operands in the context. An
+    /// operand that is an integer constant is built here, since the code may not have
+    /// written it (`Immediate`). `undo` is for a sum with an immediate that wrote its
+    /// result over its operand before the check failed (`Undo`): the operand is computed
+    /// back first.
+    Stop {
+        site: u64,
+        operands: Vec<Val>,
+        undo: Option<Undo>,
+    },
     /// Calls `rt_stop` for the site, after storing the registers, as they are at the branch
     /// to this code, in the context as the operands.
     StopWords { site: u64, words: [X; 2] },
@@ -1340,6 +1353,17 @@ enum Cold {
         out: u32,
         back: Label,
     },
+}
+
+/// What a failed check of `adds reg, reg, #imm` or `subs reg, reg, #imm` does before it
+/// stops: the opposite instruction, which puts the operand back in `reg`. Both are exact
+/// in 64 bits whatever the flags were.
+#[derive(Clone, Copy, Debug)]
+struct Undo {
+    reg: X,
+    /// Whether the instruction added `imm`.
+    added: bool,
+    imm: Imm12,
 }
 
 /// An argument of a runtime call after the context: the address of the 16-byte slot at
@@ -1441,11 +1465,12 @@ struct FnGen<'g> {
     /// debug build.
     views: Vec<Option<(Val, Part)>>,
     /// The integer constant each value is, by `Val`, when an `Op::Const` defines it: a
-    /// shift by a constant count needs no check.
+    /// shift by a constant count needs no check, and an instruction may take the
+    /// constant as an immediate (`Immediate`).
     ints: Vec<Option<i64>>,
     /// By `Val`, whether the code writes the value: false for a constant whose every use
-    /// is the count of a shift that takes it as an immediate, and for the first shift of
-    /// a rotation (`Rotation`).
+    /// is the count of a shift or another operand that its instruction takes as an
+    /// immediate (`immediate`), and for the first shift of a rotation (`Rotation`).
     written: Vec<bool>,
     /// The rotations, by the `Val` of the second shift of each (see `Rotation`).
     rotations: HashMap<Val, Rotation>,
@@ -1685,53 +1710,17 @@ impl<'g> FnGen<'g> {
         // Every function a call or a `FuncRef` names has code in the batch or before it.
         let calls_known = (f.callees.iter()).all(|c| link.knows(c.symbol));
         let mut views = vec![None; f.kinds.len()];
-        let mut ints = vec![None; f.kinds.len()];
         for i in f.blocks.iter().flat_map(|b| &b.insts) {
-            match (&i.op, i.dst) {
-                (Op::Borrow { holder, part }, Some(d)) => {
-                    views[d.0 as usize] = Some((*holder, *part));
-                }
-                (Op::Const(Const::Int(n)), Some(d)) => ints[d.0 as usize] = Some(*n),
-                _ => {}
+            if let (Op::Borrow { holder, part }, Some(d)) = (&i.op, i.dst) {
+                views[d.0 as usize] = Some((*holder, *part));
             }
         }
-        // How many times each value is used, and whether some use needs it in its place:
-        // any use but the count of a shift by a constant in range.
-        let mut uses = vec![0u32; f.kinds.len()];
-        let mut needed = vec![false; f.kinds.len()];
-        for b in &f.blocks {
-            for i in &b.insts {
-                let count = match i.op {
-                    Op::IntBit {
-                        kind,
-                        op: BitOp::Shl | BitOp::Shr,
-                        b,
-                        ..
-                    } if ints[b.0 as usize]
-                        .is_some_and(|n| (0..kind.bits() as i64).contains(&n)) =>
-                    {
-                        Some(b)
-                    }
-                    _ => None,
-                };
-                let mut counted = false;
-                i.op.each_operand(|v, _| {
-                    uses[v.0 as usize] += 1;
-                    // The count is the second operand; the same value as the first is a
-                    // use that needs it.
-                    if Some(v) == count && !counted {
-                        counted = true;
-                    } else {
-                        needed[v.0 as usize] = true;
-                    }
-                });
-            }
-            b.end.each_operand(|v, _| {
-                uses[v.0 as usize] += 1;
-                needed[v.0 as usize] = true;
-            });
-        }
-        let (rotations, rotated, skipped) = rotations(f, &uses, &ints);
+        let Uses {
+            ints,
+            count,
+            needed,
+        } = Uses::of(f);
+        let (rotations, rotated, skipped) = rotations(f, &count, &ints);
         let mut written: Vec<bool> = (0..f.kinds.len())
             .map(|v| ints[v].is_none() || needed[v])
             .collect();
@@ -2120,9 +2109,27 @@ impl<'g> FnGen<'g> {
         operands: Vec<Val>,
         flagged: u16,
     ) -> Label {
+        self.stop_undoing(span, kind, operands, flagged, None)
+    }
+
+    /// `stop_flagged` for a check that fails after its instruction wrote its result over
+    /// an operand: the stop computes the operand back first (`Undo`).
+    fn stop_undoing(
+        &mut self,
+        span: crate::span::Span,
+        kind: SiteKind,
+        operands: Vec<Val>,
+        flagged: u16,
+        undo: Option<Undo>,
+    ) -> Label {
         let site = self.site_flagged(span, kind, flagged);
         let l = self.a.label();
-        self.cold.push((l, Cold::Stop { site, operands }));
+        let stop = Cold::Stop {
+            site,
+            operands,
+            undo,
+        };
+        self.cold.push((l, stop));
         l
     }
 
@@ -2273,9 +2280,26 @@ impl<'g> FnGen<'g> {
 
     fn cold(&mut self, cold: Cold) {
         match cold {
-            Cold::Stop { site, operands } => {
+            Cold::Stop {
+                site,
+                operands,
+                undo,
+            } => {
+                if let Some(Undo { reg, added, imm }) = undo {
+                    if added {
+                        self.a.subs_imm12(reg, reg, imm);
+                    } else {
+                        self.a.adds_imm12(reg, reg, imm);
+                    }
+                }
                 for (i, v) in operands.into_iter().enumerate() {
-                    let r = self.read_x(v, T0);
+                    let r = match self.ints[v.0 as usize] {
+                        Some(n) => {
+                            self.a.mov_imm(T0, n as u64);
+                            T0
+                        }
+                        None => self.read_x(v, T0),
+                    };
                     self.a.str_x(r, CONTEXT, OPERANDS + i as u32);
                 }
                 self.call_runtime(typed_rt::stop_address(), site);
@@ -2544,6 +2568,12 @@ impl<'g> FnGen<'g> {
                 proved,
             } => {
                 let skip = self.left_out(*proved);
+                if let Some(imm) = immediate(&self.ints, &inst.op) {
+                    let checked = !skip.all(*kind, *op);
+                    let stop = (span, flagged, [*a, *b]);
+                    self.arith_immediate(*kind, *op, out(), imm, checked, stop);
+                    return;
+                }
                 if skip.all(*kind, *op) {
                     self.int_arith_proved(*kind, *op, out(), *a, *b);
                     return;
@@ -4291,18 +4321,176 @@ impl<'g> FnGen<'g> {
                 self.a.movz(r, vm::holds(rel, 0, 0) as u16, 0);
             }
             Kind::Int(_) | Kind::Bool => {
-                let x = self.read_x(a, T0);
-                let y = self.read_x(b, T1);
-                self.a.cmp(x, y);
-                let cond = match kind {
-                    Kind::Int(IntKind::U8 | IntKind::U32 | IntKind::U64) => uint_cond(rel),
-                    _ => int_cond(rel),
-                };
+                let cond = self.int_flags(kind, rel, a, b);
                 self.a.cset(r, cond);
             }
             Kind::Value => unreachable!("`fits` refuses an owned value"),
         }
         self.write_x(v, r);
+    }
+
+    /// Sets the flags by comparing integers or `Bool`s `a` and `b` of `kind`, with the
+    /// constant as an immediate when it fits one (`Immediate::Compare`), and returns the
+    /// condition that holds when `a rel b` does.
+    fn int_flags(&mut self, kind: Kind, rel: Rel, a: Val, b: Val) -> Cond {
+        let op = Op::Compare { kind, rel, a, b };
+        let rel = match immediate(&self.ints, &op) {
+            Some(Immediate::Compare {
+                reg,
+                rel,
+                negated,
+                imm,
+                ..
+            }) => {
+                let x = self.read_x(reg, T0);
+                if negated {
+                    self.a.cmn_imm12(x, imm);
+                } else {
+                    self.a.cmp_imm12(x, imm);
+                }
+                rel
+            }
+            _ => {
+                let x = self.read_x(a, T0);
+                let y = self.read_x(b, T1);
+                self.a.cmp(x, y);
+                rel
+            }
+        };
+        match kind {
+            Kind::Int(IntKind::U8 | IntKind::U32 | IntKind::U64) => uint_cond(rel),
+            _ => int_cond(rel),
+        }
+    }
+
+    /// `IntArith` with a constant its instruction takes as an immediate (`Immediate`).
+    /// `checked` says whether a check is left; a failed one stops at `stop`'s span, with
+    /// its flags and the two operands as written.
+    fn arith_immediate(
+        &mut self,
+        kind: IntKind,
+        op: Arith,
+        v: Val,
+        imm: Immediate,
+        checked: bool,
+        stop: (crate::span::Span, u16, [Val; 2]),
+    ) {
+        let narrow = match kind {
+            IntKind::I32 => Some(Extend::Sxtw),
+            IntKind::U8 => Some(Extend::Uxtb),
+            IntKind::U32 => Some(Extend::Uxtw),
+            IntKind::I64 | IntKind::U64 => None,
+        };
+        let (span, flagged, operands) = stop;
+        let site = SiteKind::Arith(kind, op);
+        match imm {
+            Immediate::Sum { reg, add, imm, .. } => {
+                let x = self.read_x(reg, T0);
+                let r = self.dst_x(v, T2);
+                if !checked {
+                    // The 32-bit forms write zeros above bit 31 themselves.
+                    match (add, kind == IntKind::U32) {
+                        (true, true) => self.a.add_w_imm12(r, x, imm),
+                        (false, true) => self.a.sub_w_imm12(r, x, imm),
+                        (true, false) => self.a.adds_imm12(r, x, imm),
+                        (false, false) => self.a.subs_imm12(r, x, imm),
+                    }
+                    if kind != IntKind::U32 {
+                        self.narrow(kind, r);
+                    }
+                    self.write_x(v, r);
+                    return;
+                }
+                // The result goes to the value's own register. When that is the
+                // operand's, a failed check computes the operand back before it stops;
+                // any other register of a value holds nothing a stop reads.
+                let undo = (r == x).then_some(Undo {
+                    reg: r,
+                    added: add,
+                    imm,
+                });
+                let fail = self.stop_undoing(span, site, operands.to_vec(), flagged, undo);
+                if add {
+                    self.a.adds_imm12(r, x, imm);
+                } else {
+                    self.a.subs_imm12(r, x, imm);
+                }
+                match (narrow, kind) {
+                    (Some(extend), _) => {
+                        self.a.cmp_extended(r, r, extend);
+                        self.a.b_cond(Cond::Ne, fail);
+                    }
+                    (None, IntKind::U64) => {
+                        // The flags are those of the written operator (`Immediate::Sum`).
+                        let lost = if op == Arith::Add { Cond::Hs } else { Cond::Lo };
+                        self.a.b_cond(lost, fail);
+                    }
+                    (None, _) => self.a.b_cond(Cond::Vs, fail),
+                }
+                self.write_x(v, r);
+            }
+            Immediate::Product { reg, shift, .. } => {
+                let x = self.read_x(reg, T0);
+                if !checked {
+                    let r = self.dst_x(v, T2);
+                    if kind == IntKind::U32 {
+                        self.a.lsl_w(r, x, shift);
+                    } else {
+                        self.a.lsl(r, x, shift);
+                        self.narrow(kind, r);
+                    }
+                    self.write_x(v, r);
+                    return;
+                }
+                let fail = self.stop_flagged(span, site, operands.to_vec(), flagged);
+                self.shifted_product(kind, v, x, shift, fail);
+            }
+            Immediate::Quotient { reg, shift, .. } => {
+                let x = self.read_x(reg, T0);
+                let r = self.dst_x(v, T2);
+                self.a.lsr(r, x, shift);
+                self.write_x(v, r);
+            }
+            Immediate::Remainder { reg, bits, .. } => {
+                let x = self.read_x(reg, T0);
+                let r = self.dst_x(v, T2);
+                self.a.and_low(r, x, bits);
+                self.write_x(v, r);
+            }
+            Immediate::Compare { .. } => unreachable!("a comparison is not arithmetic"),
+        }
+    }
+
+    /// `v = x * 2^shift` of `kind` with the check of a multiplication, which branches to
+    /// `fail` before anything is written. `I64`: the product fits when shifting it back
+    /// gives `x`. `U64`: when the bits shifted out, the high half of the product, are
+    /// zero. The other kinds hold at most 32 bits and the shift is below 32, so the
+    /// product is exact in 64 bits and is compared with itself in the form of the kind,
+    /// as `int_arith` compares a product.
+    fn shifted_product(&mut self, kind: IntKind, v: Val, x: X, shift: u32, fail: Label) {
+        match kind {
+            IntKind::I64 => {
+                self.a.lsl(T2, x, shift);
+                self.a.cmp_asr(x, T2, shift);
+                self.a.b_cond(Cond::Ne, fail);
+            }
+            IntKind::U64 => {
+                self.a.lsr(T3, x, 64 - shift);
+                self.a.cbnz(T3, fail);
+                self.a.lsl(T2, x, shift);
+            }
+            IntKind::I32 | IntKind::U8 | IntKind::U32 => {
+                let extend = match kind {
+                    IntKind::I32 => Extend::Sxtw,
+                    IntKind::U8 => Extend::Uxtb,
+                    _ => Extend::Uxtw,
+                };
+                self.a.lsl(T2, x, shift);
+                self.a.cmp_extended(T2, T2, extend);
+                self.a.b_cond(Cond::Ne, fail);
+            }
+        }
+        self.write_x(v, T2);
     }
 
     /// A call of another function of the graph, `(func, None)`, or of function value `i`

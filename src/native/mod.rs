@@ -87,6 +87,10 @@ impl Drop for RunStack {
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod arm64;
+#[cfg(all(test, target_arch = "aarch64", target_os = "macos"))]
+mod code_tests;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod consts;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod mem;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]

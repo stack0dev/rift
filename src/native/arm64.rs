@@ -37,6 +37,38 @@ pub enum Cond {
     Le = 13,
 }
 
+/// The immediate of `add`, `sub`, `cmp`, and `cmn`: a number below 4,096, or a multiple
+/// of 4,096 below 4,096 times 4,096.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Imm12 {
+    bits: u32,
+    shifted: bool,
+}
+
+impl Imm12 {
+    /// The immediate that is `value`, when there is one.
+    pub fn of(value: u64) -> Option<Imm12> {
+        if value < 4096 {
+            Some(Imm12 {
+                bits: value as u32,
+                shifted: false,
+            })
+        } else if value & 0xfff == 0 && value < 1 << 24 {
+            Some(Imm12 {
+                bits: (value >> 12) as u32,
+                shifted: true,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// The `sh` and `imm12` fields of the instruction.
+    fn field(self) -> u32 {
+        (self.shifted as u32) << 22 | self.bits << 10
+    }
+}
+
 /// How `cmp_extended` widens the low bits of its second register to 64 bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extend {
@@ -354,6 +386,43 @@ impl Asm {
         self.put(0xB100_0000 | imm << 10 | x(rn) << 5 | x(XZR));
     }
 
+    /// `adds rd, rn, #imm`.
+    pub fn adds_imm12(&mut self, rd: X, rn: X, imm: Imm12) {
+        self.put(0xB100_0000 | imm.field() | x(rn) << 5 | x(rd));
+    }
+
+    /// `subs rd, rn, #imm`.
+    pub fn subs_imm12(&mut self, rd: X, rn: X, imm: Imm12) {
+        self.put(0xF100_0000 | imm.field() | x(rn) << 5 | x(rd));
+    }
+
+    /// `add wd, wn, #imm`: the low 32 bits of the sum, with zeros above.
+    pub fn add_w_imm12(&mut self, rd: X, rn: X, imm: Imm12) {
+        self.put(0x1100_0000 | imm.field() | x(rn) << 5 | x(rd));
+    }
+
+    /// `sub wd, wn, #imm`: the low 32 bits of the difference, with zeros above.
+    pub fn sub_w_imm12(&mut self, rd: X, rn: X, imm: Imm12) {
+        self.put(0x5100_0000 | imm.field() | x(rn) << 5 | x(rd));
+    }
+
+    /// `cmp rn, #imm`, which is `subs xzr, rn, #imm`.
+    pub fn cmp_imm12(&mut self, rn: X, imm: Imm12) {
+        self.subs_imm12(XZR, rn, imm);
+    }
+
+    /// `cmn rn, #imm`, which is `adds xzr, rn, #imm`: the flags of `cmp rn, #-imm` when
+    /// `imm` is not zero.
+    pub fn cmn_imm12(&mut self, rn: X, imm: Imm12) {
+        self.adds_imm12(XZR, rn, imm);
+    }
+
+    /// `cmp rn, rm, asr #shift`, which is `subs xzr, rn, rm, asr #shift`.
+    pub fn cmp_asr(&mut self, rn: X, rm: X, shift: u32) {
+        assert!(shift < 64);
+        self.put(0xEB80_0000 | x(rm) << 16 | shift << 10 | x(rn) << 5 | x(XZR));
+    }
+
     /// `cmp rn, rm`, which is `subs xzr, rn, rm`.
     pub fn cmp(&mut self, rn: X, rm: X) {
         self.subs(XZR, rn, rm);
@@ -459,6 +528,13 @@ impl Asm {
     pub fn and_w_mask(&mut self, rd: X, rn: X, immr: u32, imms: u32) {
         assert!(immr < 32 && imms < 32 && imms != 31);
         self.put(0x1200_0000 | immr << 16 | imms << 10 | x(rn) << 5 | x(rd));
+    }
+
+    /// `and rd, rn, #mask` for the mask of the low `bits` bits, from 1 to 63: the 64-bit
+    /// logical immediate with no rotation and a run of `bits` ones.
+    pub fn and_low(&mut self, rd: X, rn: X, bits: u32) {
+        assert!((1..64).contains(&bits));
+        self.put(0x9240_0000 | (bits - 1) << 10 | x(rn) << 5 | x(rd));
     }
 
     /// `eor rd, rn, #1`.
@@ -743,6 +819,61 @@ mod tests {
             one(|a| a.mov_imm(X(5), 0x8000_0000_0000_1234)),
             [0xd2824685, 0xf2f00005]
         );
+    }
+
+    #[test]
+    fn immediate_forms_encode() {
+        let imm = |v: u64| Imm12::of(v).expect("the number fits");
+        assert_eq!(one(|a| a.adds_imm12(X(11), X(9), imm(1))), [0xb100052b]); // adds x11, x9, #1
+        // adds x0, x28, #4095
+        assert_eq!(one(|a| a.adds_imm12(X(0), X(28), imm(4095))), [0xb13fff80]);
+        // adds x11, x9, #1, lsl #12
+        assert_eq!(one(|a| a.adds_imm12(X(11), X(9), imm(4096))), [0xb140052b]);
+        // adds x0, x28, #4095, lsl #12
+        assert_eq!(
+            one(|a| a.adds_imm12(X(0), X(28), imm(4095 << 12))),
+            [0xb17fff80]
+        );
+        assert_eq!(one(|a| a.subs_imm12(X(10), X(10), imm(1))), [0xf100054a]); // subs x10, x10, #1
+        // subs x11, x9, #1, lsl #12
+        assert_eq!(one(|a| a.subs_imm12(X(11), X(9), imm(4096))), [0xf140052b]);
+        // subs x0, x28, #4095, lsl #12
+        assert_eq!(
+            one(|a| a.subs_imm12(X(0), X(28), imm(4095 << 12))),
+            [0xf17fff80]
+        );
+        assert_eq!(one(|a| a.add_w_imm12(X(11), X(9), imm(1))), [0x1100052b]); // add w11, w9, #1
+        // add w0, w28, #4095, lsl #12
+        assert_eq!(
+            one(|a| a.add_w_imm12(X(0), X(28), imm(4095 << 12))),
+            [0x117fff80]
+        );
+        assert_eq!(one(|a| a.sub_w_imm12(X(11), X(9), imm(1))), [0x5100052b]); // sub w11, w9, #1
+        // sub w0, w28, #4095, lsl #12
+        assert_eq!(
+            one(|a| a.sub_w_imm12(X(0), X(28), imm(4095 << 12))),
+            [0x517fff80]
+        );
+        assert_eq!(one(|a| a.cmp_imm12(X(9), imm(4096))), [0xf140053f]); // cmp x9, #1, lsl #12
+        assert_eq!(one(|a| a.cmp_imm12(X(28), imm(4095))), [0xf13fff9f]); // cmp x28, #4095
+        assert_eq!(one(|a| a.cmn_imm12(X(9), imm(4096))), [0xb140053f]); // cmn x9, #1, lsl #12
+        assert_eq!(one(|a| a.cmn_imm12(X(28), imm(4095))), [0xb13fff9f]); // cmn x28, #4095
+        assert_eq!(one(|a| a.and_low(X(11), X(9), 1)), [0x9240012b]); // and x11, x9, #0x1
+        // and x0, x28, #0x7fffffffffffffff
+        assert_eq!(one(|a| a.and_low(X(0), X(28), 63)), [0x9240fb80]);
+        assert_eq!(one(|a| a.and_low(X(11), X(9), 8)), [0x92401d2b]); // and x11, x9, #0xff
+        assert_eq!(one(|a| a.cmp_asr(X(9), X(10), 3)), [0xeb8a0d3f]); // cmp x9, x10, asr #3
+        assert_eq!(one(|a| a.cmp_asr(X(28), X(1), 62)), [0xeb81fb9f]); // cmp x28, x1, asr #62
+    }
+
+    #[test]
+    fn an_immediate_is_twelve_bits_or_twelve_bits_shifted_by_twelve() {
+        for v in [0, 1, 4095, 4096, 8192, 4095 << 12] {
+            assert!(Imm12::of(v).is_some(), "{v}");
+        }
+        for v in [4097, 4096 + 4095, 1 << 24, (1 << 24) + 4096, u64::MAX] {
+            assert!(Imm12::of(v).is_none(), "{v}");
+        }
     }
 
     #[test]
