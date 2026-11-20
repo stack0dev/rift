@@ -666,6 +666,13 @@ impl TaskData {
     /// `node` is the node of a stack run that is suspended, waits for this task, and is in
     /// no list, or the node of an arm of a `select` that is in no list
     /// (`tasks::ArmNode`); it stays alive until the list is taken.
+    ///
+    /// The exchange compares addresses, and the node gets the head read before it as its
+    /// `next`. So a node that was ever the head of a task's list must not be freed while
+    /// a push may still hold that pointer, or a new node at its address would be linked
+    /// through a pointer to freed memory. A stack run lives until its run ends, and the
+    /// node of a `wait` arm of a `select` is the run's, never freed before the run
+    /// (`tasks::WatchNodes`).
     unsafe fn push_waiter(&self, node: *mut WaitNode) -> bool {
         debug_assert!(
             node.addr() & (JOB | CLOSED) == 0,
@@ -683,6 +690,8 @@ impl TaskData {
             // SAFETY: the caller owns `node`, which no list holds, so no other thread
             // reads `next` until the push below publishes it with release order.
             unsafe { (*node).next = head.cast() };
+            #[cfg(test)]
+            push_hook::run();
             match self.slot.compare_exchange_weak(
                 head,
                 node.cast(),
@@ -712,7 +721,9 @@ impl TaskData {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return head.cast(),
+                // The pointer the list held, which the exchange gives, not the one read
+                // before it: they are equal as addresses.
+                Ok(taken) => return taken.cast(),
                 Err(now) => head = now,
             }
         }
@@ -897,6 +908,28 @@ unsafe impl crate::handle::Opaque for Task {
     unsafe fn from_raw(p: *const ()) -> Task {
         // SAFETY: `p` came from `into_raw`, which kept the reference.
         Task(ManuallyDrop::new(unsafe { Arc::from_raw(p.cast()) }))
+    }
+}
+
+/// For a test: what happens on this thread between the load of a task's list and the
+/// exchange of `TaskData::push_waiter`, once: what other threads could do there.
+#[cfg(test)]
+pub(crate) mod push_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set(hook: Box<dyn FnOnce()>) {
+        HOOK.with(|h| *h.borrow_mut() = Some(hook));
+    }
+
+    pub(super) fn run() {
+        let hook = HOOK.with(|h| h.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
     }
 }
 
