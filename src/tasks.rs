@@ -896,8 +896,11 @@ impl WatchNodes {
             }
         };
         drop(lists);
-        // SAFETY: the node is alive until the run ends, and no thread holds it: it was
-        // free, or is new.
+        // SAFETY: the allocation lives until the run ends, and the node was free or is
+        // new: it is in no list and no thread that took a list has it, so no other
+        // thread reads or writes what is in it. A thread that pushes to a task's list
+        // may still have its address, as the head it read; it only compares it and
+        // stores it as a `next` (`value::TaskData::push_waiter`).
         unsafe {
             (*node)
                 .select
@@ -907,7 +910,8 @@ impl WatchNodes {
         node
     }
 
-    /// Gives `node` back: it is in no list, and no thread that took a list holds it.
+    /// Gives `node` back: it is in no list and no thread that took a list has it, so no
+    /// thread can read or write what is in it. A pusher may still have its address.
     fn give(&self, node: *mut ArmNode) {
         lock(&self.0).free.push(node);
     }
@@ -5338,7 +5342,8 @@ impl Here<'_, '_> {
                 false => std::thread::yield_now(),
             }
         }
-        // In no list, and no thread that took a list holds it: back to the run.
+        // In no list, and no thread that took a list has it, so none reads or writes
+        // what is in it: back to the run, where the allocation lives until the run ends.
         self.run.watch_nodes.give(at);
     }
 }
