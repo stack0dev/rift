@@ -6260,6 +6260,52 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         )
     }
 
+    /// `f(a, c)`: `i = a + 1` is defined in a block that comes after the block it is
+    /// read in. `b0: jump b2`, `b1(q): return i + q`, `b2: i = a + 1; branch c, b3, b4`,
+    /// `b3: jump b1(i)`, `b4: j = a + 2; jump b1(j)`. `i` is passed to `q` from `b3` and
+    /// is live into `b1`, where `q` is defined.
+    fn passed_and_live() -> Func {
+        // v0 a, v1 c, v2 q, v3 the sum, v4 the constant 1, v5 i, v6 the constant 2, v7 j.
+        let kinds = [I, Kind::Bool, I, I, I, I, I, I];
+        hand(
+            &kinds,
+            2,
+            I,
+            vec![
+                block(&[], vec![], jump(2, &[])),
+                block(&[2], vec![add(3, 5, 2)], End::Return(Val(3))),
+                block(
+                    &[],
+                    vec![inst(Some(4), Op::Const(Const::Int(1))), add(5, 0, 4)],
+                    End::Branch {
+                        cond: Val(1),
+                        then: target(3, &[]),
+                        els: target(4, &[]),
+                    },
+                ),
+                block(&[], vec![], jump(1, &[5])),
+                block(
+                    &[],
+                    vec![inst(Some(6), Op::Const(Const::Int(2))), add(7, 0, 6)],
+                    jump(1, &[7]),
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_value_passed_to_a_parameter_and_live_into_its_block_keeps_a_register_of_its_own() {
+        // With the parameter's register, the jump from `b4` would write `j` over `i`,
+        // and the sum would be `j + j`.
+        let f = passed_and_live();
+        for a in [0u64, 10, 1000] {
+            assert_eq!(run_hand(&f, &[a, 1]), 2 * (a + 1), "from b3");
+            assert_eq!(run_hand(&f, &[a, 0]), (a + 1) + (a + 2), "from b4");
+        }
+        let asg = regs::assign(&f);
+        assert_ne!(asg.locs[5], asg.locs[2], "{:?}", asg.locs);
+    }
+
     /// `f0(s, n)`: returns `s` from `n` calls deep, after `Dup`ing and `Drop`ping it in
     /// every frame.
     fn pass_down() -> Func {

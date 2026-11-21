@@ -472,7 +472,7 @@ pub fn assign(func: &Func) -> Assignment {
     let mut given: Vec<(Loc, u32, u32, usize)> = Vec::new();
     let mut used_x = Vec::new();
     let mut used_d = Vec::new();
-    let passed_to = passed_to(func, &by_inst);
+    let passed_to = passed_to(func, &live, &by_inst);
     for i in order {
         // An instruction reads its operands before it writes its result, so a value
         // whose interval ends at the instruction that defines this one gives up its
@@ -481,11 +481,14 @@ pub fn assign(func: &Func) -> Assignment {
         active.retain(|&(a, _)| hi[a] > lo[i] || (hi[a] == lo[i] && !by_inst[i]));
         // Fewer moves at a jump back (plan 099): a number that a jump passes to block
         // parameter `q`, which already has register `r`, takes `r` too when `q` is dead
-        // from the number's definition on and no other value holds `r`. `q` has one
-        // definition, the moves of the jumps to its block, and the number is not live
-        // into that block (its definition would have to come before the block on every
-        // path), so `q` is dead wherever the number lives, and the move that passes
-        // the number to `q` moves nothing. The interval of `q` still covers the
+        // from the number's definition on, the number is not live into the block of `q`
+        // (`passed_to` leaves such a number out), and no other value holds `r`. `q` has
+        // one definition, the moves of the jumps to its block, so it can be read again
+        // only after a jump to that block, and the number is dead there: `q` is dead
+        // wherever the number lives, and the move that passes the number to `q` moves
+        // nothing. A number that is live into the block of `q`, because it is defined
+        // in a block that comes later in the order and read in that block or after it,
+        // would be written over by a jump there that passes another value. The interval of `q` still covers the
         // number's, since intervals have no holes, which is why the first free
         // register of the pool below is never `r`. `r` must be callee-saved when the
         // number lives across a call.
@@ -591,16 +594,21 @@ pub fn assign(func: &Func) -> Assignment {
 const NOT_PASSED: u32 = u32::MAX;
 
 /// By `Val`: the block parameter that a jump passes the value to, the first such, for a
-/// number that an instruction defines (`by_inst`) and a parameter of its kind; else
-/// `NOT_PASSED`. The value takes the parameter's register when it can (`assign`).
+/// number that an instruction defines (`by_inst`), a parameter of its kind, and a block
+/// the number is not live into; else `NOT_PASSED`. The value takes the parameter's
+/// register when it can (`assign`).
 #[inline(never)]
-fn passed_to(func: &Func, by_inst: &[bool]) -> Vec<u32> {
+fn passed_to(func: &Func, live: &Liveness, by_inst: &[bool]) -> Vec<u32> {
     let mut out = vec![NOT_PASSED; func.kinds.len()];
     for b in &func.blocks {
         for t in b.end.each_target() {
             let params = &func.blocks[t.block.0 as usize].params;
+            let live_in = &live.live_in[t.block.0 as usize];
             for (a, q) in t.args.iter().zip(params) {
                 let i = a.0 as usize;
+                if live_in.contains(*a) {
+                    continue;
+                }
                 let number = !matches!(func.kinds[i], Kind::Value | Kind::Unit);
                 if by_inst[i] && number && func.kind(*a) == func.kind(*q) && out[i] == NOT_PASSED {
                     out[i] = q.0;
