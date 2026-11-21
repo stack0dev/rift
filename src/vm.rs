@@ -2168,10 +2168,13 @@ pub(crate) fn map_has(map: &Value, key: &Value) -> bool {
     map.as_map().value_of(key).is_some()
 }
 
+/// `map_set`. A set right after a `map_get_or` that found the same key in the same map,
+/// such as `map_set(m, k, map_get_or(m, k, 0) + 1)`, does not hash the key again
+/// (`MapData::insert_noted`).
 #[inline]
 pub(crate) fn map_set(map: Value, key: Value, value: Value) -> Value {
     let mut map = map.into_map();
-    map.make_mut().insert(Key(key), value);
+    map.make_mut().insert_noted(Key(key), value);
     Value::Map(map)
 }
 
@@ -2184,9 +2187,10 @@ pub(crate) fn map_remove(map: Value, key: Value) -> Value {
 }
 
 /// The value for `key`, a copy with a reference added, or `default`. No `Option` is made.
+/// The entry found is noted for a `map_set` of the same key (`Map::value_noting`).
 #[inline]
 pub(crate) fn map_get_or(map: &Value, key: &Value, default: Value) -> Value {
-    match map.as_map().value_of(key) {
+    match map.as_map().value_noting(key) {
         Some(v) => v.clone(),
         None => default,
     }
@@ -2434,7 +2438,8 @@ pub(crate) fn list_put_at(list: &mut Value, index: i64, value: Value) {
 
 /// `Op::MapTakeAt`: the value of `map` for `key`, moved out, which leaves `Unit` in its
 /// place, or `default` when the key is new. The map is copied first when something else
-/// refers to it. The typed interpreter uses it too. One hash and one probe sequence.
+/// refers to it. The typed interpreter uses it too. One hash and one probe sequence,
+/// and the entry found is noted for `map_put_at`.
 pub(crate) fn map_take_at(map: &mut Value, key: &Key, default: Value) -> Value {
     let Value::Map(map) = map else {
         panic!("map_update of a value that is not a map; the checker should prevent this");
@@ -2445,13 +2450,14 @@ pub(crate) fn map_take_at(map: &mut Value, key: &Key, default: Value) -> Value {
     }
 }
 
-/// `Op::MapPutAt`: stores `value` for `key`; a new key goes last. One hash and one
-/// probe sequence finds the key or the slot for it (`MapData::insert`).
+/// `Op::MapPutAt`: stores `value` for `key`; a new key goes last. A key that
+/// `map_take_at` found is set in the entry it noted, with no hash; for a new key one
+/// hash and one probe sequence find the slot for it (`MapData::insert_noted`).
 pub(crate) fn map_put_at(map: &mut Value, key: Key, value: Value) {
     let Value::Map(map) = map else {
         panic!("map_update of a value that is not a map; the checker should prevent this");
     };
-    map.make_mut().insert(key, value);
+    map.make_mut().insert_noted(key, value);
 }
 
 /// `Op::Index`: the element of `list` at `index`, or the error that stops the program.

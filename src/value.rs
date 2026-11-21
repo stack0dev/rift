@@ -289,6 +289,23 @@ impl Map {
         Arc::make_mut(&mut self.0)
     }
 
+    /// The value for `key`. When this is the only reference to the map, the lookup also
+    /// notes the entry it found, so that a `MapData::insert_noted` of the same key
+    /// hashes nothing (`map::Noted`). A map with more references is read and not
+    /// written, because other threads may be reading it. The bytecode interpreter gives
+    /// a built-in copies of its arguments, so a map has two references at its
+    /// `map_get_or` there and is not noted: the `off` mode keeps both lookups. The
+    /// count is read after the lookup. Read before it, `wordfreq` of `bench/lang` took
+    /// 1% more instructions in the `typed` mode.
+    #[inline]
+    pub(crate) fn value_noting(&self, key: &Value) -> Option<&Value> {
+        let (entry, value) = self.0.entry_of(key)?;
+        if Arc::strong_count(&self.0) == 1 {
+            self.0.note(entry);
+        }
+        Some(value)
+    }
+
     /// Removes `key`. A missing key leaves the map as it is, without a copy.
     pub fn remove(&mut self, key: &Key) {
         match Arc::get_mut(&mut self.0) {

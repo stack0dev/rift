@@ -747,3 +747,304 @@ fn list_sort_of_a_list_nothing_else_holds_agrees_in_every_mode_and_leaks_nothing
         no_leak(&ws, entry, &args, mode, None, "sort_own");
     }
 }
+
+/// A `map_get_or` and then a `map_set` of the same map, with the key the lookup found,
+/// with another key, with another map, and with the map changed between the two; and
+/// `map_update`, whose take and put are a lookup and a set too. A set after a lookup
+/// of its key hashes nothing (`MapData::insert_noted`), and each function must give
+/// what a set that looks its key up again gives.
+const GET_THEN_SET: &str = r#"module t
+
+type Holder = record {
+  map: Map<Text, I64>
+  spare: I64
+}
+
+function bump(n: I64) -> I64 {
+  return n + 1
+}
+
+function name(i: I64) -> Text {
+  return "k" + text_of_int(i % 7)
+}
+
+function shown(m: Map<Text, I64>) -> Text {
+  var out = ""
+  for k in map_keys<Text, I64>(m) {
+    out = out + k + "=" + text_of_int(map_get_or<Text, I64>(m, k, -1)) + " "
+  }
+  return out
+}
+
+function count(n: I64, distinct: I64) -> Text {
+  var m = map_empty<Text, I64>()
+  var i = 0
+  while i < n {
+    const k = "k" + text_of_int(i * 7 % distinct)
+    m = map_set<Text, I64>(m, k, map_get_or<Text, I64>(m, k, 0) + 1)
+    i = i + 1
+  }
+  return shown(m)
+}
+
+function count_with_a_call(n: I64, distinct: I64) -> I64 {
+  var m = map_empty<I64, I64>()
+  var i = 0
+  while i < n {
+    const k = i * 7 % distinct
+    m = map_set<I64, I64>(m, k, bump(map_get_or<I64, I64>(m, k, 0)))
+    i = i + 1
+  }
+  var sum = 0
+  for k in map_keys<I64, I64>(m) {
+    sum = sum * 31 % 1000000007 + k * map_get_or<I64, I64>(m, k, 0)
+  }
+  return sum
+}
+
+function count_shared(n: I64) -> Text {
+  var m = map_empty<Text, I64>()
+  var before = m
+  var i = 0
+  while i < n {
+    const k = name(i)
+    before = m
+    m = map_set<Text, I64>(m, k, map_get_or<Text, I64>(m, k, 0) + 1)
+    i = i + 1
+  }
+  return shown(before) + "| " + shown(m)
+}
+
+function count_in_a_field(n: I64) -> Text {
+  var h = Holder { map: map_empty<Text, I64>(), spare: 0 }
+  var i = 0
+  while i < n {
+    h = Holder { ..h, map: map_set<Text, I64>(h.map, name(i), map_get_or<Text, I64>(h.map, name(i), 0) + 1) }
+    i = i + 1
+  }
+  return shown(h.map)
+}
+
+function other_keys_and_maps(n: I64) -> Text {
+  var m = map_empty<Text, I64>()
+  var o = map_empty<Text, I64>()
+  var i = 0
+  while i < n {
+    const a = name(i)
+    const b = name(i + 1)
+    m = map_set<Text, I64>(m, b, map_get_or<Text, I64>(m, a, 0) + 1)
+    m = map_set<Text, I64>(m, a, map_get_or<Text, I64>(m, a, 0) + map_get_or<Text, I64>(m, b, 0))
+    o = map_set<Text, I64>(o, a, map_get_or<Text, I64>(m, a, 0) + 1)
+    m = map_set<Text, I64>(m, a, map_get_or<Text, I64>(o, a, 0) + 1)
+    const got = map_get_or<Text, I64>(m, b, 0)
+    m = map_remove<Text, I64>(m, b)
+    m = map_set<Text, I64>(m, b, got + i)
+    const kept = map_get_or<Text, I64>(m, a, 0)
+    m = map_remove<Text, I64>(m, name(i + 3))
+    m = map_set<Text, I64>(m, a, kept * 2)
+    i = i + 1
+  }
+  return shown(m) + "| " + shown(o)
+}
+
+function update(n: I64, distinct: I64) -> Text {
+  var m = map_empty<Text, I64>()
+  var i = 0
+  while i < n {
+    const k = "k" + text_of_int(i * 7 % distinct)
+    const add = i
+    m = map_update<Text, I64>(m, k, 0, fn(v: I64) -> I64 { return v + add })
+    m = map_update<Text, I64>(m, k, 0, bump)
+    i = i + 1
+  }
+  return shown(m)
+}
+
+function add_to_each(m: Map<Text, I64>, n: I64) -> Text {
+  var counts = m
+  var i = 0
+  while i < n {
+    const k = name(i)
+    counts = map_set<Text, I64>(counts, k, map_get_or<Text, I64>(counts, k, 0) + 1)
+    i = i + 1
+  }
+  return shown(counts)
+}
+
+function update_each(m: Map<Text, I64>, n: I64) -> Text {
+  var counts = m
+  var i = 0
+  while i < n {
+    counts = map_update<Text, I64>(counts, name(i), 0, bump)
+    i = i + 1
+  }
+  return shown(counts)
+}
+"#;
+
+/// A map as the tests below expect it: its entries in insertion order.
+#[derive(Default)]
+struct Model(Vec<(String, i64)>);
+
+impl Model {
+    fn get(&self, key: &str) -> i64 {
+        self.0.iter().find(|e| e.0 == key).map_or(0, |e| e.1)
+    }
+
+    fn set(&mut self, key: &str, value: i64) {
+        match self.0.iter_mut().find(|e| e.0 == key) {
+            Some(e) => e.1 = value,
+            None => self.0.push((key.into(), value)),
+        }
+    }
+
+    fn remove(&mut self, key: &str) {
+        self.0.retain(|e| e.0 != key);
+    }
+
+    /// What the program's `shown` returns.
+    fn shown(&self) -> String {
+        self.0.iter().map(|(k, v)| format!("{k}={v} ")).collect()
+    }
+}
+
+fn text_result(text: &str) -> Result<String, Failure> {
+    Ok(format!("{:?}", Value::text(text)))
+}
+
+#[test]
+fn a_set_after_a_lookup_gives_the_map_of_a_plain_set_in_every_mode() {
+    let ws = workspace(&[("t.rift", GET_THEN_SET)]);
+    let name = |i: i64| format!("k{}", i % 7);
+    // Three keys, then enough new keys for the table to get its index and to grow it
+    // several times.
+    for (n, distinct) in [(0i64, 1i64), (40, 3), (9, 9), (3000, 700)] {
+        let what = format!("{n} words, {distinct} distinct");
+        let mut m = Model::default();
+        for i in 0..n {
+            let k = format!("k{}", i * 7 % distinct);
+            m.set(&k, m.get(&k) + 1);
+        }
+        let args = [Value::Int(n), Value::Int(distinct)];
+        let entry = ws.lookup("t", "count").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &args, None, &what);
+        assert_eq!(o.result, text_result(&m.shown()), "count: {what}");
+
+        let mut sum = 0i64;
+        for (k, v) in &m.0 {
+            sum = sum * 31 % 1_000_000_007 + k[1..].parse::<i64>().unwrap() * v;
+        }
+        let entry = ws.lookup("t", "count_with_a_call").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &args, None, &what);
+        assert_eq!(
+            o.result,
+            Ok(format!("{:?}", Value::Int(sum))),
+            "a call: {what}"
+        );
+
+        let mut m = Model::default();
+        for i in 0..n {
+            let k = format!("k{}", i * 7 % distinct);
+            m.set(&k, m.get(&k) + i);
+            m.set(&k, m.get(&k) + 1);
+        }
+        let entry = ws.lookup("t", "update").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &args, None, &what);
+        assert_eq!(o.result, text_result(&m.shown()), "update: {what}");
+    }
+    for n in [0i64, 1, 8, 50] {
+        let what = format!("{n} rounds");
+        let (mut before, mut m) = (Model::default(), Model::default());
+        for i in 0..n {
+            before = Model(m.0.clone());
+            m.set(&name(i), m.get(&name(i)) + 1);
+        }
+        let entry = ws.lookup("t", "count_shared").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &[Value::Int(n)], None, &what);
+        let want = format!("{}| {}", before.shown(), m.shown());
+        assert_eq!(o.result, text_result(&want), "shared: {what}");
+
+        let entry = ws.lookup("t", "count_in_a_field").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &[Value::Int(n)], None, &what);
+        assert_eq!(o.result, text_result(&m.shown()), "a field: {what}");
+
+        let (mut m, mut other) = (Model::default(), Model::default());
+        for i in 0..n {
+            let (a, b) = (name(i), name(i + 1));
+            m.set(&b, m.get(&a) + 1);
+            m.set(&a, m.get(&a) + m.get(&b));
+            other.set(&a, m.get(&a) + 1);
+            m.set(&a, other.get(&a) + 1);
+            let got = m.get(&b);
+            m.remove(&b);
+            m.set(&b, got + i);
+            let kept = m.get(&a);
+            m.remove(&name(i + 3));
+            m.set(&a, kept * 2);
+        }
+        let entry = ws.lookup("t", "other_keys_and_maps").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &[Value::Int(n)], None, &what);
+        let want = format!("{}| {}", m.shown(), other.shown());
+        assert_eq!(o.result, text_result(&want), "other keys: {what}");
+    }
+}
+
+#[test]
+fn a_set_after_a_lookup_agrees_at_every_step_limit_and_leaks_nothing() {
+    let ws = workspace(&[("t.rift", GET_THEN_SET)]);
+    let runs: [(&str, Vec<Value>); 5] = [
+        ("count", vec![Value::Int(12), Value::Int(5)]),
+        ("count_with_a_call", vec![Value::Int(12), Value::Int(5)]),
+        ("count_shared", vec![Value::Int(6)]),
+        ("other_keys_and_maps", vec![Value::Int(3)]),
+        ("update", vec![Value::Int(8), Value::Int(3)]),
+    ];
+    for (name, args) in runs {
+        let entry = ws.lookup("t", name).unwrap();
+        let mut stopped = 0;
+        for limit in 1..=200 {
+            let what = format!("{name} at limit {limit}");
+            let o = agree_in_every_mode(&ws, entry, &args, Some(limit), &what);
+            stopped += o.result.is_err() as u32;
+            for mode in MODES {
+                no_leak(&ws, entry, &args, mode, Some(limit), &what);
+            }
+        }
+        assert!(stopped > 20, "{name}: {stopped}");
+    }
+}
+
+#[test]
+fn an_overflow_between_a_lookup_and_its_set_stops_the_same_way_and_leaves_the_callers_map() {
+    let ws = workspace(&[("t.rift", GET_THEN_SET)]);
+    // The key the loop reaches first, and one it reaches after it set others.
+    for full in ["k0", "k4"] {
+        for name in ["add_to_each", "update_each"] {
+            let what = format!("{name} with {full} at the largest I64");
+            let entry = ws.lookup("t", name).unwrap();
+            let entries = [("k1", 5), (full, i64::MAX), ("k9", 9)];
+            let map = text_map(&entries);
+            let args = [map.clone(), Value::Int(10)];
+            let o = agree_in_every_mode(&ws, entry, &args, None, &what);
+            assert!(message(&o).contains("overflow"), "{what}: {o:?}");
+            let function = format!("t.{name}");
+            assert_eq!(frame_names(&o).last(), Some(&function.as_str()), "{what}");
+            assert_eq!(map, text_map(&entries), "the caller's map changed: {what}");
+            for mode in MODES {
+                no_leak(&ws, entry, &args, mode, None, &what);
+            }
+            // The same calls with no overflow change only the function's own copy.
+            let entries = [("k1", 5), (full, 7), ("k9", 9)];
+            let map = text_map(&entries);
+            let args = [map.clone(), Value::Int(10)];
+            let o = agree_in_every_mode(&ws, entry, &args, None, &what);
+            let mut m = Model(entries.iter().map(|&(k, v)| (k.into(), v)).collect());
+            for i in 0..10 {
+                let k = format!("k{}", i % 7);
+                m.set(&k, m.get(&k) + 1);
+            }
+            assert_eq!(o.result, text_result(&m.shown()), "{what}");
+            assert_eq!(map, text_map(&entries), "the caller's map changed: {what}");
+        }
+    }
+}
