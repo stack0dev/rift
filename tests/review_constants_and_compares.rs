@@ -11,9 +11,15 @@ use rift::store::Workspace;
 use rift::value::Value;
 use rift::vm::Native;
 
+/// The step limit of a run that names none, so a program that does not end fails in
+/// seconds. No program here that ends counts as many steps.
+const STEP_CAP: u64 = 3_000_000;
+
 /// Runs `t.name` with `args` in the three modes and checks that the runs agree. On a
-/// platform with machine code, checks that the `typed` run ran it.
+/// platform with machine code, checks that the `typed` run ran it. A run without a
+/// step limit gets `STEP_CAP`.
 fn agree(ws: &Workspace, name: &str, args: &[Value], max_steps: Option<u64>) -> Outcome {
+    let max_steps = Some(max_steps.unwrap_or(STEP_CAP));
     let entry = ws.lookup("t", name).expect("the program defines the entry");
     let what = format!("t.{name}({args:?}) at {max_steps:?}");
     let (off, _) = modes::run_entry(ws, entry, args.to_vec(), Native::Off, max_steps);
@@ -107,7 +113,7 @@ fn int_kinds() -> Vec<IntKind> {
 
 /// The operators a test writes with a constant on one side: the name of the function,
 /// its text with `x` and `C`, and whether it gives a `Bool`.
-const WITH_CONSTANT: [(&str, &str, bool); 19] = [
+const WITH_CONSTANT: [(&str, &str, bool); 20] = [
     ("add", "x + C", false),
     ("add_left", "C + x", false),
     ("sub", "x - C", false),
@@ -126,6 +132,7 @@ const WITH_CONSTANT: [(&str, &str, bool); 19] = [
     ("le_left", "C <= x", true),
     ("gt_left", "C > x", true),
     ("ge_left", "C >= x", true),
+    ("eq_left", "C == x", true),
     ("ne_left", "C != x", true),
 ];
 
@@ -573,5 +580,569 @@ fn integer_comparisons_agree_at_the_smallest_and_largest_numbers_as_a_branch_and
             }
         }
         assert!(held > 20, "{}: {held}", kind.name);
+    }
+}
+
+/// Loops whose test can stop the program: an index past the end, an overflow, and a
+/// call that stops, each also inside a function value lowered in place of its call.
+const STOPPING_TESTS: &str = "function half(i: I64) -> I64
+requires i < 5
+{
+  return i / 2
+}
+
+function ones(len: I64, zero_at: I64) -> List<I64> {
+  var xs: List<I64> = []
+  var i = 0
+  while i < len {
+    xs = list_push<I64>(xs, if i == zero_at { 0 } else { 1 })
+    i = i + 1
+  }
+  return xs
+}
+
+function first_zero(len: I64, zero_at: I64) -> I64 {
+  const xs = ones(len, zero_at)
+  var i = 0
+  while xs[i] != 0 {
+    i = i + 1
+  }
+  return i
+}
+
+function squares(n: I64, from: I64) -> I64 {
+  var i = from
+  var c = 0
+  while i * i < n {
+    i = i * 3 + 1
+    c = c + 1
+  }
+  return c
+}
+
+function until_call(n: I64) -> I64 {
+  var i = 0
+  while half(i) < n {
+    i = i + 1
+  }
+  return i
+}
+
+function in_place(len: I64, zero_at: I64, n: I64, from: I64) -> I64 {
+  const ys = ones(len, zero_at)
+  var xs = [from]
+  xs = list_update<I64>(xs, 0, fn(x: I64) -> I64 {
+    var i = x
+    while i * i < n {
+      i = i * 3 + 1
+    }
+    var j = 0
+    while ys[j] != 0 {
+      j = j + 1
+    }
+    while half(j) < 1 {
+      j = j + 1
+    }
+    return i + j
+  })
+  return xs[0]
+}
+";
+
+#[test]
+fn a_stop_in_the_test_of_a_loop_agrees_before_the_first_pass_and_after_a_later_one() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(STOPPING_TESTS))]);
+    let int = Value::Int;
+    let mut stops = std::collections::BTreeSet::new();
+    let mut run = |name: &str, args: &[Value], frames: usize| {
+        let o = agree(&ws, name, args, None);
+        if let Err(f) = &o.result {
+            assert!(f.frames.len() >= frames, "{name}({args:?}): {f:?}");
+            stops.insert(f.message.clone());
+        }
+        o.result.is_err()
+    };
+    // The index: a zero at each place, and none, in lists of 0 to 4 elements.
+    for len in 0..5 {
+        for zero_at in -1..len {
+            let stopped = run("first_zero", &[int(len), int(zero_at)], 1);
+            assert_eq!(stopped, zero_at < 0, "first_zero({len}, {zero_at})");
+        }
+    }
+    // The product: it overflows in the first test, and in a test after some passes.
+    for (n, from, stopped) in [
+        (100, 1, false),
+        (0, 1, false),
+        (i64::MAX, 3_037_000_500, true),
+        (i64::MAX, 1, true),
+        (i64::MAX, 1_000_000_000, true),
+    ] {
+        assert_eq!(
+            run("squares", &[int(n), int(from)], 1),
+            stopped,
+            "{n} {from}"
+        );
+    }
+    // The call: `half` stops at 5, in the sixth test.
+    for (n, stopped) in [(0, false), (1, false), (2, false), (3, true), (100, true)] {
+        assert_eq!(run("until_call", &[int(n)], 2), stopped, "until_call({n})");
+    }
+    // In a function value lowered in place of its call, which has a frame of its own.
+    for (args, stopped) in [
+        ([3, 2, 100, 1], false),
+        ([3, 0, 0, 1], false),
+        ([3, 2, i64::MAX, 1], true),
+        ([3, 2, i64::MAX, 3_037_000_500], true),
+        ([3, -1, 100, 1], true),
+        ([0, -1, 100, 1], true),
+        ([8, 6, 100, 1], true),
+        ([8, 5, 100, 1], true),
+    ] {
+        let args: Vec<Value> = args.into_iter().map(int).collect();
+        let o = agree(&ws, "in_place", &args, None);
+        assert_eq!(
+            o.result.is_err(),
+            stopped,
+            "in_place({args:?}): {:?}",
+            o.result
+        );
+        if let Err(f) = &o.result {
+            assert!(f.frames.len() >= 2, "{f:?}");
+            stops.insert(f.message.clone());
+        }
+    }
+    assert!(stops.len() >= 3, "{stops:?}");
+    // Every step limit of a run that stops in a test after some passes.
+    let whole = agree(&ws, "in_place", &[int(8), int(5), int(100), int(1)], None);
+    for limit in 1..=whole.steps + 1 {
+        agree(
+            &ws,
+            "in_place",
+            &[int(8), int(5), int(100), int(1)],
+            Some(limit),
+        );
+    }
+}
+
+/// A sum with `n` operators and a comparison: the test of the loop has `n + 1`
+/// instructions.
+fn loop_with_test_of(pluses: usize) -> String {
+    let sum = vec!["a"; pluses].join(" + ");
+    format!(
+        "function f(n: I64, a: I64) -> I64 {{
+  var i = 0
+  var t = 0
+  while i + {sum} < n {{
+    t = (t + i) % 1000003
+    i = i + 1
+  }}
+  return t
+}}
+"
+    )
+}
+
+#[test]
+fn a_loop_whose_test_is_at_the_limit_of_the_copy_and_one_past_it_agree() {
+    for pluses in [1, 6, 7, 8, 9, 20] {
+        let ws = modes::workspace(&[("t.rift", &modes::program(&loop_with_test_of(pluses)))]);
+        // With `a` a quarter of the largest `I64`, a sum of four or more overflows in
+        // the first test; a sum of one would run for 2^62 passes, so it gets a limit.
+        let quarter = (i64::MAX, i64::MAX / 4);
+        for (n, a) in [(0, 0), (1, 0), (50, 1), (50, -1), quarter, (10, 3)] {
+            let limit = (pluses < 4 && (n, a) == quarter).then_some(5_000);
+            let o = agree(&ws, "f", &[Value::Int(n), Value::Int(a)], limit);
+            assert_eq!(
+                modes::by_step_limit(&o),
+                limit.is_some(),
+                "{pluses}: {n} {a}"
+            );
+        }
+        let whole = agree(&ws, "f", &[Value::Int(40), Value::Int(1)], None);
+        for limit in 1..=whole.steps + 1 {
+            agree(&ws, "f", &[Value::Int(40), Value::Int(1)], Some(limit));
+        }
+    }
+}
+
+#[test]
+fn an_overflow_in_a_loop_through_an_immediate_and_through_a_shift_agrees() {
+    for (kind, max) in [("I64", i64::MAX), ("I32", i32::MAX as i64), ("U8", 255)] {
+        let src = format!(
+            "function climb(start: {kind}, n: I64) -> {kind} {{
+  var t = start
+  var i = 0
+  while i < n {{
+    t = t + 100
+    i = i + 1
+  }}
+  return t
+}}
+
+function sink(start: {kind}, n: I64) -> {kind} {{
+  var t = start
+  var i = 0
+  while i < n {{
+    t = t - 100
+    i = i + 1
+  }}
+  return t
+}}
+
+function double(start: {kind}, n: I64) -> {kind} {{
+  var t = start
+  var i = 0
+  while i < n {{
+    t = t * 2
+    i = i + 1
+  }}
+  return t
+}}
+"
+        );
+        let ws = modes::workspace(&[("t.rift", &modes::program(&src))]);
+        let min = if kind == "U8" { 0 } else { -max - 1 };
+        // The start, the passes, and whether the run overflows: in the first pass, in
+        // the last of two and of five, and not at all.
+        let cases = [
+            ("climb", max, 1, true),
+            ("climb", max - 99, 1, true),
+            ("climb", max - 100, 1, false),
+            ("climb", max - 150, 2, true),
+            ("climb", max - 200, 2, false),
+            ("climb", max - 201, 3, true),
+            ("climb", max, 0, false),
+            ("sink", min, 1, true),
+            ("sink", min + 100, 1, false),
+            ("sink", min + 150, 2, true),
+            ("sink", min + 200, 2, false),
+            ("double", max / 2 + 1, 1, true),
+            ("double", max / 2, 1, false),
+            ("double", max / 4 + 1, 2, true),
+            ("double", max / 4, 2, false),
+            ("double", max / 32 + 1, 5, true),
+            ("double", max / 32, 5, false),
+            ("double", 0, 70, false),
+        ];
+        for (name, start, n, stops) in cases {
+            let o = agree(&ws, name, &[Value::Int(start), Value::Int(n)], None);
+            let what = format!("{kind} {name}({start}, {n}): {:?}", o.result);
+            assert_eq!(o.result.is_err(), stops, "{what}");
+        }
+        if kind != "U8" {
+            for (name, start, n, stops) in [
+                ("double", min / 2 - 1, 1, true),
+                ("double", min / 2, 1, false),
+                ("double", min / 4 - 1, 2, true),
+                ("double", min / 4, 2, false),
+                // -1 doubled to the smallest number of the kind.
+                ("double", -1, if kind == "I64" { 63 } else { 31 }, false),
+                ("double", -1, if kind == "I64" { 64 } else { 32 }, true),
+            ] {
+                let o = agree(&ws, name, &[Value::Int(start), Value::Int(n)], None);
+                let what = format!("{kind} {name}({start}, {n}): {:?}", o.result);
+                assert_eq!(o.result.is_err(), stops, "{what}");
+            }
+        }
+    }
+}
+
+/// `F64` constants kept across a call inside a loop, a caller that holds `F64` values
+/// across a call of such a function, and loops whose variables trade places.
+const KEPT_AND_PASSED: &str = "function scale(x: F64) -> F64 {
+  return x * 0.5
+}
+
+function inner(n: I64, x: F64) -> F64 {
+  var t = x
+  var i = 0
+  while i < n {
+    t = scale(t) * 1.25 + 0.75
+    i = i + 1
+  }
+  return t
+}
+
+function outer(n: I64, x: F64, y: F64) -> F64 {
+  const a = x * 3.5
+  const b = y - 0.125
+  const r = inner(n, y)
+  return a + r * 2.5 + x + b
+}
+
+function nested_outer(n: I64, x: F64) -> F64 {
+  var t = x
+  var i = 0
+  while i < n {
+    t = t * 1.5 + inner(i, t) * 0.25 + 0.75
+    i = i + 1
+  }
+  return t
+}
+
+function swap(n: I64, a: I64, b: I64) -> I64 {
+  var x = a
+  var y = b
+  var i = 0
+  while i < n {
+    const t = x
+    x = y
+    y = t
+    i = i + 1
+  }
+  return x * 3 + y
+}
+
+function rotate(n: I64, a: I64, b: I64, c: I64) -> I64 {
+  var x = a
+  var y = b
+  var z = c
+  var i = 0
+  while i < n {
+    const t = x
+    x = y
+    y = z
+    z = t
+    i = i + 1
+  }
+  return x * 100 + y * 10 + z
+}
+
+function swap_floats(n: I64, a: F64, b: F64) -> F64 {
+  var x = a
+  var y = b
+  var i = 0
+  while i < n {
+    const t = x
+    x = y + 0.5
+    y = t
+    i = i + 1
+  }
+  return x * 3.0 + y
+}
+
+function either(n: I64) -> I64 {
+  var x = 1
+  var i = 0
+  while i < n {
+    i = i + 1
+    const next = (x * 7 + i) % 1000003
+    if i % 2 == 0 {
+      x = next
+      continue
+    }
+    x = (x + next) % 1000003
+  }
+  return x
+}
+
+function later(n: I64) -> I64 {
+  var x = 1
+  var s = 0
+  var i = 0
+  while i < n {
+    const next = (x * 7 + i) % 1000003
+    s = (s + x) % 1000003
+    x = next
+    i = i + 1
+  }
+  return s * 2 + x
+}
+";
+
+#[test]
+fn f64_constants_kept_across_calls_and_f64_values_held_across_such_calls_agree() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(KEPT_AND_PASSED))]);
+    for n in [0, 1, 2, 7, 40] {
+        for x in [0.0, 1.5, -3.25, 1.0e300, f64::NAN] {
+            agree(&ws, "inner", &[Value::Int(n), Value::F64(x)], None);
+            agree(&ws, "nested_outer", &[Value::Int(n), Value::F64(x)], None);
+            for y in [2.5, -0.0] {
+                let args = [Value::Int(n), Value::F64(x), Value::F64(y)];
+                agree(&ws, "outer", &args, None);
+                agree(&ws, "swap_floats", &args, None);
+            }
+        }
+    }
+    let args = [Value::Int(9), Value::F64(1.5)];
+    let whole = agree(&ws, "nested_outer", &args, None);
+    for limit in 1..=whole.steps + 1 {
+        agree(&ws, "nested_outer", &args, Some(limit));
+    }
+}
+
+#[test]
+fn loop_variables_that_trade_places_and_one_read_after_its_next_value_agree() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(KEPT_AND_PASSED))]);
+    let int = |v: &Outcome| v.result.as_ref().ok().cloned().expect("the run returns");
+    for n in 0..7 {
+        let o = agree(
+            &ws,
+            "swap",
+            &[Value::Int(n), Value::Int(5), Value::Int(7)],
+            None,
+        );
+        let want = if n % 2 == 0 { 5 * 3 + 7 } else { 7 * 3 + 5 };
+        assert_eq!(int(&o), format!("{:?}", Value::Int(want)), "swap {n}");
+        let args = [Value::Int(n), Value::Int(1), Value::Int(2), Value::Int(3)];
+        let o = agree(&ws, "rotate", &args, None);
+        let want = [123, 231, 312][n as usize % 3];
+        assert_eq!(int(&o), format!("{:?}", Value::Int(want)), "rotate {n}");
+    }
+    for n in [0, 1, 2, 3, 10, 101] {
+        agree(&ws, "either", &[Value::Int(n)], None);
+        agree(&ws, "later", &[Value::Int(n)], None);
+    }
+    let whole = agree(&ws, "either", &[Value::Int(9)], None);
+    for limit in 1..=whole.steps + 1 {
+        agree(&ws, "either", &[Value::Int(9)], Some(limit));
+    }
+}
+
+/// Loops with constants that fit no immediate around a `receive`, a `select`, and a
+/// `spawn` with its `wait`: the task leaves its thread's code and comes back.
+const SWITCHES: &str = "function produce(c: Channel<I64>, n: I64) -> I64 {
+  var i = 0
+  while i < n {
+    send<I64>(c, i * 500009 % 1000003)
+    i = i + 1
+  }
+  close<I64>(c)
+  return n
+}
+
+function mixed(x: I64) -> I64 {
+  return x * 1000003 % 1000000007
+}
+
+function received(n: I64) -> I64 {
+  const c = channel<I64>(1)
+  const p = spawn produce(c, n)
+  var sum = 0
+  var weight = 0.0
+  var going = true
+  while going {
+    match receive<I64>(c) {
+      Some(v) => {
+        sum = (sum * 1000003 + v) % 1000000007
+        weight = weight * 0.75 + 1.25
+      }
+      None => {
+        going = false
+      }
+    }
+  }
+  return sum + wait<I64>(p) + int_of_f64(weight * 1000.5)
+}
+
+function selected(n: I64) -> I64 {
+  const c = channel<I64>(1)
+  const p = spawn produce(c, n)
+  var sum = 0
+  var weight = 0.0
+  var going = true
+  while going {
+    select {
+      receive<I64>(c) as got => {
+        match got {
+          Some(v) => {
+            sum = (sum * 1000003 + v) % 1000000007
+            weight = weight * 0.75 + 1.25
+          }
+          None => {
+            going = false
+          }
+        }
+      }
+    }
+  }
+  return sum + wait<I64>(p) + int_of_f64(weight * 1000.5)
+}
+
+function waited(n: I64) -> I64 {
+  var sum = 0
+  var weight = 0.0
+  var i = 0
+  while i < n {
+    const t = spawn mixed(i)
+    sum = (sum * 1000003 + wait<I64>(t)) % 1000000007
+    weight = weight * 0.75 + 1.25
+    i = i + 1
+  }
+  return sum + int_of_f64(weight * 1000.5)
+}
+
+function main() -> Unit
+effects { io }
+{
+  var n = 0
+  while n < 4 {
+    print(text_of_int(received(n * 3)))
+    print(text_of_int(selected(n * 3)))
+    print(text_of_int(waited(n * 3)))
+    n = n + 1
+  }
+}
+";
+
+#[test]
+fn a_constant_kept_across_a_receive_a_select_and_a_wait_in_a_loop_agrees() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(SWITCHES))]);
+    let whole = agree(&ws, "main", &[], None);
+    assert!(whole.result.is_ok(), "{:?}", whole.result);
+    assert_eq!(whole.output.lines().count(), 12, "{}", whole.output);
+    // Two tasks live at most: the entry and one producer or one worker.
+    for limit in (1..=whole.steps + 1).step_by(7) {
+        agree(&ws, "main", &[], Some(limit));
+    }
+}
+
+#[test]
+fn a_loop_with_kept_constants_records_and_replays_the_same_in_every_mode() {
+    let src = modes::program(
+        "function main() -> Unit
+effects { io }
+{
+  var t = 1
+  var w = 0.5
+  var i = 0
+  while i < 20 {
+    t = (t * 1000003 + i * 500009) % 1000000007
+    w = w * 0.75 + 1.25
+    if i % 4 == 0 {
+      print(text_of_int(t) + \" \" + text_of_int(int_of_f64(w * 1000.5)))
+    }
+    i = i + 1
+  }
+}
+",
+    );
+    let ws = modes::workspace(&[("t.rift", &src)]);
+    let all = [Native::Off, Native::Tir, Native::Typed];
+    let recorded: Vec<_> = all.iter().map(|&m| common::owned::record(&ws, m)).collect();
+    assert_eq!(recorded[0].1.iter().filter(|&&b| b == b'\n').count(), 5);
+    for r in &recorded {
+        assert_eq!(
+            r, &recorded[0],
+            "the traces and outputs of the modes differ"
+        );
+        for mode in all {
+            assert_eq!(common::owned::replay(&ws, mode, &r.0), r.1, "{mode:?}");
+        }
+    }
+}
+
+#[test]
+fn every_step_limit_of_the_float_loop_and_of_a_loop_with_no_free_register_agrees() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(LOOPS))]);
+    let floats = [Value::Int(12), Value::F64(1.5)];
+    let calls = [Value::Int(9), Value::Int(5), Value::Int(-7), Value::Int(11)];
+    for (name, args) in [("floats", &floats[..]), ("calls", &calls[..])] {
+        let whole = agree(&ws, name, args, None);
+        assert!(whole.result.is_ok(), "{name}: {:?}", whole.result);
+        for limit in 1..=whole.steps + 1 {
+            let o = agree(&ws, name, args, Some(limit));
+            assert_eq!(o.result.is_err(), limit < whole.steps, "{name} at {limit}");
+        }
     }
 }

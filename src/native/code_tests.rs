@@ -542,3 +542,41 @@ fn a_value_passed_back_keeps_its_own_register_while_its_parameter_is_read_later(
     let (next, t) = (back.args[0], header.params[0]);
     assert_ne!(asg.locs[next.0 as usize], asg.locs[t.0 as usize]);
 }
+
+#[test]
+fn a_test_of_eight_instructions_is_written_again_and_one_of_nine_is_jumped_to() {
+    for (pluses, copied) in [(7, true), (8, false)] {
+        let sum = vec!["a"; pluses].join(" + ");
+        let src = format!(
+            "function f(n: I64, a: I64) -> I64 {{
+  var i = 0
+  var t = 0
+  while i + {sum} < n {{
+    t = (t + i) % 1000003
+    i = i + 1
+  }}
+  return t
+}}
+"
+        );
+        let text = format!("module t\n\n{src}");
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        // The block that tests the condition: the one a later block jumps back to.
+        let header = (f.blocks.iter().enumerate()).find_map(|(at, b)| match &b.end {
+            crate::tir::End::Jump(t) if t.block.0 as usize <= at => Some(t.block.0 as usize),
+            _ => None,
+        });
+        let header = &f.blocks[header.expect("the loop jumps back")];
+        assert_eq!(header.insts.len(), pluses + 1, "{f}");
+        let words = code(&src, "f");
+        // The first backward branch of the code is the loop's.
+        let edges = back_edges(&words);
+        let &(at, _) = edges
+            .iter()
+            .min_by_key(|e| e.0)
+            .expect("the code has a loop");
+        assert_eq!(is_b_cond(words[at]), copied, "{pluses}: {:08x}", words[at]);
+        assert_eq!(is_b(words[at]), !copied, "{pluses}: {:08x}", words[at]);
+    }
+}
