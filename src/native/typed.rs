@@ -1472,6 +1472,9 @@ struct FnGen<'g> {
     /// is the count of a shift or another operand that its instruction takes as an
     /// immediate (`immediate`), and for the first shift of a rotation (`Rotation`).
     written: Vec<bool>,
+    /// The constants the code keeps in registers across loops (`regs::keep_constants`),
+    /// by the block whose end builds them.
+    builds: Vec<(u32, Val, Const)>,
     /// The rotations, by the `Val` of the second shift of each (see `Rotation`).
     rotations: HashMap<Val, Rotation>,
     /// By the `Val` of the `|` of each rotation, the second shift's `Val`, which holds the
@@ -1727,6 +1730,20 @@ impl<'g> FnGen<'g> {
         for v in skipped {
             written[v.0 as usize] = false;
         }
+        // A constant kept across a loop is written before the loop, not where it is.
+        for (v, &kept) in asg.kept.iter().enumerate() {
+            if kept {
+                written[v] = false;
+            }
+        }
+        let mut builds = Vec::with_capacity(asg.builds.len());
+        for i in f.blocks.iter().flat_map(|b| &b.insts) {
+            if let (Op::Const(c), Some(d)) = (&i.op, i.dst)
+                && let Some(&(block, _)) = asg.builds.iter().find(|(_, v)| *v == d)
+            {
+                builds.push((block, d, *c));
+            }
+        }
         calls_known.then_some(FnGen {
             a,
             f,
@@ -1746,6 +1763,7 @@ impl<'g> FnGen<'g> {
             views,
             ints,
             written,
+            builds,
             rotations,
             rotated,
             audit: false,
@@ -4838,6 +4856,14 @@ impl<'g> FnGen<'g> {
             // makes the start for proved calls.
             End::Jump(t) | End::Entry { checked: t, .. } => {
                 self.pass(t);
+                // The constants of the loop this block's jump enters, after the moves,
+                // which may read the registers the constants take.
+                for k in 0..self.builds.len() {
+                    let (block, v, c) = self.builds[k];
+                    if block as usize == bi {
+                        self.constant(v, c);
+                    }
+                }
                 if t.block.0 as usize != next {
                     self.a.b(self.blocks[t.block.0 as usize]);
                 }

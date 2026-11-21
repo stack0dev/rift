@@ -17,8 +17,11 @@
 //! When no register is free, it is read from its slot, as a number without a register
 //! is.
 
+use std::collections::HashMap;
+
 use super::arm64::{Asm, D, SP, X};
-use crate::tir::{Func, Kind, Op, liveness};
+use super::consts::Uses;
+use crate::tir::{Const, Func, Kind, Op, Val, liveness};
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
 /// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
@@ -51,6 +54,185 @@ pub struct Assignment {
     /// By `Val`: the registers of a borrowed value the code keeps in registers. Its
     /// `Loc::Borrowed` slot stays in `locs`.
     pub held: Vec<Option<Held>>,
+    /// By `Val`: whether the value is a constant kept in a register across a loop
+    /// (`keep_constants`). The code does not write it where its `Op::Const` is.
+    pub kept: Vec<bool>,
+    /// The constants kept across loops: the block whose end builds each one, after the
+    /// moves of its jump to the loop, and one of the values that are the constant. The
+    /// others of the same loop share its register.
+    pub builds: Vec<(u32, Val)>,
+}
+
+/// A loop of a function, for the constants kept in registers across it. A loop is found
+/// from the block order alone: `header` is a block that a block at or after it jumps
+/// to, and `last` is the last such block, so the loop's blocks are `header..=last`. It
+/// counts only when one edge enters that range from outside, and that edge is the
+/// unconditional jump that ends block `before` and goes to `header`: every path to a
+/// block of the range then passes the end of `before`, where the constants are built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Loop {
+    header: usize,
+    last: usize,
+    before: usize,
+}
+
+/// The loops of `func` (`Loop`), the widest first.
+fn loops(func: &Func) -> Vec<Loop> {
+    let n = func.blocks.len();
+    let mut last: Vec<Option<usize>> = vec![None; n];
+    for (s, b) in func.blocks.iter().enumerate() {
+        for t in b.end.each_target() {
+            let h = t.block.0 as usize;
+            if h <= s {
+                last[h] = Some(last[h].map_or(s, |l| l.max(s)));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (header, last) in last.into_iter().enumerate() {
+        let Some(last) = last else { continue };
+        let inside = |b: usize| (header..=last).contains(&b);
+        let mut before = None;
+        let mut single = true;
+        for (s, b) in func.blocks.iter().enumerate() {
+            if inside(s) {
+                continue;
+            }
+            for t in b.end.each_target() {
+                let to = t.block.0 as usize;
+                if !inside(to) {
+                    continue;
+                }
+                let jump = matches!(b.end, crate::tir::End::Jump(_));
+                if to != header || before.is_some() || !jump {
+                    single = false;
+                }
+                before = Some(s);
+            }
+        }
+        if let (true, Some(before)) = (single, before) {
+            out.push(Loop {
+                header,
+                last,
+                before,
+            });
+        }
+    }
+    out.sort_by_key(|l| (std::cmp::Reverse(l.last - l.header), l.header));
+    out
+}
+
+/// What `keep_constants` reads of the first pass of `assign`.
+struct Scan<'a> {
+    /// The first and last position of each value, by `Val`.
+    lo: &'a [u32],
+    hi: &'a [u32],
+    /// The position of each block's start and end, by block.
+    starts: &'a [u32],
+    ends: &'a [u32],
+    call_positions: &'a [u32],
+}
+
+/// Keeps constants in registers across loops (plan 099). A constant some use reads
+/// from a register (`Uses::needed`), whose definition and uses are all in a loop, is
+/// built once at the end of the loop's `before` block when a register of its sort holds
+/// no value from there to the end of the loop's last block; else it stays as the first
+/// pass left it, built where it is written. So no other value changes its place.
+///
+/// The register is safe by the rules of every value: a loop that holds a call takes a
+/// callee-saved register, which the prologue saves, a callee keeps, and the epilogue
+/// restores on a return and on a stop alike; a loop without a call takes a caller-saved
+/// one, which nothing else writes (`calls`). Constants of the same bits in the same loop
+/// share one register. The widest loop that has a free register is taken, and constants
+/// in more loops are placed first.
+#[allow(clippy::too_many_arguments)]
+fn keep_constants(
+    func: &Func,
+    uses: &Uses,
+    scan: &Scan,
+    locs: &mut [Option<Loc>],
+    held: &mut Vec<(Loc, u32, u32, usize)>,
+    used_x: &mut Vec<u8>,
+    used_d: &mut Vec<u8>,
+) -> (Vec<bool>, Vec<(u32, Val)>) {
+    let n = func.kinds.len();
+    let mut kept = vec![false; n];
+    let mut builds = Vec::new();
+    let loops = loops(func);
+    if loops.is_empty() {
+        return (kept, builds);
+    }
+    // The constants: the value, whether it is an `F64`, and its bits.
+    let mut constants: Vec<(usize, bool, u64, usize)> = Vec::new();
+    for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        let (Op::Const(c), Some(d)) = (&inst.op, inst.dst) else {
+            continue;
+        };
+        let i = d.0 as usize;
+        let (float, bits) = match *c {
+            Const::Int(k) => (false, k as u64),
+            Const::Bool(b) => (false, b as u64),
+            Const::F64(f) => (true, f.to_bits()),
+            Const::Unit => continue,
+        };
+        // Only a constant in a register: the first pass gave it one.
+        if !uses.needed[i] || !matches!(locs[i], Some(Loc::X(_) | Loc::D(_))) {
+            continue;
+        }
+        let depth = (loops.iter()).filter(|l| within(scan, l, i)).count();
+        if depth > 0 {
+            constants.push((i, float, bits, depth));
+        }
+    }
+    constants.sort_by_key(|&(i, _, _, depth)| (std::cmp::Reverse(depth), i));
+    // The constant that holds a register for a loop, by loop, sort, and bits.
+    let mut groups: HashMap<(usize, bool, u64), usize> = HashMap::new();
+    for (i, float, bits, _) in constants {
+        for (li, l) in loops.iter().enumerate() {
+            if !within(scan, l, i) {
+                continue;
+            }
+            if let Some(&first) = groups.get(&(li, float, bits)) {
+                held.retain(|h| h.3 != i);
+                locs[i] = locs[first];
+                kept[i] = true;
+                break;
+            }
+            let (from, to) = (scan.ends[l.before], scan.ends[l.last]);
+            let crossing = (scan.call_positions.iter()).any(|&c| from < c && c < to);
+            let pool: &[u8] = match (float, crossing) {
+                (false, false) => &CALLER_X,
+                (false, true) => &CALLEE_X,
+                (true, false) => &CALLER_D,
+                (true, true) => &CALLEE_D,
+            };
+            let reg = |r: u8| if float { Loc::D(r) } else { Loc::X(r) };
+            // A value read last by the jump of `before` is read before the constant is
+            // built; any other value that lives in the range needs its register.
+            let free = pool.iter().map(|&r| reg(r)).find(|&r| {
+                !(held.iter()).any(|&(at, lo, hi, v)| at == r && v != i && hi > from && lo <= to)
+            });
+            let Some(r) = free else { continue };
+            held.retain(|h| h.3 != i);
+            held.push((r, from, to, i));
+            match r {
+                Loc::X(x) if CALLEE_X.contains(&x) && !used_x.contains(&x) => used_x.push(x),
+                Loc::D(d) if CALLEE_D.contains(&d) && !used_d.contains(&d) => used_d.push(d),
+                _ => {}
+            }
+            locs[i] = Some(r);
+            kept[i] = true;
+            groups.insert((li, float, bits), i);
+            builds.push((l.before as u32, Val(i as u32)));
+            break;
+        }
+    }
+    (kept, builds)
+}
+
+/// Whether every position of value `i` is in loop `l`.
+fn within(scan: &Scan, l: &Loop, i: usize) -> bool {
+    scan.starts[l.header] <= scan.lo[i] && scan.hi[i] <= scan.ends[l.last]
 }
 
 /// The registers of a borrowed value kept in registers: its payload word, and its tag
@@ -215,7 +397,10 @@ pub fn assign(func: &Func) -> Assignment {
     for &v in &func.params {
         touch(v, 0);
     }
+    let mut starts = Vec::with_capacity(func.blocks.len());
+    let mut ends = Vec::with_capacity(func.blocks.len());
     for (bi, b) in func.blocks.iter().enumerate() {
+        starts.push(p);
         for v in live.live_in[bi].iter() {
             touch(v, p);
         }
@@ -234,6 +419,7 @@ pub fn assign(func: &Func) -> Assignment {
             }
         }
         p += 1;
+        ends.push(p);
         b.end.each_operand(|v, _| touch(v, p));
         for v in live.live_out[bi].iter() {
             touch(v, p);
@@ -273,6 +459,8 @@ pub fn assign(func: &Func) -> Assignment {
     let mut held: Vec<Option<Held>> = vec![None; n];
     // The registers held, each with the value whose interval holds it.
     let mut active: Vec<(usize, Loc)> = Vec::new();
+    // Every register given, with the interval and the value it is given for.
+    let mut given: Vec<(Loc, u32, u32, usize)> = Vec::new();
     let mut used_x = Vec::new();
     let mut used_d = Vec::new();
     for i in order {
@@ -316,6 +504,7 @@ pub fn assign(func: &Func) -> Assignment {
                 _ => {}
             }
             active.push((i, l));
+            given.push((l, lo[i], hi[i], i));
         }
         let x = |l: Loc| match l {
             Loc::X(r) => r,
@@ -330,7 +519,26 @@ pub fn assign(func: &Func) -> Assignment {
             locs[i] = Some(free[0]);
         }
     }
+    let scan = Scan {
+        lo: &lo,
+        hi: &hi,
+        starts: &starts,
+        ends: &ends,
+        call_positions: &call_positions,
+    };
+    let uses = Uses::of(func);
+    let (kept, builds) = keep_constants(
+        func,
+        &uses,
+        &scan,
+        &mut locs,
+        &mut given,
+        &mut used_x,
+        &mut used_d,
+    );
     Assignment {
+        kept,
+        builds,
         locs,
         slots,
         owned,

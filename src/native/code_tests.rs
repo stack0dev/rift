@@ -170,3 +170,152 @@ fn a_product_and_an_unsigned_quotient_by_a_power_of_two_are_shifts() {
         }
     }
 }
+
+/// The backward branches of `words`: where each is and where it goes.
+fn back_edges(words: &[u32]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    for (at, &w) in words.iter().enumerate() {
+        let offset = if w & 0xFC00_0000 == 0x1400_0000 {
+            ((w << 6) as i32 >> 6) as i64
+        } else if w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000 {
+            ((w << 8) as i32 >> 13) as i64
+        } else {
+            continue;
+        };
+        if offset < 0 {
+            out.push((at, (at as i64 + offset) as usize));
+        }
+    }
+    out
+}
+
+/// Where `words` have a `movz` of `part`, the low 16 bits of a constant, in a register
+/// other than the stop's scratch register.
+fn movz_at(words: &[u32], part: u64) -> Vec<usize> {
+    (words.iter().enumerate())
+        .filter(|&(_, &w)| matches!(movz(w), Some((r, v)) if r != STOP_SCRATCH && v == part))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The first loop of `words`: its first and its last word.
+fn first_loop(words: &[u32]) -> (usize, usize) {
+    let edges = back_edges(words);
+    let &(_, start) = edges
+        .iter()
+        .min_by_key(|e| e.1)
+        .expect("the code has a loop");
+    let end = edges.iter().filter(|e| e.1 == start).map(|e| e.0).max();
+    (start, end.expect("the loop has a back edge"))
+}
+
+#[test]
+fn a_constant_used_in_a_loop_is_built_once_before_it() {
+    // 1000003 is 0xF4243: the `movz` of 0x4243 is the start of its build.
+    let words = code(
+        "function f(n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = (t * 1000003 + i * 1000003) % 1000003
+    i = i + 1
+  }
+  return t
+}
+",
+        "f",
+    );
+    let built = movz_at(&words, 0x4243);
+    let (start, _) = first_loop(&words);
+    assert_eq!(built.len(), 1, "{built:?}");
+    assert!(built[0] < start, "{built:?} and the loop at {start}");
+}
+
+#[test]
+fn a_constant_of_an_inner_loop_is_built_before_the_outer_loop() {
+    let words = code(
+        "function f(n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    var j = 0
+    while j < n {
+      t = (t + j) % 1000003
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return t
+}
+",
+        "f",
+    );
+    let built = movz_at(&words, 0x4243);
+    let (start, _) = first_loop(&words);
+    assert_eq!(built.len(), 1, "{built:?}");
+    assert!(built[0] < start, "{built:?} and the loop at {start}");
+}
+
+#[test]
+fn an_f64_constant_used_in_a_loop_is_moved_to_its_register_once_before_it() {
+    let words = code(
+        "function f(n: I64, x: F64) -> F64 {
+  var t = x
+  var i = 0
+  while i < n {
+    t = t * 0.01 + 0.01
+    i = i + 1
+  }
+  return t
+}
+",
+        "f",
+    );
+    // `fmov d, x`: the bits of the constant go to its register.
+    let moved: Vec<usize> = (words.iter().enumerate())
+        .filter(|&(_, &w)| w & 0xFFFF_FC00 == 0x9E67_0000)
+        .map(|(at, _)| at)
+        .collect();
+    let (start, _) = first_loop(&words);
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(moved[0] < start, "{moved:?} and the loop at {start}");
+}
+
+#[test]
+fn a_constant_stays_where_it_is_written_when_the_loop_leaves_no_register() {
+    // The loop holds a call, and six integers live across it take the six callee-saved
+    // registers: `n`, `a`, `b`, `c`, `t`, and `i`.
+    let src = "function g(x: I64) -> I64 {
+  return x
+}
+
+function f(n: I64, a: I64, b: I64, c: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = (t + g(i) * 1000003 + a + b + c) % 1000003
+    i = i + 1
+  }
+  return t
+}
+";
+    let text = format!("module t\n\n{src}");
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+    let g = ws.typed(ws.lookup("t", "g").unwrap()).unwrap();
+    let code = generate_graph(&[f, g], &[], false).expect("the functions have machine code");
+    let (from, to) = (
+        code.starts[&(f.symbol, None)],
+        code.starts[&(g.symbol, None)],
+    );
+    let words = &code.generated.words[from..to];
+    let built = movz_at(words, 0x4243);
+    let (start, end) = first_loop(words);
+    assert!(!built.is_empty());
+    assert!(
+        built.iter().all(|&at| start < at && at < end),
+        "{built:?} and the loop from {start} to {end}"
+    );
+    let asg = super::regs::assign(f);
+    assert!(asg.builds.is_empty(), "{:?}", asg.builds);
+}

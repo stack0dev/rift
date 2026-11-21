@@ -284,3 +284,156 @@ function same(x: I64) -> I64 {
         agree(&ws, "same", &[Value::Int(x)], None);
     }
 }
+
+/// Loops with constants that fit no immediate, comparisons that end a pass, `break`,
+/// `continue`, nesting, a call, and `F64` constants.
+const LOOPS: &str = "function id(x: I64) -> I64 {
+  return x
+}
+
+function sum(n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = (t * 1000003 + i * 7) % 1000000007
+    i = i + 1
+  }
+  return t
+}
+
+function skip(n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    i = i + 1
+    if i % 3 == 0 {
+      continue
+    }
+    if t > 900000 {
+      break
+    }
+    t = t + i * 100003
+  }
+  return t + i
+}
+
+function nested(n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    var j = i
+    while j < n {
+      t = (t + i * 100003 + j * 200003) % 1000000007
+      j = j + 2
+    }
+    i = i + 1
+  }
+  return t
+}
+
+function calls(n: I64, a: I64, b: I64, c: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = (t + id(i) * 1000003 + a + b + c) % 1000003
+    i = i + 1
+  }
+  return t
+}
+
+function grows(n: I64, by: I64) -> I64 {
+  var t = 9223372036854775000
+  var i = 0
+  while i < n {
+    t = t - 100003 + by + 100003
+    i = i + 1
+  }
+  return t
+}
+
+function floats(n: I64, x: F64) -> F64 {
+  var t = x
+  var i = 0
+  while i < n {
+    t = t * 0.01 + 0.5
+    if t > 1000.5 {
+      t = t - 1000.5
+    }
+    i = i + 1
+  }
+  return t
+}
+
+function each(xs: List<I64>) -> I64 {
+  var t = 0
+  for x in xs {
+    if x == 1000003 {
+      continue
+    }
+    t = (t + x * 1000003) % 1000000007
+  }
+  return t
+}
+
+function all(n: I64) -> I64 {
+  var xs: List<I64> = []
+  var i = 0
+  while i < n {
+    xs = list_push<I64>(xs, i * 500001)
+    i = i + 1
+  }
+  return sum(n) + skip(n) + nested(n) + calls(n, 1, 2, 3) + each(xs)
+}
+";
+
+#[test]
+fn loops_that_run_no_pass_one_pass_and_many_agree() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(LOOPS))]);
+    for n in [-1, 0, 1, 2, 3, 10, 1000] {
+        let n = Value::Int(n);
+        for name in ["sum", "skip", "nested", "all"] {
+            let o = agree(&ws, name, std::slice::from_ref(&n), None);
+            assert!(o.result.is_ok(), "{name}: {:?}", o.result);
+        }
+        let args = [
+            n.clone(),
+            Value::Int(5),
+            Value::Int(-7),
+            Value::Int(i64::MAX),
+        ];
+        agree(&ws, "calls", &args, None);
+        for x in [0.0, 1.5, -3.25, f64::NAN, f64::INFINITY] {
+            agree(&ws, "floats", &[n.clone(), Value::F64(x)], None);
+        }
+    }
+}
+
+#[test]
+fn a_loop_that_overflows_in_its_first_and_in_its_last_pass_agrees() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(LOOPS))]);
+    // `t` starts 807 below the largest `I64`.
+    for (n, by, stops) in [
+        (5, 808, true),
+        (5, 807, true),
+        (1, 807, false),
+        (5, 161, false),
+        (5, 162, true),
+        (6, 161, true),
+        (0, i64::MAX, false),
+    ] {
+        let o = agree(&ws, "grows", &[Value::Int(n), Value::Int(by)], None);
+        assert_eq!(o.result.is_err(), stops, "grows({n}, {by}): {:?}", o.result);
+    }
+}
+
+#[test]
+fn every_step_limit_of_the_loops_agrees() {
+    let ws = modes::workspace(&[("t.rift", &modes::program(LOOPS))]);
+    let whole = agree(&ws, "all", &[Value::Int(12)], None);
+    assert!(whole.result.is_ok());
+    assert!(whole.steps > 100, "{}", whole.steps);
+    for limit in 1..=whole.steps + 1 {
+        let o = agree(&ws, "all", &[Value::Int(12)], Some(limit));
+        assert_eq!(o.result.is_err(), limit < whole.steps, "at {limit}");
+    }
+}
