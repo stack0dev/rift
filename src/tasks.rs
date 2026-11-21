@@ -765,7 +765,6 @@ const FIRED: u8 = 2;
 /// Whether the node of an arm that waits for a task is in the task's list
 /// (`ArmNode::linked`): never linked, linked, or taken out for good by a thread that is
 /// done with it.
-const UNLINKED: u8 = 0;
 const LINKED: u8 = 1;
 const GONE: u8 = 2;
 
@@ -796,7 +795,8 @@ const GONE: u8 = 2;
 /// stack run on a queue itself. So the task goes on a queue exactly once for each wait.
 ///
 /// The nodes after the wait: the resumed task takes every node out before it goes on
-/// (`Here::unregister`). A channel's list is under the channel's lock: the node is in it,
+/// (`Here::unregister`). The node of a `wait` arm is not the select's own but one of
+/// the run's (`WatchNodes`, which says why). A channel's list is under the channel's lock: the node is in it,
 /// and `Channel::remove_arm` takes it out, or an operation took it out, and the thread
 /// of that operation holds it, with the list's reference to the select, until it claimed
 /// the select or found it claimed (`claim_arm`). A task's list has no lock and
@@ -827,6 +827,9 @@ pub struct Selecting {
     /// How many of the arms' nodes `link` linked, from the first: all of them, or the
     /// ones before the arm that could go on as its node was to be linked.
     linked: AtomicUsize,
+    /// For each `wait` arm that is linked: its node in the task's list, a node of the
+    /// run (`WatchNodes`). Null for any other arm.
+    watch: Box<[AtomicPtr<ArmNode>]>,
 }
 
 /// The node of an arm of a `select` that waits, in the list of the arm's channel or task.
@@ -835,10 +838,94 @@ pub(crate) struct ArmNode {
     /// The first field, so that the node's address is the arm's. Written only by the
     /// thread that holds the list the node is in.
     node: std::cell::UnsafeCell<WaitNode>,
-    /// The select the arm is of. Set once, before the node is linked anywhere.
-    select: *const Selecting,
-    /// For an arm that waits for a task: `UNLINKED`, `LINKED`, or `GONE`.
+    /// The select the arm is of. Set before the node is linked anywhere: once for a node
+    /// of the select's own, and each time a node of the run is taken for a `wait` arm
+    /// (`WatchNodes`).
+    select: AtomicPtr<Selecting>,
+    /// For a node in the list of a task: `LINKED`, or `GONE` once a thread that took the
+    /// list claimed the select through it and is done with the node.
     linked: AtomicU8,
+}
+
+/// The nodes of the `wait` arms of the `select`s of a run: the nodes that stand in the
+/// lists of tasks. A select takes one for each `wait` arm when it parks (`Selecting::link`)
+/// and gives it back when it took it out of the task's list (`Here::unwatch`), and the
+/// nodes are freed with the run.
+///
+/// They are not part of the select, as the nodes of its channel arms are, because a
+/// task's list has no lock: a thread that pushes a node reads the head, and exchanges it
+/// later by its address (`value::TaskData::push_waiter`). Were the head the node of a
+/// select that left the list and was freed meanwhile, and a new select's node at the
+/// same address the head by then, the exchange would succeed and link the list through
+/// a pointer to freed memory. A node of the run is the same allocation for as long as
+/// any task of the run has a list, so that pointer is to the node that is the head.
+struct WatchNodes(Mutex<WatchLists>);
+
+#[derive(Default)]
+struct WatchLists {
+    /// The nodes no select has.
+    free: Vec<*mut ArmNode>,
+    /// Every node made, to free them.
+    all: Vec<*mut ArmNode>,
+}
+
+// SAFETY: the nodes are reached through the lock, and each is used by the one select
+// that took it, as the comment of `Selecting` says.
+unsafe impl Send for WatchNodes {}
+// SAFETY: as for `Send`.
+unsafe impl Sync for WatchNodes {}
+
+impl WatchNodes {
+    fn new() -> WatchNodes {
+        WatchNodes(Mutex::new(WatchLists::default()))
+    }
+
+    /// A node in no list, for a `wait` arm of `sel`.
+    fn take(&self, sel: &Arc<Selecting>) -> *mut ArmNode {
+        let mut lists = lock(&self.0);
+        let node = match lists.free.pop() {
+            Some(node) => node,
+            None => {
+                let node = Box::into_raw(Box::new(ArmNode {
+                    node: std::cell::UnsafeCell::new(WaitNode::of_arm()),
+                    select: AtomicPtr::new(std::ptr::null_mut()),
+                    linked: AtomicU8::new(LINKED),
+                }));
+                lists.all.push(node);
+                node
+            }
+        };
+        drop(lists);
+        // SAFETY: the allocation lives until the run ends, and the node was free or is
+        // new: it is in no list and no thread that took a list has it, so no other
+        // thread reads or writes what is in it. A thread that pushes to a task's list
+        // may still have its address, as the head it read; it only compares it and
+        // stores it as a `next` (`value::TaskData::push_waiter`).
+        unsafe {
+            (*node)
+                .select
+                .store(Arc::as_ptr(sel).cast_mut(), Ordering::Release);
+            (*node).linked.store(LINKED, Ordering::Release);
+        }
+        node
+    }
+
+    /// Gives `node` back: it is in no list and no thread that took a list has it, so no
+    /// thread can read or write what is in it. A pusher may still have its address.
+    fn give(&self, node: *mut ArmNode) {
+        lock(&self.0).free.push(node);
+    }
+}
+
+impl Drop for WatchNodes {
+    fn drop(&mut self) {
+        let lists = std::mem::take(self.0.get_mut().unwrap_or_else(PoisonError::into_inner));
+        for node in lists.all {
+            // SAFETY: made by `Box::into_raw` in `take`, and freed once, here: the run
+            // ends, so no task of it has a list and no select has the node.
+            drop(unsafe { Box::from_raw(node) });
+        }
+    }
 }
 
 impl ArmNode {
@@ -899,18 +986,21 @@ impl Selecting {
             timed_out: AtomicBool::new(false),
             gate: Mutex::new(()),
             linked: AtomicUsize::new(0),
+            watch: (0..arms)
+                .map(|_| AtomicPtr::new(std::ptr::null_mut()))
+                .collect(),
             arms: (0..arms)
                 .map(|_| ArmNode {
                     node: std::cell::UnsafeCell::new(WaitNode::of_arm()),
-                    select: std::ptr::null(),
-                    linked: AtomicU8::new(UNLINKED),
+                    select: AtomicPtr::new(std::ptr::null_mut()),
+                    linked: AtomicU8::new(LINKED),
                 })
                 .collect(),
         });
-        let at = Arc::as_ptr(&sel);
+        let at = Arc::as_ptr(&sel).cast_mut();
         let only = Arc::get_mut(&mut sel).expect("a new select has one holder");
         for arm in only.arms.iter_mut() {
-            arm.select = at;
+            *arm.select.get_mut() = at;
         }
         sel
     }
@@ -953,14 +1043,21 @@ impl Selecting {
                 match arm {
                     SelectArm::Receive(c) => c.park_arm(at.node(), Kind::Receive),
                     SelectArm::Send(c, _) => c.park_arm(at.node(), Kind::Send),
+                    // With a node of the run, not `at` (`WatchNodes`). The run lives:
+                    // a thread of it parks the select.
                     SelectArm::Wait(t) => {
-                        at.linked.store(LINKED, Ordering::Release);
-                        t.push_waiter(at.node())
+                        let nodes = &sel.run.as_ref().watch_nodes;
+                        let node = nodes.take(sel);
+                        let pushed = t.push_waiter(node.cast());
+                        match pushed {
+                            true => sel.watch[i].store(node, Ordering::Release),
+                            false => nodes.give(node),
+                        }
+                        pushed
                     }
                 }
             };
             if !linked {
-                at.linked.store(UNLINKED, Ordering::Release);
                 // SAFETY: the reference made above, for a node that was not linked.
                 drop(unsafe { given_up_by_a_list(held) });
                 sel.fire();
@@ -1011,7 +1108,8 @@ impl Expires for Selecting {
 unsafe fn claim_arm(node: *mut WaitNode) -> Option<RunPtr> {
     // SAFETY: as the caller guarantees: the list held a reference to the select
     // (`Selecting::link`), which this takes back; `select` is set before any link.
-    let sel = unsafe { given_up_by_a_list((*node.cast::<ArmNode>()).select) };
+    let sel =
+        unsafe { given_up_by_a_list((*node.cast::<ArmNode>()).select.load(Ordering::Acquire)) };
     sel.fire().then(|| sel.owner())
 }
 
@@ -1027,9 +1125,10 @@ unsafe fn claim_arm(node: *mut WaitNode) -> Option<RunPtr> {
 unsafe fn claim_watch(node: *mut WaitNode) -> Option<RunPtr> {
     let arm = node.cast::<ArmNode>();
     // SAFETY: as in `claim_arm`; the select lives until this reference is given up.
-    let sel = unsafe { given_up_by_a_list((*arm).select) };
+    let sel = unsafe { given_up_by_a_list((*arm).select.load(Ordering::Acquire)) };
     let claimed = sel.fire();
-    // SAFETY: the arm is in the select, which `sel` keeps alive.
+    // SAFETY: the node is the run's (`WatchNodes`), which lives; this is the last
+    // this thread does with it.
     unsafe { (*arm).linked.store(GONE, Ordering::Release) };
     claimed.then(|| sel.owner())
 }
@@ -1762,6 +1861,8 @@ pub struct Run<'h> {
     carriers: Mutex<Vec<(Task, Task)>>,
     /// How many carriers are in that list, for `finishes`.
     carried: AtomicUsize,
+    /// The nodes of the `wait` arms of the run's `select`s.
+    watch_nodes: WatchNodes,
 }
 
 /// What judges each run-time error of a run that audits proofs.
@@ -1857,6 +1958,7 @@ impl<'h> Run<'h> {
             defect: Mutex::new(None),
             carriers: Mutex::new(Vec::new()),
             carried: AtomicUsize::new(0),
+            watch_nodes: WatchNodes::new(),
         }
     }
 
@@ -4734,6 +4836,20 @@ fn select_waits(arms: &[SelectArm<'_>]) -> Waits {
     Waits::Select(SelectArms::of(arms.iter().map(SelectArm::waits)))
 }
 
+/// Whether arm `arm` of `arms` has the operation and the channel of an arm before it: it
+/// is never taken then (`Here::poll`).
+fn repeats(arms: &[SelectArm<'_>], arm: usize) -> bool {
+    let of = |a: &SelectArm<'_>| match a {
+        SelectArm::Receive(c) => Some((Kind::Receive, c.as_ptr())),
+        SelectArm::Send(c, _) => Some((Kind::Send, c.as_ptr())),
+        SelectArm::Wait(_) => None,
+    };
+    let Some(this) = of(&arms[arm]) else {
+        return false;
+    };
+    arms[..arm].iter().any(|a| of(a) == Some(this))
+}
+
 /// `select` (plan 095, `Effects::select`; the comment of `Selecting` has the wait).
 impl Here<'_, '_> {
     /// In a run that records or replays: how this `select` goes on (`Host::select_turn`).
@@ -4990,14 +5106,25 @@ impl Here<'_, '_> {
     /// that gets a value or finds the channel closed, a `send` that finds room or the
     /// channel closed, a `wait` whose task finished. A `send` that does not go on keeps
     /// its value.
+    ///
+    /// An arm with the operation and the channel of an earlier arm is not tried
+    /// (`repeats`): the arms are tried one after another, and another thread could let
+    /// the operation go on between the two, so the later arm would be taken though the
+    /// earlier one is first. A trace names the channel and not the arm, and a replay
+    /// takes the first arm with that operation on that channel (`Host::select_turn`).
     fn poll(&mut self, arms: &mut [SelectArm<'_>]) -> Result<Option<Chosen>, String> {
-        for (arm, a) in arms.iter_mut().enumerate() {
+        for arm in 0..arms.len() {
+            #[cfg(test)]
+            tests::before_arm(arm);
+            if repeats(arms, arm) {
+                continue;
+            }
             let chosen = |received, closed| Chosen {
                 arm,
                 received,
                 closed,
             };
-            match a {
+            match &mut arms[arm] {
                 SelectArm::Receive(c) => match self.attempt(c, Op::Receive, Turn::Any) {
                     Tried::Done(v) => return Ok(Some(chosen(v, false))),
                     Tried::Failed(message) => return Err(message),
@@ -5151,7 +5278,7 @@ impl Here<'_, '_> {
                 SelectArm::Receive(c) => (c, Kind::Receive),
                 SelectArm::Send(c, _) => (c, Kind::Send),
                 SelectArm::Wait(t) => {
-                    self.unwatch(t, sel, at);
+                    self.unwatch(t, sel, i);
                     continue;
                 }
             };
@@ -5172,11 +5299,12 @@ impl Here<'_, '_> {
     /// thread holds it: one that finished the task or stops the run, which marks it
     /// `GONE` when it is done with it, or another task that does what this does, which
     /// pushes it again. This waits for either: a few instructions of that thread.
-    fn unwatch(&mut self, task: &Task, sel: &Arc<Selecting>, at: &ArmNode) {
-        if at.linked.load(Ordering::Acquire) == UNLINKED {
+    fn unwatch(&mut self, task: &Task, sel: &Arc<Selecting>, arm: usize) {
+        let at = sel.watch[arm].swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if at.is_null() {
             return;
         }
-        let mine = at.node();
+        let mine: *mut WaitNode = at.cast();
         let mut rounds = 0u32;
         loop {
             let mut node = task.take_waiters();
@@ -5200,13 +5328,13 @@ impl Here<'_, '_> {
                 node = next;
             }
             if found {
-                at.linked.store(GONE, Ordering::Release);
                 // SAFETY: as in `unregister`.
                 drop(unsafe { given_up_by_a_list(Arc::as_ptr(sel)) });
-                return;
+                break;
             }
-            if at.linked.load(Ordering::Acquire) == GONE {
-                return;
+            // SAFETY: the node is the run's, which lives.
+            if unsafe { (*at).linked.load(Ordering::Acquire) } == GONE {
+                break;
             }
             rounds += 1;
             match rounds < 64 {
@@ -5214,6 +5342,9 @@ impl Here<'_, '_> {
                 false => std::thread::yield_now(),
             }
         }
+        // In no list, and no thread that took a list has it, so none reads or writes
+        // what is in it: back to the run, where the allocation lives until the run ends.
+        self.run.watch_nodes.give(at);
     }
 }
 
@@ -5915,6 +6046,84 @@ mod tests {
         drop(root);
     }
 
+    /// What a test does before an arm is tried, with the arm's number.
+    type BeforeArm = Box<dyn FnMut(usize)>;
+
+    thread_local! {
+        /// What a test does on this thread before `Here::poll` tries each arm, with the
+        /// arm's number: what another thread could do between two arms.
+        static BEFORE_ARM: std::cell::RefCell<Option<BeforeArm>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_arm(arm: usize) {
+        let hook = BEFORE_ARM.with(|h| h.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(arm);
+            BEFORE_ARM.with(|h| *h.borrow_mut() = Some(hook));
+        }
+    }
+
+    #[test]
+    fn an_arm_with_the_channel_and_the_operation_of_an_earlier_arm_is_never_taken() {
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 2);
+        let home = StackRun::home();
+        let mut here = run.root();
+        here.on_stack_run(Some(home.leave()));
+        // Two `receive` arms on one channel, which gets a value after the first arm
+        // was tried and before the second is.
+        let c = channel_of(1, 1);
+        let mut arms = vec![
+            SelectArm::Receive(crate::vm::as_channel(&c)),
+            SelectArm::Receive(crate::vm::as_channel(&c)),
+        ];
+        let sent = c.clone();
+        BEFORE_ARM.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |arm| {
+                if arm == 1 {
+                    assert!(matches!(send(&sent, 5).0, Attempt::Done(_)));
+                }
+            }))
+        });
+        let first = here.poll(&mut arms).unwrap();
+        BEFORE_ARM.with(|h| *h.borrow_mut() = None);
+        assert!(first.is_none(), "the second arm took the value");
+        let again = here.poll(&mut arms).unwrap().expect("the value is there");
+        assert_eq!((again.arm, again.received), (0, Some(Value::Int(5))));
+        drop(arms);
+        // Two `send` arms with different values on a full channel, which gets room
+        // between the two arms.
+        let d = channel_of(2, 1);
+        assert!(matches!(send(&d, 0).0, Attempt::Done(_)));
+        let mut arms = vec![
+            SelectArm::Send(crate::vm::as_channel(&d), Some(Value::Int(1))),
+            SelectArm::Send(crate::vm::as_channel(&d), Some(Value::Int(2))),
+        ];
+        let taken = d.clone();
+        BEFORE_ARM.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |arm| {
+                if arm == 1 {
+                    let (got, _) =
+                        crate::vm::as_channel(&taken).attempt(Op::Receive, Turn::Any, false);
+                    assert!(matches!(got, Attempt::Done(_)));
+                }
+            }))
+        });
+        let first = here.poll(&mut arms).unwrap();
+        BEFORE_ARM.with(|h| *h.borrow_mut() = None);
+        assert!(first.is_none(), "the second arm sent its value");
+        let again = here.poll(&mut arms).unwrap().expect("there is room");
+        assert_eq!(again.arm, 0);
+        let (got, _) = crate::vm::as_channel(&d).attempt(Op::Receive, Turn::Any, false);
+        let Attempt::Done(done) = got else {
+            panic!("the channel has the value of the first arm");
+        };
+        assert_eq!(done.received, Some(Value::Int(1)));
+        drop(arms);
+        drop(here);
+    }
+
     /// The tests of a `select` that waits read `ARMS_LINKED`, which the whole process
     /// shares: one at a time.
     static SELECTS: Mutex<()> = Mutex::new(());
@@ -6118,6 +6327,86 @@ mod tests {
         here.unregister(&sel, &arms);
         assert_eq!(select_arms_linked(), 0);
         assert_eq!(Arc::strong_count(&sel), 1);
+        drop(arms);
+        drop(here);
+    }
+
+    /// Where the hook of a test leaves the select it made.
+    type Slot = std::cell::RefCell<Option<Arc<Selecting>>>;
+
+    /// The node of the `wait` arm `arm` of `sel`, as the task's list holds it.
+    fn watch_node(sel: &Selecting, arm: usize) -> *mut WaitNode {
+        sel.watch[arm].load(Ordering::Acquire).cast()
+    }
+
+    #[test]
+    fn a_push_that_read_the_list_before_a_select_left_it_links_to_a_node_that_lives() {
+        let _one = lock(&SELECTS);
+        let mut host = Quiet;
+        let run = Run::new(&mut host, None, 2);
+        let home = StackRun::home();
+        let mut here = run.root();
+        here.on_stack_run(Some(home.leave()));
+        let t = started_task(&mut here);
+        let task = crate::vm::as_task(&t);
+        let arms = vec![SelectArm::Wait(crate::vm::as_task(&t))];
+        let rounds = if cfg!(miri) { 40 } else { 200 };
+        let mut same_address = 0;
+        for round in 0..rounds {
+            // A select waits for the task: its node is the head of the task's list.
+            let first = Selecting::new(home.leave(), &run, 1);
+            assert!(Selecting::link(&first, &arms), "round {round}");
+            let was = watch_node(&first, 0).addr();
+            // Another waiter starts its push and reads the head. Before its exchange,
+            // the select leaves the list and is freed, and a new select waits for the
+            // task, with a node that may be at the address the first one's had.
+            let mut other = Box::new(WaitNode::default());
+            let waiter: *mut WaitNode = &mut *other;
+            let second: std::rc::Rc<Slot> = std::rc::Rc::default();
+            let between: Box<dyn FnOnce() + '_> = {
+                let second = second.clone();
+                let (here, arms, run, leave) = (&mut here, &arms, &run, home.leave());
+                Box::new(move || {
+                    assert!(here.unregister(&first, arms).is_empty());
+                    assert_eq!(Arc::strong_count(&first), 1);
+                    drop(first);
+                    let next = Selecting::new(leave, run, 1);
+                    assert!(Selecting::link(&next, arms));
+                    *second.borrow_mut() = Some(next);
+                })
+            };
+            // SAFETY: the hook runs inside `push_waiter` below, in this scope, once.
+            let between: Box<dyn FnOnce()> = unsafe { std::mem::transmute(between) };
+            crate::value::push_hook::set(between);
+            // SAFETY: the node lives to the end of the round and is in no list.
+            unsafe { assert!(task.push_waiter(waiter)) };
+            let second = second.borrow_mut().take().expect("the hook ran");
+            let now = watch_node(&second, 0);
+            same_address += usize::from(now.addr() == was);
+            // The list is the waiter, then the node of the select that waits now: a
+            // thread that takes it reads each node.
+            let head = task.take_waiters();
+            assert_eq!(head, waiter);
+            // SAFETY: this thread took the list and holds its nodes.
+            let next = unsafe { WaitNode::next(head) };
+            assert_eq!(next.addr(), now.addr());
+            // SAFETY: as above: a node of the list this thread took.
+            unsafe {
+                assert!(WaitNode::is_arm(next));
+                assert!(WaitNode::next(next).is_null());
+                assert!(!WaitNode::is_arm(head));
+                // The select's node goes back, and the select takes it out itself.
+                assert!(task.push_waiter(next));
+            }
+            assert!(here.unregister(&second, &arms).is_empty());
+            assert_eq!(select_arms_linked(), 0);
+            assert_eq!(Arc::strong_count(&second), 1);
+            drop(other);
+        }
+        assert!(
+            same_address > 0,
+            "no round had a node at the address of the one before"
+        );
         drop(arms);
         drop(here);
     }

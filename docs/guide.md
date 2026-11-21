@@ -838,7 +838,11 @@ effects { io, clock }
   }
   ```
 
-- The same channel can be in two arms. `select` is a keyword; `after`, `otherwise`, and
+- The same channel can be in two arms with different operations, a `receive` and a
+  `send`. Of two arms with the same operation on the same channel only the first is
+  ever taken, whatever the value of a second `send`. The checker refuses the second
+  when both name the channel by the same name (`SEL005`); when the names differ and the
+  channel is one, the second arm is not tried. `select` is a keyword; `after`, `otherwise`, and
   `as` are words only in the head of an arm, and names anywhere else. An arm whose
   first word is `after` is the time arm, so no arm calls a function named `after`, and
   `after as => ...` takes its time from a name `as`.
@@ -2367,6 +2371,7 @@ returns `summary` instead. It replays in a separate process, as `rift_run` does.
 | SEL002 | A `select` with two `after` arms, two `otherwise` arms, or one of each |
 | SEL003 | `as name` on an arm with no result: a `send`, `after`, or `otherwise` |
 | SEL004 | A `select` with no arm |
+| SEL005 | An arm that is a `receive` or a `send` on a channel name that an earlier arm has with the same operation: it is never taken |
 | STP001 | Stop: a site is not proved, with `rift check --deny-open` or in a file with a `proved` line. The note has the condition that would prove it. |
 | STP002 | Stop: a site stops every run that reaches it |
 
