@@ -10,7 +10,7 @@ use crate::channel;
 use crate::check::{Iface, IntKind, SymbolId, Ty, subst};
 use crate::compile::{Arith, BitOp, ChannelOp, Chunk, Num, Op, Rel, Src};
 use crate::host::Host;
-use crate::items::{View, ViewMut};
+use crate::items::{self, View, ViewMut};
 use crate::json_value;
 use crate::native;
 use crate::observe::Seen;
@@ -2287,8 +2287,8 @@ fn sort(ws: &Workspace, t: &Ty, list: &mut Items) {
     // order as equal there are the same bits, so an unstable sort gives the same list.
     match (unnamed(ws, t), list.view_mut()) {
         (_, ViewMut::Values(items)) => items.sort_by(|a, b| order(ws, t, a, b)),
-        (Ty::Int(IntKind::U64), ViewMut::Ints(words)) => words.sort_unstable_by_key(|&n| n as u64),
-        (Ty::Int(_), ViewMut::Ints(words)) => words.sort_unstable(),
+        (Ty::Int(IntKind::U64), ViewMut::Ints(words)) => items::sort_ints(words, true),
+        (Ty::Int(_), ViewMut::Ints(words)) => items::sort_ints(words, false),
         (Ty::F64, ViewMut::F64s(words)) => words.sort_unstable_by(|x, y| f64_order(*x, *y)),
         (Ty::Bool, ViewMut::Bools(words)) => {
             let falses = words.iter().filter(|b| !**b).count();

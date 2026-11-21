@@ -603,3 +603,147 @@ fn an_effect_the_host_refuses_stops_at_the_same_site_in_every_mode() {
     assert_eq!(outcomes[0], outcomes[2]);
     assert_eq!(outcomes[0].frames.len(), 1, "{:?}", outcomes[0]);
 }
+
+/// `list_sort` of a list of each integer type that the caller still holds, followed by
+/// the caller's list, and of a list the function built and nothing else holds.
+const SORTS: &str = r#"module t
+
+function sort_i64(xs: List<I64>) -> List<I64> {
+  const sorted = list_sort<I64>(xs)
+  return list_concat<I64>(sorted, xs)
+}
+
+function sort_i32(xs: List<I32>) -> List<I32> {
+  const sorted = list_sort<I32>(xs)
+  return list_concat<I32>(sorted, xs)
+}
+
+function sort_u8(xs: List<U8>) -> List<U8> {
+  const sorted = list_sort<U8>(xs)
+  return list_concat<U8>(sorted, xs)
+}
+
+function sort_u32(xs: List<U32>) -> List<U32> {
+  const sorted = list_sort<U32>(xs)
+  return list_concat<U32>(sorted, xs)
+}
+
+function sort_u64(xs: List<U64>) -> List<U64> {
+  const sorted = list_sort<U64>(xs)
+  return list_concat<U64>(sorted, xs)
+}
+
+function sort_own(n: I64, spread: I64) -> List<I64> {
+  var xs: List<I64> = []
+  var seed = 42
+  var i = 0
+  while i < n {
+    seed = seed * 48271 % 2147483647
+    xs = list_push<I64>(xs, seed % spread - spread / 2)
+    i = i + 1
+  }
+  return list_sort<I64>(xs)
+}
+"#;
+
+/// A seeded generator, so a failure repeats.
+fn next(state: &mut u64) -> u64 {
+    *state ^= *state >> 12;
+    *state ^= *state << 25;
+    *state ^= *state >> 27;
+    state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+#[test]
+fn list_sort_of_each_integer_type_agrees_with_a_comparison_sort_in_every_mode() {
+    let ws = workspace(&[("t.rift", SORTS)]);
+    // Each type's function, the smallest and the largest word of a list of the type,
+    // and whether the type's order is the unsigned order of the words.
+    let kinds: [(&str, i64, i64, bool); 5] = [
+        ("sort_i64", i64::MIN, i64::MAX, false),
+        ("sort_i32", i32::MIN as i64, i32::MAX as i64, false),
+        ("sort_u8", 0, u8::MAX as i64, false),
+        ("sort_u32", 0, u32::MAX as i64, false),
+        // A `U64` is held as its bits: 0 to the largest `U64`, which is the word -1.
+        ("sort_u64", 0, -1, true),
+    ];
+    let mut state = 0x5EED_0100;
+    for (name, low, high, unsigned) in kinds {
+        let entry = ws.lookup("t", name).unwrap();
+        let width = (high as u64).wrapping_sub(low as u64) as u128 + 1;
+        for n in [0usize, 1, 2, 255, 256, 257, 100_000] {
+            let any = |state: &mut u64| {
+                (low as u64).wrapping_add((next(state) as u128 % width) as u64) as i64
+            };
+            let random: Vec<i64> = (0..n).map(|_| any(&mut state)).collect();
+            let mut ascending = random.clone();
+            if unsigned {
+                ascending.sort_unstable_by_key(|&w| w as u64);
+            } else {
+                ascending.sort_unstable();
+            }
+            let descending: Vec<i64> = ascending.iter().rev().copied().collect();
+            let ends: Vec<i64> = (0..n)
+                .map(|i| match i % 4 {
+                    0 => low,
+                    1 => high,
+                    _ => any(&mut state),
+                })
+                .collect();
+            let near: Vec<i64> = (0..n)
+                .map(|_| (low as u64).wrapping_add(next(&mut state) % 200) as i64)
+                .collect();
+            let shapes = [
+                ("random", random),
+                ("ascending", ascending),
+                ("descending", descending),
+                ("equal", vec![high; n]),
+                ("the ends", ends),
+                ("near the smallest", near),
+            ];
+            for (shape, words) in shapes {
+                let what = format!("{name} of {n} {shape}");
+                let mut want = words.clone();
+                if unsigned {
+                    want.sort_unstable_by_key(|&w| w as u64);
+                } else {
+                    want.sort_unstable();
+                }
+                want.extend_from_slice(&words);
+                let arg = ints(&words);
+                // The runs get copies of `arg`, which this test still holds.
+                let args = std::slice::from_ref(&arg);
+                let o = agree_in_every_mode(&ws, entry, args, None, &what);
+                assert_eq!(o.result, Ok(format!("{:?}", ints(&want))), "{what}");
+                assert_eq!(arg, ints(&words), "the caller's list changed: {what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn list_sort_of_a_list_nothing_else_holds_agrees_in_every_mode_and_leaks_nothing() {
+    let ws = workspace(&[("t.rift", SORTS)]);
+    let entry = ws.lookup("t", "sort_own").unwrap();
+    for n in [0i64, 1, 2, 255, 256, 257, 100_000] {
+        // Words in one digit, in three, and in four with negative numbers.
+        for spread in [200i64, 1_000_000, 2_000_000_000] {
+            let what = format!("{n} words of spread {spread}");
+            let mut seed = 42i64;
+            let mut want: Vec<i64> = (0..n)
+                .map(|_| {
+                    seed = seed * 48271 % 2147483647;
+                    seed % spread - spread / 2
+                })
+                .collect();
+            want.sort_unstable();
+            let args = [Value::Int(n), Value::Int(spread)];
+            let o = agree_in_every_mode(&ws, entry, &args, None, &what);
+            assert_eq!(o.result, Ok(format!("{:?}", ints(&want))), "{what}");
+        }
+    }
+    for mode in MODES {
+        let args = [Value::Int(5000), Value::Int(1_000_000)];
+        no_leak(&ws, entry, &args, mode, None, "sort_own");
+    }
+}
