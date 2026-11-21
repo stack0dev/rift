@@ -390,3 +390,82 @@ fn a_not_that_only_its_branch_reads_is_the_branch_the_other_way() {
     // No `eor x, x, #1`.
     assert!(!words.iter().any(|&w| w & 0xFFFF_FC00 == 0xD240_0000));
 }
+
+/// The words of `main` of `bench/lang/rift/<name>.rift`.
+fn bench_main(name: &str) -> Vec<u32> {
+    let path = format!("{}/bench/lang/rift/{name}.rift", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
+    let main = ws.typed(ws.lookup(name, "main").unwrap()).unwrap();
+    let g = generate_graph(&[main], &[], false).expect("`main` has machine code");
+    g.generated.words[g.starts[&(main.symbol, None)]..].to_vec()
+}
+
+/// Whether `w` is `b`.
+fn is_b(w: u32) -> bool {
+    w & 0xFC00_0000 == 0x1400_0000
+}
+
+#[test]
+fn a_while_loop_ends_each_pass_with_its_test_and_a_conditional_branch_to_the_body() {
+    let words = code(
+        "function f(n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = (t + i) % 1000003
+    i = i + 1
+  }
+  return t
+}
+",
+        "f",
+    );
+    let (start, end) = first_loop(&words);
+    // The pass: the body, the step, the comparison, and the branch back, with no
+    // unconditional branch.
+    let pass = &words[start..=end];
+    assert!(is_b_cond(words[end]), "{:08x}", words[end]);
+    assert!(compares(words[end - 1]), "{:08x}", words[end - 1]);
+    assert!(!pass.iter().any(|&w| is_b(w)), "{pass:08x?}");
+    // The test before the first pass: a comparison and a branch past the loop.
+    let before = &words[..start];
+    assert_eq!(before.iter().filter(|&&w| compares(w)).count(), 1);
+}
+
+#[test]
+fn a_for_loop_ends_each_pass_with_its_test_too() {
+    let words = code(
+        "function f(xs: List<I64>) -> I64 {
+  var t = 0
+  for x in xs {
+    t = (t + x) % 1000003
+  }
+  return t
+}
+",
+        "f",
+    );
+    let edges = back_edges(&words);
+    // The conditional branch back of the loop is the first backward branch in the code;
+    // the others return from out-of-line code.
+    let &(at, _) = edges
+        .iter()
+        .min_by_key(|e| e.0)
+        .expect("the code has a loop");
+    assert!(is_b_cond(words[at]), "{:08x}", words[at]);
+}
+
+#[test]
+fn the_pass_of_loop_rift_has_at_most_thirteen_instructions() {
+    let words = bench_main("loop");
+    let (start, end) = first_loop(&words);
+    assert!(is_b_cond(words[end]), "{:08x}", words[end]);
+    let pass = &words[start..=end];
+    assert!(pass.len() <= PASS_OF_LOOP, "{}: {pass:08x?}", pass.len());
+}
+
+/// The instructions of one pass of `bench/lang/rift/loop.rift`: a product, a checked
+/// sum with its move, a remainder, the counter, the step, the moves of the jump back,
+/// and the test.
+const PASS_OF_LOOP: usize = 13;

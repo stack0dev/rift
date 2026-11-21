@@ -1366,6 +1366,10 @@ struct Undo {
     imm: Imm12,
 }
 
+/// The most instructions of a block that a jump back to it writes again
+/// (`FnGen::tests_again`): a loop's condition, such as a length and a comparison.
+const TESTED_AGAIN: usize = 8;
+
 /// What a branch tests: a register that is not zero, a register that is zero, or a
 /// condition of the flags, with the position right after the instruction that set them.
 #[derive(Clone, Copy, Debug)]
@@ -4899,30 +4903,81 @@ impl<'g> FnGen<'g> {
                         self.constant(v, c);
                     }
                 }
-                if t.block.0 as usize != next {
-                    self.a.b(self.blocks[t.block.0 as usize]);
+                let to = t.block.0 as usize;
+                if matches!(end, End::Jump(_)) && self.tests_again(bi, to) {
+                    // The loop's test at the bottom: the header's instructions and its
+                    // branch again, in place of a jump to them. The moves above left
+                    // every value where the header reads it, as the jump would.
+                    let f = self.f;
+                    let header = &f.blocks[to];
+                    let around = f.calls_around(header.inlined).into();
+                    let around = std::mem::replace(&mut self.around, around);
+                    for inst in &header.insts {
+                        self.inst(inst);
+                    }
+                    let End::Branch { cond, then, els } = &header.end else {
+                        unreachable!("`tests_again` found a branch");
+                    };
+                    self.branch(to, *cond, then, els, next);
+                    self.around = around;
+                } else if to != next {
+                    self.a.b(self.blocks[to]);
                 }
             }
-            End::Branch { cond, then, els } => {
-                let els_moves =
-                    !self.target_moves(els).is_empty() || !self.owned_moves(els).is_empty();
-                let els_edge = els_moves.then(|| self.a.label());
-                let test = self.test(bi, *cond);
-                let to = els_edge.unwrap_or(self.blocks[els.block.0 as usize]);
-                self.jump_if(test, false, to);
-                self.pass(then);
-                if then.block.0 as usize != next || els_edge.is_some() {
-                    self.a.b(self.blocks[then.block.0 as usize]);
-                }
-                if let Some(l) = els_edge {
-                    self.a.bind(l);
-                    self.pass(els);
-                    if els.block.0 as usize != next {
-                        self.a.b(self.blocks[els.block.0 as usize]);
-                    }
+            End::Branch { cond, then, els } => self.branch(bi, *cond, then, els, next),
+        }
+    }
+
+    /// Whether the jump that ends block `bi` and goes back to block `to` is written as
+    /// the instructions and the branch of `to` again (plan 099): `to` is at or before
+    /// `bi`, ends in a branch, and has at most `TESTED_AGAIN` instructions. A `while`
+    /// and a `for` jump back to the block that tests their condition, so one pass ends
+    /// with that test and a conditional branch to the body, and the test at the top
+    /// runs once, before the first pass. The instructions run in the same order as
+    /// with the jump, so steps, stops, and results are the same.
+    fn tests_again(&self, bi: usize, to: usize) -> bool {
+        let header = &self.f.blocks[to];
+        to <= bi && matches!(header.end, End::Branch { .. }) && header.insts.len() <= TESTED_AGAIN
+    }
+
+    /// The branch on `cond` that ends block `bi`, written where block `next` follows.
+    /// The side that needs no moves and is not next is the target of the conditional
+    /// branch, and the other side follows it, so the side taken most pays one branch:
+    /// `then`, when it needs no moves, unless it is next and `els` needs none either.
+    fn branch(&mut self, bi: usize, cond: Val, then: &Target, els: &Target, next: usize) {
+        let (then_at, els_at) = (then.block.0 as usize, els.block.0 as usize);
+        let (then_moves, els_moves) = (self.moves(then), self.moves(els));
+        let test = self.test(bi, cond);
+        if !then_moves && !els_moves && then_at == next {
+            self.jump_if(test, false, self.blocks[els_at]);
+        } else if !then_moves {
+            self.jump_if(test, true, self.blocks[then_at]);
+            self.pass(els);
+            if els_at != next {
+                self.a.b(self.blocks[els_at]);
+            }
+        } else {
+            let els_edge = els_moves.then(|| self.a.label());
+            self.jump_if(test, false, els_edge.unwrap_or(self.blocks[els_at]));
+            self.pass(then);
+            if then_at != next || els_edge.is_some() {
+                self.a.b(self.blocks[then_at]);
+            }
+            if let Some(l) = els_edge {
+                self.a.bind(l);
+                self.pass(els);
+                if els_at != next {
+                    self.a.b(self.blocks[els_at]);
                 }
             }
         }
+    }
+
+    /// Whether a jump to `t` moves anything: an argument that already is where the
+    /// parameter lives moves nothing.
+    fn moves(&self, t: &Target) -> bool {
+        self.target_moves(t).iter().any(|(from, to)| from != to)
+            || self.owned_moves(t).iter().any(|(from, to)| from != to)
     }
 
     /// What the branch that ends block `bi` tests for its condition `cond`. A condition
@@ -7448,27 +7503,49 @@ function run(p: P, steps: I64) -> P {
         assert_eq!(stop.count, 1);
     }
 
-    /// The loops of `words`: for each backward `b` of a block's jump, the words from its
-    /// target to it. Out-of-line code goes back with a backward `b` too, from after the
-    /// function's blocks to the instruction after the one it does the work of. Loops
-    /// written in the source nest, so a region that starts inside another and ends past
-    /// it is such a jump (the blocks come before the out-of-line code), and so is a `b`
-    /// right after the `cbnz x0` or `cbnz x16` that tests a runtime call's status (`x16`
-    /// after a call that keeps every register): a loop's jump back comes after its step
-    /// or the moves of its arguments.
+    /// The loops of `words`: for each backward branch of a block's jump, the words from
+    /// its target to it. A loop whose test is written again at its end (plan 099) goes
+    /// back with a conditional branch, from the test to the body, so its region is one
+    /// pass without the test before the first; any other loop goes back with a `b`.
+    /// Out-of-line code goes back with a backward `b` too, from after the function's
+    /// blocks to the instruction after the one it does the work of. Loops written in the
+    /// source nest, so a region that starts inside another and ends past it is such a
+    /// jump (the blocks come before the out-of-line code), and so is a `b` right after
+    /// the `cbnz x0` or `cbnz x16` that tests a runtime call's status (`x16` after a call
+    /// that keeps every register): a loop's jump back comes after its step or the moves
+    /// of its arguments. Such a `cbnz` itself goes back when the code that stops was
+    /// written before it: it comes right after a call or the load of the steps left.
     fn loops(words: &[u32]) -> Vec<&[u32]> {
         let mut regions = Vec::new();
         let tests_status =
             |w: u32| w & 0xFF00_001F == 0xB500_0000 || w & 0xFF00_001F == 0xB500_0010;
+        let steps_load = {
+            let mut a = Asm::new();
+            a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+            a.finish().unwrap()[0]
+        };
         for (k, &w) in words.iter().enumerate() {
-            if w & 0xFC00_0000 != 0x1400_0000 {
+            let offset = if w & 0xFC00_0000 == 0x1400_0000 {
+                if k > 0 && tests_status(words[k - 1]) {
+                    continue;
+                }
+                // The 26-bit offset in words, sign-extended.
+                ((w << 6) as i32) >> 6
+            } else if w & 0xFF00_0010 == 0x5400_0000 || w & 0x7E00_0000 == 0x3400_0000 {
+                let after_call = k > 0
+                    && (is_bl(words[k - 1]) || is_blr(words[k - 1]) || words[k - 1] == steps_load);
+                if tests_status(w) && after_call {
+                    continue;
+                }
+                // The retry of a count's `ldxr` and `stlxr` is no loop of the source.
+                if k > 0 && words[k - 1] & 0xFFE0_FC00 == 0xC800_FC00 {
+                    continue;
+                }
+                // The 19-bit offset in words, sign-extended.
+                ((w << 8) as i32) >> 13
+            } else {
                 continue;
-            }
-            if k > 0 && tests_status(words[k - 1]) {
-                continue;
-            }
-            // The 26-bit offset in words, sign-extended.
-            let offset = ((w << 6) as i32) >> 6;
+            };
             if offset < 0 {
                 regions.push(((k as i64 + offset as i64) as usize, k));
             }
