@@ -681,7 +681,7 @@ mod tests {
         m.insert(int(SMALL as i64), Value::Int(0));
         assert!(!m.index.is_empty());
         // Miri runs the sizes of this file's tests made smaller.
-        let many = if cfg!(miri) { 120 } else { 1000 };
+        let many = if cfg!(miri) { 40 } else { 1000 };
         for i in 0..many {
             m.insert(int(i), Value::Int(i));
             check(&m);
@@ -737,7 +737,7 @@ mod tests {
     #[test]
     fn every_key_with_the_same_hash_still_finds_each_value() {
         with_one_hash(|| {
-            let n = if cfg!(miri) { 150i64 } else { 2000 };
+            let n = if cfg!(miri) { 60i64 } else { 2000 };
             let mut m = MapData::default();
             // Each operation on a map of at most `n` entries probes at most the index's
             // size, 4n + 64, and a build of the index adds at most that much for each
@@ -800,7 +800,7 @@ mod tests {
 
     #[test]
     fn a_million_sets_and_lookups_take_probes_in_proportion() {
-        let n = if cfg!(miri) { 2_000 } else { 1_000_000 };
+        let n = if cfg!(miri) { 400 } else { 1_000_000 };
         let small = work(n / 4);
         let large = work(n);
         assert!(
@@ -833,7 +833,7 @@ mod tests {
     fn a_set_after_a_lookup_of_the_same_key_reads_no_index_and_hashes_nothing() {
         for key in [int, text, bytes] {
             // Without an index, with one, and with a large one.
-            for n in [3i64, SMALL as i64 + 1, if cfg!(miri) { 200 } else { 5000 }] {
+            for n in [3i64, SMALL as i64 + 1, if cfg!(miri) { 40 } else { 5000 }] {
                 let mut m = MapData::default();
                 let mut plain = MapData::default();
                 for i in 0..n {
@@ -960,7 +960,7 @@ mod tests {
 
     #[test]
     fn lookups_and_sets_in_any_order_give_the_map_that_plain_inserts_give() {
-        let runs = if cfg!(miri) { 3 } else { 300 };
+        let runs = if cfg!(miri) { 2 } else { 300 };
         for seed in 1..=runs {
             let mut state = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
             let mut below = |n: u64| {
@@ -975,7 +975,7 @@ mod tests {
             let keys = 1 + below(40) as i64;
             let mut m = MapData::default();
             let mut plain = MapData::default();
-            for step in 0..if cfg!(miri) { 300 } else { 2000 } {
+            for step in 0..if cfg!(miri) { 120 } else { 2000 } {
                 let k = below(keys as u64) as i64;
                 match below(6) {
                     0 | 1 => {

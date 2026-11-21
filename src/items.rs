@@ -2048,7 +2048,7 @@ pub(crate) mod tests {
             255,
             256,
             257,
-            if cfg!(miri) { 300 } else { 100_000 },
+            if cfg!(miri) { 257 } else { 100_000 },
         ]
     }
 
@@ -2115,7 +2115,7 @@ pub(crate) mod tests {
 
     #[test]
     fn random_integers_sort_as_the_comparison_sort_for_2000_seeds() {
-        for seed in 1..=if cfg!(miri) { 12 } else { 2000u64 } {
+        for seed in 1..=if cfg!(miri) { 4 } else { 2000u64 } {
             let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
             let n = rng.below(if cfg!(miri) { 400 } else { 700 });
             // Keys that differ in some of the eight digits, around any number.
@@ -2178,7 +2178,10 @@ pub(crate) mod tests {
     #[test]
     fn a_sample_counts_the_distinct_values_and_the_digits_of_a_slice() {
         let mut rng = Rng(0xD157);
-        for n in [256usize, 1000, 4096, 100_000] {
+        // Miri runs the two shortest.
+        let lengths = [256usize, 1000, 4096, 100_000];
+        for n in &lengths[..if cfg!(miri) { 2 } else { 4 }] {
+            let n = *n;
             for values in [1usize, 2, 4, 16] {
                 let from: Vec<i64> = (0..values).map(|_| rng.next() as i64).collect();
                 let words: Vec<i64> = (0..n).map(|_| from[rng.below(values)]).collect();
@@ -2204,7 +2207,8 @@ pub(crate) mod tests {
     fn few_distinct_values_in_many_digits_are_sorted_without_the_buffer() {
         let mut rng = Rng(0xFE3);
         let from = [i64::MIN, -1, 0, i64::MAX];
-        let words: Vec<i64> = (0..50_000).map(|_| from[rng.below(4)]).collect();
+        let n = if cfg!(miri) { 600 } else { 50_000 };
+        let words: Vec<i64> = (0..n).map(|_| from[rng.below(4)]).collect();
         let mut got = words.clone();
         super::sort_ints_with(&mut got, false, |_| panic!("the radix sort was taken"));
         let mut want = words;
