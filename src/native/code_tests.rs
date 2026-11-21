@@ -457,7 +457,7 @@ fn a_for_loop_ends_each_pass_with_its_test_too() {
 }
 
 #[test]
-fn the_pass_of_loop_rift_has_at_most_thirteen_instructions() {
+fn the_pass_of_loop_rift_has_at_most_eleven_instructions() {
     let words = bench_main("loop");
     let (start, end) = first_loop(&words);
     assert!(is_b_cond(words[end]), "{:08x}", words[end]);
@@ -466,6 +466,79 @@ fn the_pass_of_loop_rift_has_at_most_thirteen_instructions() {
 }
 
 /// The instructions of one pass of `bench/lang/rift/loop.rift`: a product, a checked
-/// sum with its move, a remainder, the counter, the step, the moves of the jump back,
-/// and the test.
-const PASS_OF_LOOP: usize = 13;
+/// sum with its move, a remainder (two instructions), the counter, the step (two),
+/// and the test (two).
+const PASS_OF_LOOP: usize = 11;
+
+/// Whether `w` is `mov` of one `x` register to another.
+fn is_mov(w: u32) -> bool {
+    w & 0xFFE0_FFE0 == 0xAA00_03E0
+}
+
+#[test]
+fn a_value_passed_back_to_a_loop_takes_the_register_of_its_parameter() {
+    // `t` is read after the loop, so its interval covers the body, but it is dead from
+    // the remainder on: the new `t` takes its register, and the jump back moves nothing.
+    let src = "function f(n: I64) -> I64 {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = (t ^ i) % 1000003
+    i = i + 1
+  }
+  return t
+}
+";
+    let words = code(src, "f");
+    let (start, end) = first_loop(&words);
+    let pass = &words[start..=end];
+    assert!(!pass.iter().any(|&w| is_mov(w)), "{pass:08x?}");
+    let text = format!("module t\n\n{src}");
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+    let asg = super::regs::assign(f);
+    let mut shared = 0;
+    for b in &f.blocks {
+        for t in b.end.each_target() {
+            let params = &f.blocks[t.block.0 as usize].params;
+            for (a, q) in t.args.iter().zip(params) {
+                if t.block.0 as usize <= f.blocks.iter().position(|x| std::ptr::eq(x, b)).unwrap() {
+                    assert_eq!(asg.locs[a.0 as usize], asg.locs[q.0 as usize], "{a} to {q}");
+                    shared += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(shared, 2);
+}
+
+#[test]
+fn a_value_passed_back_keeps_its_own_register_while_its_parameter_is_read_later() {
+    // The old `t` is read after the new one is made, so the two cannot share.
+    let src = "function f(n: I64) -> I64 {
+  var t = 1
+  var s = 0
+  var i = 0
+  while i < n {
+    const next = (t ^ i) % 1000003
+    s = (s ^ t) % 1000003
+    t = next
+    i = i + 1
+  }
+  return s ^ t
+}
+";
+    let text = format!("module t\n\n{src}");
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+    let asg = super::regs::assign(f);
+    // Every two values live at once have different registers: `next` and `t` are.
+    let header = &f.blocks[1];
+    let back = f.blocks.iter().rev().find_map(|b| match &b.end {
+        crate::tir::End::Jump(t) if t.block.0 == 1 => Some(t),
+        _ => None,
+    });
+    let back = back.expect("the loop jumps back");
+    let (next, t) = (back.args[0], header.params[0]);
+    assert_ne!(asg.locs[next.0 as usize], asg.locs[t.0 as usize]);
+}

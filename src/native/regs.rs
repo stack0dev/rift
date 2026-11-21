@@ -393,6 +393,8 @@ pub fn assign(func: &Func) -> Assignment {
     let mut call_positions = Vec::new();
     // Which values an instruction defines, rather than a parameter.
     let mut by_inst = vec![false; n];
+    // Where an instruction defines each value: the block and the instruction's index.
+    let mut defined_at = vec![(0usize, 0usize); n];
     let mut p = 0u32;
     for &v in &func.params {
         touch(v, 0);
@@ -407,12 +409,13 @@ pub fn assign(func: &Func) -> Assignment {
         for &v in &b.params {
             touch(v, p);
         }
-        for inst in &b.insts {
+        for (k, inst) in b.insts.iter().enumerate() {
             p += 1;
             inst.op.each_operand(|v, _| touch(v, p));
             if let Some(d) = inst.dst {
                 touch(d, p);
                 by_inst[d.0 as usize] = true;
+                defined_at[d.0 as usize] = (bi, k);
             }
             if calls(&inst.op) {
                 call_positions.push(p);
@@ -463,12 +466,65 @@ pub fn assign(func: &Func) -> Assignment {
     let mut given: Vec<(Loc, u32, u32, usize)> = Vec::new();
     let mut used_x = Vec::new();
     let mut used_d = Vec::new();
+    // The block parameter each number an instruction defines is passed to by a jump, the
+    // first such: the value takes the parameter's register when it can (below).
+    let mut passed_to: Vec<Option<usize>> = vec![None; n];
+    for b in &func.blocks {
+        for t in b.end.each_target() {
+            let params = &func.blocks[t.block.0 as usize].params;
+            for (a, q) in t.args.iter().zip(params) {
+                let (a, q) = (a.0 as usize, q.0 as usize);
+                let number = !matches!(func.kinds[a], Kind::Value | Kind::Unit);
+                if by_inst[a] && number && func.kinds[a] == func.kinds[q] {
+                    passed_to[a].get_or_insert(q);
+                }
+            }
+        }
+    }
+    // Whether value `q` is read on no path from just after instruction `k` of block
+    // `bi`: by no later instruction of the block, not by its end, and not after it.
+    let dead_after = |q: usize, (bi, k): (usize, usize)| {
+        let q = Val(q as u32);
+        let b = &func.blocks[bi];
+        let mut read = live.live_out[bi].contains(q);
+        b.end.each_operand(|v, _| read |= v == q);
+        for inst in &b.insts[k + 1..] {
+            inst.op.each_operand(|v, _| read |= v == q);
+        }
+        !read
+    };
     for i in order {
         // An instruction reads its operands before it writes its result, so a value
         // whose interval ends at the instruction that defines this one gives up its
         // register. Parameters are written together by the moves of a jump or of the
         // entry, so a parameter that is never read keeps its register from the others.
         active.retain(|&(a, _)| hi[a] > lo[i] || (hi[a] == lo[i] && !by_inst[i]));
+        // Fewer moves at a jump back (plan 099): a number that a jump passes to block
+        // parameter `q`, which already has register `r`, takes `r` too when `q` is dead
+        // from the number's definition on and no other value holds `r`. `q` has one
+        // definition, the moves of the jumps to its block, and the number is not live
+        // into that block (its definition would have to come before the block on every
+        // path), so `q` is dead wherever the number lives, and the move that passes
+        // the number to `q` moves nothing. The interval of `q` still covers the
+        // number's, since intervals have no holes, which is why the first free
+        // register of the pool below is never `r`. `r` must be callee-saved when the
+        // number lives across a call.
+        if let Some(q) = passed_to[i]
+            && let Some(r @ (Loc::X(_) | Loc::D(_))) = locs[q]
+        {
+            let callee_saved = match r {
+                Loc::X(x) => CALLEE_X.contains(&x),
+                Loc::D(d) => CALLEE_D.contains(&d),
+                _ => false,
+            };
+            let others = active.iter().any(|&(a, at)| at == r && a != q);
+            if (callee_saved || !crosses(i)) && !others && dead_after(q, defined_at[i]) {
+                locs[i] = Some(r);
+                active.push((i, r));
+                given.push((r, lo[i], hi[i], i));
+                continue;
+            }
+        }
         let float = func.kinds[i] == Kind::F64;
         let pool: &[u8] = match (float, crosses(i)) {
             (false, false) => &CALLER_X,
