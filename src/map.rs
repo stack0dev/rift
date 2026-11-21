@@ -38,6 +38,8 @@
 //!
 //! No `unsafe`.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use crate::hash;
 use crate::value::{Key, Value};
 
@@ -114,8 +116,58 @@ pub struct MapData {
     /// group, then the entry numbers of the slots, two to a word, the lower slot in the
     /// low half. It holds every entry that is not a gap.
     index: Box<[u64]>,
-    /// Entries that are not gaps.
-    len: usize,
+    /// Entries that are not gaps. At most `u32::MAX` (`push`). A `u32`, so that it and
+    /// `noted` take the 8 bytes the count took alone: a larger `MapData` goes to the
+    /// allocator's next size, which cost `json` of `bench/lang` 0.2% more instructions.
+    len: u32,
+    /// The entry a lookup found last, for the set that follows it (see `Noted`).
+    noted: Noted,
+}
+
+/// What `MapData::insert_noted` reads to set the value of the key just looked up
+/// without hashing the key or reading the index again, so that
+/// `map_set(m, k, map_get_or(m, k, 0) + 1)` hashes `k` once. One of:
+///
+/// - `ARMED`: no entry is noted, and the next lookup that finds its key notes its entry.
+/// - an entry number: the entry that lookup found.
+/// - `OFF`: no entry is noted, and a lookup notes nothing.
+///
+/// A lookup (`MapData::value_noting`, which has `&self`) that finds its key stores the
+/// entry when it reads `ARMED`, stores `OFF` when it reads an entry (the lookup before
+/// it was followed by no set), and stores nothing when it reads `OFF`. A set
+/// (`insert_noted`, which has `&mut self`) stores `ARMED`. So a map that is only read
+/// gets a store from its first two lookups and none after: tasks that read one map
+/// write to it at most a few times each (a task that read `ARMED` or an entry before
+/// another task stored `OFF` still stores once), and then leave its memory alone. A
+/// store for each lookup made 8 tasks that read one map 9 to 23 times slower (plan
+/// 100). The count of the map's handle says nothing of this: a map in a record that
+/// tasks share has one reference.
+///
+/// The entry is only where to look first. `insert_noted` uses it only when its key
+/// equals the key to set, so a number left by a lookup of another key, by a lookup
+/// before entries were removed, or by another thread gives the same map as `insert`.
+///
+/// An atomic, because a lookup has `&self` and a map may be read from several threads.
+struct Noted(AtomicU32);
+
+/// No entry is noted, and a lookup may note one. An entry number is below `OFF`
+/// (`MapData::push`).
+const ARMED: u32 = u32::MAX;
+
+/// No entry is noted, and lookups note none until a set.
+const OFF: u32 = u32::MAX - 1;
+
+impl Default for Noted {
+    fn default() -> Noted {
+        Noted(AtomicU32::new(ARMED))
+    }
+}
+
+impl Clone for Noted {
+    /// A copy of a map has the same entries at the same numbers.
+    fn clone(&self) -> Noted {
+        Noted(AtomicU32::new(self.0.load(Ordering::Relaxed)))
+    }
 }
 
 /// The hash of a key: a `Bool`, an integer, a text, or a `Bytes`. A text and a `Bytes`
@@ -149,6 +201,15 @@ fn same_key(a: &Value, b: &Value) -> bool {
 /// Whether `a` is the `Bytes` key `b`. A gap's `Unit` is not.
 fn same_bytes_key(a: &Value, b: &crate::value::Bytes) -> bool {
     matches!(a, Value::Bytes(x) if x == b)
+}
+
+/// Whether the key `a` of an entry is `key`, of any key type. A gap's `Unit` is not.
+#[inline(always)]
+fn is_key(a: &Value, key: &Value) -> bool {
+    match key {
+        Value::Bytes(b) => same_bytes_key(a, b),
+        _ => same_key(a, key),
+    }
 }
 
 /// Where a key is, or where a new one goes.
@@ -201,6 +262,7 @@ impl MapData {
             entries: Vec::with_capacity(n),
             index: Box::default(),
             len: 0,
+            noted: Noted::default(),
         };
         if n > SMALL {
             m.index = new_index(index_size(n));
@@ -209,7 +271,7 @@ impl MapData {
     }
 
     pub fn len(&self) -> usize {
-        self.len
+        self.len as usize
     }
 
     pub fn is_empty(&self) -> bool {
@@ -352,10 +414,59 @@ impl MapData {
         Some(&self.entries[i].value)
     }
 
-    /// The value for `key`, to change in place.
+    /// `value_of`, which also notes the entry it found for `insert_noted`, by the rules
+    /// of `Noted`. A key that is not in the map changes nothing.
+    #[inline]
+    pub(crate) fn value_noting(&self, key: &Value) -> Option<&Value> {
+        let i = self.find(hash_of(key), key)?;
+        match self.noted.0.load(Ordering::Relaxed) {
+            OFF => {}
+            // Entry numbers are below `OFF` (`push`).
+            ARMED => self.noted.0.store(i as u32, Ordering::Relaxed),
+            _ => self.noted.0.store(OFF, Ordering::Relaxed),
+        }
+        Some(&self.entries[i].value)
+    }
+
+    /// The value for `key`, to change in place. Notes the entry it found for
+    /// `insert_noted`, whatever was noted before: the caller has the map to itself.
     pub fn value_mut(&mut self, key: &Key) -> Option<&mut Value> {
         let i = self.find(hash_of(&key.0), &key.0)?;
+        *self.noted.0.get_mut() = i as u32;
         Some(&mut self.entries[i].value)
+    }
+
+    /// `insert`, which first looks at the entry the last lookup noted: when that
+    /// entry's key is `key`, its value is set with no hash and no read of the index.
+    /// Any other key, or no entry noted, is an `insert`. Lookups may note again after
+    /// it (`ARMED`).
+    ///
+    /// The test of the note is inlined into its two callers, `vm::map_set` and
+    /// `vm::map_put_at`, and the insert is one call of a function that does nothing
+    /// else. Measured in `bench/lang` with one codegen unit (plan 100): this shape took
+    /// 6.5% to 7.1% off `wordfreq` in the `typed` mode and costs a set that follows no lookup
+    /// two loads, a compare, and the frame of `insert_unnoted`, 0.25% to 0.33% of `json`,
+    /// which sets 400,000 keys of new maps. With the insert inlined after the test, or
+    /// the test in a function of its own, `json` was within 0.15% and `wordfreq` took
+    /// 5.7% to 6.3% less: the code of a set that finds its note got longer.
+    #[inline(always)]
+    pub(crate) fn insert_noted(&mut self, key: Key, value: Value) {
+        let noted = *self.noted.0.get_mut() as usize;
+        match self.entries.get_mut(noted) {
+            // A gap's key is `Unit`, which equals no key.
+            Some(e) if is_key(&e.key.0, &key.0) => {
+                e.value = value;
+                *self.noted.0.get_mut() = ARMED;
+            }
+            _ => self.insert_unnoted(key, value),
+        }
+    }
+
+    /// `insert`, after the note did not name `key`.
+    #[inline(never)]
+    fn insert_unnoted(&mut self, key: Key, value: Value) {
+        *self.noted.0.get_mut() = ARMED;
+        self.insert(key, value);
     }
 
     /// The key with `hash` for which `eq` is true. `eq` must be false for `Unit`.
@@ -382,11 +493,11 @@ impl MapData {
     /// Adds a new key at the end. `slot` is the free slot of the index for it.
     fn push(&mut self, hash: u64, key: Key, value: Value, slot: usize) {
         let i = self.entries.len();
-        // Entry numbers are `u32`. A map of 4 billion entries of 40 bytes would need
-        // 160 GB.
+        // Entry numbers are `u32` below `OFF`, so the live count is a `u32` too. A
+        // map of 4 billion entries of 40 bytes would need 160 GB.
         assert!(
-            i <= u32::MAX as usize,
-            "a map has more than 4,294,967,296 entries"
+            i < OFF as usize,
+            "a map has more than 4,294,967,294 entries"
         );
         self.entries.push(Entry { hash, key, value });
         self.len += 1;
@@ -444,7 +555,7 @@ impl MapData {
             std::mem::replace(&mut e.value, Value::Unit),
         );
         self.len -= 1;
-        if self.entries.len() > 2 * self.len + 8 {
+        if self.entries.len() > 2 * self.len() + 8 {
             self.entries.retain(|e| !e.is_gap());
             self.build_index();
         }
@@ -527,7 +638,7 @@ mod tests {
     /// `SMALL` entries, and that an index holds every live entry once, with its tag, and
     /// is at most half full.
     fn check(m: &MapData) {
-        assert_eq!(m.len, m.entries.iter().filter(|e| !e.is_gap()).count());
+        assert_eq!(m.len(), m.entries.iter().filter(|e| !e.is_gap()).count());
         if m.index.is_empty() {
             assert!(m.entries.len() <= SMALL);
             return;
@@ -569,11 +680,13 @@ mod tests {
         }
         m.insert(int(SMALL as i64), Value::Int(0));
         assert!(!m.index.is_empty());
-        for i in 0..1000 {
+        // Miri runs the sizes of this file's tests made smaller.
+        let many = if cfg!(miri) { 40 } else { 1000 };
+        for i in 0..many {
             m.insert(int(i), Value::Int(i));
             check(&m);
         }
-        for i in 0..998 {
+        for i in 0..many - 2 {
             m.remove(&int(i));
             check(&m);
         }
@@ -581,7 +694,7 @@ mod tests {
         assert!(m.index.is_empty(), "{} entries", m.entries.len());
         assert_eq!(
             m.iter().map(|(k, _)| k.as_int()).collect::<Vec<_>>(),
-            [998, 999]
+            [many - 2, many - 1]
         );
     }
 
@@ -624,7 +737,7 @@ mod tests {
     #[test]
     fn every_key_with_the_same_hash_still_finds_each_value() {
         with_one_hash(|| {
-            let n = 2000i64;
+            let n = if cfg!(miri) { 60i64 } else { 2000 };
             let mut m = MapData::default();
             // Each operation on a map of at most `n` entries probes at most the index's
             // size, 4n + 64, and a build of the index adds at most that much for each
@@ -687,14 +800,265 @@ mod tests {
 
     #[test]
     fn a_million_sets_and_lookups_take_probes_in_proportion() {
-        let small = work(250_000);
-        let large = work(1_000_000);
+        let n = if cfg!(miri) { 400 } else { 1_000_000 };
+        let small = work(n / 4);
+        let large = work(n);
         assert!(
             large < 5 * small,
-            "{small} probes at 250,000, {large} at 1,000,000"
+            "{small} probes at {}, {large} at {n}",
+            n / 4
         );
         // About two probes for each operation.
-        assert!(large < 4 * 3 * 1_000_000 * 2, "{large} probes");
+        assert!(large < 4 * 3 * n * 2, "{large} probes");
+    }
+
+    #[test]
+    fn the_note_adds_nothing_to_the_size_of_a_map() {
+        // The entries, the index, and one word for the live count and the note.
+        assert_eq!(std::mem::size_of::<MapData>(), 48);
+    }
+
+    fn bytes(i: i64) -> Key {
+        Key(Value::Bytes(crate::items::Bytes::from_slice(
+            format!("bytes {i}").as_bytes(),
+        )))
+    }
+
+    /// The entries in insertion order.
+    fn listed(m: &MapData) -> Vec<(Value, Value)> {
+        m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    #[test]
+    fn a_set_after_a_lookup_of_the_same_key_reads_no_index_and_hashes_nothing() {
+        for key in [int, text, bytes] {
+            // Without an index, with one, and with a large one.
+            for n in [3i64, SMALL as i64 + 1, if cfg!(miri) { 40 } else { 5000 }] {
+                let mut m = MapData::default();
+                let mut plain = MapData::default();
+                for i in 0..n {
+                    m.insert(key(i), Value::Int(i));
+                    plain.insert(key(i), Value::Int(i));
+                }
+                for i in (0..n).step_by(n as usize / 3) {
+                    let found = m.value_noting(&key(i).0).cloned();
+                    assert_eq!(found, Some(Value::Int(i)));
+                    // No entry compared and no group read: the note names the entry.
+                    let probes = probes_of(|| m.insert_noted(key(i), Value::Int(-i)));
+                    assert_eq!(probes, 0, "{n} entries, key {i}");
+                    plain.insert(key(i), Value::Int(-i));
+                    check(&m);
+                    assert_eq!(listed(&m), listed(&plain));
+                    // The set used the note up: the next set of the key looks it up.
+                    let probes = probes_of(|| m.insert_noted(key(i), Value::Int(6)));
+                    assert!(probes > 0, "{n} entries, key {i}");
+                    // A second lookup before a set takes the note away, and lookups
+                    // note nothing more until a set.
+                    let other = (i + 1) % n;
+                    assert!(m.value_noting(&key(i).0).is_some());
+                    assert!(m.value_noting(&key(other).0).is_some());
+                    assert!(m.value_noting(&key(i).0).is_some());
+                    let probes = probes_of(|| m.insert_noted(key(i), Value::Int(7)));
+                    assert!(probes > 0, "{n} entries, key {i}");
+                    plain.insert(key(i), Value::Int(7));
+                    // That set lets lookups note again.
+                    assert!(m.value_noting(&key(other).0).is_some());
+                    let probes = probes_of(|| m.insert_noted(key(other), Value::Int(other)));
+                    assert_eq!(probes, 0, "{n} entries, key {other}");
+                    plain.insert(key(other), Value::Int(other));
+                    // `value_mut` notes as `value_noting` does.
+                    *m.value_mut(&key(i)).unwrap() = Value::Unit;
+                    let probes = probes_of(|| m.insert_noted(key(i), Value::Int(8)));
+                    assert_eq!(probes, 0, "{n} entries, key {i}");
+                    plain.insert(key(i), Value::Int(8));
+                    assert_eq!(listed(&m), listed(&plain));
+                }
+            }
+        }
+        // The two `Bool` keys.
+        let mut m = MapData::default();
+        m.insert(Key(Value::Bool(false)), Value::Int(0));
+        m.insert(Key(Value::Bool(true)), Value::Int(1));
+        assert!(m.value_noting(&Value::Bool(true)).is_some());
+        let probes = probes_of(|| m.insert_noted(Key(Value::Bool(true)), Value::Int(2)));
+        assert_eq!(probes, 0);
+        assert_eq!(m.get(&Key(Value::Bool(false))), Some(&Value::Int(0)));
+        assert_eq!(m.get(&Key(Value::Bool(true))), Some(&Value::Int(2)));
+    }
+
+    #[test]
+    fn a_note_that_does_not_name_the_key_to_set_is_not_used() {
+        let filled = |n: i64| {
+            let mut m = MapData::default();
+            for i in 0..n {
+                m.insert(text(i), Value::Int(i));
+            }
+            m
+        };
+        for n in [4i64, 200] {
+            // A lookup of one key, then a set of another key that is in the map.
+            let mut m = filled(n);
+            assert!(m.value_noting(&text(1).0).is_some());
+            m.insert_noted(text(2), Value::Int(-2));
+            assert_eq!(m.get(&text(1)), Some(&Value::Int(1)));
+            assert_eq!(m.get(&text(2)), Some(&Value::Int(-2)));
+            // Then a set of a new key, which goes last.
+            assert!(m.value_noting(&text(1).0).is_some());
+            m.insert_noted(text(n), Value::Int(n));
+            assert_eq!(m.get(&text(1)), Some(&Value::Int(1)));
+            assert_eq!(m.iter().last(), Some((&text(n).0, &Value::Int(n))));
+            assert_eq!(m.len() as i64, n + 1);
+            check(&m);
+            // A lookup that finds nothing leaves the note of the lookup before it.
+            assert!(m.value_noting(&text(3).0).is_some());
+            assert!(m.value_noting(&text(-1).0).is_none());
+            m.insert_noted(text(-1), Value::Int(-1));
+            assert_eq!(m.get(&text(3)), Some(&Value::Int(3)));
+            assert_eq!(m.get(&text(-1)), Some(&Value::Int(-1)));
+            check(&m);
+            // The key is removed between the lookup and the set: the entry is a gap,
+            // and the key comes back as a new entry at the end.
+            let mut m = filled(n);
+            assert!(m.value_noting(&text(1).0).is_some());
+            m.remove(&text(1));
+            m.insert_noted(text(1), Value::Int(-1));
+            assert_eq!(m.iter().last(), Some((&text(1).0, &Value::Int(-1))));
+            assert_eq!(m.len() as i64, n);
+            check(&m);
+            // Other keys are removed between the two. With enough of them the entries
+            // are compacted, and the number noted names no entry.
+            let mut m = filled(n);
+            assert!(m.value_noting(&text(n - 1).0).is_some());
+            for i in 0..n - 2 {
+                m.remove(&text(i));
+            }
+            assert_eq!((m.entries.len() as i64) < n, n == 200, "compacted");
+            m.insert_noted(text(n - 1), Value::Int(-9));
+            assert_eq!(
+                listed(&m),
+                [
+                    (text(n - 2).0, Value::Int(n - 2)),
+                    (text(n - 1).0, Value::Int(-9))
+                ]
+            );
+            check(&m);
+            // A copy has the note of its map, and each sets its own entries.
+            let m = filled(n);
+            assert!(m.value_noting(&text(2).0).is_some());
+            let mut copy = m.clone();
+            let probes = probes_of(|| copy.insert_noted(text(2), Value::Int(-2)));
+            assert_eq!(probes, 0);
+            assert_eq!(copy.get(&text(2)), Some(&Value::Int(-2)));
+            assert_eq!(m.get(&text(2)), Some(&Value::Int(2)));
+        }
+        // A new map has no note, and a set of its first key is an insert.
+        let mut m = MapData::default();
+        m.insert_noted(int(5), Value::Int(50));
+        m.insert_noted(int(5), Value::Int(51));
+        assert_eq!(listed(&m), [(Value::Int(5), Value::Int(51))]);
+    }
+
+    #[test]
+    fn lookups_and_sets_in_any_order_give_the_map_that_plain_inserts_give() {
+        let runs = if cfg!(miri) { 2 } else { 300 };
+        for seed in 1..=runs {
+            let mut state = (seed as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mut below = |n: u64| {
+                state ^= state >> 12;
+                state ^= state << 25;
+                state ^= state >> 27;
+                state.wrapping_mul(0x2545_F491_4F6C_DD1D) % n
+            };
+            let key = [int, text, bytes][below(3) as usize];
+            // Few keys, so lookups hit, sets follow lookups of the same key and of
+            // others, and removals compact the entries.
+            let keys = 1 + below(40) as i64;
+            let mut m = MapData::default();
+            let mut plain = MapData::default();
+            for step in 0..if cfg!(miri) { 120 } else { 2000 } {
+                let k = below(keys as u64) as i64;
+                match below(6) {
+                    0 | 1 => {
+                        let found = match below(4) {
+                            0 => m.value_of(&key(k).0),
+                            _ => m.value_noting(&key(k).0),
+                        };
+                        assert_eq!(found, plain.get(&key(k)));
+                    }
+                    2 => {
+                        let had = m.value_mut(&key(k)).map(|v| v.clone());
+                        assert_eq!(had.as_ref(), plain.get(&key(k)));
+                    }
+                    3 | 4 => {
+                        m.insert_noted(key(k), Value::Int(step));
+                        plain.insert(key(k), Value::Int(step));
+                    }
+                    _ => {
+                        m.remove(&key(k));
+                        plain.remove(&key(k));
+                    }
+                }
+                assert_eq!(listed(&m), listed(&plain), "seed {seed}, step {step}");
+            }
+            check(&m);
+        }
+    }
+
+    #[test]
+    fn lookups_of_a_map_that_is_only_read_stop_writing_to_it() {
+        let mut m = MapData::default();
+        for i in 0..100 {
+            m.insert(text(i), Value::Int(i));
+        }
+        let state = |m: &MapData| m.noted.0.load(Ordering::Relaxed);
+        assert_eq!(state(&m), ARMED);
+        // A key that is not in the map changes nothing.
+        assert!(m.value_noting(&text(-1).0).is_none());
+        assert_eq!(state(&m), ARMED);
+        assert!(m.value_noting(&text(7).0).is_some());
+        assert_eq!(state(&m), 7);
+        assert!(m.value_noting(&text(7).0).is_some());
+        assert_eq!(state(&m), OFF);
+        for i in 0..100 {
+            assert!(m.value_noting(&text(i).0).is_some());
+            assert_eq!(state(&m), OFF);
+        }
+        // A copy of it is as it is, until a set of the copy.
+        let mut copy = m.clone();
+        assert!(copy.value_noting(&text(3).0).is_some());
+        assert_eq!(state(&copy), OFF);
+        copy.insert_noted(text(3), Value::Int(-3));
+        assert_eq!(state(&copy), ARMED);
+        assert_eq!(state(&m), OFF);
+        // Threads that read one map leave it `OFF`, each after two lookups at most, and
+        // every lookup finds its value.
+        let mut shared = MapData::default();
+        for i in 0..100 {
+            shared.insert(int(i), Value::Int(2 * i));
+        }
+        let rounds = if cfg!(miri) { 3 } else { 2000 };
+        std::thread::scope(|scope| {
+            for t in 0..8 {
+                let shared = &shared;
+                scope.spawn(move || {
+                    for i in 0..rounds * 100 {
+                        let k = (i + t) % 100;
+                        assert_eq!(
+                            shared.value_noting(&Value::Int(k)),
+                            Some(&Value::Int(2 * k))
+                        );
+                    }
+                });
+            }
+        });
+        assert_eq!(state(&shared), OFF);
+        // The one that then owns it sets a key after a lookup with no probe.
+        shared.insert_noted(int(5), Value::Int(0));
+        assert!(shared.value_noting(&Value::Int(9)).is_some());
+        let probes = probes_of(|| shared.insert_noted(int(9), Value::Int(-9)));
+        assert_eq!(probes, 0);
+        assert_eq!(shared.get(&int(9)), Some(&Value::Int(-9)));
+        check(&shared);
     }
 
     #[test]

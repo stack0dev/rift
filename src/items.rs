@@ -1140,6 +1140,319 @@ impl ExactSizeIterator for Iter<'_> {
     }
 }
 
+/// The shortest slice `sort_ints` sorts by its digits. A shorter one is sorted by
+/// comparison.
+pub(crate) const RADIX_FROM: usize = 256;
+
+/// Sorts the words of a flat list of integers in place, ascending: as signed integers,
+/// or as unsigned ones when `unsigned` (a list of `U64`, which holds each element as its
+/// bits). The other integer types hold an element as the `i64` of its value, so the
+/// signed order is theirs.
+///
+/// A slice of `RADIX_FROM` words or more that is not in order already is sorted by the
+/// digits of its keys, a key being a word less the smallest word, when that costs fewer
+/// instructions than the comparison sort (`digits_cost`, `compare_cost`): by counting
+/// (`counting_sort`) when the keys differ in one digit of 8 bits, and by radix
+/// (`radix_sort`) when they differ in more. The comparison sort costs less the fewer
+/// distinct values the slice has, so its cost is estimated from a sample of the words
+/// (`Sample`). Equal integers are the same bits, so every way gives the same slice.
+///
+/// Memory: the radix sort allocates one buffer of `words.len()` words, writes all of
+/// it, and frees it before it returns, so the call needs twice the memory of the list
+/// where the comparison sort needs none. The slice is sorted by comparison, in place,
+/// only when the allocator refuses the reservation (`buffer`). An allocator that
+/// reserves more than the machine can back, as that of macOS does, does not refuse, and
+/// the process is then short of memory when the buffer is written, as it would be for
+/// any other allocation of that size. The other two ways allocate nothing.
+pub(crate) fn sort_ints(words: &mut [i64], unsigned: bool) {
+    sort_ints_with(words, unsigned, buffer);
+}
+
+/// `sort_ints` with `buffer` as the function that allocates the radix sort's buffer.
+fn sort_ints_with(
+    words: &mut [i64],
+    unsigned: bool,
+    buffer: impl FnOnce(usize) -> Option<Vec<i64>>,
+) {
+    let n = words.len();
+    if n < RADIX_FROM || one_run(words, unsigned) {
+        return compare_sort(words, unsigned);
+    }
+    // The comparison sort is taken at once when it costs less than a sort by the digits
+    // the sample differs in, which are seldom more than the digits the slice differs
+    // in: the two passes below would cost a fifth of sorting a slice of two values.
+    let sample = Sample::of(words, unsigned);
+    let compare = compare_cost(n, sample.distinct);
+    if compare <= digits_cost(n, sample.passes) {
+        return compare_sort(words, unsigned);
+    }
+    let base = smallest(words, unsigned);
+    let differ = differing_bits(words, base);
+    let passes = passes(differ);
+    if passes == 1 {
+        return counting_sort(words, base, differ);
+    }
+    if digits_cost(n, passes) < compare
+        && let Some(mut buf) = buffer(n)
+    {
+        return radix_sort(words, &mut buf, base, differ);
+    }
+    compare_sort(words, unsigned);
+}
+
+/// The sort by comparison.
+fn compare_sort(words: &mut [i64], unsigned: bool) {
+    if unsigned {
+        words.sort_unstable_by_key(|&n| n as u64);
+    } else {
+        words.sort_unstable();
+    }
+}
+
+/// A buffer of `n` zero words, or `None` when the allocator refuses to reserve them.
+fn buffer(n: usize) -> Option<Vec<i64>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(n).ok()?;
+    buf.resize(n, 0);
+    Some(buf)
+}
+
+/// A word as a number whose unsigned order is the order of the sort: with the sign bit
+/// turned for signed integers, so that negative numbers come first.
+#[inline(always)]
+fn ordered(word: i64, unsigned: bool) -> u64 {
+    word as u64 ^ if unsigned { 0 } else { 1 << 63 }
+}
+
+/// Whether `words` is ascending from end to end, or descending from end to end with no
+/// two equal: the slices the comparison sort finishes in one pass over them, which no
+/// sort by digits does. Each test ends at the first two words that are out of its order.
+fn one_run(words: &[i64], unsigned: bool) -> bool {
+    let key = |w: &i64| ordered(*w, unsigned);
+    words.is_sorted_by_key(key) || words.is_sorted_by(|a, b| key(a) > key(b))
+}
+
+/// The most words of a slice that `Sample::of` reads.
+const SAMPLE: usize = 256;
+
+/// What some words of a slice say of all of them.
+struct Sample {
+    /// About how many distinct values the slice has; `usize::MAX` when no two words of
+    /// the sample were equal.
+    distinct: usize,
+    /// The digits of 8 bits in which the words of the sample differ from the smallest
+    /// of them.
+    passes: u32,
+}
+
+impl Sample {
+    /// Reads one word in 64 of `words`, `SAMPLE` at most and 8 at least, each at a
+    /// place of its own stretch of the slice that a fixed generator picks, so that a
+    /// slice with a period is not read at one phase of it.
+    ///
+    /// The estimate, from `s` words of which `d` are distinct: `d` when at most half
+    /// are (most values of the slice were seen), and else `s * s / (2 * (s - d))`, the
+    /// number of values among which `s` draws have `s - d` repeats. It is rough, and
+    /// it errs low more than high. An estimate that is too low takes the comparison
+    /// sort, which costs what `list_sort` cost before the sort by digits. One that is
+    /// too high takes the radix sort where comparing would have cost less: of 256
+    /// words drawn from 4,096 values, none repeats 3 times in 10,000.
+    ///
+    /// `words` has at least `RADIX_FROM` words.
+    fn of(words: &[i64], unsigned: bool) -> Sample {
+        let s = (words.len() / 64).clamp(8, SAMPLE);
+        // A short slice has a small sample, which gets a small array: clearing the
+        // large one would cost a slice of 256 words 1% of its sort.
+        if s <= 16 {
+            Sample::from(&mut [0u64; 16][..s], words, unsigned)
+        } else {
+            Sample::from(&mut [0u64; SAMPLE][..s], words, unsigned)
+        }
+    }
+
+    /// `of`, with `keys` as the room for the sample, one key for each word to read.
+    fn from(keys: &mut [u64], words: &[i64], unsigned: bool) -> Sample {
+        let s = keys.len();
+        let stretch = words.len() / s;
+        let mut state = words.len() as u64;
+        for (i, key) in keys.iter_mut().enumerate() {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let at = i * stretch + (state >> 33) as usize % stretch;
+            *key = ordered(words[at], unsigned);
+        }
+        keys.sort_unstable();
+        let d = 1 + keys.windows(2).filter(|w| w[0] != w[1]).count();
+        let differ = keys.iter().fold(0, |bits, &k| bits | (k - keys[0]));
+        let distinct = match s - d {
+            0 => usize::MAX,
+            _ if 2 * d <= s => d,
+            repeats => s * s / (2 * repeats),
+        };
+        Sample {
+            distinct,
+            passes: passes(differ),
+        }
+    }
+}
+
+/// The smallest word in the order of the sort, as its bits. A word less these bits
+/// (wrapping) is its key: zero for the smallest word, and the unsigned order of the keys
+/// is the order of the sort.
+fn smallest(words: &[i64], unsigned: bool) -> u64 {
+    let least = words.iter().map(|&w| ordered(w, unsigned)).min();
+    ordered(least.unwrap_or(0) as i64, unsigned)
+}
+
+/// The key of `word`, where `base` is `smallest` of its slice.
+#[inline(always)]
+fn key_of(word: i64, base: u64) -> u64 {
+    (word as u64).wrapping_sub(base)
+}
+
+/// The bits that are set in the key of some word. The smallest word's key is zero, so a
+/// digit of 8 bits that is zero here is zero in every key.
+fn differing_bits(words: &[i64], base: u64) -> u64 {
+    words.iter().fold(0, |bits, &w| bits | key_of(w, base))
+}
+
+/// The digits of 8 bits that are not zero in every key: the passes of the radix sort.
+fn passes(differ: u64) -> u32 {
+    differ
+        .to_le_bytes()
+        .iter()
+        .filter(|digit| **digit != 0)
+        .count() as u32
+}
+
+/// Ten times the instructions for each word of a sort by digits of `n` words whose
+/// keys differ in `passes` digits, as `the_cost_of_each_sort_by_length_and_passes`
+/// measured them (run it again after a change to a sort). The counting sort, for one
+/// digit: 14 for a word and 5,000 whatever the length. The radix sort: 13 for a word,
+/// 14 more for each pass, and 2,100 for each pass whatever the length.
+fn digits_cost(n: usize, passes: u32) -> u64 {
+    let (n, passes) = (n.max(1) as u64, passes as u64);
+    match passes {
+        0 | 1 => 140 + 50_000_u64.div_ceil(n),
+        _ => 130 + 140 * passes + (21_000 * passes).div_ceil(n),
+    }
+}
+
+/// Ten times the instructions for each word of the comparison sort of `n` words of
+/// about `distinct` distinct values, from the same table: 12 and 6.5 for each doubling
+/// of the distinct values, and never more than 7.4 for each doubling of the length.
+/// Only whole doublings are counted, so a number between two powers of two leans to
+/// the comparison sort. Examples for words that are all distinct: 256 are sorted by
+/// radix in 2 passes, 4,096 in up to 5, 65,536 in up to 7, and 262,144 or more in any
+/// number. A million words of 4 values in 8 digits are sorted by comparison (24
+/// instructions a word, and 122 by radix).
+fn compare_cost(n: usize, distinct: usize) -> u64 {
+    let n = n.max(1);
+    let by_values = 120 + 65 * distinct.clamp(1, n).ilog2() as u64;
+    by_values.min(74 * n.ilog2() as u64)
+}
+
+/// Sorts words whose keys differ only in the one digit that `differ` marks: counts the
+/// words of each digit, then writes each digit's word that many times, in ascending
+/// order. A key is then its digit at the digit's place, so the word is `base` plus that.
+fn counting_sort(words: &mut [i64], base: u64, differ: u64) {
+    let shift = differ.trailing_zeros() / 8 * 8;
+    debug_assert_eq!(differ >> shift & !0xFF, 0);
+    let mut counts = [0usize; 256];
+    for &w in words.iter() {
+        counts[(key_of(w, base) >> shift) as usize & 0xFF] += 1;
+    }
+    let mut rest = words;
+    for (digit, &count) in counts.iter().enumerate() {
+        let (run, after) = rest.split_at_mut(count);
+        run.fill(base.wrapping_add((digit as u64) << shift) as i64);
+        rest = after;
+    }
+}
+
+/// Sorts `words` by the digits of 8 bits of their keys, the lowest digit first, each
+/// pass a counting sort that keeps the order of equal digits, from `words` to `buf` and
+/// back. `base` is `smallest` of the words and `differ` their `differing_bits`: a digit
+/// that is zero in every key is skipped, since its pass would move nothing. `buf` has
+/// the length of `words`.
+///
+/// The words hold their keys from the first loop until the last pass, which writes the
+/// words back. Nothing between the two can stop.
+fn radix_sort(words: &mut [i64], buf: &mut [i64], base: u64, differ: u64) {
+    assert_eq!(words.len(), buf.len());
+    let digit = |key: i64, shift: u32| (key as u64 >> shift) as usize & 0xFF;
+    let mut shifts = (0..64)
+        .step_by(8)
+        .filter(|shift| differ >> shift & 0xFF != 0);
+    let Some(mut shift) = shifts.next() else {
+        return;
+    };
+    // Each word becomes its key, and the keys of each digit of the first pass are
+    // counted.
+    let mut counts = [0usize; 256];
+    for w in words.iter_mut() {
+        *w = key_of(*w, base) as i64;
+        counts[digit(*w, shift)] += 1;
+    }
+    let mut in_words = true;
+    loop {
+        let (from, to): (&[i64], &mut [i64]) = if in_words {
+            (&*words, &mut *buf)
+        } else {
+            (&*buf, &mut *words)
+        };
+        // Where the next key of each digit goes: the digits in ascending order.
+        let mut at = 0;
+        for place in &mut counts {
+            at += std::mem::replace(place, at);
+        }
+        let next = shifts.next();
+        match next {
+            // The digits of the next pass are counted while this pass moves the keys:
+            // the counts do not depend on the order.
+            Some(next) => {
+                let mut next_counts = [0usize; 256];
+                for &key in from {
+                    let place = &mut counts[digit(key, shift)];
+                    debug_assert!(*place < to.len());
+                    // SAFETY: `counts` held, for each digit of this pass, how many keys
+                    // of `from` have it (counted from the same keys by the pass before,
+                    // or by the first loop), and then the sum of the counts of the
+                    // digits below it. A place has been added to once for each key of
+                    // its digit already moved, so it is below the sum of the counts up
+                    // to and with its digit, which is at most the length of `from`,
+                    // the length of `to`.
+                    unsafe { *to.get_unchecked_mut(*place) = key };
+                    *place += 1;
+                    next_counts[digit(key, next)] += 1;
+                }
+                counts = next_counts;
+                shift = next;
+            }
+            // The last pass writes the words that the keys stand for.
+            None => {
+                for &key in from {
+                    let place = &mut counts[digit(key, shift)];
+                    debug_assert!(*place < to.len());
+                    // SAFETY: as in the loop above.
+                    unsafe {
+                        *to.get_unchecked_mut(*place) = (key as u64).wrapping_add(base) as i64;
+                    }
+                    *place += 1;
+                }
+            }
+        }
+        in_words = !in_words;
+        if next.is_none() {
+            break;
+        }
+    }
+    if !in_words {
+        words.copy_from_slice(buf);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Bytes, DATA, Items, Kind};
@@ -1696,6 +2009,347 @@ pub(crate) mod tests {
         }
         assert_eq!(b.as_slice(), [1, 2, 3, 250]);
         assert_eq!(b.count(), 1);
+    }
+
+    /// Checks that `sort_ints` gives `words` as the comparison sort does, in each order,
+    /// with a buffer and without one, and that the radix sort alone does too, whatever
+    /// `radix_costs_less` says of the length.
+    fn sorts_as_by_comparison(words: &[i64], what: &str) {
+        for unsigned in [false, true] {
+            let mut want = words.to_vec();
+            super::compare_sort(&mut want, unsigned);
+            let mut got = words.to_vec();
+            super::sort_ints(&mut got, unsigned);
+            assert_eq!(got, want, "{what}, unsigned {unsigned}");
+            let mut got = words.to_vec();
+            super::sort_ints_with(&mut got, unsigned, |_| None);
+            assert_eq!(got, want, "{what}, unsigned {unsigned}, no buffer");
+            let mut got = words.to_vec();
+            let base = super::smallest(&got, unsigned);
+            let differ = super::differing_bits(&got, base);
+            let mut buf = vec![0; got.len()];
+            super::radix_sort(&mut got, &mut buf, base, differ);
+            assert_eq!(got, want, "{what}, unsigned {unsigned}, by radix");
+            if super::passes(differ) == 1 {
+                let mut got = words.to_vec();
+                super::counting_sort(&mut got, base, differ);
+                assert_eq!(got, want, "{what}, unsigned {unsigned}, by counting");
+            }
+        }
+    }
+
+    /// The lengths at the ends of the comparison sort's range and one long list (a
+    /// shorter one under Miri).
+    fn sort_lengths() -> [usize; 7] {
+        [
+            0,
+            1,
+            2,
+            255,
+            256,
+            257,
+            if cfg!(miri) { 257 } else { 100_000 },
+        ]
+    }
+
+    #[test]
+    fn integers_of_each_shape_sort_as_the_comparison_sort_at_each_length() {
+        // The range of each integer type as the words of a flat list hold it. A `U64`
+        // is held as its bits, so its range is that of `I64` sorted unsigned.
+        let ranges: [(&str, i64, i64); 4] = [
+            ("I64 and U64", i64::MIN, i64::MAX),
+            ("I32", i32::MIN as i64, i32::MAX as i64),
+            ("U8", 0, u8::MAX as i64),
+            ("U32", 0, u32::MAX as i64),
+        ];
+        let mut rng = Rng(0x50F7);
+        // Miri runs one range: the code is the same for each.
+        let ranges = &ranges[..if cfg!(miri) { 1 } else { 4 }];
+        for n in sort_lengths() {
+            for &(kind, low, high) in ranges {
+                let width = (high as i128 - low as i128 + 1) as u128;
+                let any =
+                    |rng: &mut Rng| (low as i128 + (rng.next() as u128 % width) as i128) as i64;
+                let random: Vec<i64> = (0..n).map(|_| any(&mut rng)).collect();
+                sorts_as_by_comparison(&random, &format!("{n} random {kind}"));
+                let mut ascending = random.clone();
+                ascending.sort_unstable();
+                sorts_as_by_comparison(&ascending, &format!("{n} ascending {kind}"));
+                ascending.reverse();
+                sorts_as_by_comparison(&ascending, &format!("{n} descending {kind}"));
+                // In order but for the last word, so the sort by digits runs.
+                ascending.reverse();
+                if let Some(last) = ascending.last_mut() {
+                    *last = low;
+                }
+                sorts_as_by_comparison(&ascending, &format!("{n} nearly ascending {kind}"));
+                sorts_as_by_comparison(&vec![high; n], &format!("{n} equal {kind}"));
+                let ends: Vec<i64> = (0..n)
+                    .map(|i| match i % 4 {
+                        0 => low,
+                        1 => high,
+                        _ => any(&mut rng),
+                    })
+                    .collect();
+                sorts_as_by_comparison(&ends, &format!("{n} with the ends of {kind}"));
+                let both: Vec<i64> = (0..n)
+                    .map(|i| if i % 3 == 0 { high } else { low })
+                    .collect();
+                sorts_as_by_comparison(&both, &format!("{n} of the two ends of {kind}"));
+            }
+            let negative: Vec<i64> = (0..n).map(|_| -1 - (rng.next() >> 1) as i64).collect();
+            sorts_as_by_comparison(&negative, &format!("{n} negative"));
+            let near_zero: Vec<i64> = (0..n).map(|_| rng.below(201) as i64 - 100).collect();
+            sorts_as_by_comparison(&near_zero, &format!("{n} from -100 to 100"));
+            let one_high_digit: Vec<i64> = (0..n).map(|_| (rng.below(256) as i64) << 40).collect();
+            sorts_as_by_comparison(
+                &one_high_digit,
+                &format!("{n} that differ in one high digit"),
+            );
+            let apart: Vec<i64> = (0..n)
+                .map(|_| (rng.below(256) as i64) << 48 | rng.below(256) as i64)
+                .collect();
+            sorts_as_by_comparison(&apart, &format!("{n} that differ in two digits apart"));
+        }
+    }
+
+    #[test]
+    fn random_integers_sort_as_the_comparison_sort_for_2000_seeds() {
+        for seed in 1..=if cfg!(miri) { 4 } else { 2000u64 } {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let n = rng.below(if cfg!(miri) { 400 } else { 700 });
+            // Keys that differ in some of the eight digits, around any number.
+            let mut mask = 0u64;
+            for digit in 0..8 {
+                if rng.below(2) == 0 {
+                    mask |= 0xFF << (8 * digit);
+                }
+            }
+            let around = match rng.below(4) {
+                0 => 0,
+                1 => i64::MIN,
+                2 => i64::MAX,
+                _ => rng.next() as i64,
+            };
+            let words: Vec<i64> = (0..n)
+                .map(|_| around.wrapping_add((rng.next() & mask) as i64))
+                .collect();
+            sorts_as_by_comparison(&words, &format!("seed {seed}"));
+        }
+    }
+
+    #[test]
+    fn a_buffer_the_machine_cannot_give_is_none_and_the_sort_then_sorts_in_place() {
+        assert!(super::buffer(usize::MAX).is_none());
+        assert!(super::buffer(1 << 60).is_none());
+        assert_eq!(super::buffer(3), Some(vec![0, 0, 0]));
+        let mut rng = Rng(7);
+        // Words that differ in three digits, which 1,000 words are sorted by radix for.
+        let words: Vec<i64> = (0..1000).map(|_| rng.next() as i64 >> 44).collect();
+        let mut asked = None;
+        let mut got = words.clone();
+        super::sort_ints_with(&mut got, false, |n| {
+            asked = Some(n);
+            None
+        });
+        assert_eq!(asked, Some(1000), "the radix sort was not tried");
+        let mut want = words;
+        want.sort_unstable();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn the_radix_sort_is_taken_for_fewer_passes_on_a_shorter_slice() {
+        let radix = |n: usize, passes: u32| {
+            super::digits_cost(n, passes) < super::compare_cost(n, usize::MAX)
+        };
+        assert!(radix(256, 2));
+        assert!(!radix(256, 3));
+        assert!(radix(4096, 5));
+        assert!(!radix(4096, 6));
+        assert!(radix(1 << 20, 8));
+        assert!(radix(usize::MAX, 8));
+        // Few distinct values cost the comparison sort less than 8 passes.
+        assert!(super::compare_cost(1 << 20, 4) < super::digits_cost(1 << 20, 8));
+        assert!(super::compare_cost(1 << 20, 256) < super::digits_cost(1 << 20, 8));
+        assert!(super::compare_cost(1 << 20, 256) > super::digits_cost(1 << 20, 2));
+    }
+
+    #[test]
+    fn a_sample_counts_the_distinct_values_and_the_digits_of_a_slice() {
+        let mut rng = Rng(0xD157);
+        // Miri runs the two shortest.
+        let lengths = [256usize, 1000, 4096, 100_000];
+        for n in &lengths[..if cfg!(miri) { 2 } else { 4 }] {
+            let n = *n;
+            for values in [1usize, 2, 4, 16] {
+                let from: Vec<i64> = (0..values).map(|_| rng.next() as i64).collect();
+                let words: Vec<i64> = (0..n).map(|_| from[rng.below(values)]).collect();
+                let s = super::Sample::of(&words, false);
+                // Up to half of the smallest sample, 8 words, the estimate is the
+                // values seen. Past it, it is rough: 16 values are taken for 64 at most.
+                let most = if values <= 4 { values } else { 64 };
+                assert!(s.distinct <= most, "{n} words of {values} values");
+                assert!(
+                    values == 1 || s.distinct >= 2,
+                    "{n} words of {values} values"
+                );
+            }
+            let words: Vec<i64> = (0..n as i64).map(|i| i.wrapping_mul(0x9E37_79B9)).collect();
+            assert_eq!(super::Sample::of(&words, false).distinct, usize::MAX);
+            let words: Vec<i64> = (0..n).map(|_| 1000 + rng.below(200) as i64).collect();
+            assert_eq!(super::Sample::of(&words, false).passes, 1);
+            assert_eq!(super::Sample::of(&vec![7; n], true).passes, 0);
+        }
+    }
+
+    #[test]
+    fn few_distinct_values_in_many_digits_are_sorted_without_the_buffer() {
+        let mut rng = Rng(0xFE3);
+        let from = [i64::MIN, -1, 0, i64::MAX];
+        let n = if cfg!(miri) { 600 } else { 50_000 };
+        let words: Vec<i64> = (0..n).map(|_| from[rng.below(4)]).collect();
+        let mut got = words.clone();
+        super::sort_ints_with(&mut got, false, |_| panic!("the radix sort was taken"));
+        let mut want = words;
+        want.sort_unstable();
+        assert_eq!(got, want);
+    }
+
+    /// The instructions this process has run, by the system's count.
+    #[cfg(target_os = "macos")]
+    fn instructions() -> u64 {
+        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+        // SAFETY: `proc_pid_rusage` with `RUSAGE_INFO_V4` writes a `rusage_info_v4` to
+        // the buffer, which is one, and reads nothing else.
+        let status = unsafe {
+            libc::proc_pid_rusage(
+                libc::getpid(),
+                libc::RUSAGE_INFO_V4,
+                info.as_mut_ptr().cast(),
+            )
+        };
+        assert_eq!(status, 0, "proc_pid_rusage failed");
+        // SAFETY: the buffer was zeroed, a valid value of every field, and then written.
+        unsafe { info.assume_init() }.ri_instructions
+    }
+
+    /// The instructions for each word that the comparison sort, the sort by digits (the
+    /// counting sort for one digit, the radix sort for more), and `sort_ints` take to
+    /// sort `lists`, which have the same length. Checks that the three agree.
+    #[cfg(target_os = "macos")]
+    fn costs(lists: &[Vec<i64>]) -> (u64, u64, u64) {
+        let mut by_compare = lists.to_vec();
+        let mut by_digits = lists.to_vec();
+        let mut chosen = lists.to_vec();
+        let mut bufs: Vec<Option<Vec<i64>>> = Vec::new();
+        bufs.resize_with(lists.len(), || None);
+        let start = instructions();
+        for words in &mut by_compare {
+            super::compare_sort(words, false);
+        }
+        let compared = instructions() - start;
+        let start = instructions();
+        for (words, kept) in by_digits.iter_mut().zip(&mut bufs) {
+            let base = super::smallest(words, false);
+            let differ = super::differing_bits(words, base);
+            if super::passes(differ) == 1 {
+                super::counting_sort(words, base, differ);
+            } else {
+                let mut buf = super::buffer(words.len()).unwrap();
+                super::radix_sort(words, &mut buf, base, differ);
+                *kept = Some(buf);
+            }
+        }
+        let by_digit = instructions() - start;
+        let start = instructions();
+        for words in &mut chosen {
+            super::sort_ints(words, false);
+        }
+        let took = instructions() - start;
+        assert_eq!(by_compare, by_digits);
+        assert_eq!(by_compare, chosen);
+        let words = lists.iter().map(|l| l.len() as u64).sum::<u64>().max(1);
+        (compared / words, by_digit / words, took / words)
+    }
+
+    /// Prints the instructions for each word of the comparison sort, of the sort by
+    /// digits, and of `sort_ints`, and fails where `sort_ints` costs over a tenth more
+    /// than the comparison sort: for random words, by length and by the number of
+    /// digits in which the keys differ, and for lists of few distinct values that
+    /// differ in every digit, which the comparison sort sorts in few passes.
+    /// `radix_costs_less` was written from this table. Run it alone, since the count is
+    /// the whole process's:
+    /// `cargo test --release --lib items::tests::the_cost_of_each_sort -- --ignored --nocapture --test-threads=1`
+    #[test]
+    #[ignore = "prints a table of instruction counts"]
+    #[cfg(target_os = "macos")]
+    fn the_cost_of_each_sort_by_length_and_passes() {
+        let mut rng = Rng(0x5EED);
+        let mut worse = Vec::new();
+        println!("length passes compare digits sort_ints (instructions for each word)");
+        let lengths = [
+            256usize,
+            300,
+            362,
+            512,
+            724,
+            1024,
+            1448,
+            2048,
+            2896,
+            4096,
+            8192,
+            16384,
+            65536,
+            1 << 18,
+            1 << 20,
+        ];
+        for n in lengths {
+            let rounds = ((1usize << 21) / n).max(1);
+            for digits in 1..=8u32 {
+                let mask = u64::MAX >> (64 - 8 * digits);
+                let lists: Vec<Vec<i64>> = (0..rounds)
+                    .map(|_| {
+                        (0..n)
+                            .map(|_| ((rng.next() & mask) as i64).wrapping_sub(77))
+                            .collect()
+                    })
+                    .collect();
+                let (compared, by_digit, took) = costs(&lists);
+                println!("{n:>7} {digits} {compared:>6} {by_digit:>6} {took:>6}");
+                if took * 10 > compared * 11 {
+                    worse.push((format!("{n} words of {digits} digits"), compared, took));
+                }
+            }
+        }
+        println!("length distinct compare digits sort_ints (instructions for each word)");
+        for n in [256usize, 1024, 4096, 65536, 1_000_000] {
+            let rounds = ((1usize << 21) / n).max(1);
+            // 0 stands for the four values `I64::MIN`, -1, 0, and `I64::MAX`.
+            for distinct in [0usize, 2, 4, 16, 64, 256, 1024, 4096, 65536] {
+                if distinct > n {
+                    continue;
+                }
+                let values: Vec<i64> = match distinct {
+                    0 => vec![i64::MIN, -1, 0, i64::MAX],
+                    // Values that differ in their high and their low bytes.
+                    _ => (0..distinct).map(|_| rng.next() as i64).collect(),
+                };
+                let lists: Vec<Vec<i64>> = (0..rounds)
+                    .map(|_| (0..n).map(|_| values[rng.below(values.len())]).collect())
+                    .collect();
+                let (compared, by_digit, took) = costs(&lists);
+                println!("{n:>7} {distinct:>5} {compared:>6} {by_digit:>6} {took:>6}");
+                if took * 10 > compared * 11 {
+                    worse.push((format!("{n} words of {distinct} values"), compared, took));
+                }
+            }
+        }
+        assert!(
+            worse.is_empty(),
+            "sort_ints costs more than the comparison sort: {worse:?}"
+        );
     }
 
     #[test]
