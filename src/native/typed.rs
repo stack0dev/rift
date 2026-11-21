@@ -1366,6 +1366,15 @@ struct Undo {
     imm: Imm12,
 }
 
+/// What a branch tests: a register that is not zero, a register that is zero, or a
+/// condition of the flags, with the position right after the instruction that set them.
+#[derive(Clone, Copy, Debug)]
+enum Test {
+    NotZero(X),
+    Zero(X),
+    Flags(Cond, usize),
+}
+
 /// An argument of a runtime call after the context: the address of the 16-byte slot at
 /// an offset from `sp`, a number, or the context's first operand word.
 #[derive(Clone, Copy, Debug)]
@@ -1475,6 +1484,10 @@ struct FnGen<'g> {
     /// The constants the code keeps in registers across loops (`regs::keep_constants`),
     /// by the block whose end builds them.
     builds: Vec<(u32, Val, Const)>,
+    /// By `Val`, whether the value is a condition that only its block's branch reads
+    /// and that the branch computes itself (`Test`): a comparison of numbers or a `Not`
+    /// that is the last instruction of its block. The code writes no such value.
+    fused: Vec<bool>,
     /// The rotations, by the `Val` of the second shift of each (see `Rotation`).
     rotations: HashMap<Val, Rotation>,
     /// By the `Val` of the `|` of each rotation, the second shift's `Val`, which holds the
@@ -1686,7 +1699,11 @@ fn uint_cond(rel: Rel) -> Cond {
 
 /// The condition that holds after `fcmp a, b` when `a rel b` holds. Each is false when
 /// the operands are unordered, except `Ne`, so a comparison with NaN is false except
-/// `Ne`.
+/// `Ne`. `fcmp` of unordered operands sets the carry and the overflow flag and clears
+/// the other two, so `Mi` (negative) is false, `Ls` (no carry, or zero) is false, `Gt`
+/// and `Ge` (negative equals overflow) are false, `Eq` (zero) is false, and `Ne` is
+/// true. A branch to the other side takes `Cond::inverse`, which is true exactly when
+/// the condition is false, also for unordered operands: `!(a < b)` goes on with NaN.
 fn f64_cond(rel: Rel) -> Cond {
     match rel {
         Rel::Lt => Cond::Mi,
@@ -1736,6 +1753,21 @@ impl<'g> FnGen<'g> {
                 written[v] = false;
             }
         }
+        let mut fused = vec![false; f.kinds.len()];
+        for b in &f.blocks {
+            let (End::Branch { cond, .. }, Some(last)) = (&b.end, b.insts.last()) else {
+                continue;
+            };
+            let folds = match last.op {
+                Op::Compare { kind, .. } => kind != Kind::Unit,
+                Op::Not { .. } => true,
+                _ => false,
+            };
+            if folds && last.dst == Some(*cond) && count[cond.0 as usize] == 1 {
+                fused[cond.0 as usize] = true;
+                written[cond.0 as usize] = false;
+            }
+        }
         let mut builds = Vec::with_capacity(asg.builds.len());
         for i in f.blocks.iter().flat_map(|b| &b.insts) {
             if let (Op::Const(c), Some(d)) = (&i.op, i.dst)
@@ -1764,6 +1796,7 @@ impl<'g> FnGen<'g> {
             ints,
             written,
             builds,
+            fused,
             rotations,
             rotated,
             audit: false,
@@ -2688,6 +2721,8 @@ impl<'g> FnGen<'g> {
             }
             Op::F64Arith { op, a, b } => num::f64_bin(self, *op, slot(out()), src(*a), src(*b)),
             Op::F64Neg { a } => num::f64_neg(self, slot(out()), src(*a)),
+            // The block's branch computes the condition (`FnGen::test`).
+            Op::Compare { .. } | Op::Not { .. } if self.fused[out().0 as usize] => {}
             Op::Compare { kind, rel, a, b } => self.compare(out(), *kind, *rel, *a, *b),
             Op::Not { a } => {
                 let x = self.read_x(*a, T0);
@@ -4869,12 +4904,12 @@ impl<'g> FnGen<'g> {
                 }
             }
             End::Branch { cond, then, els } => {
-                let c = self.read_x(*cond, T0);
                 let els_moves =
                     !self.target_moves(els).is_empty() || !self.owned_moves(els).is_empty();
                 let els_edge = els_moves.then(|| self.a.label());
-                self.a
-                    .cbz(c, els_edge.unwrap_or(self.blocks[els.block.0 as usize]));
+                let test = self.test(bi, *cond);
+                let to = els_edge.unwrap_or(self.blocks[els.block.0 as usize]);
+                self.jump_if(test, false, to);
                 self.pass(then);
                 if then.block.0 as usize != next || els_edge.is_some() {
                     self.a.b(self.blocks[then.block.0 as usize]);
@@ -4886,6 +4921,60 @@ impl<'g> FnGen<'g> {
                         self.a.b(self.blocks[els.block.0 as usize]);
                     }
                 }
+            }
+        }
+    }
+
+    /// What the branch that ends block `bi` tests for its condition `cond`. A condition
+    /// the branch computes itself (`fused`) sets the flags here, with nothing after: an
+    /// integer comparison with `cmp` or `cmn`, an `F64` comparison with `fcmp`, whose
+    /// conditions are those of `f64_cond`; a `Not` tests its operand the other way.
+    /// Any other condition is a `Bool` in a register.
+    fn test(&mut self, bi: usize, cond: Val) -> Test {
+        if !self.fused[cond.0 as usize] {
+            return Test::NotZero(self.read_x(cond, T0));
+        }
+        let last = self.f.blocks[bi].insts.last();
+        match last
+            .expect("a fused condition is its block's last instruction")
+            .op
+        {
+            Op::Compare {
+                kind: Kind::F64,
+                rel,
+                a,
+                b,
+            } => {
+                let x = self.read_d(a, F0);
+                let y = self.read_d(b, F1);
+                self.a.fcmp(x, y);
+                Test::Flags(f64_cond(rel), self.a.position())
+            }
+            Op::Compare { kind, rel, a, b } => {
+                let cond = self.int_flags(kind, rel, a, b);
+                Test::Flags(cond, self.a.position())
+            }
+            Op::Not { a } => Test::Zero(self.read_x(a, T0)),
+            _ => unreachable!("only a comparison or a `Not` is fused"),
+        }
+    }
+
+    /// Branches to `to` when `test` holds (`when`) or when it does not. A branch on the
+    /// flags is the instruction right after the one that set them.
+    fn jump_if(&mut self, test: Test, when: bool, to: Label) {
+        match test {
+            Test::NotZero(r) if when => self.a.cbnz(r, to),
+            Test::NotZero(r) => self.a.cbz(r, to),
+            Test::Zero(r) if when => self.a.cbz(r, to),
+            Test::Zero(r) => self.a.cbnz(r, to),
+            Test::Flags(cond, set) => {
+                debug_assert_eq!(
+                    self.a.position(),
+                    set,
+                    "an instruction between a comparison and its branch may change the flags"
+                );
+                let cond = if when { cond } else { cond.inverse() };
+                self.a.b_cond(cond, to);
             }
         }
     }

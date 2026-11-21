@@ -28,13 +28,38 @@ pub enum Cond {
     /// Carry clear: unsigned lower after `cmp`, and a borrow out of `subs`.
     Lo = 3,
     Mi = 4,
+    Pl = 5,
     Vs = 6,
+    Vc = 7,
     Hi = 8,
     Ls = 9,
     Ge = 10,
     Lt = 11,
     Gt = 12,
     Le = 13,
+}
+
+impl Cond {
+    /// The condition that holds exactly when `self` does not, for every state of the
+    /// flags: the code with its low bit flipped.
+    pub fn inverse(self) -> Cond {
+        match self {
+            Cond::Eq => Cond::Ne,
+            Cond::Ne => Cond::Eq,
+            Cond::Hs => Cond::Lo,
+            Cond::Lo => Cond::Hs,
+            Cond::Mi => Cond::Pl,
+            Cond::Pl => Cond::Mi,
+            Cond::Vs => Cond::Vc,
+            Cond::Vc => Cond::Vs,
+            Cond::Hi => Cond::Ls,
+            Cond::Ls => Cond::Hi,
+            Cond::Ge => Cond::Lt,
+            Cond::Lt => Cond::Ge,
+            Cond::Gt => Cond::Le,
+            Cond::Le => Cond::Gt,
+        }
+    }
 }
 
 /// The immediate of `add`, `sub`, `cmp`, and `cmn`: a number below 4,096, or a multiple
@@ -874,6 +899,21 @@ mod tests {
         for v in [4097, 4096 + 4095, 1 << 24, (1 << 24) + 4096, u64::MAX] {
             assert!(Imm12::of(v).is_none(), "{v}");
         }
+    }
+
+    #[test]
+    fn the_inverse_of_a_condition_is_its_code_with_the_low_bit_flipped() {
+        use Cond::*;
+        for c in [Eq, Ne, Hs, Lo, Mi, Pl, Vs, Vc, Hi, Ls, Ge, Lt, Gt, Le] {
+            assert_eq!(c.inverse() as u32, c as u32 ^ 1, "{c:?}");
+            assert_eq!(c.inverse().inverse(), c);
+        }
+        let mut a = Asm::new();
+        let here = a.label();
+        a.bind(here);
+        a.b_cond(Pl, here); // b.pl .
+        let w = a.finish().unwrap();
+        assert_eq!(w, [0x54000005]);
     }
 
     #[test]

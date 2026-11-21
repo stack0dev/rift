@@ -319,3 +319,74 @@ function f(n: I64, a: I64, b: I64, c: I64) -> I64 {
     let asg = super::regs::assign(f);
     assert!(asg.builds.is_empty(), "{:?}", asg.builds);
 }
+
+/// Whether `w` is `cset`.
+fn is_cset(w: u32) -> bool {
+    w & 0xFFFF_0FE0 == 0x9A9F_07E0
+}
+
+/// Whether `w` is `b.cond`.
+fn is_b_cond(w: u32) -> bool {
+    w & 0xFF00_0010 == 0x5400_0000
+}
+
+/// Whether `w` sets the flags by comparing: `cmp` or `cmn` of 64 bits with a register
+/// or an immediate, or `fcmp`.
+fn compares(w: u32) -> bool {
+    let to_zr = w & 31 == 31;
+    let integer = (w & 0x7F20_0000 == 0x6B00_0000 || w & 0x3F80_0000 == 0x3100_0000) && to_zr;
+    integer || w & 0xFFE0_FC1F == 0x1E60_2000
+}
+
+#[test]
+fn a_comparison_that_only_its_branch_reads_sets_the_flags_for_a_conditional_branch() {
+    for (kind, text) in [
+        ("I64", "a < b"),
+        ("I64", "a >= 4095"),
+        ("U64", "a <= b"),
+        ("U8", "a != b"),
+        ("I32", "7 > a"),
+        ("F64", "a < b"),
+        ("F64", "a != b"),
+        ("F64", "a >= b"),
+    ] {
+        let words = code(
+            &format!(
+                "function f(a: {kind}, b: {kind}) -> I64 {{\n  if {text} {{\n    return 1\n  }}\n  return 2\n}}\n"
+            ),
+            "f",
+        );
+        assert!(!words.iter().any(|&w| is_cset(w)), "{kind} {text}");
+        // The conditional branch is the instruction after the comparison.
+        let at = words.iter().position(|&w| compares(w));
+        let at = at.unwrap_or_else(|| panic!("{kind} {text} compares"));
+        assert!(
+            is_b_cond(words[at + 1]),
+            "{kind} {text}: {:08x}",
+            words[at + 1]
+        );
+    }
+}
+
+#[test]
+fn a_comparison_read_twice_keeps_its_bool_in_a_register() {
+    for kind in ["I64", "F64"] {
+        let words = code(
+            &format!(
+                "function f(a: {kind}, b: {kind}) -> Bool {{\n  const c = a < b\n  if c {{\n    return c\n  }}\n  return !c\n}}\n"
+            ),
+            "f",
+        );
+        assert_eq!(words.iter().filter(|&&w| is_cset(w)).count(), 1, "{kind}");
+    }
+}
+
+#[test]
+fn a_not_that_only_its_branch_reads_is_the_branch_the_other_way() {
+    let words = code(
+        "function f(a: Bool) -> I64 {\n  if !a {\n    return 1\n  }\n  return 2\n}\n",
+        "f",
+    );
+    // No `eor x, x, #1`.
+    assert!(!words.iter().any(|&w| w & 0xFFFF_FC00 == 0xD240_0000));
+}

@@ -437,3 +437,141 @@ fn every_step_limit_of_the_loops_agrees() {
         assert_eq!(o.result.is_err(), limit < whole.steps, "at {limit}");
     }
 }
+
+/// The six relations, by the name a test function takes.
+const RELATIONS: [(&str, &str); 6] = [
+    ("lt", "<"),
+    ("le", "<="),
+    ("gt", ">"),
+    ("ge", ">="),
+    ("eq", "=="),
+    ("ne", "!="),
+];
+
+/// For each relation of `kind`: the comparison as a value, as the condition of an `if`,
+/// under `!`, as the condition of a loop, and read twice.
+fn comparisons(kind: &str) -> String {
+    let mut src = String::new();
+    for (name, op) in RELATIONS {
+        src.push_str(&format!(
+            "function value_{name}(a: {kind}, b: {kind}) -> Bool {{
+  return a {op} b
+}}
+
+function branch_{name}(a: {kind}, b: {kind}) -> I64 {{
+  if a {op} b {{
+    return 1
+  }}
+  return 2
+}}
+
+function not_{name}(a: {kind}, b: {kind}) -> I64 {{
+  if !(a {op} b) {{
+    return 1
+  }}
+  return 2
+}}
+
+function loop_{name}(a: {kind}, b: {kind}) -> I64 {{
+  var n = 0
+  while a {op} b {{
+    n = n + 1
+    if n == 3 {{
+      break
+    }}
+  }}
+  return n
+}}
+
+function twice_{name}(a: {kind}, b: {kind}) -> I64 {{
+  const c = a {op} b
+  var n = 0
+  if c {{
+    n = 10
+  }}
+  if c {{
+    return n + 1
+  }}
+  return n + 2
+}}
+
+"
+        ));
+    }
+    modes::program(&src)
+}
+
+/// What each shape of `comparisons` returns when the comparison holds and when it does
+/// not.
+const SHAPES: [(&str, i64, i64); 4] = [
+    ("branch", 1, 2),
+    ("not", 2, 1),
+    ("loop", 3, 0),
+    ("twice", 11, 2),
+];
+
+/// Runs every shape of relation `name` on `args` in the three modes and checks each
+/// against the comparison as a value. Returns whether the comparison holds.
+fn shapes_agree(ws: &Workspace, name: &str, args: &[Value], what: &str) -> bool {
+    let value = agree(ws, &format!("value_{name}"), args, None);
+    let yes = format!("{:?}", Value::Bool(true));
+    let holds = value.result.as_ref().ok() == Some(&yes);
+    for (shape, when, unless) in SHAPES {
+        let o = agree(ws, &format!("{shape}_{name}"), args, None);
+        let want = format!("{:?}", Value::Int(if holds { when } else { unless }));
+        assert_eq!(o.result.as_ref().ok(), Some(&want), "{shape}: {what}");
+    }
+    holds
+}
+
+#[test]
+fn f64_comparisons_agree_with_nan_on_each_side_as_a_value_a_branch_and_a_loop() {
+    let ws = modes::workspace(&[("t.rift", &comparisons("F64"))]);
+    let values = [
+        f64::NAN,
+        -f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        0.0,
+        -0.0,
+        1.5,
+        -1.5,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+    ];
+    for (name, _) in RELATIONS {
+        for a in values {
+            for b in values {
+                let args = [Value::F64(a), Value::F64(b)];
+                let holds = shapes_agree(&ws, name, &args, &format!("{a} {name} {b}"));
+                // A comparison with NaN is false, except `!=`.
+                if a.is_nan() || b.is_nan() {
+                    assert_eq!(holds, name == "ne", "{a} {name} {b}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn integer_comparisons_agree_at_the_smallest_and_largest_numbers_as_a_branch_and_a_loop() {
+    for kind in int_kinds() {
+        let ws = modes::workspace(&[("t.rift", &comparisons(kind.name))]);
+        let ends = [kind.min, kind.min + 1, -1, 0, 1, kind.max - 1, kind.max];
+        let values: Vec<i64> = (ends.into_iter())
+            .filter(|v| (kind.min..=kind.max).contains(v))
+            .map(|v| v as u64 as i64)
+            .collect();
+        let mut held = 0;
+        for (name, _) in RELATIONS {
+            for &a in &values {
+                for &b in &values {
+                    let args = [Value::Int(a), Value::Int(b)];
+                    let what = format!("{}: {a} {name} {b}", kind.name);
+                    held += shapes_agree(&ws, name, &args, &what) as u32;
+                }
+            }
+        }
+        assert!(held > 20, "{}: {held}", kind.name);
+    }
+}
