@@ -27,7 +27,7 @@ use std::collections::HashMap;
 
 use super::arm64::{Asm, D, SP, X};
 use super::consts::Uses;
-use crate::tir::{Const, Func, Kind, Op, Val, liveness};
+use crate::tir::{Const, Func, Kind, Liveness, Op, Val, liveness};
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
 /// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
@@ -472,33 +472,7 @@ pub fn assign(func: &Func) -> Assignment {
     let mut given: Vec<(Loc, u32, u32, usize)> = Vec::new();
     let mut used_x = Vec::new();
     let mut used_d = Vec::new();
-    // The block parameter each number an instruction defines is passed to by a jump, the
-    // first such: the value takes the parameter's register when it can (below).
-    let mut passed_to: Vec<Option<usize>> = vec![None; n];
-    for b in &func.blocks {
-        for t in b.end.each_target() {
-            let params = &func.blocks[t.block.0 as usize].params;
-            for (a, q) in t.args.iter().zip(params) {
-                let (a, q) = (a.0 as usize, q.0 as usize);
-                let number = !matches!(func.kinds[a], Kind::Value | Kind::Unit);
-                if by_inst[a] && number && func.kinds[a] == func.kinds[q] {
-                    passed_to[a].get_or_insert(q);
-                }
-            }
-        }
-    }
-    // Whether value `q` is read on no path from just after instruction `k` of block
-    // `bi`: by no later instruction of the block, not by its end, and not after it.
-    let dead_after = |q: usize, (bi, k): (usize, usize)| {
-        let q = Val(q as u32);
-        let b = &func.blocks[bi];
-        let mut read = live.live_out[bi].contains(q);
-        b.end.each_operand(|v, _| read |= v == q);
-        for inst in &b.insts[k + 1..] {
-            inst.op.each_operand(|v, _| read |= v == q);
-        }
-        !read
-    };
+    let passed_to = passed_to(func, &by_inst);
     for i in order {
         // An instruction reads its operands before it writes its result, so a value
         // whose interval ends at the instruction that defines this one gives up its
@@ -515,7 +489,8 @@ pub fn assign(func: &Func) -> Assignment {
         // number's, since intervals have no holes, which is why the first free
         // register of the pool below is never `r`. `r` must be callee-saved when the
         // number lives across a call.
-        if let Some(q) = passed_to[i]
+        if passed_to[i] != NOT_PASSED
+            && let q = passed_to[i] as usize
             && let Some(r @ (Loc::X(_) | Loc::D(_))) = locs[q]
         {
             let callee_saved = match r {
@@ -524,7 +499,8 @@ pub fn assign(func: &Func) -> Assignment {
                 _ => false,
             };
             let others = active.iter().any(|&(a, at)| at == r && a != q);
-            if (callee_saved || !crosses(i)) && !others && dead_after(q, defined_at[i]) {
+            let dead = || dead_after(func, &live, Val(q as u32), defined_at[i]);
+            if (callee_saved || !crosses(i)) && !others && dead() {
                 locs[i] = Some(r);
                 active.push((i, r));
                 given.push((r, lo[i], hi[i], i));
@@ -609,6 +585,43 @@ pub fn assign(func: &Func) -> Assignment {
         saved_d: in_pairs(used_d, &CALLEE_D),
         held,
     }
+}
+
+/// In `passed_to`: the value is passed to no block parameter.
+const NOT_PASSED: u32 = u32::MAX;
+
+/// By `Val`: the block parameter that a jump passes the value to, the first such, for a
+/// number that an instruction defines (`by_inst`) and a parameter of its kind; else
+/// `NOT_PASSED`. The value takes the parameter's register when it can (`assign`).
+#[inline(never)]
+fn passed_to(func: &Func, by_inst: &[bool]) -> Vec<u32> {
+    let mut out = vec![NOT_PASSED; func.kinds.len()];
+    for b in &func.blocks {
+        for t in b.end.each_target() {
+            let params = &func.blocks[t.block.0 as usize].params;
+            for (a, q) in t.args.iter().zip(params) {
+                let i = a.0 as usize;
+                let number = !matches!(func.kinds[i], Kind::Value | Kind::Unit);
+                if by_inst[i] && number && func.kind(*a) == func.kind(*q) && out[i] == NOT_PASSED {
+                    out[i] = q.0;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether value `q` is read on no path from just after instruction `k` of block `bi`:
+/// by no later instruction of the block, not by its end, and not after it.
+#[inline(never)]
+fn dead_after(func: &Func, live: &Liveness, q: Val, (bi, k): (usize, usize)) -> bool {
+    let b = &func.blocks[bi];
+    let mut read = live.live_out[bi].contains(q);
+    b.end.each_operand(|v, _| read |= v == q);
+    for inst in &b.insts[k + 1..] {
+        inst.op.each_operand(|v, _| read |= v == q);
+    }
+    !read
 }
 
 /// `used`, sorted, with one more register of `pool` when the count is odd, so the
