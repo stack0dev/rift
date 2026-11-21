@@ -16,6 +16,12 @@
 //! a debug build, for the checks, and by a slow path that passes the slot to the runtime.
 //! When no register is free, it is read from its slot, as a number without a register
 //! is.
+//!
+//! Two rules of plan 099 change this. In the pass, a number that a jump passes to a block
+//! parameter takes the parameter's register when the parameter is dead from the number's
+//! definition on (the comment in `assign`). After the pass, a constant used in a loop is
+//! moved to a register that no value holds across the loop, when there is one, and is
+//! built once before the loop (`keep_constants`).
 
 use std::collections::HashMap;
 
