@@ -537,10 +537,69 @@ effects { io, env }
 }
 "#;
 
-fn record_traced(mode: Native) -> (String, String) {
-    let ws = workspace(&[("t.rift", TRACED)]);
+/// Sorts of integers by each way `list_sort` has (by counting, by radix, and by
+/// comparison for few values in many digits and for a short list), and sets after
+/// lookups on maps of each key type, with an effect after each, so that a trace has
+/// what each computed.
+const TRACED_SORTS_AND_MAPS: &str = r#"module t
+
+function numbers(n: I64, spread: I64, seed: I64) -> List<I64> {
+  var xs: List<I64> = []
+  var s = seed
+  var i = 0
+  while i < n {
+    s = s * 48271 % 2147483647
+    xs = list_push<I64>(xs, s % spread - spread / 2)
+    i = i + 1
+  }
+  return xs
+}
+
+function sum_of(xs: List<I64>) -> I64 {
+  var check = 0
+  for x in xs {
+    check = (check * 31 + x) % 1000000007
+  }
+  return check
+}
+
+function main() -> Unit
+effects { io, env }
+{
+  for arg in program_args() {
+    const seed = text_length(arg) + 41
+    print("one digit " + text_of_int(sum_of(list_sort<I64>(numbers(600, 200, seed)))))
+    print("radix " + text_of_int(sum_of(list_sort<I64>(numbers(600, 1000000, seed)))))
+    print("short " + text_of_int(sum_of(list_sort<I64>(numbers(40, 1000000, seed)))))
+    var few: List<I64> = []
+    for x in numbers(600, 4, seed) {
+      few = list_push<I64>(few, x * 2305843009213693952 + x)
+    }
+    print("few values " + text_of_int(sum_of(list_sort<I64>(few))))
+    var texts = map_empty<Text, I64>()
+    var bytes = map_empty<Bytes, I64>()
+    var bools = map_empty<Bool, I64>()
+    var ints = map_empty<I64, I64>()
+    for w in text_split(arg, ",") {
+      texts = map_set<Text, I64>(texts, w, map_get_or<Text, I64>(texts, w, 0) + 1)
+      const b = bytes_of_text(w)
+      bytes = map_set<Bytes, I64>(bytes, b, map_get_or<Bytes, I64>(bytes, b, 0) + 2)
+      const long = text_length(w) > 1
+      bools = map_set<Bool, I64>(bools, long, map_get_or<Bool, I64>(bools, long, 0) + 3)
+      ints = map_update<I64, I64>(ints, text_length(w), 0, fn(v: I64) -> I64 { return v + 4 })
+      print(w + " " + text_of_int(map_get_or<Text, I64>(texts, w, 0)) + " " + text_of_int(map_get_or<Bytes, I64>(bytes, b, 0)) + " " + text_of_int(map_get_or<Bool, I64>(bools, long, 0)) + " " + text_of_int(map_get_or<I64, I64>(ints, text_length(w), 0)))
+    }
+    print(text_join(map_keys<Text, I64>(texts), " "))
+  }
+}
+"#;
+
+/// Runs `src` in `mode` with the program arguments `args` and returns its trace and
+/// what it printed.
+fn record_traced(src: &str, args: &[&str], mode: Native) -> (String, String) {
+    let ws = workspace(&[("t.rift", src)]);
     let mut out = Vec::new();
-    let args = vec!["A,b".to_string(), "b,C,a".to_string()];
+    let args = args.iter().map(|a| a.to_string()).collect();
     let mut host = LiveHost::new(&mut out, true).with_args(args);
     assert_eq!(run_with(&ws, mode, &mut host), "Unit");
     let trace = Trace {
@@ -554,13 +613,13 @@ fn record_traced(mode: Native) -> (String, String) {
     (write_trace(&trace), String::from_utf8(out).unwrap())
 }
 
-#[test]
-fn a_trace_of_built_ins_between_effects_records_and_replays_the_same_in_every_mode() {
-    let ws = workspace(&[("t.rift", TRACED)]);
-    let (base, base_out) = record_traced(Native::Off);
-    assert_eq!(base_out, "a=1\nb=1\nb=2\nc=1\na=2\na b c\n");
+/// Records `src` with `args` in each mode, checks that each trace and output is the
+/// `off` mode's, and replays that trace in each mode. Returns the output.
+fn traces_and_replays_agree(src: &str, args: &[&str]) -> String {
+    let ws = workspace(&[("t.rift", src)]);
+    let (base, base_out) = record_traced(src, args, Native::Off);
     for mode in MODES {
-        let (trace, out) = record_traced(mode);
+        let (trace, out) = record_traced(src, args, mode);
         assert_eq!(trace, base, "{mode:?}");
         assert_eq!(out, base_out, "{mode:?}");
         let recorded = read_trace(&base).unwrap();
@@ -573,6 +632,67 @@ fn a_trace_of_built_ins_between_effects_records_and_replays_the_same_in_every_mo
         drop(replay);
         assert_eq!(String::from_utf8(again).unwrap(), base_out);
     }
+    base_out
+}
+
+#[test]
+fn a_trace_of_built_ins_between_effects_records_and_replays_the_same_in_every_mode() {
+    let out = traces_and_replays_agree(TRACED, &["A,b", "b,C,a"]);
+    assert_eq!(out, "a=1\nb=1\nb=2\nc=1\na=2\na b c\n");
+}
+
+#[test]
+fn a_trace_of_sorts_and_of_sets_after_lookups_records_and_replays_the_same_in_every_mode() {
+    let out = traces_and_replays_agree(TRACED_SORTS_AND_MAPS, &["a,bb,a", "bb,c,bb,ddd"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 17, "{out}");
+    // The sorts, against the same lists sorted here.
+    for (arg, at) in [("a,bb,a", 0), ("bb,c,bb,ddd", 8)] {
+        let numbers = |n: i64, spread: i64| {
+            let mut s = arg.len() as i64 + 41;
+            let mut xs: Vec<i64> = (0..n)
+                .map(|_| {
+                    s = s * 48271 % 2147483647;
+                    s % spread - spread / 2
+                })
+                .collect();
+            xs.sort_unstable();
+            xs
+        };
+        let sum = |xs: &[i64]| {
+            let m = 1_000_000_007i128;
+            xs.iter().fold(0i128, |t, &x| (t * 31 + x as i128) % m) as i64
+        };
+        // Rift's `%` of a negative number is the remainder of the division, as Rust's.
+        assert_eq!(lines[at], format!("one digit {}", sum(&numbers(600, 200))));
+        assert_eq!(
+            lines[at + 1],
+            format!("radix {}", sum(&numbers(600, 1000000)))
+        );
+        assert_eq!(
+            lines[at + 2],
+            format!("short {}", sum(&numbers(40, 1000000)))
+        );
+        let mut few: Vec<i64> = (numbers(600, 4).iter())
+            .map(|x| x * 2305843009213693952 + x)
+            .collect();
+        few.sort_unstable();
+        assert_eq!(lines[at + 3], format!("few values {}", sum(&few)));
+    }
+    assert_eq!(
+        lines[4..8],
+        ["a 1 2 3 4", "bb 1 2 3 4", "a 2 4 6 8", "a bb"]
+    );
+    assert_eq!(
+        lines[12..17],
+        [
+            "bb 1 2 3 4",
+            "c 1 2 3 4",
+            "bb 2 4 6 8",
+            "ddd 1 2 9 4",
+            "bb c ddd"
+        ]
+    );
 }
 
 #[test]
@@ -1045,6 +1165,295 @@ fn an_overflow_between_a_lookup_and_its_set_stops_the_same_way_and_leaves_the_ca
             }
             assert_eq!(o.result, text_result(&m.shown()), "{what}");
             assert_eq!(map, text_map(&entries), "the caller's map changed: {what}");
+        }
+    }
+}
+
+/// Tasks that read one map and a task that sets keys of its own copy of it; a map sent
+/// on a channel and a map given to a spawned task, each set there after a lookup here.
+/// A lookup notes an entry in the map it reads (`map::Noted`), so these are the
+/// programs in which a note is written while another task reads or copies the map.
+const SHARED_MAPS: &str = r#"module t
+
+type Config = record {
+  limits: Map<I64, I64>
+  name: Text
+}
+
+function reader(c: Config, seed: I64, n: I64) -> I64 {
+  var total = seed
+  var i = 0
+  while i < n {
+    total = (total + map_get_or<I64, I64>(c.limits, (i + seed) % 64, 0)) % 1000000007
+    i = i + 1
+  }
+  return total
+}
+
+function writer(c: Config, n: I64) -> I64 {
+  var own = c.limits
+  var i = 0
+  while i < n {
+    const k = i * 7 % 80
+    own = map_set<I64, I64>(own, k, map_get_or<I64, I64>(own, k, 0) + 1)
+    i = i + 1
+  }
+  var total = 0
+  for k in map_keys<I64, I64>(own) {
+    total = (total * 31 + k * map_get_or<I64, I64>(own, k, 0)) % 1000000007
+  }
+  return total
+}
+
+function shared(readers: I64, n: I64) -> I64 {
+  var limits = map_empty<I64, I64>()
+  for k in list_range(0, 64) {
+    limits = map_set<I64, I64>(limits, k, k * 3)
+  }
+  const c = Config { limits: limits, name: "shared" }
+  var tasks: List<Task<I64>> = []
+  for k in list_range(0, readers) {
+    tasks = list_push<Task<I64>>(tasks, spawn reader(c, k, n))
+  }
+  const w = spawn writer(c, n)
+  var total = 0
+  for t in tasks {
+    total = (total + wait<I64>(t)) % 1000000007
+  }
+  total = (total * 31 + wait<I64>(w)) % 1000000007
+  for k in map_keys<I64, I64>(c.limits) {
+    total = (total * 31 + map_get_or<I64, I64>(c.limits, k, -1)) % 1000000007
+  }
+  return total
+}
+
+function count_up(m: Map<Text, I64>, n: I64) -> I64 {
+  var own = m
+  var i = 0
+  while i < n {
+    const k = "k" + text_of_int(i % 5)
+    own = map_set<Text, I64>(own, k, map_get_or<Text, I64>(own, k, 0) + 1)
+    i = i + 1
+  }
+  var total = 0
+  for k in map_keys<Text, I64>(own) {
+    total = total * 100 + map_get_or<Text, I64>(own, k, 0)
+  }
+  return total
+}
+
+function receiver(c: Channel<Map<Text, I64>>, n: I64) -> I64 {
+  match receive<Map<Text, I64>>(c) {
+    Some(m) => return count_up(m, n)
+    None => return -1
+  }
+}
+
+function sent(n: I64) -> I64 {
+  var m = map_empty<Text, I64>()
+  m = map_set<Text, I64>(m, "k1", 10)
+  m = map_set<Text, I64>(m, "k3", 30)
+  const c = channel<Map<Text, I64>>(1)
+  const t = spawn receiver(c, n)
+  const before = map_get_or<Text, I64>(m, "k3", 0)
+  send<Map<Text, I64>>(c, m)
+  const there = wait<I64>(t)
+  return there * 10000 + before * 100 + map_get_or<Text, I64>(m, "k1", 0) + map_size<Text, I64>(m)
+}
+
+function given(n: I64) -> I64 {
+  var m = map_empty<Text, I64>()
+  m = map_set<Text, I64>(m, "k1", 10)
+  m = map_set<Text, I64>(m, "k3", 30)
+  const before = map_get_or<Text, I64>(m, "k3", 0)
+  const t = spawn count_up(m, n)
+  const here = count_up(m, n + 1)
+  return wait<I64>(t) * 100000000 + here * 100 + before + map_size<Text, I64>(m)
+}
+"#;
+
+#[test]
+fn tasks_that_read_one_map_while_a_task_sets_keys_of_its_copy_agree_in_every_mode() {
+    let ws = workspace(&[("t.rift", SHARED_MAPS)]);
+    // The reader looks its map up through the record it borrows, so the map has one
+    // reference at the lookup in the typed form whatever holds the record.
+    let reader = form(&ws, "reader");
+    assert!(reader.contains("v0: &Value"), "{reader}");
+    assert!(reader.contains("borrow"), "{reader}");
+    let entry = ws.lookup("t", "shared").unwrap();
+    for (readers, n) in [(1i64, 50i64), (7, 400), (7, 3000)] {
+        let what = format!("{readers} readers, {n} rounds");
+        let m = 1_000_000_007i64;
+        let mut total = 0i64;
+        for seed in 0..readers {
+            let mut t = seed;
+            for i in 0..n {
+                t = (t + 3 * ((i + seed) % 64)) % m;
+            }
+            total = (total + t) % m;
+        }
+        let mut own: Vec<(i64, i64)> = (0..64).map(|k| (k, 3 * k)).collect();
+        for i in 0..n {
+            let k = i * 7 % 80;
+            match own.iter_mut().find(|e| e.0 == k) {
+                Some(e) => e.1 += 1,
+                None => own.push((k, 1)),
+            }
+        }
+        let written = own.iter().fold(0, |t, &(k, v)| (t * 31 + k * v) % m);
+        total = (total * 31 + written) % m;
+        for k in 0..64 {
+            total = (total * 31 + 3 * k) % m;
+        }
+        let args = [Value::Int(readers), Value::Int(n)];
+        let one = agree_in_every_mode(&ws, entry, &args, None, &what);
+        assert_eq!(one.result, Ok(format!("{:?}", Value::Int(total))), "{what}");
+        for mode in MODES {
+            for tasks in [2, 8] {
+                let (many, _) = run_entry_tasks(&ws, entry, args.to_vec(), mode, None, tasks);
+                assert_parallel_agrees(&one, &many, &format!("{what}, {mode:?}, {tasks} threads"));
+            }
+            no_leak(&ws, entry, &args, mode, None, &what);
+        }
+    }
+}
+
+#[test]
+fn a_map_sent_on_a_channel_or_given_to_a_task_is_set_there_as_in_one_task() {
+    let ws = workspace(&[("t.rift", SHARED_MAPS)]);
+    // What `count_up` returns for the map of k1 = 10 and k3 = 30 after `n` rounds.
+    let count_up = |n: i64| {
+        let mut own: Vec<(i64, i64)> = vec![(1, 10), (3, 30)];
+        for i in 0..n {
+            match own.iter_mut().find(|e| e.0 == i % 5) {
+                Some(e) => e.1 += 1,
+                None => own.push((i % 5, 1)),
+            }
+        }
+        own.iter().fold(0, |t, &(_, v)| t * 100 + v)
+    };
+    for n in [0i64, 1, 4, 23] {
+        let what = format!("{n} rounds");
+        for (name, want) in [
+            ("sent", count_up(n) * 10000 + 30 * 100 + 10 + 2),
+            (
+                "given",
+                count_up(n) * 100_000_000 + count_up(n + 1) * 100 + 30 + 2,
+            ),
+        ] {
+            let entry = ws.lookup("t", name).unwrap();
+            let args = [Value::Int(n)];
+            let one = agree_in_every_mode(&ws, entry, &args, None, &what);
+            assert_eq!(
+                one.result,
+                Ok(format!("{:?}", Value::Int(want))),
+                "{name}: {what}"
+            );
+            for mode in MODES {
+                for tasks in [2, 8] {
+                    let (many, _) = run_entry_tasks(&ws, entry, args.to_vec(), mode, None, tasks);
+                    let what = format!("{name}: {what}, {mode:?}, {tasks} threads");
+                    assert_parallel_agrees(&one, &many, &what);
+                }
+                no_leak(&ws, entry, &args, mode, None, &what);
+            }
+        }
+    }
+}
+
+/// The get-then-set pattern and `map_update` on maps whose keys are `Bytes` and `Bool`,
+/// which a set after a lookup compares in ways of their own.
+const OTHER_KEYS: &str = r#"module t
+
+function shown_bytes(m: Map<Bytes, I64>) -> Text {
+  var out = ""
+  for k in map_keys<Bytes, I64>(m) {
+    out = out + text_of_int(bytes_length(k)) + ":" + text_of_int(map_get_or<Bytes, I64>(m, k, -1)) + " "
+  }
+  return out
+}
+
+function count_bytes(n: I64) -> Text {
+  const keys = [b"a", b"bb", b"", b"\x00\xff", b"bb", b"ccc"]
+  var m = map_empty<Bytes, I64>()
+  var i = 0
+  while i < n {
+    const k = keys[i % 6]
+    m = map_set<Bytes, I64>(m, k, map_get_or<Bytes, I64>(m, k, 0) + 1)
+    m = map_update<Bytes, I64>(m, bytes_push(k, 7), 100, fn(v: I64) -> I64 { return v + 2 })
+    i = i + 1
+  }
+  const kept = map_get_or<Bytes, I64>(m, b"bb", 0)
+  m = map_remove<Bytes, I64>(m, b"bb")
+  m = map_set<Bytes, I64>(m, b"bb", kept * 10)
+  return shown_bytes(m)
+}
+
+function count_bools(n: I64) -> Text {
+  var m = map_empty<Bool, I64>()
+  var i = 0
+  while i < n {
+    const k = i % 3 == 0
+    m = map_set<Bool, I64>(m, k, map_get_or<Bool, I64>(m, k, 0) + i)
+    m = map_update<Bool, I64>(m, !k, 1, fn(v: I64) -> I64 { return v * 2 % 1000003 })
+    i = i + 1
+  }
+  var out = ""
+  for k in map_keys<Bool, I64>(m) {
+    out = out + (if k { "t" } else { "f" }) + "=" + text_of_int(map_get_or<Bool, I64>(m, k, -1)) + " "
+  }
+  return out
+}
+"#;
+
+#[test]
+fn a_set_after_a_lookup_of_a_bytes_or_a_bool_key_agrees_in_every_mode() {
+    let ws = workspace(&[("t.rift", OTHER_KEYS)]);
+    let keys: [&[u8]; 6] = [b"a", b"bb", b"", b"\x00\xff", b"bb", b"ccc"];
+    for n in [0i64, 1, 6, 7, 40] {
+        let what = format!("{n} rounds");
+        let mut m: Vec<(Vec<u8>, i64)> = Vec::new();
+        let set = |m: &mut Vec<(Vec<u8>, i64)>, k: &[u8], f: &dyn Fn(Option<i64>) -> i64| match m
+            .iter_mut()
+            .find(|e| e.0 == k)
+        {
+            Some(e) => e.1 = f(Some(e.1)),
+            None => m.push((k.to_vec(), f(None))),
+        };
+        for i in 0..n {
+            let k = keys[i as usize % 6];
+            set(&mut m, k, &|v| v.unwrap_or(0) + 1);
+            let longer = [k, &[7][..]].concat();
+            set(&mut m, &longer, &|v| v.unwrap_or(100) + 2);
+        }
+        let kept = m.iter().find(|e| e.0 == b"bb").map_or(0, |e| e.1);
+        m.retain(|e| e.0 != b"bb");
+        m.push((b"bb".to_vec(), kept * 10));
+        let want: String = m.iter().map(|(k, v)| format!("{}:{v} ", k.len())).collect();
+        let entry = ws.lookup("t", "count_bytes").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &[Value::Int(n)], None, &what);
+        assert_eq!(o.result, text_result(&want), "bytes: {what}");
+
+        let mut m: Vec<(bool, i64)> = Vec::new();
+        for i in 0..n {
+            let k = i % 3 == 0;
+            match m.iter_mut().find(|e| e.0 == k) {
+                Some(e) => e.1 += i,
+                None => m.push((k, i)),
+            }
+            match m.iter_mut().find(|e| e.0 != k) {
+                Some(e) => e.1 = e.1 * 2 % 1_000_003,
+                None => m.push((!k, 2)),
+            }
+        }
+        let want: String = (m.iter())
+            .map(|&(k, v)| format!("{}={v} ", if k { "t" } else { "f" }))
+            .collect();
+        let entry = ws.lookup("t", "count_bools").unwrap();
+        let o = agree_in_every_mode(&ws, entry, &[Value::Int(n)], None, &what);
+        assert_eq!(o.result, text_result(&want), "bools: {what}");
+        for mode in MODES {
+            no_leak(&ws, entry, &[Value::Int(n)], mode, None, &what);
         }
     }
 }

@@ -2187,7 +2187,7 @@ pub(crate) fn map_remove(map: Value, key: Value) -> Value {
 }
 
 /// The value for `key`, a copy with a reference added, or `default`. No `Option` is made.
-/// The entry found is noted for a `map_set` of the same key (`Map::value_noting`).
+/// The entry found is noted for a `map_set` of the same key (`MapData::value_noting`).
 #[inline]
 pub(crate) fn map_get_or(map: &Value, key: &Value, default: Value) -> Value {
     match map.as_map().value_noting(key) {
