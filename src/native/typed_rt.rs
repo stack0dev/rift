@@ -1848,9 +1848,20 @@ unsafe extern "C" fn rt_list_push(
 /// call, and runs the pass through the runtime calls when a test fails. Returns 0, or 1
 /// after a panic.
 ///
-/// Why a program cannot see that the list was made ready here and not by the first
-/// instruction of the loop that would have done it (`vm::list_set`, `vm::list_push`,
-/// which call `Items::set` and `Items::push`):
+/// The code calls this only when the instruction it stands in for is sure to run and to
+/// copy or allocate the same itself (`typed::Cold::Ready`, `facts::Make`): the body
+/// has at least as many steps left as it counts before that instruction, so no `Step`
+/// ends the run or gives way to another task first; every other instruction before it
+/// goes on (`facts::goes_on`); and the instruction is a push, which copies a shared
+/// list and allocates for the empty one whatever it pushes, or its index is inside the
+/// list, so it does not stop before it copies (`vm::list_set` and `vm::list_take_at`
+/// test the index first). So every allocation made here is one that the instruction
+/// would have made a few instructions later, of the same size, and an allocation that
+/// fails ends the process in a run in which it would have failed there.
+///
+/// Why a program cannot see that the list was made ready here and not by that
+/// instruction (`vm::list_set`, `vm::list_push`, which call `Items::set` and
+/// `Items::push`):
 ///
 /// - Output and results. The slot holds a list with the same elements in the same
 ///   order, before and after. A copy is equal to the list it was copied from (`==`
@@ -1860,9 +1871,8 @@ unsafe extern "C" fn rt_list_push(
 ///   the first `push` of a number or `Bool` makes of the empty list, and it is equal to
 ///   the empty list.
 /// - Errors. This function stops no program: it has no index and returns no error. An
-///   allocation that fails ends the process here as it does in the instruction. The
 ///   instruction that stops for an index outside the list still stops, at its own
-///   site, with the same message: the length is the same.
+///   site, with the same message, and nothing was copied for it.
 /// - Step counts. This function counts no step and reads none, and the code calls it
 ///   with every register kept, `x20` too.
 /// - Traces. A trace holds effects, channel operations, spawns, and waits. This
@@ -1873,9 +1883,8 @@ unsafe extern "C" fn rt_list_push(
 ///   copy before its own write (`Items::is_unique`), and a copy or no copy gives it the
 ///   same elements.
 ///
-/// What does differ is where time and memory are spent: a run that stops between the
-/// top of the loop and that first instruction (a step limit) has made a copy that it
-/// then drops.
+/// What does differ is when the copy is made: a few instructions earlier, none of which
+/// reads the list or its count.
 unsafe extern "C" fn rt_list_ready(
     raw: *mut RawContext,
     list: SlotPtr,
