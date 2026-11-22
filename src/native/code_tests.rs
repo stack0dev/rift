@@ -973,3 +973,40 @@ function f(xs: List<P>, i: I64) -> List<P> {{
     let words = first_copy(g, start);
     assert_eq!(call_counts(&words[..end - start]), (2, 2, 2));
 }
+
+#[test]
+fn a_record_read_field_by_field_and_updated_has_its_address_loaded_once() {
+    // Three reads of a number field and an update of one record in its slot: the first
+    // read loads the address of the record's fields from the slot into the scratch
+    // register, and the others find it there (plan 102, `Asm::holds`).
+    let words = code(
+        "type P = record {
+  x: F64
+  y: F64
+  z: F64
+}
+
+function f(p0: P, n: I64) -> P {
+  var p = p0
+  var i = 0
+  while i < n {
+    p = P { ..p, x: p.x + p.y * p.z }
+    i = i + 1
+  }
+  return p
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    // `ldr x12, [sp, #offset]`, for any offset.
+    let scratch = super::num::T0.0 as u32;
+    let loads = |w: u32| w & 0xFFC0_03FF == 0xF940_03E0 | scratch;
+    // A debug build calls a check between the reads, which ends what is known.
+    let most = if cfg!(debug_assertions) { 4 } else { 1 };
+    let found = pass.iter().filter(|&&w| loads(w)).count();
+    assert!((1..=most).contains(&found), "{found}: {pass:08x?}");
+}

@@ -1995,8 +1995,19 @@ impl<'g> FnGen<'g> {
             return X(h.payload);
         }
         let at = self.owned(v);
-        self.a.ldr_x(scratch, SP, at / 8 + PAYLOAD_WORD);
+        self.load_payload(scratch, at);
         scratch
+    }
+
+    /// Loads the payload word of the 16-byte slot at `sp + at` into `r`, unless `r`
+    /// holds it already: a load of that word into `r` earlier in the block, with nothing
+    /// written since that can have changed the register or the word (plan 102,
+    /// `Asm::holds`). A record read field by field has its address loaded once.
+    fn load_payload(&mut self, r: X, at: u32) {
+        let index = at / 8 + PAYLOAD_WORD;
+        if !self.a.holds(r, index) {
+            self.a.ldr_x(r, SP, index);
+        }
     }
 
     /// Defines borrowed value `v` as the 16 bytes at `base + offset`, a field, a case
@@ -3568,7 +3579,7 @@ impl<'g> FnGen<'g> {
     fn take_field(&mut self, v: Val, record: Val, index: u16) {
         let (at, to) = (self.owned(record), self.owned(v));
         let slow = self.a.label();
-        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+        self.load_payload(T0, at);
         self.unless_fields_unique(slow);
         let args = [
             Arg::Slot(at),
@@ -3626,7 +3637,7 @@ impl<'g> FnGen<'g> {
                 back,
             },
         ));
-        self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+        self.load_payload(T0, at);
         self.unless_fields_unique(slow);
         for (&value, &pos) in values.iter().zip(positions) {
             // The old tag of a number field is the tag of its type, which the code
