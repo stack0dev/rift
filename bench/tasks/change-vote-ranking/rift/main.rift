@@ -1,0 +1,22 @@
+module main
+import election
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  const candidates = ["ada", "bo", "cy"]
+  const ballots = [
+    election.Ballot { id: "1", district: "north", choice: "ada" },
+    election.Ballot { id: "2", district: "north", choice: "bo" },
+    election.Ballot { id: "3", district: "north", choice: "ada" },
+    election.Ballot { id: "4", district: "south", choice: "cy" },
+    election.Ballot { id: "5", district: "south", choice: "bo" },
+    election.Ballot { id: "6", district: "south", choice: "nobody" },
+    election.Ballot { id: "7", district: "south", choice: "cy" },
+  ]
+  for line in election.report(candidates, ballots) {
+    print(line)
+  }
+  print("cy with one more vote: " + (if election.would_win_with(candidates, ballots, [election.Ballot { id: "8", district: "south", choice: "cy" }], "cy") { "true" } else { "false" }))
+}
