@@ -1517,6 +1517,10 @@ struct FnGen<'g> {
     audit: bool,
     /// What is known about the lists in owned slots at each list instruction (plan 102).
     facts: Facts,
+    /// The field indexes of the `TakeField` instructions of the function: a record of
+    /// the function may hold `Unit` at such an index, where a field was moved out
+    /// (rule 6 of the records, before `FnGen::element_at`).
+    taken_fields: HashSet<u16>,
     /// Whether the code being written relies on `facts`: the first copy of the blocks
     /// does, and the second copy and the start for proved calls make every test.
     with_facts: bool,
@@ -1841,6 +1845,12 @@ impl<'g> FnGen<'g> {
             rotated,
             audit: false,
             facts: Facts::of(f, asg),
+            taken_fields: (f.blocks.iter().flat_map(|b| &b.insts))
+                .filter_map(|i| match i.op {
+                    Op::TakeField { index, .. } => Some(index),
+                    _ => None,
+                })
+                .collect(),
             with_facts: false,
             at: (0, 0),
             writing: (0, 0),
@@ -3234,6 +3244,26 @@ impl<'g> FnGen<'g> {
     //    call. A number written to a field replaces a number: the checker gives the value
     //    the field's type, so the old value holds no pointer. An owned value's old value
     //    is swapped into the new value's slot and given up there, as `Drop` gives it up.
+    // 6. The tag word of a number field (plan 102). A field whose type is an integer
+    //    type, `F64`, or `Unit` (or a nominal type over one) holds a value with the one
+    //    tag of that type in every record that reaches a function: the checker types
+    //    every record literal and update, a generic function writes a field of type `T`
+    //    with a boxed value of `T`, which has the tag of its type, `vm::call_extern`
+    //    tests the result of every effect with `has_type` before the program reads it,
+    //    which covers the records the host builds and those a replay reads from a trace,
+    //    `gen` makes the arguments of a test by their types, and `json_parse` makes the
+    //    cases of `Json` and no record. The one exception is inside a function:
+    //    `TakeField` leaves `Unit` in the field it moves out, and lowering writes one for
+    //    a number field too when its type is a nominal type (`lower::field` takes a
+    //    field that `may_hold_list`, which a nominal type always may). Such a record is
+    //    dead or has the field written again before its statement ends
+    //    (`liveness::field_takes`), so it leaves no function with the `Unit`. So an
+    //    `UpdateRecord` stores the number of an integer or `F64` field and not its tag
+    //    word, unless a `TakeField` of the function has the field's index
+    //    (`FnGen::taken_fields`): then it stores both, as it did. It stores nothing for a
+    //    `Unit` field, which holds `Unit` either way. A `Bool` is in the tag word, which
+    //    is always stored. In a debug build `rt_check_part` tests the old tag of each
+    //    field whose tag is not stored.
     //
     // Every other case goes to the instruction's runtime function, which calls the
     // function the typed interpreter calls (`vm::field`, `vm::payload`, a clone, a drop).
@@ -3491,11 +3521,14 @@ impl<'g> FnGen<'g> {
         self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
         self.unless_fields_unique(slow);
         for (&value, &pos) in values.iter().zip(positions) {
+            // The old tag of a number field is the tag of its type, which the code
+            // below relies on (rule 6), unless a `TakeField` may have left `Unit` there.
             let tag = match self.f.kind(value) {
+                Kind::Unit => layout::TAG_UNIT as u64,
+                _ if self.taken_fields.contains(&pos) => typed_rt::ANY_TAG,
                 Kind::Int(_) => layout::TAG_INT as u64,
                 Kind::F64 => layout::TAG_F64 as u64,
                 Kind::Bool => layout::TAG_BOOL as u64,
-                Kind::Unit => layout::TAG_UNIT as u64,
                 Kind::Value => typed_rt::ANY_TAG,
             };
             let args = [
@@ -3512,20 +3545,31 @@ impl<'g> FnGen<'g> {
             if kind == Kind::Value {
                 continue;
             }
+            // A `Unit` field holds `Unit` already (rule 6).
+            if kind == Kind::Unit {
+                continue;
+            }
             let (base, offset) = self.element_at(T0, pos, T1);
             let tag_word = offset / 8 + TAG_WORD;
             let payload_word = offset / 8 + PAYLOAD_WORD;
+            // The tag word of an integer or `F64` field is stored only where a
+            // `TakeField` may have left `Unit` (rule 6).
+            let tagged = self.taken_fields.contains(&pos);
             match kind {
                 Kind::Int(_) => {
                     let r = self.read_x(value, T3);
-                    self.a.movz(T2, layout::TAG_INT as u16, 0);
-                    self.a.str_x(T2, base, tag_word);
+                    if tagged {
+                        self.a.movz(T2, layout::TAG_INT as u16, 0);
+                        self.a.str_x(T2, base, tag_word);
+                    }
                     self.a.str_x(r, base, payload_word);
                 }
                 Kind::F64 => {
                     let r = self.read_d(value, F0);
-                    self.a.movz(T2, layout::TAG_F64 as u16, 0);
-                    self.a.str_x(T2, base, tag_word);
+                    if tagged {
+                        self.a.movz(T2, layout::TAG_F64 as u16, 0);
+                        self.a.str_x(T2, base, tag_word);
+                    }
                     self.a.str_d(r, base, payload_word);
                 }
                 Kind::Bool => {
@@ -3534,7 +3578,7 @@ impl<'g> FnGen<'g> {
                     self.a.orr_lsl(T2, T2, r, BOOL_SHIFT);
                     self.a.str_x(T2, base, tag_word);
                 }
-                _ => self.unit(base, offset),
+                Kind::Unit | Kind::Value => unreachable!("skipped above"),
             }
         }
         // Each owned value changes place with the field's old value.

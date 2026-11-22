@@ -852,3 +852,70 @@ function f(xs: List<P>, n: I64) -> List<P> {
     let pass = &words[start..=end];
     assert_eq!(list_tests(pass), (1, 1, 2, 0), "{pass:08x?}");
 }
+
+/// How many words of `pass` store a general or a floating-point register through the
+/// scratch register that holds the address of a record's fields (`T0`), with an offset.
+fn field_stores(pass: &[u32]) -> usize {
+    let base = (super::num::T0.0 as u32) << 5;
+    let stores =
+        |w: u32| w & 0xFFC0_03E0 == 0xF900_0000 | base || w & 0xFFC0_03E0 == 0xFD00_0000 | base;
+    pass.iter().filter(|&&w| stores(w)).count()
+}
+
+#[test]
+fn an_update_of_a_number_field_stores_the_number_and_not_its_tag() {
+    // An integer and an `F64` field: one store each, the number. The tag word of each
+    // holds the tag of its type already (plan 102).
+    let words = code(
+        "type P = record {
+  n: I64
+  x: F64
+  none: Unit
+}
+
+function f(p0: P, n: I64) -> P {
+  var p = p0
+  var i = 0
+  while i < n {
+    p = P { ..p, n: p.n + 1, x: p.x + 0.5, none: () }
+    i = i + 1
+  }
+  return p
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(field_stores(pass), 2, "{pass:08x?}");
+    // A field of a nominal type over `F64` is moved out with `TakeField` where it is
+    // read for the update, which leaves `Unit` there: the update stores its tag word too.
+    // The three stores are that `Unit`, the tag, and the number.
+    let words = code(
+        "type Meters = nominal F64
+
+type Q = record {
+  far: Meters
+  n: I64
+}
+
+function f(q0: Q, n: I64) -> Q {
+  var q = q0
+  var i = 0
+  while i < n {
+    q = Q { ..q, far: Meters(q.far.value + 1.0) }
+    i = i + 1
+  }
+  return q
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(field_stores(pass), 3, "{pass:08x?}");
+}

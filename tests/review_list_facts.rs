@@ -750,3 +750,96 @@ fn a_generic_function_on_a_flat_list_runs_the_code_made_with_no_facts() {
         assert_eq!(message(&o), "index -1 is outside the list (length 4)");
     }
 }
+
+/// A record whose number fields were made by each constructor: a literal, `..base`, a
+/// generic record's field of type `T`, a nominal type over a number, a record in a
+/// record, and a record that went through a list, a map, a channel, and a function
+/// value. An update of each field stores the number alone when the field's tag is the
+/// one tag of its type (plan 102, item 3), which a debug build checks at each update.
+/// The field of the nominal type `Meters` is moved out where it is read for its own
+/// update, which leaves `Unit` in its place: that update must store the tag too, and
+/// `show` compares the whole record with one built anew, tags and numbers.
+const FIELDS: &str = "type Meters = nominal F64
+
+type Pair<T> = record {
+  first: T
+  second: T
+  count: I64
+}
+
+type Wide = record {
+  i: I64
+  small: I32
+  byte: U8
+  big: U32
+  f: F64
+  flag: Bool
+  none: Unit
+  far: Meters
+  inner: P
+}
+
+function wide(n: I64) -> Wide {
+  return Wide { i: n, small: 3, byte: 4, big: 5, f: 0.5, flag: true, none: (), far: Meters(1.5), inner: p(n) }
+}
+
+function swap<T>(q: Pair<T>) -> Pair<T> {
+  return Pair<T> { ..q, first: q.second, second: q.first }
+}
+
+function show(w: Wide) -> Text {
+  const flag = if w.flag { \"t\" } else { \"f\" }
+  const far = w.far.value
+  const fresh = Wide { i: w.i, small: w.small, byte: w.byte, big: w.big, f: w.f, flag: w.flag, none: (), far: Meters(far), inner: w.inner }
+  const whole = if w == fresh { \"=\" } else { \"!\" }
+  return whole + text_of_int(w.i) + \" \" + text_of_int(int_of_i32(w.small)) + \" \" + text_of_int(int_of_u8(w.byte)) + \" \" + text_of_int(int_of_u32(w.big)) + \" \" + text_of_f64(w.f) + \" \" + flag + \" \" + text_of_f64(far) + \" \" + text_of_int(w.inner.n) + \";\"
+}
+
+function fields(n: I64) -> Text {
+  var w = wide(1)
+  var based = Wide { ..w, i: 7 }
+  var pair = Pair<F64> { first: 1.5, second: 2.5, count: 0 }
+  var ints_pair = Pair<I64> { first: 1, second: 2, count: 0 }
+  var ws = [wide(2), wide(3)]
+  var by_name = map_set<Text, Wide>(map_empty<Text, Wide>(), \"a\", wide(4))
+  const c = channel<Wide>(1)
+  var i = 0
+  while i < n {
+    w = Wide { ..w, i: w.i + 1, small: w.small + 1, byte: w.byte + 1, big: w.big + 1, f: w.f + 1.0, flag: !w.flag, none: (), far: Meters(w.far.value + 1.0) }
+    based = Wide { ..based, f: based.f * 2.0, i: based.i - 1 }
+    pair = swap<F64>(pair)
+    pair = Pair<F64> { ..pair, first: pair.first + 1.0, count: pair.count + 1 }
+    ints_pair = swap<I64>(ints_pair)
+    ints_pair = Pair<I64> { ..ints_pair, second: ints_pair.second * 3 }
+    const add = w.f
+    const more = i
+    ws = list_update<Wide>(ws, i % 2, fn(v: Wide) -> Wide { return Wide { ..v, f: v.f + add, i: v.i + more } })
+    by_name = map_update<Text, Wide>(by_name, \"a\", wide(0), fn(v: Wide) -> Wide { return Wide { ..v, big: v.big + 1, f: v.f / 2.0 } })
+    send<Wide>(c, w)
+    match receive<Wide>(c) {
+      Some(back) => {
+        w = Wide { ..back, f: back.f + 0.25, inner: P { ..back.inner, x: back.inner.x + 1.0, n: i } }
+      }
+      None => {
+        w = wide(0)
+      }
+    }
+    i = i + 1
+  }
+  var out = show(w) + show(based)
+  for v in ws {
+    out = out + show(v)
+  }
+  out = out + show(map_get_or<Text, Wide>(by_name, \"a\", wide(0)))
+  return out + text_of_f64(pair.first) + text_of_f64(pair.second) + text_of_int(pair.count) + text_of_int(ints_pair.first) + text_of_int(ints_pair.second)
+}
+";
+
+#[test]
+fn number_fields_made_by_each_constructor_are_updated_the_same_in_every_mode() {
+    let ws = workspace(&format!("{SHOW}{FIELDS}"));
+    for n in [0, 1, 3] {
+        let text = check(&ws, "fields", &[int(n)], true).result.unwrap();
+        assert!(text.contains(';') && !text.contains('!'), "{text}");
+    }
+}
