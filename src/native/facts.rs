@@ -13,7 +13,9 @@
 //!
 //! - `kind`: the kind byte of the list's allocation;
 //! - `unique`: the allocation has one reference, the slot's;
-//! - `inside`: integer values that are below the list's length.
+//! - `inside`: integer values that are below the list's length;
+//! - `taken`: an integer value whose element is `Unit`, because a `ListTakeAt` moved it
+//!   out and nothing wrote the list since.
 //!
 //! Why a fact stays true between two instructions that do not name the slot. The slot is
 //! in the function's own frame, and its address is given only to a callee or a runtime
@@ -36,10 +38,11 @@
 //!   Their fast path tested the kind and the index.
 //! - `ListSet`, `ListTakeAt`, and `ListPutAt` write one element in place after testing
 //!   the kind, the count, and the index. The kind, the count, and the length are as
-//!   before.
+//!   before. A write ends `taken`: the element is no longer known to be `Unit`, and two
+//!   values may be one index. `ListTakeAt` then makes `taken` for its own index.
 //! - `ListPush` stores one element and adds one to the length after testing the kind,
-//!   the count, and the room. The kind and the count are as before; every `inside`
-//!   ends.
+//!   the count, and the room. The kind and the count are as before; every `inside` and
+//!   `taken` ends.
 //!
 //! The result of `ListSet`, `ListPutAt`, and `ListPush` is the same list. When it has the
 //! operand's slot, the facts stay; when it has another slot, the facts of both end.
@@ -69,8 +72,8 @@
 //! has no second copy.
 //!
 //! In a debug build each instruction still calls `rt_check_list`, which tests the kind,
-//! the count, and the index through `Items`' own interface, whether or not the inline
-//! test was left out.
+//! the count, the index, and for a put after a take the `Unit`, through `Items`' own
+//! interface, whether or not the inline test was left out.
 
 use std::collections::{HashMap, HashSet};
 
@@ -87,16 +90,20 @@ pub struct SlotFacts {
     pub kind: Option<u8>,
     pub unique: bool,
     pub inside: Vec<Val>,
+    pub taken: Option<Val>,
 }
 
 impl SlotFacts {
     pub fn is_empty(&self) -> bool {
-        self.kind.is_none() && !self.unique && self.inside.is_empty()
+        self.kind.is_none() && !self.unique && self.inside.is_empty() && self.taken.is_none()
     }
 
     /// Ends the facts that name `v`.
     fn forget(&mut self, v: Val) {
         self.inside.retain(|&i| i != v);
+        if self.taken == Some(v) {
+            self.taken = None;
+        }
     }
 
     fn add_inside(&mut self, v: Val) {
@@ -117,6 +124,9 @@ impl SlotFacts {
         }
         self.unique &= other.unique;
         self.inside.retain(|i| other.inside.contains(i));
+        if self.taken != other.taken {
+            self.taken = None;
+        }
         *self != before
     }
 }
@@ -260,10 +270,13 @@ pub struct Known {
     pub unique: bool,
     /// The instruction's index is below the length.
     pub inside: bool,
+    /// The element at the instruction's index is `Unit` (`ListPutAt`).
+    pub taken: bool,
     /// The facts of the list's slot after the instruction that some instruction of the
     /// function relies on. The fast path makes or keeps each. The slow path tests each
     /// after its runtime call, and goes to the code made with no facts when one does not
-    /// hold.
+    /// hold. With `taken`, the kind and the index of `taken` are here too, since the
+    /// test of `taken` reads the element.
     pub after: SlotFacts,
 }
 
@@ -280,6 +293,7 @@ enum Relied {
     Kind,
     Unique,
     Inside(Val),
+    Taken(Val),
 }
 
 impl Facts {
@@ -292,7 +306,7 @@ impl Facts {
     /// Whether some instruction relies on a fact: its code leaves a test out.
     #[cfg(test)]
     pub fn relied_on(&self) -> bool {
-        (self.known.values()).any(|k| k.kind || k.unique || k.inside)
+        (self.known.values()).any(|k| k.kind || k.unique || k.inside || k.taken)
     }
 
     /// The facts of `func`, whose values live where `asg` says.
@@ -352,10 +366,13 @@ impl Facts {
                 if k.unique {
                     relied.insert((slot, Relied::Unique));
                 }
-                if let Some(i) = op.index
-                    && k.inside
-                {
-                    relied.insert((slot, Relied::Inside(i)));
+                if let Some(i) = op.index {
+                    if k.inside {
+                        relied.insert((slot, Relied::Inside(i)));
+                    }
+                    if k.taken {
+                        relied.insert((slot, Relied::Taken(i)));
+                    }
                 }
                 known.insert((bi as u32, ii as u32), (slot, k));
             }
@@ -364,11 +381,13 @@ impl Facts {
             .map(|(at, (slot, mut k))| {
                 let has = |r: Relied| relied.contains(&(slot, r));
                 let after = &mut k.after;
-                if !has(Relied::Kind) {
+                after.taken = after.taken.filter(|&i| has(Relied::Taken(i)));
+                if !has(Relied::Kind) && after.taken.is_none() {
                     after.kind = None;
                 }
                 after.unique &= has(Relied::Unique);
-                (after.inside).retain(|&i| has(Relied::Inside(i)));
+                let taken = after.taken;
+                (after.inside).retain(|&i| has(Relied::Inside(i)) || taken == Some(i));
                 (at, k)
             })
             .collect();
@@ -401,6 +420,7 @@ fn step(
         known.kind = o.kind.is_some() && f.kind == o.kind;
         known.unique = f.unique && !matches!(o.access, Access::Len | Access::Read);
         known.inside = o.index.is_some_and(|i| f.inside.contains(&i));
+        known.taken = o.access == Access::Put && o.index.is_some() && f.taken == o.index;
     }
     // Every other use of an owned value ends the facts of its slot.
     inst.op.each_operand(|v, _| {
@@ -437,9 +457,17 @@ fn step(
         }
         match o.access {
             Access::Len | Access::Read => {}
-            Access::Set | Access::Take | Access::Put => f.unique = true,
+            Access::Set | Access::Put => {
+                f.unique = true;
+                f.taken = None;
+            }
+            Access::Take => {
+                f.unique = true;
+                f.taken = o.index;
+            }
             Access::Push => {
                 f.unique = true;
+                f.taken = None;
                 f.inside.clear();
             }
         }
@@ -475,8 +503,8 @@ mod tests {
 
     /// What is known at each list instruction of function `name` of the module body
     /// `src`, in the order of the form: the instruction's name, then `k` for the kind,
-    /// `u` for one reference, and `i` for the index, each `-` when it is not known; and
-    /// whether some instruction relies on a fact.
+    /// `u` for one reference, `i` for the index, and `t` for the taken element, each `-`
+    /// when it is not known; and whether some instruction relies on a fact.
     fn known(src: &str, name: &str) -> (Vec<String>, bool) {
         let text = format!("module t\n\ntype P = record {{\n  n: I64\n}}\n\n{src}");
         let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
@@ -503,9 +531,14 @@ mod tests {
                     _ => unreachable!("only a list instruction has facts"),
                 };
                 let flag = |known: bool, c: char| if known { c } else { '-' };
-                let flags: String = [flag(k.kind, 'k'), flag(k.unique, 'u'), flag(k.inside, 'i')]
-                    .iter()
-                    .collect();
+                let flags: String = [
+                    flag(k.kind, 'k'),
+                    flag(k.unique, 'u'),
+                    flag(k.inside, 'i'),
+                    flag(k.taken, 't'),
+                ]
+                .iter()
+                .collect();
                 out.push(format!("{op}:{flags}"));
             }
         }
@@ -530,7 +563,13 @@ mod tests {
         // tests `j`. The first set tests the count; the second tests nothing. The read
         // after them still knows `i`, and the push knows the kind and the count.
         let expected = [
-            "get:---", "get:k-i", "get:k--", "set:k-i", "set:kui", "get:k-i", "push:ku-",
+            "get:----",
+            "get:k-i-",
+            "get:k---",
+            "set:k-i-",
+            "set:kui-",
+            "get:k-i-",
+            "push:ku--",
         ];
         assert_eq!(found, expected);
         assert!(relied);
@@ -542,7 +581,7 @@ mod tests {
 ",
             "f",
         );
-        assert!(found.iter().all(|k| k.ends_with("---")), "{found:?}");
+        assert!(found.iter().all(|k| k.ends_with("----")), "{found:?}");
         assert!(!relied);
     }
 
@@ -570,8 +609,15 @@ mod tests {
         // after it tests the kind and the index, and the set the count. The lengths are
         // those of the result of `list_concat`, of `kept`, and of the list.
         let expected = [
-            "set:---", "get:k-i", "push:---", "get:k--", "len:---", "get:---", "set:k-i",
-            "len:---", "len:---",
+            "set:----",
+            "get:k-i-",
+            "push:----",
+            "get:k---",
+            "len:----",
+            "get:----",
+            "set:k-i-",
+            "len:----",
+            "len:----",
         ];
         assert_eq!(found, expected);
     }
@@ -608,7 +654,7 @@ mod tests {
         // keeps them, so its read of `k` and its set test nothing; `i` is another
         // number in each pass.
         let expected = [
-            "get:---", "get:k--", "set:---", "get:k-i", "set:kui", "get:k--",
+            "get:----", "get:k---", "set:----", "get:k-i-", "set:kui-", "get:k---",
         ];
         assert_eq!(found, expected);
     }
@@ -643,7 +689,33 @@ mod tests {
         // of the second read `j`: the read after it does not. One side of the third
         // copies the list: the set after it tests the kind, the count, and the index.
         let expected = [
-            "set:---", "get:k--", "get:k--", "get:k--", "get:k--", "get:k-i", "set:---",
+            "set:----", "get:k---", "get:k---", "get:k---", "get:k---", "get:k-i-", "set:----",
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn a_put_after_a_take_at_the_same_index_knows_the_element_is_taken() {
+        let (found, _) = known(
+            "function f(xs: List<P>, i: I64, j: I64) -> List<P> {
+  var ys = list_update<P>(xs, i, fn(q: P) -> P { return P { ..q, n: q.n + 1 } })
+  ys = list_update<P>(ys, j, fn(q: P) -> P { return P { ..q, n: q.n + 1 } })
+  const a = ys[j]
+  return list_set<P>(ys, i, a)
+}
+",
+            "f",
+        );
+        // The first take tests everything, and its put nothing: the element is the
+        // `Unit` the take left. The second take tests its index. The read after the
+        // second put knows `j`, and the set knows `i` still.
+        let expected = [
+            "take:----",
+            "put:kuit",
+            "take:ku--",
+            "put:kuit",
+            "index:k-i-",
+            "set:kui-",
         ];
         assert_eq!(found, expected);
     }

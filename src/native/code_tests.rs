@@ -822,3 +822,33 @@ fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
     let loads = pass.iter().filter(|&&w| w & 0xFFE0_FC00 == 0xF860_7800);
     assert_eq!(loads.count(), 2, "{pass:08x?}");
 }
+
+#[test]
+fn a_take_an_update_and_a_put_at_one_index_test_the_list_once_and_give_up_nothing() {
+    // The take tests the kind, the count, and the index of the list. The update tests
+    // the count of the record, which another list may hold too. The put relies on the
+    // three facts of the take, and moves the record over the `Unit` the take left, so
+    // it reads no old element and gives none up (plan 102).
+    let words = code(
+        "type P = record {
+  n: I64
+}
+
+function f(xs: List<P>, n: I64) -> List<P> {
+  var ys = xs
+  var i = 0
+  while i < n {
+    ys = list_update<P>(ys, i, fn(q: P) -> P { return P { ..q, n: q.n + 1 } })
+    i = i + 1
+  }
+  return ys
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(list_tests(pass), (1, 1, 2, 0), "{pass:08x?}");
+}

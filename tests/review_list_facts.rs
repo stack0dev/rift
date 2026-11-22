@@ -1,7 +1,7 @@
 //! A list check made once (plan 102): machine code keeps what an inline list instruction
 //! found about the list in an owned slot (its kind, that it has one reference, that an
-//! index is inside it) and leaves the same test out of a later instruction on that list
-//! (`src/native/facts.rs`). Each program here is built to
+//! index is inside it, that an element was taken out) and leaves the same test out of a
+//! later instruction on that list (`src/native/facts.rs`). Each program here is built to
 //! break one of those facts if the code kept it where it does not hold: the list gets a
 //! second reference, grows, shrinks, changes its kind under a generic function, or the
 //! program stops between a take and its put. Each runs in the `off`, `tir`, and `typed`
@@ -9,9 +9,9 @@
 //! message and frames, and count the same steps, also at every step limit from 1 to the
 //! steps of the whole run. Live allocations are counted around runs at every step limit,
 //! so a value dropped twice or not at all fails here. A debug build of this file runs
-//! the checks that machine code calls: `rt_check_list` tests the kind, the count, and the
-//! index through `Items`' own interface at every instruction, whether or not its inline
-//! test was left out.
+//! the checks that machine code calls: `rt_check_list` tests the kind, the count, the
+//! index, and the `Unit` of a put after a take through `Items`' own interface at every
+//! instruction, whether or not its inline test was left out.
 
 mod common;
 #[path = "common/counting.rs"]

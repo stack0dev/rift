@@ -1855,6 +1855,9 @@ pub enum ListAccess {
     Take = 4,
     /// `ListPutAt`: as `Set`.
     Put = 5,
+    /// `ListPutAt` after a `ListTakeAt` at the same index: as `Set`, and the element at
+    /// the index is `Unit`.
+    PutTaken = 6,
 }
 
 /// Checks, in a debug build, through `Items`' own interface, what the inline code of a
@@ -1897,6 +1900,12 @@ unsafe extern "C" fn rt_check_list(
                     items.is_unique(),
                     "access {access}: the inline code writes a shared list, or kept the fact \
                      `unique`"
+                );
+            }
+            if access == ListAccess::PutTaken as u64 {
+                assert!(
+                    matches!(items.get(index as usize), Some(Value::Unit)),
+                    "access {access}: the inline code kept the fact `taken` of index {index}"
                 );
             }
             if access == ListAccess::Push as u64 {

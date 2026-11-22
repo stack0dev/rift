@@ -2564,8 +2564,9 @@ impl<'g> FnGen<'g> {
     /// After the runtime call of a list instruction's slow path: tests each fact of
     /// `again` on the list as the call left it, and goes to the code made with no facts
     /// when one does not hold (plan 102, `facts.rs`). The tests are those of the fast
-    /// paths: the kind byte, a count of 1, and an index below the length, compared
-    /// unsigned. An index is
+    /// paths: the kind byte, a count of 1, an index below the length, compared unsigned,
+    /// and for `taken` the tag byte of the element, which is read only after the kind
+    /// and the index of that element passed (`Known::after` holds both). An index is
     /// read where its value lives, or built when it is a constant, as a stop builds its
     /// operands. A value that is dead here may have lost its register to the call: its
     /// test then compares another number, and no code relies on the answer, since every
@@ -2577,6 +2578,7 @@ impl<'g> FnGen<'g> {
     /// can be further than a conditional branch reaches in a large function, and a `b`
     /// reaches 128 MB.
     fn test_again(&mut self, again: Again, back: Label) {
+        const _: () = assert!(layout::TAG_UNIT == 0);
         let Again {
             slot,
             facts,
@@ -2602,6 +2604,13 @@ impl<'g> FnGen<'g> {
             self.a.ldr_x(T1, T0, LIST_LEN_WORD);
             self.a.cmp(i, T1);
             self.a.b_cond(Cond::Hs, resume);
+        }
+        if let Some(v) = facts.taken {
+            let i = index(self, v);
+            self.a.add_lsl(T1, T0, i, LIST_VALUE_SHIFT);
+            self.a
+                .ldrb(T1, T1, (layout::LIST_DATA + layout::TAG) as u32);
+            self.a.cbnz(T1, resume);
         }
         self.a.b(back);
         self.a.bind(resume);
@@ -3928,13 +3937,28 @@ impl<'g> FnGen<'g> {
         let head = self.payload(list, T0);
         let i = self.read_x(index, T2);
         self.list_tests(paths, &known, head, layout::KIND_VALUES, true, Some(i));
-        self.check_list(
-            list,
-            typed_rt::ListAccess::Put,
-            layout::KIND_VALUES,
-            Some(i),
-        );
-        self.put_value(head, at, to, slot, i);
+        if known.taken {
+            // A put after a take at the same index value, with no write of the list
+            // between (`facts.rs`): the element holds `Unit`, which owns nothing, so the
+            // value moves over it and nothing is read, moved out, or given up.
+            let access = typed_rt::ListAccess::PutTaken;
+            self.check_list(list, access, layout::KIND_VALUES, Some(i));
+            self.a.add_lsl(T1, head, i, LIST_VALUE_SHIFT);
+            self.a.ldr_x(TARGET, SP, slot / 8 + TAG_WORD);
+            self.a.ldr_x(X(17), SP, slot / 8 + PAYLOAD_WORD);
+            self.a.str_x(TARGET, T1, LIST_VALUE_TAG_WORD);
+            self.a.str_x(X(17), T1, LIST_VALUE_PAYLOAD_WORD);
+            self.unit(SP, slot);
+            self.move_list(head, at, to);
+        } else {
+            self.check_list(
+                list,
+                typed_rt::ListAccess::Put,
+                layout::KIND_VALUES,
+                Some(i),
+            );
+            self.put_value(head, at, to, slot, i);
+        }
         if let Some((_, back)) = paths {
             self.a.bind(back);
         }
@@ -5942,12 +5966,12 @@ function fib(n: I64) -> I64 {
 
     /// The bodies `a` and `b` of nbody's pair loop, and the bodies of the energy's loops,
     /// are read without a reference (plan 063), and the list moves to each `list_update`
-    /// without a copy and a drop of it: no loop of `main` adds a reference, and the only
-    /// `ldxr` left in the pair loop are those of its two puts, which give up the `Unit`
-    /// the take left. The step loop holds the pair loop and the loop that moves the
-    /// bodies, whose put has one more.
+    /// without a copy and a drop of it: no loop of `main` adds a reference. Each put
+    /// comes after a take at the same index, so it moves its record over the `Unit` the
+    /// take left and gives up nothing (plan 102): no loop of `main` has an `ldxr`, with
+    /// which `count_down` gives up a reference.
     #[test]
-    fn the_loops_of_nbody_add_no_reference_and_give_up_none_but_the_puts() {
+    fn the_loops_of_nbody_add_no_reference_and_give_up_none() {
         let path = format!("{}/bench/lang/rift/nbody.rift", env!("CARGO_MANIFEST_DIR"));
         let text = std::fs::read_to_string(&path).unwrap();
         let (ws, _) = Workspace::build(vec![("nbody.rift".into(), text)], 1);
@@ -5970,18 +5994,15 @@ function fib(n: I64) -> I64 {
             );
             counts.push((l.len(), sqrts, ldadd, ldxr));
         }
+        // The pair loop, the loop over `i`, the loop over the steps, and the two loops of
+        // the energy.
+        assert_eq!(counts.len(), 5, "{counts:?}");
         assert!(
-            counts.iter().all(|&(_, _, ldadd, _)| ldadd == 0),
+            counts
+                .iter()
+                .all(|&(_, _, ldadd, ldxr)| ldadd == 0 && ldxr == 0),
             "{counts:?}"
         );
-        // The shortest loop with one `fsqrt` and a put is the pair loop.
-        let pair = (counts.iter())
-            .filter(|&&(_, s, _, x)| s == 1 && x > 0)
-            .min_by_key(|&&(len, ..)| len)
-            .expect("the pair loop");
-        assert_eq!(pair.3, 2, "{counts:?}");
-        let steps = counts.iter().max_by_key(|&&(len, ..)| len).unwrap();
-        assert_eq!(steps.3, 3, "{counts:?}");
     }
 
     /// `trees.check` borrows its tree (plan 068): it reads each node's tag and parts and
@@ -8744,6 +8765,122 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         assert_eq!(stop.message, "index 3 is outside the list (length 3)");
     }
 
+    /// `f(l, i, x, y)`: takes element `i` out of `l` and drops it, puts `x` there, then
+    /// puts `y` there; returns the list.
+    fn take_put_put() -> Func {
+        // v4 the element, v5 the list after the first put, v6 after the second.
+        one_block(
+            &[V, I, V, V, V, V, V],
+            4,
+            vec![
+                inst(
+                    Some(4),
+                    Op::ListTakeAt {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(4) }),
+                inst(
+                    Some(5),
+                    Op::ListPutAt {
+                        list: Val(0),
+                        index: Val(1),
+                        value: Val(2),
+                    },
+                ),
+                inst(
+                    Some(6),
+                    Op::ListPutAt {
+                        list: Val(5),
+                        index: Val(1),
+                        value: Val(3),
+                    },
+                ),
+            ],
+            6,
+        )
+    }
+
+    /// A record of one number, to tell records apart.
+    fn numbered(n: i64) -> Value {
+        record(vec![Value::Int(n)])
+    }
+
+    #[test]
+    fn a_second_put_at_an_index_gives_up_the_value_the_first_put_wrote() {
+        let f = take_put_put();
+        let l = || Value::List(vec![numbered(0), numbered(1), numbered(2)].into());
+        for i in 0..3 {
+            let (mut x, y) = (numbered(10), numbered(11));
+            let args = vec![l(), Value::Int(i), x.clone(), y.clone()];
+            let r = run_graph(&[&f], args, 1).unwrap();
+            let mut expected = vec![numbered(0), numbered(1), numbered(2)];
+            expected[i as usize] = y;
+            assert_eq!(r, Value::List(expected.into()));
+            // The first put moved `x` over the `Unit` the take left and gave up nothing.
+            // The second put found `x` there, not `Unit`: a put that kept the take's
+            // word for it would write over `x` and never give it up.
+            assert!(unique(&mut x), "the list still holds the first value put");
+        }
+        let args = vec![l(), Value::Int(3), numbered(10), numbered(11)];
+        let stop = run_graph(&[&f], args, 1).unwrap_err();
+        assert_eq!(stop.message, "index 3 is outside the list (length 3)");
+    }
+
+    /// `f(l, i, j, x)`: takes element `i` out of `l` and drops it, then puts `x` at `j`;
+    /// returns the list.
+    fn take_put_elsewhere() -> Func {
+        // v4 the element, v5 the list after the put.
+        one_block(
+            &[V, I, I, V, V, V],
+            4,
+            vec![
+                inst(
+                    Some(4),
+                    Op::ListTakeAt {
+                        list: Val(0),
+                        index: Val(1),
+                    },
+                ),
+                inst(None, Op::Drop { a: Val(4) }),
+                inst(
+                    Some(5),
+                    Op::ListPutAt {
+                        list: Val(0),
+                        index: Val(2),
+                        value: Val(3),
+                    },
+                ),
+            ],
+            5,
+        )
+    }
+
+    #[test]
+    fn a_put_at_another_index_value_than_the_take_reads_and_gives_up_the_element_there() {
+        let f = take_put_elsewhere();
+        for (i, j) in [(0, 0), (0, 2), (2, 0), (1, 1), (1, 2)] {
+            let mut kept = [numbered(0), numbered(1), numbered(2)];
+            let l = Value::List(kept.to_vec().into());
+            let args = vec![l, Value::Int(i), Value::Int(j), numbered(10)];
+            let r = run_graph(&[&f], args, 1).unwrap();
+            // The take left `Unit` at `i`. The put's index is another value, the same
+            // number or not: it reads the element at `j` and gives it up.
+            let mut expected = kept.to_vec();
+            expected[i as usize] = Value::Unit;
+            expected[j as usize] = numbered(10);
+            assert_eq!(r, Value::List(expected.into()), "{i} {j}");
+            drop(r);
+            for (k, v) in kept.iter_mut().enumerate() {
+                assert!(
+                    unique(v),
+                    "element {k} after a take at {i} and a put at {j}"
+                );
+            }
+        }
+    }
+
     /// `f(r)`: takes field 1 of record `r` out, then writes 5 to field 0 and the value
     /// taken back to field 1.
     fn take_then_update() -> Func {
@@ -8963,10 +9100,10 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         let g = generate(&[ws.typed(main).unwrap()], &[], false).expect("`main` has machine code");
         let words = &g.words[g.funcs[&(main, None)].word..];
         let is_fsqrt = |w: u32| w & 0xFFFF_FC00 == 0x1E61_C000;
+        // The pair loop comes before the loops of the energy, which have an `fsqrt` too.
         let pair = (loops(words).into_iter())
             .filter(|l| l.iter().filter(|&&w| is_fsqrt(w)).count() == 1)
-            .filter(|l| l.iter().any(|&w| is_ldxr(w)))
-            .min_by_key(|l| l.len())
+            .min_by_key(|l| l.as_ptr())
             .expect("the pair loop");
         let ws = read("trees");
         let check = ws.lookup("trees", "check").unwrap();
