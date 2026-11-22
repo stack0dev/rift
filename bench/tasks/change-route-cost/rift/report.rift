@@ -1,0 +1,37 @@
+module report
+// Text for drivers and planners.
+import network
+import routing
+
+/// 95 -> "1 h 35 min", 60 -> "1 h 0 min", 35 -> "35 min"
+function format_minutes(minutes: I64) -> Text {
+  if minutes < 60 {
+    return text_of_int(minutes) + " min"
+  }
+  return text_of_int(minutes / 60) + " h " + text_of_int(minutes % 60) + " min"
+}
+
+function describe_route(route: Option<routing.Route>) -> Text {
+  match route {
+    None => return "no route"
+    Some(found) => return text_join(found.stops, " -> ") + " (" + format_minutes(found.minutes) + ")"
+  }
+}
+
+function describe_trip(roads: network.Network, from: Text, to: Text) -> Text {
+  return from + " to " + to + ": " + describe_route(routing.shortest_route(roads, from, to))
+}
+
+function describe_network(roads: network.Network) -> Text {
+  const stats = network.network_stats(roads)
+  const longest = match stats.longest {
+    None => "none"
+    Some(road) => road.from + " -> " + road.to + " (" + format_minutes(road.minutes) + ")"
+  }
+  return text_of_int(stats.places) + " places, " + text_of_int(stats.roads) + " roads, " + format_minutes(stats.total_minutes) + " of road, longest " + longest
+}
+
+function describe_reach(roads: network.Network, from: Text, limit_minutes: I64) -> Text {
+  const reached = text_join(list_map<routing.Reached, Text>(routing.reachable_within(roads, from, limit_minutes), fn(r: routing.Reached) -> Text { return r.place + " " + text_of_int(r.minutes) }), ", ")
+  return "within " + format_minutes(limit_minutes) + " of " + from + ": " + reached
+}

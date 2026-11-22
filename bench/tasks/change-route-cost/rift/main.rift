@@ -1,0 +1,39 @@
+module main
+import network
+import report
+import routing
+
+/// Run: rift run . --entry main.main
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match sample() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function sample() -> Result<Unit, network.NetworkError>
+effects { io }
+{
+  var roads = network.parse_network("\n# the valley\nroad Ashby Birch 20\nroad Birch Cedar 25\nroad Ashby Dover 50\nroad Dover Cedar 10\noneway Cedar Elm 15\nroad Elm Fenn 30\n")?
+
+  print(report.describe_network(roads))
+  print(report.describe_trip(roads, "Ashby", "Cedar"))
+  print(report.describe_trip(roads, "Elm", "Ashby"))
+  print(report.describe_route(routing.itinerary(roads, ["Ashby", "Dover", "Elm"])))
+  print("detour through Dover: " + (match routing.detour(roads, "Ashby", "Dover", "Cedar") {
+    Some(minutes) => text_of_int(minutes)
+    None => "undefined"
+  }) + " min")
+  print("nearest of Cedar, Dover: " + (match routing.nearest(roads, "Ashby", ["Dover", "Cedar"]) {
+    Some(place) => place
+    None => "undefined"
+  }))
+  print(report.describe_reach(roads, "Ashby", 45))
+
+  roads = network.slow_road(roads, "Ashby", "Birch", 250).network
+  print(report.describe_trip(roads, "Ashby", "Cedar"))
+  print(report.describe_trip(roads, "Cedar", "Ashby"))
+  return Ok(())
+}

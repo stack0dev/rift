@@ -1,0 +1,187 @@
+module network
+// A road network.
+//
+// Network text, one road per line:
+//
+//   road <place> <place> <minutes> [toll <cents>]     can be driven both ways
+//   oneway <from> <to> <minutes> [toll <cents>]       can be driven one way only
+//
+// Empty lines and lines that start with # are skipped. Minutes are a whole
+// number, 1 or more. A toll is a whole number of cents, 0 or more, and is 0
+// when it is left out. There is at most one road from one place to another;
+// a second one for the same pair and direction is an error.
+
+type Cost = record {
+  minutes: I64
+  toll_cents: I64
+}
+
+type Road = record {
+  from: Text
+  to: Text
+  cost: Cost
+}
+
+type Network = record {
+  // Roads leaving each place, in the order they were added.
+  roads_from: Map<Text, List<Road>>
+}
+
+type NetworkError = record {
+  message: Text
+}
+
+/// The network after `close_road` or `slow_road`, and whether there was such a road.
+type Changed = record {
+  network: Network
+  found: Bool
+}
+
+function empty_network() -> Network {
+  return Network { roads_from: map_empty<Text, List<Road>>() }
+}
+
+function ensure_place(network: Network, place: Text) -> Network {
+  if map_has<Text, List<Road>>(network.roads_from, place) {
+    return network
+  }
+  return Network { roads_from: map_set<Text, List<Road>>(network.roads_from, place, []) }
+}
+
+function find_road(network: Network, from: Text, to: Text) -> Option<Road> {
+  return list_find<Road>(map_get_or<Text, List<Road>>(network.roads_from, from, []), fn(road: Road) -> Bool { return road.to == to })
+}
+
+/// Adds a road in one direction.
+function add_road(network: Network, from: Text, to: Text, cost: Cost) -> Result<Network, NetworkError> {
+  if from == to {
+    return Err(NetworkError { message: "a road must join two different places" })
+  }
+  if cost.minutes < 1 {
+    return Err(NetworkError { message: "minutes must be a whole number, 1 or more" })
+  }
+  if cost.toll_cents < 0 {
+    return Err(NetworkError { message: "a toll must be a whole number of cents, 0 or more" })
+  }
+  if find_road(network, from, to) != None {
+    return Err(NetworkError { message: "there is already a road from " + from + " to " + to })
+  }
+  const with_from = ensure_place(network, from)
+  const roads = list_push<Road>(map_get_or<Text, List<Road>>(with_from.roads_from, from, []), Road { from: from, to: to, cost: cost })
+  return Ok(ensure_place(Network { roads_from: map_set<Text, List<Road>>(with_from.roads_from, from, roads) }, to))
+}
+
+/// True when the text is one digit or more and nothing else.
+function is_digits(text: Text) -> Bool {
+  return text != "" && list_all<I64>(text_codes(text), fn(code: I64) -> Bool { return code >= 48 && code <= 57 })
+}
+
+/// The parts of a text between its runs of white space.
+function split_at_spaces(text: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for character in text_chars(text) {
+    if text_trim(character) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + character
+    }
+  }
+  return list_push<Text>(words, word)
+}
+
+function parse_network(text: Text) -> Result<Network, NetworkError> {
+  var network = empty_network()
+  for raw in text_split(text, "\n") {
+    const line = text_trim(raw)
+    if line == "" || text_starts_with(line, "#") {
+      continue
+    }
+    const words = split_at_spaces(line)
+    const has_toll = list_length<Text>(words) == 6 && words[4] == "toll" && is_digits(words[5])
+    if (list_length<Text>(words) != 4 && !has_toll) || (words[0] != "road" && words[0] != "oneway") || !is_digits(words[3]) {
+      return Err(NetworkError { message: "cannot read \"" + line + "\"" })
+    }
+    const minutes = match int_of_text(words[3]) {
+      Some(number) => number
+      None => {
+        return Err(NetworkError { message: "cannot read \"" + line + "\"" })
+      }
+    }
+    const toll_cents = if has_toll { int_of_text(words[5]) } else { Some(0) }
+    const cost = match toll_cents {
+      Some(cents) => Cost { minutes: minutes, toll_cents: cents }
+      None => {
+        return Err(NetworkError { message: "cannot read \"" + line + "\"" })
+      }
+    }
+    network = add_road(network, words[1], words[2], cost)?
+    if words[0] == "road" {
+      network = add_road(network, words[2], words[1], cost)?
+    }
+  }
+  return Ok(network)
+}
+
+function places(network: Network) -> List<Text> {
+  return list_sort<Text>(map_keys<Text, List<Road>>(network.roads_from))
+}
+
+/// Removes the road from one place to another (that direction only).
+/// `found` is false when there is no such road.
+function close_road(network: Network, from: Text, to: Text) -> Changed {
+  const roads = map_get_or<Text, List<Road>>(network.roads_from, from, [])
+  match list_index_by<Road>(roads, fn(road: Road) -> Bool { return road.to == to }) {
+    None => return Changed { network: network, found: false }
+    Some(index) => return Changed { network: Network { roads_from: map_set<Text, List<Road>>(network.roads_from, from, list_remove<Road>(roads, index)) }, found: true }
+  }
+}
+
+/// Makes the road from one place to another slower (that direction only), for
+/// road works: its minutes are multiplied by percent/100 and rounded up. The
+/// toll stays as it is.
+/// `found` is false when there is no such road.
+function slow_road(network: Network, from: Text, to: Text, percent: I64) -> Changed {
+  const roads = map_get_or<Text, List<Road>>(network.roads_from, from, [])
+  match list_index_by<Road>(roads, fn(road: Road) -> Bool { return road.to == to }) {
+    None => return Changed { network: network, found: false }
+    Some(index) => {
+      const road = roads[index]
+      const slower = Road { ..road, cost: Cost { ..road.cost, minutes: (road.cost.minutes * percent + 99) / 100 } }
+      return Changed { network: Network { roads_from: map_set<Text, List<Road>>(network.roads_from, from, list_set<Road>(roads, index, slower)) }, found: true }
+    }
+  }
+}
+
+type NetworkStats = record {
+  places: I64
+  roads: I64
+  total_minutes: I64
+  longest: Option<Road>
+}
+
+/// Counts every direction of a road as one road. The longest road is the one
+/// with the most minutes; among equals, the first by from and then to.
+function network_stats(network: Network) -> NetworkStats {
+  var roads = 0
+  var total_minutes = 0
+  var longest: Option<Road> = None
+  for place in places(network) {
+    const leaving = list_sort_by<Road>(map_get_or<Text, List<Road>>(network.roads_from, place, []), fn(a: Road, b: Road) -> Bool { return a.to < b.to })
+    for road in leaving {
+      roads = roads + 1
+      total_minutes = total_minutes + road.cost.minutes
+      const longer = match longest {
+        Some(found) => road.cost.minutes > found.cost.minutes
+        None => true
+      }
+      if longer {
+        longest = Some(road)
+      }
+    }
+  }
+  return NetworkStats { places: map_size<Text, List<Road>>(network.roads_from), roads: roads, total_minutes: total_minutes, longest: longest }
+}
