@@ -919,3 +919,57 @@ function f(q0: Q, n: I64) -> Q {
     let pass = &words[start..=end];
     assert_eq!(field_stores(pass), 3, "{pass:08x?}");
 }
+
+/// How many words of `words` test the calls left before a call (`cbz x21`), count a
+/// call (`sub x21, x21, #1`), and count it back (`add x21, x21, #1`).
+fn call_counts(words: &[u32]) -> (usize, usize, usize) {
+    use super::typed::CALLS;
+    let one = |emit: fn(&mut super::arm64::Asm)| {
+        let mut a = super::arm64::Asm::new();
+        emit(&mut a);
+        a.finish().expect("one word")[0]
+    };
+    let down = one(|a| a.sub_imm(CALLS, CALLS, 1));
+    let up = one(|a| a.add_imm(CALLS, CALLS, 1));
+    let count = |word: u32| words.iter().filter(|&&w| w == word).count();
+    // `cbz` of a 64-bit register: the register is in the low five bits.
+    let tests = words
+        .iter()
+        .filter(|&&w| w & 0xFF00_001F == 0xB400_0000 | CALLS.0 as u32);
+    (tests.count(), count(down), count(up))
+}
+
+#[test]
+fn a_function_value_written_in_place_counts_its_call_only_when_its_body_reads_the_count() {
+    let program = |body: &str| {
+        format!(
+            "type P = record {{
+  n: I64
+}}
+
+function leaf(q: P) -> P {{
+  return P {{ ..q, n: q.n + 1 }}
+}}
+
+function f(xs: List<P>, i: I64) -> List<P> {{
+  return list_update<P>(xs, i, fn(q: P) -> P {{ return {body} }})
+}}
+"
+        )
+    };
+    // The body calls nothing: its `Enter` tests the calls left and does not count the
+    // call, and its `Leave` is no instruction (plan 102).
+    let words = code(&program("P { ..q, n: q.n + 1 }"), "f");
+    assert_eq!(call_counts(&words), (1, 0, 0));
+    // The body calls a function, which tests the calls left: the body's call is counted,
+    // and so is the call in it.
+    let text = format!("module t\n\n{}", program("leaf(q)"));
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+    let leaf = ws.typed(ws.lookup("t", "leaf").unwrap()).unwrap();
+    let g = generate_graph(&[f, leaf], &[], false).expect("the graph has machine code");
+    let (start, end) = (g.starts[&(f.symbol, None)], g.starts[&(leaf.symbol, None)]);
+    assert!(start < end, "`f` is written before `leaf`");
+    let words = first_copy(g, start);
+    assert_eq!(call_counts(&words[..end - start]), (2, 2, 2));
+}

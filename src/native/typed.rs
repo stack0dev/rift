@@ -1517,6 +1517,9 @@ struct FnGen<'g> {
     audit: bool,
     /// What is known about the lists in owned slots at each list instruction (plan 102).
     facts: Facts,
+    /// By block and instruction, for each `Enter` and `Leave` of a body written in place
+    /// whose call the code does not count (`uncounted`).
+    uncounted: HashSet<(usize, usize)>,
     /// The field indexes of the `TakeField` instructions of the function: a record of
     /// the function may hold `Unit` at such an index, where a field was moved out
     /// (rule 6 of the records, before `FnGen::element_at`).
@@ -1544,6 +1547,105 @@ struct FnGen<'g> {
     /// of the instruction being written.
     #[cfg(rift_stage2)]
     current: crate::span::Span,
+}
+
+/// The `Enter` and `Leave` instructions of `f`, by block and index, at which machine code
+/// leaves the count of the call out (plan 102): those of a body written in place of its
+/// call (`Func::inlined`) in which nothing reads the calls left.
+///
+/// `Enter` checks that a call may start (`x21` is not 0) and counts it (`x21` less one),
+/// and `Leave` counts it back, as a call does; the typed interpreter does the same with
+/// its depth. The check stays. The count matters only to what reads `x21` before the
+/// `Leave`. The readers of `x21` are: the check of a `Call`, a `CallLambda`, a
+/// `CallValue`, and a `Spawn`; `Spawn`, which passes it to `rt_spawn_job` as the depth
+/// of the task; the check of an `Enter`; and the entry stub (`stub`), which loads it
+/// when the code is entered and stores it when the code returns, a word that nothing
+/// reads after the run. No runtime function reads it: a stop reports frames, not a
+/// depth (`rt_stop`, `rt_frame`), and `rt_steps` and the slow effects keep only the
+/// steps. So in a body with none of those five instructions in its blocks, or in the
+/// blocks of a body written inside it, the code runs the same with `x21` one higher,
+/// and the nesting limit is reached at the same `Enter` or call as before.
+///
+/// A body's `Enter` is the last instruction of a block that jumps to the body's first
+/// block, and its `Leave` is in the block that the body's blocks jump to when they
+/// return (`lower::inline`). Both are found from the blocks' bodies (`Block::inlined`);
+/// when an `Enter` or a `Leave` of the function is not where that rule puts it, every
+/// call of the function is counted.
+fn uncounted(f: &Func) -> HashSet<(usize, usize)> {
+    let none = HashSet::new();
+    if f.inlined.is_empty() {
+        return none;
+    }
+    let bodies = f.inlined.len();
+    // By body, from 1: whether an instruction of its blocks, or of a body inside it,
+    // reads the calls left.
+    let mut reads = vec![false; bodies + 1];
+    for b in &f.blocks {
+        let reader = |op: &Op| {
+            matches!(
+                op,
+                Op::Call { .. }
+                    | Op::CallLambda { .. }
+                    | Op::CallValue { .. }
+                    | Op::Spawn { .. }
+                    | Op::Enter
+            )
+        };
+        if b.insts.iter().any(|i| reader(&i.op)) {
+            let mut at = b.inlined as usize;
+            while at != 0 && !std::mem::replace(&mut reads[at], true) {
+                at = f.inlined[at - 1].outer as usize;
+            }
+        }
+    }
+    // The `Enter` and the `Leave` of each body.
+    let mut enters: Vec<Vec<(usize, usize)>> = vec![Vec::new(); bodies + 1];
+    let mut leaves: Vec<Vec<(usize, usize)>> = vec![Vec::new(); bodies + 1];
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); f.blocks.len()];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for t in b.end.each_target() {
+            before[t.block.0 as usize].push(bi);
+        }
+    }
+    let inside = |body: usize, outer: u32| body != 0 && f.inlined[body - 1].outer == outer;
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for (k, inst) in b.insts.iter().enumerate() {
+            match inst.op {
+                Op::Enter => {
+                    let End::Jump(t) = &b.end else {
+                        return none;
+                    };
+                    let body = f.blocks[t.block.0 as usize].inlined as usize;
+                    if k + 1 != b.insts.len() || !inside(body, b.inlined) {
+                        return none;
+                    }
+                    enters[body].push((bi, k));
+                }
+                Op::Leave => {
+                    let Some(&first) = before[bi].first() else {
+                        return none;
+                    };
+                    let body = f.blocks[first].inlined as usize;
+                    let same = (before[bi].iter()).all(|&p| f.blocks[p].inlined as usize == body);
+                    if !same || !inside(body, b.inlined) {
+                        return none;
+                    }
+                    leaves[body].push((bi, k));
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = HashSet::new();
+    for body in 1..=bodies {
+        if enters[body].len() != 1 || leaves[body].len() != 1 {
+            return none;
+        }
+        if !reads[body] {
+            out.extend([enters[body][0], leaves[body][0]]);
+        }
+    }
+    out
 }
 
 /// Whether the form of `f` starts with an `End::Entry`: it then has a second prologue
@@ -1845,6 +1947,7 @@ impl<'g> FnGen<'g> {
             rotated,
             audit: false,
             facts: Facts::of(f, asg),
+            uncounted: uncounted(f),
             taken_fields: (f.blocks.iter().flat_map(|b| &b.insts))
                 .filter_map(|i| match i.op {
                     Op::TakeField { index, .. } => Some(index),
@@ -2999,10 +3102,15 @@ impl<'g> FnGen<'g> {
                 self.write_x(out(), r);
             }
             Op::Enter => {
+                // The check is always made. The count is left out, here and at the
+                // `Leave`, when nothing in the body reads it (`uncounted`).
                 let nesting = self.stop_at(span, SiteKind::Nesting, Vec::new());
                 self.a.cbz(CALLS, nesting);
-                self.a.sub_imm(CALLS, CALLS, 1);
+                if !self.uncounted.contains(&self.at) {
+                    self.a.sub_imm(CALLS, CALLS, 1);
+                }
             }
+            Op::Leave if self.uncounted.contains(&self.at) => {}
             Op::Leave => self.a.add_imm(CALLS, CALLS, 1),
             Op::CallBuiltin { builtin, args } => self.builtin(span, out(), *builtin, args),
             Op::Step => {

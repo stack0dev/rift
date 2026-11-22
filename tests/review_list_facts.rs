@@ -843,3 +843,84 @@ fn number_fields_made_by_each_constructor_are_updated_the_same_in_every_mode() {
         assert!(text.contains(';') && !text.contains('!'), "{text}");
     }
 }
+
+/// The nesting limit inside the function value of a `list_update`, whose body is
+/// written in place of its call: the body counts as one call, with and without a call
+/// in it. `deep(n)` calls itself `n` times and then updates a list; the run stops at the
+/// same depth with the same message and frames in the three modes, whether the body
+/// calls nothing (machine code then does not count the call, since nothing reads the
+/// count before the body ends) or calls a function.
+const DEPTH: &str = "function leaf(q: P) -> P {
+  return P { ..q, n: q.n + 1 }
+}
+
+function deep(n: I64, calls: I64) -> I64 {
+  if n > 0 {
+    return deep(n - 1, calls) + 1
+  }
+  var xs = [p(1), p(2)]
+  if calls == 0 {
+    xs = list_update<P>(xs, 0, fn(q: P) -> P { return P { ..q, n: q.n + 1 } })
+  }
+  if calls == 1 {
+    xs = list_update<P>(xs, 0, fn(q: P) -> P { return leaf(q) })
+  }
+  if calls == 2 {
+    xs = list_update<P>(xs, 0, fn(q: P) -> P {
+      var ys = [q, q]
+      ys = list_update<P>(ys, 1, fn(r: P) -> P { return P { ..r, n: r.n + 1 } })
+      return ys[1]
+    })
+  }
+  return xs[0].n
+}
+";
+
+/// The depth at which a run of `deep(n, calls)` stops for the nesting limit, in the
+/// three modes, or `None` when no depth up to `most` does.
+fn first_stop(ws: &Workspace, calls: i64, most: i64) -> Option<i64> {
+    let stops = |n: i64| {
+        let entry = ws.lookup("t", "deep").unwrap();
+        let args = vec![int(n), int(calls)];
+        let (o, _) = modes::run_entry(ws, entry, args, Native::Typed, Some(STEP_CAP));
+        o.result.is_err()
+    };
+    if !stops(most) {
+        return None;
+    }
+    let (mut low, mut high) = (0, most);
+    while low < high {
+        let mid = (low + high) / 2;
+        if stops(mid) {
+            high = mid;
+        } else {
+            low = mid + 1;
+        }
+    }
+    Some(low)
+}
+
+#[test]
+fn the_nesting_limit_inside_a_function_value_written_in_place_is_the_same_in_every_mode() {
+    let ws = workspace(&format!("{SHOW}{DEPTH}"));
+    common::on_main_stack(|| {
+        let mut at = Vec::new();
+        for calls in 0..3 {
+            let first = first_stop(&ws, calls, 200_000).expect("the nesting limit is reached");
+            at.push(first);
+            // The three modes agree at every depth around the limit: on the result
+            // below it, and on the message and the frames at it and past it.
+            for n in first - 3..=first + 2 {
+                let o = agree(&ws, "deep", &[int(n), int(calls)], None);
+                assert_eq!(o.result.is_err(), n >= first, "{n} with {calls}");
+                if n >= first {
+                    assert!(message(&o).contains("nested calls"), "{}", message(&o));
+                }
+            }
+        }
+        // A body counts as one call: with a call in it, or a body in it, the limit is
+        // reached one call earlier.
+        assert_eq!(at[1], at[0] - 1, "{at:?}");
+        assert_eq!(at[2], at[0] - 1, "{at:?}");
+    });
+}
