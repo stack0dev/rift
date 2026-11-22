@@ -15,7 +15,8 @@
 //! - `unique`: the allocation has one reference, the slot's;
 //! - `inside`: integer values that are below the list's length;
 //! - `taken`: an integer value whose element is `Unit`, because a `ListTakeAt` moved it
-//!   out and nothing wrote the list since.
+//!   out and nothing wrote the list since. That value is in `inside` for as long as it
+//!   is taken.
 //!
 //! Why a fact stays true between two instructions that do not name the slot. The slot is
 //! in the function's own frame, and its address is given only to a callee or a runtime
@@ -96,8 +97,10 @@ use super::regs::{self, Assignment, Loc};
 use crate::tir::{Func, Inst, Kind, Op, Part, Target, Val};
 use crate::value::layout;
 
-/// The most values the `inside` facts of one slot name. The oldest is forgotten first.
+/// The most values the `inside` facts of one slot name. The oldest is forgotten first,
+/// but for the index of `taken`.
 const MOST_INSIDE: usize = 4;
+const _: () = assert!(MOST_INSIDE >= 2);
 
 /// The facts about the list in one owned slot (the module's comment).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -121,12 +124,30 @@ impl SlotFacts {
         }
     }
 
+    /// Adds `v` to `inside`. At `MOST_INSIDE` values the oldest is forgotten first, but
+    /// never the index of `taken`, which stays inside for as long as it is taken.
     fn add_inside(&mut self, v: Val) {
         if !self.inside.contains(&v) {
-            if self.inside.len() == MOST_INSIDE {
-                self.inside.remove(0);
+            if self.inside.len() >= MOST_INSIDE {
+                let oldest = (self.inside.iter()).position(|&i| Some(i) != self.taken);
+                self.inside
+                    .remove(oldest.expect("at most one value is the taken index"));
             }
             self.inside.push(v);
+        }
+    }
+
+    /// Whether the index of `taken` is in `inside`: a taken element is an element of the
+    /// list, and the code that tests `taken` again reads it (`FnGen::test_again`). Every
+    /// change of the facts keeps this (`settle`).
+    fn settled(&self) -> bool {
+        self.taken.is_none_or(|i| self.inside.contains(&i))
+    }
+
+    /// Ends `taken` when its index is no longer in `inside`.
+    fn settle(&mut self) {
+        if !self.settled() {
+            self.taken = None;
         }
     }
 
@@ -142,6 +163,7 @@ impl SlotFacts {
         if self.taken != other.taken {
             self.taken = None;
         }
+        self.settle();
         *self != before
     }
 }
@@ -290,8 +312,8 @@ pub struct Known {
     /// The facts of the list's slot after the instruction that some instruction of the
     /// function relies on. The fast path makes or keeps each. The slow path tests each
     /// after its runtime call, and goes to the code made with no facts when one does not
-    /// hold. With `taken`, the kind and the index of `taken` are here too, since the
-    /// test of `taken` reads the element.
+    /// hold. With `taken`, the kind and the index of `taken` are here too
+    /// (`SlotFacts::settled`), since the test of `taken` reads the element.
     pub after: SlotFacts,
 }
 
@@ -432,6 +454,7 @@ impl Facts {
                 after.unique &= has(Relied::Unique);
                 let taken = after.taken;
                 (after.inside).retain(|&i| has(Relied::Inside(i)) || taken == Some(i));
+                debug_assert!(after.settled(), "{after:?}");
                 (at, k)
             })
             .collect();
@@ -549,6 +572,7 @@ fn step(
         }
     }
     known.after = state.get(slot).cloned().unwrap_or_default();
+    debug_assert!(known.after.settled(), "{:?}", known.after);
     Some((slot, known))
 }
 

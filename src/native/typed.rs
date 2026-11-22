@@ -2733,8 +2733,8 @@ impl<'g> FnGen<'g> {
     /// `again` on the list as the call left it, and goes to the code made with no facts
     /// when one does not hold (plan 102, `facts.rs`). The tests are those of the fast
     /// paths: the kind byte, a count of 1, an index below the length, compared unsigned,
-    /// and for `taken` the tag byte of the element, which is read only after the kind
-    /// and the index of that element passed (`Known::after` holds both). An index is
+    /// and for `taken` the tag byte of the element, which is read only after a test of
+    /// the kind and of that element's index written with it. An index is
     /// read where its value lives, or built when it is a constant, as a stop builds its
     /// operands. A value that is dead here may have lost its register to the call: its
     /// test then compares another number, and no code relies on the answer, since every
@@ -2774,7 +2774,14 @@ impl<'g> FnGen<'g> {
             self.a.b_cond(Cond::Hs, resume);
         }
         if let Some(v) = facts.taken {
+            // The element is read only from a list of values and at an index below its
+            // length, both tested here, whatever the tests above were: the register of
+            // a dead index can hold any number after the call.
+            self.unless_list_kind(T0, layout::KIND_VALUES, resume);
             let i = index(self, v);
+            self.a.ldr_x(T1, T0, LIST_LEN_WORD);
+            self.a.cmp(i, T1);
+            self.a.b_cond(Cond::Hs, resume);
             self.a.add_lsl(T1, T0, i, LIST_VALUE_SHIFT);
             self.a
                 .ldrb(T1, T1, (layout::LIST_DATA + layout::TAG) as u32);
@@ -9121,6 +9128,100 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         let args = vec![l(), Value::Int(3), numbered(10), numbered(11)];
         let stop = run_graph(&[&f], args, 1).unwrap_err();
         assert_eq!(stop.message, "index 3 is outside the list (length 3)");
+    }
+
+    /// `f(l, i, a, b, c, d, e, x)`: takes element `i` out of `l` and drops it, reads the
+    /// elements at `a` to `e` and drops each, then puts `x` at `i`; returns the list.
+    fn take_reads_put() -> Func {
+        // v8 the element taken, v9 to v13 the elements read, v14 the list after the put.
+        let mut insts = vec![
+            inst(
+                Some(8),
+                Op::ListTakeAt {
+                    list: Val(0),
+                    index: Val(1),
+                },
+            ),
+            inst(None, Op::Drop { a: Val(8) }),
+        ];
+        for k in 0..5 {
+            insts.push(inst(
+                Some(9 + k),
+                Op::Index {
+                    list: Val(0),
+                    index: Val(2 + k),
+                },
+            ));
+            insts.push(inst(None, Op::Drop { a: Val(9 + k) }));
+        }
+        insts.push(inst(
+            Some(14),
+            Op::ListPutAt {
+                list: Val(0),
+                index: Val(1),
+                value: Val(7),
+            },
+        ));
+        one_block(&[V, I, I, I, I, I, I, V, V, V, V, V, V, V, V], 8, insts, 14)
+    }
+
+    #[test]
+    fn a_taken_index_stays_inside_the_list_through_more_reads_than_the_facts_hold() {
+        let _everywhere = RelyEverywhere::set();
+        let f = take_reads_put();
+        // Five reads at other index values, one more than the facts of a slot name. The
+        // taken index must not be the one forgotten: the slow path of each read tests
+        // the `Unit` at it again, which reads the element there, and the put relies on
+        // the index and on the `Unit`.
+        let facts = Facts::of(&f, &regs::assign(&f));
+        let known: Vec<&Known> = (0..f.blocks[0].insts.len())
+            .filter_map(|ii| facts.known(0, ii))
+            .collect();
+        assert_eq!(known.len(), 7);
+        for (n, k) in known.iter().enumerate() {
+            let after = &k.after;
+            assert!(
+                after.taken.is_none_or(|i| after.inside.contains(&i)),
+                "list instruction {n}: {after:?}"
+            );
+        }
+        for k in &known[1..6] {
+            assert_eq!(k.after.taken, Some(Val(1)), "{:?}", k.after);
+        }
+        let put = known[6];
+        assert!(put.kind && put.unique && put.inside && put.taken, "{put:?}");
+        // The runs. A map is read through the runtime call, after which the facts are
+        // tested again, the `Unit` at the taken index too.
+        let map = Value::Map(crate::value::Map::default());
+        let items = |map_at: usize| {
+            let mut items: Vec<Value> = (0..6).map(numbered).collect();
+            items[map_at] = map.clone();
+            items
+        };
+        for (taken, reads, map_at) in [
+            (0, [1, 2, 3, 4, 5], 1),
+            (0, [1, 2, 3, 4, 5], 5),
+            (5, [4, 3, 2, 1, 0], 2),
+            (2, [0, 1, 3, 4, 5], 3),
+            (3, [0, 0, 1, 1, 3], 0),
+        ] {
+            let mut args = vec![Value::List(items(map_at).into()), Value::Int(taken)];
+            args.extend(reads.iter().map(|&r| Value::Int(r)));
+            args.push(numbered(10));
+            let r = run_graph(&[&f], args, 1).unwrap();
+            let mut expected = items(map_at);
+            expected[taken as usize] = numbered(10);
+            assert_eq!(
+                r,
+                Value::List(expected.into()),
+                "{taken} {reads:?} {map_at}"
+            );
+        }
+        let mut args = vec![Value::List(items(1).into()), Value::Int(0)];
+        args.extend([1, 2, 6, 3, 4].map(Value::Int));
+        args.push(numbered(10));
+        let stop = run_graph(&[&f], args, 1).unwrap_err();
+        assert_eq!(stop.message, "index 6 is outside the list (length 6)");
     }
 
     /// `f(l, i, j, x)`: takes element `i` out of `l` and drops it, then puts `x` at `j`;
