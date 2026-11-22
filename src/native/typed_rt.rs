@@ -1837,6 +1837,65 @@ unsafe extern "C" fn rt_list_push(
     done.is_none() as u64
 }
 
+/// Before the first pass of a loop (plan 103, `facts.rs`): makes the list at `list` one
+/// that the loop's inline code can use for every pass, when it can: a list of kind
+/// `kind` (`layout::KIND_*`, the low byte of `kind_and_extra`) that the slot holds the
+/// only handle of, with room for `extra` more elements (the bits above the low byte: 1
+/// before a `ListPush`, 0 before any other instruction). A shared list of that kind is
+/// copied, and the empty list without an allocation gets one of a flat kind
+/// (`Items::ready`). A list of another kind, and the empty list where the kind is
+/// `KIND_VALUES`, are left as they are; the code tests what it relies on after this
+/// call, and runs the pass through the runtime calls when a test fails. Returns 0, or 1
+/// after a panic.
+///
+/// Why a program cannot see that the list was made ready here and not by the first
+/// instruction of the loop that would have done it (`vm::list_set`, `vm::list_push`,
+/// which call `Items::set` and `Items::push`):
+///
+/// - Output and results. The slot holds a list with the same elements in the same
+///   order, before and after. A copy is equal to the list it was copied from (`==`
+///   compares elements, `value::equal`), the other holders keep the old allocation
+///   unchanged, and no instruction of the form reads the address of an allocation, its
+///   count, or its capacity. An empty list with an allocation of a flat kind is what
+///   the first `push` of a number or `Bool` makes of the empty list, and it is equal to
+///   the empty list.
+/// - Errors. This function stops no program: it has no index and returns no error. An
+///   allocation that fails ends the process here as it does in the instruction. The
+///   instruction that stops for an index outside the list still stops, at its own
+///   site, with the same message: the length is the same.
+/// - Step counts. This function counts no step and reads none, and the code calls it
+///   with every register kept, `x20` too.
+/// - Traces. A trace holds effects, channel operations, spawns, and waits. This
+///   function does none of them, and it runs between the test at the top of the loop
+///   and the first instruction of the body, where the form has no instruction.
+/// - Other tasks. A task that holds another handle of the list sees the count go down
+///   by one earlier than it would have. It reads the count only to decide whether to
+///   copy before its own write (`Items::is_unique`), and a copy or no copy gives it the
+///   same elements.
+///
+/// What does differ is where time and memory are spent: a run that stops between the
+/// top of the loop and that first instruction (a step limit) has made a copy that it
+/// then drops.
+unsafe extern "C" fn rt_list_ready(
+    raw: *mut RawContext,
+    list: SlotPtr,
+    kind_and_extra: u64,
+) -> u64 {
+    // SAFETY: as in `rt_dup`. `list` is the only address of the call, and the reference
+    // ends when the closure returns.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let Value::List(items) = list.borrow_mut() else {
+                panic!("a loop made ready {:?}", list.borrow());
+            };
+            let kind = crate::items::Kind::of_byte(kind_and_extra as u8)
+                .expect("the kind of a list that an inline instruction reads");
+            items.ready(kind, (kind_and_extra >> 8) as usize);
+        })
+    };
+    done.is_none() as u64
+}
+
 /// What the inline code of a list instruction (`typed.rs`) tested before it read or
 /// wrote the list, which `rt_check_list` tests again in a debug build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2720,6 +2779,10 @@ pub fn list_set_address() -> u64 {
 
 pub fn list_push_address() -> u64 {
     rt_list_push as *const () as u64
+}
+
+pub fn list_ready_address() -> u64 {
+    rt_list_ready as *const () as u64
 }
 
 pub fn check_list_address() -> u64 {

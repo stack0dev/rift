@@ -35,7 +35,8 @@ use std::collections::HashMap;
 
 use super::arm64::{Asm, D, SP, X};
 use super::consts::Uses;
-use crate::tir::{Const, Func, Kind, Liveness, Op, Val, liveness};
+use super::facts::Facts;
+use crate::tir::{Const, End, Func, Kind, Liveness, Op, Target, Val, liveness};
 
 /// Where a value lives: a general register, a floating-point register, a frame slot,
 /// counted in 8-byte words from `sp`, the owned slot of an owned value, counted in owned
@@ -75,6 +76,8 @@ pub struct Assignment {
     /// moves of its jump to the loop, and one of the values that are the constant. The
     /// others of the same loop share its register.
     pub builds: Vec<(u32, Val)>,
+    /// What machine code knows about the lists in the owned slots (`facts.rs`).
+    pub facts: Facts,
 }
 
 /// A loop of a function, for the constants kept in registers across it. A loop is found
@@ -134,6 +137,80 @@ fn loops(func: &Func) -> Vec<Loop> {
     }
     out.sort_by_key(|l| (std::cmp::Reverse(l.last - l.header), l.header));
     out
+}
+
+/// The most instructions of a block that a jump back to it writes again
+/// (`tested_again`): a loop's condition, such as a length and a comparison.
+pub const TESTED_AGAIN: usize = 8;
+
+/// Whether the jump that ends block `bi` and goes back to block `to` is written as the
+/// instructions and the branch of `to` again (plan 099, `typed::FnGen::end`): `to` is at
+/// or before `bi`, ends in a branch, and has at most `TESTED_AGAIN` instructions.
+pub fn tested_again(func: &Func, bi: usize, to: usize) -> bool {
+    let header = &func.blocks[to];
+    to <= bi && matches!(header.end, End::Branch { .. }) && header.insts.len() <= TESTED_AGAIN
+}
+
+/// A loop whose code has one place between the test at its top and its body, which only
+/// the first pass goes through (plan 103): the blocks `header..=last`, with `body` the
+/// block after `header`.
+///
+/// It is a `Loop` whose `header` ends in a branch, one side of which goes to `body` and
+/// passes nothing; no other jump goes to `body`; and every jump back to `header` is an
+/// unconditional jump that the code writes as the header's test again (`tested_again`),
+/// with a conditional branch to `body`. So the code of `header` at the top runs once,
+/// when the loop is entered from `before`, and what the code generator writes after its
+/// branch and before `body` runs once for each time the loop is entered with a first
+/// pass, and never for a later pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Entered {
+    pub header: usize,
+    pub last: usize,
+    pub body: usize,
+    /// The block whose end enters the loop.
+    pub before: usize,
+}
+
+impl Entered {
+    /// Whether block `b` is one of the loop's.
+    pub fn holds(&self, b: usize) -> bool {
+        (self.header..=self.last).contains(&b)
+    }
+}
+
+/// The loops of `func` that are `Entered`, the widest first.
+pub fn entered(func: &Func) -> Vec<Entered> {
+    let block = |t: &Target| t.block.0 as usize;
+    loops(func)
+        .into_iter()
+        .filter_map(|l| {
+            let (header, body) = (l.header, l.header + 1);
+            let End::Branch { then, els, .. } = &func.blocks[header].end else {
+                return None;
+            };
+            if body > l.last || !tested_again(func, l.last, header) {
+                return None;
+            }
+            let to_body = |t: &Target| block(t) == body;
+            if to_body(then) == to_body(els) || !func.blocks[body].params.is_empty() {
+                return None;
+            }
+            for (s, b) in func.blocks.iter().enumerate() {
+                for t in b.end.each_target() {
+                    let back = block(t) == header && s != l.before;
+                    if back && !matches!(b.end, End::Jump(_)) || to_body(t) && s != header {
+                        return None;
+                    }
+                }
+            }
+            Some(Entered {
+                header,
+                last: l.last,
+                body,
+                before: l.before,
+            })
+        })
+        .collect()
 }
 
 /// What `keep_constants` reads of the first pass of `assign`.
@@ -464,6 +541,8 @@ pub fn assign(func: &Func) -> Assignment {
             locs[i] = Some(Loc::Owned(slot));
         }
     }
+    let slot_of = |v: Val| Some(owned_slot[v.0 as usize]).filter(|&s| s != NO_SLOT);
+    let facts = Facts::of(func, &slot_of, &live);
     // The registers a value takes: one for a number, `Bool`, or `F64`, and one or two for
     // a borrowed value that its uses read through its words.
     let words = |i: usize| match (func.kinds[i], needs[i]) {
@@ -591,6 +670,7 @@ pub fn assign(func: &Func) -> Assignment {
     Assignment {
         kept,
         builds,
+        facts,
         locs,
         slots,
         owned,

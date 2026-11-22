@@ -10,12 +10,12 @@ use crate::store::Workspace;
 /// The words of `g` from word `start`, with zero in place of each word of the second copy
 /// of a function's blocks (plan 102, `Generated::seconds`): these tests read the first
 /// copy, which is the code that runs unless a list changes its kind under a generic
-/// function. The words keep their places.
+/// function. The words keep their places. A jump back of out-of-line code is written as
+/// a jump to itself, so that it is not taken for a loop.
 fn first_copy(g: GraphCode, start: usize) -> Vec<u32> {
     let mut words = g.generated.words;
-    for &(from, to) in &g.generated.seconds {
-        words[from..to].fill(0);
-    }
+    let (seconds, colds) = (&g.generated.seconds, &g.generated.colds);
+    super::typed::tests::without_seconds(&mut words, seconds, colds);
     words[start..].to_vec()
 }
 
@@ -697,13 +697,14 @@ function f(p0: P, n: I64) -> P {
 /// The instructions of one pass of the inner loop of `bench/lang/rift/sieve.rift` in a
 /// release build, counted in the listing of `RIFT_DUMP_CODE=sieve.main`: the step of the
 /// pass and the step of the test (two each), the load of the list's address from its
-/// slot, the tests of its kind, its count, and the index (three each), the element
-/// (two), the sum, and the test (two). Before plan 101 it had 28, nine of them moves of
-/// the list from slot to slot.
-const PASS_OF_SIEVE: usize = 19;
+/// slot, the test of the index (three), the element (two), the sum, and the test (two).
+/// Before plan 101 it had 28, nine of them moves of the list from slot to slot; before
+/// plan 102, 19, with a test of the kind; and before plan 103, 16, with a test of the
+/// count, which the way into the loop now makes once.
+const PASS_OF_SIEVE: usize = 13;
 
 #[test]
-fn the_inner_pass_of_sieve_rift_has_at_most_nineteen_instructions() {
+fn the_inner_pass_of_sieve_rift_has_at_most_thirteen_instructions() {
     // A debug build adds the calls of its checks to the pass.
     if cfg!(debug_assertions) {
         return;
@@ -797,8 +798,8 @@ fn list_tests(pass: &[u32]) -> (usize, usize, usize, usize) {
 
 #[test]
 fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
-    // The loop is entered with nothing known about the list, so the first read of a
-    // pass tests the kind and the index; the second read relies on both (plan 102).
+    // The kind is tested on the way into the loop (plan 103), so the first read of a
+    // pass tests the index only; the second read relies on both (plan 102).
     let words = code(
         "function f(xs: List<I64>, n: I64) -> List<I64> {
   var ys = xs
@@ -817,7 +818,7 @@ fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
         .first()
         .expect("the code has a loop");
     let pass = &words[start..=end];
-    assert_eq!(list_tests(pass), (1, 1, 0, 0), "{pass:08x?}");
+    assert_eq!(list_tests(pass), (0, 1, 0, 0), "{pass:08x?}");
     // Two loads of an element, scaled by 8.
     let loads = pass.iter().filter(|&&w| w & 0xFFE0_FC00 == 0xF860_7800);
     assert_eq!(loads.count(), 2, "{pass:08x?}");
@@ -825,10 +826,11 @@ fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
 
 #[test]
 fn a_take_an_update_and_a_put_at_one_index_test_the_list_once_and_give_up_nothing() {
-    // The take tests the kind, the count, and the index of the list. The update tests
-    // the count of the record, which another list may hold too. The put relies on the
-    // three facts of the take, and moves the record over the `Unit` the take left, so
-    // it reads no old element and gives none up (plan 102).
+    // The kind and the count of the list are tested on the way into the loop (plan
+    // 103), so the take tests the index only. The update tests the count of the record,
+    // which another list may hold too. The put relies on the three facts of the take,
+    // and moves the record over the `Unit` the take left, so it reads no old element
+    // and gives none up (plan 102).
     let words = code(
         "type P = record {
   n: I64
@@ -850,7 +852,7 @@ function f(xs: List<P>, n: I64) -> List<P> {
         .first()
         .expect("the code has a loop");
     let pass = &words[start..=end];
-    assert_eq!(list_tests(pass), (1, 1, 2, 0), "{pass:08x?}");
+    assert_eq!(list_tests(pass), (0, 1, 1, 0), "{pass:08x?}");
 }
 
 /// How many words of `pass` store a general or a floating-point register through the
@@ -1009,4 +1011,92 @@ function f(p0: P, n: I64) -> P {
     let most = if cfg!(debug_assertions) { 4 } else { 1 };
     let found = pass.iter().filter(|&&w| loads(w)).count();
     assert!((1..=most).contains(&found), "{found}: {pass:08x?}");
+}
+
+/// A function that runs the statement `body` on the list `xs` in a loop that counts `m`
+/// from 0 to `n`.
+fn list_loop(kind: &str, body: &str) -> String {
+    format!(
+        "function f(xs0: List<{kind}>, n: I64, k: I64) -> List<{kind}> {{
+  var xs = xs0
+  var m = 0
+  while m < n {{
+{body}
+    m = m + 1
+  }}
+  return xs
+}}
+"
+    )
+}
+
+#[test]
+fn a_loop_of_sets_or_pushes_tests_the_kind_and_the_count_of_its_list_once_on_the_way_in() {
+    // The first instruction of the body needs the kind and one reference, so the code
+    // tests both between the test at the top of the loop and the body (plan 103), and a
+    // pass tests neither.
+    for (kind, body) in [
+        ("Bool", "    xs = list_set<Bool>(xs, m, true)"),
+        ("I64", "    xs = list_set<I64>(xs, m, m)"),
+        ("F64", "    xs = list_set<F64>(xs, m, 0.5)"),
+        ("I64", "    xs = list_push<I64>(xs, m)"),
+        ("Text", "    xs = list_set<Text>(xs, m, \"z\")"),
+    ] {
+        let words = code(&list_loop(kind, body), "f");
+        let &(start, end) = loops_by_length(&words)
+            .first()
+            .expect("the code has a loop");
+        let (kinds, _, counts, _) = list_tests(&words[start..=end]);
+        assert_eq!(
+            (kinds, counts),
+            (0, 0),
+            "{body}: {:08x?}",
+            &words[start..=end]
+        );
+        // Before the pass: one test of each, after the branch of the loop's test at the
+        // top. The branch is the first conditional branch of the function.
+        let top = (words.iter())
+            .position(|&w| is_b_cond(w))
+            .expect("the test at the top");
+        assert!(top < start, "{body}");
+        let (kinds, _, counts, _) = list_tests(&words[top..start]);
+        assert_eq!(
+            (kinds, counts),
+            (1, 1),
+            "{body}: {:08x?}",
+            &words[top..start]
+        );
+        let (kinds, _, counts, _) = list_tests(&words[..top]);
+        assert_eq!((kinds, counts), (0, 0), "{body}");
+    }
+}
+
+#[test]
+fn a_loop_whose_set_a_pass_may_not_reach_tests_its_list_in_the_pass() {
+    // Under an `if`, and after a `break`: the way into the loop tests nothing, and the
+    // set tests the kind and the count where it is.
+    for body in [
+        "    if m > k {\n      xs = list_set<I64>(xs, m, 7)\n    }",
+        "    if m == k {\n      break\n    }\n    xs = list_set<I64>(xs, m, 7)",
+    ] {
+        let words = code(&list_loop("I64", body), "f");
+        let edges = back_edges(&words);
+        // The function has one loop: from the first target of a branch back to the last
+        // such branch.
+        let start = edges
+            .iter()
+            .map(|e| e.1)
+            .min()
+            .expect("the code has a loop");
+        let end = edges.iter().map(|e| e.0).max().expect("a jump back");
+        let (kinds, _, counts, _) = list_tests(&words[..start]);
+        assert_eq!((kinds, counts), (0, 0), "{body}");
+        let (kinds, _, counts, _) = list_tests(&words[start..=end]);
+        assert_eq!(
+            (kinds, counts),
+            (1, 1),
+            "{body}: {:08x?}",
+            &words[start..=end]
+        );
+    }
 }

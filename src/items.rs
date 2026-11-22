@@ -69,6 +69,13 @@ impl Kind {
         }
     }
 
+    /// The kind of a list whose kind byte is `byte` (`value::layout::KIND_*`).
+    pub(crate) fn of_byte(byte: u8) -> Option<Kind> {
+        [Kind::Values, Kind::Ints, Kind::F64s, Kind::Bools]
+            .into_iter()
+            .find(|k| *k as u8 == byte)
+    }
+
     /// Whether an allocation of this kind can store `v`.
     fn holds(self, v: &Value) -> bool {
         matches!(
@@ -465,6 +472,29 @@ impl Items {
                 );
                 self.make_values(extra);
             }
+        }
+    }
+
+    /// Makes this the only handle of an allocation of kind `kind` with the same elements
+    /// and room for `extra` more, when it can, and says whether it did: what `prepare`
+    /// does for the first element of that kind that a `set` (`extra` 0) or a `push`
+    /// (`extra` 1) stores, without the element. A list of kind `kind` is copied when it
+    /// is shared, and grown when it has no room for `extra` more. The empty list without
+    /// an allocation gets one of `kind` with the room `prepare` gives, but not for
+    /// `Kind::Values`: a generic function stores a number through the instructions for
+    /// values, and its first `push` makes a flat list (`Kind::of`), which `ready` cannot
+    /// know. A list of any other kind is left as it is.
+    pub(crate) fn ready(&mut self, kind: Kind, extra: usize) -> bool {
+        match self.kind() {
+            Kind::Empty if matches!(kind, Kind::Ints | Kind::F64s | Kind::Bools) => {
+                *self = Items::allocate(kind, extra.max(MIN_CAP));
+                true
+            }
+            now if now == kind && now != Kind::Empty => {
+                self.reserve(extra);
+                true
+            }
+            _ => false,
         }
     }
 
@@ -1719,6 +1749,57 @@ pub(crate) mod tests {
             assert_eq!(f.len(), 6);
             assert_eq!(c.len(), 3);
         }
+    }
+
+    #[test]
+    fn ready_makes_a_list_of_the_kind_the_only_handle_and_leaves_any_other_as_it_is() {
+        let first = [
+            (Kind::Ints, Value::Int(1)),
+            (Kind::F64s, Value::F64(1.0)),
+            (Kind::Bools, Value::Bool(true)),
+            (Kind::Values, Value::text("a")),
+        ];
+        for (kind, v) in first.clone() {
+            // A shared list of the kind is copied, with the room a `set` or a `push`
+            // of a shared list makes, and the other handle keeps its elements.
+            for extra in [0, 1] {
+                let mut a = Items::from(vec![v.clone(), v.clone()]);
+                let b = a.clone();
+                assert!(a.ready(kind, extra));
+                assert!(a.is_unique() && b.is_unique());
+                assert_ne!(a.as_ptr(), b.as_ptr());
+                assert_eq!((a.kind(), a.len(), a.cap()), (kind, 2, 2 + extra));
+                assert_eq!(a, b);
+                // The only handle of a list with room stays where it is.
+                let at = a.as_ptr();
+                assert!(a.ready(kind, 0));
+                assert_eq!(a.as_ptr(), at);
+            }
+            // A list of another kind is not changed.
+            for (other, _) in first.iter().filter(|o| o.0 != kind) {
+                let mut a = Items::from(vec![v.clone()]);
+                let at = a.as_ptr();
+                assert!(!a.ready(*other, 1));
+                assert_eq!((a.as_ptr(), a.kind()), (at, kind));
+            }
+            // The empty list gets an allocation of a flat kind, as its first `push`
+            // makes one, and none of values.
+            let mut a = Items::new();
+            assert_eq!(a.ready(kind, 1), kind != Kind::Values);
+            if kind == Kind::Values {
+                assert_eq!(a.kind(), Kind::Empty);
+            } else {
+                let mut pushed = Items::new();
+                pushed.push(v.clone());
+                assert_eq!((a.kind(), a.len(), a.cap()), (kind, 0, pushed.cap()));
+                assert!(a.is_unique());
+                a.push(v.clone());
+                assert_eq!(a, pushed);
+            }
+        }
+        assert_eq!(Kind::of_byte(Kind::Bools as u8), Some(Kind::Bools));
+        assert_eq!(Kind::of_byte(Kind::Empty as u8), None);
+        assert_eq!(Kind::of_byte(Kind::Bytes as u8), None);
     }
 
     #[test]
