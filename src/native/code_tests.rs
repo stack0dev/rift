@@ -681,10 +681,11 @@ function f(p0: P, n: I64) -> P {
 }
 
 /// The instructions of one pass of the inner loop of `bench/lang/rift/sieve.rift` in a
-/// release build: the step (two), the load of the list's address from its slot, the
-/// tests of its kind, its count, and the index (three each), the element (two), the
-/// sum, and the test (two). Before plan 101 it had 28, nine of them moves of the list
-/// from slot to slot.
+/// release build, counted in the listing of `RIFT_DUMP_CODE=sieve.main`: the step of the
+/// pass and the step of the test (two each), the load of the list's address from its
+/// slot, the tests of its kind, its count, and the index (three each), the element
+/// (two), the sum, and the test (two). Before plan 101 it had 28, nine of them moves of
+/// the list from slot to slot.
 const PASS_OF_SIEVE: usize = 19;
 
 #[test]

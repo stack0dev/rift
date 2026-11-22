@@ -1504,7 +1504,9 @@ function f(n: I64) -> List<I64> {
   return x
 }
 ";
-        let cases: [(&str, fn(&Op) -> Option<Val>); 4] = [
+        // Picks the operand in question out of the instruction that takes it.
+        type Pick = fn(&Op) -> Option<Val>;
+        let cases: [(&str, Pick); 4] = [
             (set, |op| match op {
                 Op::ListSet { value, .. } => Some(*value),
                 _ => None,

@@ -368,6 +368,104 @@ fn loops_with_break_continue_nesting_trades_and_returns_agree_at_every_step_limi
     }
 }
 
+/// Loops whose jump back passes owned values crossed, so the moves form a cycle that goes
+/// through the cycle slot: two lists that trade places, and three that rotate. Then a
+/// result of `list_set` that is read once and dropped, and a list that one side of an
+/// `if` changes in place and the other side replaces.
+const CYCLES: &str = "function swap(n: I64) -> Text {
+  var a: List<I64> = [1]
+  var b: List<I64> = [2, 3]
+  var s: List<Text> = [\"s\"]
+  var t: List<Text> = [\"t\", \"u\"]
+  var i = 0
+  while i < n {
+    const old = a
+    a = b
+    b = old
+    const kept = s
+    s = t
+    t = kept
+    i = i + 1
+  }
+  return ints(a) + ints(b) + texts(s) + texts(t)
+}
+
+function rotate(n: I64, bad: I64) -> Text {
+  var a: List<Text> = [\"a\"]
+  var b: List<Text> = [\"b\", \"b\"]
+  var c: List<Text> = [\"c\", \"c\", \"c\"]
+  var i = 0
+  while i < n {
+    const old = a
+    a = b
+    b = c
+    c = old
+    if i == bad {
+      c = list_set<Text>(c, 99, \"x\")
+    }
+    if i % 2 == 1 {
+      c = list_push<Text>(c, text_of_int(i))
+    }
+    i = i + 1
+  }
+  return texts(a) + texts(b) + texts(c)
+}
+
+function dropped(n: I64) -> Text {
+  var xs: List<Text> = [\"a\", \"b\"]
+  var i = 0
+  while i < n {
+    const other = list_set<Text>(xs, 0, \"z\")
+    xs = list_push<Text>(xs, other[0])
+    i = i + 1
+  }
+  return texts(xs)
+}
+
+function replaced(n: I64) -> Text {
+  var xs: List<I64> = [0]
+  var ys: List<I64> = [5, 6]
+  var i = 0
+  while i < n {
+    if i % 2 == 0 {
+      xs = list_push<I64>(xs, i)
+    } else {
+      xs = ys
+      ys = [i]
+    }
+    i = i + 1
+  }
+  return ints(xs) + ints(ys)
+}
+";
+
+#[test]
+fn lists_that_trade_places_rotate_are_dropped_and_are_replaced_agree_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{CYCLES}"));
+    for n in [0, 1, 2, 5] {
+        let o = check(&ws, "swap", &[int(n)], true);
+        let want = if n % 2 == 0 {
+            "[1 ][2 3 ][s][t u]"
+        } else {
+            "[2 3 ][1 ][t u][s]"
+        };
+        assert_eq!(o.result.unwrap(), format!("Text({want:?})"));
+        check(&ws, "rotate", &[int(n), int(-1)], true);
+        check(&ws, "dropped", &[int(n)], true);
+        check(&ws, "replaced", &[int(n)], true);
+    }
+    let o = check(&ws, "rotate", &[int(3), int(-1)], true);
+    assert_eq!(
+        o.result.unwrap(),
+        format!("Text({:?})", "[a][b b 1][c c c]")
+    );
+    // The list that `list_set` takes in the pass that fails came round the cycle.
+    for bad in [0, 1, 3] {
+        let o = check(&ws, "rotate", &[int(4), int(bad)], false);
+        assert!(o.result.unwrap_err().message.contains("99"));
+    }
+}
+
 /// A list held by a function value while a loop changes it, a loop that passes its list
 /// through a call, loops on a map, and a record updated in a loop.
 const HOLDERS: &str = "type P = record {
