@@ -1,0 +1,151 @@
+module policy
+// Session policy: how long a login session lives.
+//
+// Every duration is a whole number of milliseconds.
+//
+// Policy text is a list of key=value pairs separated by spaces, for example
+//
+//   ttl=30m idle=10m renew=5m max=3 remember=48
+//
+// A duration is a whole number followed by an optional unit: ms (milliseconds),
+// s (seconds, the default), m (minutes), h (hours) or d (days). Keys that are
+// left out keep their default value.
+
+type SessionPolicy = record {
+  // How long a session lives after it is created or renewed.
+  ttl_ms: I64
+  // A session that is not used for longer than this is idle.
+  idle_ms: I64
+  // A session used when it has this long or less left to live is renewed.
+  renew_window_ms: I64
+  // Most sessions one user may have.
+  max_per_user: I64
+  // A remembered session lives this many times longer than a normal one.
+  remember_factor: I64
+}
+
+type PolicyError = record {
+  message: Text
+}
+
+/// The digits and the unit of a duration text.
+type DurationParts = record {
+  digits: Text
+  unit: Text
+}
+
+function default_policy() -> SessionPolicy {
+  return SessionPolicy {
+    ttl_ms: 1800000,
+    idle_ms: 600000,
+    renew_window_ms: 300000,
+    max_per_user: 3,
+    remember_factor: 48,
+  }
+}
+
+function unit_ms() -> Map<Text, I64> {
+  var units = map_empty<Text, I64>()
+  units = map_set<Text, I64>(units, "ms", 1)
+  units = map_set<Text, I64>(units, "s", 1000)
+  units = map_set<Text, I64>(units, "m", 60000)
+  units = map_set<Text, I64>(units, "h", 3600000)
+  units = map_set<Text, I64>(units, "d", 86400000)
+  return units
+}
+
+/// The number of digits at the start of the text.
+function digit_count(text: Text) -> I64 {
+  var count = 0
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      break
+    }
+    count = count + 1
+  }
+  return count
+}
+
+/// The parts of a text written as one digit or more, then nothing or one of
+/// "ms", "s", "m", "h" and "d". None when the text has another form.
+function match_duration(text: Text) -> Option<DurationParts> {
+  const count = digit_count(text)
+  if count == 0 {
+    return None
+  }
+  const unit = text_slice(text, count, text_length(text))
+  if unit != "" && unit != "ms" && unit != "s" && unit != "m" && unit != "h" && unit != "d" {
+    return None
+  }
+  return Some(DurationParts { digits: text_slice(text, 0, count), unit: unit })
+}
+
+function parse_duration(text: Text) -> Result<I64, PolicyError> {
+  const parts = match match_duration(text) {
+    Some(found) => found
+    None => {
+      return Err(PolicyError { message: "cannot read duration \"" + text + "\"" })
+    }
+  }
+  const unit = if parts.unit == "" { "s" } else { parts.unit }
+  const duration = match int_of_text(parts.digits) {
+    Some(number) => int_mul_checked(number, map_get_or<Text, I64>(unit_ms(), unit, 0))
+    None => None
+  }
+  match duration {
+    Some(ms) => return Ok(ms)
+    None => return Err(PolicyError { message: "cannot read duration \"" + text + "\"" })
+  }
+}
+
+function parse_count(text: Text) -> Result<I64, PolicyError> {
+  if text != "" && digit_count(text) == text_length(text) {
+    match int_of_text(text) {
+      Some(number) => {
+        if number >= 1 {
+          return Ok(number)
+        }
+      }
+      None => {}
+    }
+  }
+  return Err(PolicyError { message: "cannot read count \"" + text + "\"" })
+}
+
+function parse_policy(text: Text) -> Result<SessionPolicy, PolicyError> {
+  var policy = default_policy()
+  for pair in text_split(text, " ") {
+    if pair == "" {
+      continue
+    }
+    const equals = match text_find(pair, "=") {
+      Some(at) => at
+      None => {
+        return Err(PolicyError { message: "expected key=value, found \"" + pair + "\"" })
+      }
+    }
+    const key = text_slice(pair, 0, equals)
+    const value = text_slice(pair, equals + 1, text_length(pair))
+    match key {
+      "ttl" => policy = SessionPolicy { ..policy, ttl_ms: parse_duration(value)? }
+      "idle" => policy = SessionPolicy { ..policy, idle_ms: parse_duration(value)? }
+      "renew" => policy = SessionPolicy { ..policy, renew_window_ms: parse_duration(value)? }
+      "max" => policy = SessionPolicy { ..policy, max_per_user: parse_count(value)? }
+      "remember" => policy = SessionPolicy { ..policy, remember_factor: parse_count(value)? }
+      _ => return Err(PolicyError { message: "unknown key \"" + key + "\"" })
+    }
+  }
+  if policy.ttl_ms < 1000 {
+    return Err(PolicyError { message: "ttl must be at least one second" })
+  }
+  if policy.renew_window_ms >= policy.ttl_ms {
+    return Err(PolicyError { message: "renew must be shorter than ttl" })
+  }
+  return Ok(policy)
+}
+
+function describe_policy(policy: SessionPolicy) -> Text {
+  const seconds = fn(ms: I64) -> I64 { return ms / 1000 }
+  return "ttl=" + text_of_int(seconds(policy.ttl_ms)) + "s idle=" + text_of_int(seconds(policy.idle_ms)) + "s renew=" + text_of_int(seconds(policy.renew_window_ms)) + "s " +
+    "max=" + text_of_int(policy.max_per_user) + " remember=" + text_of_int(policy.remember_factor)
+}

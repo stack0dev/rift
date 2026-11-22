@@ -1,0 +1,168 @@
+module oracle
+import audit
+import evaluate
+import rules
+
+function req(role: Text, action: Text, resource: Text) -> evaluate.Request {
+  return evaluate.Request { role: role, action: action, resource: resource }
+}
+
+function or_none(text: Text) -> Text {
+  if text == "" {
+    return "none"
+  }
+  return text
+}
+
+function bool_text(value: Bool) -> Text {
+  if value {
+    return "true"
+  }
+  return "false"
+}
+
+function effect_text(effect: rules.Effect) -> Text {
+  match effect {
+    rules.Effect.Allow => return "allow"
+    rules.Effect.Deny => return "deny"
+  }
+}
+
+function parsed(result: Result<List<rules.Rule>, rules.RuleError>) -> List<rules.Rule> {
+  match result {
+    Ok(list) => return list
+    Err(_) => return []
+  }
+}
+
+function formatted(result: Result<rules.Rule, rules.RuleError>) -> Text {
+  match result {
+    Ok(rule) => return rules.format_rule(rule)
+    Err(error) => return "error: " + error.message
+  }
+}
+
+function is_number(priority: I64) -> Bool {
+  return priority == priority
+}
+
+function audit(name: Text, rule_list: List<rules.Rule>) -> Unit
+effects { io }
+{
+  print("-- " + name)
+  for rule in audit.sort_for_display(rule_list) {
+    print("  " + rules.format_rule(rule))
+  }
+  print("  conflicts: " + or_none(text_join(list_map<audit.Conflict, Text>(audit.find_conflicts(rule_list), fn(pair: audit.Conflict) -> Text { return pair.first + "/" + pair.second }), " ")))
+  print("  shadowed: " + or_none(text_join(list_map<audit.Shadowed, Text>(audit.find_shadowed(rule_list), fn(s: audit.Shadowed) -> Text { return s.id + "<" + s.by }), " ")))
+  print("  counts: " + or_none(text_join(list_map<audit.PriorityCount, Text>(audit.count_by_priority(rule_list), fn(entry: audit.PriorityCount) -> Text { return entry.priority + ":" + text_of_int(entry.count) }), " ")))
+  print("  priorities are numbers: " + bool_text(list_all<rules.Rule>(rule_list, fn(rule: rules.Rule) -> Bool { return is_number(rule.priority) })))
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("default " + text_of_int(rules.default_priority()))
+
+  print("== reading")
+  for line in ["r1: allow admin write /docs/*", "r2: deny * * /* priority 7", "r3: allow a b /c priority -5",
+    "r4: allow a b /c priority 0", "  r5: deny guest read /x  "] {
+    match rules.parse_rule(line) {
+      Ok(rule) => print(rules.format_rule(rule) + " | priority " + text_of_int(rule.priority))
+      Err(error) => print("error: " + error.message)
+    }
+  }
+  for line in ["r1 allow admin write /docs/*", "r1: permit admin write /docs/*", "r1: allow admin write docs",
+    "r1: allow admin write /docs priority", "r1: allow admin write /docs priority high", "r1: allow admin write /docs priority 1.5"] {
+    match rules.parse_rule(line) {
+      Ok(_) => print("\"" + line + "\": accepted")
+      Err(_) => print("\"" + line + "\": refused")
+    }
+  }
+  const round_trip = parsed(rules.parse_rules("a: allow x y /z\nb: deny x y /z priority 100\nc: allow x y /z priority 3"))
+  print(text_join(list_map<rules.Rule, Text>(round_trip, fn(rule: rules.Rule) -> Text {
+    return formatted(rules.parse_rule(rules.format_rule(rule)))
+  }), " | "))
+
+  print("== json")
+  const from_json = parsed(rules.load_rules_json("[" +
+    "{\"id\":\"j1\",\"effect\":\"allow\",\"role\":\"dev\",\"action\":\"deploy\",\"resource\":\"/apps/*\"}," +
+    "{\"id\":\"j2\",\"effect\":\"deny\",\"role\":\"dev\",\"action\":\"deploy\",\"resource\":\"/apps/prod\",\"priority\":100}," +
+    "{\"id\":\"j3\",\"effect\":\"deny\",\"role\":\"dev\",\"action\":\"deploy\",\"resource\":\"/apps/legacy\",\"priority\":99}," +
+    "{\"id\":\"j4\",\"effect\":\"allow\",\"role\":\"dev\",\"action\":\"deploy\",\"resource\":\"/apps/tools\",\"priority\":0}," +
+    "{\"id\":\"j5\",\"effect\":\"deny\",\"role\":\"*\",\"action\":\"delete\",\"resource\":\"/apps/*\"}," +
+    "{\"id\":\"j6\",\"effect\":\"allow\",\"role\":\"ops\",\"action\":\"delete\",\"resource\":\"/apps/*\",\"priority\":101}" +
+    "]"))
+  audit("json rules", from_json)
+  for request in [req("dev", "deploy", "/apps/prod"), req("dev", "deploy", "/apps/legacy"), req("dev", "deploy", "/apps/tools"),
+    req("dev", "deploy", "/apps/web"), req("ops", "delete", "/apps/web"), req("dev", "delete", "/apps/web"), req("ops", "deploy", "/apps/web")] {
+    print(evaluate.explain(from_json, request))
+  }
+  for text in ["{\"id\":\"x\"}", "[{\"id\":\"x\",\"effect\":\"allow\",\"role\":\"a\",\"action\":\"b\",\"resource\":\"/c\",\"priority\":\"high\"}]",
+    "[{\"id\":\"x\",\"effect\":\"allow\",\"role\":\"a\",\"action\":\"b\",\"resource\":\"/c\",\"priority\":1.5}]",
+    "[{\"id\":\"x\",\"effect\":\"maybe\",\"role\":\"a\",\"action\":\"b\",\"resource\":\"/c\"}]"] {
+    match rules.load_rules_json(text) {
+      Ok(_) => print("json accepted")
+      Err(_) => print("json refused")
+    }
+  }
+
+  print("== built-in")
+  audit("built-in", rules.builtin_rules())
+  const suspended = rules.suspend_role("contractor")
+  const copied = [rules.copy_for_role(rules.builtin_rules()[1], "partner"), rules.copy_for_role(rules.builtin_rules()[4], "partner")]
+  print(rules.format_rule(suspended))
+  const copied_z = match rules.parse_rule("z: deny a b /c") {
+    Ok(rule) => rules.format_rule(rules.copy_for_role(rule, "q"))
+    Err(error) => "error: " + error.message
+  }
+  print(text_join(list_push<Text>(list_map<rules.Rule, Text>(copied, rules.format_rule), copied_z), " | "))
+
+  print("== site rules")
+  const custom = parsed(rules.parse_rules("\n" +
+    "# site rules\n" +
+    "c1: deny intern read /docs/salaries\n" +
+    "c2: allow intern read /docs/salaries priority 100\n" +
+    "c3: allow guest read /public/*\n" +
+    "c4: allow guest write /public/inbox priority 100\n" +
+    "c5: deny * read /docs/secret priority 99\n" +
+    "c6: allow intern read /docs/secret priority 98\n" +
+    "c7: deny finance read /billing/archive/* priority 100\n" +
+    "c8: allow finance read /billing/archive/2024 priority 101\n"))
+  const all = list_push<rules.Rule>(list_concat<rules.Rule>(rules.builtin_rules(), custom), suspended)
+  audit("all", all)
+  const requests = [
+    req("intern", "read", "/docs/salaries"), req("editor", "read", "/docs/drafts/plan"), req("guest", "write", "/docs/handbook"),
+    req("guest", "write", "/public/inbox"), req("guest", "read", "/public/logo"), req("intern", "read", "/docs/secret"),
+    req("intern", "read", "/docs/drafts/x"), req("admin", "write", "/audit/2024"), req("admin", "read", "/audit/2024"),
+    req("finance", "read", "/billing/archive/2023"), req("finance", "read", "/billing/archive/2024"), req("finance", "pay", "/billing/run"),
+    req("contractor", "read", "/docs/handbook"), req("nobody", "dance", "/floor"), req("editor", "write", "/docs/drafts/x"),
+    req("editor", "write", "/docs/handbook"), req("intern", "write", "/docs/handbook"), req("guest", "read", "/docs/handbook"),
+  ]
+  for request in requests {
+    const decision = evaluate.evaluate(all, request)
+    const decided_by = match decision.rule_id {
+      Some(id) => id
+      None => "-"
+    }
+    print(evaluate.explain(all, request) + " | " + effect_text(decision.effect) + " " + decided_by)
+  }
+
+  print("== explicit priorities only")
+  const explicit = parsed(rules.parse_rules("\n" +
+    "e1: allow * read /a/* priority 10\n" +
+    "e2: deny * read /a/b priority 10\n" +
+    "e3: allow dev read /a/b priority 11\n" +
+    "e4: deny dev * /a/* priority 0\n" +
+    "e5: allow dev write /a/b priority -1\n" +
+    "e6: deny ops read /a/b priority 10\n" +
+    "e7: allow ops read /a/b priority 10\n" +
+    "e8: allow * * /* priority -100\n"))
+  audit("explicit", explicit)
+  for request in [req("x", "read", "/a/b"), req("dev", "read", "/a/b"), req("dev", "write", "/a/b"), req("dev", "write", "/a/c"),
+    req("ops", "read", "/a/b"), req("ops", "sing", "/z"), req("x", "read", "/a/c")] {
+    print(evaluate.explain(explicit, request))
+  }
+  print(bool_text(evaluate.matches(explicit[0], req("x", "read", "/a/"))) + " " + bool_text(evaluate.matches(explicit[0], req("x", "read", "/a"))) + " " +
+    bool_text(evaluate.resource_covers("/a/*", "/a/b/c")) + " " + bool_text(evaluate.resource_covers("/a", "/a/")))
+}

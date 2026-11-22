@@ -1,0 +1,189 @@
+module oracle
+import quotes
+
+function req(origin: Text, destination: Text, weight_grams: I64) -> quotes.QuoteRequest {
+  return req_with(origin, destination, weight_grams, quotes.Service.Standard)
+}
+
+function req_with(origin: Text, destination: Text, weight_grams: I64, service: quotes.Service) -> quotes.QuoteRequest {
+  return quotes.QuoteRequest { origin: origin, destination: destination, weight_grams: weight_grams, service: service }
+}
+
+function show(cache: quotes.QuoteCache) -> Text {
+  const stats = quotes.stats(cache)
+  return "[" + text_join(list_map<quotes.QuoteRequest, Text>(quotes.entries(cache), quotes.format_request), " | ") + "] size=" + text_of_int(quotes.size(cache)) +
+    " hits=" + text_of_int(stats.hits) + " misses=" + text_of_int(stats.misses) + " evictions=" + text_of_int(stats.evictions) +
+    " computations=" + text_of_int(stats.computations)
+}
+
+/// The cache after `quote`. A refused request leaves the cache as it was.
+function quoted(cache: quotes.QuoteCache, request: quotes.QuoteRequest) -> quotes.QuoteCache {
+  match quotes.quote(cache, request) {
+    Ok(result) => return result.cache
+    Err(_) => return cache
+  }
+}
+
+/// The cache after `refresh`. A refused request leaves the cache as it was.
+function refreshed(cache: quotes.QuoteCache, request: quotes.QuoteRequest) -> quotes.QuoteCache {
+  match quotes.refresh(cache, request) {
+    Ok(result) => return result.cache
+    Err(_) => return cache
+  }
+}
+
+function has_text(cache: quotes.QuoteCache, request: quotes.QuoteRequest) -> Text {
+  match quotes.has(cache, request) {
+    Ok(true) => return "true"
+    Ok(false) => return "false"
+    Err(error) => return "error: " + error.message
+  }
+}
+
+function new_cache(capacity: I64) -> Result<quotes.QuoteCache, Text> {
+  match quotes.new_quote_cache(capacity) {
+    Ok(cache) => return Ok(cache)
+    Err(error) => return Err("new_quote_cache(" + text_of_int(capacity) + "): " + error.message)
+  }
+}
+
+function refusal<T>(index: I64, result: Result<T, quotes.QuoteError>) -> Text {
+  match result {
+    Ok(_) => return text_of_int(index) + ": accepted"
+    Err(_) => return text_of_int(index) + ": refused"
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  print("== prices equal the uncached price")
+  var big = new_cache(200)?
+  const express = quotes.Service.Express
+  const overnight = quotes.Service.Overnight
+  const tricky = [
+    req("N1", "12", 500), req("N11", "2", 500), req("N", "112", 500),
+    req("A", "B1", 2), req("A", "B", 12), req("AB", "1", 2),
+    req("A-", "B", 100), req("A", "-B", 100), req("A--", "B", 100), req("A", "--B", 100), req("A-", "-B", 100),
+    req_with("A", "B", 100, express), req_with("A", "B", 100, overnight), req("A", "B", 100),
+    req("X1", "Y", 10), req("X", "1Y", 10), req("X", "Y", 110), req("X", "Y1", 10), req("X1", "Y1", 10),
+    req("a", "b", 100), req("b", "a", 100), req("ab", "ab", 1), req("a", "bab", 1), req("aba", "b", 1),
+    req("9", "9", 99), req("99", "9", 9), req("9", "99", 9), req("9", "9", 999),
+    req("A-1", "B", 5), req("A", "1-B", 5), req("A-", "1B", 5), req("A", "-1B", 5),
+    req_with("P", "Q", 1, express), req("P", "Q", 1), req_with("Q", "P", 1, express),
+    req_with("LONGCODE", "LONGCODE", 123456, overnight), req_with("LONGCOD", "ELONGCOD", 123456, overnight),
+    req("0", "0", 1), req("0", "01", 1), req("00", "1", 1), req("0", "0", 11), req("00", "0", 1), req("0", "00", 1),
+    req(text_replace("A|B", "|", "-"), "C", 7), req("A", "B-C", 7),
+  ]
+  var wrong = 0
+  for _ in list_range(0, 2) {
+    for request in tricky {
+      const want = quotes.compute_price(request)
+      match quotes.quote(big, request) {
+        Ok(result) => {
+          big = result.cache
+          const got = result.price_cents
+          if got != want {
+            wrong = wrong + 1
+            print("WRONG " + quotes.format_request(request) + ": got " + text_of_int(got) + ", want " + text_of_int(want))
+          }
+        }
+        Err(error) => {
+          wrong = wrong + 1
+          print("WRONG " + quotes.format_request(request) + ": error: " + error.message)
+        }
+      }
+    }
+  }
+  print("wrong prices: " + text_of_int(wrong))
+  const big_stats = quotes.stats(big)
+  print("size=" + text_of_int(quotes.size(big)) + " hits=" + text_of_int(big_stats.hits) + " misses=" + text_of_int(big_stats.misses) +
+    " computations=" + text_of_int(big_stats.computations))
+  var distinct = map_empty<Text, Bool>()
+  for request in tricky {
+    distinct = map_set<Text, Bool>(distinct, quotes.format_request(request), true)
+  }
+  print("distinct requests: " + text_of_int(map_size<Text, Bool>(distinct)))
+
+  print("== least recently used")
+  var cache = new_cache(3)?
+  const a = req("A", "B", 100)
+  const b = req("B", "C", 100)
+  const c = req("C", "D", 100)
+  const d = req("D", "E", 100)
+  const e = req("E", "F", 100)
+  cache = quoted(quoted(quoted(cache, a), b), c)
+  print(show(cache))
+  cache = quoted(cache, a)
+  print(show(cache))
+  cache = quoted(cache, d)
+  print(show(cache))
+  print("has a=" + has_text(cache, a) + " b=" + has_text(cache, b) + " c=" + has_text(cache, c) + " d=" + has_text(cache, d))
+  cache = quoted(quoted(quoted(cache, c), a), e)
+  print(show(cache))
+  cache = quoted(cache, d)
+  print(show(cache))
+  cache = quoted(quoted(quoted(cache, b), b), a)
+  print(show(cache))
+
+  print("== refresh")
+  var r = new_cache(3)?
+  r = quoted(quoted(quoted(r, a), b), c)
+  match quotes.refresh(r, a) {
+    Ok(result) => {
+      r = result.cache
+      print("refresh a: " + (if result.price_cents == quotes.compute_price(a) { "true" } else { "false" }))
+    }
+    Err(error) => print("refresh a: error: " + error.message)
+  }
+  print(show(r))
+  r = refreshed(r, b)
+  print(show(r))
+  r = refreshed(r, d)
+  print(show(r))
+  r = quoted(r, a)
+  print(show(r))
+  r = refreshed(refreshed(refreshed(r, e), e), e)
+  print(show(r))
+
+  print("== capacity 1")
+  var one = new_cache(1)?
+  one = quoted(refreshed(quoted(refreshed(quoted(quoted(quoted(one, a), a), b), b), a), a), a)
+  print(show(one))
+
+  print("== has does not change the order")
+  var h = new_cache(2)?
+  h = quoted(quoted(h, a), b)
+  // `has` returns no cache, so it cannot change this one.
+  const _ = quotes.has(h, a)
+  h = quoted(h, c)
+  print(show(h))
+
+  print("== returned entries are copies")
+  var copy_cache = new_cache(2)?
+  const mine = req("M", "N", 300)
+  copy_cache = quoted(copy_cache, mine)
+  // TypeScript changes `mine` and the first returned entry in place here. A record
+  // cannot change, so these two lines build new values that the cache never sees.
+  const _mine = quotes.QuoteRequest { ..mine, weight_grams: 999 }
+  const _first = list_map<quotes.QuoteRequest, quotes.QuoteRequest>(quotes.entries(copy_cache), fn(entry: quotes.QuoteRequest) -> quotes.QuoteRequest {
+    return quotes.QuoteRequest { ..entry, origin: "ZZ" }
+  })
+  print(show(copy_cache))
+  print("has original: " + has_text(copy_cache, req("M", "N", 300)))
+
+  print("== invalid")
+  print(refusal<quotes.QuoteCache>(1, quotes.new_quote_cache(0)))
+  print(refusal<quotes.Quoted>(2, quotes.quote(big, req("", "B", 1))))
+  print(refusal<quotes.Quoted>(3, quotes.quote(big, req("A", "TOOLONGCODE", 1))))
+  print(refusal<quotes.Quoted>(4, quotes.quote(big, req("A B", "C", 1))))
+  print(refusal<quotes.Quoted>(5, quotes.quote(big, req("A|B", "C", 1))))
+  print(refusal<quotes.Quoted>(6, quotes.quote(big, req("A", "B", 0))))
+  // 7 in TypeScript is a weight of 1.5 grams, and 8 is the service "slow". A weight is
+  // an I64 and a service is one of three cases here, so the checker refuses both
+  // inputs before the program runs.
+  print("7: refused")
+  print("8: refused")
+  print(refusal<quotes.Quoted>(9, quotes.refresh(big, req("A", "B:", 1))))
+  return Ok(())
+}

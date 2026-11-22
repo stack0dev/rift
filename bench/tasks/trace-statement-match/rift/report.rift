@@ -1,0 +1,151 @@
+module report
+// The reconciliation report as text.
+//
+//   exceptions
+//     <payment id> mismatch book <cents> bank <cents> <date>/<sequence>
+//     <payment id> double_payment <cents> <date>/<sequence>
+//     <payment id> paid_but_void <cents> <date>/<sequence>
+//     <payment id> missing_at_bank <cents> <book date>
+//     <payment id> unknown_at_bank <cents> <date>/<sequence>
+//   summary
+//     book records <n> void <n> amended <n>
+//     bank lines <n> replays <n>
+//     matched <count> <cents>
+//     mismatch <count> <sum of bank amount minus book amount>
+//     double_payment <count> <cents>
+//     paid_but_void <count> <cents>
+//     missing_at_bank <count> <cents>
+//     unknown_at_bank <count> <cents>
+//     skipped <n>
+//   daily
+//     <bank date> matched <count> <cents>
+//
+// Exceptions are in order of payment id, then bank date, then sequence number.
+// The daily lines are in order of date. A section with nothing in it prints
+// only its heading.
+import reconcile
+
+function compare_text(a: Text, b: Text) -> I64 {
+  if a < b {
+    return -1
+  }
+  if a > b {
+    return 1
+  }
+  return 0
+}
+
+function compare_exceptions(a: reconcile.Exception, b: reconcile.Exception) -> I64 {
+  if a.payment_id != b.payment_id {
+    return compare_text(a.payment_id, b.payment_id)
+  }
+  const date_a = match a.bank {
+    Some(bank) => bank.date
+    None => ""
+  }
+  const date_b = match b.bank {
+    Some(bank) => bank.date
+    None => ""
+  }
+  if date_a != date_b {
+    return compare_text(date_a, date_b)
+  }
+  const sequence_a = match a.bank {
+    Some(bank) => bank.sequence
+    None => 0
+  }
+  const sequence_b = match b.bank {
+    Some(bank) => bank.sequence
+    None => 0
+  }
+  return sequence_a - sequence_b
+}
+
+function kind_name(kind: reconcile.ExceptionKind) -> Text {
+  match kind {
+    reconcile.ExceptionKind.Mismatch => return "mismatch"
+    reconcile.ExceptionKind.DoublePayment => return "double_payment"
+    reconcile.ExceptionKind.PaidButVoid => return "paid_but_void"
+    reconcile.ExceptionKind.MissingAtBank => return "missing_at_bank"
+    reconcile.ExceptionKind.UnknownAtBank => return "unknown_at_bank"
+  }
+}
+
+function optional_number(value: Option<I64>) -> Text {
+  match value {
+    Some(number) => return text_of_int(number)
+    None => return "None"
+  }
+}
+
+function optional_text(value: Option<Text>) -> Text {
+  match value {
+    Some(text) => return text
+    None => return "None"
+  }
+}
+
+function exception_line(exception: reconcile.Exception) -> Text {
+  const where = match exception.bank {
+    Some(bank) => bank.date + "/" + text_of_int(bank.sequence)
+    None => ""
+  }
+  const bank_cents = match exception.bank {
+    Some(bank) => Some(bank.cents)
+    None => None
+  }
+  match exception.kind {
+    reconcile.ExceptionKind.Mismatch => {
+      return exception.payment_id + " mismatch book " + optional_number(exception.book_cents) + " bank " +
+        optional_number(bank_cents) + " " + where
+    }
+    reconcile.ExceptionKind.MissingAtBank => {
+      return exception.payment_id + " missing_at_bank " + optional_number(exception.book_cents) + " " +
+        optional_text(exception.book_date)
+    }
+    _ => {
+      return exception.payment_id + " " + kind_name(exception.kind) + " " + optional_number(bank_cents) + " " + where
+    }
+  }
+}
+
+function kind_order() -> List<reconcile.ExceptionKind> {
+  return [
+    reconcile.ExceptionKind.Mismatch,
+    reconcile.ExceptionKind.DoublePayment,
+    reconcile.ExceptionKind.PaidButVoid,
+    reconcile.ExceptionKind.MissingAtBank,
+    reconcile.ExceptionKind.UnknownAtBank,
+  ]
+}
+
+function render_report(result: reconcile.ReconcileResult) -> List<Text> {
+  var out: List<Text> = []
+  out = list_push<Text>(out, "exceptions")
+  const sorted = list_sort_by<reconcile.Exception>(result.exceptions, fn(a: reconcile.Exception, b: reconcile.Exception) -> Bool {
+    return compare_exceptions(a, b) < 0
+  })
+  for exception in sorted {
+    out = list_push<Text>(out, "  " + exception_line(exception))
+  }
+  out = list_push<Text>(out, "summary")
+  out = list_push<Text>(out, "  book records " + text_of_int(result.book_records) + " void " + text_of_int(result.voided) +
+    " amended " + text_of_int(result.amended))
+  out = list_push<Text>(out, "  bank lines " + text_of_int(result.bank_lines) + " replays " + text_of_int(result.replays))
+  out = list_push<Text>(out, "  matched " + text_of_int(result.matched.count) + " " + text_of_int(result.matched.cents))
+  for kind in kind_order() {
+    const tally = reconcile.tally_of(result.totals, kind)
+    out = list_push<Text>(out, "  " + kind_name(kind) + " " + text_of_int(tally.count) + " " + text_of_int(tally.cents))
+  }
+  out = list_push<Text>(out, "  skipped " + text_of_int(result.skipped))
+  out = list_push<Text>(out, "daily")
+  for date in list_sort<Text>(map_keys<Text, reconcile.Tally>(result.daily)) {
+    match map_get<Text, reconcile.Tally>(result.daily, date) {
+      Some(day) => {
+        out = list_push<Text>(out, "  " + date + " matched " + text_of_int(day.count) + " " + text_of_int(day.cents))
+      }
+      None => {}
+    }
+  }
+  return out
+}

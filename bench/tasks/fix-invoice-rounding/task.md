@@ -5,3 +5,5 @@ Three customers have reported invoice amounts that do not match their own calcul
 3. An invoice whose total is negative (more refunded than charged) for a customer with 10.00 of account credit shows a "credit applied" line with a negative amount, and the customer's remaining credit goes up.
 
 The rules for all of this are written in the comment at the top of `invoice.ts`. Make the calculation follow those rules in every case, not only in these three. Do not change the exported names, the shape of the result, or the rendered text format. You can run a sample with `node --experimental-strip-types --no-warnings main.ts`.
+
+In Rift: the file is `invoice.rift`, names are in lower_snake_case (`divRound` is `div_round`), a function that raises an error in TypeScript returns `Err`, and the sample runs with `rift run . --entry main.main`.

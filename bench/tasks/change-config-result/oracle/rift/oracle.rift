@@ -1,0 +1,183 @@
+module oracle
+import values
+import parser
+import settings
+
+function issues_text(issues: List<values.Issue>) -> Text {
+  if list_length<values.Issue>(issues) == 0 {
+    return "(no issues listed)"
+  }
+  return text_join(list_map<values.Issue, Text>(issues, fn(issue: values.Issue) -> Text {
+    return text_of_int(issue.line) + ":" + values.code_text(issue.code)
+  }), " ")
+}
+
+function outcome<T>(result: Result<T, List<values.Issue>>, describe: fn(T) -> Text) -> Text {
+  match result {
+    Ok(value) => return "ok " + describe(value)
+    Err(issues) => return "issues " + issues_text(issues)
+  }
+}
+
+function guarded(label: Text, text: Text) -> Unit
+effects { io }
+{
+  print(label + " -> " + text)
+}
+
+function good_text() -> Text {
+  return "\n" +
+    "# production\n" +
+    "[server]\n" +
+    "host = \"example.org\"\n" +
+    "port = 8443\n" +
+    "tls = true\n" +
+    "\n" +
+    "[limits]\n" +
+    "allowed_origins = [\"https://a.example\", \"https://b.example\"]\n" +
+    "max_body_kb = 2048\n" +
+    "\n" +
+    "[log]\n" +
+    "file = \"/var/log/server.log\"\n" +
+    "level = \"warn\"\n"
+}
+
+function bad_text() -> Text {
+  return "orphan = 1\n" +
+    "[server]\n" +
+    "port = 80800\n" +
+    "host = example.org\n" +
+    "port = 81\n" +
+    "[Server]\n" +
+    "tls = maybe\n" +
+    "[server]\n" +
+    "workers = 2\n" +
+    "name with space = 1\n" +
+    "just some words\n" +
+    "[limits\n" +
+    "max_body_kb = \"big\"\n" +
+    "[limits]\n" +
+    "allowed_origins = [\"a\", 5, nope]\n" +
+    "allowed_origins = [\"a\"]\n" +
+    "[log]\n" +
+    "level = \"loud\n" +
+    "file = \"x\" trailing\n" +
+    "note = \"bad \\x\"\n" +
+    "[]\n" +
+    "[log]\n" +
+    "level = \"info\"\n" +
+    "9lives = 1\n" +
+    "= 5\n"
+}
+
+function describe_config(config: parser.Config) -> Text {
+  return text_join(text_split(parser.render_config(config), "\n"), " / ")
+}
+
+function sections_count(config: parser.Config) -> Text {
+  return "sections=" + text_of_int(map_size<Text, Map<Text, parser.Entry>>(config.sections))
+}
+
+function line_text(entry: Option<parser.Entry>) -> Text {
+  match entry {
+    Some(found) => return text_of_int(found.line)
+    None => return "undefined"
+  }
+}
+
+function settings_of(name: Text, text: Text, overrides: List<Text>) -> Unit
+effects { io }
+{
+  guarded("settings " + name, outcome<settings.ServerSettings>(settings.load_server_settings(text, overrides), settings.describe_settings))
+}
+
+function main() -> Unit
+effects { io }
+{
+  print("== values")
+  const value_texts = ["\"plain\"", "\"with \\\"quotes\\\" and \\\\ and \\n\"", "42", "-7", "0", "true", "false", "[]", "[ ]",
+    "[1, 2, 3]", "[\"a\", \"b,c\", \"d\\\"e\"]", "[true, 1, \"x\"]", "  12  ", "\"unterminated", "\"bad \\q escape\"", "\"ends with \\",
+    "\"a\" b", "12.5", "yes", "", "[1, 2", "[1, [2]]", "[1, , 2]", "[1, \"x]", "[nope]", "+5", "1e3", "[\"a\" \"b\"]", "- 3"]
+  for text in value_texts {
+    guarded("value " + text, outcome<values.Value>(values.parse_value(text, 7), values.format_value))
+  }
+
+  print("== parse")
+  guarded("good", outcome<parser.Config>(parser.parse_config(good_text()), describe_config))
+  guarded("empty", outcome<parser.Config>(parser.parse_config(""), sections_count))
+  guarded("comments only", outcome<parser.Config>(parser.parse_config("# a\n\n   # b\n"), sections_count))
+  const good = parser.parse_config(good_text())
+  match good {
+    Ok(base) => {
+      const port = parser.lookup(base, "server", "port")
+      const file = parser.lookup(base, "log", "file")
+      const missing = if parser.lookup(base, "log", "nothing") == None { "true" } else { "false" }
+      print("lines: port " + line_text(port) + " file " + line_text(file) + " missing " + missing)
+    }
+    Err(_) => {}
+  }
+
+  guarded("bad", outcome<parser.Config>(parser.parse_config(bad_text()), describe_config))
+  guarded("one bad line", outcome<parser.Config>(parser.parse_config("[a]\nx = 1\ny = ?\nz = 3"), describe_config))
+  guarded("bad header then keys", outcome<parser.Config>(parser.parse_config("[ok]\na = 1\n[Not Ok]\nb = 2\na = 3\n[ok]\nc = 4"), describe_config))
+  guarded("no section at all", outcome<parser.Config>(parser.parse_config("a = 1\nb = 2\n\nc"), describe_config))
+
+  print("== override")
+  match good {
+    Ok(base) => {
+      const override_texts = ["server.port=9000", "server.port = 9001", "cache.size=64", "log.level=\"debug\"", "limits.allowed_origins=[]",
+        "server.port", "serverport=1", "server=port.1", "Server.port=1", "server.Port=1", "server.port=", "server.port=abc",
+        "server.port=\"x", ".port=1", "server.=1", "server.port=[1, 2"]
+      for text in override_texts {
+        guarded("override " + text, outcome<parser.Config>(parser.apply_override(base, text), fn(config: parser.Config) -> Text {
+          const dot = match text_find(text, ".") {
+            Some(at) => at
+            None => 0
+          }
+          const equals = match text_find(text, "=") {
+            Some(at) => at
+            None => text_length(text)
+          }
+          const section = text_trim(text_slice(text, 0, dot))
+          const key = text_trim(text_slice(text, dot + 1, equals))
+          const entry = parser.lookup(config, section, key)
+          const shown = match entry {
+            Some(found) => values.format_value(found.value)
+            None => "?"
+          }
+          return section + "." + key + "=" + shown + " line " + line_text(entry)
+        }))
+      }
+      const unchanged = match parser.parse_config(good_text()) {
+        Ok(again) => describe_config(base) == describe_config(again)
+        Err(_) => false
+      }
+      print("base unchanged: " + (if unchanged { "true" } else { "false" }))
+    }
+    Err(_) => {}
+  }
+
+  print("== settings")
+  settings_of("good", good_text(), [])
+  settings_of("good with overrides", good_text(), ["server.port=9000", "log.level=\"debug\"", "server.tls=false", "limits.allowed_origins=[]"])
+  settings_of("minimal", "[server]\nport = 1\n[log]\nfile = \"f\"", [])
+  settings_of("limits at the edges", "[server]\nport = 65535\nworkers = 64\n[limits]\nmax_body_kb = 1048576\n[log]\nfile = \"f\"", [])
+  settings_of("empty", "", [])
+  settings_of("everything wrong",
+    "[server]\nhost = 5\nport = 0\ntls = \"yes\"\nworkers = 65\n[limits]\nmax_body_kb = true\nallowed_origins = [\"a\", 2]\n[log]\nlevel = \"loud\"\nfile = []", [])
+  settings_of("some wrong",
+    "[log]\nlevel = 3\n[limits]\nallowed_origins = \"a\"\nmax_body_kb = 0\n[server]\nworkers = 0\nport = 65536", [])
+  settings_of("parse problems hide the rest", "[server]\nport = 99999\nhost = nope\n[log]\nlevel = \"loud\"\nx", ["bad"])
+  settings_of("overrides fix it", "[server]\nport = 99999\n[log]\nlevel = \"loud\"", ["server.port=80", "log.level=\"error\"", "log.file=\"out.log\""])
+  settings_of("overrides break it", good_text(), ["server.port=0", "nonsense", "log.level=\"loud\"", "server.workers=abc", "server.host=\"h\"", "limits.x=1"])
+  settings_of("bad override is left out", good_text(), ["server.port=70000x", "server.workers=8"])
+  settings_of("bad overrides and missing settings", "[server]\ntls = true", ["a", "b.c=", "server.port=[1]"])
+  match good {
+    Ok(base) => guarded("readSettings good", outcome<settings.ServerSettings>(settings.read_settings(base), settings.describe_settings))
+    Err(_) => {}
+  }
+  match parser.parse_config("[server]\nworkers = 100\n[log]\nlevel = \"debug\"") {
+    Ok(partial) => guarded("readSettings partial", outcome<settings.ServerSettings>(settings.read_settings(partial), settings.describe_settings))
+    Err(_) => {}
+  }
+}

@@ -1,0 +1,35 @@
+module main
+import allocation
+import stock
+
+/// Run: rift run . --entry main.main
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match sample() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function sample() -> Result<Unit, stock.StockError>
+effects { io }
+{
+  const lots = stock.parse_stock("\n" +
+    "lot L1 milk north 10 2024-06-10\n" +
+    "lot L2 milk north 10 2024-06-05\n" +
+    "lot L3 milk south 20 2024-06-20\n" +
+    "lot L4 salt north 50 -\n" +
+    "lot L5 salt south 5 2024-09-01\n")?
+
+  const orders = stock.parse_orders("\n" +
+    "order A priority 2 prefer south\n" +
+    "item milk 15\n" +
+    "item salt 10\n" +
+    "order B priority 1 partial\n" +
+    "item milk 12\n" +
+    "item milk 3\n")?
+
+  print(allocation.render_result(allocation.allocate(lots, orders, "2024-06-01")))
+  return Ok(())
+}

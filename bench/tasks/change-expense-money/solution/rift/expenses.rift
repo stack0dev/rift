@@ -1,0 +1,121 @@
+module expenses
+// Expense records and the calculations made on them.
+
+import money
+
+type Expense = record {
+  id: Text
+  employee: Text
+  category: Text
+  amount: money.Money
+  date: Text // YYYY-MM-DD
+  reimbursable: Bool
+}
+
+type Violation = record {
+  expense_id: Text
+  category: Text
+  limit: money.Money
+  over_by: money.Money
+}
+
+/// One total per currency that occurs, ordered by currency code.
+function total(expenses: List<Expense>) -> List<money.Money> {
+  return money.sum_by_currency(list_map<Expense, money.Money>(expenses, fn(expense: Expense) -> money.Money { return expense.amount }))
+}
+
+function total_by(expenses: List<Expense>, key_of: fn(Expense) -> Text) -> Map<Text, List<money.Money>> {
+  var groups = map_empty<Text, List<Expense>>()
+  for expense in expenses {
+    const key = key_of(expense)
+    match map_get<Text, List<Expense>>(groups, key) {
+      None => groups = map_set<Text, List<Expense>>(groups, key, [expense])
+      Some(group) => groups = map_set<Text, List<Expense>>(groups, key, list_push<Expense>(group, expense))
+    }
+  }
+  var totals = map_empty<Text, List<money.Money>>()
+  for key in list_sort<Text>(map_keys<Text, List<Expense>>(groups)) {
+    totals = map_set<Text, List<money.Money>>(totals, key, total(map_get_or<Text, List<Expense>>(groups, key, [])))
+  }
+  return totals
+}
+
+/// Total per category, with the categories in alphabetical order.
+function total_by_category(expenses: List<Expense>) -> Map<Text, List<money.Money>> {
+  return total_by(expenses, fn(expense: Expense) -> Text { return expense.category })
+}
+
+/// Total per employee, with the employees in alphabetical order.
+function total_by_employee(expenses: List<Expense>) -> Map<Text, List<money.Money>> {
+  return total_by(expenses, fn(expense: Expense) -> Text { return expense.employee })
+}
+
+/// What the company owes the employee: the total of their reimbursable expenses.
+function reimbursement_due(expenses: List<Expense>, employee: Text) -> List<money.Money> {
+  return total(list_filter<Expense>(expenses, fn(expense: Expense) -> Bool { return expense.employee == employee && expense.reimbursable }))
+}
+
+/// Expenses above the limit of their category, in the order of the input. A
+/// category without a limit is never in violation. An expense equal to the limit
+/// is allowed. A limit applies only to expenses in the limit's own currency.
+function find_violations(expenses: List<Expense>, limits: Map<Text, money.Money>) -> List<Violation> {
+  var violations: List<Violation> = []
+  for expense in expenses {
+    match map_get<Text, money.Money>(limits, expense.category) {
+      None => continue
+      Some(limit) => {
+        if limit.currency != expense.amount.currency {
+          continue
+        }
+        if expense.amount.cents > limit.cents {
+          violations = list_push<Violation>(violations, Violation {
+            expense_id: expense.id,
+            category: expense.category,
+            limit: limit,
+            over_by: money.Money { cents: expense.amount.cents - limit.cents, currency: limit.currency },
+          })
+        }
+      }
+    }
+  }
+  return violations
+}
+
+/// Shares one expense among several employees. The shares add up to the original
+/// amount. The new ids are the original id followed by "-1", "-2", and so on.
+function split_expense(expense: Expense, employees: List<Text>) -> Result<List<Expense>, money.MoneyError> {
+  const shares = money.split_cents(expense.amount.cents, list_length<Text>(employees))?
+  var result: List<Expense> = []
+  for index in list_range(0, list_length<Text>(employees)) {
+    result = list_push<Expense>(result, Expense {
+      ..expense,
+      id: expense.id + "-" + text_of_int(index + 1),
+      employee: employees[index],
+      amount: money.Money { cents: shares[index], currency: expense.amount.currency },
+    })
+  }
+  return Ok(result)
+}
+
+/// Groups of expenses that look like the same expense entered more than once:
+/// same employee, same date, same category and same amount (cents and currency). Each group lists the
+/// ids in input order; groups are in the order of their first expense.
+function find_duplicates(expenses: List<Expense>) -> List<List<Text>> {
+  var groups = map_empty<Text, List<Text>>()
+  for expense in expenses {
+    const key = expense.employee + "|" + expense.date + "|" + expense.category + "|" + text_of_int(expense.amount.cents) + "|" + expense.amount.currency
+    match map_get<Text, List<Text>>(groups, key) {
+      None => groups = map_set<Text, List<Text>>(groups, key, [expense.id])
+      Some(ids) => groups = map_set<Text, List<Text>>(groups, key, list_push<Text>(ids, expense.id))
+    }
+  }
+  return list_filter<List<Text>>(map_values<Text, List<Text>>(groups), fn(ids: List<Text>) -> Bool { return list_length<Text>(ids) > 1 })
+}
+
+/// The expenses in the given currency with the highest amounts, highest first.
+/// Expenses with the same amount keep their input order.
+function top_expenses(expenses: List<Expense>, count: I64, currency: Text) -> List<Expense> {
+  const in_currency = list_filter<Expense>(expenses, fn(expense: Expense) -> Bool { return expense.amount.currency == currency })
+  const sorted = list_sort_by<Expense>(in_currency, fn(a: Expense, b: Expense) -> Bool { return a.amount.cents > b.amount.cents })
+  return list_slice<Expense>(sorted, 0, int_min(count, list_length<Expense>(sorted)))
+}

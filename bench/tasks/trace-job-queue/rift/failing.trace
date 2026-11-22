@@ -1,0 +1,1102 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"15395e984d71460a","returned":{"error":"worker w1 is recorded as working on j0110, but that job is done"}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0001 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0002 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0003 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0004 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0005 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0006 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0007 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0008 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0009 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0010 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0011 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0012 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0013 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0002"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0014 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 933"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0004"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2097"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0015 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0016 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0007"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0017 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 862"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2472"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 393"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0009"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0018 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0016 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1483"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1203"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0019 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0020 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0021 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0022 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 627"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1863"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0023 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 421"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0014"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0013"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0024 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 714"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0002"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0002"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0025 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0004"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 568"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0012"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0026 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0021"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0002"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0021"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 991"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0027 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1816"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0004"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0021"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0028 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1690"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0029 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0030 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0031 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0017"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w6 j0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0032 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0033 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0034 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 732"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0019"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 573"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0035 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0036 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0034"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0035"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0005"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0037 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0038 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 739"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0039 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0037 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 460"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0028"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0008"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0040 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1031"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0006"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0041 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0042 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0043 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0019"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0033"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0016"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0044 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0045 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0046 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0005"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0020"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1406"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0027"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0034"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0047 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0020"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1318"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 469"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0044"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0029"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0032"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0047"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0048 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 801"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1855"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0007"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0025"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1448"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0049 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2403"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1337"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0025"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0050 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1700"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0048"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0051 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2261"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0052 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w6 j0036"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0053 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0051"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0054 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0055 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0056 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0057 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0058 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0059 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0055"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0060 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0047"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0061 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0062 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0043"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 760"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1793"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0063 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0064 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0051"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 454"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["pause w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0065 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["pause w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0051"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0066 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0067 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0068 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0069 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0070 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2077"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1476"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2465"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0051"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2372"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0071 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 905"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0072 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2096"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 649"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0064"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0073 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0074 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0049"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 36374"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1139"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0058"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0075 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 30028"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0064"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0075"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0064"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0053"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0064"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0067"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0072"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0076 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1219"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0077 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 38719"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0078 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2216"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2453"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0049"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0079 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0080 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0081 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0003"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0082 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0075"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0057"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0061"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0063"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0076"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0058"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0083 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0084 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0085 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0086 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0038"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0087 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2431"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1837"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0058"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0058"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0061"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1608"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0088 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1573"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0049"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0089 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0074"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0090 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1387"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0083"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0079"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w6 j0070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0091 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0092 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0093 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1658"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0094 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0095 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0086"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 421"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0086"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0096 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0097 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 758"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0079"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2335"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0098 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1322"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0099 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0100 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0047"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0101 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0095"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1384"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0049"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0102 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 573"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0092"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0103 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1056"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2059"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0084"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 503"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0104 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0105 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2461"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0104"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2135"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0106 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0107 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0108 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0109 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0110 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0111 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0112 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0113 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0047"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0114 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0115 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 940"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0116 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1745"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1989"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1234"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0117 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1930"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 911"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0118 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0119 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1393"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0120 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1996"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0075"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1699"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0081"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0121 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 225"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0084"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0076"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1624"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0122 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2370"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0123 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1531"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0124 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0125 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0126 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0127 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0128 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0084"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0129 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0130 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0123"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1503"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0131 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0132 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1041"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0133 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1823"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2032"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1826"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0134 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0135 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0136 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0019"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1060"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0137 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0138 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0139 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0140 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0141 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0002"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0142 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2059"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 408"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1873"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0143 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0144 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0145 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0146 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1188"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0147 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0106 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1859"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1013"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2021"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0148 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0149 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1318"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0150 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 341"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2044"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1507"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0151 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0152 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 601"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0138"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0153 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1947"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0154 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0144"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 442"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 701"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2359"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1556"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0059"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0155 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0156 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0157 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1622"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0128"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 839"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1771"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0158 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1644"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0159 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0160 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0161 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0034"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0162 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0163 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0164 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2399"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0165 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0166 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0154"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0153"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0167 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0168 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0169 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1430"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1377"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 365"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1720"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1728"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0170 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0033"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 909"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 503"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0171 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0172 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0173 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0174 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w6 j0125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0175 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0166"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0176 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0177 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0178 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1549"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1855"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2433"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0179 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0180 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0181 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0182 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0183 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0184 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0181"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0014"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0185 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0162"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 339"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0186 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0187 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0080"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 462"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 872"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0188 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0189 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0187"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0190 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0191 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0192 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0193 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0185"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0194 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0195 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0181"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0196 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0197 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0198 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0060"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2095"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 279"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0199 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0200 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 770"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 397"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0185"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0041"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0201 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0202 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0203 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0202"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 838"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0204 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1481"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0181"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1732"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 773"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0198"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0205 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0206 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0205"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0207 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0208 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0209 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 416"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0206"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1294"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 344"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0210 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0211 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 706"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 903"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0052"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1871"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0093"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 704"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0206"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0106"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0212 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0017"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 287"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0040 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0028 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0213 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0198"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1623"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0214 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0215 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0216 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0217 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0218 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0219 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1309"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0220 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1347"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0221 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0222 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0223 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0224 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0225 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0204"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 868"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0226 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0217"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0227 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0212"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0228 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0229 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0230 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0231 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0232 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0233 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 280"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0065 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2356"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0234 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0235 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 936"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w1 j0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0236 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 32242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 502"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0237 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 995"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0238 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1571"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0239 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0240 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1335"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0231"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0241 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1890"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0031"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0242 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0228"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1886"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0177"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 370"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0236"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0243 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0236"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0229"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0122"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0244 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0245 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0237"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0040"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0246 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0247 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0248 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0237"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1668"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0249 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0250 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w6 j0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0251 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0252 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w4 j0240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0253 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0254 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 249"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0255 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0071"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0256 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0237"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0257 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1554"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1984"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0258 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["stats"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0259 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0260 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1081"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0007"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0261 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0262 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0224"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0246"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0224"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0224"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0263 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w3 j0246"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0219"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0224"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0129 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w5 j0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0264 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0265 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0266 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 28774"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0267 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1668"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0047 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w1 j0264"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0268 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0269 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0267"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1882"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0270 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["drain w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0271 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w2 j0253"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0272 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1825"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0262"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0222"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0264"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0273 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0274 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0275 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 365"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0276 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0008"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0263"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1163"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1593"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1659"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0277 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0278 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0247"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0279 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w4 j0247"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0280 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 519"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0281 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w5 j0275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1600"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1764"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 432"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2340"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0261"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1971"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0282 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0283 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 698"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0284 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0285 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 27150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w3 j0279"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0286 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0253"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0287 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0288 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1621"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0253"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["retry j0240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["cancel j0288"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w6 j0274"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0289 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["ack w2 j0240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w6 j0274"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0290 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 1950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0291 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["tick 2139"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fail w6 j0274"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0292 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["lease w4"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}

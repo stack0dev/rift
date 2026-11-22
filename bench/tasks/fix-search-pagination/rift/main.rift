@@ -1,0 +1,25 @@
+module main
+import paginate
+
+/// Run: rift run . --entry main.main
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match sample() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function sample() -> Result<Unit, paginate.PageError>
+effects { io }
+{
+  var results: List<paginate.SearchResult> = []
+  for id in list_range(1, 24) {
+    results = list_push<paginate.SearchResult>(results, paginate.SearchResult { id: id, title: "Document " + text_of_int(id), score: (id * 7) % 10 })
+  }
+
+  print(paginate.render_page(paginate.paginate(results, 1, 10)?, 5)?)
+  print(paginate.render_page(paginate.paginate(results, 3, 10)?, 5)?)
+  return Ok(())
+}

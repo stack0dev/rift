@@ -1,0 +1,84 @@
+module evaluate
+// Decides whether a request is allowed.
+//
+// 1. A rule matches a request when its role, action and resource all cover the
+//    request's.
+// 2. Among the matching rules, the one with the highest priority decides.
+// 3. When several matching rules share the highest priority, a deny rule decides;
+//    among several of the same effect, the one that comes first in the list.
+// 4. When no rule matches, the request is denied.
+
+import rules
+
+type Request = record {
+  role: Text
+  action: Text
+  resource: Text
+}
+
+type Decision = record {
+  effect: rules.Effect
+  // The rule that decided, or None when no rule matched.
+  rule_id: Option<Text>
+}
+
+function name_covers(pattern: Text, name: Text) -> Bool {
+  return pattern == "*" || pattern == name
+}
+
+function resource_covers(pattern: Text, resource: Text) -> Bool {
+  if text_ends_with(pattern, "*") {
+    return text_starts_with(resource, text_slice(pattern, 0, text_length(pattern) - 1))
+  }
+  return pattern == resource
+}
+
+function matches(rule: rules.Rule, request: Request) -> Bool {
+  return name_covers(rule.role, request.role) && name_covers(rule.action, request.action) &&
+    resource_covers(rule.resource, request.resource)
+}
+
+function evaluate(rule_list: List<rules.Rule>, request: Request) -> Decision {
+  var best: Option<rules.Rule> = None
+  for rule in rule_list {
+    if !matches(rule, request) {
+      continue
+    }
+    match best {
+      None => {
+        best = Some(rule)
+      }
+      Some(current) => {
+        const priority = match rule.priority { Some(n) => n, None => 0 }
+        const best_priority = match current.priority { Some(n) => n, None => 0 }
+        if priority > best_priority || (priority == best_priority && rule.effect == rules.Effect.Deny && current.effect == rules.Effect.Allow) {
+          best = Some(rule)
+        }
+      }
+    }
+  }
+  match best {
+    None => return Decision { effect: rules.Effect.Deny, rule_id: None }
+    Some(decider) => return Decision { effect: decider.effect, rule_id: Some(decider.id) }
+  }
+}
+
+function explain(rule_list: List<rules.Rule>, request: Request) -> Text {
+  const decision = evaluate(rule_list, request)
+  const what = request.role + " " + request.action + " " + request.resource
+  const rule_id = match decision.rule_id {
+    Some(id) => id
+    None => {
+      return what + ": deny (no rule matches)"
+    }
+  }
+  const rule = list_find<rules.Rule>(rule_list, fn(candidate: rules.Rule) -> Bool { return candidate.id == rule_id })
+  const priority = match rule {
+    Some(found) => match found.priority {
+      Some(n) => "priority " + text_of_int(n)
+      None => "no priority"
+    }
+    None => "no priority"
+  }
+  return what + ": " + rules.effect_name(decision.effect) + " (rule " + rule_id + ", " + priority + ")"
+}

@@ -1,0 +1,51 @@
+module main
+import values
+import parser
+import settings
+
+function good() -> Text {
+  return "\n" +
+    "# production\n" +
+    "[server]\n" +
+    "host = \"example.org\"\n" +
+    "port = 8443\n" +
+    "tls = true\n" +
+    "\n" +
+    "[limits]\n" +
+    "allowed_origins = [\"https://a.example\", \"https://b.example\"]\n" +
+    "\n" +
+    "[log]\n" +
+    "file = \"/var/log/server.log\"\n"
+}
+
+function bad() -> Text {
+  return "\n" +
+    "[server]\n" +
+    "port = 80800\n" +
+    "host = example.org\n" +
+    "[log]\n" +
+    "level = \"loud\"\n"
+}
+
+function show(name: Text, text: Text, overrides: List<Text>) -> Unit
+effects { io }
+{
+  match settings.load_server_settings(text, overrides) {
+    Ok(loaded) => print(name + ": " + settings.describe_settings(loaded))
+    Err(error) => print(name + ": line " + text_of_int(error.line) + ": " + values.code_text(error.code))
+  }
+}
+
+/// Run: rift run . --entry main.main
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  show("good", good(), [])
+  show("good with overrides", good(), ["server.port=9000", "log.level=\"debug\""])
+  show("bad", bad(), [])
+  match parser.parse_config(good()) {
+    Ok(config) => print(parser.render_config(config))
+    Err(error) => return Err(error.message)
+  }
+  return Ok(())
+}

@@ -1,0 +1,39 @@
+module main
+import wrap
+
+/// Run: rift run . --entry main.main
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match sample() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function pad_end(text: Text, length: I64) -> Text {
+  var padded = text
+  while text_length(padded) < length {
+    padded = padded + " "
+  }
+  return padded
+}
+
+function sample() -> Result<Unit, wrap.WrapError>
+effects { io }
+{
+  const text = text_join([
+    "The quick brown fox jumps over the lazy dog and then",
+    "runs back to the den before the rain starts.",
+    "",
+    "See https://example.com/a/very/long/path/that/does/not/fit for details.",
+  ], "\n")
+
+  for justify in [false, true] {
+    print("--- width 20" + (if justify { ", justified" } else { "" }))
+    for line in wrap.wrap_text(text, wrap.WrapOptions { width: 20, justify: justify })? {
+      print("|" + pad_end(line, 20) + "|")
+    }
+  }
+  return Ok(())
+}

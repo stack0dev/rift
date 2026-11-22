@@ -1,0 +1,210 @@
+module meters
+// Usage per utility meter, worked out from counter readings.
+//
+// A meter is a device with a counter of 4 to 7 digits. The counter only goes
+// up, and after its highest value (9999 for 4 digits) it starts again at 0.
+//
+// Rules
+//
+// 1. The usage between two readings of a device is the new counter minus the
+//    old one. When the new counter is lower, the counter has passed its highest
+//    value and started again, and the usage is the new counter minus the old
+//    one plus the size of the counter's range (10000 for 4 digits).
+// 2. A reading that would mean a usage of more than half the counter's range
+//    since the last accepted reading is not believable (it is a typing error or
+//    a reading of the wrong meter). It is refused as implausible and changes
+//    nothing.
+// 3. A counter value must fit the device: 0 up to the highest value of its
+//    digits. Anything else is refused as out_of_range.
+// 4. `swap` replaces the device of a meter with a new one, which may have
+//    another number of digits and starts at the counter given. Usage up to the
+//    swap stays with the meter. Readings after the swap are readings of the
+//    new device.
+// 5. Each meter keeps its usage since the last bill and its usage in total.
+//    `bill` reports the first for every meter and sets it back to 0.
+// 6. `audit` compares the total usage of a meter with the figure from the
+//    utility's own records, which is taken as correct. A difference means this
+//    program has a fault, and stops it.
+
+type Reason = union {
+  Duplicate
+  UnknownMeter
+  OutOfRange
+  Implausible
+}
+
+type Outcome = union {
+  Ok
+  Refused(Reason)
+}
+
+function ok() -> Outcome {
+  return Outcome.Ok
+}
+
+function refuse(reason: Reason) -> Outcome {
+  return Outcome.Refused(reason)
+}
+
+function reason_name(reason: Reason) -> Text {
+  match reason {
+    Reason.Duplicate => return "duplicate"
+    Reason.UnknownMeter => return "unknown_meter"
+    Reason.OutOfRange => return "out_of_range"
+    Reason.Implausible => return "implausible"
+  }
+}
+
+type Meter = record {
+  id: Text
+  digits: I64
+  // Size of the counter's range: 10 to the power of the number of digits.
+  range: I64
+  last_counter: I64
+  since_bill: I64
+  total: I64
+  accepted: I64
+  refused: I64
+}
+
+type MeterSummary = record {
+  id: Text
+  total: I64
+  accepted: I64
+  refused: I64
+}
+
+type AuditError = record {
+  message: Text
+}
+
+type MeterBook = record {
+  meters: Map<Text, Meter>
+}
+
+/// A meter book after a command, and what the command gave.
+type Step = record {
+  book: MeterBook
+  outcome: Outcome
+}
+
+type BillEntry = record {
+  id: Text
+  usage: I64
+}
+
+/// A meter book after a bill, and the lines of the bill.
+type Billing = record {
+  book: MeterBook
+  entries: List<BillEntry>
+}
+
+function new_meter_book() -> MeterBook {
+  return MeterBook { meters: map_empty<Text, Meter>() }
+}
+
+function power_of_ten(digits: I64) -> I64 {
+  var result = 1
+  for _ in list_range(0, digits) {
+    result = result * 10
+  }
+  return result
+}
+
+function register(book: MeterBook, id: Text, digits: I64, counter: I64) -> Step {
+  if map_has<Text, Meter>(book.meters, id) {
+    return Step { book: book, outcome: refuse(Reason.Duplicate) }
+  }
+  const range = power_of_ten(digits)
+  if counter >= range {
+    return Step { book: book, outcome: refuse(Reason.OutOfRange) }
+  }
+  const meter = Meter { id: id, digits: digits, range: range, last_counter: counter, since_bill: 0, total: 0, accepted: 0, refused: 0 }
+  return Step { book: MeterBook { meters: map_set<Text, Meter>(book.meters, id, meter) }, outcome: ok() }
+}
+
+function read(book: MeterBook, id: Text, counter: I64) -> Step {
+  match map_get<Text, Meter>(book.meters, id) {
+    None => return Step { book: book, outcome: refuse(Reason.UnknownMeter) }
+    Some(meter) => {
+      if counter >= power_of_ten(meter.digits) {
+        const refused = Meter { ..meter, refused: meter.refused + 1 }
+        return Step { book: MeterBook { meters: map_set<Text, Meter>(book.meters, id, refused) }, outcome: refuse(Reason.OutOfRange) }
+      }
+      var usage = counter - meter.last_counter
+      if usage < 0 {
+        usage = usage + meter.range
+      }
+      if usage * 2 > meter.range {
+        const refused = Meter { ..meter, refused: meter.refused + 1 }
+        return Step { book: MeterBook { meters: map_set<Text, Meter>(book.meters, id, refused) }, outcome: refuse(Reason.Implausible) }
+      }
+      const accepted = Meter {
+        ..meter,
+        last_counter: counter,
+        since_bill: meter.since_bill + usage,
+        total: meter.total + usage,
+        accepted: meter.accepted + 1,
+      }
+      return Step { book: MeterBook { meters: map_set<Text, Meter>(book.meters, id, accepted) }, outcome: ok() }
+    }
+  }
+}
+
+function swap(book: MeterBook, id: Text, digits: I64, counter: I64) -> Step {
+  match map_get<Text, Meter>(book.meters, id) {
+    None => return Step { book: book, outcome: refuse(Reason.UnknownMeter) }
+    Some(meter) => {
+      if counter >= power_of_ten(digits) {
+        return Step { book: book, outcome: refuse(Reason.OutOfRange) }
+      }
+      const swapped = Meter {
+        ..meter,
+        digits: digits,
+        last_counter: counter,
+      }
+      return Step { book: MeterBook { meters: map_set<Text, Meter>(book.meters, id, swapped) }, outcome: ok() }
+    }
+  }
+}
+
+/// The usage of every meter since the last bill, in order of meter id. Sets
+/// the usage since the last bill back to 0.
+function bill(book: MeterBook) -> Billing {
+  var result: List<BillEntry> = []
+  var meters = book.meters
+  for id in list_sort<Text>(map_keys<Text, Meter>(book.meters)) {
+    match map_get<Text, Meter>(meters, id) {
+      Some(meter) => {
+        result = list_push<BillEntry>(result, BillEntry { id: id, usage: meter.since_bill })
+        meters = map_set<Text, Meter>(meters, id, Meter { ..meter, since_bill: 0 })
+      }
+      None => {}
+    }
+  }
+  return Billing { book: MeterBook { meters: meters }, entries: result }
+}
+
+function audit(book: MeterBook, id: Text, recorded_total: I64) -> Result<Outcome, AuditError> {
+  match map_get<Text, Meter>(book.meters, id) {
+    None => return Ok(refuse(Reason.UnknownMeter))
+    Some(meter) => {
+      if meter.total != recorded_total {
+        return Err(AuditError {
+          message: "audit failed for " + id + ": this program has " + text_of_int(meter.total) +
+            ", the utility's records have " + text_of_int(recorded_total),
+        })
+      }
+      return Ok(ok())
+    }
+  }
+}
+
+function summaries(book: MeterBook) -> List<MeterSummary> {
+  return list_map<Text, MeterSummary>(list_sort<Text>(map_keys<Text, Meter>(book.meters)), fn(id: Text) -> MeterSummary {
+    match map_get<Text, Meter>(book.meters, id) {
+      Some(meter) => return MeterSummary { id: id, total: meter.total, accepted: meter.accepted, refused: meter.refused }
+      None => return MeterSummary { id: id, total: 0, accepted: 0, refused: 0 }
+    }
+  })
+}

@@ -1,0 +1,168 @@
+module oracle
+import roster
+import shifts
+
+type Pair = record {
+  first: Text
+  second: Text
+}
+
+type Cover = record {
+  day: Text
+  opens: Text
+  closes: Text
+}
+
+function bool_text(value: Bool) -> Text {
+  return if value { "true" } else { "false" }
+}
+
+function or_text(text: Text, empty: Text) -> Text {
+  return if text == "" { empty } else { text }
+}
+
+function shift_text() -> Text {
+  return "\n" +
+    "S1 ana mon 09:00-17:30 cashier\n" +
+    "S2 ben mon 12:00-20:00 stock\n" +
+    "S3 cho mon 09:00-13:00 cashier\n" +
+    "S4 ana tue 08:00-12:00 cashier\n" +
+    "S5 ana tue 11:30-15:00 stock\n" +
+    "S6 ben tue 16:00-21:00 cashier\n" +
+    "S7 dee wed 00:00-06:05 night\n" +
+    "S8 dee wed 06:05-12:10 night\n" +
+    "S9 eve wed 05:00-07:00 clean\n" +
+    "S10 cho wed 14:00-14:01 audit\n" +
+    "S11 ana wed 20:00-23:59 close\n" +
+    "S12 ben sun 09:05-10:00 stock\n" +
+    "S13 ben sun 09:00-09:55 stock\n" +
+    "S14 cho sun 10:00-18:01 cashier\n" +
+    "S15 eve sun 09:05-10:00 clean\n" +
+    "S16 fay sat 07:00-13:00 cashier\n" +
+    "S17 fay sat 13:00-19:01 cashier\n" +
+    "S18 fay sat 02:00-03:00 cashier\n"
+}
+
+function at(all: List<shifts.Shift>, id: Text) -> shifts.Shift {
+  return match list_find<shifts.Shift>(all, fn(shift: shifts.Shift) -> Bool { return shift.id == id }) {
+    Some(shift) => shift
+    None => shifts.Shift { id: id, employee: "", day: "", start: 0, end: 0, role: "" }
+  }
+}
+
+function gaps_text(gaps: List<roster.Gap>) -> Text {
+  return or_text(text_join(list_map<roster.Gap, Text>(gaps, fn(gap: roster.Gap) -> Text {
+    return shifts.format_time(gap.start) + "-" + shifts.format_time(gap.end) + "(" + text_of_int(gap.end - gap.start) + ")"
+  }), " "), "none")
+}
+
+function shared_text(all: List<shifts.Shift>) -> Text {
+  return text_join(list_map<roster.SharedStart, Text>(roster.shared_starts(all), fn(shared: roster.SharedStart) -> Text {
+    return shared.key + " " + text_join(shared.ids, ",")
+  }), "; ")
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match cases() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function cases() -> Result<Unit, shifts.ShiftError>
+effects { io }
+{
+  print("== times")
+  for text in ["00:00", "00:05", "09:00", "09:30", "12:00", "17:45", "23:59"] {
+    const minutes: I64 = shifts.parse_time(text)?
+    print(text + " -> " + text_of_int(minutes) + " -> " + shifts.format_time(minutes))
+  }
+  print(text_join(list_map<I64, Text>([0, 1, 59, 60, 61, 540, 605, 1439], shifts.format_time), " "))
+  for text in ["24:00", "9:00", "09:60", "0900", "09:0", "", "ab:cd", "09:00 ", "-1:00", "12:30:00"] {
+    const outcome = match shifts.parse_time(text) {
+      Ok(minutes) => "accepted " + text_of_int(minutes)
+      Err(_) => "refused"
+    }
+    print("\"" + text + "\": " + outcome + " (valid " + bool_text(shifts.is_valid_time(text)) + ")")
+  }
+
+  print("== shifts")
+  const all: List<shifts.Shift> = shifts.parse_shifts(shift_text())?
+  for shift in all {
+    print(shifts.format_shift(shift) + " | start " + text_of_int(shift.start) + " end " + text_of_int(shift.end) + " minutes " + text_of_int(shifts.duration_minutes(shift)) + " break " + bool_text(shifts.needs_break(shift)))
+  }
+  // The start and the end of a Shift are I64 here, or the line above does not compile.
+  print("numbers: true")
+  for line in ["S1 ana mon 17:30-09:00 cashier", "S1 ana mon 09:00-09:00 cashier", "S1 ana mon 9:00-17:00 cashier",
+    "S1 ana mon 09:00-24:00 cashier", "S1 ana mon 09:00 cashier", "S1 ana funday 09:00-10:00 cashier", "S1 ana mon 09:00-10:00",
+    "S1 ana mon 09:00-10:00-11:00 cashier"] {
+    match shifts.parse_shift(line) {
+      Ok(_) => print(line + ": accepted")
+      Err(_) => print(line + ": refused")
+    }
+  }
+
+  print("== overlaps")
+  const pairs = [Pair { first: "S1", second: "S2" }, Pair { first: "S1", second: "S3" }, Pair { first: "S7", second: "S8" },
+    Pair { first: "S8", second: "S7" }, Pair { first: "S7", second: "S9" }, Pair { first: "S8", second: "S9" },
+    Pair { first: "S1", second: "S4" }, Pair { first: "S12", second: "S13" }, Pair { first: "S12", second: "S14" },
+    Pair { first: "S16", second: "S17" }, Pair { first: "S10", second: "S8" }, Pair { first: "S12", second: "S15" }]
+  print(text_join(list_map<Pair, Text>(pairs, fn(pair: Pair) -> Text {
+    return pair.first + "/" + pair.second + ":" + bool_text(shifts.overlaps(at(all, pair.first), at(all, pair.second)))
+  }), " "))
+  print("conflicts: " + text_join(list_map<shifts.Conflict, Text>(shifts.find_conflicts(all), fn(pair: shifts.Conflict) -> Text { return pair.first + "/" + pair.second }), " "))
+  const totals = shifts.minutes_by_employee(all)
+  print(text_join(list_map<Text, Text>(map_keys<Text, I64>(totals), fn(employee: Text) -> Text {
+    return employee + "=" + text_of_int(map_get_or<Text, I64>(totals, employee, 0))
+  }), " "))
+  const evening = [Pair { first: "S1", second: "18:00" }, Pair { first: "S2", second: "18:00" }, Pair { first: "S2", second: "20:00" },
+    Pair { first: "S2", second: "19:59" }, Pair { first: "S2", second: "12:00" }, Pair { first: "S2", second: "06:00" },
+    Pair { first: "S11", second: "22:00" }, Pair { first: "S6", second: "16:30" }, Pair { first: "S7", second: "00:00" },
+    Pair { first: "S10", second: "14:00" }]
+  var evening_parts: List<Text> = []
+  for pair in evening {
+    evening_parts = list_push<Text>(evening_parts, pair.first + "@" + pair.second + ":" + text_of_int(shifts.evening_minutes(at(all, pair.first), shifts.parse_time(pair.second)?)))
+  }
+  print(text_join(evening_parts, " "))
+
+  print("== roster")
+  for day in ["mon", "tue", "wed", "thu", "sat", "sun"] {
+    const span_text = match roster.day_span(all, day) {
+      Some(span) => text_of_int(span.start) + ".." + text_of_int(span.end)
+      None => "none"
+    }
+    print(day + ": " + or_text(text_join(list_map<shifts.Shift, Text>(roster.shifts_on(all, day), fn(shift: shifts.Shift) -> Text { return shift.id }), " "), "-") + " | span " + span_text)
+  }
+  const duty = [Pair { first: "mon", second: "08:59" }, Pair { first: "mon", second: "09:00" }, Pair { first: "mon", second: "12:00" },
+    Pair { first: "mon", second: "13:00" }, Pair { first: "mon", second: "17:30" }, Pair { first: "mon", second: "19:59" },
+    Pair { first: "mon", second: "20:00" }, Pair { first: "wed", second: "06:05" }, Pair { first: "wed", second: "06:04" },
+    Pair { first: "wed", second: "00:00" }, Pair { first: "wed", second: "14:00" }, Pair { first: "wed", second: "14:01" },
+    Pair { first: "sun", second: "09:59" }, Pair { first: "thu", second: "12:00" }]
+  var duty_parts: List<Text> = []
+  for pair in duty {
+    duty_parts = list_push<Text>(duty_parts, pair.first + "@" + pair.second + ":" + or_text(text_join(roster.on_duty_at(all, pair.first, shifts.parse_time(pair.second)?), ","), "-"))
+  }
+  print(text_join(duty_parts, " "))
+  const covers = [Cover { day: "mon", opens: "08:00", closes: "21:00" }, Cover { day: "mon", opens: "09:00", closes: "20:00" },
+    Cover { day: "mon", opens: "10:00", closes: "11:00" }, Cover { day: "tue", opens: "08:00", closes: "21:00" },
+    Cover { day: "tue", opens: "15:00", closes: "16:00" }, Cover { day: "tue", opens: "15:30", closes: "15:45" },
+    Cover { day: "wed", opens: "00:00", closes: "23:59" }, Cover { day: "wed", opens: "06:00", closes: "14:00" },
+    Cover { day: "thu", opens: "09:00", closes: "17:00" }, Cover { day: "sat", opens: "00:00", closes: "20:00" },
+    Cover { day: "sat", opens: "07:00", closes: "19:01" }, Cover { day: "sun", opens: "08:00", closes: "19:00" },
+    Cover { day: "sun", opens: "09:55", closes: "10:00" }, Cover { day: "mon", opens: "21:00", closes: "23:00" },
+    Cover { day: "mon", opens: "02:00", closes: "08:00" }]
+  for cover in covers {
+    print(cover.day + " " + cover.opens + "-" + cover.closes + ": " + gaps_text(roster.cover_gaps(all, cover.day, shifts.parse_time(cover.opens)?, shifts.parse_time(cover.closes)?)))
+  }
+  print("shared: " + shared_text(all))
+  print(roster.render_roster(all, shifts.parse_time("08:00")?, shifts.parse_time("21:00")?))
+  print(roster.render_roster([], 0, 1439))
+  const exported = roster.export_shifts(all)
+  print(exported)
+  print("round trip: " + bool_text(roster.export_shifts(shifts.parse_shifts(exported)?) == exported))
+  const early = shifts.Shift { id: "X1", employee: "gus", day: "fri", start: 5, end: 65, role: "bake" }
+  print(shifts.format_shift(early) + " | " + text_join(text_split(roster.render_roster([early], 0, 120), "\n"), " / "))
+  return Ok(())
+}

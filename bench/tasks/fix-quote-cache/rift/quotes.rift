@@ -1,0 +1,206 @@
+module quotes
+// Shipping quotes with a cache in front of the price calculation.
+//
+// Rules
+//
+// 1. A location code is 1 to 8 characters, each a letter, a digit or "-".
+//    A service is "standard", "express" or "overnight". A weight is a whole
+//    number of grams, 1 or more. Anything else is refused with QuoteError.
+// 2. The price depends on the origin, the destination, the weight and the
+//    service, and on nothing else. Two requests get the same cached price only
+//    when all four are equal.
+// 3. The cache holds at most `capacity` prices. When a new price must be stored
+//    and the cache is full, the entry that was used least recently is removed.
+//    Reading an entry is a use, and so is storing or replacing it.
+// 4. `quote` returns the cached price when there is one (a hit) and otherwise
+//    computes the price and stores it (a miss).
+// 5. `refresh` always computes the price again and stores it. It counts as neither
+//    a hit nor a miss. Replacing the price of a request that is already in the
+//    cache removes no other entry.
+// 6. `entries` lists the cached requests from least recently used to most recently
+//    used. `has` and `entries` only look at the cache; they are not a use.
+
+type Service = union {
+  Standard
+  Express
+  Overnight
+}
+
+type QuoteRequest = record {
+  origin: Text
+  destination: Text
+  weight_grams: I64
+  service: Service
+}
+
+type CacheStats = record {
+  hits: I64
+  misses: I64
+  evictions: I64
+  computations: I64
+}
+
+type QuoteError = record {
+  message: Text
+}
+
+type ServiceRate = record {
+  base_cents: I64
+  per_zone_cents: I64
+  per_100g_cents: I64
+}
+
+function rates(service: Service) -> ServiceRate {
+  return match service {
+    Service.Standard => ServiceRate { base_cents: 450, per_zone_cents: 120, per_100g_cents: 15 }
+    Service.Express => ServiceRate { base_cents: 900, per_zone_cents: 200, per_100g_cents: 25 }
+    Service.Overnight => ServiceRate { base_cents: 1800, per_zone_cents: 350, per_100g_cents: 40 }
+  }
+}
+
+function service_name(service: Service) -> Text {
+  return match service {
+    Service.Standard => "standard"
+    Service.Express => "express"
+    Service.Overnight => "overnight"
+  }
+}
+
+function is_location_code(code: Text) -> Bool {
+  const codes = text_codes(code)
+  const length = list_length<I64>(codes)
+  if length < 1 || length > 8 {
+    return false
+  }
+  for c in codes {
+    const letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+    const digit = c >= 48 && c <= 57
+    if !letter && !digit && c != 45 {
+      return false
+    }
+  }
+  return true
+}
+
+function validate(request: QuoteRequest) -> Result<Unit, QuoteError> {
+  if !is_location_code(request.origin) || !is_location_code(request.destination) {
+    return Err(QuoteError { message: "bad location code" })
+  }
+  if request.weight_grams < 1 {
+    return Err(QuoteError { message: "bad weight" })
+  }
+  return Ok(())
+}
+
+/// The zone of a location is derived from its code, so that the example needs no
+/// location table: the sum of the character codes, modulo 9.
+function zone_of(location: Text) -> I64 {
+  var sum = 0
+  for code in text_codes(location) {
+    sum = sum + code
+  }
+  return sum % 9
+}
+
+function compute_price(request: QuoteRequest) -> I64 {
+  const rate = rates(request.service)
+  const zones = int_abs(zone_of(request.origin) - zone_of(request.destination))
+  const weight_steps = (request.weight_grams + 99) / 100
+  const length_fee = text_length(request.origin) * 3 + text_length(request.destination) * 7
+  return rate.base_cents + rate.per_zone_cents * zones + rate.per_100g_cents * weight_steps + length_fee
+}
+
+type Entry = record {
+  request: QuoteRequest
+  price_cents: I64
+}
+
+type QuoteCache = record {
+  capacity: I64
+  // A Map keeps its keys in insertion order. The first key is the oldest.
+  entries_by_key: Map<Text, Entry>
+  counters: CacheStats
+}
+
+/// A cache and the price that a call on it returned.
+type Quoted = record {
+  cache: QuoteCache
+  price_cents: I64
+}
+
+function new_quote_cache(capacity: I64) -> Result<QuoteCache, QuoteError> {
+  if capacity < 1 {
+    return Err(QuoteError { message: "capacity must be 1 or more" })
+  }
+  return Ok(QuoteCache {
+    capacity: capacity,
+    entries_by_key: map_empty<Text, Entry>(),
+    counters: CacheStats { hits: 0, misses: 0, evictions: 0, computations: 0 },
+  })
+}
+
+function key_for(request: QuoteRequest) -> Text {
+  return request.origin + request.destination + text_of_int(request.weight_grams) + service_name(request.service)
+}
+
+function compute(cache: QuoteCache, request: QuoteRequest) -> Quoted {
+  const counters = CacheStats { ..cache.counters, computations: cache.counters.computations + 1 }
+  return Quoted { cache: QuoteCache { ..cache, counters: counters }, price_cents: compute_price(request) }
+}
+
+function store(cache: QuoteCache, key: Text, request: QuoteRequest, price_cents: I64) -> QuoteCache {
+  var entries_by_key = cache.entries_by_key
+  var counters = cache.counters
+  if map_size<Text, Entry>(entries_by_key) >= cache.capacity {
+    const keys = map_keys<Text, Entry>(entries_by_key)
+    if list_length<Text>(keys) > 0 {
+      const oldest = keys[0]
+      entries_by_key = map_remove<Text, Entry>(entries_by_key, oldest)
+      counters = CacheStats { ..counters, evictions: counters.evictions + 1 }
+    }
+  }
+  entries_by_key = map_set<Text, Entry>(entries_by_key, key, Entry { request: request, price_cents: price_cents })
+  return QuoteCache { ..cache, entries_by_key: entries_by_key, counters: counters }
+}
+
+function quote(cache: QuoteCache, request: QuoteRequest) -> Result<Quoted, QuoteError> {
+  validate(request)?
+  const key = key_for(request)
+  match map_get<Text, Entry>(cache.entries_by_key, key) {
+    Some(cached) => {
+      const counters = CacheStats { ..cache.counters, hits: cache.counters.hits + 1 }
+      return Ok(Quoted { cache: QuoteCache { ..cache, counters: counters }, price_cents: cached.price_cents })
+    }
+    None => {}
+  }
+  const counters = CacheStats { ..cache.counters, misses: cache.counters.misses + 1 }
+  const computed = compute(QuoteCache { ..cache, counters: counters }, request)
+  return Ok(Quoted { cache: store(computed.cache, key, request, computed.price_cents), price_cents: computed.price_cents })
+}
+
+function refresh(cache: QuoteCache, request: QuoteRequest) -> Result<Quoted, QuoteError> {
+  validate(request)?
+  const computed = compute(cache, request)
+  return Ok(Quoted { cache: store(computed.cache, key_for(request), request, computed.price_cents), price_cents: computed.price_cents })
+}
+
+function has(cache: QuoteCache, request: QuoteRequest) -> Result<Bool, QuoteError> {
+  validate(request)?
+  return Ok(map_has<Text, Entry>(cache.entries_by_key, key_for(request)))
+}
+
+function entries(cache: QuoteCache) -> List<QuoteRequest> {
+  return list_map<Entry, QuoteRequest>(map_values<Text, Entry>(cache.entries_by_key), fn(entry: Entry) -> QuoteRequest { return entry.request })
+}
+
+function size(cache: QuoteCache) -> I64 {
+  return map_size<Text, Entry>(cache.entries_by_key)
+}
+
+function stats(cache: QuoteCache) -> CacheStats {
+  return cache.counters
+}
+
+function format_request(request: QuoteRequest) -> Text {
+  return request.origin + ">" + request.destination + " " + text_of_int(request.weight_grams) + "g " + service_name(request.service)
+}

@@ -1,0 +1,68 @@
+module main
+// Runs a calculator program from standard input, one statement per line.
+// Empty lines and lines that start with # are skipped.
+//
+// Output: "<line>: <value>" for every print, and "<line>: error <code>" for
+// every statement that fails. The language and its rules are described at the
+// top of interpreter.rift.
+//
+// Run: rift run . --replay failing.trace
+
+import interpreter
+import syntax
+
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
+  var state = interpreter.new_interpreter()
+  var out: List<Text> = []
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    if line == "" || text_starts_with(line, "#") {
+      continue
+    }
+    const line_number = i + 1
+    match syntax.parse_statement(line) {
+      Err(_) => {
+        out = list_push<Text>(out, text_of_int(line_number) + ": error syntax")
+      }
+      Ok(statement) => {
+        match interpreter.run(state, statement) {
+          Ok(result) => {
+            state = result.interpreter
+            match result.value {
+              Some(value) => {
+                out = list_push<Text>(out, text_of_int(line_number) + ": " + text_of_int(value))
+              }
+              None => {}
+            }
+          }
+          Err(interpreter.Failure.Run(error)) => {
+            out = list_push<Text>(out, text_of_int(line_number) + ": error " + interpreter.code_text(error.code))
+          }
+          Err(interpreter.Failure.Internal(message)) => {
+            return Err(message)
+          }
+        }
+      }
+    }
+  }
+  return Ok(out)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var lines: List<Text> = []
+  var done = false
+  while !done {
+    match read_line() {
+      Some(line) => {
+        lines = list_push<Text>(lines, line)
+      }
+      None => {
+        done = true
+      }
+    }
+  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
+}

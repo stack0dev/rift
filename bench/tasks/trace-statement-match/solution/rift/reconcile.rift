@@ -1,0 +1,407 @@
+module reconcile
+// Matches the company's own payment records ("book") against the lines of the
+// bank statement ("bank").
+//
+// Input lines, in the order the two systems delivered them:
+//
+//   book <payment id> <date> <cents>      a payment the company made; a second
+//                                         line for the same id corrects the first
+//   void <payment id>                     the payment was withdrawn
+//   bank <date> <sequence> <payment id> <cents>   a line of the bank statement
+//
+// A date is YYYY-MM-DD. The bank numbers its lines from 1 on every date, so a
+// bank line is identified by its date and its sequence number together.
+//
+// Rules
+//
+//  1. The two systems are not in step. A bank line may arrive before or after
+//     the book line for the same payment, and the result must not depend on
+//     which came first.
+//  2. The bank feed sometimes delivers a line again. A bank line with a date and
+//     sequence number that were delivered before is a replay: it is counted and
+//     otherwise ignored, whatever else it says, and whether or not the payment
+//     it names is known yet.
+//  3. A later book line for the same payment replaces its date and amount. A
+//     void is final: book lines for a voided payment are skipped, and so is a
+//     void for a payment that has no book line yet or is already void.
+//  4. At the end, every bank line that is not a replay gets one result:
+//       - its payment has no book record: unknown_at_bank
+//       - its payment is void: paid_but_void
+//       - it is the first bank line delivered for its payment: matched when the
+//         amounts are equal, mismatch when they are not
+//       - it is a later bank line for its payment: double_payment
+//     A payment that is not void and has no bank line is missing_at_bank.
+//  5. Lines that do not have one of the three forms, or that break rule 3, are
+//     skipped and counted.
+
+type BankLine = record {
+  date: Text
+  sequence: I64
+  payment_id: Text
+  cents: I64
+}
+
+type BookRecord = record {
+  payment_id: Text
+  date: Text
+  cents: I64
+  is_void: Bool
+  // The bank lines for this payment, in the order they were delivered.
+  payments: List<BankLine>
+}
+
+type ExceptionKind = union {
+  Mismatch
+  DoublePayment
+  PaidButVoid
+  MissingAtBank
+  UnknownAtBank
+}
+
+type Exception = record {
+  payment_id: Text
+  kind: ExceptionKind
+  // The bank line the exception is about; absent for missing_at_bank.
+  bank: Option<BankLine>
+  // The book record's amount and date; absent for unknown_at_bank.
+  book_cents: Option<I64>
+  book_date: Option<Text>
+}
+
+type Tally = record {
+  count: I64
+  cents: I64
+}
+
+type Totals = record {
+  mismatch: Tally
+  double_payment: Tally
+  paid_but_void: Tally
+  missing_at_bank: Tally
+  unknown_at_bank: Tally
+}
+
+type ReconcileResult = record {
+  exceptions: List<Exception>
+  book_records: I64
+  voided: I64
+  amended: I64
+  bank_lines: I64
+  replays: I64
+  skipped: I64
+  matched: Tally
+  // For mismatch, cents is the sum of (bank amount - book amount).
+  totals: Totals
+  // Matched payments per bank date.
+  daily: Map<Text, Tally>
+}
+
+function tally_of(totals: Totals, kind: ExceptionKind) -> Tally {
+  match kind {
+    ExceptionKind.Mismatch => return totals.mismatch
+    ExceptionKind.DoublePayment => return totals.double_payment
+    ExceptionKind.PaidButVoid => return totals.paid_but_void
+    ExceptionKind.MissingAtBank => return totals.missing_at_bank
+    ExceptionKind.UnknownAtBank => return totals.unknown_at_bank
+  }
+}
+
+function with_tally(totals: Totals, kind: ExceptionKind, tally: Tally) -> Totals {
+  match kind {
+    ExceptionKind.Mismatch => return Totals { ..totals, mismatch: tally }
+    ExceptionKind.DoublePayment => return Totals { ..totals, double_payment: tally }
+    ExceptionKind.PaidButVoid => return Totals { ..totals, paid_but_void: tally }
+    ExceptionKind.MissingAtBank => return Totals { ..totals, missing_at_bank: tally }
+    ExceptionKind.UnknownAtBank => return Totals { ..totals, unknown_at_bank: tally }
+  }
+}
+
+function all_digits(text: Text) -> Bool {
+  if text == "" {
+    return false
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return false
+    }
+  }
+  return true
+}
+
+function is_date(text: Text) -> Bool {
+  if text_length(text) != 10 {
+    return false
+  }
+  return all_digits(text_slice(text, 0, 4)) && text_slice(text, 4, 5) == "-" &&
+    all_digits(text_slice(text, 5, 7)) && text_slice(text, 7, 8) == "-" &&
+    all_digits(text_slice(text, 8, 10))
+}
+
+function whole_number(text: Text) -> Option<I64> {
+  if all_digits(text) {
+    return int_of_text(text)
+  }
+  return None
+}
+
+/// The words of a text that has no white space at its ends.
+function split_words(text: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for char in text_chars(text) {
+    if text_trim(char) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + char
+    }
+  }
+  return list_push<Text>(words, word)
+}
+
+type Reconciler = record {
+  book: Map<Text, BookRecord>
+  // Bank lines whose payment has no book record yet, by payment id.
+  waiting: Map<Text, List<BankLine>>
+  delivered: Map<Text, Bool>
+  amended: I64
+  bank_lines: I64
+  replays: I64
+  skipped: I64
+}
+
+function new_reconciler() -> Reconciler {
+  return Reconciler {
+    book: map_empty<Text, BookRecord>(),
+    waiting: map_empty<Text, List<BankLine>>(),
+    delivered: map_empty<Text, Bool>(),
+    amended: 0,
+    bank_lines: 0,
+    replays: 0,
+    skipped: 0,
+  }
+}
+
+function on_book(reconciler: Reconciler, payment_id: Text, date: Text, cents: I64) -> Reconciler {
+  match map_get<Text, BookRecord>(reconciler.book, payment_id) {
+    Some(existing) => {
+      if existing.is_void {
+        return Reconciler { ..reconciler, skipped: reconciler.skipped + 1 }
+      }
+      return Reconciler {
+        ..reconciler,
+        book: map_set<Text, BookRecord>(reconciler.book, payment_id, BookRecord { ..existing, date: date, cents: cents }),
+        amended: reconciler.amended + 1,
+      }
+    }
+    None => {}
+  }
+  var state = reconciler
+  var payments: List<BankLine> = []
+  match map_get<Text, List<BankLine>>(state.waiting, payment_id) {
+    Some(early) => {
+      payments = list_concat<BankLine>(payments, early)
+      state = Reconciler { ..state, waiting: map_remove<Text, List<BankLine>>(state.waiting, payment_id) }
+    }
+    None => {}
+  }
+  const book_record = BookRecord { payment_id: payment_id, date: date, cents: cents, is_void: false, payments: payments }
+  return Reconciler { ..state, book: map_set<Text, BookRecord>(state.book, payment_id, book_record) }
+}
+
+function on_void(reconciler: Reconciler, payment_id: Text) -> Reconciler {
+  match map_get<Text, BookRecord>(reconciler.book, payment_id) {
+    Some(book_record) => {
+      if book_record.is_void {
+        return Reconciler { ..reconciler, skipped: reconciler.skipped + 1 }
+      }
+      return Reconciler {
+        ..reconciler,
+        book: map_set<Text, BookRecord>(reconciler.book, payment_id, BookRecord { ..book_record, is_void: true }),
+      }
+    }
+    None => return Reconciler { ..reconciler, skipped: reconciler.skipped + 1 }
+  }
+}
+
+function on_bank(reconciler: Reconciler, line: BankLine) -> Reconciler {
+  const key = line.date + "/" + text_of_int(line.sequence)
+  if map_has<Text, Bool>(reconciler.delivered, key) {
+    return Reconciler { ..reconciler, replays: reconciler.replays + 1 }
+  }
+  var state = Reconciler { ..reconciler, bank_lines: reconciler.bank_lines + 1 }
+  state = Reconciler { ..state, delivered: map_set<Text, Bool>(state.delivered, key, true) }
+  match map_get<Text, BookRecord>(state.book, line.payment_id) {
+    None => {
+      match map_get<Text, List<BankLine>>(state.waiting, line.payment_id) {
+        None => {
+          state = Reconciler { ..state, waiting: map_set<Text, List<BankLine>>(state.waiting, line.payment_id, [line]) }
+        }
+        Some(early) => {
+          state = Reconciler {
+            ..state,
+            waiting: map_set<Text, List<BankLine>>(state.waiting, line.payment_id, list_push<BankLine>(early, line)),
+          }
+        }
+      }
+      return state
+    }
+    Some(book_record) => {
+      const paid = BookRecord { ..book_record, payments: list_push<BankLine>(book_record.payments, line) }
+      return Reconciler { ..state, book: map_set<Text, BookRecord>(state.book, line.payment_id, paid) }
+    }
+  }
+}
+
+/// Takes one input line.
+function accept(reconciler: Reconciler, text: Text) -> Reconciler {
+  const words = split_words(text_trim(text))
+  if words[0] == "book" && list_length<Text>(words) == 4 {
+    const cents = whole_number(words[3])
+    if is_date(words[2]) {
+      match cents {
+        Some(amount) => return on_book(reconciler, words[1], words[2], amount)
+        None => {}
+      }
+    }
+  } else if words[0] == "void" && list_length<Text>(words) == 2 {
+    return on_void(reconciler, words[1])
+  } else if words[0] == "bank" && list_length<Text>(words) == 5 {
+    const sequence = whole_number(words[2])
+    const cents = whole_number(words[4])
+    if is_date(words[1]) {
+      match sequence {
+        Some(number) => {
+          match cents {
+            Some(amount) => {
+              if number >= 1 {
+                return on_bank(reconciler, BankLine { date: words[1], sequence: number, payment_id: words[3], cents: amount })
+              }
+            }
+            None => {}
+          }
+        }
+        None => {}
+      }
+    }
+  }
+  return Reconciler { ..reconciler, skipped: reconciler.skipped + 1 }
+}
+
+function finish(reconciler: Reconciler) -> Result<ReconcileResult, Text> {
+  var exceptions: List<Exception> = []
+  var matched = Tally { count: 0, cents: 0 }
+  var daily = map_empty<Text, Tally>()
+  var voided = 0
+
+  for book_record in map_values<Text, BookRecord>(reconciler.book) {
+    if book_record.is_void {
+      voided = voided + 1
+      for bank in book_record.payments {
+        exceptions = list_push<Exception>(exceptions, Exception {
+          payment_id: book_record.payment_id,
+          kind: ExceptionKind.PaidButVoid,
+          bank: Some(bank),
+          book_cents: Some(book_record.cents),
+          book_date: Some(book_record.date),
+        })
+      }
+      continue
+    }
+    if list_length<BankLine>(book_record.payments) == 0 {
+      exceptions = list_push<Exception>(exceptions, Exception {
+        payment_id: book_record.payment_id,
+        kind: ExceptionKind.MissingAtBank,
+        bank: None,
+        book_cents: Some(book_record.cents),
+        book_date: Some(book_record.date),
+      })
+      continue
+    }
+    for index in list_range(0, list_length<BankLine>(book_record.payments)) {
+      const bank = book_record.payments[index]
+      if index > 0 {
+        exceptions = list_push<Exception>(exceptions, Exception {
+          payment_id: book_record.payment_id,
+          kind: ExceptionKind.DoublePayment,
+          bank: Some(bank),
+          book_cents: Some(book_record.cents),
+          book_date: Some(book_record.date),
+        })
+      } else if bank.cents != book_record.cents {
+        exceptions = list_push<Exception>(exceptions, Exception {
+          payment_id: book_record.payment_id,
+          kind: ExceptionKind.Mismatch,
+          bank: Some(bank),
+          book_cents: Some(book_record.cents),
+          book_date: Some(book_record.date),
+        })
+      } else {
+        matched = Tally { count: matched.count + 1, cents: matched.cents + bank.cents }
+        const day = map_get_or<Text, Tally>(daily, bank.date, Tally { count: 0, cents: 0 })
+        daily = map_set<Text, Tally>(daily, bank.date, Tally { count: day.count + 1, cents: day.cents + bank.cents })
+      }
+    }
+  }
+  for lines in map_values<Text, List<BankLine>>(reconciler.waiting) {
+    for bank in lines {
+      exceptions = list_push<Exception>(exceptions, Exception {
+        payment_id: bank.payment_id,
+        kind: ExceptionKind.UnknownAtBank,
+        bank: Some(bank),
+        book_cents: None,
+        book_date: None,
+      })
+    }
+  }
+
+  var totals = Totals {
+    mismatch: Tally { count: 0, cents: 0 },
+    double_payment: Tally { count: 0, cents: 0 },
+    paid_but_void: Tally { count: 0, cents: 0 },
+    missing_at_bank: Tally { count: 0, cents: 0 },
+    unknown_at_bank: Tally { count: 0, cents: 0 },
+  }
+  for exception in exceptions {
+    const bank_cents = match exception.bank {
+      Some(bank) => bank.cents
+      None => 0
+    }
+    const book_cents = match exception.book_cents {
+      Some(cents) => cents
+      None => 0
+    }
+    const tally = tally_of(totals, exception.kind)
+    var cents = tally.cents
+    if exception.kind == ExceptionKind.Mismatch {
+      cents = cents + (bank_cents - book_cents)
+    } else if exception.kind == ExceptionKind.MissingAtBank {
+      cents = cents + book_cents
+    } else {
+      cents = cents + bank_cents
+    }
+    totals = with_tally(totals, exception.kind, Tally { count: tally.count + 1, cents: cents })
+  }
+
+  // Every bank line that is not a replay must have exactly one result.
+  const classified = matched.count + totals.mismatch.count + totals.double_payment.count +
+    totals.paid_but_void.count + totals.unknown_at_bank.count
+  if classified != reconciler.bank_lines {
+    return Err(text_of_int(reconciler.bank_lines) + " bank lines were read but " + text_of_int(classified) + " have a result")
+  }
+
+  return Ok(ReconcileResult {
+    exceptions: exceptions,
+    book_records: map_size<Text, BookRecord>(reconciler.book),
+    voided: voided,
+    amended: reconciler.amended,
+    bank_lines: reconciler.bank_lines,
+    replays: reconciler.replays,
+    skipped: reconciler.skipped,
+    matched: matched,
+    totals: totals,
+    daily: daily,
+  })
+}

@@ -1,0 +1,902 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"8667f7ad922803b4","returned":{"error":"audit failed for acct02: the journal gives 1791, the ledger carries 553"}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct02"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct03"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct05"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct06"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct07"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 3700"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct02 3900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct03 4400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 2500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 7000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 8000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 2600"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 7000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct02 2400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct03 2281"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0001 acct04 1672"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0002 acct02 acct07 6392"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0003 acct08 acct06 331"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0004 acct07 acct06 460"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct07 2008"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0005 acct02 3739"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0006 acct04 acct05 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0007 acct05 acct08 1191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 850"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 1780"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0008 acct02 acct04 175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0009 acct08 7861"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct03 725"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 5527"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0010 acct02 acct08 2289"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 751"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0011 acct03 729"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0012 acct04 2380"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0007"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 2150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0013 acct02 860"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 2800"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct07 2282"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct07"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 1500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0014 acct02 acct04 629"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0008"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 453"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0015 acct05 8746"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct01 2432"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0016 acct03 acct01 93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0017 acct08 109"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0018 acct02 acct01 163"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0019 acct08 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0005"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct02 616"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0020 acct05 514"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 1717"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 128"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0021 acct05 321"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0017"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0022 acct06 872"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0023 acct08 acct02 843"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0024 acct08 95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0025 acct02 acct04 1869"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 575"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0022"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct02 1400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct02 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0026 acct05 acct08 1245"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct03"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0011"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 6855"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0020"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0027 acct05 acct08 642"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0028 acct05 acct08 197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct03 386"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct01 874"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0029 acct08 336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 300"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0004"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 425"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct05"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0030 acct03 acct05 608"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 1350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0031 acct11 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0029"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 725"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0027"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0032 acct05 acct06 1127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0019"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0021"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0033 acct01 acct06 769"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0013"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0034 acct17 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0035 acct17 acct13 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0014"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0036 acct01 acct04 1275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct09"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0037 acct11 acct05 792"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0038 acct05 acct02 103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 1000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 1750"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0039 acct05 920"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0039"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct03 234"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0040 acct11 acct08 751"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0041 acct05 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0042 acct11 acct05 76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 475"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct06"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0023"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 1000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0043 acct02 acct06 1238"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 8836"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0043"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0044 acct17 acct05 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0040"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0028"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct03 73"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct03"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 875"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0045 acct02 acct04 3764"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0046 acct17 acct11 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0047 acct13 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0048 acct09 acct01 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 1700"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0020"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0012"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 330"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0043"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct02 1791"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct02"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0049 acct05 acct13 1351"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct05"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0050 acct06 acct17 61"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0015"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 2394"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 1500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 2520"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 5753"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0051 acct04 754"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0051"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0052 acct04 4248"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 2050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0052"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 1850"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0041"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 2850"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0017"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0053 acct06 acct08 161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0054 acct01 acct09 388"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0055 acct09 131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0055"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0056 acct08 acct04 590"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0057 acct13 acct11 78"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0058 acct17 2417"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 2210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 2050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0059 acct08 acct06 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0054"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0060 acct06 acct08 437"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0061 acct09 acct04 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0062 acct09 acct08 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 753"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 529"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 1419"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0063 acct06 acct04 538"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0064 acct01 acct11 4582"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct01 1724"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0058"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0065 acct17 1323"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0066 acct04 acct01 2359"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct01 214"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 454"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0039"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0067 acct05 acct11 182"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0065"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct02 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 5767"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 1550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 2162"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0068 acct05 64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 463"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 356"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0069 acct04 acct11 397"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0070 acct06 63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 800"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0068"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0071 acct23 acct09 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0022"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 185"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct23 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 1671"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0072 acct17 acct11 749"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0073 acct17 acct13 348"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct23 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0052"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0074 acct11 1113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0075 acct13 acct09 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 63"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct01 1084"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0076 acct06 acct17 16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0077 acct04 acct05 123"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0078 acct06 acct08 45"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0079 acct01 97"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 1100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0080 acct17 acct01 255"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0081 acct01 acct11 570"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 300"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0082 acct09 acct05 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0083 acct09 acct01 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0084 acct01 acct05 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0085 acct04 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0086 acct17 acct05 713"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0087 acct06 93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 951"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0088 acct11 acct08 126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0089 acct01 161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0090 acct17 acct06 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0091 acct01 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0092 acct06 acct01 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 2131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct05"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 2050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0093 acct09 acct01 48"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 872"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0094 acct01 acct20 870"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 466"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0095 acct17 acct13 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0096 acct08 794"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0097 acct04 acct13 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 2950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0098 acct11 acct08 86"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 772"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 1400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0099 acct13 395"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0100 acct08 acct01 592"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0101 acct17 acct08 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0102 acct11 917"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0103 acct04 acct11 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 1950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 1150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 477"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0104 acct01 acct13 6326"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0105 acct04 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0106 acct09 acct01 876"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0107 acct09 632"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 2800"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 294"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0108 acct11 acct09 1515"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0080"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0109 acct04 acct08 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0110 acct04 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0111 acct09 4940"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0112 acct01 acct17 2268"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 330"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 575"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0113 acct09 acct13 836"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0089"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0114 acct11 acct10 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0115 acct11 acct17 81"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 4375"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 1450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0116 acct09 acct04 1495"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 762"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0117 acct08 acct20 457"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 241"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 1950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0118 acct09 acct01 4506"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0119 acct09 208"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0120 acct24 acct01 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0121 acct06 999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0122 acct13 acct11 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct01 8835"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0123 acct08 1647"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct20 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct07"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct10 161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0040"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 2450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0124 acct04 acct09 185"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0125 acct04 acct12 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0074"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0126 acct08 acct04 1419"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0123"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 1291"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0127 acct01 202"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0001 acct07 acct09 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0128 acct20 acct24 592"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0087"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0099"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0129 acct01 acct12 56"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0130 acct24 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0079"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0131 acct10 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0132 acct07 acct09 13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0133 acct09 acct17 595"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 1043"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 2700"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct07"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0003"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 1300"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0134 acct09 acct10 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct12 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 2300"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct01 338"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 1350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 2634"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 312"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 1100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 2750"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0135 acct17 acct10 3102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 375"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0136 acct24 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0137 acct10 acct24 1058"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0138 acct17 218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0139 acct24 acct09 1173"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 2050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0140 acct24 acct12 43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0141 acct24 244"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0138"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0142 acct24 659"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 600"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 552"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0143 acct12 acct10 591"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0144 acct13 acct12 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0145 acct06 acct07 5728"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct18 450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0146 acct12 acct20 289"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 850"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct07"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0147 acct13 acct24 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 405"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0148 acct10 256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 1363"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 86"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 2350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 2450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 2900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0149 acct13 acct06 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0150 acct12 acct09 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct18 299"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0151 acct12 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0152 acct17 169"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 1183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct10 2150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 2950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0153 acct18 acct24 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0154 acct06 acct12 1246"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0148"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 600"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 3000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct20 725"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0155 acct07 acct10 1602"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0156 acct09 acct07 64"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 850"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0157 acct08 acct07 183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0158 acct09 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0159 acct18 acct12 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 1450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 2100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 1654"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0160 acct18 acct24 166"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0161 acct12 acct17 1525"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0162 acct17 acct04 1966"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0163 acct24 906"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 525"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0163"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0162"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 375"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 2450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0164 acct20 acct07 505"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0152"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 2880"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 2336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0063"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0165 acct22 acct07 66"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0166 acct20 15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0167 acct22 acct13 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0168 acct13 acct06 900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 542"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0169 acct06 1971"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0137"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0166"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0170 acct22 acct11 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 23"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct22 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 1849"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0171 acct17 acct18 2413"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct20 325"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0172 acct22 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0157"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 52"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T1 acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0173 acct20 acct07 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct18 36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0174 acct17 1034"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0082"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0175 acct24 3386"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0093"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0176 acct08 104"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0177 acct13 1599"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0178 acct11 29"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct10 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0179 acct08 acct18 4627"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct20 2250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0180 acct10 acct18 932"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct18 7466"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0181 acct12 acct06 338"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct10 681"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0133"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0157"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 6703"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0182 acct06 acct10 187"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct18 925"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0183 acct20 2035"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct10 600"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct10 4383"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0184 acct08 440"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0185 acct09 acct20 482"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 2350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 525"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0186 acct08 acct22 24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0187 acct20 acct07 911"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0188 acct18 acct22 265"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0189 acct09 acct22 105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0184"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0169"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 1200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 2550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct22 156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct11 184"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0190 acct18 acct20 375"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 2450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0191 acct06 acct10 2497"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0192 acct22 acct20 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 1600"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct18 324"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct18 186"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 975"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0193 acct12 acct01 172"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 676"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0194 acct24 acct11 3404"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0195 acct10 5502"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0196 acct20 acct24 239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0197 acct18 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0198 acct13 acct07 271"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0027"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 2700"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0199 acct17 acct13 5140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct20 332"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0200 acct08 1401"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 495"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct20 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 374"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0201 acct22 acct17 396"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0176"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct22 308"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0202 acct22 acct10 1182"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0203 acct24 acct07 3882"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 1050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct09"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0204 acct13 acct11 2290"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 3000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0205 acct06 acct11 126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 2083"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0206 acct13 acct06 32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0177"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0207 acct12 acct07 94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0208 acct13 acct12 262"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct02 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 325"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0017"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 1800"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 475"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0209 acct22 acct10 295"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct05"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["pay acct01 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0038"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0210 acct05 acct17 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct08 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0211 acct22 1697"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0212 acct18 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 2790"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0213 acct10 4024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct06"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0214 acct22 acct09 419"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0215 acct10 acct08 2519"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct12 2328"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0216 acct20 2154"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0217 acct11 acct06 4525"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0213"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0218 acct22 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0219 acct10 acct12 3401"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0220 acct17 acct11 502"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0221 acct18 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0222 acct11 acct08 2256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct12 4754"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 1150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct08 825"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0192"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct07"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0223 acct17 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0224 acct11 acct21 683"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0225 acct22 146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0226 acct11 1188"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 433"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0212"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct09 525"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 1550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0227 acct14 acct10 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct14 3000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 365"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 550"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0228 acct22 42"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 2700"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 825"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct07 8631"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0229 acct12 acct06 4702"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0230 acct05 acct22 839"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct20 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0231 acct17 acct11 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 1650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 1650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 975"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0232 acct24 acct20 108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0233 acct05 593"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0234 acct17 167"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 914"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0235 acct12 acct05 112"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0216"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct16 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct07"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0236 acct11 acct12 156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0237 acct16 acct08 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0238 acct09 acct07 522"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0239 acct20 acct22 558"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct10 2900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0240 acct17 acct06 401"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct16 650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 300"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0241 acct11 493"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0242 acct24 acct21 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct04 1150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0241"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0243 acct21 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0244 acct11 acct05 184"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0223"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 468"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0059"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0245 acct05 342"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0246 acct11 276"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0173"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct16 664"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0149"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 12.50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 1500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 1150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0247 acct18 acct17 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 1800"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0248 acct21 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0249 acct16 acct24 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0250 acct10 acct16 4090"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0251 acct20 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct05 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 5297"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0252 acct17 55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0253 acct05 acct13 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0254 acct22 acct08 1099"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct21 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0255 acct17 147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct05"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct01"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0256 acct08 acct06 1290"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 6242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct20 475"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0257 acct06 acct08 769"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0248"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0162"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 47"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct05 1750"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0258 acct05 acct11 187"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 2250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0259 acct07 acct17 1478"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0260 acct08 6384"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0261 acct14 acct22 2091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct01 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0245"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct04"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 1350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 2500"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct12 850"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct10 53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0262 acct21 acct10 261"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0221"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0263 acct12 acct10 4535"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct09 650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct18 450"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 750"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 384"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct13 437"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0264 acct24 acct09 21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0265 acct04 acct06 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct18 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0029"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct16 377"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct06 339"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct06"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 1200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct14 1017"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct07 2200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0228"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0260"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0246"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0266 acct20 acct12 128"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0234"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0267 acct04 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct06 1031"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0268 acct20 164"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct10 8440"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["close acct10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct21 875"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct16 27"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0269 acct05 acct11 1208"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct18 344"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0270 acct06 acct04 16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct21 1150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct05"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct24 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct21 75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0271 acct24 37"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct21 545"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0272 acct24 acct06 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct22 1766"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct21 650"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct08"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0273 acct04 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct17 1800"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct20 1150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0274 acct15 acct05 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 2000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct17 505"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 1900"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct18"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0275 acct08 acct20 4445"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct24 1200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct16 1000"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0276 acct21 acct08 2085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct21 400"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0273"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance acct24"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct12 714"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["pay acct01 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0277 acct07 acct14 1075"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct07 852"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct13 350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct20 5486"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["open acct16"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0278 acct20 acct11 34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["release H0225"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["capture H0251"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct16 950"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct04 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0279 acct20 acct13 91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct16 2568"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["hold H0280 acct09 1976"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0281 acct15 acct17 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct22 2050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["withdraw acct12 603"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0282 acct17 acct09 3840"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0283 acct09 acct18 2892"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["reverse T0003"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["audit"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0284 acct21 acct08 888"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0285 acct18 acct01 1087"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0286 acct06 acct24 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0287 acct15 acct07 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0288 acct08 acct09 4334"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["transfer T0289 acct05 acct18 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["deposit acct11 650"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}

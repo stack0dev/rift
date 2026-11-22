@@ -1,0 +1,146 @@
+module report
+// Text for the box office staff.
+
+import venue
+import boxoffice
+
+/// The box office after a call of run_requests, and the lines it returns.
+type RequestsOutcome = record {
+  office: boxoffice.BoxOffice
+  lines: List<Text>
+}
+
+/// One line per row: the row letter, then one character per seat ("#" taken,
+/// "." free), with a space where an aisle is. Premium rows end with " *".
+function seat_map(office: boxoffice.BoxOffice) -> Text {
+  const hall = office.venue
+  var lines: List<Text> = []
+  for row in list_range(0, hall.rows) {
+    var line = text_of_codes([65 + row]) + " "
+    for pos in list_range(1, hall.seats_per_row + 1) {
+      const seat = row * hall.seats_per_row + pos
+      line = line + (if boxoffice.is_free(office, seat) { "." } else { "#" })
+      if list_contains<I64>(hall.aisles_after, pos) && pos < hall.seats_per_row {
+        line = line + " "
+      }
+    }
+    if venue.is_premium(hall, row * hall.seats_per_row + 1) {
+      line = line + " *"
+    }
+    lines = list_push<Text>(lines, line)
+  }
+  return text_join(lines, "\n")
+}
+
+function seat_list(hall: venue.Venue, seats: List<I64>) -> Text {
+  return text_join(list_map<I64, Text>(seats, fn(seat: I64) -> Text { return venue.seat_label(hall, seat) }), " ")
+}
+
+/// One line per booking, in the order they were accepted.
+function manifest(office: boxoffice.BoxOffice, prices: venue.Prices) -> Text {
+  var lines: List<Text> = []
+  for booking in boxoffice.all_bookings(office) {
+    const total = list_fold<I64, I64>(booking.seats, 0, fn(sum: I64, seat: I64) -> I64 { return sum + venue.price_of(office.venue, seat, prices) })
+    lines = list_push<Text>(lines, booking.id + " " + booking.customer + ": " + seat_list(office.venue, booking.seats) + " (" + text_of_int(total) + ")")
+  }
+  return text_join(lines, "\n")
+}
+
+function revenue(office: boxoffice.BoxOffice, prices: venue.Prices) -> I64 {
+  return list_fold<I64, I64>(boxoffice.taken_seats(office), 0, fn(sum: I64, seat: I64) -> I64 { return sum + venue.price_of(office.venue, seat, prices) })
+}
+
+/// Who sits where in one row: "B: B1 ana, B2 ana, B5 ben".
+function row_listing(office: boxoffice.BoxOffice, row_letter: Text) -> Text {
+  var entries: List<Text> = []
+  for seat in boxoffice.taken_seats(office) {
+    const label = venue.seat_label(office.venue, seat)
+    if text_starts_with(label, row_letter) {
+      const customer = match boxoffice.booking_for(office, seat) {
+        Some(booking) => booking.customer
+        None => "?"
+      }
+      entries = list_push<Text>(entries, label + " " + customer)
+    }
+  }
+  return row_letter + ": " + text_join(entries, ", ")
+}
+
+function describe_result(hall: venue.Venue, result: boxoffice.BookResult) -> Text {
+  match result {
+    boxoffice.BookResult.Booked(booking) => return booking.id + " " + seat_list(hall, booking.seats)
+    boxoffice.BookResult.Refused(reason, refused_seat) => {
+      const seat = match refused_seat {
+        Some(number) => " " + venue.seat_label(hall, number)
+        None => ""
+      }
+      return "refused: " + boxoffice.reason_text(reason) + seat
+    }
+  }
+}
+
+/// Reads booking requests, one per line: "customer: B1 B2 B3" books those seats,
+/// and "customer: 3 together" books the best block of 3. Returns one line of
+/// text per request. A seat label that cannot be read refuses the request.
+function run_requests(office: boxoffice.BoxOffice, text: Text) -> RequestsOutcome {
+  var current = office
+  var out: List<Text> = []
+  for raw in text_split(text, "\n") {
+    const line = text_trim(raw)
+    if line == "" {
+      continue
+    }
+    const parts = match text_find(line, ":") {
+      Some(colon) => [text_slice(line, 0, colon), text_slice(line, colon + 1, text_length(line))]
+      None => [text_slice(line, 0, text_length(line) - 1), line]
+    }
+    const customer = text_trim(parts[0])
+    const words = split_at_spaces(text_trim(parts[1]))
+    if list_length<Text>(words) == 2 && words[1] == "together" && words[0] != "" && list_all<I64>(text_codes(words[0]), fn(code: I64) -> Bool { return code >= 48 && code <= 57 }) {
+      const size = match int_of_text(words[0]) {
+        Some(number) => number
+        None => venue.seat_count(current.venue) + 1
+      }
+      const booked = boxoffice.book_block(current, customer, size)
+      current = booked.office
+      out = list_push<Text>(out, customer + ": " + describe_result(current.venue, booked.result))
+      continue
+    }
+    var seats: List<I64> = []
+    var readable = true
+    for word in words {
+      match venue.parse_seat_label(current.venue, word) {
+        Ok(seat) => seats = list_push<I64>(seats, seat)
+        Err(_) => {
+          readable = false
+          break
+        }
+      }
+    }
+    if !readable {
+      out = list_push<Text>(out, customer + ": refused: invalid_seat")
+      continue
+    }
+    const booked = boxoffice.book(current, customer, seats)
+    current = booked.office
+    out = list_push<Text>(out, customer + ": " + describe_result(current.venue, booked.result))
+  }
+  return RequestsOutcome { office: current, lines: out }
+}
+
+/// The parts of a text between its runs of white space.
+function split_at_spaces(text: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for character in text_chars(text) {
+    if text_trim(character) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + character
+    }
+  }
+  return list_push<Text>(words, word)
+}

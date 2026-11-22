@@ -1,0 +1,230 @@
+module oracle
+import allocation
+import stock
+
+function today() -> Text {
+  return "2024-06-01"
+}
+
+function scenario(name: Text, stock_text: Text, orders_text: Text) -> Result<Unit, stock.StockError>
+effects { io }
+{
+  print("== " + name)
+  const lots = stock.parse_stock(stock_text)?
+  const orders = stock.parse_orders(orders_text)?
+  const lots_before = stock.parse_stock(stock_text)?
+  const orders_before = stock.parse_orders(orders_text)?
+  const result = allocation.allocate(lots, orders, today())
+  print(allocation.render_result(result))
+  if lots != lots_before || orders != orders_before {
+    print("(input changed)")
+  }
+  const totals = stock.available_by_sku(result.remaining)
+  const left = text_join(list_map<Text, Text>(map_keys<Text, I64>(totals), fn(sku: Text) -> Text {
+    return sku + "=" + text_of_int(map_get_or<Text, I64>(totals, sku, 0))
+  }), " ")
+  print("left: " + left)
+  return Ok(())
+}
+
+function dairy() -> Text {
+  return "\n" +
+    "lot L1 milk north 10 2024-06-10\n" +
+    "lot L2 milk north 10 2024-06-05\n" +
+    "lot L3 milk south 20 2024-06-20\n" +
+    "lot L4 salt north 50 -\n" +
+    "lot L5 salt south 5 2024-09-01\n" +
+    "lot L6 salt south 8 -\n" +
+    "lot L7 salt north 4 2024-07-01\n"
+}
+
+function lot_ids(lots: List<stock.Lot>) -> Text {
+  return text_join(list_map<stock.Lot, Text>(lots, fn(lot: stock.Lot) -> Text { return lot.lot_id }), " ")
+}
+
+function items_json(items: List<stock.OrderItem>) -> Text {
+  return json_text(Json.Array(list_map<stock.OrderItem, Json>(items, fn(item: stock.OrderItem) -> Json {
+    return Json.Object(map_set<Text, Json>(map_set<Text, Json>(map_empty<Text, Json>(), "sku", Json.Text(item.sku)), "quantity", Json.Int(item.quantity)))
+  })))
+}
+
+function refusal<T>(index: I64, result: Result<T, stock.StockError>) -> Text {
+  match result {
+    Ok(_) => return text_of_int(index) + ": accepted"
+    Err(_) => return text_of_int(index) + ": refused"
+  }
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match cases() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function cases() -> Result<Unit, stock.StockError>
+effects { io }
+{
+  scenario("duplicate lines", dairy(), "\n" +
+    "order B priority 1 partial\n" +
+    "item milk 12\n" +
+    "item milk 3\n")?
+
+  scenario("duplicate lines, not partial, exactly all", dairy(), "\n" +
+    "order B priority 1\n" +
+    "item milk 30\n" +
+    "item salt 1\n" +
+    "item milk 10\n")?
+
+  scenario("duplicate lines, not partial, one too many", dairy(), "\n" +
+    "order B priority 1\n" +
+    "item milk 30\n" +
+    "item salt 1\n" +
+    "item milk 11\n" +
+    "order C priority 2\n" +
+    "item milk 1\n")?
+
+  scenario("dated lots before undated", dairy(), "\n" +
+    "order A priority 1\n" +
+    "item salt 6\n" +
+    "order B priority 1\n" +
+    "item salt 4\n" +
+    "order C priority 1\n" +
+    "item salt 55\n")?
+
+  scenario("preferred warehouse", dairy(), "\n" +
+    "order A priority 1 prefer south\n" +
+    "item milk 25\n" +
+    "item salt 14\n" +
+    "order B priority 1 prefer north\n" +
+    "item salt 5\n" +
+    "order C priority 1 prefer west\n" +
+    "item milk 3\n")?
+
+  scenario("rejected order leaves the stock alone", "\n" +
+    "lot A1 apple east 10 2024-06-30\n" +
+    "lot A2 apple east 10 2024-07-30\n" +
+    "lot B1 bread east 3 2024-06-03\n" +
+    "lot C1 corn east 7 -\n", "\n" +
+    "order BIG priority 1\n" +
+    "item apple 15\n" +
+    "item bread 5\n" +
+    "item corn 7\n" +
+    "order S1 priority 2\n" +
+    "item apple 20\n" +
+    "order S2 priority 2\n" +
+    "item corn 7\n" +
+    "item bread 3\n")?
+
+  scenario("rejected on the first sku and on the last sku", "\n" +
+    "lot A1 apple east 4 -\n" +
+    "lot B1 bread east 4 -\n" +
+    "lot C1 corn east 4 -\n", "\n" +
+    "order FIRST priority 1\n" +
+    "item apple 5\n" +
+    "item bread 1\n" +
+    "item corn 1\n" +
+    "order LAST priority 2\n" +
+    "item apple 1\n" +
+    "item bread 1\n" +
+    "item corn 5\n" +
+    "order MID priority 3\n" +
+    "item apple 4\n" +
+    "item bread 5\n" +
+    "item corn 4\n" +
+    "order OK priority 4\n" +
+    "item corn 4\n" +
+    "item bread 4\n" +
+    "item apple 4\n" +
+    "order LATE priority 5 partial\n" +
+    "item apple 1\n")?
+
+  scenario("partial orders", "\n" +
+    "lot A1 apple east 4 -\n" +
+    "lot B1 bread east 2 -\n", "\n" +
+    "order P1 priority 3 partial\n" +
+    "item apple 3\n" +
+    "item bread 5\n" +
+    "item corn 2\n" +
+    "order P2 priority 3 partial\n" +
+    "item bread 1\n" +
+    "item corn 1\n" +
+    "order P3 priority 3 partial\n" +
+    "item apple 1\n" +
+    "order P4 priority 3 partial\n" +
+    "item apple 1\n" +
+    "item bread 1\n")?
+
+  scenario("priority and placing order", "\n" +
+    "lot A1 apple east 5 -\n", "\n" +
+    "order LOW priority 9\n" +
+    "item apple 3\n" +
+    "order MID-1 priority 5\n" +
+    "item apple 2\n" +
+    "order HIGH priority 1\n" +
+    "item apple 2\n" +
+    "order MID-2 priority 5\n" +
+    "item apple 2\n")?
+
+  scenario("expiry on and around today", "\n" +
+    "lot E1 eggs east 5 2024-05-31\n" +
+    "lot E2 eggs east 5 2024-06-01\n" +
+    "lot E3 eggs east 5 2024-06-02\n" +
+    "lot E4 eggs east 5 -\n" +
+    "lot E5 eggs west 5 2024-06-02\n", "\n" +
+    "order A priority 1 partial\n" +
+    "item eggs 12\n" +
+    "order B priority 2 partial\n" +
+    "item eggs 12\n")?
+
+  scenario("expiry order with ties and gaps", "\n" +
+    "lot T1 tea east 2 2025-01-01\n" +
+    "lot T2 tea east 2 -\n" +
+    "lot T3 tea west 2 2024-12-31\n" +
+    "lot T4 tea west 2 2025-01-01\n" +
+    "lot T5 tea east 0 2024-06-15\n" +
+    "lot T6 tea east 2 -\n" +
+    "lot T7 tea west 2 2024-10-10\n" +
+    "lot T8 tea east 2 2024-10-09\n", "\n" +
+    "order A priority 1\n" +
+    "item tea 3\n" +
+    "order B priority 1 prefer west\n" +
+    "item tea 5\n" +
+    "order C priority 1 partial\n" +
+    "item tea 9\n")?
+
+  scenario("no orders", dairy(), "")?
+  scenario("no stock", "", "\n" +
+    "order A priority 1\n" +
+    "item milk 1\n" +
+    "order B priority 1 partial\n" +
+    "item milk 1\n")?
+
+  print("== parts")
+  const orders = stock.parse_orders("\n" +
+    "order X priority 2\n" +
+    "item pear 2\n" +
+    "item apple 1\n" +
+    "item pear 5\n" +
+    "item fig 1\n" +
+    "item apple 1\n" +
+    "order Y priority 1\n" +
+    "item kiwi 1\n")?
+  print(items_json(allocation.combine_items(orders[0])))
+  print(text_join(list_map<stock.Order, Text>(allocation.handling_order(orders), fn(order: stock.Order) -> Text { return order.order_id }), " "))
+  print(lot_ids(allocation.usable_lots(stock.parse_stock(dairy())?, "salt", today(), None)))
+  print(lot_ids(allocation.usable_lots(stock.parse_stock(dairy())?, "salt", "2024-07-01", Some("south"))))
+  print(lot_ids(allocation.usable_lots(stock.parse_stock(dairy())?, "milk", "2024-06-09", Some("south"))))
+
+  print("== invalid")
+  print(refusal<List<stock.Lot>>(1, stock.parse_stock("lot L1 milk north ten -")))
+  print(refusal<List<stock.Lot>>(2, stock.parse_stock("lot L1 milk north 1 -\nlot L1 milk north 1 -")))
+  print(refusal<List<stock.Lot>>(3, stock.parse_stock("lot L1 milk north 1 tomorrow")))
+  print(refusal<List<stock.Order>>(4, stock.parse_orders("item milk 1")))
+  print(refusal<List<stock.Order>>(5, stock.parse_orders("order A priority 1\nitem milk 0")))
+  print(refusal<List<stock.Order>>(6, stock.parse_orders("order A priority 1 rush")))
+  print(refusal<List<stock.Order>>(7, stock.parse_orders("order A priority 1\norder A priority 2")))
+  return Ok(())
+}

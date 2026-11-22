@@ -1,0 +1,43 @@
+module main
+import expenses
+import importer
+import report
+import money
+
+/// Run: rift run . --entry main.main
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match sample() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function sample() -> Result<Unit, money.MoneyError>
+effects { io }
+{
+  const imported = importer.parse_expenses("\n" +
+    "# March\n" +
+    "E1,ana,travel,120.50 EUR,2024-03-01,Y\n" +
+    "E2,ana,meals,18.20 EUR,2024-03-01,Y\n" +
+    "E3,ben,meals,64.00 EUR,2024-03-02,Y\n" +
+    "E4,ben,software,49.99 USD,2024-03-02,N\n" +
+    "E5,ana,meals,18.20 EUR,2024-03-01,Y\n" +
+    "E6,cho,travel,abc EUR,2024-03-03,Y\n")
+  const limits = importer.parse_limits("meals,50.00 EUR\ntravel,500 EUR")?
+
+  print(report.render_report(imported.expenses, limits))
+  for rejection in imported.rejected {
+    print("line " + text_of_int(rejection.line_number) + " rejected: " + importer.reason_text(rejection.reason))
+  }
+
+  const dinner = expenses.Expense {
+    id: "E9", employee: "ana", category: "meals", amount: money.Money { cents: 10000, currency: "EUR" },
+    date: "2024-03-05", reimbursable: true,
+  }
+  for share in expenses.split_expense(dinner, ["ana", "ben", "cho"])? {
+    print(share.id + " " + share.employee + " " + money.format_money(share.amount))
+  }
+  return Ok(())
+}

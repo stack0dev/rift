@@ -1,0 +1,205 @@
+module boxoffice
+// Bookings for one event in a venue.
+//
+// Rules
+//
+// 1. A booking is for one customer and one or more seats. It is refused as a
+//    whole when a seat does not exist ("invalid_seat"), when the same seat is
+//    listed twice ("duplicate_seat"), or when a seat already belongs to a
+//    booking ("taken"), checked in that order. A refused booking changes nothing.
+// 2. The seats of a booking are kept in seat order (front row first, and from
+//    the first position in a row), whatever order they were asked for in.
+// 3. Booking ids are "K1", "K2", and so on, in the order bookings are accepted.
+// 4. find_block looks for `size` free seats next to each other in one row, with
+//    no aisle between them. It returns the block nearest the front, and in that
+//    row the one that starts at the lowest position, or None.
+// 5. A free seat is "stranded" when it has no free seat next to it and at least
+//    one seat next to it. Stranded seats are hard to sell.
+
+import venue
+
+type Booking = record {
+  id: Text
+  customer: Text
+  seats: List<I64>
+}
+
+type RefusalReason = union {
+  InvalidSeat
+  DuplicateSeat
+  Taken
+  Empty
+}
+
+function reason_text(reason: RefusalReason) -> Text {
+  return match reason {
+    RefusalReason.InvalidSeat => "invalid_seat"
+    RefusalReason.DuplicateSeat => "duplicate_seat"
+    RefusalReason.Taken => "taken"
+    RefusalReason.Empty => "empty"
+  }
+}
+
+type BookResult = union {
+  Booked(Booking)
+  Refused(RefusalReason, Option<I64>)
+}
+
+type BoxOffice = record {
+  venue: venue.Venue
+  bookings: Map<Text, Booking>
+  // The booking that holds each taken seat.
+  taken_by: Map<I64, Text>
+  next_id: I64
+}
+
+/// The box office after a call of book or book_block, and the result of the call.
+type BookOutcome = record {
+  office: BoxOffice
+  result: BookResult
+}
+
+/// The box office after a call of cancel or release_seat, and the result of the call.
+type ChangeOutcome = record {
+  office: BoxOffice
+  done: Bool
+}
+
+function new_office(venue: venue.Venue) -> BoxOffice {
+  return BoxOffice { venue: venue, bookings: map_empty<Text, Booking>(), taken_by: map_empty<I64, Text>(), next_id: 1 }
+}
+
+function is_free(office: BoxOffice, seat: I64) -> Bool {
+  return venue.is_valid_seat(office.venue, seat) && !map_has<I64, Text>(office.taken_by, seat)
+}
+
+function book(office: BoxOffice, customer: Text, seats: List<I64>) -> BookOutcome {
+  if list_length<I64>(seats) == 0 {
+    return BookOutcome { office: office, result: BookResult.Refused(RefusalReason.Empty, None) }
+  }
+  for seat in seats {
+    if !venue.is_valid_seat(office.venue, seat) {
+      return BookOutcome { office: office, result: BookResult.Refused(RefusalReason.InvalidSeat, Some(seat)) }
+    }
+  }
+  var seen = map_empty<I64, Bool>()
+  for seat in seats {
+    if map_has<I64, Bool>(seen, seat) {
+      return BookOutcome { office: office, result: BookResult.Refused(RefusalReason.DuplicateSeat, Some(seat)) }
+    }
+    seen = map_set<I64, Bool>(seen, seat, true)
+  }
+  for seat in seats {
+    if map_has<I64, Text>(office.taken_by, seat) {
+      return BookOutcome { office: office, result: BookResult.Refused(RefusalReason.Taken, Some(seat)) }
+    }
+  }
+  const booking = Booking { id: "K" + text_of_int(office.next_id), customer: customer, seats: list_sort_by<I64>(seats, fn(a: I64, b: I64) -> Bool { return a < b }) }
+  var taken_by = office.taken_by
+  for seat in booking.seats {
+    taken_by = map_set<I64, Text>(taken_by, seat, booking.id)
+  }
+  const changed = BoxOffice { ..office, bookings: map_set<Text, Booking>(office.bookings, booking.id, booking), taken_by: taken_by, next_id: office.next_id + 1 }
+  return BookOutcome { office: changed, result: BookResult.Booked(booking) }
+}
+
+function cancel(office: BoxOffice, booking_id: Text) -> ChangeOutcome {
+  match map_get<Text, Booking>(office.bookings, booking_id) {
+    Some(booking) => {
+      var taken_by = office.taken_by
+      for seat in booking.seats {
+        taken_by = map_remove<I64, Text>(taken_by, seat)
+      }
+      const changed = BoxOffice { ..office, bookings: map_remove<Text, Booking>(office.bookings, booking_id), taken_by: taken_by }
+      return ChangeOutcome { office: changed, done: true }
+    }
+    None => return ChangeOutcome { office: office, done: false }
+  }
+}
+
+/// Gives up one seat of a booking. A booking that loses its last seat is
+/// cancelled. Returns false when the booking does not hold the seat.
+function release_seat(office: BoxOffice, booking_id: Text, seat: I64) -> ChangeOutcome {
+  match map_get<Text, Booking>(office.bookings, booking_id) {
+    Some(booking) => {
+      if !list_contains<I64>(booking.seats, seat) {
+        return ChangeOutcome { office: office, done: false }
+      }
+      const seats = list_filter<I64>(booking.seats, fn(held: I64) -> Bool { return held != seat })
+      var bookings = map_set<Text, Booking>(office.bookings, booking_id, Booking { ..booking, seats: seats })
+      if list_length<I64>(seats) == 0 {
+        bookings = map_remove<Text, Booking>(bookings, booking_id)
+      }
+      const changed = BoxOffice { ..office, bookings: bookings, taken_by: map_remove<I64, Text>(office.taken_by, seat) }
+      return ChangeOutcome { office: changed, done: true }
+    }
+    None => return ChangeOutcome { office: office, done: false }
+  }
+}
+
+function booking_for(office: BoxOffice, seat: I64) -> Option<Booking> {
+  const id = map_get<I64, Text>(office.taken_by, seat)?
+  return map_get<Text, Booking>(office.bookings, id)
+}
+
+/// Every booking, in the order they were accepted.
+function all_bookings(office: BoxOffice) -> List<Booking> {
+  return map_values<Text, Booking>(office.bookings)
+}
+
+function taken_seats(office: BoxOffice) -> List<I64> {
+  return list_sort_by<I64>(map_keys<I64, Text>(office.taken_by), fn(a: I64, b: I64) -> Bool { return a < b })
+}
+
+function free_seats(office: BoxOffice) -> List<I64> {
+  return list_filter<I64>(venue.all_seats(office.venue), fn(seat: I64) -> Bool { return is_free(office, seat) })
+}
+
+function find_block(office: BoxOffice, size: I64) -> Option<List<I64>> {
+  if size < 1 {
+    return None
+  }
+  for start in venue.all_seats(office.venue) {
+    var block: List<I64> = []
+    var seat = Some(start)
+    while list_length<I64>(block) < size {
+      match seat {
+        Some(current) => {
+          if !is_free(office, current) {
+            break
+          }
+          block = list_push<I64>(block, current)
+          seat = venue.neighbour(office.venue, current, 1)
+        }
+        None => break
+      }
+    }
+    if list_length<I64>(block) == size {
+      return Some(block)
+    }
+  }
+  return None
+}
+
+/// Books the block that find_block returns, or refuses with "taken" when there
+/// is none.
+function book_block(office: BoxOffice, customer: Text, size: I64) -> BookOutcome {
+  match find_block(office, size) {
+    Some(block) => return book(office, customer, block)
+    None => {
+      const reason = if size < 1 { RefusalReason.Empty } else { RefusalReason.Taken }
+      return BookOutcome { office: office, result: BookResult.Refused(reason, None) }
+    }
+  }
+}
+
+function stranded_seats(office: BoxOffice) -> List<I64> {
+  return list_filter<I64>(free_seats(office), fn(seat: I64) -> Bool {
+    const left = venue.neighbour(office.venue, seat, -1)
+    const right = venue.neighbour(office.venue, seat, 1)
+    if left == None && right == None {
+      return false
+    }
+    return (match left { Some(seat_left) => !is_free(office, seat_left), None => true }) && (match right { Some(seat_right) => !is_free(office, seat_right), None => true })
+  })
+}

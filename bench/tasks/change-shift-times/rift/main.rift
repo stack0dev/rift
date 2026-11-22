@@ -1,0 +1,33 @@
+module main
+import roster
+import shifts
+
+/// Run: rift run . --entry main.main
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  match sample() {
+    Ok(_) => return Ok(())
+    Err(error) => return Err(error.message)
+  }
+}
+
+function sample() -> Result<Unit, shifts.ShiftError>
+effects { io }
+{
+  const all = shifts.parse_shifts("\n" +
+    "S1 ana mon 09:00-17:30 cashier\n" +
+    "S2 ben mon 12:00-20:00 stock\n" +
+    "S3 cho mon 09:00-13:00 cashier\n" +
+    "S4 ana tue 08:00-12:00 cashier\n" +
+    "S5 ana tue 11:30-15:00 stock\n" +
+    "S6 ben tue 16:00-21:00 cashier\n")?
+
+  print(roster.render_roster(all, "08:00", "21:00"))
+  print("on duty mon 12:30: " + text_join(roster.on_duty_at(all, "mon", "12:30"), " "))
+  print("conflicts: " + text_join(list_map<shifts.Conflict, Text>(shifts.find_conflicts(all), fn(pair: shifts.Conflict) -> Text { return pair.first + "/" + pair.second }), " "))
+  print("shared starts: " + text_join(list_map<roster.SharedStart, Text>(roster.shared_starts(all), fn(shared: roster.SharedStart) -> Text { return shared.key + " " + text_join(shared.ids, ",") }), "; "))
+  print("evening minutes S2: " + text_of_int(shifts.evening_minutes(all[1], "18:00")))
+  print(roster.export_shifts(all))
+  return Ok(())
+}

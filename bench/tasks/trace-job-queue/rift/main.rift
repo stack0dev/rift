@@ -1,0 +1,177 @@
+module main
+// Replays queue commands from standard input, one per line:
+//
+//   enqueue <job> <priority>
+//   lease <worker>
+//   ack <worker> <job>
+//   fail <worker> <job>
+//   tick <ms>
+//   cancel <job>
+//   retry <job>
+//   drain <worker>
+//   stats
+//
+// Output, with the number of the input line first:
+//
+//   <line>: refused <reason>                 a command the queue refuses
+//   <line>: refused bad_command              a line that is not a command
+//   <line>: lease <worker> <job> <attempt>   a lease that was given
+//   <line>: lease <worker> none              nothing was waiting
+//   <line>: expired <job> <worker>           a lease timed out at this tick
+//   <line>: dead <job>                       the job is dead (after fail or expired)
+//   <line>: released <job>                   after drain
+//   <line>: stats waiting <n> delayed <n> leased <n> done <n> dead <n> cancelled <n>
+//
+// `stats` checks the queue's invariants before it prints. After the last line
+// the program checks them once more and prints
+//
+//   end: stats ...
+//   dead: <ids of dead jobs in alphabetical order, or "none">
+//
+// Run: rift run . --replay failing.trace
+import queue
+
+function whole_number(text: Text) -> Option<I64> {
+  if text == "" {
+    return None
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return None
+    }
+  }
+  return int_of_text(text)
+}
+
+function stats_text(jobs: queue.JobQueue) -> Result<Text, queue.InvariantError> {
+  queue.check_invariants(jobs)?
+  const c = queue.counts(jobs)
+  return Ok("stats waiting " + text_of_int(c.waiting) + " delayed " + text_of_int(c.delayed) + " leased " + text_of_int(c.leased) +
+    " done " + text_of_int(c.done) + " dead " + text_of_int(c.dead) + " cancelled " + text_of_int(c.cancelled))
+}
+
+function run(lines: List<Text>) -> Result<List<Text>, queue.InvariantError> {
+  var jobs = queue.new_queue()
+  var out: List<Text> = []
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    if line == "" {
+      continue
+    }
+    const n = i + 1
+    const words = list_filter<Text>(text_split(line, " "), fn(word: Text) -> Bool { return word != "" })
+    const count = list_length<Text>(words)
+    const command = words[0]
+    const a = if count > 1 { words[1] } else { "" }
+    const b = if count > 2 { words[2] } else { "" }
+    const refused = fn(reason: Text) -> Text {
+      return text_of_int(n) + ": refused " + reason
+    }
+
+    if command == "enqueue" && count == 3 {
+      const priority = match whole_number(b) {
+        Some(value) => value
+        None => 10
+      }
+      if priority > 9 {
+        out = list_push<Text>(out, refused("bad_command"))
+        continue
+      }
+      match queue.enqueue(jobs, a, priority) {
+        Ok(next) => jobs = next
+        Err(reason) => out = list_push<Text>(out, refused(queue.reason_text(reason)))
+      }
+    } else if command == "lease" && count == 2 {
+      match queue.lease(jobs, a) {
+        Err(reason) => out = list_push<Text>(out, refused(queue.reason_text(reason)))
+        Ok(result) => {
+          jobs = result.queue
+          match result.job {
+            None => out = list_push<Text>(out, text_of_int(n) + ": lease " + a + " none")
+            Some(job) => out = list_push<Text>(out, text_of_int(n) + ": lease " + a + " " + job.id + " " + text_of_int(result.attempt))
+          }
+        }
+      }
+    } else if command == "ack" && count == 3 {
+      match queue.ack(jobs, a, b) {
+        Ok(next) => jobs = next
+        Err(reason) => out = list_push<Text>(out, refused(queue.reason_text(reason)))
+      }
+    } else if command == "fail" && count == 3 {
+      match queue.fail(jobs, a, b) {
+        Err(reason) => out = list_push<Text>(out, refused(queue.reason_text(reason)))
+        Ok(result) => {
+          jobs = result.queue
+          if result.dead {
+            out = list_push<Text>(out, text_of_int(n) + ": dead " + b)
+          }
+        }
+      }
+    } else if command == "tick" && count == 2 {
+      const ms = match whole_number(a) {
+        Some(value) => value
+        None => 0
+      }
+      if ms < 1 {
+        out = list_push<Text>(out, refused("bad_command"))
+        continue
+      }
+      const result = queue.tick(jobs, ms)
+      jobs = result.queue
+      for expired in result.expired {
+        out = list_push<Text>(out, text_of_int(n) + ": expired " + expired.job + " " + expired.worker)
+        if expired.dead {
+          out = list_push<Text>(out, text_of_int(n) + ": dead " + expired.job)
+        }
+      }
+    } else if command == "cancel" && count == 2 {
+      match queue.cancel(jobs, a) {
+        Ok(next) => jobs = next
+        Err(reason) => out = list_push<Text>(out, refused(queue.reason_text(reason)))
+      }
+    } else if command == "retry" && count == 2 {
+      match queue.retry(jobs, a) {
+        Ok(next) => jobs = next
+        Err(reason) => out = list_push<Text>(out, refused(queue.reason_text(reason)))
+      }
+    } else if command == "drain" && count == 2 {
+      match queue.drain(jobs, a) {
+        Err(reason) => out = list_push<Text>(out, refused(queue.reason_text(reason)))
+        Ok(result) => {
+          jobs = result.queue
+          out = list_push<Text>(out, text_of_int(n) + ": released " + result.job)
+        }
+      }
+    } else if command == "stats" && count == 1 {
+      out = list_push<Text>(out, text_of_int(n) + ": " + stats_text(jobs)?)
+    } else {
+      out = list_push<Text>(out, refused("bad_command"))
+    }
+  }
+
+  out = list_push<Text>(out, "end: " + stats_text(jobs)?)
+  const dead = queue.dead_jobs(jobs)
+  out = list_push<Text>(out, "dead: " + (if list_length<Text>(dead) == 0 { "none" } else { text_join(dead, " ") }))
+  return Ok(out)
+}
+
+function main() -> Result<Unit, Text>
+effects { io }
+{
+  var lines: List<Text> = []
+  var done = false
+  while !done {
+    match read_line() {
+      Some(line) => lines = list_push<Text>(lines, line)
+      None => done = true
+    }
+  }
+  match run(lines) {
+    Ok(out) => {
+      print(text_join(out, "\n"))
+      return Ok(())
+    }
+    Err(error) => return Err(error.message)
+  }
+}

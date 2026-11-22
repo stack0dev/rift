@@ -1,0 +1,255 @@
+module syntax
+// The syntax of the calculator language: tokens, the expression tree, and the
+// parser.
+//
+//   expression  :=  term (("+" | "-") term)*
+//   term        :=  factor (("*" | "/" | "%") factor)*
+//   factor      :=  "-" factor | primary
+//   primary     :=  number | name | name "(" [expression ("," expression)*] ")" | "(" expression ")"
+//
+// A number is a run of digits. A name starts with a letter and continues with
+// letters, digits and "_".
+
+type Expr = union {
+  Number(I64)
+  Name(Text)
+  Negate(Expr)
+  Binary(Text, Expr, Expr)
+  Call(Text, List<Expr>)
+}
+
+type Statement = union {
+  Let(Text, Expr)
+  Fn(Text, List<Text>, Expr)
+  Print(Expr)
+  Unset(Text)
+}
+
+type SyntaxError = record {
+  message: Text
+}
+
+type Token = union {
+  Number(I64)
+  Name(Text)
+  Symbol(Text)
+}
+
+function symbols() -> Text {
+  return "+-*/%(),="
+}
+
+function is_letter(ch: Text) -> Bool {
+  return (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z")
+}
+
+function is_name_character(ch: Text) -> Bool {
+  return is_letter(ch) || (ch >= "0" && ch <= "9") || ch == "_"
+}
+
+function tokenize(text: Text) -> Result<List<Token>, SyntaxError> {
+  const chars = text_chars(text)
+  var tokens: List<Token> = []
+  var i = 0
+  while i < list_length<Text>(chars) {
+    const ch = chars[i]
+    if ch == " " || ch == "\t" {
+      i = i + 1
+    } else if ch >= "0" && ch <= "9" {
+      var j = i
+      while j < list_length<Text>(chars) && chars[j] >= "0" && chars[j] <= "9" {
+        j = j + 1
+      }
+      match int_of_text(text_slice(text, i, j)) {
+        Some(value) => {
+          tokens = list_push<Token>(tokens, Token.Number(value))
+        }
+        None => {
+          return Err(SyntaxError { message: "number too large" })
+        }
+      }
+      i = j
+    } else if is_letter(ch) {
+      var j = i
+      while j < list_length<Text>(chars) && is_name_character(chars[j]) {
+        j = j + 1
+      }
+      tokens = list_push<Token>(tokens, Token.Name(text_slice(text, i, j)))
+      i = j
+    } else if text_contains(symbols(), ch) {
+      tokens = list_push<Token>(tokens, Token.Symbol(ch))
+      i = i + 1
+    } else {
+      return Err(SyntaxError { message: "unexpected character \"" + ch + "\"" })
+    }
+  }
+  return Ok(tokens)
+}
+
+type Parser = record {
+  tokens: List<Token>
+  position: I64
+}
+
+type Parsed<T> = record {
+  parser: Parser
+  value: T
+}
+
+function peek(parser: Parser) -> Option<Token> {
+  if parser.position < list_length<Token>(parser.tokens) {
+    return Some(parser.tokens[parser.position])
+  }
+  return None
+}
+
+function is_symbol(parser: Parser, text: Text) -> Bool {
+  match peek(parser) {
+    Some(Token.Symbol(symbol)) => return symbol == text
+    _ => return false
+  }
+}
+
+function take_symbol(parser: Parser, text: Text) -> Result<Parser, SyntaxError> {
+  if !is_symbol(parser, text) {
+    return Err(SyntaxError { message: "expected \"" + text + "\"" })
+  }
+  return Ok(Parser { ..parser, position: parser.position + 1 })
+}
+
+function take_name(parser: Parser) -> Result<Parsed<Text>, SyntaxError> {
+  match peek(parser) {
+    Some(Token.Name(name)) => {
+      return Ok(Parsed<Text> { parser: Parser { ..parser, position: parser.position + 1 }, value: name })
+    }
+    _ => {
+      return Err(SyntaxError { message: "expected a name" })
+    }
+  }
+}
+
+function at_end(parser: Parser) -> Bool {
+  return parser.position >= list_length<Token>(parser.tokens)
+}
+
+function expression(parser: Parser) -> Result<Parsed<Expr>, SyntaxError> {
+  const first = term(parser)?
+  var current = first.parser
+  var left = first.value
+  while is_symbol(current, "+") || is_symbol(current, "-") {
+    const op = if is_symbol(current, "+") { "+" } else { "-" }
+    const right = term(Parser { ..current, position: current.position + 1 })?
+    left = Expr.Binary(op, left, right.value)
+    current = right.parser
+  }
+  return Ok(Parsed<Expr> { parser: current, value: left })
+}
+
+function term(parser: Parser) -> Result<Parsed<Expr>, SyntaxError> {
+  const first = factor(parser)?
+  var current = first.parser
+  var left = first.value
+  while is_symbol(current, "*") || is_symbol(current, "/") || is_symbol(current, "%") {
+    const op = if is_symbol(current, "*") { "*" } else if is_symbol(current, "/") { "/" } else { "%" }
+    const right = factor(Parser { ..current, position: current.position + 1 })?
+    left = Expr.Binary(op, left, right.value)
+    current = right.parser
+  }
+  return Ok(Parsed<Expr> { parser: current, value: left })
+}
+
+function factor(parser: Parser) -> Result<Parsed<Expr>, SyntaxError> {
+  if is_symbol(parser, "-") {
+    const operand = factor(Parser { ..parser, position: parser.position + 1 })?
+    return Ok(Parsed<Expr> { parser: operand.parser, value: Expr.Negate(operand.value) })
+  }
+  return primary(parser)
+}
+
+function primary(parser: Parser) -> Result<Parsed<Expr>, SyntaxError> {
+  match peek(parser) {
+    None => {
+      return Err(SyntaxError { message: "unexpected end of line" })
+    }
+    Some(Token.Number(value)) => {
+      return Ok(Parsed<Expr> { parser: Parser { ..parser, position: parser.position + 1 }, value: Expr.Number(value) })
+    }
+    Some(Token.Name(name)) => {
+      var current = Parser { ..parser, position: parser.position + 1 }
+      if !is_symbol(current, "(") {
+        return Ok(Parsed<Expr> { parser: current, value: Expr.Name(name) })
+      }
+      current = Parser { ..current, position: current.position + 1 }
+      var args: List<Expr> = []
+      if !is_symbol(current, ")") {
+        const first = expression(current)?
+        args = list_push<Expr>(args, first.value)
+        current = first.parser
+        while is_symbol(current, ",") {
+          const next = expression(Parser { ..current, position: current.position + 1 })?
+          args = list_push<Expr>(args, next.value)
+          current = next.parser
+        }
+      }
+      current = take_symbol(current, ")")?
+      return Ok(Parsed<Expr> { parser: current, value: Expr.Call(name, args) })
+    }
+    Some(Token.Symbol(text)) => {
+      if text == "(" {
+        const inner = expression(Parser { ..parser, position: parser.position + 1 })?
+        const after = take_symbol(inner.parser, ")")?
+        return Ok(Parsed<Expr> { parser: after, value: inner.value })
+      }
+      return Err(SyntaxError { message: "unexpected \"" + text + "\"" })
+    }
+  }
+}
+
+function parameters(parser: Parser) -> Result<Parsed<List<Text>>, SyntaxError> {
+  var current = take_symbol(parser, "(")?
+  var params: List<Text> = []
+  if !is_symbol(current, ")") {
+    const first = take_name(current)?
+    params = list_push<Text>(params, first.value)
+    current = first.parser
+    while is_symbol(current, ",") {
+      const next = take_name(Parser { ..current, position: current.position + 1 })?
+      params = list_push<Text>(params, next.value)
+      current = next.parser
+    }
+  }
+  current = take_symbol(current, ")")?
+  return Ok(Parsed<List<Text>> { parser: current, value: params })
+}
+
+function equals(parser: Parser) -> Result<Parser, SyntaxError> {
+  return take_symbol(parser, "=")
+}
+
+/// Parses one line. Returns Err when the line is not a statement.
+function parse_statement(line: Text) -> Result<Statement, SyntaxError> {
+  const parser = Parser { tokens: tokenize(line)?, position: 0 }
+  const keyword = take_name(parser)?
+  const statement = if keyword.value == "let" {
+    const name = take_name(keyword.parser)?
+    const value = expression(equals(name.parser)?)?
+    Parsed<Statement> { parser: value.parser, value: Statement.Let(name.value, value.value) }
+  } else if keyword.value == "fn" {
+    const name = take_name(keyword.parser)?
+    const params = parameters(name.parser)?
+    const body = expression(equals(params.parser)?)?
+    Parsed<Statement> { parser: body.parser, value: Statement.Fn(name.value, params.value, body.value) }
+  } else if keyword.value == "print" {
+    const value = expression(keyword.parser)?
+    Parsed<Statement> { parser: value.parser, value: Statement.Print(value.value) }
+  } else if keyword.value == "unset" {
+    const name = take_name(keyword.parser)?
+    Parsed<Statement> { parser: name.parser, value: Statement.Unset(name.value) }
+  } else {
+    return Err(SyntaxError { message: "unknown statement \"" + keyword.value + "\"" })
+  }
+  if !at_end(statement.parser) {
+    return Err(SyntaxError { message: "unexpected text after the statement" })
+  }
+  return Ok(statement.value)
+}

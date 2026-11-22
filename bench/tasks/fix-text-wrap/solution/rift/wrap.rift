@@ -1,0 +1,152 @@
+module wrap
+// Word wrapping for plain text.
+//
+// Rules
+//
+// 1. The text is a sequence of paragraphs. Paragraphs are separated by one or more
+//    blank lines; a line that holds only spaces or tabs is blank. Inside a
+//    paragraph, words are separated by any run of spaces, tabs and line breaks.
+// 2. Every output line is at most `width` characters long. Each line takes as
+//    many of the next words as fit, with one space between words. A line may be
+//    exactly `width` characters long.
+// 3. A word longer than `width` starts on a new line and is cut into pieces of
+//    exactly `width` characters; the last piece may be shorter. Words before it
+//    stay before it. The last piece starts a line that later words may join if
+//    they fit.
+// 4. Output paragraphs are separated by exactly one empty line. There is no empty
+//    line at the start or the end, no line ends with a space, and a text without
+//    words gives no lines at all.
+// 5. With `justify`, a line is padded to exactly `width` characters by adding
+//    spaces between its words. The extra spaces are shared as evenly as possible,
+//    and when they cannot be shared evenly the gaps on the left get one more.
+//    The last line of each paragraph is not padded, and neither is a line with
+//    only one word.
+
+type WrapOptions = record {
+  width: I64
+  justify: Bool
+}
+
+type WrapError = record {
+  message: Text
+}
+
+function split_paragraphs(text: Text) -> List<List<Text>> {
+  var paragraphs: List<List<Text>> = []
+  var current: List<Text> = []
+  for line in text_split(text, "\n") {
+    const words = list_filter<Text>(text_split(text_replace(text_replace(line, "\t", " "), "\r", " "), " "), fn(word: Text) -> Bool { return word != "" })
+    if list_length<Text>(words) == 0 {
+      if list_length<Text>(current) > 0 {
+        paragraphs = list_push<List<Text>>(paragraphs, current)
+        current = []
+      }
+    } else {
+      current = list_concat<Text>(current, words)
+    }
+  }
+  if list_length<Text>(current) > 0 {
+    paragraphs = list_push<List<Text>>(paragraphs, current)
+  }
+  return paragraphs
+}
+
+/// Breaks the words of one paragraph into lines. Each line is a list of words.
+function break_lines(words: List<Text>, width: I64) -> List<List<Text>> {
+  var lines: List<List<Text>> = []
+  var current: List<Text> = []
+  var current_length = 0
+
+  for word in words {
+    if text_length(word) > width {
+      if list_length<Text>(current) > 0 {
+        lines = list_push<List<Text>>(lines, current)
+      }
+      var rest = word
+      while text_length(rest) > width {
+        lines = list_push<List<Text>>(lines, [text_slice(rest, 0, width)])
+        rest = text_slice(rest, width, text_length(rest))
+      }
+      current = [rest]
+      current_length = text_length(rest)
+      continue
+    }
+    if list_length<Text>(current) == 0 {
+      current = [word]
+      current_length = text_length(word)
+    } else if current_length + 1 + text_length(word) <= width {
+      current = list_push<Text>(current, word)
+      current_length = current_length + 1 + text_length(word)
+    } else {
+      lines = list_push<List<Text>>(lines, current)
+      current = [word]
+      current_length = text_length(word)
+    }
+  }
+  if list_length<Text>(current) > 0 {
+    lines = list_push<List<Text>>(lines, current)
+  }
+  return lines
+}
+
+function repeat_text(text: Text, count: I64) -> Text {
+  var parts: List<Text> = []
+  for _ in list_range(0, count) {
+    parts = list_push<Text>(parts, text)
+  }
+  return text_join(parts, "")
+}
+
+function justify_line(words: List<Text>, width: I64) -> Text {
+  if list_length<Text>(words) == 1 {
+    return words[0]
+  }
+  const letters = list_fold<Text, I64>(words, 0, fn(sum: I64, word: Text) -> I64 { return sum + text_length(word) })
+  const gaps = list_length<Text>(words) - 1
+  const spaces = width - letters
+  const each = spaces / gaps
+  const extra = spaces % gaps
+  var line = ""
+  for i in list_range(0, list_length<Text>(words)) {
+    line = line + words[i]
+    if i < gaps {
+      line = line + repeat_text(" ", each + (if i < extra { 1 } else { 0 }))
+    }
+  }
+  return line
+}
+
+function wrap_text(text: Text, options: WrapOptions) -> Result<List<Text>, WrapError> {
+  const width = options.width
+  if width < 1 {
+    return Err(WrapError { message: "width must be a whole number, 1 or more" })
+  }
+  const justify = options.justify
+  const paragraphs = split_paragraphs(text)
+
+  var all_lines: List<List<Text>> = []
+  var paragraph_ends: List<I64> = []
+  for words in paragraphs {
+    all_lines = list_concat<List<Text>>(all_lines, break_lines(words, width))
+    paragraph_ends = list_push<I64>(paragraph_ends, list_length<List<Text>>(all_lines))
+  }
+
+  var output: List<Text> = []
+  var paragraph = 0
+  for i in list_range(0, list_length<List<Text>>(all_lines)) {
+    const is_last_line = i == list_length<List<Text>>(all_lines) - 1
+    const ends_paragraph = i + 1 == paragraph_ends[paragraph]
+    if justify && !ends_paragraph {
+      output = list_push<Text>(output, justify_line(all_lines[i], width))
+    } else {
+      output = list_push<Text>(output, text_join(all_lines[i], " "))
+    }
+    if i + 1 == paragraph_ends[paragraph] {
+      paragraph = paragraph + 1
+      if !is_last_line {
+        output = list_push<Text>(output, "")
+      }
+    }
+  }
+  return Ok(output)
+}

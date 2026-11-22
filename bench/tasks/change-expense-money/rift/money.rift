@@ -1,0 +1,85 @@
+module money
+// Amounts of money as a whole number of cents.
+
+type MoneyError = record {
+  message: Text
+}
+
+function two_digits(value: I64) -> Text {
+  if value < 10 {
+    return "0" + text_of_int(value)
+  }
+  return text_of_int(value)
+}
+
+/// 1234 -> "12.34", -5 -> "-0.05"
+function format_cents(cents: I64) -> Text {
+  const sign = if cents < 0 { "-" } else { "" }
+  const abs = int_abs(cents)
+  const whole = abs / 100
+  const fraction = two_digits(abs % 100)
+  return sign + text_of_int(whole) + "." + fraction
+}
+
+/// True when the text has one or more characters and each is a digit.
+function is_digits(text: Text) -> Bool {
+  if text == "" {
+    return false
+  }
+  for code in text_codes(text) {
+    if code < 48 || code > 57 {
+      return false
+    }
+  }
+  return true
+}
+
+/// "12.34" -> 1234, "7" -> 700, "0.5" -> 50. At most two decimals, no sign.
+function parse_cents(text: Text) -> Result<I64, MoneyError> {
+  const parts = text_split(text, ".")
+  const count = list_length<Text>(parts)
+  if count > 2 || !is_digits(parts[0]) {
+    return Err(MoneyError { message: "cannot read amount \"" + text + "\"" })
+  }
+  if count == 2 && (!is_digits(parts[1]) || text_length(parts[1]) > 2) {
+    return Err(MoneyError { message: "cannot read amount \"" + text + "\"" })
+  }
+  const whole = match int_of_text(parts[0]) {
+    Some(value) => value
+    None => {
+      return Err(MoneyError { message: "cannot read amount \"" + text + "\"" })
+    }
+  }
+  var fraction = 0
+  if count == 2 {
+    const padded = if text_length(parts[1]) == 1 { parts[1] + "0" } else { parts[1] }
+    fraction = match int_of_text(padded) {
+      Some(value) => value
+      None => 0
+    }
+  }
+  return Ok(whole * 100 + fraction)
+}
+
+/// The largest whole number that is not above a / b, for b above 0.
+function floor_div(a: I64, b: I64) -> I64 {
+  if a % b < 0 {
+    return a / b - 1
+  }
+  return a / b
+}
+
+/// Splits an amount into `parts` amounts that add up to it. The parts differ by at
+/// most one cent, and the larger parts come first.
+function split_cents(cents: I64, parts: I64) -> Result<List<I64>, MoneyError> {
+  if parts < 1 {
+    return Err(MoneyError { message: "parts must be 1 or more" })
+  }
+  const base = floor_div(cents, parts)
+  const extra = cents - base * parts
+  var result: List<I64> = []
+  for i in list_range(0, parts) {
+    result = list_push<I64>(result, base + (if i < extra { 1 } else { 0 }))
+  }
+  return Ok(result)
+}

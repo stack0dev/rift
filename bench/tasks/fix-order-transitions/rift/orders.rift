@@ -1,0 +1,268 @@
+module orders
+// Order life cycle.
+//
+// An order moves through these states:
+//
+//   draft -> placed -> paid -> packed -> shipped -> delivered
+//
+// and can end in one of two final states, cancelled or refunded.
+//
+// Rules
+//
+//  1. add_item and remove_item are accepted only in draft. A quantity must be a
+//     whole number, 1 or more. Adding a sku that is already on the order adds to
+//     its quantity. remove_item removes the whole line and is refused when the sku
+//     is not on the order.
+//  2. place is accepted only in draft and only when the order has at least one item.
+//  3. pay is accepted only in placed. The amount must be a whole number of cents,
+//     1 or more, and must not take the paid amount above the order total. When the
+//     paid amount reaches the total the order becomes paid; until then it stays placed.
+//  4. pack is accepted only in paid. ship is accepted only in packed and needs a
+//     tracking code that is not empty. deliver is accepted only in shipped.
+//  5. cancel is accepted in draft, placed and paid. It is refused once the order is
+//     packed. Cancelling returns all money paid so far: the refunded amount becomes
+//     equal to the paid amount.
+//  6. refund is accepted only in delivered. The amount must be 1 or more and must
+//     not be more than what is left to refund (paid minus already refunded). When
+//     everything paid has been refunded the order becomes refunded; until then it
+//     stays delivered.
+//  7. cancelled and refunded are final. Every event is refused in a final state.
+//  8. A refused event changes nothing on the order: not the state, not the items,
+//     not the amounts, not the history.
+//  9. Every accepted event adds one entry to the history. Refused events add none.
+
+type OrderState = union {
+  Draft
+  Placed
+  Paid
+  Packed
+  Shipped
+  Delivered
+  Cancelled
+  Refunded
+}
+
+type OrderEvent = union {
+  AddItem(Text, I64, I64)
+  RemoveItem(Text)
+  Place
+  Pay(I64)
+  Pack
+  Ship(Text)
+  Deliver
+  Cancel
+  Refund(I64)
+}
+
+type OrderItem = record {
+  sku: Text
+  quantity: I64
+  unit_price_cents: I64
+}
+
+type Order = record {
+  id: Text
+  state: OrderState
+  items: List<OrderItem>
+  paid_cents: I64
+  refunded_cents: I64
+  tracking: Option<Text>
+  history: List<Text>
+}
+
+type RefusalReason = union {
+  WrongState
+  BadQuantity
+  UnknownItem
+  EmptyOrder
+  BadAmount
+  OverTotal
+  OverPaid
+  MissingTracking
+}
+
+type ApplyResult = union {
+  Accepted
+  Refused(RefusalReason)
+}
+
+type Applied = record {
+  order: Order
+  result: ApplyResult
+}
+
+function refused(order: Order, reason: RefusalReason) -> Applied {
+  return Applied { order: order, result: ApplyResult.Refused(reason) }
+}
+
+function accepted(order: Order) -> Applied {
+  return Applied { order: order, result: ApplyResult.Accepted }
+}
+
+function new_order(id: Text) -> Order {
+  return Order { id: id, state: OrderState.Draft, items: [], paid_cents: 0, refunded_cents: 0, tracking: None, history: [] }
+}
+
+function order_total(order: Order) -> I64 {
+  return list_fold<OrderItem, I64>(order.items, 0, fn(sum: I64, item: OrderItem) -> I64 { return sum + item.quantity * item.unit_price_cents })
+}
+
+function is_final(state: OrderState) -> Bool {
+  return state == OrderState.Cancelled || state == OrderState.Refunded
+}
+
+function is_positive_whole(n: I64) -> Bool {
+  return n >= 1
+}
+
+function record_entry(order: Order, entry: Text) -> Applied {
+  return accepted(Order { ..order, history: list_push<Text>(order.history, entry) })
+}
+
+function add_item(order: Order, sku: Text, quantity: I64, unit_price_cents: I64) -> Applied {
+  if order.state != OrderState.Draft {
+    return refused(order, RefusalReason.WrongState)
+  }
+  if !is_positive_whole(quantity) {
+    return refused(order, RefusalReason.BadQuantity)
+  }
+  const items = match list_index_by<OrderItem>(order.items, fn(item: OrderItem) -> Bool { return item.sku == sku }) {
+    Some(index) => {
+      const existing = order.items[index]
+      list_set<OrderItem>(order.items, index, OrderItem { ..existing, quantity: existing.quantity + quantity })
+    }
+    None => list_push<OrderItem>(order.items, OrderItem { sku: sku, quantity: quantity, unit_price_cents: unit_price_cents })
+  }
+  return record_entry(Order { ..order, items: items }, "add_item " + sku + " x" + text_of_int(quantity))
+}
+
+function remove_item(order: Order, sku: Text) -> Applied {
+  if order.state != OrderState.Draft {
+    return refused(order, RefusalReason.WrongState)
+  }
+  match list_index_by<OrderItem>(order.items, fn(item: OrderItem) -> Bool { return item.sku == sku }) {
+    Some(index) => {
+      return record_entry(Order { ..order, items: list_remove<OrderItem>(order.items, index) }, "remove_item " + sku)
+    }
+    None => {
+      return refused(order, RefusalReason.UnknownItem)
+    }
+  }
+}
+
+function pay(order: Order, amount_cents: I64) -> Applied {
+  if order.state != OrderState.Placed {
+    return refused(order, RefusalReason.WrongState)
+  }
+  if !is_positive_whole(amount_cents) {
+    return refused(order, RefusalReason.BadAmount)
+  }
+  const total = order_total(order)
+  var updated = Order { ..order, paid_cents: order.paid_cents + amount_cents }
+  if updated.paid_cents > total {
+    return refused(updated, RefusalReason.OverTotal)
+  }
+  if updated.paid_cents == total {
+    updated = Order { ..updated, state: OrderState.Paid }
+  }
+  return record_entry(updated, "pay " + text_of_int(amount_cents))
+}
+
+function cancel(order: Order) -> Applied {
+  if order.state == OrderState.Delivered {
+    return refused(order, RefusalReason.WrongState)
+  }
+  return record_entry(Order { ..order, state: OrderState.Cancelled, refunded_cents: order.paid_cents }, "cancel")
+}
+
+function refund(order: Order, amount_cents: I64) -> Applied {
+  if order.state != OrderState.Delivered {
+    return refused(order, RefusalReason.WrongState)
+  }
+  if !is_positive_whole(amount_cents) {
+    return refused(order, RefusalReason.BadAmount)
+  }
+  if amount_cents > order.paid_cents {
+    return refused(order, RefusalReason.OverPaid)
+  }
+  var updated = Order { ..order, refunded_cents: order.refunded_cents + amount_cents }
+  if updated.refunded_cents == updated.paid_cents {
+    updated = Order { ..updated, state: OrderState.Refunded }
+  }
+  return record_entry(updated, "refund " + text_of_int(amount_cents))
+}
+
+function step(order: Order, from: OrderState, to: OrderState, entry: Text) -> Applied {
+  if order.state != from {
+    return refused(order, RefusalReason.WrongState)
+  }
+  return record_entry(Order { ..order, state: to }, entry)
+}
+
+function apply(order: Order, event: OrderEvent) -> Applied {
+  if is_final(order.state) {
+    return refused(order, RefusalReason.WrongState)
+  }
+  match event {
+    OrderEvent.AddItem(sku, quantity, unit_price_cents) => {
+      return add_item(order, sku, quantity, unit_price_cents)
+    }
+    OrderEvent.RemoveItem(sku) => {
+      return remove_item(order, sku)
+    }
+    OrderEvent.Place => {
+      if order.state == OrderState.Draft && list_length<OrderItem>(order.items) == 0 {
+        return refused(order, RefusalReason.EmptyOrder)
+      }
+      return step(order, OrderState.Draft, OrderState.Placed, "place")
+    }
+    OrderEvent.Pay(amount_cents) => {
+      return pay(order, amount_cents)
+    }
+    OrderEvent.Pack => {
+      return step(order, OrderState.Paid, OrderState.Packed, "pack")
+    }
+    OrderEvent.Ship(tracking) => {
+      if order.state != OrderState.Packed {
+        return refused(order, RefusalReason.WrongState)
+      }
+      if tracking == "" {
+        return refused(order, RefusalReason.MissingTracking)
+      }
+      return step(Order { ..order, tracking: Some(tracking) }, OrderState.Packed, OrderState.Shipped, "ship " + tracking)
+    }
+    OrderEvent.Deliver => {
+      return step(order, OrderState.Shipped, OrderState.Delivered, "deliver")
+    }
+    OrderEvent.Cancel => {
+      return cancel(order)
+    }
+    OrderEvent.Refund(amount_cents) => {
+      return refund(order, amount_cents)
+    }
+  }
+}
+
+function state_name(state: OrderState) -> Text {
+  return match state {
+    OrderState.Draft => "draft"
+    OrderState.Placed => "placed"
+    OrderState.Paid => "paid"
+    OrderState.Packed => "packed"
+    OrderState.Shipped => "shipped"
+    OrderState.Delivered => "delivered"
+    OrderState.Cancelled => "cancelled"
+    OrderState.Refunded => "refunded"
+  }
+}
+
+function describe(order: Order) -> Text {
+  const items = text_join(list_map<OrderItem, Text>(order.items, fn(item: OrderItem) -> Text { return item.sku + "x" + text_of_int(item.quantity) }), ",")
+  const tracking = match order.tracking {
+    Some(code) => code
+    None => "-"
+  }
+  return order.id + " " + state_name(order.state) + " items=[" + items + "] total=" + text_of_int(order_total(order)) + " " +
+    "paid=" + text_of_int(order.paid_cents) + " refunded=" + text_of_int(order.refunded_cents) + " tracking=" + tracking + " " +
+    "history=" + text_of_int(list_length<Text>(order.history))
+}

@@ -1,0 +1,451 @@
+module queue
+// A job queue with leases, retries and a dead list.
+//
+// Time is a number of milliseconds that starts at 0 and moves only when the
+// queue is told to (`tick`). Nothing here reads a clock.
+//
+// A job is in exactly one state:
+//
+//   waiting    can be leased
+//   delayed    failed, and waits for its retry time
+//   leased     a worker is working on it
+//   done       acknowledged by the worker that lease it
+//   dead       failed or timed out three times
+//   cancelled  taken out before it was done
+//
+// Rules
+//
+//  1. A job id can be used once. A priority is a whole number from 0 to 9;
+//     0 is the most urgent.
+//  2. A worker holds at most one job. `lease` gives a free worker the waiting
+//     job with the lowest priority number; among those, the one that has been
+//     waiting longest; among those, the one enqueued first. The attempt number
+//     reported with a lease is the number of failures so far plus one.
+//  3. Only the worker that holds a job now may acknowledge it or report it
+//     failed. An `ack` or a `fail` from any other worker is refused as stale.
+//     This includes a worker that lease the job earlier and lost it, whether or
+//     not another worker holds the job in the meantime.
+//  4. A failure is a `fail` from the holder, or a lease that has lasted
+//     30000 ms or more when time moves. After a job's third failure it is dead.
+//     Before that, a job that failed by `fail` is delayed for 1000 ms after its
+//     first failure and 2000 ms after its second, and a job whose lease timed
+//     out is waiting again at once.
+//  5. When time moves, leases that timed out are handled first, oldest lease
+//     first (among equals, the job enqueued first). Then every delayed job
+//     whose retry time has come is waiting again; it counts as waiting since
+//     its retry time, not since the tick.
+//  6. `cancel` takes a waiting or delayed job out. `retry` puts a dead job back
+//     in the waiting state with no failures. `drain` takes a worker off its
+//     job: the job is waiting again, and this is not a failure.
+//  7. A refused command changes nothing.
+//
+// `check_invariants` verifies that the records agree with each other. A
+// disagreement means the queue has a fault, and stops the program.
+
+type JobState = union {
+  Waiting
+  Delayed
+  Leased
+  Done
+  Dead
+  Cancelled
+}
+
+function state_text(state: JobState) -> Text {
+  return match state {
+    JobState.Waiting => "waiting"
+    JobState.Delayed => "delayed"
+    JobState.Leased => "leased"
+    JobState.Done => "done"
+    JobState.Dead => "dead"
+    JobState.Cancelled => "cancelled"
+  }
+}
+
+type Reason = union {
+  Duplicate
+  Busy
+  Idle
+  UnknownJob
+  Stale
+  NotWaiting
+  NotDead
+}
+
+function reason_text(reason: Reason) -> Text {
+  return match reason {
+    Reason.Duplicate => "duplicate"
+    Reason.Busy => "busy"
+    Reason.Idle => "idle"
+    Reason.UnknownJob => "unknown_job"
+    Reason.Stale => "stale"
+    Reason.NotWaiting => "not_waiting"
+    Reason.NotDead => "not_dead"
+  }
+}
+
+type Job = record {
+  id: Text
+  priority: I64
+  sequence: I64
+  state: JobState
+  failures: I64
+  // When the job last became waiting. Meaningful in the waiting state.
+  waiting_since: I64
+  // When a delayed job becomes waiting. Meaningful in the delayed state.
+  retry_at: I64
+}
+
+type Lease = record {
+  job: Text
+  worker: Text
+  since: I64
+}
+
+function lease_ms() -> I64 {
+  return 30000
+}
+
+function max_failures() -> I64 {
+  return 3
+}
+
+function first_delay_ms() -> I64 {
+  return 1000
+}
+
+type InvariantError = record {
+  message: Text
+}
+
+type JobQueue = record {
+  now: I64
+  jobs: Map<Text, Job>
+  leases: Map<Text, Lease> // by job id
+  working: Map<Text, Text> // worker -> job id
+}
+
+type LeaseResult = record {
+  queue: JobQueue
+  job: Option<Job>
+  attempt: I64
+}
+
+type Counted = record {
+  job: Job
+  dead: Bool
+}
+
+type FailResult = record {
+  queue: JobQueue
+  dead: Bool
+}
+
+type Expired = record {
+  job: Text
+  worker: Text
+  dead: Bool
+}
+
+type TickResult = record {
+  queue: JobQueue
+  expired: List<Expired>
+}
+
+type DrainResult = record {
+  queue: JobQueue
+  job: Text
+}
+
+type Counts = record {
+  waiting: I64
+  delayed: I64
+  leased: I64
+  done: I64
+  dead: I64
+  cancelled: I64
+}
+
+function new_queue() -> JobQueue {
+  return JobQueue {
+    now: 0,
+    jobs: map_empty<Text, Job>(),
+    leases: map_empty<Text, Lease>(),
+    working: map_empty<Text, Text>(),
+  }
+}
+
+function enqueue(queue: JobQueue, id: Text, priority: I64) -> Result<JobQueue, Reason> {
+  if map_has<Text, Job>(queue.jobs, id) {
+    return Err(Reason.Duplicate)
+  }
+  const job = Job {
+    id: id, priority: priority, sequence: map_size<Text, Job>(queue.jobs), state: JobState.Waiting, failures: 0, waiting_since: queue.now, retry_at: 0,
+  }
+  return Ok(JobQueue { ..queue, jobs: map_set<Text, Job>(queue.jobs, id, job) })
+}
+
+/// The job a free worker gets, or None when nothing is waiting.
+function next_waiting(queue: JobQueue) -> Option<Job> {
+  var best: Option<Job> = None
+  for job in map_values<Text, Job>(queue.jobs) {
+    if job.state != JobState.Waiting {
+      continue
+    }
+    match best {
+      None => best = Some(job)
+      Some(found) => {
+        if job.priority < found.priority ||
+            (job.priority == found.priority && job.waiting_since < found.waiting_since) {
+          best = Some(job)
+        }
+      }
+    }
+  }
+  return best
+}
+
+function lease(queue: JobQueue, worker: Text) -> Result<LeaseResult, Reason> {
+  if map_has<Text, Text>(queue.working, worker) {
+    return Err(Reason.Busy)
+  }
+  match next_waiting(queue) {
+    None => return Ok(LeaseResult { queue: queue, job: None, attempt: 0 })
+    Some(waiting) => {
+      const job = Job { ..waiting, state: JobState.Leased }
+      const leased = JobQueue {
+        ..queue,
+        jobs: map_set<Text, Job>(queue.jobs, job.id, job),
+        leases: map_set<Text, Lease>(queue.leases, job.id, Lease { job: job.id, worker: worker, since: queue.now }),
+        working: map_set<Text, Text>(queue.working, worker, job.id),
+      }
+      return Ok(LeaseResult { queue: leased, job: Some(job), attempt: job.failures + 1 })
+    }
+  }
+}
+
+/// The lease under which the worker may acknowledge or fail the job.
+function lease_for(queue: JobQueue, worker: Text, job_id: Text) -> Result<Lease, Reason> {
+  if !map_has<Text, Job>(queue.jobs, job_id) {
+    return Err(Reason.UnknownJob)
+  }
+  match map_get<Text, Lease>(queue.leases, job_id) {
+    None => return Err(Reason.Stale)
+    Some(lease) => {
+      if lease.worker != worker {
+        return Err(Reason.Stale)
+      }
+      return Ok(lease)
+    }
+  }
+}
+
+function end_lease(queue: JobQueue, lease: Lease, worker: Text) -> JobQueue {
+  return JobQueue {
+    ..queue,
+    leases: map_remove<Text, Lease>(queue.leases, lease.job),
+    working: map_remove<Text, Text>(queue.working, worker),
+  }
+}
+
+function ack(queue: JobQueue, worker: Text, job_id: Text) -> Result<JobQueue, Reason> {
+  const lease = lease_for(queue, worker, job_id)?
+  const ended = end_lease(queue, lease, worker)
+  const job = match map_get<Text, Job>(ended.jobs, lease.job) {
+    Some(found) => found
+    None => {
+      return Err(Reason.UnknownJob)
+    }
+  }
+  return Ok(JobQueue { ..ended, jobs: map_set<Text, Job>(ended.jobs, job.id, Job { ..job, state: JobState.Done }) })
+}
+
+/// Counts one failure. `dead` is true when the job is dead now.
+function count_failure(job: Job) -> Counted {
+  const failures = job.failures + 1
+  if failures >= max_failures() {
+    return Counted { job: Job { ..job, failures: failures, state: JobState.Dead }, dead: true }
+  }
+  return Counted { job: Job { ..job, failures: failures }, dead: false }
+}
+
+function fail(queue: JobQueue, worker: Text, job_id: Text) -> Result<FailResult, Reason> {
+  const lease = lease_for(queue, worker, job_id)?
+  const ended = end_lease(queue, lease, worker)
+  const job = match map_get<Text, Job>(ended.jobs, lease.job) {
+    Some(found) => found
+    None => {
+      return Err(Reason.UnknownJob)
+    }
+  }
+  const counted = count_failure(job)
+  if counted.dead {
+    return Ok(FailResult { queue: JobQueue { ..ended, jobs: map_set<Text, Job>(ended.jobs, job.id, counted.job) }, dead: true })
+  }
+  const delayed = Job {
+    ..counted.job,
+    state: JobState.Delayed,
+    retry_at: ended.now + first_delay_ms() * (1 << (counted.job.failures - 1)),
+  }
+  return Ok(FailResult { queue: JobQueue { ..ended, jobs: map_set<Text, Job>(ended.jobs, job.id, delayed) }, dead: false })
+}
+
+/// Moves time forward. Returns the leases that timed out, in the order they
+/// were handled, each with whether its job is dead now.
+function tick(queue: JobQueue, ms: I64) -> TickResult {
+  const now = queue.now + ms
+  const jobs = queue.jobs
+  const sequence = fn(lease: Lease) -> I64 {
+    return match map_get<Text, Job>(jobs, lease.job) {
+      Some(job) => job.sequence
+      None => 0
+    }
+  }
+  const timed_out = list_sort_by<Lease>(
+    list_filter<Lease>(map_values<Text, Lease>(queue.leases), fn(lease: Lease) -> Bool { return now - lease.since >= lease_ms() }),
+    fn(a: Lease, b: Lease) -> Bool {
+      if a.since != b.since {
+        return a.since < b.since
+      }
+      return sequence(a) < sequence(b)
+    }
+  )
+  var moved = JobQueue { ..queue, now: now }
+  var result: List<Expired> = []
+  for lease in timed_out {
+    moved = end_lease(moved, lease, lease.worker)
+    match map_get<Text, Job>(moved.jobs, lease.job) {
+      None => continue
+      Some(job) => {
+        const counted = count_failure(job)
+        var failed = counted.job
+        if !counted.dead {
+          failed = Job { ..failed, state: JobState.Waiting, waiting_since: now }
+        }
+        moved = JobQueue { ..moved, jobs: map_set<Text, Job>(moved.jobs, job.id, failed) }
+        result = list_push<Expired>(result, Expired { job: job.id, worker: lease.worker, dead: counted.dead })
+      }
+    }
+  }
+  for job in map_values<Text, Job>(moved.jobs) {
+    if job.state == JobState.Delayed && job.retry_at <= now {
+      moved = JobQueue { ..moved, jobs: map_set<Text, Job>(moved.jobs, job.id, Job { ..job, state: JobState.Waiting, waiting_since: job.retry_at }) }
+    }
+  }
+  return TickResult { queue: moved, expired: result }
+}
+
+function cancel(queue: JobQueue, job_id: Text) -> Result<JobQueue, Reason> {
+  const job = match map_get<Text, Job>(queue.jobs, job_id) {
+    Some(found) => found
+    None => {
+      return Err(Reason.UnknownJob)
+    }
+  }
+  if job.state != JobState.Waiting && job.state != JobState.Delayed {
+    return Err(Reason.NotWaiting)
+  }
+  return Ok(JobQueue { ..queue, jobs: map_set<Text, Job>(queue.jobs, job.id, Job { ..job, state: JobState.Cancelled }) })
+}
+
+function retry(queue: JobQueue, job_id: Text) -> Result<JobQueue, Reason> {
+  const job = match map_get<Text, Job>(queue.jobs, job_id) {
+    Some(found) => found
+    None => {
+      return Err(Reason.UnknownJob)
+    }
+  }
+  if job.state != JobState.Dead {
+    return Err(Reason.NotDead)
+  }
+  const waiting = Job { ..job, state: JobState.Waiting, failures: 0, waiting_since: queue.now }
+  return Ok(JobQueue { ..queue, jobs: map_set<Text, Job>(queue.jobs, job.id, waiting) })
+}
+
+/// Takes the worker off its job. Returns the id of the job that is waiting again.
+function drain(queue: JobQueue, worker: Text) -> Result<DrainResult, Reason> {
+  const job_id = match map_get<Text, Text>(queue.working, worker) {
+    Some(found) => found
+    None => {
+      return Err(Reason.Idle)
+    }
+  }
+  const lease = match map_get<Text, Lease>(queue.leases, job_id) {
+    Some(found) => found
+    None => {
+      return Err(Reason.Idle)
+    }
+  }
+  const ended = end_lease(queue, lease, worker)
+  const job = match map_get<Text, Job>(ended.jobs, lease.job) {
+    Some(found) => found
+    None => {
+      return Err(Reason.Idle)
+    }
+  }
+  const waiting = Job { ..job, state: JobState.Waiting, waiting_since: ended.now }
+  return Ok(DrainResult { queue: JobQueue { ..ended, jobs: map_set<Text, Job>(ended.jobs, job.id, waiting) }, job: job_id })
+}
+
+function counts(queue: JobQueue) -> Counts {
+  var counts = Counts { waiting: 0, delayed: 0, leased: 0, done: 0, dead: 0, cancelled: 0 }
+  for job in map_values<Text, Job>(queue.jobs) {
+    match job.state {
+      JobState.Waiting => counts = Counts { ..counts, waiting: counts.waiting + 1 }
+      JobState.Delayed => counts = Counts { ..counts, delayed: counts.delayed + 1 }
+      JobState.Leased => counts = Counts { ..counts, leased: counts.leased + 1 }
+      JobState.Done => counts = Counts { ..counts, done: counts.done + 1 }
+      JobState.Dead => counts = Counts { ..counts, dead: counts.dead + 1 }
+      JobState.Cancelled => counts = Counts { ..counts, cancelled: counts.cancelled + 1 }
+    }
+  }
+  return counts
+}
+
+function dead_jobs(queue: JobQueue) -> List<Text> {
+  const dead = list_filter<Job>(map_values<Text, Job>(queue.jobs), fn(job: Job) -> Bool { return job.state == JobState.Dead })
+  return list_sort<Text>(list_map<Job, Text>(dead, fn(job: Job) -> Text { return job.id }))
+}
+
+function check_invariants(queue: JobQueue) -> Result<Unit, InvariantError> {
+  for worker in map_keys<Text, Text>(queue.working) {
+    const job_id = map_get_or<Text, Text>(queue.working, worker, "")
+    const lease = map_get<Text, Lease>(queue.leases, job_id)
+    const agrees = match lease {
+      Some(found) => found.worker == worker
+      None => false
+    }
+    if !agrees {
+      const state = match map_get<Text, Job>(queue.jobs, job_id) {
+        Some(job) => state_text(job.state)
+        None => "unknown"
+      }
+      return Err(InvariantError {
+        message: "worker " + worker + " is recorded as working on " + job_id + ", but that job is " + state +
+          (match lease {
+            Some(found) => " and its lease belongs to " + found.worker
+            None => ""
+          }),
+      })
+    }
+  }
+  for lease in map_values<Text, Lease>(queue.leases) {
+    const state = match map_get<Text, Job>(queue.jobs, lease.job) {
+      Some(job) => state_text(job.state)
+      None => "unknown"
+    }
+    if state != "leased" {
+      return Err(InvariantError { message: "job " + lease.job + " has a lease but is " + state })
+    }
+    if map_get<Text, Text>(queue.working, lease.worker) != Some(lease.job) {
+      return Err(InvariantError { message: "job " + lease.job + " is leased to " + lease.worker + ", but that worker is not recorded as working on it" })
+    }
+  }
+  const leased = counts(queue).leased
+  if leased != map_size<Text, Lease>(queue.leases) {
+    return Err(InvariantError {
+      message: text_of_int(leased) + " jobs are in the leased state but there are " + text_of_int(map_size<Text, Lease>(queue.leases)) + " leases",
+    })
+  }
+  return Ok(())
+}

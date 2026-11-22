@@ -1,0 +1,1002 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"5c460d7b8111d805","returned":{"error":"internal error: no value for \"v46\""}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v2 = 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v3 = 17"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = 25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v5 = 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v6 = 19"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["# functions and variables are added as the program goes"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = max(4, v4) * (v5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f7(a, b) = (v1 * b + b / v1) * ((a + 3) % 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f8(a, b) = 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v9 = max(v2, v4) * (v4 + v6) % (v6 + -5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v3 + v3) % v4 - -f7(v3, 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -v5 + f7(v6, 10)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f8(v4, 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -v6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(-(v6 - v1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f10(a) = --(10 % 11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v11 = 12 * 0 * v6 + 6 * (v2 + 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(8 / v2 % f8(v11, v3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f10(a) = -f7((9), 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v3 = (f10(v2 % v5))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v3 = f8(11, v9) - -(2 - v1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v9 = abs(6) - (v5 - (v2 + v2))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f12(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = -(v2 * (12 + 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f8(a) = v4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max((max(5, v2)), (v5) - (v9))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v13 = v1 / v1 % f8(7) * (v2 % 8 * f10(8))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v14 = abs(v1) + f8(7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v15 = v2 * v13 * (v11 - 3) + ((4) * 5 + v3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f16(a) = a + missing4 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (3 + 5) % -9 / v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = -v3 + v6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(12 % 11 - v4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f8(v14 - v3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f10(a, b, c) = b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(v2, v13 / v2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f10(v6 * v5, 12 * v15, v15 - v9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 5 - (8 / (v11)) - (f8(v6) + f8(v11))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f17(a) = v9 * (v5 % (11)) * -(1 % v5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v11 * -(v13 % v6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 0 * v14 * -v14 + --7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v15 - v4) * abs(v13) % f10(v3, 7, v1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f18(a, b, c) = v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-v3 - (v11 + v11)) * 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 6 - f18(v2, 4, (11))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v19 = phantom(-v14)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f20(a, b) = -(-b) % -f8(b)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v14"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f10(a, b, c) = min(v1 - 11, -v6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v11 = (-v1 - max(9, v2)) * (f8(v2) + (v5 - v3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v21 = v15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f17(a) = f7(a, v5) - a % v21 - v1 / v9 * 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v22 = 9 - abs(11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f23(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f24(a, b) = f18(v9, -v2, 12 / 8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f17(a, b, c) = f24(a, (8)) + 0 * b - (v1 - v9 + v3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v25 = 5 % (((v22) - v6) * 7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = f24(f20(0, v9), v2 - 7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v22 % (-v5 + v15 * 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f18(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f20(v1, v15) - -v21 - v3 * (v6 / 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v26 = abs(v6 * v13)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v2 - f8(v3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(0 - v1 - v25 / v2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f24(v13, (3)) + ghost8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v9 = v22 * (v15 / -v4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v5) * (v13 - 5 + v22 % v11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f27(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f18(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v3 % v22 - v2 % 7 + (f10(v11, v15, v6) + (v3 / v1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (2 * 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v4 * (v15 / v6 % v13)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v13 + v4) * (v22 - 11) + -3 * f8(v13)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v21"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v26 = --v15 + (v13 * v4 + (v25 - 4))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max((f7(0, 0)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print min(2 / 10, v2 * v9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v25 = ((v26 - v11) / 4 + 8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v28 = (12 + v1) % (7 + 0) * (v11 + 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v15"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v22"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f29() = -v25 + -v25 - f24(v4, v9) % -1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v9 + v9) * f24(v1, v6) % ((v9) * (0) + f18(3, v26, v1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(5 % v26 * 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v5 - 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v5 * v28 - v25) % f8(v6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v30 = v9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f31() = (f8(-v30))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v25 + (v2) - v5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v32 = (--2) % (v6 - 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f33(a) = a + missing8 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v34 = (f7(1, v1) * (v1 * v32 + f29()))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v32 + 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f35(a, b) = a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v36 = -v34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f35(-(5), v6 - v30)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v30 - (v3 + v2 / 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f37(a, b, c) = 5 / (8 % 11) * ((v2) * v1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f38(a, b) = v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v32 * v34 - v9 / v5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v39 = -f38(6, 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v39) / 5 - 8 / v9 + v36"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v6 = f18(2 - v26, f38(0, (2)), v26 - 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f31() + v39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f37(a) = (2 - v4) * 5 * v9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f18(max(v4, v6), v2 * v26, (f18(v4, 10, 8)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v32 + ghost9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v11 % 3 - v39 * v2) % (v5 + v32 - f8(v36))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v11 = (-(v2 * 7) * f24(11, v11))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v40 = f20(v30 + v34, 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v32"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = v1 + f17(7, 6, (v25))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v41 = -v39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f24(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -v25 / 4 * (v1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v39"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 8 * (12 * v9) - f35(v36, v30)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f37(v41) % (-(v25) - 9 / v1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f42(a, b, c) = min(2 + v26, f24(v11, v5))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v43 = -6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f44(a) = f10(5, v2, 6) % (v3 * (9 - 7))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f45(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v13 = (f35(v1, v26) + v11 / v34) - (v28 + v9) * (5 + (v4))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(10 / 5 - v26)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f24(1, 1, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn (a) = a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v46 = 28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f47(a) = -(v46 * a)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v46"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print --(v26 + v2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f48() = (5 * v6) * f35(3, v1) + (v4 % v28) * (v36 * v5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v43 = --4 - v34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v9 = (v4) * ((v6 + 4) % (v11 - v2))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -3 * -v28 * -f20(v41, v34)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f44(f8(v26))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v28 = f31()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v36 = -((7 - v2) % (v34 + v34))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v3 * -v5 + ghost9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f29() = 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f49(a) = -(5 * (4 + (11)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v6 = -(7 % 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v26 + v13) * (v36) * f35(2, v9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v34 = f35(2 - v6, 7 - 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v3 / v2 + ((12) + v25))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f(a = a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v28 = v6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v13 = (v1) % v25 - f17(v25, v43, (v43)) + (v1 * v11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print --v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v50 = f18(7, v11, v26) / (v41 % 4) * -(v30 * 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v34 * (12))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f51(a) = a * f51(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f52(a, b) = v40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f17(v40, (v34), -v9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v25 % (v6 * v6) * f38(0, 12)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v41 = v13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -v28 * v13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v53 = -f8(v50) - (f52(7, v34) + (v34 + v13))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f54(a, b) = 0 % (0 - (a + v13))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = v30 * v41 + 9 * v9 + (v9 + v34 - (v50 - v25))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print --(6 - v9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print ((-0) - 2 / 9) * v53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v55 = ((v41 - v43) % (0 - v34)) - (min(v40, v26))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f56(a, b, c) = 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f57(a) = a + missing2 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v34 + 1 - v40) * ((-v6) * (v28 + v34))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f29()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v11 = v53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v41 + v30 - 12) / f20(3, 8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v26 = f18(-v1, v34 - 2, 3 + v43)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v58 = -(v4 / v40) / (-3 % ((v26) * 12))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v59 = (-f18(7, v50, v13))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f60(a) = f42(-v28, f49(v53), f18(v34, v4, v50))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f31(1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v28 = -v40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f38(a, b) = v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -((v59) - (f42(v34, v26, v1)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v25 - v36) * -v9 + v9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = f49(v30) % f52(v2, 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v28 + v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f61(a, b) = 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (2 * 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f62(a, b) = (v43)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v40 = f18(v26, 11, (v26)) * (v13 % v43) + (1 + 11 - 9 % 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f63(a) = a * f63(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print min(9 + v55, 0 + 2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f35(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f64(a, b) = -(7 % (8) + min(v59, (v4)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f65(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f66(a, b, c) = ((8 - 3) / ((v34) * v1) % ((v25 + v36) * (v40 * v53)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v53 = f35(v1 + 8, (v36 / v58))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v9 - v43 - v55 + f29() * v50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f67(a, b, c) = v43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = -(v53 * 11) - (9 * v2 + v28 * v11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f62(v13 * 9, f56(7, v58, v43))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print --5 % (f42(v5, v26, 2) / (5 * 3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v68 = f24(v13, v55) + (v11) * v11 + (v4 - v6 % 12)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v69 = -v59 * (v1 + 4) / (7 + v1 + f42(7, (v6), 10))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f70(a, b) = -(f31())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v71 = 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v69 = 10 * f20(v69, 8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f72(a, b, c) = b % v55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f73(a, b) = f35(v53, v9 / v11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v74 = (-(v13 + v59)) / f49(0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v75 = (v53 + v6) % v74 / ((v28 - v34) * f62((v74), 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v76 = v25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f52(a, b) = (f35(10, v69))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v77 = -(v76 * v55) + (8 / v43 - (v13 - (v3)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v74"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f78(a) = f42(v71, 6, v76) % (8 - 10) - v26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f79(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v40 = 10 - (v4 + (v3 + v40))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f80() = f24(v59 * 10, -v59)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -0 - -v40 - f66(v69, v13, 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f20(0, v11) % (f56(2, v41, v25) % (v41 * v40))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f81(a, b) = f10(v36 - 1, 11, v4 + v71)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v82 = v28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -((v58 + 4) % (8 * v68))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f72(3, -v43, v55)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v6 + f20(v55, 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v5 + v4 % (4))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f83() = 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f83()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v84 = f81(-(5), 11 / 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v30 = f7(f80(), 4 - v55)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v85 = -v82 / (v43 + 4) - (v82 + v9) * (4 / 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f18(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f86(a) = a * f86(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v82)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f29() % f37(v2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v87 = v2 * ((v30 + v69) * (5 + v1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f78(1, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v87"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 10 % (-12) - v50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (2 * 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f88(a, b, c) = f67(f37(12), f83(), -v76)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f89(a) = a * f89(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f90(a) = a * f90(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v91 = max(v58 % 1, v36)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f54(8, v11 / 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v92 = phantom(8 * (v91) * f81(v50, 8))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f64(a, b) = -(v13) - ((v26) - 8) + v55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v93 = v71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -v71 * v58"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f49(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v94 = 11 - -(v55 / 2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print min(v58 / v84, v3 * v50)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f66() = v5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f35(v26 * v28, -9))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v95 = v30 + 6 + -v40 - f67(v77, v36, v53)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f96(a, b, c) = 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v97 = f73(5, v41) * v3 + (9 % v55 + v4 % v30)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(2 % v28) + (6 - 7) * 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v98 = -(v43 * v84 / v5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v82 = -(v40 - v34 - (v25))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f99(a) = f38(v75, v36) / (-11 + v69 * 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v6 / 10 * f24(v84, v69) + ((v69 + v69) * v59)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f100(a) = a * f100(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v101 = f52((v6), v55) / (v59 * f99(v2))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v98"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v6 = v26 * v6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v94 = (v82 + f31()) / 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f102(a) = v93 * (v84 + v28 + a * v36)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v103 = f20(v40, 11) - v95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f104(a) = a * f104(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f81(v6 - (v91), f17(v50, (v11), 7))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v105 = f48()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f106() = (v75 - v25) % (v36 / v95) % v84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f10(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v107 = 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f108(a, b, c) = max(f66(), v28)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v50 = f83()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v95 = 2 / (7 + 11) + (-v5 + (v13 - v1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f109(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f81(a) = -(-f66())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f110(a) = a + missing6 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v53 = v69 * (v93) / (v2 - v2) / (-v13 - 4 / 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print --(v82 - v41)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f18(f83(), v43, -v9))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f111(a, b, c) = v41 % v2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f17(f7(6, v11), f54(v34, 1), -1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f112(a, b, c) = -v76 / (v9 + 6 + v91 % 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 4 * ((v94 - 9) % 12)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v113 = 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v114 = v71 / (v113 + 11 - f38(v11, v2))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v91 = -f102(6) - -(v34 * v4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(5 + v114) - (f106())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v71"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f78(6) + min(5, v26)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v40 = 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f115(a, b) = 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f47(1, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v82 = v34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f108(v82, v36, v69) * (5 + v53 % 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f116(a, b) = v41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f117(a, b) = f8(-v40)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print ((v3) - v76 - (2 + (v58))) * (-2 + v28 * v30)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 10 % 11 + (-2) - f49(2) * f115(v4, (9))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v118 = f116(v53 + v43, (10 * v105))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v119 = v26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v120 = f83()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 2 * 2 * 9 * 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f37(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f56(f62(1, v77), 4 % 7, v36)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v58 = 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v107 = f48() % -v55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v121 = -f116(12, v58)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f122(a, b, c) = 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v121 = v91 * (-v25 % (v114 % v40))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f108(v103, v3, v76) / 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f123(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v124 = v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v125 = -(0 * -v26)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f126() = f73(v121 + (v25), v59 - v76)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f20(f115(v13, v107), v77 * v55)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f117(v114, 5) - (-10 - 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f42(v34 - v28, v69, v114 - 7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(3 + 4) + -(v77 - (v118))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v127 = v95 * (-v5 % f35(v6, 3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print min(v77 * v93, 9 * v76)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f128(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = v26 + ((v58 - v69) % (v43 * 12))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v68 = f29() - -(-v25)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f61(v107, (v119)) - f44(5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f129(a, b, c) = -((v118 + 7) % v58)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v130 = v53 % -12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 9 - v4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v95 = v41 + (0 - 1 - (v40 + v84))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f131(a) = -5 + (v43 - v9) - -(3 * (v3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f80() - v28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v41 = -(f49(7) + v127 * v105)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v132 = -v69"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v133 = v93 - v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v134 = (12 - v118 + (1 - v132)) / v120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v132 + 8 + v77 * v59 + -9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(f62(v125, 8))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f24(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v135 = v34 + (f122(v93, 12, v36) + f61(v132, v84))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v59 = 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f136(a, b) = v118 * (((v107) + 4) * (b / v125))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v137 = f44(9 * v36)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f138() = v120 / (v82 / v13) + (1 / (4) - 5 / v25)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f38(12, 8) * f56(v91, 12, v3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v34"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 4 / (v25 % (8 - v133))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f139() = v41 + v2 + v25 + v43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f140() = (f116(v76, v120) + v77 / v59) * v91"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f141(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v84 = 6 * (6 / f29())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v142 = v119 / 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f138()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f17(a, b, c) = 2 + ((-7) * (10 + 10))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v143 = f83() - (v3 - 9) - -6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v124"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v144 = f61(v11 - v135, v26 + v26)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v145 = f48() * f48()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f146(a) = a * f146(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f147(a) = (v59 + 2 - v142 % v13) - f72(3, 7, (v134)) * f70(v71, v3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-f126())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v68 = f129(-v6, v50, v135 - 12)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f148(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 1 + ((v30) + v143) - v2 / f136(v84, 2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v77"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f67(v69, v119, v132)) * (2 + (5 - 3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v118 + 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f149(a) = f88(12, v26, v142) - --v127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f7(f102(v145), f70(8, v1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f102(v68 + v3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f150(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print ((11) - 5) * f81(11) + (f96(2, 10, v6))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v151 = -v82 * v58 / (12 - 4 - v121)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v152 = 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 4 $ 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v75 * (v152 - 5 * v68)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v119 = (v26 % 12 + (2 - v135)) * v94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f153(a, b) = -(v9) - (f149(v2)) + (v105 - v1) / v1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f154(a, b) = -(b * 8) * v130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v40 + f139()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v155 = (v135 - v105) / 2 * -(v95 - v105)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v156 = -((2) / (v40 * v53))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f106(1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f157(a) = a * f157(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v158 = -v145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v5 + v95) % (v9 + v134) - 3 * v145 % v145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v59 + 11) + f96(12, 5, 4) - ((v40 + v142) % (v95 - v132))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v159 = --((v40) % 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v142 = -(3 % v3) / (3 - 6 + 1 / v105)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v25"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f116(8, v151)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v71 = (9 / 7 * v127 / (v133))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v160 = f20(v134 / 3, -v53)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f112(a) = (v107)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f18(1, 1, 1, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f117(v160, (v75))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v1 + v50 + max(v158, v143) - (v93 + 12) * f17(v132, v107, 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v159 = -v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(((v95) - v58) * -v121)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v161 = f139()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v118 = 12 - (-9 + (v155 + v135))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f162(a, b, c) = -(-12 / -0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f163() = -(v84 * v132 % (v2 + v41))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v164 = phantom(v34)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v165 = (11) / v28 / (10 + v58) % ((v125 - 0) * (7 - 10))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v13 * v145 / f115(1, v75))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-(v55 * v59 + (v40 + v142)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v36 % v158) + -v34 / f153(v82, 7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v160 % f129((10), v53, v58) + (f81(v6) - (v84 + 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v166 = (f81(v144 * 6))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f122(v161, 7, 10) + v144"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f167() = (f96(v4, v118, v118)) * (4 + (12 + v26))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v55 = (v36 + (v95) + f54(v2, 8) - (f96(3, v2, (v158)) + (6)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v2 = -2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f168(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f8(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v133"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v160 = 2 - f54(v71, v5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v169 = -(v34 - v127) + -7 % -v159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v135 = v95"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v43 = v36 + f154(v50, v41)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v36 / (v95 + v152) * f140()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(f96(v30, v143, v4) / (f29()))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v170 = f126() * (1 - v107) + 4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f154(v158, 3) % 12 / f52(9, v119)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f171(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v82"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v25 = v13 * v77 - (v118 - v91) - f61(v68, v166)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f149(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(f49(v91) - -8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v172 = -(v166 * v105) % (v132 - (1 * v82))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v91 * f112(6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f173(a, b, c) = ((v105 + v127) / (10 % v160) / 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v174 = f29() - f64(2, v160)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v26 = 6 % ((3 - 2) / -(v120))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v120 = (-(v5 - v174) * -(v105 - v41))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f175(a, b) = f66()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-v43 * 6 / f7(v84, v11))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v137"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v137 = -(f29())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f49(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v176 = (v40 / 4 - f83()) % (0 % v58 - (v103 - v84))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print --(v76 + 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f177(a) = f70(v137, 9 % v53)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v178 = 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v36 = (f106())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f102(v5 / v50)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f8(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let q = 3 )"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v95 / v151) - --v142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v43 = -(-v84 + v84)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v179 = (v107 - v94) * (4 + v103) + -f162(9, v82, v142)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 6 / (v160 * v151) - (v119 + 5) % f167()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v180 = (10 - v166) * -v172 % (v151 * 9 * ((4) * v95))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(-(v130 % v58))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f106(a, b) = f81(4) / f173(v3, (v170), v34)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v130 = v28 * v58 * v59 * (f99(5) - 11 % 2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v6 = v13 + 1 + (v26 - 12 - (8 - 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v181 = -f153(v75, v103)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v182 = 6 % v9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f183(a) = a + missing5 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f48()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f184(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v137 = -(f167() / (v3 * v144))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f61(v152 * v28, v3 * v120)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v152 * v182) * (v59 * v93 * v95)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v185 = --v132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f35(v30, v170) + v142 % v170 - f62(6, v127)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v105 % (v94 * v130) + (0 - 3 + -9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f186(a) = v159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f187(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f44(a, b, c) = ((v132 + 7) / v125) + (5 + 0) * -c"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f188() = v107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v189 = (v118 - (f52(12, v178) + -7))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(-8 * -(v134))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v190 = 6 % f70(v55, v41)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v191 = v127 - 10 + 9 + f61(5, v142)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v192 = f139()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v192 / v28 / (1 % v3) - f24(v114, 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v94 = (v185 % v127 + v68 * v93) * -f42(v1, v84, v2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v105 = (f162(v13, v142, v59)) % (-v118 / f73(7, v43))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f17(3, v105, 10)) % ((v130 - v190) * (v6 + v120))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f193() = v145 - v120 * 9 - 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v181 = v40 + (11 - 11 - f67(3, 7, v28))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f194(a) = a - -rate718"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f195(a) = a + missing9 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -12 * -((v93) - 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f62(v9 * v9, v160)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v1 - v144) % (v53 % v50) % (10 + (v103 + 2))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f54(f167(), v160)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v143 = v25 - v82 * 8 % (v120 * 11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v4 + (f153(v190, v91) - (v144 + v69))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v68"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v159 = v93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f196() = 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v197 = v174 - v145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f198(a) = a + missing9 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v105 = f70(8, v119) + ((v93) + v91 / v185)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f54(a, b, c) = a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f37(9 * v9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f162(v28, f8(v172), -v130)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v1 / f64(1, v114))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v199 = v181 / -v192 + f116(v178, v103)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f200(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f201(a) = a * f201(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v202 = f173(v199 - v151, 5, f186(v76))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v94 = 3 * (v107 * v26) / -12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f203(a, b) = f96(v120 - v82, f20(v55, v160), v185 % 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f205(a, b, c) = (f10(1 * v91, v93 + v2, v25 - v166))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f136(a) = -9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v206 = (7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f207(a) = (f18(0, v185, 11) - (v114 - v5)) % (v130 % v144 + (0 - 4))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v182"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v6 + ghost4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v158 = v105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v208 = f175(11, v3) + (v93 + v53 + ((v82) - v2))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f209(a, b) = (f29() * v170)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f210(a, b, c) = f177(v182) * (-v34) / (-v152 % -v28)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f211() = v26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print ((3 + v13 + -v4) * f88(v145, v6, v130))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f212() = -(-v2 + -v159)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f203(v118, v34) / -(v82 - v192)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v34 = v82"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f210(a, b) = f209(f24(v59, v30), v1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v213 = v75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f214(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v127 = f7(v26 % v1, v75 - 10)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v127 = f44(v53 * (9), -(12), 0 - 10)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v215 = f20(v160, v41) + abs(v77) + v6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v216 = abs(0) - f88(v132, v9, 2) - v75 * 7 * v13"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v206 = v127 * (5 % v143 * v2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v34 = f129(12, 9, v181) * (7 - v145 + -10)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -8 - v82 - (12 - 12 + (v158 - v34))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v158 = f112(7 - 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f217(a, b, c) = 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v218 = f138()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f219(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v208"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f17(a, b, c) = 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v59 * v160 * (7 / v182) - (v53 + v176) * (v59 - v216)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f24(v36 - v160, v155 / v25)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v220 = phantom(--5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f17(6, v76, v25)) - -2 + f78(v34)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(f217(v107, 6, v185))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f221(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v53 = v172 * (v77 / v189 % -5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v222 = f117(9, 12) % ((f44(12, v134, (10))) * (7 % v75))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-v91)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f72(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v223 = (7 / 7 % f111(v120, 12, 0)) + f147(v94)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-(v36 - 9))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f224() = v174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v120 = (f66() + -(2 % 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f38(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v69 = -(v3 * v91 - v197)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v225 = 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v226 = f78(-2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (4 / 9 * (v4 + v181) * (-v84 / (0 + 0)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f81(v190)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max((v50 - (v93)) * f18((1), v182, 7))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v190 = 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f227(a) = (v192 % 12 - v151) * -(v58 * v185)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -v28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v228 = -2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f167() * v3) - (10 * 4 + 11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f229(a, b) = f52((v43 + v6), v93)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v230 = --v75"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v4 = -(0 + v125 % v91)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v55 * (v9) + (f149(9) - (-v185))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v231 = v223 * -v41 * (5 % f48())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f232(a, b, c) = v30 / (v189 - 6 - c / 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v144 = v223 - 10 + -v134 + f129(v91, 1, v69)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v233 = phantom(f209(v142, 12) + -v191)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v234 = abs(-v192)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v235 = v34 - v77 + (12 - v158) + v208 * 9 % v170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v77 = (v6 - 10) - (f72(v185, (12), (v6)) + v75 * 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v236 = v231 % v155 / -(v181 * v93)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f237(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v238 = v121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f239(a) = a * f239(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v240 = 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f241(a, b, c) = (v93 - v144 + (6 + (5))) * f140()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max((v6))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v242 = f78(4 + v13)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f177(a, b, c) = 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f139() - 12 * v172 + ghost4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v2 = v231"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v228)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f207(1) / (f66() / v231)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v13 + 7) / 2 - v143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v185 = f154(v144, v77) % -(v235 - v137)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print ((9 + -1) % v172)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v213"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v243 = (6 - v208 + v151 * 8) * (-2 - (v6 - 5))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v176 = f149(2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f106(v174, 3) * (f232(11, v142, v43) + (v26 + v160))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f42(0, v25, 1) + (v94 + (v225 + v152)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f42(10, 2, 8) + (v228 + v172 - ((v190) + v130))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f129(a, b, c) = v43"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f108(-5, (v95) % 3, v77 - v50)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v158 - v71) * v59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f244(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v174 / (v243 % v26 + v2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v245 = -(4 - v137 + -v159)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f246(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v55"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f247(a, b) = v84 * --v94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f248(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f209(v182, 9) * (v77 + (v36 % 4))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v176 = v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f249(a) = a + missing1 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f250(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v251 = v40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v228 = v134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f252(a, b) = f73(-v251, f81(v40))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(f17(0, 1, v242))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f253(a, b) = (f78(11 / v3))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v254 = -(v199 - v199) * v145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v255 = -(v5 - v242) * 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v135 = v197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v41 = v26 + -(2 + v240)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v256 = v145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f257(a, b) = v30 - f136(v152) + v41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v258 = v155 + (v125 - 2) + (v2 / 6 + v189)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v76 + f126()) * v191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v118 = (f7(v155, (v58)) % ((v142 * v2) + (v234 + 4)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v192 = v130 / (11 * (5 % v30))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v260 = (-(v151 + v120) - f211())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f261(a, b, c) = v103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v132 = 4 - (12 % 5 - 12 * 9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v262 = phantom(v228 + 11 + 4 * v82)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f78(a) = a + 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v263 = 12"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v114 = v223 - f102(v75)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f264(a) = (1 / v55 + v151) - f111(v77, v208, 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f265(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn (a) = a"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v91 * (0 * (6)) * f61((9), v50)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v143 = -((1 - v127) / (v174 % v208))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v266 = v58 + 6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f122(a) = (-v71)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v127 = (f163() / f129(v43, 10, v206)) % v260"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v228 + f64(1, v190)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f205(v127, 10, v53) - v125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f267(a, b, c) = -(-v182 - (v263 - v231))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v268 = (f247(v77 - 3, 10 * 6))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(4 / (v185 - 11))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v269 = f62((v240), v103) % (v58 * v6) / ((2 + v230) % v13)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (2 + v59) / (v3) / ((v228) / v132 + (v84 + v134))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v182 = f31() * f112(0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v270 = f210(v121, v11) % -12 - (min(v159, v135) - f24(v206, v40))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v114 = (-(3) % f56(v130, 3, 12)) + f252(4, v50)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f217(a, b, c) = v270"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f271(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v240 = f20(v134, 4) % -f102(4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f203(2 * 11, (v34) - 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f272(a, b) = f42(v223, v84, 4) + (12 * v1 + -7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f66()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f47(3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v84 = -((f177(v2, v174, 6)) % f73(8, 5))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v94"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f273(a) = v132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f274(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f275() = (-v176 - max(3, v255)) / (6 % v263 * -v130)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v276 = v245 - f196()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v260"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v130 = f99((v208) - v41)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v277 = v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v278 = phantom(-(f203(v75, v4)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v254 * v121 * (v5 * 0) + 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v223 + 10) * ((v11 * v93) * 10)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v245 = v258"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 10 - -(v166 * v235)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f112((v235)) / (v231 % v134 * (11 - 10))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f279() = 11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f280(a, b, c) = f70(v43, v228 + 0)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v281 = --f111(10, 4, v158)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f115(6, v269) + v235 % v235 + ((5) + v26 + (9 - 5))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v282 = v130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f177() = f111(v55 - v2, 6, 6 % v266)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f283(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v284 = (v82 + v55)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v285 = -(5 - 6 - (10 - v258))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v286 = v121 / v6 * (-v176 - (v185 + v84))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f78(v5) - -v206) / ((v260 - v245) % v284)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let q = 3 )"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v263"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v130 = f139() * (v206 * (8) * ((v182) * v276))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f267(v145, v192, v281)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v234"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v91 = (-7) * (v230 + 2) + f229(v240, v43) / ((v77) / v185)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v287 = -v145 * (8 % v266) / 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f62(a, b, c) = f227(v55) * (7 - 3) % (v199 / (1 - 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v287"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f117(8 % (v172), -v242)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v288 = f210(f217((10), v53, 4), 12 - v199)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v289 = 7 * v170 / (v197 + 10) % ((11 + v176) / 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f290(a) = a + missing4 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f291(a, b) = 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v292 = v199"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v293 = (f61(-v4, v118 + v69))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f294(a) = v59 / 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v191 = f131(5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v295 = f67(-8, v174 + v77, v82)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v296 = phantom(f186(4))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f297(a) = a * f297(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v298 = f62((10 * v286), v199 - v58, v91 % (v170))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v286 = -(v43 * v277 + (v172 + v130))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f247(-v132, f64(v26, v145))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 3 / -11"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v185 / f99(6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 12 + v216 - (v286 - v235) - f72(1, v107, v295)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v299 = f196()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f188() / v276"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-v189)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v300 = f99(v28) % f247(v276, 9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f257(12, v9) - f196()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v301 = (f175(v36, v263) + v226) - 5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v293 - (v75 - 8)) * 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v53"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f302(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v303 = (v176)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f267(3, v284, v9) + ghost2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v304 = f186(v25) + (v225 - f205(v293, v6, v130))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 5 + (v2 - v118) - v289"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v191 = 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v305 = 4 * 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f306(a, b) = v268 % (0 % (v107) - 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f307() = -((v176 - v25) / f56(10, 1, v94))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f308(a) = a * f308(a - 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v107 = f29() + (0 * 6 + (-v304))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v309 = -f280(v36, v120, v282) - (v36) * v245 * f163()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v310 = (v26 + v182) * ((2) / v245) * (((4) - v55) % (9 % (v304)))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f80() + ghost4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v93"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v199"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f267(v4, 6 / v181, 5)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f312(a) = f17(10 / 6, (2 % 3), v13 - v142)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v269 - min(v251, 5) + v176 * (v289) * f307()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v181 = f291(0, f72(1, 5, v127))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v281"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f73(v242, 2) + -v268 - -(10 + v238)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v313 = (f207(v260) - v305 * v125) % f37(11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print ((-(v293 + v170)) + 3 * f72(4, 2, 1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v134)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v314 = v309"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v254 = f209(-2, v144 * v309)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f115(1, 1, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v315 = v185 * 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v245"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f167() * (v314)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v144 = 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v28 * (v189 + -1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f54(v2 % v134, v172 + v240, 10 + 4)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 3 + (v255 + (v30 - 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(3 + 12 + ((v263) - 9))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f275() + -(v69 / 6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v317 = -f261((v91), v43, 8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f252(a) = -(v53 * 10) + v41"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 4 $ 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":[""]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f318() = v176"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v319 = --(11 - v226)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f320(a, b) = f108(7, 2, 8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v321 = (f229(v4, v6)) * v310 / 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f66() % f60(v76)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f80() * v295 * (v59 + 4 + v137)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v322 = f17(11 + v43, (1 * v134), f306(12, v127))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v208"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v76"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v323 = f106(v268, 9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f324(a) = a + missing2 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v325 = -(4 + v95)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v326 = f7(v191, 10) - -v28"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v327 = (v189 * 1 + 4 * v226) * (v30)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v75 % f106((1), v216)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v58 = f73(v288 - v114, -v192)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f210(v82 - v93, 12)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v289"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v327 = f227((5)) + f196() * -v59"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v328 = --((v25) * v142)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (3 + v185) * (v130 / v303 - f209(5, v216))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v225 * f264(v50)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v5 / v284 % f62(v13, 5, v174))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v3 - 3 - -v82 - f67(v304, v260, v315)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f329(a, b, c) = -f126()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f47(1, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v330 = f163()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v235 = (v313 + v28)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v331 = --5"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v319 = --(v287 * 2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v26"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v332 = (v114)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f333(a, b, a) = a + b"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v334 = (8)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (-(2 * 5) + max(v216, v235) * 9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print ((v58 - v284 % v286) * -(5 * v166))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing6"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v303 = -v322"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v335 = -7 % (v130 * 7) - (v314 + f54(2, v144, v309))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f336() = ((v334 - v256) / ((v132) + 6)) + (v189 - (v127) * 2)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v337 = f38(-v322, v288 / 9)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f138(1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f338(a) = a + missing7 * 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v191 = (f154(v286 % 7, v107))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v331 = v313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f339(a, b, c) = v285"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (f211() * v328)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f307()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v84 = v293"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v332 = f111(v310 / 10, f279(), v43 - v238)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v340 = (v301)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f341(a, b) = f336()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v342 = v144 - 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v286"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v107 / (9 + (11 - v120))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f173(v309 + (12), f48(), f31())"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v174 * v251 - v256 * 6) * (v43 - 6 + 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 0 * (-2 + -v144)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v343 = f167()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print max(v107 * v287 % v174)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v344 = 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -(v43 - 0) * (f307() + v276)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v345 = (f138() - (7 - 0)) % -(v13 * 11)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f346(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v1 = f99((1))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 7"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v309"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -1 * -9 - f273(v172)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f17(v270, v228, 10) - f88(0, v310, v159)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v120 = (-8 / 7)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v189 = v260 / f37((11))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v197 = v304"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset v135"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v347 = (6 + 6 + -v256) / (-(4) / -(v4))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f348(a) = f44(4, v330, 7) + v223 * 2 / 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f194(3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v349 = v337"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f60(a, b, c) = v199 * 12 * f163() + (v13 - v93 + f162(v43, 5, v118))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v137)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v287 + 4 - v151 - (v36 / v134 + f280(v1, 7, 0))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v254 = (v166 - 1 + ((v107) - v349)) * (v266 * v270 - 5 / v125)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f60() = v107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f279()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v350 = -8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f44(1, v285, 10) + v313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print min(f253(v231, (v337)), 3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f351(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v352 = v216 / f38(v190, v55)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f353() = f115(v77 * v41, (v225 * 11))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v354 = 3"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v30 = 9"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print (v327 + v337) / f227(v340) % 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v355 = -f227(v118)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v356 = v84"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v357 = (v77 + 9) * (v240 * v118) % -v350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v325"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f318(a, b) = (11 % 0 + (6 + v158)) * (((v349) - 10) / f291(v118, v199))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print -f111(v321, 11, 0) - max(v357, v151)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v358 = (-v3)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v325"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f66()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print 2"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v359 = v132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["fn f360(a) = abs(a, 1)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f138()"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f61(v240, v199) * (2 * (v238 - v328))"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v176"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v361 = ((v269 + v238) % ((v103) / 12)) + --4"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v362 = f78(-v84)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["unset nothing1"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print f61(3 + v254, -v6)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v321 = 8"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["let v363 = f318(v43 + 4, v30 / v349)"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["print v13"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}

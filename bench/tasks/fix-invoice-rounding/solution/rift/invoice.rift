@@ -1,0 +1,233 @@
+module invoice
+// Invoice calculation. Every money value is a whole number of cents.
+//
+// Rules
+//
+// 1. The gross amount of a line is quantity * unit_price_cents. The quantity is a whole
+//    number and is negative on a refund line.
+// 2. A line with a proration is charged gross * days_used / days_in_period.
+// 3. A line with a discount (a rate in basis points, 1 bp = 0.01%) is reduced by
+//    that share of the prorated amount. The result is the line's net amount.
+// 4. Every division in rules 2, 3 and 5 rounds to the nearest cent, and an exact half
+//    rounds away from zero. A refund line is therefore always the exact negative of
+//    the charge line it refunds.
+// 5. Tax is charged per tax rate, not per line: the net amounts of all lines with
+//    the same rate are added up, and the tax for that rate is computed and rounded
+//    once on the sum. Tax groups are listed by rate, lowest first. A rate with no
+//    lines does not appear.
+// 6. subtotal = sum of net amounts. total = subtotal + tax.
+// 7. Account credit is applied only against a positive total: the credit applied is
+//    the smaller of the credit and the total, and is 0 when the total is 0 or
+//    negative. amount_due = total - credit_applied (negative when the customer is
+//    owed a refund). credit_remaining = credit - credit_applied.
+
+type Proration = record {
+  days_used: I64
+  days_in_period: I64
+}
+
+type Line = record {
+  description: Text
+  quantity: I64
+  unit_price_cents: I64
+  tax_rate_bp: I64
+  discount_bp: Option<I64>
+  proration: Option<Proration>
+}
+
+type InvoiceInput = record {
+  id: Text
+  lines: List<Line>
+  credit_cents: I64
+}
+
+type LineResult = record {
+  description: Text
+  gross_cents: I64
+  net_cents: I64
+}
+
+type TaxGroup = record {
+  rate_bp: I64
+  taxable_cents: I64
+  tax_cents: I64
+}
+
+type Invoice = record {
+  id: Text
+  lines: List<LineResult>
+  subtotal_cents: I64
+  tax_groups: List<TaxGroup>
+  tax_cents: I64
+  total_cents: I64
+  credit_applied_cents: I64
+  credit_remaining_cents: I64
+  amount_due_cents: I64
+}
+
+type InvoiceError = record {
+  message: Text
+}
+
+function bp_scale() -> I64 {
+  return 10000
+}
+
+/// Divides two whole numbers and rounds the result to a whole number (rule 4).
+function div_round(numerator: I64, denominator: I64) -> Result<I64, InvoiceError> {
+  if denominator <= 0 {
+    return Err(InvoiceError { message: "denominator must be positive" })
+  }
+  const sign = if numerator < 0 { -1 } else { 1 }
+  const magnitude = int_abs(numerator)
+  const quotient = magnitude / denominator
+  const remainder = magnitude - quotient * denominator
+  const rounded = if remainder * 2 >= denominator { quotient + 1 } else { quotient }
+  return Ok(sign * rounded)
+}
+
+function validate_line(line: Line, index: I64) -> Result<Unit, InvoiceError> {
+  const where = "line " + text_of_int(index + 1)
+  if line.unit_price_cents < 0 {
+    return Err(InvoiceError { message: where + ": unit price must be a whole number of cents, 0 or more" })
+  }
+  if line.tax_rate_bp < 0 {
+    return Err(InvoiceError { message: where + ": tax rate must be 0 or more" })
+  }
+  match line.discount_bp {
+    Some(discount_bp) => {
+      if discount_bp < 0 || discount_bp > bp_scale() {
+        return Err(InvoiceError { message: where + ": discount must be between 0 and 10000 basis points" })
+      }
+    }
+    None => {}
+  }
+  match line.proration {
+    Some(proration) => {
+      const days_used = proration.days_used
+      const days_in_period = proration.days_in_period
+      if days_in_period <= 0 {
+        return Err(InvoiceError { message: where + ": days in period must be positive" })
+      }
+      if days_used < 0 || days_used > days_in_period {
+        return Err(InvoiceError { message: where + ": days used must be between 0 and days in period" })
+      }
+    }
+    None => {}
+  }
+  return Ok(())
+}
+
+function line_amounts(line: Line) -> Result<LineResult, InvoiceError> {
+  const gross_cents = line.quantity * line.unit_price_cents
+  var amount = gross_cents
+  match line.proration {
+    Some(proration) => {
+      amount = div_round(amount * proration.days_used, proration.days_in_period)?
+    }
+    None => {}
+  }
+  match line.discount_bp {
+    Some(discount_bp) => {
+      if discount_bp > 0 {
+        const discount = div_round(amount * discount_bp, bp_scale())?
+        amount = amount - discount
+      }
+    }
+    None => {}
+  }
+  return Ok(LineResult { description: line.description, gross_cents: gross_cents, net_cents: amount })
+}
+
+function tax_groups_for(lines: List<Line>, results: List<LineResult>) -> Result<List<TaxGroup>, InvoiceError> {
+  var by_rate = map_empty<I64, TaxGroup>()
+  for i in list_range(0, list_length<Line>(lines)) {
+    const rate_bp = lines[i].tax_rate_bp
+    const net_cents = results[i].net_cents
+    const group = map_get_or<I64, TaxGroup>(by_rate, rate_bp, TaxGroup { rate_bp: rate_bp, taxable_cents: 0, tax_cents: 0 })
+    by_rate = map_set<I64, TaxGroup>(by_rate, rate_bp, TaxGroup {
+      ..group,
+      taxable_cents: group.taxable_cents + net_cents,
+    })
+  }
+  for rate_bp in map_keys<I64, TaxGroup>(by_rate) {
+    const group = map_get_or<I64, TaxGroup>(by_rate, rate_bp, TaxGroup { rate_bp: rate_bp, taxable_cents: 0, tax_cents: 0 })
+    by_rate = map_set<I64, TaxGroup>(by_rate, rate_bp, TaxGroup {
+      ..group,
+      tax_cents: div_round(group.taxable_cents * group.rate_bp, bp_scale())?,
+    })
+  }
+  return Ok(list_sort_by<TaxGroup>(map_values<I64, TaxGroup>(by_rate), fn(a: TaxGroup, b: TaxGroup) -> Bool { return a.rate_bp < b.rate_bp }))
+}
+
+function compute_invoice(input: InvoiceInput) -> Result<Invoice, InvoiceError> {
+  if input.credit_cents < 0 {
+    return Err(InvoiceError { message: "credit must be a whole number of cents, 0 or more" })
+  }
+  for index in list_range(0, list_length<Line>(input.lines)) {
+    validate_line(input.lines[index], index)?
+  }
+
+  var lines: List<LineResult> = []
+  for line in input.lines {
+    lines = list_push<LineResult>(lines, line_amounts(line)?)
+  }
+  const subtotal_cents = list_fold<LineResult, I64>(lines, 0, fn(sum: I64, line: LineResult) -> I64 { return sum + line.net_cents })
+  const tax_groups = tax_groups_for(input.lines, lines)?
+  const tax_cents = list_fold<TaxGroup, I64>(tax_groups, 0, fn(sum: I64, group: TaxGroup) -> I64 { return sum + group.tax_cents })
+  const total_cents = subtotal_cents + tax_cents
+
+  const credit_applied_cents = if total_cents > 0 { int_min(input.credit_cents, total_cents) } else { 0 }
+
+  return Ok(Invoice {
+    id: input.id,
+    lines: lines,
+    subtotal_cents: subtotal_cents,
+    tax_groups: tax_groups,
+    tax_cents: tax_cents,
+    total_cents: total_cents,
+    credit_applied_cents: credit_applied_cents,
+    credit_remaining_cents: input.credit_cents - credit_applied_cents,
+    amount_due_cents: total_cents - credit_applied_cents,
+  })
+}
+
+function two_digits(value: I64) -> Text {
+  if value < 10 {
+    return "0" + text_of_int(value)
+  }
+  return text_of_int(value)
+}
+
+function format_cents(cents: I64) -> Text {
+  const sign = if cents < 0 { "-" } else { "" }
+  const abs = int_abs(cents)
+  const whole = abs / 100
+  const fraction = two_digits(abs % 100)
+  return sign + text_of_int(whole) + "." + fraction
+}
+
+function format_rate(rate_bp: I64) -> Text {
+  const whole = rate_bp / 100
+  const fraction = two_digits(rate_bp % 100)
+  return text_of_int(whole) + "." + fraction + "%"
+}
+
+function render_invoice(invoice: Invoice) -> Text {
+  var out: List<Text> = []
+  out = list_push<Text>(out, "Invoice " + invoice.id)
+  for line in invoice.lines {
+    out = list_push<Text>(out, "  " + line.description + ": " + format_cents(line.net_cents) + " (gross " + format_cents(line.gross_cents) + ")")
+  }
+  out = list_push<Text>(out, "  Subtotal: " + format_cents(invoice.subtotal_cents))
+  for group in invoice.tax_groups {
+    out = list_push<Text>(out, "  Tax " + format_rate(group.rate_bp) + " on " + format_cents(group.taxable_cents) + ": " + format_cents(group.tax_cents))
+  }
+  out = list_push<Text>(out, "  Total: " + format_cents(invoice.total_cents))
+  if invoice.credit_applied_cents != 0 {
+    out = list_push<Text>(out, "  Credit applied: " + format_cents(invoice.credit_applied_cents))
+  }
+  out = list_push<Text>(out, "  Credit remaining: " + format_cents(invoice.credit_remaining_cents))
+  out = list_push<Text>(out, "  Amount due: " + format_cents(invoice.amount_due_cents))
+  return text_join(out, "\n")
+}

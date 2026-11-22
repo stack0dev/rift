@@ -1,0 +1,193 @@
+module settings
+// The settings of the server, read from configuration text.
+//
+// Settings table (checked in this order):
+//
+//   server.host             string, default "localhost"
+//   server.port             number 1 to 65535, required
+//   server.tls              boolean, default false
+//   server.workers          number 1 to 64, default 4
+//   limits.max_body_kb      number 1 to 1048576, default 1024
+//   limits.allowed_origins  list of strings, default empty
+//   log.level               one of "debug", "info", "warn", "error", default "info"
+//   log.file                string, required
+//
+// A required setting that is not present is "missing" (line 0). A setting with a
+// value of the wrong kind is "wrong_type", and a number or level outside what is
+// allowed is "out_of_range"; both are reported on the line that set the value.
+
+import values
+import parser
+
+type ServerSettings = record {
+  host: Text
+  port: I64
+  tls: Bool
+  workers: I64
+  max_body_kb: I64
+  allowed_origins: List<Text>
+  log_level: Text
+  log_file: Text
+}
+
+function log_levels() -> List<Text> {
+  return ["debug", "info", "warn", "error"]
+}
+
+function get_string(config: parser.Config, section: Text, key: Text, fallback: Option<Text>) -> Result<Text, List<values.Issue>> {
+  match parser.lookup(config, section, key) {
+    None => {
+      match fallback {
+        None => return values.fail<Text>(values.ErrorCode.Missing, 0)
+        Some(text) => return Ok(text)
+      }
+    }
+    Some(entry) => {
+      match entry.value {
+        values.Value.Scalar(values.Scalar.Text(text)) => return Ok(text)
+        _ => return values.fail<Text>(values.ErrorCode.WrongType, entry.line)
+      }
+    }
+  }
+}
+
+function get_number(config: parser.Config, section: Text, key: Text, fallback: Option<I64>, min: I64, max: I64) -> Result<I64, List<values.Issue>> {
+  match parser.lookup(config, section, key) {
+    None => {
+      match fallback {
+        None => return values.fail<I64>(values.ErrorCode.Missing, 0)
+        Some(number) => return Ok(number)
+      }
+    }
+    Some(entry) => {
+      match entry.value {
+        values.Value.Scalar(values.Scalar.Int(number)) => {
+          if number < min || number > max {
+            return values.fail<I64>(values.ErrorCode.OutOfRange, entry.line)
+          }
+          return Ok(number)
+        }
+        _ => return values.fail<I64>(values.ErrorCode.WrongType, entry.line)
+      }
+    }
+  }
+}
+
+function get_boolean(config: parser.Config, section: Text, key: Text, fallback: Bool) -> Result<Bool, List<values.Issue>> {
+  match parser.lookup(config, section, key) {
+    None => return Ok(fallback)
+    Some(entry) => {
+      match entry.value {
+        values.Value.Scalar(values.Scalar.Bool(flag)) => return Ok(flag)
+        _ => return values.fail<Bool>(values.ErrorCode.WrongType, entry.line)
+      }
+    }
+  }
+}
+
+function get_string_list(config: parser.Config, section: Text, key: Text) -> Result<List<Text>, List<values.Issue>> {
+  match parser.lookup(config, section, key) {
+    None => return Ok([])
+    Some(entry) => {
+      match entry.value {
+        values.Value.List(items) => {
+          var result: List<Text> = []
+          for item in items {
+            match item {
+              values.Scalar.Text(text) => result = list_push<Text>(result, text)
+              _ => return values.fail<List<Text>>(values.ErrorCode.WrongType, entry.line)
+            }
+          }
+          return Ok(result)
+        }
+        _ => return values.fail<List<Text>>(values.ErrorCode.WrongType, entry.line)
+      }
+    }
+  }
+}
+
+function get_level(config: parser.Config) -> Result<Text, List<values.Issue>> {
+  const level = get_string(config, "log", "level", Some("info"))?
+  if !list_contains<Text>(log_levels(), level) {
+    const line = match parser.lookup(config, "log", "level") {
+      Some(entry) => entry.line
+      None => 0
+    }
+    return values.fail<Text>(values.ErrorCode.OutOfRange, line)
+  }
+  return Ok(level)
+}
+
+/// The issues of one setting: none when it was read.
+function issues_of<T>(setting: Result<T, List<values.Issue>>) -> List<values.Issue> {
+  match setting {
+    Ok(_) => return []
+    Err(issues) => return issues
+  }
+}
+
+/// Checks every setting, in the order of the settings table, and reports every
+/// issue found.
+function read_settings(config: parser.Config) -> Result<ServerSettings, List<values.Issue>> {
+  const host = get_string(config, "server", "host", Some("localhost"))
+  const port = get_number(config, "server", "port", None, 1, 65535)
+  const tls = get_boolean(config, "server", "tls", false)
+  const workers = get_number(config, "server", "workers", Some(4), 1, 64)
+  const max_body_kb = get_number(config, "limits", "max_body_kb", Some(1024), 1, 1048576)
+  const allowed_origins = get_string_list(config, "limits", "allowed_origins")
+  const log_level = get_level(config)
+  const log_file = get_string(config, "log", "file", None)
+
+  var issues = issues_of<Text>(host)
+  issues = list_concat<values.Issue>(issues, issues_of<I64>(port))
+  issues = list_concat<values.Issue>(issues, issues_of<Bool>(tls))
+  issues = list_concat<values.Issue>(issues, issues_of<I64>(workers))
+  issues = list_concat<values.Issue>(issues, issues_of<I64>(max_body_kb))
+  issues = list_concat<values.Issue>(issues, issues_of<List<Text>>(allowed_origins))
+  issues = list_concat<values.Issue>(issues, issues_of<Text>(log_level))
+  issues = list_concat<values.Issue>(issues, issues_of<Text>(log_file))
+  if list_length<values.Issue>(issues) > 0 {
+    return Err(issues)
+  }
+  return Ok(ServerSettings {
+    host: host?,
+    port: port?,
+    tls: tls?,
+    workers: workers?,
+    max_body_kb: max_body_kb?,
+    allowed_origins: allowed_origins?,
+    log_level: log_level?,
+    log_file: log_file?,
+  })
+}
+
+/// Reads the configuration text, applies the overrides in order, and reads the
+/// settings from the result. Problems in the text are returned alone. Otherwise
+/// the issues of all overrides come first, then the issues of the settings; an
+/// override with a problem is left out.
+function load_server_settings(text: Text, overrides: List<Text>) -> Result<ServerSettings, List<values.Issue>> {
+  var config = parser.parse_config(text)?
+  var issues: List<values.Issue> = []
+  for override in overrides {
+    match parser.apply_override(config, override) {
+      Ok(applied) => config = applied
+      Err(found) => issues = list_concat<values.Issue>(issues, found)
+    }
+  }
+  match read_settings(config) {
+    Ok(loaded) => {
+      if list_length<values.Issue>(issues) == 0 {
+        return Ok(loaded)
+      }
+    }
+    Err(found) => issues = list_concat<values.Issue>(issues, found)
+  }
+  return Err(issues)
+}
+
+function describe_settings(settings: ServerSettings) -> Text {
+  const scheme = if settings.tls { "https" } else { "http" }
+  const origins = if list_length<Text>(settings.allowed_origins) == 0 { "any" } else { text_join(settings.allowed_origins, ",") }
+  return scheme + "://" + settings.host + ":" + text_of_int(settings.port) + " workers=" + text_of_int(settings.workers) + " " +
+    "max_body_kb=" + text_of_int(settings.max_body_kb) + " origins=" + origins + " log=" + settings.log_level + ":" + settings.log_file
+}
