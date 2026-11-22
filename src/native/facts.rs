@@ -58,7 +58,34 @@
 //! The facts at the start of a block are those known at the end of every block that
 //! jumps to it. They are worked out before code is made, starting with every fact at
 //! every block but the entry, until nothing changes. So a fact made in a loop is known
-//! at its top only when it is also known where the loop is entered.
+//! at its top only when it is also known where the loop is entered, or when the code
+//! makes it on the way in.
+//!
+//! Facts made on the way into a loop (plan 103). A loop whose first pass tests a list's
+//! kind and count tests them again in every pass, though every pass keeps them. So for
+//! a loop with one place between the test at its top and its body (`regs::Entered`),
+//! the code makes, at that place, the facts that the instructions at the start of the
+//! body need: the kind of each list they read or write, and one reference for each
+//! list they write (`wanted`). An instruction counts when every instruction of the
+//! body's block before it goes on to the next (`goes_on`), so that a first pass always
+//! reaches it and what is made for it is not made for nothing. A loop that calls a
+//! function makes none: the tests are a small part of such a pass, and the second copy
+//! of the loop would hold the call. A fact is made only
+//! when every pass keeps it to the next: taken as made, it must be known again after
+//! each jump back (`not_kept`). The body is then reached only from the way in, which
+//! made the fact, and from the end of a pass, which kept it.
+//!
+//! The way in tests the kind byte and the count as the instruction would
+//! (`typed::FnGen::enter`). A list that fails calls `rt_list_ready`, which copies a
+//! shared list of the kind and gives the empty list an allocation of a flat kind, as
+//! the instruction's own runtime call would have done in the first pass; its comment
+//! in `typed_rt.rs` says why no program can see the difference. No function is trusted
+//! to have made a fact: the tests are made again after the call. A list that cannot be
+//! made ready, one of another kind, or the empty list where the kind is that of
+//! values, runs the pass in the second copy of the code, and the end of each such pass
+//! tests again what the first copy relies on at the start of the body
+//! (`typed::Cold::Reenter`), so the loop goes on in the first copy from the pass after
+//! the one that made the list usable.
 //!
 //! The slow path. An instruction's runtime call does what the typed interpreter does
 //! for every list, and the list it leaves in the slot can differ from the one the fast
@@ -70,7 +97,10 @@
 //! the allocation as they are then. When all hold it goes back to the code after the
 //! instruction. When one does not, it goes to the same place in a second copy of the
 //! code, made with no facts (`FnGen::emit`). A function in which no instruction relies
-//! on a fact has no second copy.
+//! on a fact has no second copy. A fact counts as relied on at a place only when an
+//! instruction that relies on a fact of the same slot can run after it (plan 103): a
+//! slow path after the last such instruction tests nothing, and a block from which none
+//! can run is free.
 //!
 //! The second copy is kept short, since it runs only after a list was found with a kind
 //! other than the one its instructions test for. It holds the blocks that a slow path
@@ -81,6 +111,21 @@
 //! than a `Borrow`, and a record update, is its runtime call alone, with no inline
 //! path. The code that 13 programs of `bench/lang` run grew by 2,451 words, 12.5% of
 //! 19,549.
+//!
+//! A list in registers (plan 103). A loop with one place on the way in can also keep
+//! the address of the first element of a list and its length in registers
+//! (`Wish`, `regs::keep_lists`), when nothing in the loop ends the facts of the list's
+//! slot, and for the length when nothing in the loop pushes to the list. The way in
+//! loads them, an instruction of the loop reads them in place of the slot and the
+//! header, and every runtime call that can have written the slot loads them again.
+//! The blocks of such a loop after its header are not free: the second copy comes back
+//! to the loop only where the registers are loaded.
+//!
+//! A `ListGet` whose list is known to have its kind, and a `ListSet` of a number whose
+//! list is known to have its kind and one reference, have one test left, that of the
+//! index, and their runtime call is made with every register kept
+//! (`keeps_registers`). So they are no calls for the registers, and a loop of them
+//! keeps its numbers and its lists in the registers that a call would change.
 //!
 //! Only an instruction in a loop relies on a fact (`in_loops`). A test left out of code
 //! that runs once saves a few instructions once, and costs the second copy of the code
@@ -93,8 +138,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::regs::{self, Assignment, Loc};
-use crate::tir::{Func, Inst, Kind, Op, Part, Target, Val};
+use super::regs::{self, Entered};
+use crate::compile::Arith;
+use crate::tir::{Func, Inst, Kind, Liveness, Op, Part, Target, Val};
 use crate::value::layout;
 
 /// The most values the `inside` facts of one slot name. The oldest is forgotten first,
@@ -310,7 +356,7 @@ pub struct Known {
     /// The element at the instruction's index is `Unit` (`ListPutAt`).
     pub taken: bool,
     /// The facts of the list's slot after the instruction that some instruction of the
-    /// function relies on. The fast path makes or keeps each. The slow path tests each
+    /// function that can run after it relies on. The fast path makes or keeps each. The slow path tests each
     /// after its runtime call, and goes to the code made with no facts when one does not
     /// hold. With `taken`, the kind and the index of `taken` are here too
     /// (`SlotFacts::settled`), since the test of `taken` reads the element.
@@ -319,12 +365,83 @@ pub struct Known {
 
 /// The facts of a function, for its code generator: `Known` by block and instruction, for
 /// each list instruction whose list is in an owned slot.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     known: HashMap<(u32, u32), Known>,
     /// By block: whether some fact known at its start is relied on by an instruction of
     /// the function. Empty when no fact is.
     relied_at: Vec<bool>,
+    /// The loops with one place on the way in (`regs::Entered`), each with what the code
+    /// does there (plan 103).
+    entries: Vec<Entry>,
+    /// By block and instruction: the list instructions whose runtime call keeps every
+    /// register (`keeps_registers`).
+    kept_calls: HashSet<(u32, u32)>,
+    /// The lists that loops could keep in registers, the widest loop first.
+    wishes: Vec<Wish>,
+}
+
+/// A list that a loop could keep in registers (plan 103): the list in the owned slot
+/// `slot`, through the loop `at`. `base` says that an instruction of the loop reads or
+/// writes its elements where they start, and `len` that one reads its length and none
+/// changes it.
+///
+/// Why the registers stay right through the loop. The slot holds a list where the body
+/// starts: a value of the slot is live there, and it is the list of a list instruction
+/// of the loop, or passed on to one. No instruction of the loop's blocks and no jump
+/// between them ends the facts of the slot (`disturbed`): each one that names the slot
+/// is an instruction of the closed list on the list in it, which leaves the list in
+/// the slot. So the slot's word changes only where a runtime call of such an
+/// instruction, or of the way into a loop, writes a list there, and the code loads
+/// the registers again after each such call that comes back
+/// (`typed::FnGen::reloads`). The allocation is not moved or freed by another holder:
+/// the slot holds one of its references. Its length changes only through the one
+/// handle of a list with one reference, which is this slot's, by a `ListPush`: a loop
+/// with a push of the list keeps no length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wish {
+    pub at: Entered,
+    pub slot: u32,
+    pub base: bool,
+    pub len: bool,
+}
+
+/// A fact that the code makes about the list in the owned slot `slot` on the way into a
+/// loop (plan 103, the module's comment): that it has kind `kind`, when `test_kind`, and
+/// one reference, when `test_unique`. `extra` is the room the runtime function makes
+/// when it copies the list: 1 where the instruction that needs the fact is a `ListPush`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Make {
+    pub slot: u32,
+    pub kind: u8,
+    pub test_kind: bool,
+    pub test_unique: bool,
+    pub extra: u8,
+}
+
+/// What the code does on the way into a loop: the facts it makes there, and the facts
+/// known where the body starts that some instruction relies on, by slot, which the code
+/// tests when it comes to the body from the code made with no facts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub at: Entered,
+    pub makes: Vec<Make>,
+    pub known: Vec<(u32, SlotFacts)>,
+    /// Whether the loop keeps a list in registers (`Facts::keep`).
+    pub kept: bool,
+}
+
+/// A fact that the instructions at the start of a loop's body need of the list in a
+/// slot, which the code could make on the way in: the loop, by its place in the list of
+/// `regs::entered`, the slot, the kind, whether one reference is needed, and the room
+/// (`Make::extra`).
+#[derive(Clone, Copy, Debug)]
+struct Wanted {
+    at: usize,
+    slot: u32,
+    kind: u8,
+    unique: bool,
+    extra: u8,
 }
 
 /// A fact some instruction relies on, of one slot.
@@ -344,7 +461,8 @@ impl Facts {
     }
 
     /// Whether the code made with facts relies on none where block `block` starts: no
-    /// fact known there is one that an instruction of the function relies on. The code
+    /// fact known there is one that an instruction that can run from there on relies
+    /// on. The code
     /// from the start of such a block is right whatever the lists are, as the code made
     /// with no facts is.
     pub fn free(&self, block: usize) -> bool {
@@ -357,61 +475,97 @@ impl Facts {
         (self.known.values()).any(|k| k.kind || k.unique || k.inside || k.taken)
     }
 
-    /// The facts of `func`, whose values live where `asg` says. Only an instruction in a
-    /// loop relies on one.
-    pub fn of(func: &Func, asg: &Assignment) -> Facts {
+    /// What the code does on the way into the loop whose header is block `header`, when
+    /// it makes a fact or loads a register there.
+    pub fn entry(&self, header: usize) -> Option<&Entry> {
+        self.entries().find(|e| e.at.header == header)
+    }
+
+    /// The loops that the code makes facts or loads registers for on the way in.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        (self.entries.iter()).filter(|e| e.kept || !e.makes.is_empty())
+    }
+
+    /// Whether the runtime call of the list instruction at instruction `inst` of block
+    /// `block` keeps every register, so that the instruction is not a call for the
+    /// registers (`regs::assign`): a `ListGet` whose list is known to have its kind,
+    /// and a `ListSet` of a number or a `Bool` whose list is known to have its kind
+    /// and one reference. The only test left in such an instruction is that of its
+    /// index, and a list that fails it stops the program in the call. The call is
+    /// made through `typed::kept_call` wherever the instruction is written, also in
+    /// the code made with no facts, where it is the whole instruction.
+    pub fn keeps_registers(&self, block: usize, inst: usize) -> bool {
+        self.kept_calls.contains(&(block as u32, inst as u32))
+    }
+
+    /// The lists that loops could keep in registers, the widest loop first.
+    pub fn wishes(&self) -> &[Wish] {
+        &self.wishes
+    }
+
+    /// Notes that the loop with header `header` keeps a list in registers. The code
+    /// made with facts then relies on those registers in every block of the loop
+    /// after the header, so none of them is `free`: the code made with no facts comes
+    /// back to the loop only through the way in, at the header, or through
+    /// `Cold::Reenter`, at the body, and both load the registers.
+    pub fn keep(&mut self, header: usize) {
+        let entry = (self.entries.iter_mut()).find(|e| e.at.header == header);
+        let entry = entry.expect("a loop that keeps a list has one place on the way in");
+        entry.kept = true;
+        if self.relied_at.is_empty() {
+            self.relied_at = vec![false; entry.at.last + 1];
+        }
+        self.relied_at[entry.at.body..=entry.at.last].fill(true);
+    }
+
+    /// The facts of `func`, whose owned values live in the slots `slot_of` gives and
+    /// whose live values are `live`. Only an instruction in a loop relies on one.
+    pub fn of(func: &Func, slot_of: &dyn Fn(Val) -> Option<u32>, live: &Liveness) -> Facts {
         #[cfg(test)]
         let everywhere = tests::EVERYWHERE.get();
         #[cfg(not(test))]
         let everywhere = false;
-        Facts::relied(func, asg, everywhere)
+        Facts::relied(func, slot_of, live, everywhere)
     }
 
     /// `of`, where every instruction relies on the facts known at it (`everywhere`), or
     /// only an instruction in a loop.
-    fn relied(func: &Func, asg: &Assignment, everywhere: bool) -> Facts {
-        let slot_of = |v: Val| match asg.locs[v.0 as usize] {
-            Some(Loc::Owned(k)) => Some(k),
-            _ => None,
-        };
-        // Without two list instructions on owned slots, no fact is relied on.
+    fn relied(
+        func: &Func,
+        slot_of: &dyn Fn(Val) -> Option<u32>,
+        live: &Liveness,
+        everywhere: bool,
+    ) -> Facts {
+        // Without a list instruction on an owned slot, there is no fact.
         let tracked = (func.blocks.iter().flat_map(|b| &b.insts))
-            .filter(|i| list_op(func, i).is_some_and(|o| slot_of(o.list).is_some()))
-            .count();
-        if tracked < 2 {
+            .any(|i| list_op(func, i).is_some_and(|o| slot_of(o.list).is_some()));
+        if !tracked {
             return Facts::default();
         }
-        // The facts at the start of each block; `None` is every fact, for a block that no
-        // jump has reached yet.
-        let mut starts: Vec<Option<State>> = vec![None; func.blocks.len()];
-        starts[0] = Some(State::default());
-        loop {
-            let mut changed = false;
-            for (bi, b) in func.blocks.iter().enumerate() {
-                let Some(mut state) = starts[bi].clone() else {
-                    continue;
-                };
-                for inst in &b.insts {
-                    step(func, &slot_of, inst, &mut state);
-                }
-                for t in b.end.each_target() {
-                    let out = passed(func, &slot_of, &state, t);
-                    match &mut starts[t.block.0 as usize] {
-                        Some(at) => changed |= at.keep_common(&out),
-                        at @ None => {
-                            *at = Some(out);
-                            changed = true;
-                        }
-                    }
-                }
+        // The facts made on the way into loops (the module's comment). Each is taken as
+        // made, the facts are worked out, and one that some pass does not keep to the
+        // next is given up, until all that are left are kept.
+        let loops = regs::entered(func);
+        let mut wanted = wanted(func, slot_of, live, &loops);
+        let starts = loop {
+            let starts = starts(func, slot_of, &loops, &wanted);
+            let Some((at, kind_kept)) = not_kept(func, slot_of, &loops, &wanted, &starts) else {
+                break starts;
+            };
+            // A list whose kind every pass keeps, but not its one reference, still has
+            // its kind made on the way in, for the instructions that read it.
+            if kind_kept && wanted[at].unique {
+                wanted[at].unique = false;
+            } else {
+                wanted.remove(at);
             }
-            if !changed {
-                break;
-            }
-        }
+        };
         // What is known at each list instruction, and the facts relied on, by slot.
         let mut known = HashMap::new();
+        let mut kept_calls = HashSet::new();
         let mut relied: HashSet<(u32, Relied)> = HashSet::new();
+        // The instructions that rely on a fact: the slot, the block, and the index.
+        let mut reliers: Vec<(u32, usize, usize)> = Vec::new();
         let in_loops = in_loops(func);
         for (bi, b) in func.blocks.iter().enumerate() {
             let mut state = (starts[bi].clone()).expect("every block is reached from the entry");
@@ -425,7 +579,20 @@ impl Facts {
                         ..Known::default()
                     };
                 }
+                let keeps = match &inst.op {
+                    Op::ListGet { .. } => k.kind,
+                    Op::ListSet { value, .. } => {
+                        k.kind && k.unique && func.kind(*value) != Kind::Value
+                    }
+                    _ => false,
+                };
+                if keeps {
+                    kept_calls.insert((bi as u32, ii as u32));
+                }
                 let op = list_op(func, inst).expect("`step` found a list instruction");
+                if k.kind || k.unique || k.inside || k.taken {
+                    reliers.push((slot, bi, ii));
+                }
                 if k.kind {
                     relied.insert((slot, Relied::Kind));
                 }
@@ -443,34 +610,393 @@ impl Facts {
                 known.insert((bi as u32, ii as u32), (slot, k));
             }
         }
+        // A fact of a slot matters at a place only when an instruction that relies on a
+        // fact of that slot can run after it: by slot and block, whether such an
+        // instruction is in a block that one jump or more from the block leads to.
+        let mut slots: Vec<u32> = reliers.iter().map(|r| r.0).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        let ahead: HashMap<u32, Vec<bool>> = (slots.iter())
+            .map(|&slot| {
+                let mut has = vec![false; func.blocks.len()];
+                for r in reliers.iter().filter(|r| r.0 == slot) {
+                    has[r.1] = true;
+                }
+                let mut ahead = vec![false; func.blocks.len()];
+                loop {
+                    let mut changed = false;
+                    for (bi, b) in func.blocks.iter().enumerate() {
+                        let next = |t: &Target| {
+                            let to = t.block.0 as usize;
+                            has[to] || ahead[to]
+                        };
+                        if !ahead[bi] && b.end.each_target().any(next) {
+                            ahead[bi] = true;
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break (slot, ahead);
+                    }
+                }
+            })
+            .collect();
+        // Whether an instruction that relies on a fact of `slot` can run after
+        // instruction `after` of block `bi`, or after the start of the block.
+        let relies_later = |slot: u32, bi: usize, after: Option<usize>| {
+            let here = |r: &(u32, usize, usize)| {
+                (r.0, r.1) == (slot, bi) && after.is_none_or(|ii| r.2 > ii)
+            };
+            reliers.iter().any(here) || ahead.get(&slot).is_some_and(|a| a[bi])
+        };
         let known = (known.into_iter())
             .map(|(at, (slot, mut k))| {
-                let has = |r: Relied| relied.contains(&(slot, r));
-                let after = &mut k.after;
-                after.taken = after.taken.filter(|&i| has(Relied::Taken(i)));
-                if !has(Relied::Kind) && after.taken.is_none() {
-                    after.kind = None;
+                if relies_later(slot, at.0 as usize, Some(at.1 as usize)) {
+                    only_relied(&mut k.after, &|r| relied.contains(&(slot, r)));
+                } else {
+                    k.after = SlotFacts::default();
                 }
-                after.unique &= has(Relied::Unique);
-                let taken = after.taken;
-                (after.inside).retain(|&i| has(Relied::Inside(i)) || taken == Some(i));
-                debug_assert!(after.settled(), "{after:?}");
                 (at, k)
             })
             .collect();
-        let relied_at = (starts.iter())
-            .map(|state| {
-                let state = state.as_ref().expect("every block is reached");
-                state.0.iter().any(|(slot, f)| {
-                    let has = |r: Relied| relied.contains(&(*slot, r));
-                    f.kind.is_some() && has(Relied::Kind)
-                        || f.unique && has(Relied::Unique)
-                        || f.inside.iter().any(|&i| has(Relied::Inside(i)))
-                        || f.taken.is_some_and(|i| has(Relied::Taken(i)))
-                })
-            })
+        // The facts known where block `bi` starts in `state` that an instruction that
+        // can run from there on relies on, by slot.
+        let relied_in = |bi: usize, state: &State| -> Vec<(u32, SlotFacts)> {
+            let mut out = Vec::new();
+            for (slot, f) in &state.0 {
+                let mut f = f.clone();
+                only_relied(&mut f, &|r| relied.contains(&(*slot, r)));
+                if !f.is_empty() && relies_later(*slot, bi, None) {
+                    out.push((*slot, f));
+                }
+            }
+            out
+        };
+        let reached = |bi: usize| starts[bi].as_ref().expect("every block is reached");
+        let relied_at = (0..starts.len())
+            .map(|bi| !relied_in(bi, reached(bi)).is_empty())
             .collect();
-        Facts { known, relied_at }
+        // What the code tests on the way into each loop: what is wanted and not known
+        // already where the header ends.
+        let mut entries: Vec<Entry> = Vec::new();
+        for (at, l) in loops.iter().enumerate() {
+            let mut state = reached(l.header).clone();
+            for inst in &func.blocks[l.header].insts {
+                step(func, slot_of, inst, &mut state);
+            }
+            let makes: Vec<Make> = (wanted.iter().filter(|w| w.at == at))
+                .map(|w| {
+                    let f = state.get(w.slot);
+                    Make {
+                        slot: w.slot,
+                        kind: w.kind,
+                        test_kind: f.is_none_or(|f| f.kind != Some(w.kind)),
+                        test_unique: w.unique && f.is_none_or(|f| !f.unique),
+                        extra: w.extra,
+                    }
+                })
+                .filter(|m| m.test_kind || m.test_unique)
+                .collect();
+            entries.push(Entry {
+                at: *l,
+                makes,
+                known: relied_in(l.body, reached(l.body)),
+                kept: false,
+            });
+        }
+        Facts {
+            known,
+            relied_at,
+            entries,
+            kept_calls,
+            wishes: wishes(func, slot_of, live, &loops),
+        }
+    }
+}
+
+/// Keeps of `f` only the facts that some instruction relies on (`has`). With `taken`,
+/// the kind and the index of `taken` stay too (`SlotFacts::settled`), since the test of
+/// `taken` reads the element.
+fn only_relied(f: &mut SlotFacts, has: &dyn Fn(Relied) -> bool) {
+    f.taken = f.taken.filter(|&i| has(Relied::Taken(i)));
+    if !has(Relied::Kind) && f.taken.is_none() {
+        f.kind = None;
+    }
+    f.unique &= has(Relied::Unique);
+    let taken = f.taken;
+    (f.inside).retain(|&i| has(Relied::Inside(i)) || taken == Some(i));
+    debug_assert!(f.settled(), "{f:?}");
+}
+
+/// The facts at the start of each block of `func`, with each fact of `wanted` taken as
+/// made on the way into its loop: where the header of the loop goes to its body.
+fn starts(
+    func: &Func,
+    slot_of: &dyn Fn(Val) -> Option<u32>,
+    loops: &[Entered],
+    wanted: &[Wanted],
+) -> Vec<Option<State>> {
+    // `None` is every fact, for a block that no jump has reached yet.
+    let mut starts: Vec<Option<State>> = vec![None; func.blocks.len()];
+    starts[0] = Some(State::default());
+    loop {
+        let mut changed = false;
+        for (bi, b) in func.blocks.iter().enumerate() {
+            let Some(mut state) = starts[bi].clone() else {
+                continue;
+            };
+            for inst in &b.insts {
+                step(func, slot_of, inst, &mut state);
+            }
+            for t in b.end.each_target() {
+                let to = t.block.0 as usize;
+                let mut out = passed(func, slot_of, &state, t);
+                for w in wanted {
+                    let l = &loops[w.at];
+                    if (l.header, l.body) == (bi, to) {
+                        let f = out.slot(w.slot);
+                        f.kind = Some(w.kind);
+                        f.unique |= w.unique;
+                    }
+                }
+                match &mut starts[to] {
+                    Some(at) => changed |= at.keep_common(&out),
+                    at @ None => {
+                        *at = Some(out);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            return starts;
+        }
+    }
+}
+
+/// The first fact of `wanted` that some pass of its loop does not keep to the next,
+/// with whether every pass keeps its kind: the fact must be known again after each
+/// jump back and the instructions of the header that the jump is written with, where
+/// the code goes to the body without the code that made the fact. `starts` are the
+/// facts with every fact of `wanted` taken as made.
+fn not_kept(
+    func: &Func,
+    slot_of: &dyn Fn(Val) -> Option<u32>,
+    loops: &[Entered],
+    wanted: &[Wanted],
+    starts: &[Option<State>],
+) -> Option<(usize, bool)> {
+    for (at, w) in wanted.iter().enumerate() {
+        let l = &loops[w.at];
+        let (mut kind, mut unique) = (true, true);
+        for (s, b) in func.blocks.iter().enumerate() {
+            if !l.holds(s) {
+                continue;
+            }
+            for t in (b.end.each_target()).filter(|t| t.block.0 as usize == l.header) {
+                let mut state = (starts[s].clone()).expect("every block is reached");
+                for inst in &b.insts {
+                    step(func, slot_of, inst, &mut state);
+                }
+                let mut state = passed(func, slot_of, &state, t);
+                for inst in &func.blocks[l.header].insts {
+                    step(func, slot_of, inst, &mut state);
+                }
+                let f = state.get(w.slot);
+                kind &= f.is_some_and(|f| f.kind == Some(w.kind));
+                unique &= f.is_some_and(|f| f.unique);
+            }
+        }
+        if !kind || w.unique && !unique {
+            return Some((at, kind));
+        }
+    }
+    None
+}
+
+/// The facts that the code could make on the way into each loop of `loops`: for the
+/// list of each list instruction at the start of the loop's body that every first pass
+/// reaches, its kind, and one reference when the instruction writes the list.
+///
+/// The instruction is reached when every instruction of the body's block before it
+/// goes on to the next (`goes_on`), and its list is the value that the slot holds where
+/// the body starts: one that is live there.
+fn wanted(
+    func: &Func,
+    slot_of: &dyn Fn(Val) -> Option<u32>,
+    live: &Liveness,
+    loops: &[Entered],
+) -> Vec<Wanted> {
+    let mut out: Vec<Wanted> = Vec::new();
+    for (at, l) in loops.iter().enumerate() {
+        // A loop that calls a function gains little from two tests fewer in a pass, and
+        // would pay for them with a second copy of its blocks, the call included.
+        let blocks = &func.blocks[l.header..=l.last];
+        if (blocks.iter().flat_map(|b| &b.insts)).any(|i| calls_out(&i.op)) {
+            continue;
+        }
+        for inst in &func.blocks[l.body].insts {
+            if let Some(o) = list_op(func, inst)
+                && let Some(kind) = o.kind
+                && let Some(slot) = slot_of(o.list)
+                && live.live_in[l.body].contains(o.list)
+                && !out.iter().any(|w| (w.at, w.slot) == (at, slot))
+            {
+                let mut uses = 0;
+                inst.op.each_operand(|v, _| uses += (v == o.list) as u32);
+                if uses == 1 {
+                    out.push(Wanted {
+                        at,
+                        slot,
+                        kind,
+                        unique: !matches!(o.access, Access::Len | Access::Read),
+                        extra: (o.access == Access::Push) as u8,
+                    });
+                }
+            }
+            if !goes_on(&inst.op) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether `op` calls a function, a function value, a built-in through the runtime, or
+/// the scheduler: an instruction whose cost is many times that of the tests of a list.
+fn calls_out(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Call { .. }
+            | Op::CallLambda { .. }
+            | Op::CallValue { .. }
+            | Op::CallExtern { .. }
+            | Op::Spawn { .. }
+            | Op::Wait { .. }
+            | Op::Channel { .. }
+            | Op::Receive { .. }
+            | Op::Select { .. }
+    )
+}
+
+/// The lists that the loops of `loops` could keep in registers (`Wish`).
+fn wishes(
+    func: &Func,
+    slot_of: &dyn Fn(Val) -> Option<u32>,
+    live: &Liveness,
+    loops: &[Entered],
+) -> Vec<Wish> {
+    // The slots of the lists of the list instructions.
+    let mut slots: Vec<u32> = (func.blocks.iter().flat_map(|b| &b.insts))
+        .filter_map(|i| slot_of(list_op(func, i)?.list))
+        .collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let mut out = Vec::new();
+    for l in loops {
+        // As for the facts made on the way in (`wanted`): not in a loop that calls.
+        let blocks = &func.blocks[l.header..=l.last];
+        if (blocks.iter().flat_map(|b| &b.insts)).any(|i| calls_out(&i.op)) {
+            continue;
+        }
+        for &slot in &slots {
+            let held = (0..func.kinds.len() as u32)
+                .map(Val)
+                .any(|v| slot_of(v) == Some(slot) && live.live_in[l.body].contains(v));
+            if !held || disturbed(func, slot_of, l, slot) {
+                continue;
+            }
+            let (mut base, mut len, mut pushed) = (false, false, false);
+            for bi in l.header..=l.last {
+                for inst in &func.blocks[bi].insts {
+                    let Some(o) = list_op(func, inst).filter(|o| slot_of(o.list) == Some(slot))
+                    else {
+                        continue;
+                    };
+                    pushed |= o.access == Access::Push;
+                    // The header's instructions run before the way in, at the top.
+                    if bi == l.header {
+                        continue;
+                    }
+                    let flat = matches!(
+                        inst.op,
+                        Op::ListGet { .. } | Op::ListSet { .. } | Op::ListPush { .. }
+                    ) && o.kind != Some(layout::KIND_VALUES);
+                    base |= flat;
+                    len |= o.index.is_some() || o.access == Access::Len;
+                }
+            }
+            len &= !pushed;
+            if base || len {
+                out.push(Wish {
+                    at: *l,
+                    slot,
+                    base,
+                    len,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Whether an instruction of the blocks of loop `l`, or a jump between them, ends the
+/// facts of slot `slot`: it reads the list there in another way than the closed list
+/// has, writes another value there, or moves the list to another slot. Asked of `step`
+/// and `passed` themselves, with one fact in the slot before each instruction and each
+/// jump, so that this follows the rules of the facts and no other.
+fn disturbed(func: &Func, slot_of: &dyn Fn(Val) -> Option<u32>, l: &Entered, slot: u32) -> bool {
+    let marked = || {
+        let mut state = State::default();
+        state.slot(slot).unique = true;
+        state
+    };
+    for bi in l.header..=l.last {
+        let b = &func.blocks[bi];
+        for inst in &b.insts {
+            let mut state = marked();
+            step(func, slot_of, inst, &mut state);
+            if state.get(slot).is_none() {
+                return true;
+            }
+        }
+        for t in (b.end.each_target()).filter(|t| l.holds(t.block.0 as usize)) {
+            if passed(func, slot_of, &marked(), t).get(slot).is_none() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether the instruction after `op` in its block runs whenever `op` does, in a run
+/// that goes on: `op` stops no program for what the program computes. A `Step` counts
+/// as going on, though a run with a step limit can end there: the run ends for good,
+/// and what was made ready for the instructions after the `Step` is dropped unseen
+/// (`rt_list_ready` in `typed_rt.rs`). A `ListPush`, the copy of a constant, and a `Dup`,
+/// which adds a reference, stop no program. A read or a write at an index does: its
+/// index can be outside the list.
+fn goes_on(op: &Op) -> bool {
+    match op {
+        Op::Step
+        | Op::Const(_)
+        | Op::ConstValue(_)
+        | Op::Dup { .. }
+        | Op::Compare { .. }
+        | Op::Not { .. }
+        | Op::IntNot { .. }
+        | Op::F64Neg { .. }
+        | Op::ListLen { .. }
+        | Op::ListPush { .. }
+        | Op::FieldNumber { .. }
+        | Op::PayloadNumber { .. }
+        | Op::TagIs { .. } => true,
+        Op::IntArith {
+            kind, op, proved, ..
+        } => proved.all(*kind, *op),
+        Op::IntNeg { proved, .. } => *proved,
+        Op::F64Arith { op, .. } => *op != Arith::Rem,
+        _ => false,
     }
 }
 
@@ -609,6 +1135,16 @@ pub(super) mod tests {
         pub static EVERYWHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
+    /// The facts of `f`, whose owned values have the slots that `regs::assign` gives.
+    fn facts_of(f: &Func, everywhere: bool) -> Facts {
+        let asg = regs::assign(f);
+        let slot_of = |v: Val| match asg.locs[v.0 as usize] {
+            Some(regs::Loc::Owned(k)) => Some(k),
+            _ => None,
+        };
+        Facts::relied(f, &slot_of, &crate::tir::liveness(f), everywhere)
+    }
+
     /// What is known at each list instruction of function `name` of the module body
     /// `src`, in the order of the form: the instruction's name, then `k` for the kind,
     /// `u` for one reference, `i` for the index, and `t` for the taken element, each `-`
@@ -620,7 +1156,7 @@ pub(super) mod tests {
             .lookup("t", name)
             .expect("the module defines the function");
         let f = ws.typed(id).expect("the function has a typed form");
-        let facts = Facts::relied(f, &regs::assign(f), true);
+        let facts = facts_of(f, true);
         let mut out = Vec::new();
         for (bi, b) in f.blocks.iter().enumerate() {
             for (ii, inst) in b.insts.iter().enumerate() {
@@ -731,7 +1267,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_fact_is_known_at_the_top_of_a_loop_only_when_the_loop_is_entered_with_it() {
+    fn a_fact_is_known_in_a_loop_when_the_loop_is_entered_with_it_or_makes_it_on_the_way_in() {
         let (found, _) = known(
             "function f(xs: List<I64>, n: I64, k: I64) -> List<I64> {
   var ys = xs
@@ -755,14 +1291,15 @@ pub(super) mod tests {
 ",
             "f",
         );
-        // The first loop is entered with no fact: its first read tests everything in
-        // every pass, and its second knows the kind from the first. Nothing is known
-        // after it, where a run with no pass arrives too. The second loop is entered
-        // with the kind, the count, and `k` from the set before it, and every pass
-        // keeps them, so its read of `k` and its set test nothing; `i` is another
-        // number in each pass.
+        // The first loop is entered with no fact. Its first read is the first
+        // instruction of its body, so the kind is made on the way in (plan 103), and
+        // the read tests its index in every pass; the second knows the kind too.
+        // Nothing is known after the loop, where a run with no pass arrives too. The
+        // second loop is entered with the kind, the count, and `k` from the set before
+        // it, and every pass keeps them, so its read of `k` and its set test nothing;
+        // `i` is another number in each pass.
         let expected = [
-            "get:----", "get:k---", "set:----", "get:k-i-", "set:kui-", "get:k---",
+            "get:k---", "get:k---", "set:----", "get:k-i-", "set:kui-", "get:k---",
         ];
         assert_eq!(found, expected);
     }
@@ -828,6 +1365,217 @@ pub(super) mod tests {
         assert_eq!(found, expected);
     }
 
+    /// What the code tests on the way into each loop of function `name` of the module
+    /// body `src`, in the order of the loops' headers: for each fact made, `k` and the
+    /// kind byte when the kind is tested, `u` when the one reference is, and `+` when
+    /// the runtime call makes room for a push.
+    fn made(src: &str, name: &str) -> Vec<String> {
+        let text = format!("module t\n\n{src}");
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+        let id = ws
+            .lookup("t", name)
+            .expect("the module defines the function");
+        let f = ws.typed(id).expect("the function has a typed form");
+        let facts = facts_of(f, false);
+        let mut entries: Vec<&Entry> = facts.entries().collect();
+        entries.sort_by_key(|e| e.at.header);
+        entries
+            .iter()
+            .map(|e| {
+                let makes = e.makes.iter().map(|m| {
+                    let kind = match m.test_kind {
+                        true => format!("k{}", m.kind),
+                        false => String::new(),
+                    };
+                    let unique = if m.test_unique { "u" } else { "" };
+                    let room = if m.extra == 1 { "+" } else { "" };
+                    format!("{kind}{unique}{room}")
+                });
+                makes.collect::<Vec<_>>().join(" ")
+            })
+            .collect()
+    }
+
+    /// A function `f(xs0: List<I64>, ys: List<I64>, n: I64, k: I64) -> List<I64>` with
+    /// the statements `body` in a loop that counts `i` from 0 to `n` over the list `xs`.
+    fn looping(body: &str) -> String {
+        format!(
+            "function f(xs0: List<I64>, ys: List<I64>, n: I64, k: I64) -> List<I64> {{
+  var xs = xs0
+  var t = 0
+  var i = 0
+  while i < n {{
+{body}
+    i = i + 1
+  }}
+  return list_push<I64>(xs, t)
+}}
+"
+        )
+    }
+
+    #[test]
+    fn a_loop_makes_on_the_way_in_what_the_first_instruction_of_its_body_needs() {
+        let ints = layout::KIND_INTS;
+        // A set needs the kind and one reference; a push also room; a read the kind.
+        let set = made(&looping("    xs = list_set<I64>(xs, i, 7)"), "f");
+        assert_eq!(set, [format!("k{ints}u")]);
+        let push = made(&looping("    xs = list_push<I64>(xs, i)"), "f");
+        assert_eq!(push, [format!("k{ints}u+")]);
+        let read = made(&looping("    t = t + xs[i]"), "f");
+        assert_eq!(read, [format!("k{ints}")]);
+        // A read of the list before its set can stop the program: the set's one
+        // reference is tested in each pass, and the kind is made for the read.
+        let read_set = made(&looping("    xs = list_set<I64>(xs, i, xs[i] + 1)"), "f");
+        assert_eq!(read_set, [format!("k{ints}")]);
+        // A read of another list before the set, which can stop the program: nothing is
+        // made for the list that is set, and nothing for the one that is read, which
+        // the function borrows and so has in no owned slot.
+        let other = made(&looping("    xs = list_set<I64>(xs, i, ys[i])"), "f");
+        assert_eq!(other, Vec::<String>::new());
+        // Two lists, each pushed to: a push stops no program, so both are made.
+        let two = "function f(a0: List<I64>, b0: List<I64>, n: I64) -> List<I64> {
+  var a = a0
+  var b = b0
+  var i = 0
+  while i < n {
+    a = list_push<I64>(a, i)
+    b = list_push<I64>(b, i)
+    i = i + 1
+  }
+  return list_concat<I64>(a, b)
+}
+";
+        assert_eq!(made(two, "f"), [format!("k{ints}u+ k{ints}u+")]);
+    }
+
+    #[test]
+    fn a_loop_makes_no_fact_for_an_instruction_that_a_pass_may_not_reach_or_does_not_keep() {
+        let ints = layout::KIND_INTS;
+        let none: [String; 0] = [];
+        // Under an `if`, and after a `break`.
+        let under = "    if i > k {\n      xs = list_set<I64>(xs, i, 7)\n    }";
+        assert_eq!(made(&looping(under), "f"), none);
+        let leaves = "    if i == k {\n      break\n    }\n    xs = list_set<I64>(xs, i, 7)";
+        assert_eq!(made(&looping(leaves), "f"), none);
+        // After a division, which can stop the program.
+        let divides = "    t = t + n / k\n    xs = list_set<I64>(xs, i, t)";
+        assert_eq!(made(&looping(divides), "f"), none);
+        // Another name takes the list in some pass, or a call reads it: either ends
+        // every fact of its slot, so no pass keeps a fact to the next.
+        let shared = "    xs = list_set<I64>(xs, i, 7)\n    if i == k {\n      t = t + list_length<I64>(list_concat<I64>(xs, xs))\n    }";
+        assert_eq!(made(&looping(shared), "f"), none);
+        let taken = "function f(xs0: List<I64>, n: I64, k: I64) -> List<I64> {
+  var xs = xs0
+  var kept: List<I64> = []
+  var i = 0
+  while i < n {
+    xs = list_set<I64>(xs, i, 7)
+    if i == k {
+      kept = xs
+    }
+    i = i + 1
+  }
+  return list_concat<I64>(xs, kept)
+}
+";
+        assert_eq!(made(taken, "f"), none);
+        // A comparison reads the list, which ends its facts, and a read after it makes
+        // the kind again: every pass keeps the kind to the next, and not the one
+        // reference.
+        let read_after =
+            "    xs = list_set<I64>(xs, i, 7)\n    const same = xs == ys\n    t = t + xs[i]";
+        assert_eq!(made(&looping(read_after), "f"), [format!("k{ints}")]);
+        let replaced = "    xs = list_set<I64>(xs, i, 7)\n    xs = list_reverse<I64>(xs)";
+        assert_eq!(made(&looping(replaced), "f"), none);
+        // A loop that calls a function, after the set.
+        let calls = "    xs = list_set<I64>(xs, i, 7)\n    t = t + int_abs(k - i)";
+        assert_eq!(made(&looping(calls), "f"), none);
+    }
+
+    #[test]
+    fn an_inner_loop_makes_only_what_the_outer_loop_did_not() {
+        let bools = layout::KIND_BOOLS;
+        // `bench/lang/rift/sieve.rift`: the push loop makes the kind and the one
+        // reference, with room; the outer loop the kind, for its read; and the inner
+        // loop the one reference, for its set, since the kind is known from the read.
+        let path = format!("{}/bench/lang/rift/sieve.rift", env!("CARGO_MANIFEST_DIR"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (ws, _) = Workspace::build(vec![("sieve.rift".into(), text)], 1);
+        let f = ws.typed(ws.lookup("sieve", "main").unwrap()).unwrap();
+        let facts = facts_of(f, false);
+        let mut found: Vec<(usize, Vec<Make>)> = (facts.entries())
+            .map(|e| (e.at.header, e.makes.clone()))
+            .collect();
+        found.sort_by_key(|e| e.0);
+        let flags: Vec<Vec<(bool, bool, u8)>> = (found.iter())
+            .map(|(_, makes)| {
+                let flags = |m: &Make| (m.test_kind, m.test_unique, m.extra);
+                makes.iter().map(flags).collect()
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                vec![(true, true, 1)],
+                vec![(true, false, 0)],
+                vec![(false, true, 0)]
+            ]
+        );
+        let makes = found.iter().flat_map(|e| &e.1);
+        assert!(makes.clone().all(|m| m.kind == bools));
+        // One slot holds the list through the three loops.
+        assert!(makes.clone().all(|m| m.slot == found[0].1[0].slot));
+    }
+
+    #[test]
+    fn a_fact_is_tested_again_only_where_an_instruction_that_relies_on_one_can_still_run() {
+        let (ws, _) = Workspace::build(
+            vec![(
+                "t.rift".into(),
+                "module t
+
+function f(xs: List<I64>, n: I64) -> List<I64> {
+  const a = xs[0]
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + xs[i]
+    i = i + 1
+  }
+  t = t + a + xs[1]
+  return list_push<I64>(xs, t)
+}
+"
+                .into(),
+            )],
+            1,
+        );
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        let facts = facts_of(f, false);
+        // The read before the loop, the read in it, and the read and the push after it. The
+        // read in the loop relies on the kind, which the way in makes. A slow path of
+        // the read before the loop or in it comes back to code from which that read
+        // can run, so it tests the kind again; one of a read after the loop does not,
+        // and the block after the loop is free: the code made with no facts need not
+        // hold it.
+        let mut found = Vec::new();
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for ii in 0..b.insts.len() {
+                if let Some(k) = facts.known(bi, ii) {
+                    found.push((in_loops(f)[bi], !k.after.is_empty(), facts.free(bi)));
+                }
+            }
+        }
+        let expected = [
+            (false, true, true),
+            (true, true, false),
+            (false, false, true),
+            (false, false, true),
+        ];
+        assert_eq!(found, expected);
+    }
+
     #[test]
     fn only_an_instruction_in_a_loop_relies_on_a_fact() {
         let (ws, _) = Workspace::build(
@@ -851,7 +1599,7 @@ function f(xs: List<I64>, n: I64, k: I64) -> List<I64> {
             1,
         );
         let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
-        let facts = Facts::of(f, &regs::assign(f));
+        let facts = facts_of(f, false);
         let relies = |k: &Known| k.kind || k.unique || k.inside || k.taken;
         let mut found = Vec::new();
         for (bi, b) in f.blocks.iter().enumerate() {

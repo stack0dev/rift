@@ -309,6 +309,19 @@ impl Asm {
         self.put(0xF900_0000 | index << 10 | x(rn) << 5 | x(rt));
     }
 
+    /// `ldur rt, [rn, #offset]`: the 64-bit word at `rn + offset`, an offset in bytes
+    /// from -256 to 255, which may be negative.
+    pub fn ldur_x(&mut self, rt: X, rn: X, offset: i32) {
+        assert!((-256..256).contains(&offset), "the offset fits in 9 bits");
+        self.put(0xF840_0000 | (offset as u32 & 0x1FF) << 12 | x(rn) << 5 | x(rt));
+    }
+
+    /// `stur rt, [rn, #offset]`, as `ldur_x`.
+    pub fn stur_x(&mut self, rt: X, rn: X, offset: i32) {
+        assert!((-256..256).contains(&offset), "the offset fits in 9 bits");
+        self.put(0xF800_0000 | (offset as u32 & 0x1FF) << 12 | x(rn) << 5 | x(rt));
+    }
+
     /// `ldr dt, [rn, #8*index]`.
     pub fn ldr_d(&mut self, dt: D, rn: X, index: u32) {
         assert!(
@@ -1485,6 +1498,7 @@ mod tests {
     fn writers() -> Vec<(&'static str, Writes)> {
         vec![
             ("ldr_x", |a, r| a.ldr_x(r, A, 2)),
+            ("ldur_x", |a, r| a.ldur_x(r, A, -24)),
             ("ldrb", |a, r| a.ldrb(r, A, 2)),
             ("ldrh", |a, r| a.ldrh(r, A, 2)),
             ("ldr_x_scaled", |a, r| a.ldr_x_scaled(r, A, B)),
@@ -1557,7 +1571,7 @@ mod tests {
     /// The methods of `Asm` that write no general register: stores, instructions on
     /// floating-point registers, comparisons, branches, and the methods that write no
     /// instruction.
-    const NOT_WRITERS: [&str; 46] = [
+    const NOT_WRITERS: [&str; 47] = [
         "new",
         "with_capacity",
         "position",
@@ -1566,6 +1580,7 @@ mod tests {
         "bind",
         "finish",
         "str_x",
+        "stur_x",
         "ldr_d",
         "str_d",
         "str_x_scaled",
@@ -1620,7 +1635,7 @@ mod tests {
             // the frame into a fifth register.
             let mut a = knowing();
             write(&mut a, X(14));
-            let unknown = ["ldadd", "ldxr", "stlxr", "pop_x"];
+            let unknown = ["ldur_x", "ldadd", "ldxr", "stlxr", "pop_x"];
             assert_eq!(a.holds(R, WORD), !unknown.contains(&name), "`{name}`");
         }
     }
@@ -1691,8 +1706,9 @@ mod tests {
         // A store to the word, through `sp` or through any other register, which may
         // hold an address of the frame; a store of one byte to the frame.
         type Ends = fn(&mut Asm);
-        let ends: [(&str, Ends); 14] = [
+        let ends: [(&str, Ends); 15] = [
             ("str_x to the word", |a| a.str_x(A, SP, WORD)),
+            ("stur_x through a register", |a| a.stur_x(A, B, -24)),
             ("str_d to the word", |a| a.str_d(D(1), SP, WORD)),
             ("str_x through a register", |a| a.str_x(A, B, 0)),
             ("str_d through a register", |a| a.str_d(D(1), B, 0)),

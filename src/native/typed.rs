@@ -88,9 +88,9 @@ use std::sync::Arc;
 
 use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
 use super::consts::{Immediate, Uses, immediate};
-use super::facts::{Facts, Known, SlotFacts, flat_kind, stored_kind};
+use super::facts::{Entry, Facts, Known, Make, SlotFacts, flat_kind, stored_kind};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
-use super::regs::{self, Assignment, Held, Loc};
+use super::regs::{self, Assignment, Held, KeptList, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
@@ -485,6 +485,8 @@ struct Linker {
     proved: HashMap<SymbolId, Label>,
     /// The batch's `steps_trampoline`.
     steps: Label,
+    /// The batch's `kept_call`.
+    kept: Label,
     outside: HashMap<SymbolId, u64>,
     /// The veneers: the function, whether the veneer is for proved calls, its label.
     veneers: Vec<(SymbolId, bool, Label)>,
@@ -571,6 +573,11 @@ pub(super) struct Generated {
     /// with the cold code of that copy: the word where it starts and the word after its
     /// last, where the item's epilogue starts.
     pub seconds: Vec<(usize, usize)>,
+    /// The out-of-line code of the first copy of each item's blocks: the word where it
+    /// starts and the word after its last. `RIFT_DUMP_CODE` marks it with a comment, and
+    /// the tests that look for loops in code leave its jumps back out
+    /// (`tests::without_seconds`).
+    pub colds: Vec<(usize, usize)>,
 }
 
 /// The function whose machine code `RIFT_DUMP_CODE=module.function` asks for, read
@@ -591,7 +598,8 @@ fn dump_name() -> Option<&'static str> {
 /// batch mapped at `base`, then one `.inst` for each word. A call of a function of an
 /// earlier batch is printed as generated, a `bl` to a veneer at the end of the batch,
 /// though the mapped code may hold a direct `bl` there (`ExecMem::linked`). A comment
-/// marks where the second copy of the item's blocks starts (`Generated::seconds`).
+/// marks where the out-of-line code of the item starts (`Generated::colds`), and
+/// another where the second copy of its blocks starts (`Generated::seconds`).
 pub(super) fn write_dump(g: &Generated, base: u64) {
     use std::fmt::Write;
     for (name, start, end) in &g.dumped {
@@ -599,6 +607,10 @@ pub(super) fn write_dump(g: &Generated, base: u64) {
         let at = base + 4 * *start as u64;
         let _ = writeln!(text, "// {name}: {} words at {at:#x}", end - start);
         for (k, w) in g.words[*start..*end].iter().enumerate() {
+            if let Some((_, to)) = g.colds.iter().find(|s| s.0 == start + k && s.1 > s.0) {
+                let words = to - (start + k);
+                let _ = writeln!(text, "// the out-of-line code: {words} words");
+            }
             if let Some((_, to)) = g.seconds.iter().find(|s| s.0 == start + k) {
                 let words = to - (start + k);
                 let _ = writeln!(text, "// the second copy of the blocks: {words} words");
@@ -639,13 +651,16 @@ pub(super) fn generate(
         .sum();
     let mut a = Asm::with_capacity(32 * insts + 1024);
     stub(&mut a);
-    let steps = a.label();
+    let (steps, kept) = (a.label(), a.label());
     a.bind(steps);
-    steps_trampoline(&mut a);
+    steps_trampoline(&mut a, kept);
+    a.bind(kept);
+    kept_call(&mut a);
     let mut link = Linker {
         labels: HashMap::new(),
         proved: HashMap::new(),
         steps,
+        kept,
         outside: outside.clone(),
         veneers: Vec::new(),
         far: Vec::new(),
@@ -668,6 +683,7 @@ pub(super) fn generate(
     let dump = dump_name();
     let mut dumped = Vec::new();
     let mut seconds = Vec::new();
+    let mut colds = Vec::new();
     for u in units {
         let begin = a.position();
         let mut starts = HashMap::with_capacity(u.items.len());
@@ -694,7 +710,9 @@ pub(super) fn generate(
             g.own_numbers = p.numbers;
             g.value_base = value_base;
             g.audit = audit;
-            seconds.extend(g.emit());
+            let (cold, second) = g.emit();
+            colds.push(cold);
+            seconds.extend(second);
             if dump == Some(&*p.item.func.name) {
                 let start = starts[&p.item.key];
                 dumped.push((p.item.func.name.clone(), start, a.position()));
@@ -730,6 +748,7 @@ pub(super) fn generate(
         values,
         dumped,
         seconds,
+        colds,
     })
 }
 
@@ -1100,18 +1119,39 @@ fn pop_kept(a: &mut Asm) {
 /// the site in `x17`, it calls `rt_steps` with every register that can hold a value kept,
 /// loads the steps left into `x20`, and returns with `rt_steps`' status in `x16`. A step
 /// site's cold code is four words or so: the site, the `bl`, the test of the status, and
-/// the jump back.
-fn steps_trampoline(a: &mut Asm) {
-    a.push_x(X(17), LR);
+/// the jump back. `x17` does not come back as it was.
+///
+/// It is `kept_call` of `rt_steps`, which it enters after its first instruction, with
+/// the site moved to where `kept_call` takes its first argument.
+fn steps_trampoline(a: &mut Asm, kept: Label) {
+    a.push_x(X(12), LR);
+    a.mov(X(12), X(17));
+    a.mov_imm(TARGET, typed_rt::steps_address());
+    a.bl(kept);
+    a.pop_x(X(12), LR);
+    a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+    a.ret();
+}
+
+/// The code that calls a runtime function with every register that can hold a value
+/// kept, once in each batch (plan 103). A slow path reaches it with `bl`, with the
+/// function's address in `x16` and the arguments after the context in `x12` to `x15`
+/// and `x17`, the scratch registers, which hold no value: so the slow path changes no
+/// register that holds one, and an instruction whose only call is made this way is not
+/// a call for the registers (`regs::calls`). The function's status comes back in `x16`
+/// and its second result word in `x17`.
+fn kept_call(a: &mut Asm) {
+    a.push_x(X(12), LR);
     push_kept(a);
     a.mov(X(0), CONTEXT);
-    a.mov(X(1), X(17));
-    a.mov_imm(TARGET, typed_rt::steps_address());
+    for (to, from) in [(1, 12), (2, 13), (3, 14), (4, 15), (5, 17)] {
+        a.mov(X(to), X(from));
+    }
     a.blr(TARGET);
     a.mov(TARGET, X(0));
+    a.mov(X(17), X(1));
     pop_kept(a);
-    a.pop_x(X(17), LR);
-    a.ldr_x(STEPS, CONTEXT, STEPS_LEFT);
+    a.pop_x(X(12), LR);
     a.ret();
 }
 
@@ -1301,15 +1341,38 @@ enum Cold {
     /// operand that is an integer constant is built here, since the code may not have
     /// written it (`Immediate`). `undo` is for a sum with an immediate that wrote its
     /// result over its operand before the check failed (`Undo`): the operand is computed
-    /// back first.
+    /// back first. `early` steps were counted before their `Step` ran
+    /// (`FnGen::insts`), and are given back first.
     Stop {
         site: u64,
         operands: Vec<Val>,
         undo: Option<Undo>,
+        early: u32,
     },
     /// Calls `rt_stop` for the site, after storing the registers, as they are at the branch
-    /// to this code, in the context as the operands.
-    StopWords { site: u64, words: [X; 2] },
+    /// to this code, in the context as the operands. `early` is as in `Stop`.
+    StopWords {
+        site: u64,
+        words: [X; 2],
+        early: u32,
+    },
+    /// The steps of a group of `Step`s of one block that were counted with one
+    /// subtraction (`FnGen::insts`), where fewer than `count` are left: gives the
+    /// `count` back, then writes the instructions `first..=last` of block `block`
+    /// again, each `Step` counted alone, and goes to `done`, after the last of them in
+    /// the block's code. So the run takes its next steps, gives way, or stops at the
+    /// same `Step` as with no group. `around`, `writing`, and `with_facts` are those of
+    /// the block's code where the group starts.
+    StepGroup {
+        block: usize,
+        first: usize,
+        last: usize,
+        count: u32,
+        done: Label,
+        around: Box<[crate::span::Span]>,
+        writing: (usize, usize),
+        with_facts: bool,
+    },
     /// A callee stopped: calls `rt_frame` for the site.
     Frame { site: u64 },
     /// A `Step` at `site` found no steps left: calls the batch's `steps_trampoline`, which
@@ -1340,14 +1403,40 @@ enum Cold {
         back: Label,
     },
     /// A list instruction whose inline code does not apply: writes the slot of `held`, a
-    /// list the code keeps in registers, calls its runtime function, and goes back to
-    /// `back`, after the tests of `again` when the code at `back` relies on facts.
+    /// list the code keeps in registers, calls its runtime function, with every register
+    /// kept when `kept` (`Facts::keeps_registers`), loads the registers of `reload`
+    /// again (`FnGen::reloads`), and goes back to `back`, after the tests of `again`
+    /// when the code at `back` relies on facts. `early` steps were counted before their
+    /// `Step` ran (`FnGen::insts`): they are given back before the call, which may stop
+    /// the program, and counted again where the code goes back to `back`.
     List {
         slow: ListSlow,
         back: Label,
         held: Option<Val>,
         again: Option<Again>,
+        kept: bool,
+        reload: Vec<KeptList>,
+        early: u32,
     },
+    /// On the way into a loop, the list in the owned slot at `sp + slot` did not pass
+    /// the tests of the facts that the loop's body relies on (plan 103, `FnGen::enter`):
+    /// calls `rt_list_ready` for kind `kind` and room for `extra` elements when the list
+    /// has that kind, or is the empty list and the kind is a flat one, then tests the
+    /// facts of `again`, and goes back to `back`. A list that the call cannot make
+    /// ready, or that fails a test after it, goes to `again.resume`, the start of the
+    /// body in the code made with no facts.
+    Ready {
+        kind: u8,
+        extra: u8,
+        again: Again,
+        back: Label,
+        reload: Vec<KeptList>,
+    },
+    /// Where the code made with no facts comes to the body of the loop with header
+    /// `header`, which makes facts on the way in: tests every fact known at the start of
+    /// the body that the code relies on, and goes to the body in the code made with
+    /// facts when all hold, and else to the body in the code made with no facts.
+    Reenter { header: usize },
     /// A record update whose record has another reference: moves the values to the
     /// argument area, calls `rt_update_record` with update `update`'s positions, the
     /// record at `base`, and the result's slot at `out`, and goes back to `back`.
@@ -1370,6 +1459,10 @@ struct Again {
     resume: Label,
 }
 
+/// The most instructions between the `Step`s of a group that is counted as one
+/// (`FnGen::insts`): the out-of-line code of the group writes each again.
+const MOST_BETWEEN: usize = 16;
+
 /// What a failed check of `adds reg, reg, #imm` or `subs reg, reg, #imm` does before it
 /// stops: the opposite instruction, which puts the operand back in `reg`. Both are exact
 /// in 64 bits whatever the flags were.
@@ -1381,10 +1474,6 @@ struct Undo {
     imm: Imm12,
 }
 
-/// The most instructions of a block that a jump back to it writes again
-/// (`FnGen::tests_again`): a loop's condition, such as a length and a comparison.
-const TESTED_AGAIN: usize = 8;
-
 /// What a branch tests: a register that is not zero, a register that is zero, or a
 /// condition of the flags, with the position right after the instruction that set them.
 #[derive(Clone, Copy, Debug)]
@@ -1395,12 +1484,13 @@ enum Test {
 }
 
 /// An argument of a runtime call after the context: the address of the 16-byte slot at
-/// an offset from `sp`, a number, or the context's first operand word.
+/// an offset from `sp`, a number, or the context's first or second operand word.
 #[derive(Clone, Copy, Debug)]
 enum Arg {
     Slot(u32),
     Imm(u64),
     Operand,
+    Operand1,
 }
 
 /// The runtime call that does what an inline list instruction does when the list has
@@ -1515,8 +1605,9 @@ struct FnGen<'g> {
     /// Whether the code audits proofs (`generate`): it then keeps the check of each
     /// instruction whose site is proved and marks the check's site.
     audit: bool,
-    /// What is known about the lists in owned slots at each list instruction (plan 102).
-    facts: Facts,
+    /// What is known about the lists in owned slots at each list instruction (plan 102),
+    /// and the facts made on the way into loops (plan 103).
+    facts: &'g Facts,
     /// By block and instruction, for each `Enter` and `Leave` of a body written in place
     /// whose call the code does not count (`uncounted`).
     uncounted: HashSet<(usize, usize)>,
@@ -1543,6 +1634,12 @@ struct FnGen<'g> {
     resume: HashMap<(usize, usize), Label>,
     /// Whether the second copy of the blocks is being written.
     second: bool,
+    /// The labels of the blocks in the first copy, while the second is written.
+    first: Vec<Label>,
+    /// By block, for the body of a loop that makes facts on the way in: where the body
+    /// starts in the second copy. The way in goes there when it cannot make the facts.
+    /// A jump of the second copy to such a body does not: it goes to `Cold::Reenter`.
+    second_starts: HashMap<usize, Label>,
     /// In the build that measures stage 2 of plan 097 (`tir::prove::stage2`): the span
     /// of the instruction being written.
     #[cfg(rift_stage2)]
@@ -1946,7 +2043,7 @@ impl<'g> FnGen<'g> {
             rotations,
             rotated,
             audit: false,
-            facts: Facts::of(f, asg),
+            facts: &asg.facts,
             uncounted: uncounted(f),
             taken_fields: (f.blocks.iter().flat_map(|b| &b.insts))
                 .filter_map(|i| match i.op {
@@ -1960,6 +2057,8 @@ impl<'g> FnGen<'g> {
             next: 0,
             resume: HashMap::new(),
             second: false,
+            first: Vec::new(),
+            second_starts: HashMap::new(),
             #[cfg(rift_stage2)]
             current: crate::span::Span::default(),
         })
@@ -2170,6 +2269,7 @@ impl<'g> FnGen<'g> {
                 Arg::Slot(at) => self.address(X(1 + i as u8), at + shift),
                 Arg::Imm(v) => self.a.mov_imm(X(1 + i as u8), v),
                 Arg::Operand => self.a.ldr_x(X(1 + i as u8), CONTEXT, OPERANDS),
+                Arg::Operand1 => self.a.ldr_x(X(1 + i as u8), CONTEXT, OPERANDS + 1),
             }
         }
     }
@@ -2375,6 +2475,7 @@ impl<'g> FnGen<'g> {
             site,
             operands,
             undo,
+            early: 0,
         };
         self.cold.push((l, stop));
         l
@@ -2382,8 +2483,9 @@ impl<'g> FnGen<'g> {
 
     /// Writes the function's code: the prologue, the blocks, the start for proved calls,
     /// the cold code, the second copy of the blocks with its cold code when the function
-    /// has one, and the epilogue. Returns where the second copy starts and ends.
-    fn emit(mut self) -> Option<(usize, usize)> {
+    /// has one, and the epilogue. Returns where the cold code of the first copy starts
+    /// and ends, and where the second copy does.
+    fn emit(mut self) -> ((usize, usize), Option<(usize, usize)>) {
         self.prologue();
         self.with_facts = true;
         self.emit_blocks(None);
@@ -2400,12 +2502,14 @@ impl<'g> FnGen<'g> {
             self.prologue();
             self.around = Box::new([]);
             for (k, inst) in self.f.blocks[0].insts.iter().enumerate() {
-                self.inst((0, k), inst);
+                self.inst((0, k), inst, 0);
             }
             self.pass(proved);
             self.a.b(self.blocks[proved.block.0 as usize]);
         }
+        let cold = self.a.position();
         self.emit_cold();
+        let cold = (cold, self.a.position());
         // The second copy of the blocks (plan 102, `facts.rs`), made with no facts: where
         // a slow path of the first copy goes when a fact that the code after it relies
         // on does not hold. A function whose first copy relies on no fact asked for no
@@ -2419,8 +2523,16 @@ impl<'g> FnGen<'g> {
         // only in what the code after it relies on, and there that is nothing. So a run
         // leaves the first copy for the rest of one pass of a loop, where the loop is
         // entered with no fact, and not for the rest of the function.
+        //
+        // The body of a loop that makes facts on the way in (plan 103, `enter`) is in the
+        // second copy too: the way in goes there when it cannot make the facts. A jump
+        // of the second copy to such a body, which ends a pass, goes to code that tests
+        // what the first copy relies on at the start of the body (`Cold::Reenter`), so
+        // a list that a pass through the runtime calls made usable is used inline again
+        // from the next pass on.
         let mut copied = vec![false; self.f.blocks.len()];
         let mut reached: Vec<usize> = self.resume.keys().map(|&(bi, _)| bi).collect();
+        reached.extend(self.second_starts.keys());
         while let Some(bi) = reached.pop() {
             if std::mem::replace(&mut copied[bi], true) {
                 continue;
@@ -2435,15 +2547,26 @@ impl<'g> FnGen<'g> {
             // overflow, in its own cold code, so that each conditional branch of a copy
             // stays within that copy and its cold code, as in a function with one copy.
             (self.stopped, self.overflow) = (None, None);
+            self.first = self.blocks.clone();
             for (bi, _) in copied.iter().enumerate().filter(|c| *c.1) {
                 self.blocks[bi] = self.a.label();
+            }
+            let facts = self.facts;
+            for e in facts.entries().filter(|e| copied[e.at.body]) {
+                let body = e.at.body;
+                self.second_starts.entry(body).or_insert(self.blocks[body]);
+                self.blocks[body] = self.a.label();
+                let reenter = Cold::Reenter {
+                    header: e.at.header,
+                };
+                self.cold.push((self.blocks[body], reenter));
             }
             self.emit_blocks(Some(&copied));
             self.emit_cold();
             (start, self.a.position())
         });
         self.epilogue();
-        second
+        (cold, second)
     }
 
     /// The blocks that the code written for block `bi` goes to: the targets of its end,
@@ -2481,7 +2604,11 @@ impl<'g> FnGen<'g> {
         let written = |bi: usize| only.is_none_or(|o| o[bi]);
         let count = self.f.blocks.len();
         for bi in (0..count).filter(|&bi| written(bi)) {
-            self.a.bind(self.blocks[bi]);
+            let start = match self.second_starts.get(&bi) {
+                Some(&l) if self.second => l,
+                _ => self.blocks[bi],
+            };
+            self.a.bind(start);
             let block = &self.f.blocks[bi];
             // Every site is made while its block is emitted, cold code's too.
             self.around = self.f.calls_around(block.inlined).into();
@@ -2491,9 +2618,7 @@ impl<'g> FnGen<'g> {
             } else {
                 usize::MAX
             };
-            for (k, inst) in block.insts.iter().enumerate() {
-                self.inst((bi, k), inst);
-            }
+            self.insts(bi, &block.insts);
             self.end(bi, &block.end);
         }
     }
@@ -2610,7 +2735,9 @@ impl<'g> FnGen<'g> {
                 site,
                 operands,
                 undo,
+                early,
             } => {
+                self.give_back(early);
                 if let Some(Undo { reg, added, imm }) = undo {
                     if added {
                         self.a.subs_imm12(reg, reg, imm);
@@ -2632,7 +2759,8 @@ impl<'g> FnGen<'g> {
                 self.drop_frame();
                 self.a.movz(STOP, 1, 0);
             }
-            Cold::StopWords { site, words } => {
+            Cold::StopWords { site, words, early } => {
+                self.give_back(early);
                 for (i, r) in words.into_iter().enumerate() {
                     self.a.str_x(r, CONTEXT, OPERANDS + i as u32);
                 }
@@ -2703,15 +2831,49 @@ impl<'g> FnGen<'g> {
                 back,
                 held,
                 again,
+                kept,
+                reload,
+                early,
             } => {
+                self.give_back(early);
                 if let Some(list) = held {
                     self.held_to_slot(list);
                 }
-                self.list_slow(slow);
-                match again {
-                    Some(again) => self.test_again(again, back),
-                    None => self.a.b(back),
+                self.list_slow(slow, kept);
+                for k in &reload {
+                    self.load_kept(k);
                 }
+                match again {
+                    Some(again) => self.test_again(again, back, early),
+                    None => {
+                        self.count_again(early);
+                        self.a.b(back);
+                    }
+                }
+                return;
+            }
+            Cold::StepGroup {
+                block,
+                first,
+                last,
+                count,
+                done,
+                around,
+                writing,
+                with_facts,
+            } => {
+                self.give_back(count);
+                let around = std::mem::replace(&mut self.around, around);
+                let with_facts = std::mem::replace(&mut self.with_facts, with_facts);
+                let writing = std::mem::replace(&mut self.writing, writing);
+                let f = self.f;
+                for k in first..=last {
+                    self.at = (block, k);
+                    self.inst_code(&f.blocks[block].insts[k]);
+                    self.writing.1 += 1;
+                }
+                self.a.b(done);
+                (self.around, self.with_facts, self.writing) = (around, with_facts, writing);
                 return;
             }
             Cold::Update {
@@ -2725,8 +2887,184 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
+            Cold::Ready {
+                kind,
+                extra,
+                again,
+                back,
+                reload,
+            } => {
+                // The call can make the list ready only when it has the kind already,
+                // or is the empty list and the kind is a flat one (`Items::ready`). Any
+                // other list goes to the code made with no facts with no call.
+                let call = self.a.label();
+                self.a.ldr_x(T0, SP, again.slot / 8 + PAYLOAD_WORD);
+                self.a.ldrb(T1, T0, layout::LIST_KIND as u32);
+                self.a.cmp_imm(T1, kind as u32);
+                self.a.b_cond(Cond::Eq, call);
+                if kind != layout::KIND_VALUES {
+                    self.a.cmp_imm(T1, layout::KIND_EMPTY as u32);
+                    self.a.b_cond(Cond::Eq, call);
+                }
+                self.a.b(again.resume);
+                self.a.bind(call);
+                self.address(X(12), again.slot);
+                self.a.mov_imm(X(13), kind as u64 | (extra as u64) << 8);
+                self.kept_status(typed_rt::list_ready_address());
+                for k in &reload {
+                    self.load_kept(k);
+                }
+                self.test_again(again, back, 0);
+                return;
+            }
+            Cold::Reenter { header } => {
+                let facts = self.facts;
+                let entry = facts.entry(header).expect("the loop makes facts");
+                let body = entry.at.body;
+                let fail = self.a.label();
+                for (slot, known) in &entry.known {
+                    let at = self.frame.owned_slot(*slot);
+                    self.tests_of(at, known, fail);
+                }
+                // The registers of every loop around the body: the runtime calls of the
+                // code made with no facts can have written any slot.
+                let lists = self.asg.lists.iter().filter(|k| k.holds(body));
+                for k in lists.copied().collect::<Vec<_>>() {
+                    self.load_kept(&k);
+                }
+                self.a.b(self.first[body]);
+                self.a.bind(fail);
+                self.a.b(self.second_starts[&body]);
+                return;
+            }
         }
         self.a.b(self.epilogue);
+    }
+
+    /// The code on the way into a loop that makes facts there (plan 103, `facts.rs`),
+    /// written after the branch of the loop's header at the top and before its body,
+    /// where only the first pass of each run of the loop goes (`regs::Entered`). For each
+    /// fact of `entry`, the test of the instruction that needs it: the kind byte, a
+    /// count of 1. A list that fails one goes to `Cold::Ready`, which calls the runtime
+    /// to make the list ready and comes back, or goes to the body in the code made with
+    /// no facts. Uses `T0` and `T1`.
+    fn enter(&mut self, entry: &Entry) {
+        let body = entry.at.body;
+        for &make in &entry.makes {
+            let Make {
+                slot,
+                kind,
+                test_kind,
+                test_unique,
+                extra,
+            } = make;
+            let at = self.frame.owned_slot(slot);
+            if cfg!(debug_assertions) {
+                // The slot holds a list here.
+                let len = Arg::Imm(typed_rt::ListAccess::Len as u64);
+                let args = [Arg::Slot(at), len, Arg::Imm(0), Arg::Imm(0)];
+                self.debug_check(typed_rt::check_list_address(), &args);
+            }
+            let (slow, back) = (self.a.label(), self.a.label());
+            self.a.ldr_x(T0, SP, at / 8 + PAYLOAD_WORD);
+            if test_kind {
+                self.unless_list_kind(T0, kind, slow);
+            }
+            if test_unique {
+                self.unless_list_unique(T0, slow);
+            }
+            let known = entry.known.iter().find(|k| k.0 == slot);
+            let a = &mut *self.a;
+            let again = Again {
+                slot: at,
+                facts: known.map(|k| k.1.clone()).unwrap_or_default(),
+                resume: *self.second_starts.entry(body).or_insert_with(|| a.label()),
+            };
+            let ready = Cold::Ready {
+                kind,
+                extra,
+                again,
+                back,
+                reload: self.reloads(slot, entry.at.header),
+            };
+            self.cold.push((slow, ready));
+            self.a.bind(back);
+        }
+        // The registers of the lists that the loop keeps (`regs::keep_lists`).
+        let header = entry.at.header;
+        let lists = self.asg.lists.iter().filter(|k| k.header == header);
+        for k in lists.copied().collect::<Vec<_>>() {
+            self.load_kept(&k);
+        }
+    }
+
+    /// Loads the registers of `k` from the list in its slot: the length from the
+    /// header, and the address of the first element, which is the header's and
+    /// `LIST_DATA`.
+    fn load_kept(&mut self, k: &KeptList) {
+        let word = self.frame.owned_slot(k.slot) / 8 + PAYLOAD_WORD;
+        match (k.base, k.len) {
+            (Some(base), len) => {
+                self.a.ldr_x(X(base), SP, word);
+                if let Some(len) = len {
+                    self.a.ldr_x(X(len), X(base), LIST_LEN_WORD);
+                }
+                self.a.add_imm(X(base), X(base), layout::LIST_DATA as u32);
+            }
+            (None, Some(len)) => {
+                self.a.ldr_x(X(len), SP, word);
+                self.a.ldr_x(X(len), X(len), LIST_LEN_WORD);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// The lists in registers that a runtime call on owned slot `slot`, made for an
+    /// instruction of block `block` or on the way into the loop with that header, can
+    /// put out of date, when the call comes back to the code made with facts: those of
+    /// the slot, of every loop that holds the block. The call can have written another
+    /// list to the slot, and a push can have moved the list as it grew.
+    fn reloads(&self, slot: u32, block: usize) -> Vec<KeptList> {
+        let of_slot = |k: &&KeptList| k.slot == slot && k.header <= block && block <= k.last;
+        self.asg.lists.iter().filter(of_slot).copied().collect()
+    }
+
+    /// The registers that hold the address of the first element and the length of list
+    /// `list` at the instruction being written (`regs::KeptList`): none in the code
+    /// made with no facts, and none for a list that is not in an owned slot.
+    fn kept(&self, list: Val) -> (Option<X>, Option<X>) {
+        let Some(Loc::Owned(slot)) = self.loc(list).filter(|_| self.with_facts) else {
+            return (None, None);
+        };
+        let block = self.at.0;
+        let of_list = |k: &&KeptList| k.slot == slot && k.holds(block);
+        let base = self.asg.lists.iter().filter(of_list).find_map(|k| k.base);
+        let len = self.asg.lists.iter().filter(of_list).find_map(|k| k.len);
+        (base.map(X), len.map(X))
+    }
+
+    /// In a debug build, checks the registers `kept` of list `list` against the list
+    /// in its slot (`rt_check_kept`). The call keeps every register (`debug_check`).
+    fn check_kept(&mut self, list: Val, kept: (Option<X>, Option<X>)) {
+        if !cfg!(debug_assertions) || kept == (None, None) {
+            return;
+        }
+        let at = self.owned(list);
+        match kept.0 {
+            Some(base) => self.a.str_x(base, CONTEXT, OPERANDS),
+            None => self.a.str_x(XZR, CONTEXT, OPERANDS),
+        }
+        match kept.1 {
+            Some(len) => self.a.str_x(len, CONTEXT, OPERANDS + 1),
+            None => {
+                // `x16` holds nothing between the instructions of a fast path; the
+                // scratch registers of the instruction may.
+                self.a.mov_imm(TARGET, u64::MAX);
+                self.a.str_x(TARGET, CONTEXT, OPERANDS + 1);
+            }
+        }
+        let args = [Arg::Slot(at), Arg::Operand, Arg::Operand1];
+        self.debug_check(typed_rt::check_kept_address(), &args);
     }
 
     /// After the runtime call of a list instruction's slow path: tests each fact of
@@ -2745,14 +3083,29 @@ impl<'g> FnGen<'g> {
     /// second copy: the second copy comes after all the cold code of the first, which
     /// can be further than a conditional branch reaches in a large function, and a `b`
     /// reaches 128 MB.
-    fn test_again(&mut self, again: Again, back: Label) {
-        const _: () = assert!(layout::TAG_UNIT == 0);
+    ///
+    /// `early` steps that were counted before their `Step` ran are counted again on the
+    /// way back to `back`, and not on the way to the second copy, which counts each
+    /// step where it is (`insts`).
+    fn test_again(&mut self, again: Again, back: Label, early: u32) {
         let Again {
             slot,
             facts,
             resume: second,
         } = again;
         let resume = self.a.label();
+        self.tests_of(slot, &facts, resume);
+        self.count_again(early);
+        self.a.b(back);
+        self.a.bind(resume);
+        self.a.b(second);
+    }
+
+    /// Tests each fact of `facts` on the list in the owned slot at `sp + slot`, as
+    /// `test_again` says, and branches to `resume`, which is near, when one does not
+    /// hold. Uses `T0` to `T2`.
+    fn tests_of(&mut self, slot: u32, facts: &SlotFacts, resume: Label) {
+        const _: () = assert!(layout::TAG_UNIT == 0);
         self.a.ldr_x(T0, SP, slot / 8 + PAYLOAD_WORD);
         if let Some(kind) = facts.kind {
             self.unless_list_kind(T0, kind, resume);
@@ -2787,16 +3140,59 @@ impl<'g> FnGen<'g> {
                 .ldrb(T1, T1, (layout::LIST_DATA + layout::TAG) as u32);
             self.a.cbnz(T1, resume);
         }
-        self.a.b(back);
-        self.a.bind(resume);
-        self.a.b(second);
     }
 
     /// The runtime call of a list instruction whose inline code does not apply. The
     /// operands are where the instruction found them: the inline code branched here
     /// before it wrote anything.
-    fn list_slow(&mut self, slow: ListSlow) {
+    ///
+    /// With `kept`, the call keeps every register (`kept_call`): the arguments go to the
+    /// scratch registers, and the results come back in `x16` and `x17`. Only `ListGet`
+    /// and `ListSet` are called that way (`Facts::keeps_registers`).
+    fn list_slow(&mut self, slow: ListSlow, kept: bool) {
         match slow {
+            ListSlow::Get {
+                site,
+                list,
+                index,
+                dst,
+            } if kept => {
+                let i = self.read_x(index, X(14));
+                if i != X(14) {
+                    self.a.mov(X(14), i);
+                }
+                self.a.mov_imm(X(12), site);
+                self.address(X(13), list);
+                self.kept_status(typed_rt::list_get_address());
+                match self.f.kind(dst) {
+                    Kind::F64 => {
+                        let r = self.dst_d(dst, F2);
+                        self.a.fmov_from_x(r, X(17));
+                        self.write_d(dst, r);
+                    }
+                    _ => self.write_x(dst, X(17)),
+                }
+            }
+            ListSlow::Set {
+                site,
+                list,
+                index,
+                value,
+                out,
+            } if kept => {
+                // Boxing uses `T0` and `T1`, which are `x12` and `x13`.
+                let item = self.element_slot(value);
+                let i = self.read_x(index, X(14));
+                if i != X(14) {
+                    self.a.mov(X(14), i);
+                }
+                self.a.mov_imm(X(12), site);
+                self.address(X(13), list);
+                self.address(X(15), item);
+                self.address(X(17), out);
+                self.kept_status(typed_rt::list_set_address());
+            }
+            _ if kept => unreachable!("only `ListGet` and `ListSet` keep every register"),
             ListSlow::Get {
                 site,
                 list,
@@ -2910,6 +3306,16 @@ impl<'g> FnGen<'g> {
         }
     }
 
+    /// Calls the runtime function at `address` through `kept_call`, with its arguments
+    /// after the context in `x12` to `x15` and `x17`, and stops when it returns a status
+    /// other than 0. Every register that holds a value is as it was after the call.
+    fn kept_status(&mut self, address: u64) {
+        self.a.mov_imm(TARGET, address);
+        self.a.bl(self.link.kept);
+        let stopped = self.stopped();
+        self.a.cbnz(TARGET, stopped);
+    }
+
     /// The owned slot that holds the element `value` of a `ListSet` or `ListPush` for its
     /// runtime function: its own, or the argument area's first, where a number is boxed.
     fn element_slot(&mut self, value: Val) -> u32 {
@@ -2931,15 +3337,167 @@ impl<'g> FnGen<'g> {
 
     /// Writes instruction `at`, a block and an index in it. In the second copy of the
     /// blocks, binds after it the place a slow path of the first copy asked for.
-    fn inst(&mut self, at: (usize, usize), inst: &Inst) {
+    ///
+    /// With `early` steps counted before their `Step` ran (`insts`), every piece of
+    /// out-of-line code that the instruction asks for gives them back before it leaves
+    /// the code: a stop, and the runtime call of a list instruction. An instruction
+    /// with any other out-of-line code is never written with steps counted early
+    /// (`counts_on`), and this fails for one that is.
+    fn inst(&mut self, at: (usize, usize), inst: &Inst, early: u32) {
         self.at = at;
+        let asked = self.cold.len();
         self.inst_code(inst);
+        if early > 0 {
+            for (_, cold) in &mut self.cold[asked..] {
+                match cold {
+                    Cold::Stop { early: e, .. }
+                    | Cold::StopWords { early: e, .. }
+                    | Cold::List { early: e, .. } => *e = early,
+                    // Reached after a runtime call, which the code above made with the
+                    // steps given back, or on the way to stopping the process.
+                    Cold::Stopped | Cold::Overflow => {}
+                    _ => unreachable!("out-of-line code between two steps counted as one"),
+                }
+            }
+        }
+        self.placed();
+    }
+
+    /// Ends an instruction of the block being written: in the second copy of the
+    /// blocks, binds the place a slow path of the first copy asked for after it.
+    fn placed(&mut self) {
         if self.second
             && let Some(&resume) = self.resume.get(&self.writing)
         {
             self.a.bind(resume);
         }
         self.writing.1 += 1;
+    }
+
+    /// Gives back `early` steps that were counted before their `Step` ran, where the
+    /// code leaves for the runtime: `x20` then holds what it would hold with each step
+    /// counted where it is.
+    fn give_back(&mut self, early: u32) {
+        if early > 0 {
+            self.a.add_imm(STEPS, STEPS, early);
+        }
+    }
+
+    /// Counts again the `early` steps that `give_back` gave back.
+    fn count_again(&mut self, early: u32) {
+        if early > 0 {
+            self.a.sub_imm(STEPS, STEPS, early);
+        }
+    }
+
+    /// Writes the instructions `insts` of block `bi`, in order (plan 103). Two `Step`s
+    /// or more with only instructions between them that go on to the next
+    /// (`counts_on`) are counted together: the first is one subtraction of their number
+    /// and one branch, taken when fewer steps are left, and the others are nothing.
+    ///
+    /// Why a run counts, gives way, and stops as with each step counted alone. `x20`,
+    /// the steps left, is read by a `Step`, by the code that stores it for the runtime
+    /// (the entry stub when the code returns, a call of a function with effects, a
+    /// `wait`, a channel operation, a `select`, and a call of a prelude function
+    /// through a function value), and by a callee. With at least as many steps left as
+    /// the group has, no `Step` of the group would have found none: the group counts
+    /// them at its start, and between there and its last `Step` only instructions of
+    /// `counts_on` run, none of which is a reader. One of them can leave the code, to
+    /// stop the program or for the runtime call of a list instruction; its out-of-line
+    /// code first gives back the steps counted early, so a stop reports the count it
+    /// reported before, and counts them again if it comes back (`inst`). With fewer
+    /// steps left, the out-of-line code gives all of them back and runs the same
+    /// instructions with each `Step` alone (`Cold::StepGroup`), so the `Step` that
+    /// finds no step left, where the task takes its next chunk, waits, or stops, is the
+    /// same one, with the same values computed before it.
+    fn insts(&mut self, bi: usize, insts: &'g [Inst]) {
+        let mut k = 0;
+        while k < insts.len() {
+            let Some((last, count)) = self.step_group(bi, insts, k) else {
+                self.inst((bi, k), &insts[k], 0);
+                k += 1;
+                continue;
+            };
+            let (cold, done) = (self.a.label(), self.a.label());
+            let group = Cold::StepGroup {
+                block: bi,
+                first: k,
+                last,
+                count,
+                done,
+                around: self.around.clone(),
+                writing: self.writing,
+                with_facts: self.with_facts,
+            };
+            self.cold.push((cold, group));
+            self.a.subs_imm(STEPS, STEPS, count);
+            self.a.b_cond(Cond::Lo, cold);
+            let mut early = count;
+            for (j, inst) in insts.iter().enumerate().take(last + 1).skip(k) {
+                if matches!(inst.op, Op::Step) {
+                    early -= 1;
+                    self.at = (bi, j);
+                    self.placed();
+                } else {
+                    self.inst((bi, j), inst, early);
+                }
+            }
+            self.a.bind(done);
+            k = last + 1;
+        }
+    }
+
+    /// The group of `Step`s that starts at instruction `k` of `insts`, the instructions
+    /// of block `bi`, when `k` is a `Step` with another after it and only instructions
+    /// of `counts_on` between: the index of the last `Step` of the group and how many
+    /// it has. The out-of-line code writes the instructions between them again, so a
+    /// group holds at most `MOST_BETWEEN` of them.
+    fn step_group(&self, bi: usize, insts: &[Inst], k: usize) -> Option<(usize, u32)> {
+        if !matches!(insts[k].op, Op::Step) {
+            return None;
+        }
+        let (mut last, mut count, mut between) = (k, 1, 0);
+        for (j, inst) in insts.iter().enumerate().skip(k + 1) {
+            if matches!(inst.op, Op::Step) {
+                (last, count) = (j, count + 1);
+            } else if self.counts_on(bi, j, inst) && between < MOST_BETWEEN {
+                between += 1;
+            } else {
+                break;
+            }
+        }
+        (count > 1).then_some((last, count))
+    }
+
+    /// Whether instruction `j` of block `bi` may run between two `Step`s that are
+    /// counted as one (`insts`): it reads no count of steps, calls no function, makes
+    /// no effect, and its out-of-line code is only a stop or the runtime call of a
+    /// list instruction that keeps every register, both of which `inst` makes give the
+    /// steps back. These are a constant, arithmetic and comparisons of numbers, a
+    /// list's length, and, in the code made with facts, a `ListGet` or a `ListSet`
+    /// whose list is known to have its kind and, for a set, one reference
+    /// (`Facts::keeps_registers`): the call of such an instruction is made only for an
+    /// index outside the list, and stops the program. In the code made with no facts a
+    /// list instruction is its runtime call, after which the first copy's slow paths
+    /// come in (`resume`), each with its steps counted where they are, so no group
+    /// there holds one.
+    fn counts_on(&self, bi: usize, j: usize, inst: &Inst) -> bool {
+        match &inst.op {
+            Op::Const(_)
+            | Op::IntArith { .. }
+            | Op::IntNeg { .. }
+            | Op::IntBit { .. }
+            | Op::IntNot { .. }
+            | Op::F64Neg { .. }
+            | Op::Compare { .. }
+            | Op::Not { .. }
+            | Op::ListLen { .. } => true,
+            Op::F64Arith { op, .. } => *op != Arith::Rem,
+            Op::ListGet { .. } | Op::ListSet { .. } => {
+                self.with_facts && !self.second && self.facts.keeps_registers(bi, j)
+            }
+            _ => false,
+        }
     }
 
     /// What is known about the list of the list instruction being written (`facts.rs`):
@@ -3532,7 +4090,10 @@ impl<'g> FnGen<'g> {
         });
         let head = self.payload(holder, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, false, Some(i));
+        let len = self.kept(holder).1;
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, false, Some(i), len);
+        self.check_kept(holder, (None, len));
         let access = typed_rt::ListAccess::Get;
         self.check_list(holder, access, layout::KIND_VALUES, Some(i));
         self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
@@ -3888,6 +4449,11 @@ impl<'g> FnGen<'g> {
         let slow = slow(self);
         let (label, back) = (self.a.label(), self.a.label());
         let held = self.held(list).map(|_| list);
+        let kept = self.facts.keeps_registers(self.at.0, self.at.1);
+        let reload = match self.loc(list) {
+            Some(Loc::Owned(slot)) => self.reloads(slot, self.at.0),
+            _ => Vec::new(),
+        };
         let again = (!known.after.is_empty()).then(|| {
             let slot = self.owned(list);
             let a = &mut *self.a;
@@ -3904,6 +4470,9 @@ impl<'g> FnGen<'g> {
                 back,
                 held,
                 again,
+                kept,
+                reload,
+                early: 0,
             },
         ));
         Some((label, back))
@@ -3928,35 +4497,50 @@ impl<'g> FnGen<'g> {
         }
         let slow = slow(self);
         self.held_to_slot(list);
-        self.list_slow(slow);
+        let kept = self.facts.keeps_registers(self.at.0, self.at.1);
+        self.list_slow(slow, kept);
         None
     }
 
     /// The tests of a list instruction that are not known to pass (`known`), on the list
     /// at `head`: its element kind is `kind`, it has one reference when the instruction
-    /// writes it (`write`), and the index in `i` is below its length. A test that fails
-    /// branches to the slow path of `paths`. Uses `T1`.
+    /// writes it (`write`), and the index in `i` is below its length, which is read from
+    /// the header, or is in `len` when a loop keeps it in a register (`kept`). A test
+    /// that fails branches to the slow path of `paths`. Uses `T1`.
+    #[allow(clippy::too_many_arguments)]
     fn list_tests(
         &mut self,
         paths: Option<(Label, Label)>,
         known: &Known,
-        head: X,
+        head: Option<X>,
         kind: u8,
         write: bool,
         i: Option<X>,
+        len: Option<X>,
     ) {
         let slow = |paths: Option<(Label, Label)>| paths.expect("a test has a slow path").0;
+        let head = || head.expect("a test of the header has its address");
         if !known.kind {
-            self.unless_list_kind(head, kind, slow(paths));
+            self.unless_list_kind(head(), kind, slow(paths));
         }
         if write && !known.unique {
-            self.unless_list_unique(head, slow(paths));
+            self.unless_list_unique(head(), slow(paths));
         }
         if let Some(i) = i
             && !known.inside
         {
-            self.unless_list_index(head, i, slow(paths));
+            match len {
+                Some(len) => self.unless_below(i, len, slow(paths)),
+                None => self.unless_list_index(head(), i, slow(paths)),
+            }
         }
+    }
+
+    /// Whether the code of a list instruction reads the header of its list: for a test
+    /// of the kind, of the count when the instruction writes (`write`), or of the index
+    /// when no register holds the length (`len`).
+    fn reads_header(known: &Known, write: bool, index: bool, len: Option<X>) -> bool {
+        !known.kind || write && !known.unique || index && !known.inside && len.is_none()
     }
 
     /// Branches to `slow` unless the list at `head` has element kind `kind`. Uses `T1`.
@@ -3982,7 +4566,17 @@ impl<'g> FnGen<'g> {
             return;
         }
         self.a.ldr_x(T1, head, LIST_LEN_WORD);
-        self.a.cmp(i, T1);
+        self.unless_below(i, T1, slow);
+    }
+
+    /// Branches to `slow` unless the index in `i` is below the length in `len`, compared
+    /// unsigned.
+    fn unless_below(&mut self, i: X, len: X, slow: Label) {
+        #[cfg(rift_stage2)]
+        if crate::tir::prove::stage2::proved(self.f.symbol, self.current) {
+            return;
+        }
+        self.a.cmp(i, len);
         self.a.b_cond(Cond::Hs, slow);
     }
 
@@ -4030,6 +4624,13 @@ impl<'g> FnGen<'g> {
     /// `ListLen`: the length word of the header, for a list of any kind (rule 2).
     fn list_len(&mut self, v: Val, list: Val) {
         self.check_list(list, typed_rt::ListAccess::Len, 0, None);
+        let kept = self.kept(list);
+        if let (_, Some(len)) = kept {
+            // A loop keeps the length in a register.
+            self.check_kept(list, kept);
+            self.write_x(v, len);
+            return;
+        }
         let head = self.payload(list, T0);
         let r = self.dst_x(v, T1);
         self.a.ldr_x(r, head, LIST_LEN_WORD);
@@ -4052,31 +4653,47 @@ impl<'g> FnGen<'g> {
         let Some(paths) = self.list_paths(tested, &known, list, slow) else {
             return;
         };
-        let head = self.payload(list, T0);
+        // The header is read only for what no register of a loop holds (`kept`).
+        let kept = self.kept(list);
+        let (base, len) = kept;
+        let head = (base.is_none() || Self::reads_header(&known, false, true, len))
+            .then(|| self.payload(list, T0));
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, flat_kind(kind), false, Some(i));
+        self.list_tests(paths, &known, head, flat_kind(kind), false, Some(i), len);
         self.check_list(list, typed_rt::ListAccess::Get, flat_kind(kind), Some(i));
-        self.a.add_imm(T0, head, layout::LIST_DATA as u32);
+        self.check_kept(list, kept);
+        let data = self.elements(head, base, T0);
         match kind {
             Kind::F64 => {
                 let r = self.dst_d(v, F2);
-                self.a.ldr_d_scaled(r, T0, i);
+                self.a.ldr_d_scaled(r, data, i);
                 self.write_d(v, r);
             }
             Kind::Bool => {
                 let r = self.dst_x(v, T1);
-                self.a.ldrb_indexed(r, T0, i);
+                self.a.ldrb_indexed(r, data, i);
                 self.write_x(v, r);
             }
             _ => {
                 let r = self.dst_x(v, T1);
-                self.a.ldr_x_scaled(r, T0, i);
+                self.a.ldr_x_scaled(r, data, i);
                 self.write_x(v, r);
             }
         }
         if let Some((_, back)) = paths {
             self.a.bind(back);
         }
+    }
+
+    /// The register that holds the address of the first element of a list: `base`, when
+    /// a loop keeps it, or `scratch` after adding `LIST_DATA` to the header's address.
+    fn elements(&mut self, head: Option<X>, base: Option<X>, scratch: X) -> X {
+        if let Some(base) = base {
+            return base;
+        }
+        let head = head.expect("the header's address was loaded");
+        self.a.add_imm(scratch, head, layout::LIST_DATA as u32);
+        scratch
     }
 
     /// `BytesGet` at `span`, which defines `v`: byte `index` of a `Bytes`, whose allocation
@@ -4102,6 +4719,7 @@ impl<'g> FnGen<'g> {
                 Cold::StopWords {
                     site,
                     words: [i, T1],
+                    early: 0,
                 },
             ));
             self.a.b_cond(Cond::Hs, fail);
@@ -4132,13 +4750,16 @@ impl<'g> FnGen<'g> {
         let (slow, back) = paths.expect("the instruction has a slow path");
         let head = self.payload(list, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, false, Some(i));
+        let kept = (None, self.kept(list).1);
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, false, Some(i), kept.1);
         self.check_list(
             list,
             typed_rt::ListAccess::Get,
             layout::KIND_VALUES,
             Some(i),
         );
+        self.check_kept(list, kept);
         self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
         self.a
             .ldrb(T3, T0, (layout::LIST_DATA + layout::TAG) as u32);
@@ -4170,13 +4791,16 @@ impl<'g> FnGen<'g> {
         };
         let head = self.payload(list, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, true, Some(i));
+        let kept = (None, self.kept(list).1);
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, true, Some(i), kept.1);
         self.check_list(
             list,
             typed_rt::ListAccess::Take,
             layout::KIND_VALUES,
             Some(i),
         );
+        self.check_kept(list, kept);
         self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
         self.a.ldr_x(T1, T0, LIST_VALUE_TAG_WORD);
         self.a.ldr_x(T2, T0, LIST_VALUE_PAYLOAD_WORD);
@@ -4207,7 +4831,10 @@ impl<'g> FnGen<'g> {
         };
         let head = self.payload(list, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, true, Some(i));
+        let kept = (None, self.kept(list).1);
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, true, Some(i), kept.1);
+        self.check_kept(list, kept);
         if known.taken {
             // A put after a take at the same index value, with no write of the list
             // between (`facts.rs`): the element holds `Unit`, which owns nothing, so the
@@ -4288,18 +4915,29 @@ impl<'g> FnGen<'g> {
         let Some(paths) = self.list_paths(tested, &known, list, slow) else {
             return;
         };
-        let head = self.payload(list, T0);
+        // The header is read only for what no register of a loop holds (`kept`), and
+        // to move the list to another slot. An owned element is put through the header.
+        let (base, len) = self.kept(list);
+        let kept = (base.filter(|_| !owned), len);
+        let reads = owned || at != to || kept.0.is_none();
+        let head =
+            (reads || Self::reads_header(&known, true, true, len)).then(|| self.payload(list, T0));
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, kind, true, Some(i));
+        self.list_tests(paths, &known, head, kind, true, Some(i), len);
         self.check_list(list, typed_rt::ListAccess::Set, kind, Some(i));
+        self.check_kept(list, kept);
         if owned {
+            let head = head.expect("an owned element is put through the header");
             let slot = self.owned(value);
             self.put_value(head, at, to, slot, i);
         } else {
             let loc = self.number_loc(value);
-            self.a.add_imm(T1, head, layout::LIST_DATA as u32);
-            self.store_element(value, loc, T1, i);
-            self.move_list(head, at, to);
+            let data = self.elements(head, kept.0, T1);
+            self.store_element(value, loc, data, i);
+            if at != to {
+                let head = head.expect("a list that moves has its header's address");
+                self.move_list(head, at, to);
+            }
         }
         if let Some((_, back)) = paths {
             self.a.bind(back);
@@ -4342,8 +4980,36 @@ impl<'g> FnGen<'g> {
             return;
         };
         let (slow, back) = paths.expect("the instruction has a slow path");
+        if let (Some(base), _) = self.kept(list)
+            && known.kind
+            && known.unique
+            && !owned
+            && at == to
+        {
+            // A loop keeps the address of the elements in a register, and the list is
+            // known to have its kind and one reference: the length and the capacity
+            // are read from the header before the elements, and the header's address
+            // is not loaded.
+            const _: () = assert!(layout::LIST_DATA == 32);
+            let (len, cap) = (
+                layout::LIST_LEN as i32 - layout::LIST_DATA as i32,
+                layout::LIST_CAP as i32 - layout::LIST_DATA as i32,
+            );
+            self.a.ldur_x(T1, base, len);
+            self.a.ldur_x(T2, base, cap);
+            self.a.cmp(T1, T2);
+            self.a.b_cond(Cond::Hs, slow);
+            self.check_list(list, typed_rt::ListAccess::Push, kind, None);
+            self.check_kept(list, (Some(base), None));
+            let loc = self.number_loc(value);
+            self.store_element(value, loc, base, T1);
+            self.a.add_imm(T1, T1, 1);
+            self.a.stur_x(T1, base, len);
+            self.a.bind(back);
+            return;
+        }
         let head = self.payload(list, T0);
-        self.list_tests(paths, &known, head, kind, true, None);
+        self.list_tests(paths, &known, Some(head), kind, true, None, None);
         self.a.ldr_x(T1, head, LIST_LEN_WORD);
         self.a.ldr_x(T2, head, LIST_CAP_WORD);
         self.a.cmp(T1, T2);
@@ -5451,9 +6117,7 @@ impl<'g> FnGen<'g> {
                     let header = &f.blocks[to];
                     let around = f.calls_around(header.inlined).into();
                     let around = std::mem::replace(&mut self.around, around);
-                    for (k, inst) in header.insts.iter().enumerate() {
-                        self.inst((to, k), inst);
-                    }
+                    self.insts(to, &header.insts);
                     let End::Branch { cond, then, els } = &header.end else {
                         unreachable!("`tests_again` found a branch");
                     };
@@ -5463,20 +6127,38 @@ impl<'g> FnGen<'g> {
                     self.a.b(self.blocks[to]);
                 }
             }
-            End::Branch { cond, then, els } => self.branch(bi, *cond, then, els, next),
+            End::Branch { cond, then, els } => {
+                let facts = self.facts;
+                let entry = facts.entry(bi).filter(|_| self.with_facts && !self.second);
+                let Some(entry) = entry else {
+                    self.branch(bi, *cond, then, els, next);
+                    return;
+                };
+                // The header of a loop that makes facts on the way in, at the top: its
+                // branch goes to the code that makes them, which is written here and
+                // runs on into the body, the next block. The jumps back go to the body
+                // itself (`tests_again`).
+                let body = entry.at.body;
+                debug_assert_eq!(body, next, "the body follows its loop's header");
+                let way_in = self.a.label();
+                let start = std::mem::replace(&mut self.blocks[body], way_in);
+                self.branch(bi, *cond, then, els, next);
+                self.blocks[body] = start;
+                self.a.bind(way_in);
+                self.enter(entry);
+            }
         }
     }
 
     /// Whether the jump that ends block `bi` and goes back to block `to` is written as
     /// the instructions and the branch of `to` again (plan 099): `to` is at or before
-    /// `bi`, ends in a branch, and has at most `TESTED_AGAIN` instructions. A `while`
+    /// `bi`, ends in a branch, and has at most `regs::TESTED_AGAIN` instructions. A `while`
     /// and a `for` jump back to the block that tests their condition, so one pass ends
     /// with that test and a conditional branch to the body, and the test at the top
     /// runs once, before the first pass. The instructions run in the same order as
     /// with the jump, so steps, stops, and results are the same.
     fn tests_again(&self, bi: usize, to: usize) -> bool {
-        let header = &self.f.blocks[to];
-        to <= bi && matches!(header.end, End::Branch { .. }) && header.insts.len() <= TESTED_AGAIN
+        regs::tested_again(self.f, bi, to)
     }
 
     /// The branch on `cond` that ends block `bi`, written where block `next` follows.
@@ -5652,6 +6334,8 @@ pub(in crate::native) mod tests {
         entries: HashMap<Key, usize>,
         /// The second copies of blocks (`Generated::seconds`).
         seconds: Vec<(usize, usize)>,
+        /// The out-of-line code of the first copies (`Generated::colds`).
+        colds: Vec<(usize, usize)>,
         values: Vec<Value>,
         sites: Vec<Site>,
         stack_size: usize,
@@ -5664,10 +6348,30 @@ pub(in crate::native) mod tests {
     /// under a generic function. The words keep their places.
     fn generate(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<Code> {
         let mut code = generate_whole(graph, lines, lines_numbers)?;
-        for &(start, end) in &code.seconds {
-            code.words[start..end].fill(0);
-        }
+        without_seconds(&mut code.words, &code.seconds, &code.colds);
         Some(code)
+    }
+
+    /// Writes zero in place of each word of the second copies `seconds`, and in the
+    /// out-of-line code `colds` a `b` to itself in place of each `b` that goes back:
+    /// out-of-line code goes back to the code it does the work of, which is no loop of
+    /// the source, and the tests that look for loops find them by their branches back.
+    pub(in crate::native) fn without_seconds(
+        words: &mut [u32],
+        seconds: &[(usize, usize)],
+        colds: &[(usize, usize)],
+    ) {
+        for &(start, end) in seconds {
+            words[start..end].fill(0);
+        }
+        for &(start, end) in colds {
+            for w in &mut words[start..end] {
+                // `b` with a negative offset.
+                if *w & 0xFE00_0000 == 0x1600_0000 {
+                    *w = 0x1400_0000;
+                }
+            }
+        }
     }
 
     /// The code of `graph` and `lines` as `TypedCode::build` generates it.
@@ -5684,6 +6388,7 @@ pub(in crate::native) mod tests {
                 .collect(),
             entries,
             seconds: g.generated.seconds,
+            colds: g.generated.colds,
             words: g.generated.words,
             values: g.generated.values,
             sites: g.generated.sites,
@@ -5761,7 +6466,9 @@ function fib(n: I64) -> I64 {
             (list_get_address(), "list_get"),
             (list_set_address(), "list_set"),
             (list_push_address(), "list_push"),
+            (list_ready_address(), "list_ready"),
             (check_list_address(), "check_list"),
+            (check_kept_address(), "check_kept"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (dup_address(), "dup"),
@@ -6021,7 +6728,9 @@ function fib(n: I64) -> I64 {
             (list_get_address(), "list_get"),
             (list_set_address(), "list_set"),
             (list_push_address(), "list_push"),
+            (list_ready_address(), "list_ready"),
             (check_list_address(), "check_list"),
+            (check_kept_address(), "check_kept"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (compare_value_address(), "compare_value"),
@@ -6218,6 +6927,7 @@ function fib(n: I64) -> I64 {
             if cfg!(debug_assertions) {
                 let checks = [
                     "check_list",
+                    "check_kept",
                     "check_part",
                     "check_count",
                     "check_borrow",
@@ -6733,11 +7443,11 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
             assert_eq!(run_hand(&round_trip(Kind::Bool), &[b]), b);
         }
         assert_eq!(run_hand(&round_trip(Kind::Unit), &[]), 0);
-        // The calls are the stub's, the step trampoline's, the out-of-line `Dup` and `Drop`
-        // of a map, a function value, or a last reference, the stop of a count that would
-        // overflow, and the drop of the frame's slots when one of those stops. A debug
-        // build adds the checks of the two counts and of the two results' slots
-        // (`check_empty`).
+        // The calls are the stub's, that of `kept_call`, which the step trampoline calls
+        // `rt_steps` through, the out-of-line `Dup` and `Drop` of a map, a function
+        // value, or a last reference, the stop of a count that would overflow, and the
+        // drop of the frame's slots when one of those stops. A debug build adds the
+        // checks of the two counts and of the two results' slots (`check_empty`).
         let words = generate(&[&round_trip(I)], &[], false).unwrap().words;
         let calls = if cfg!(debug_assertions) { 10 } else { 6 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
@@ -7511,10 +8221,11 @@ function run(p: P, steps: I64) -> P {
             Value::Variant(5, None)
         );
         let words = generate(&[&bare], &[], false).unwrap().words;
-        // The stub's call, the step trampoline's, the out-of-line `Drop` of a value with a
-        // count of 1, a map, or a function value, the drop of the frame's slots after it
-        // stops, and in a debug build the check of the `Drop` and of the slot of each of
-        // the two results (`check_empty`).
+        // The stub's call, that of `kept_call`, which the step trampoline calls
+        // `rt_steps` through, the out-of-line `Drop` of a value with a count of 1, a
+        // map, or a function value, the drop of the frame's slots after it stops, and
+        // in a debug build the check of the `Drop` and of the slot of each of the two
+        // results (`check_empty`).
         let calls = if cfg!(debug_assertions) { 7 } else { 4 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
         let tag_is = one_block(
@@ -7542,8 +8253,9 @@ function run(p: P, steps: I64) -> P {
             let r = run_graph(&[&tag_is], vec![v.clone()], 1).unwrap();
             assert_eq!(r, Value::Bool(want), "{v:?}");
         }
-        // `TagIs` calls nothing: the stub's call, the step trampoline's, the `Drop`, and the
-        // frame's drop, and in a debug build the check of the `Drop`.
+        // `TagIs` calls nothing: the stub's call, that of `kept_call`, which the step
+        // trampoline calls `rt_steps` through, the `Drop`, and the frame's drop, and in
+        // a debug build the check of the `Drop`.
         let words = generate(&[&tag_is], &[], false).unwrap().words;
         let calls = if cfg!(debug_assertions) { 5 } else { 4 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
@@ -8271,7 +8983,7 @@ function advance(xs: List<F64>, vs: List<F64>) -> List<F64> {
             // borrows is still alive.
             let calls = runtime_calls(l);
             if cfg!(debug_assertions) {
-                let checks = ["check_list", "check_lent", "check_empty"];
+                let checks = ["check_list", "check_kept", "check_lent", "check_empty"];
                 assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
             } else {
                 assert_eq!(calls, Vec::<&str>::new());
@@ -8691,6 +9403,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), LIST_LOOPS.into())], 1);
         let checks = [
             "check_list",
+            "check_kept",
             "check_part",
             "check_count",
             "check_borrow",
@@ -9173,7 +9886,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         // taken index must not be the one forgotten: the slow path of each read tests
         // the `Unit` at it again, which reads the element there, and the put relies on
         // the index and on the `Unit`.
-        let facts = Facts::of(&f, &regs::assign(&f));
+        let facts = regs::assign(&f).facts;
         let known: Vec<&Known> = (0..f.blocks[0].insts.len())
             .filter_map(|ii| facts.known(0, ii))
             .collect();
