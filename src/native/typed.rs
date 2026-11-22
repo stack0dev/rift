@@ -88,6 +88,7 @@ use std::sync::Arc;
 
 use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
 use super::consts::{Immediate, Uses, immediate};
+use super::facts::{Facts, Known, SlotFacts, flat_kind, stored_kind};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
 use super::regs::{self, Assignment, Held, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
@@ -144,16 +145,6 @@ const LIST_VALUE_SHIFT: u32 = 4;
 /// The words of a list's first element of `KIND_VALUES`, from the header's address.
 const LIST_VALUE_TAG_WORD: u32 = (layout::LIST_DATA / 8) as u32 + TAG_WORD;
 const LIST_VALUE_PAYLOAD_WORD: u32 = (layout::LIST_DATA / 8) as u32 + PAYLOAD_WORD;
-
-/// The kind byte of a list stored flat whose elements are values of kind `k`.
-fn flat_kind(k: Kind) -> u8 {
-    match k {
-        Kind::Int(_) => layout::KIND_INTS,
-        Kind::F64 => layout::KIND_F64S,
-        Kind::Bool => layout::KIND_BOOLS,
-        _ => unreachable!("`verify` checks that a flat list holds numbers, not {k:?}"),
-    }
-}
 
 const _: () = {
     // The header's words are aligned for `ldr` and `str`, and the kind byte and the
@@ -576,6 +567,10 @@ pub(super) struct Generated {
     /// The items `RIFT_DUMP_CODE` names (`dump_name`): each one's name, the word where
     /// it starts, and the word after its last. Empty when the variable is not set.
     pub dumped: Vec<(Box<str>, usize, usize)>,
+    /// The second copy of the blocks of each item that has one (plan 102, `facts.rs`),
+    /// with the cold code of that copy: the word where it starts and the word after its
+    /// last, where the item's epilogue starts.
+    pub seconds: Vec<(usize, usize)>,
 }
 
 /// The function whose machine code `RIFT_DUMP_CODE=module.function` asks for, read
@@ -595,14 +590,19 @@ fn dump_name() -> Option<&'static str> {
 /// source: a comment with the item's name, its number of words, and its address in the
 /// batch mapped at `base`, then one `.inst` for each word. A call of a function of an
 /// earlier batch is printed as generated, a `bl` to a veneer at the end of the batch,
-/// though the mapped code may hold a direct `bl` there (`ExecMem::linked`).
+/// though the mapped code may hold a direct `bl` there (`ExecMem::linked`). A comment
+/// marks where the second copy of the item's blocks starts (`Generated::seconds`).
 pub(super) fn write_dump(g: &Generated, base: u64) {
     use std::fmt::Write;
     for (name, start, end) in &g.dumped {
         let mut text = String::new();
         let at = base + 4 * *start as u64;
         let _ = writeln!(text, "// {name}: {} words at {at:#x}", end - start);
-        for w in &g.words[*start..*end] {
+        for (k, w) in g.words[*start..*end].iter().enumerate() {
+            if let Some((_, to)) = g.seconds.iter().find(|s| s.0 == start + k) {
+                let words = to - (start + k);
+                let _ = writeln!(text, "// the second copy of the blocks: {words} words");
+            }
             let _ = writeln!(text, "  .inst {w:#010x}");
         }
         eprint!("{text}");
@@ -667,6 +667,7 @@ pub(super) fn generate(
     let mut out = Vec::with_capacity(units.len());
     let dump = dump_name();
     let mut dumped = Vec::new();
+    let mut seconds = Vec::new();
     for u in units {
         let begin = a.position();
         let mut starts = HashMap::with_capacity(u.items.len());
@@ -693,7 +694,7 @@ pub(super) fn generate(
             g.own_numbers = p.numbers;
             g.value_base = value_base;
             g.audit = audit;
-            g.emit();
+            seconds.extend(g.emit());
             if dump == Some(&*p.item.func.name) {
                 let start = starts[&p.item.key];
                 dumped.push((p.item.func.name.clone(), start, a.position()));
@@ -728,6 +729,7 @@ pub(super) fn generate(
         positions: tables.positions,
         values,
         dumped,
+        seconds,
     })
 }
 
@@ -1339,11 +1341,12 @@ enum Cold {
     },
     /// A list instruction whose inline code does not apply: writes the slot of `held`, a
     /// list the code keeps in registers, calls its runtime function, and goes back to
-    /// `back`.
+    /// `back`, after the tests of `again` when the code at `back` relies on facts.
     List {
         slow: ListSlow,
         back: Label,
         held: Option<Val>,
+        again: Option<Again>,
     },
     /// A record update whose record has another reference: moves the values to the
     /// argument area, calls `rt_update_record` with update `update`'s positions, the
@@ -1355,6 +1358,16 @@ enum Cold {
         out: u32,
         back: Label,
     },
+}
+
+/// What the slow path of a list instruction tests after its runtime call (plan 102,
+/// `facts.rs`): the facts `facts` of the list in the owned slot at `sp + slot`, which the
+/// code after the instruction relies on. When one does not hold, the slow path goes to
+/// `resume`, the place after the same instruction in the code made with no facts.
+struct Again {
+    slot: u32,
+    facts: SlotFacts,
+    resume: Label,
 }
 
 /// What a failed check of `adds reg, reg, #imm` or `subs reg, reg, #imm` does before it
@@ -1502,6 +1515,22 @@ struct FnGen<'g> {
     /// Whether the code audits proofs (`generate`): it then keeps the check of each
     /// instruction whose site is proved and marks the check's site.
     audit: bool,
+    /// What is known about the lists in owned slots at each list instruction (plan 102).
+    facts: Facts,
+    /// Whether the code being written relies on `facts`: the first copy of the blocks
+    /// does, and the second copy and the start for proved calls make every test.
+    with_facts: bool,
+    /// The block and the index of the instruction being written.
+    at: (usize, usize),
+    /// How many instructions of the blocks were written before the one being written,
+    /// in this copy of the blocks. Both copies write the same instructions in the same
+    /// order, so the count names the same place in each.
+    count: usize,
+    /// The places of the second copy that a slow path of the first goes to, by `count`:
+    /// each is bound after the instruction with that count.
+    resume: HashMap<usize, Label>,
+    /// Whether the second copy of the blocks is being written.
+    second: bool,
     /// In the build that measures stage 2 of plan 097 (`tir::prove::stage2`): the span
     /// of the instruction being written.
     #[cfg(rift_stage2)]
@@ -1806,6 +1835,12 @@ impl<'g> FnGen<'g> {
             rotations,
             rotated,
             audit: false,
+            facts: Facts::of(f, asg),
+            with_facts: false,
+            at: (0, 0),
+            count: 0,
+            resume: HashMap::new(),
+            second: false,
             #[cfg(rift_stage2)]
             current: crate::span::Span::default(),
         })
@@ -2215,18 +2250,14 @@ impl<'g> FnGen<'g> {
         l
     }
 
-    fn emit(mut self) {
+    /// Writes the function's code: the prologue, the blocks, the start for proved calls,
+    /// the cold code, the second copy of the blocks with its cold code when the function
+    /// has one, and the epilogue. Returns where the second copy starts and ends.
+    fn emit(mut self) -> Option<(usize, usize)> {
         self.prologue();
-        for bi in 0..self.f.blocks.len() {
-            self.a.bind(self.blocks[bi]);
-            let block = &self.f.blocks[bi];
-            // Every site is made while its block is emitted, cold code's too.
-            self.around = self.f.calls_around(block.inlined).into();
-            for inst in &block.insts {
-                self.inst(inst);
-            }
-            self.end(bi, &block.end);
-        }
+        self.with_facts = true;
+        self.emit_blocks();
+        self.with_facts = false;
         // Where a proved call enters (plan 097): the prologue again, the first block's
         // instructions again, which are drops of parameters no side reads (`verify`),
         // and then the side without `requires` checks. Every value has one place in
@@ -2238,20 +2269,58 @@ impl<'g> FnGen<'g> {
             self.a.bind(entry);
             self.prologue();
             self.around = Box::new([]);
-            for inst in &self.f.blocks[0].insts {
-                self.inst(inst);
+            for (k, inst) in self.f.blocks[0].insts.iter().enumerate() {
+                self.inst((0, k), inst);
             }
             self.pass(proved);
             self.a.b(self.blocks[proved.block.0 as usize]);
         }
-        // Cold code can add more of it: a slow path's stop.
+        self.emit_cold();
+        // The second copy of the blocks (plan 102, `facts.rs`), made with no facts: where
+        // a slow path of the first copy goes when a fact that the code after it relies
+        // on does not hold. Its jumps stay inside it. A function whose first copy
+        // relies on no fact asked for no place in it, and has none. It comes after the
+        // cold code of the first copy, and its own cold code after it.
+        let second = (!self.resume.is_empty()).then(|| {
+            let start = self.a.position();
+            self.second = true;
+            // The second copy gets its own code for a stop and for a count that would
+            // overflow, in its own cold code, so that each conditional branch of a copy
+            // stays within that copy and its cold code, as in a function with one copy.
+            (self.stopped, self.overflow) = (None, None);
+            self.blocks = self.f.blocks.iter().map(|_| self.a.label()).collect();
+            self.emit_blocks();
+            self.emit_cold();
+            (start, self.a.position())
+        });
+        self.epilogue();
+        second
+    }
+
+    /// Writes the cold code asked for so far. Cold code can add more of it: a slow
+    /// path's stop.
+    fn emit_cold(&mut self) {
         while !self.cold.is_empty() {
             for (l, cold) in std::mem::take(&mut self.cold) {
                 self.a.bind(l);
                 self.cold(cold);
             }
         }
-        self.epilogue();
+    }
+
+    /// Writes the blocks of the function in order, each at its label.
+    fn emit_blocks(&mut self) {
+        self.count = 0;
+        for bi in 0..self.f.blocks.len() {
+            self.a.bind(self.blocks[bi]);
+            let block = &self.f.blocks[bi];
+            // Every site is made while its block is emitted, cold code's too.
+            self.around = self.f.calls_around(block.inlined).into();
+            for (k, inst) in block.insts.iter().enumerate() {
+                self.inst((bi, k), inst);
+            }
+            self.end(bi, &block.end);
+        }
     }
 
     /// Saves `x29`, `x30`, and the callee-saved registers the function uses, makes room
@@ -2454,12 +2523,20 @@ impl<'g> FnGen<'g> {
                 self.a.b(back);
                 return;
             }
-            Cold::List { slow, back, held } => {
+            Cold::List {
+                slow,
+                back,
+                held,
+                again,
+            } => {
                 if let Some(list) = held {
                     self.held_to_slot(list);
                 }
                 self.list_slow(slow);
-                self.a.b(back);
+                match again {
+                    Some(again) => self.test_again(again, back),
+                    None => self.a.b(back),
+                }
                 return;
             }
             Cold::Update {
@@ -2482,6 +2559,53 @@ impl<'g> FnGen<'g> {
             }
         }
         self.a.b(self.epilogue);
+    }
+
+    /// After the runtime call of a list instruction's slow path: tests each fact of
+    /// `again` on the list as the call left it, and goes to the code made with no facts
+    /// when one does not hold (plan 102, `facts.rs`). The tests are those of the fast
+    /// paths: the kind byte, a count of 1, and an index below the length, compared
+    /// unsigned. An index is
+    /// read where its value lives, or built when it is a constant, as a stop builds its
+    /// operands. A value that is dead here may have lost its register to the call: its
+    /// test then compares another number, and no code relies on the answer, since every
+    /// use of the value comes after its definition, where its facts end. Then goes
+    /// back to `back`. Uses `T0` to `T2`.
+    ///
+    /// A test that fails branches to a `b` right after this code, which goes to the
+    /// second copy: the second copy comes after all the cold code of the first, which
+    /// can be further than a conditional branch reaches in a large function, and a `b`
+    /// reaches 128 MB.
+    fn test_again(&mut self, again: Again, back: Label) {
+        let Again {
+            slot,
+            facts,
+            resume: second,
+        } = again;
+        let resume = self.a.label();
+        self.a.ldr_x(T0, SP, slot / 8 + PAYLOAD_WORD);
+        if let Some(kind) = facts.kind {
+            self.unless_list_kind(T0, kind, resume);
+        }
+        if facts.unique {
+            self.unless_list_unique(T0, resume);
+        }
+        let index = |g: &mut Self, v: Val| match g.ints[v.0 as usize] {
+            Some(n) => {
+                g.a.mov_imm(T2, n as u64);
+                T2
+            }
+            None => g.read_x(v, T2),
+        };
+        for &v in &facts.inside {
+            let i = index(self, v);
+            self.a.ldr_x(T1, T0, LIST_LEN_WORD);
+            self.a.cmp(i, T1);
+            self.a.b_cond(Cond::Hs, resume);
+        }
+        self.a.b(back);
+        self.a.bind(resume);
+        self.a.b(second);
     }
 
     /// The runtime call of a list instruction whose inline code does not apply. The
@@ -2621,7 +2745,29 @@ impl<'g> FnGen<'g> {
         self.a.blr(TARGET);
     }
 
-    fn inst(&mut self, inst: &Inst) {
+    /// Writes instruction `at`, a block and an index in it. In the second copy of the
+    /// blocks, binds after it the place a slow path of the first copy asked for.
+    fn inst(&mut self, at: (usize, usize), inst: &Inst) {
+        self.at = at;
+        self.inst_code(inst);
+        if self.second
+            && let Some(&resume) = self.resume.get(&self.count)
+        {
+            self.a.bind(resume);
+        }
+        self.count += 1;
+    }
+
+    /// What is known about the list of the list instruction being written (`facts.rs`):
+    /// nothing in code made with no facts, and for a list that is not in an owned slot.
+    fn known(&self) -> Known {
+        let known = (self.with_facts)
+            .then(|| self.facts.known(self.at.0, self.at.1))
+            .flatten();
+        known.cloned().unwrap_or_default()
+    }
+
+    fn inst_code(&mut self, inst: &Inst) {
         let span = inst.span;
         // The kinds the instruction's sites proved: the mark of its stop in code that
         // audits proofs.
@@ -3164,24 +3310,25 @@ impl<'g> FnGen<'g> {
             Part::Element(index) => index,
         };
         let (at, to) = (self.owned(holder), self.owned(v));
-        let site = self.site(span, SiteKind::Index);
-        let slow = ListSlow::Borrow {
-            site,
+        let known = self.known();
+        let tested = !(known.kind && known.inside);
+        let paths = self.list_cold(tested, &known, holder, |g| ListSlow::Borrow {
+            site: g.site(span, SiteKind::Index),
             list: at,
             index,
             out: to,
             dst: v,
-        };
-        let (slow, back) = self.list_cold(slow, holder);
+        });
         let head = self.payload(holder, T0);
-        self.unless_list_kind(head, layout::KIND_VALUES, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(head, i, slow);
+        self.list_tests(paths, &known, head, layout::KIND_VALUES, false, Some(i));
         let access = typed_rt::ListAccess::Get;
         self.check_list(holder, access, layout::KIND_VALUES, Some(i));
         self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
         self.define_borrowed(v, T0, layout::LIST_DATA as u32);
-        self.a.bind(back);
+        if let Some((_, back)) = paths {
+            self.a.bind(back);
+        }
         self.check_borrowed(v);
     }
     /// In a debug build, calls `rt_check_borrow` on borrowed value `v` and its holder, and
@@ -3478,14 +3625,70 @@ impl<'g> FnGen<'g> {
     // inline code found through `Items`' own interface and keeps every register.
 
     /// The labels of the runtime call of a list instruction on `list` and of the code
-    /// after it: `slow`, out of line, writes the slot of a list the code keeps in
-    /// registers (`held_to_slot`) and makes the call; the runtime call comes back to the
-    /// second label.
-    fn list_cold(&mut self, slow: ListSlow, list: Val) -> (Label, Label) {
+    /// after it, when the instruction makes a test (`tested`): `slow`, out of line, writes
+    /// the slot of a list the code keeps in registers (`held_to_slot`) and makes the call
+    /// that `slow` builds; the runtime call comes back to the second label, after it
+    /// tested the facts the code there relies on (`Again`). `None` when every test of the
+    /// instruction is known to pass (`known`): it then has no slow path.
+    fn list_cold(
+        &mut self,
+        tested: bool,
+        known: &Known,
+        list: Val,
+        slow: impl FnOnce(&mut Self) -> ListSlow,
+    ) -> Option<(Label, Label)> {
+        if !tested {
+            return None;
+        }
+        let slow = slow(self);
         let (label, back) = (self.a.label(), self.a.label());
         let held = self.held(list).map(|_| list);
-        self.cold.push((label, Cold::List { slow, back, held }));
-        (label, back)
+        let again = (!known.after.is_empty()).then(|| {
+            let slot = self.owned(list);
+            let a = &mut *self.a;
+            Again {
+                slot,
+                facts: known.after.clone(),
+                resume: *self.resume.entry(self.count).or_insert_with(|| a.label()),
+            }
+        });
+        self.cold.push((
+            label,
+            Cold::List {
+                slow,
+                back,
+                held,
+                again,
+            },
+        ));
+        Some((label, back))
+    }
+
+    /// The tests of a list instruction that are not known to pass (`known`), on the list
+    /// at `head`: its element kind is `kind`, it has one reference when the instruction
+    /// writes it (`write`), and the index in `i` is below its length. A test that fails
+    /// branches to the slow path of `paths`. Uses `T1`.
+    fn list_tests(
+        &mut self,
+        paths: Option<(Label, Label)>,
+        known: &Known,
+        head: X,
+        kind: u8,
+        write: bool,
+        i: Option<X>,
+    ) {
+        let slow = |paths: Option<(Label, Label)>| paths.expect("a test has a slow path").0;
+        if !known.kind {
+            self.unless_list_kind(head, kind, slow(paths));
+        }
+        if write && !known.unique {
+            self.unless_list_unique(head, slow(paths));
+        }
+        if let Some(i) = i
+            && !known.inside
+        {
+            self.unless_list_index(head, i, slow(paths));
+        }
     }
 
     /// Branches to `slow` unless the list at `head` has element kind `kind`. Uses `T1`.
@@ -3570,18 +3773,17 @@ impl<'g> FnGen<'g> {
     fn list_get(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
         let at = self.owned(list);
         let kind = self.f.kind(v);
-        let site = self.site(span, SiteKind::Index);
-        let slow = ListSlow::Get {
-            site,
+        let known = self.known();
+        let tested = !(known.kind && known.inside);
+        let paths = self.list_cold(tested, &known, list, |g| ListSlow::Get {
+            site: g.site(span, SiteKind::Index),
             list: at,
             index,
             dst: v,
-        };
-        let (slow, back) = self.list_cold(slow, list);
+        });
         let head = self.payload(list, T0);
-        self.unless_list_kind(head, flat_kind(kind), slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(head, i, slow);
+        self.list_tests(paths, &known, head, flat_kind(kind), false, Some(i));
         self.check_list(list, typed_rt::ListAccess::Get, flat_kind(kind), Some(i));
         self.a.add_imm(T0, head, layout::LIST_DATA as u32);
         match kind {
@@ -3601,7 +3803,9 @@ impl<'g> FnGen<'g> {
                 self.write_x(v, r);
             }
         }
-        self.a.bind(back);
+        if let Some((_, back)) = paths {
+            self.a.bind(back);
+        }
     }
 
     /// `BytesGet` at `span`, which defines `v`: byte `index` of a `Bytes`, whose allocation
@@ -3643,18 +3847,18 @@ impl<'g> FnGen<'g> {
     /// function value.
     fn list_index(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
-        let site = self.site(span, SiteKind::Index);
-        let slow = ListSlow::Index {
-            site,
+        let known = self.known();
+        // The copy of a map or a function value takes the slow path, whatever is known.
+        let paths = self.list_cold(true, &known, list, |g| ListSlow::Index {
+            site: g.site(span, SiteKind::Index),
             list: at,
             index,
             out: to,
-        };
-        let (slow, back) = self.list_cold(slow, list);
+        });
+        let (slow, back) = paths.expect("the instruction has a slow path");
         let head = self.payload(list, T0);
-        self.unless_list_kind(head, layout::KIND_VALUES, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(head, i, slow);
+        self.list_tests(paths, &known, head, layout::KIND_VALUES, false, Some(i));
         self.check_list(
             list,
             typed_rt::ListAccess::Get,
@@ -3679,19 +3883,17 @@ impl<'g> FnGen<'g> {
     /// which copies a shared list first.
     fn list_take_at(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
-        let site = self.site(span, SiteKind::ListTakeAt);
-        let slow = ListSlow::TakeAt {
-            site,
+        let known = self.known();
+        let tested = !(known.kind && known.unique && known.inside);
+        let paths = self.list_cold(tested, &known, list, |g| ListSlow::TakeAt {
+            site: g.site(span, SiteKind::ListTakeAt),
             list: at,
             index,
             out: to,
-        };
-        let (slow, back) = self.list_cold(slow, list);
+        });
         let head = self.payload(list, T0);
-        self.unless_list_kind(head, layout::KIND_VALUES, slow);
-        self.unless_list_unique(head, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(head, i, slow);
+        self.list_tests(paths, &known, head, layout::KIND_VALUES, true, Some(i));
         self.check_list(
             list,
             typed_rt::ListAccess::Take,
@@ -3704,7 +3906,9 @@ impl<'g> FnGen<'g> {
         self.unit(T0, layout::LIST_DATA as u32);
         self.a.str_x(T1, SP, to / 8 + TAG_WORD);
         self.a.str_x(T2, SP, to / 8 + PAYLOAD_WORD);
-        self.a.bind(back);
+        if let Some((_, back)) = paths {
+            self.a.bind(back);
+        }
     }
 
     /// `ListPutAt`, which defines `v`: when the list has kind `KIND_VALUES`, one
@@ -3713,18 +3917,17 @@ impl<'g> FnGen<'g> {
     /// given up (rule 7). Else `rt_list_put_at`.
     fn list_put_at(&mut self, v: Val, list: Val, index: Val, value: Val) {
         let (at, to, slot) = (self.owned(list), self.owned(v), self.owned(value));
-        let slow = ListSlow::PutAt {
+        let known = self.known();
+        let tested = !(known.kind && known.unique && known.inside);
+        let paths = self.list_cold(tested, &known, list, |_| ListSlow::PutAt {
             list: at,
             index,
             value: slot,
             out: to,
-        };
-        let (slow, back) = self.list_cold(slow, list);
+        });
         let head = self.payload(list, T0);
-        self.unless_list_kind(head, layout::KIND_VALUES, slow);
-        self.unless_list_unique(head, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(head, i, slow);
+        self.list_tests(paths, &known, head, layout::KIND_VALUES, true, Some(i));
         self.check_list(
             list,
             typed_rt::ListAccess::Put,
@@ -3732,7 +3935,9 @@ impl<'g> FnGen<'g> {
             Some(i),
         );
         self.put_value(head, at, to, slot, i);
-        self.a.bind(back);
+        if let Some((_, back)) = paths {
+            self.a.bind(back);
+        }
     }
 
     /// Changes the owned value in the slot at `value` with element `i` of the list in the
@@ -3775,37 +3980,32 @@ impl<'g> FnGen<'g> {
     fn list_set(&mut self, span: crate::span::Span, v: Val, list: Val, index: Val, value: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
         let owned = self.f.kind(value) == Kind::Value;
-        let kind = if owned {
-            layout::KIND_VALUES
-        } else {
-            flat_kind(self.f.kind(value))
-        };
-        let site = self.site(span, SiteKind::ListSet);
-        let slow = ListSlow::Set {
-            site,
+        let kind = stored_kind(self.f, value);
+        let known = self.known();
+        let tested = !(known.kind && known.unique && known.inside);
+        let paths = self.list_cold(tested, &known, list, |g| ListSlow::Set {
+            site: g.site(span, SiteKind::ListSet),
             list: at,
             index,
             value,
             out: to,
-        };
-        let (slow, back) = self.list_cold(slow, list);
+        });
         let head = self.payload(list, T0);
-        self.unless_list_kind(head, kind, slow);
-        self.unless_list_unique(head, slow);
         let i = self.read_x(index, T2);
-        self.unless_list_index(head, i, slow);
+        self.list_tests(paths, &known, head, kind, true, Some(i));
         self.check_list(list, typed_rt::ListAccess::Set, kind, Some(i));
         if owned {
             let slot = self.owned(value);
             self.put_value(head, at, to, slot, i);
-            self.a.bind(back);
-            return;
+        } else {
+            let loc = self.number_loc(value);
+            self.a.add_imm(T1, head, layout::LIST_DATA as u32);
+            self.store_element(value, loc, T1, i);
+            self.move_list(head, at, to);
         }
-        let loc = self.number_loc(value);
-        self.a.add_imm(T1, head, layout::LIST_DATA as u32);
-        self.store_element(value, loc, T1, i);
-        self.move_list(head, at, to);
-        self.a.bind(back);
+        if let Some((_, back)) = paths {
+            self.a.bind(back);
+        }
     }
 
     /// Moves the list in the owned slot at `at`, whose header's address is in `head`, to
@@ -3832,20 +4032,17 @@ impl<'g> FnGen<'g> {
     fn list_push(&mut self, v: Val, list: Val, value: Val) {
         let (at, to) = (self.owned(list), self.owned(v));
         let owned = self.f.kind(value) == Kind::Value;
-        let kind = if owned {
-            layout::KIND_VALUES
-        } else {
-            flat_kind(self.f.kind(value))
-        };
-        let slow = ListSlow::Push {
+        let kind = stored_kind(self.f, value);
+        let known = self.known();
+        // The test of the room is made whatever is known.
+        let paths = self.list_cold(true, &known, list, |_| ListSlow::Push {
             list: at,
             value,
             out: to,
-        };
-        let (slow, back) = self.list_cold(slow, list);
+        });
+        let (slow, back) = paths.expect("the instruction has a slow path");
         let head = self.payload(list, T0);
-        self.unless_list_kind(head, kind, slow);
-        self.unless_list_unique(head, slow);
+        self.list_tests(paths, &known, head, kind, true, None);
         self.a.ldr_x(T1, head, LIST_LEN_WORD);
         self.a.ldr_x(T2, head, LIST_CAP_WORD);
         self.a.cmp(T1, T2);
@@ -4953,8 +5150,8 @@ impl<'g> FnGen<'g> {
                     let header = &f.blocks[to];
                     let around = f.calls_around(header.inlined).into();
                     let around = std::mem::replace(&mut self.around, around);
-                    for inst in &header.insts {
-                        self.inst(inst);
+                    for (k, inst) in header.insts.iter().enumerate() {
+                        self.inst((to, k), inst);
                     }
                     let End::Branch { cond, then, els } = &header.end else {
                         unreachable!("`tests_again` found a branch");
@@ -5152,13 +5349,28 @@ pub(in crate::native) mod tests {
         funcs: HashMap<Key, At>,
         /// The value entry of each target of a function value.
         entries: HashMap<Key, usize>,
+        /// The second copies of blocks (`Generated::seconds`).
+        seconds: Vec<(usize, usize)>,
         values: Vec<Value>,
         sites: Vec<Site>,
         stack_size: usize,
     }
 
-    /// The code of `graph` and `lines` as `TypedCode::build` generates it.
+    /// The code of `graph` and `lines` as `TypedCode::build` generates it, with zero in
+    /// place of each word of the second copy of a function's blocks (plan 102,
+    /// `Generated::seconds`): the tests that read code look for the loops and the calls
+    /// of the first copy, which is the code that runs unless a list changes its kind
+    /// under a generic function. The words keep their places.
     fn generate(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<Code> {
+        let mut code = generate_whole(graph, lines, lines_numbers)?;
+        for &(start, end) in &code.seconds {
+            code.words[start..end].fill(0);
+        }
+        Some(code)
+    }
+
+    /// The code of `graph` and `lines` as `TypedCode::build` generates it.
+    fn generate_whole(graph: &[&Func], lines: &[&Func], lines_numbers: bool) -> Option<Code> {
         let g = generate_graph(graph, lines, lines_numbers)?;
         let unit = &g.generated.units[0];
         let mut entries: HashMap<Key, usize> = unit.entries.clone();
@@ -5170,6 +5382,7 @@ pub(in crate::native) mod tests {
                 .map(|(&k, &word)| (k, At { word }))
                 .collect(),
             entries,
+            seconds: g.generated.seconds,
             words: g.generated.words,
             values: g.generated.values,
             sites: g.generated.sites,
@@ -5377,7 +5590,7 @@ function fib(n: I64) -> I64 {
                 println!("{f}");
                 if crate::tir::qualifies(&ws, id).is_ok() {
                     let numbers = crate::tir::Qualified::new(&ws);
-                    print_code(generate(&numbers.graph(id), &[], false));
+                    print_code(generate_whole(&numbers.graph(id), &[], false));
                 }
                 // The forms of the definition's lines, and the code of the graph they run
                 // in, which a check builds.
@@ -5398,7 +5611,11 @@ function fib(n: I64) -> I64 {
                 let answer = ws.tests_answer(id).expect("a definition has an answer");
                 if answer.qualifies() {
                     let (funcs, lines) = (answer.funcs(&ws), answer.lines(&ws));
-                    print_code(generate(&funcs, &lines, answer.lines_hold_only_numbers()));
+                    print_code(generate_whole(
+                        &funcs,
+                        &lines,
+                        answer.lines_hold_only_numbers(),
+                    ));
                 }
             }
         }

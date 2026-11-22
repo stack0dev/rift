@@ -92,6 +92,8 @@ mod code_tests;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod consts;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod facts;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod mem;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod num;

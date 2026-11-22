@@ -1876,16 +1876,28 @@ unsafe extern "C" fn rt_check_list(
             if access == ListAccess::Len as u64 {
                 return;
             }
-            assert_eq!(items.kind() as u64, kind, "the inline code read the kind");
+            // The inline code made each test here or left it out for a fact that an
+            // earlier instruction made (`native::facts`); a failure names the access and
+            // the fact.
+            assert_eq!(
+                items.kind() as u64,
+                kind,
+                "access {access}: the inline code read the kind, or kept the fact `kind`"
+            );
             if access != ListAccess::Push as u64 {
                 assert!(
                     usize::try_from(index).is_ok_and(|i| i < items.len()),
-                    "the inline code read index {index} as inside a list of length {}",
+                    "access {access}: the inline code read index {index} as inside a list of \
+                     length {}, or kept the fact `inside`",
                     items.len()
                 );
             }
             if access != ListAccess::Get as u64 {
-                assert!(items.is_unique(), "the inline code writes a shared list");
+                assert!(
+                    items.is_unique(),
+                    "access {access}: the inline code writes a shared list, or kept the fact \
+                     `unique`"
+                );
             }
             if access == ListAccess::Push as u64 {
                 assert!(

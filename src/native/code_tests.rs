@@ -4,8 +4,20 @@
 //! `tests/review_constants_and_compares.rs` compare what the same code computes with
 //! the other modes.
 
-use super::typed::generate_graph;
+use super::typed::{GraphCode, generate_graph};
 use crate::store::Workspace;
+
+/// The words of `g` from word `start`, with zero in place of each word of the second copy
+/// of a function's blocks (plan 102, `Generated::seconds`): these tests read the first
+/// copy, which is the code that runs unless a list changes its kind under a generic
+/// function. The words keep their places.
+fn first_copy(g: GraphCode, start: usize) -> Vec<u32> {
+    let mut words = g.generated.words;
+    for &(from, to) in &g.generated.seconds {
+        words[from..to].fill(0);
+    }
+    words[start..].to_vec()
+}
 
 /// The words of the code of function `name` of the module body `src`, from the
 /// function's start to the end of its cold code.
@@ -17,7 +29,8 @@ fn code(src: &str, name: &str) -> Vec<u32> {
         .expect("the module defines the function");
     let f = ws.typed(id).expect("the function has a typed form");
     let g = generate_graph(&[f], &[], false).expect("the function has machine code");
-    g.generated.words[g.starts[&(id, None)]..].to_vec()
+    let start = g.starts[&(id, None)];
+    first_copy(g, start)
 }
 
 /// `adds` or `subs` of 64 bits with an immediate, `cmp` and `cmn` included: whether it
@@ -398,7 +411,8 @@ fn bench_main(name: &str) -> Vec<u32> {
     let (ws, _) = Workspace::build(vec![(format!("{name}.rift"), text)], 1);
     let main = ws.typed(ws.lookup(name, "main").unwrap()).unwrap();
     let g = generate_graph(&[main], &[], false).expect("`main` has machine code");
-    g.generated.words[g.starts[&(main.symbol, None)]..].to_vec()
+    let start = g.starts[&(main.symbol, None)];
+    first_copy(g, start)
 }
 
 /// Whether `w` is `b`.
@@ -751,4 +765,60 @@ fn a_function_with_three_thousand_owned_values_shares_slots_and_has_machine_code
     let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
     assert!(super::regs::assign(f).owned > 4096);
     assert!(generate_graph(&[f], &[], false).is_none());
+}
+
+/// How many words of `pass` load into the scratch register of the list tests (`T1`),
+/// from any base register, what `load` loads from the base `T0`: the kind byte, the
+/// length, or the count of a list's header.
+fn header_loads(pass: &[u32], load: impl Fn(&mut super::arm64::Asm)) -> usize {
+    let mut a = super::arm64::Asm::new();
+    load(&mut a);
+    // Bits 5 to 9 name the base register.
+    let base = 0x1F << 5;
+    let wanted = a.finish().expect("one word")[0] & !base;
+    pass.iter().filter(|&&w| w & !base == wanted).count()
+}
+
+/// The tests of a list in the pass `pass` of a loop: how many times it loads the kind
+/// byte, the length, and a count (a list's, or that of a record's fields, which is at
+/// the same offset), and how many times it starts to give up a reference (`ldxr`).
+fn list_tests(pass: &[u32]) -> (usize, usize, usize, usize) {
+    use super::num::{T0, T1};
+    use crate::value::layout;
+    let kind = header_loads(pass, |a| a.ldrb(T1, T0, layout::LIST_KIND as u32));
+    let length = header_loads(pass, |a| a.ldr_x(T1, T0, (layout::LIST_LEN / 8) as u32));
+    let count = header_loads(pass, |a| a.ldr_x(T1, T0, (layout::LIST_COUNT / 8) as u32));
+    let gives_up = pass
+        .iter()
+        .filter(|&&w| w & 0xFFFF_FC00 == 0xC85F_7C00)
+        .count();
+    (kind, length, count, gives_up)
+}
+
+#[test]
+fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
+    // The loop is entered with nothing known about the list, so the first read of a
+    // pass tests the kind and the index; the second read relies on both (plan 102).
+    let words = code(
+        "function f(xs: List<I64>, n: I64) -> List<I64> {
+  var ys = xs
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + ys[i] + ys[i]
+    i = i + 1
+  }
+  return list_push<I64>(ys, t)
+}
+",
+        "f",
+    );
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert_eq!(list_tests(pass), (1, 1, 0, 0), "{pass:08x?}");
+    // Two loads of an element, scaled by 8.
+    let loads = pass.iter().filter(|&&w| w & 0xFFE0_FC00 == 0xF860_7800);
+    assert_eq!(loads.count(), 2, "{pass:08x?}");
 }
