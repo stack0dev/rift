@@ -909,8 +909,10 @@ fn saved_bytes(asg: &Assignment) -> u32 {
 
 /// A function's frame below its saved registers, in bytes from `sp`: the word slots
 /// (`Loc::Slot`) from 0, then the 16-byte slots of `Value`s, from `region`: the area where
-/// the arguments of a runtime call are built, a slot for each owned value
-/// (`Loc::Owned`), and a slot that holds a value while a cycle of moves is broken; then a
+/// the arguments of a runtime call are built, a slot for each group of owned values
+/// (`Loc::Owned`, `regs::owned_slots`: values that are never live at once and that a jump
+/// or an update in place hands on share one), and a slot that holds a value while a cycle
+/// of moves is broken; then a
 /// slot for each borrowed value (`Loc::Borrowed`). Last, the word that keeps the address
 /// where an owned result goes.
 ///
@@ -3301,11 +3303,15 @@ impl<'g> FnGen<'g> {
             self.a.str_x(T2, SP, slot / 8 + TAG_WORD);
             self.a.str_x(T3, SP, slot / 8 + PAYLOAD_WORD);
         }
-        // The tag word of a `Record` and the address are all of the value.
-        self.a.movz(T1, layout::TAG_RECORD as u16, 0);
-        self.a.str_x(T1, SP, to / 8 + TAG_WORD);
-        self.a.str_x(T0, SP, to / 8 + PAYLOAD_WORD);
-        self.unit(SP, at);
+        // The tag word of a `Record` and the address are all of the value. When the
+        // result has the record's own slot (`regs::owned_slots`), the slot holds both
+        // already: the code above changed the record's allocation and never its slot.
+        if at != to {
+            self.a.movz(T1, layout::TAG_RECORD as u16, 0);
+            self.a.str_x(T1, SP, to / 8 + TAG_WORD);
+            self.a.str_x(T0, SP, to / 8 + PAYLOAD_WORD);
+            self.unit(SP, at);
+        }
         for &(slot, _) in &owned {
             self.debug_check(typed_rt::check_count_address(), &[Arg::Slot(slot)]);
             let drop = self.a.label();
@@ -3777,7 +3783,14 @@ impl<'g> FnGen<'g> {
     /// Moves the list in the owned slot at `at`, whose header's address is in `head`, to
     /// the owned slot at `to`, which holds `Unit`, and leaves `Unit` at `at`: the tag word
     /// of a `List` and the address are all of the value (`value::layout`). Uses `T1`.
+    ///
+    /// When the result has the list's own slot (`regs::owned_slots`), nothing is written:
+    /// the inline code changed the list's allocation and never its slot, which holds the
+    /// tag word of a `List` and the same address still.
     fn move_list(&mut self, head: X, at: u32, to: u32) {
+        if at == to {
+            return;
+        }
         self.a.movz(T1, layout::TAG_LIST as u16, 0);
         self.a.str_x(T1, SP, to / 8 + TAG_WORD);
         self.a.str_x(head, SP, to / 8 + PAYLOAD_WORD);

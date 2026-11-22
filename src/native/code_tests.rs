@@ -580,3 +580,131 @@ fn a_test_of_eight_instructions_is_written_again_and_one_of_nine_is_jumped_to() 
         assert_eq!(is_b(words[at]), !copied, "{pluses}: {:08x}", words[at]);
     }
 }
+
+/// Whether `w` is `str x, [sp, #n]`: a store of a word to the frame, as the tag word
+/// and the payload word of an owned slot are stored.
+fn stores_to_frame(w: u32) -> bool {
+    w & 0xFFC0_03E0 == 0xF900_03E0
+}
+
+/// Whether `w` is `strb w, [x, x]`, which stores a `Bool` element of a list.
+fn stores_byte(w: u32) -> bool {
+    w & 0xFFE0_FC00 == 0x3820_6800
+}
+
+/// Whether `w` is `str x, [x, x, lsl #3]`, which stores an integer element of a list.
+fn stores_word_scaled(w: u32) -> bool {
+    w & 0xFFE0_FC00 == 0xF820_7800
+}
+
+/// The loops of `words`, each from its first word to the conditional branch back that
+/// ends a pass, the shortest first. Out-of-line code comes back with `b`, not `b.cond`.
+fn loops_by_length(words: &[u32]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = back_edges(words)
+        .into_iter()
+        .filter(|&(at, _)| is_b_cond(words[at]))
+        .map(|(at, to)| (to, at))
+        .collect();
+    out.sort_by_key(|&(start, end)| end - start);
+    out
+}
+
+#[test]
+fn a_pass_of_a_list_set_loop_stores_the_element_and_nothing_to_the_frame() {
+    // The list is in one slot from the loop's parameter through the result of
+    // `ListSet` to the jump back (plan 101), so a pass writes neither slot.
+    for (kind, value, element) in [
+        ("Bool", "true", stores_byte as fn(u32) -> bool),
+        ("I64", "m", stores_word_scaled),
+    ] {
+        let src = format!(
+            "function f(xs0: List<{kind}>, n: I64) -> List<{kind}> {{
+  var xs = xs0
+  var m = 0
+  while m < n {{
+    xs = list_set<{kind}>(xs, m, {value})
+    m = m + 1
+  }}
+  return xs
+}}
+"
+        );
+        let words = code(&src, "f");
+        let &(start, end) = loops_by_length(&words)
+            .first()
+            .expect("the code has a loop");
+        let pass = &words[start..=end];
+        let stored = pass.iter().filter(|&&w| element(w)).count();
+        assert_eq!(stored, 1, "{kind}: {pass:08x?}");
+        assert!(
+            !pass.iter().any(|&w| stores_to_frame(w)),
+            "{kind}: {pass:08x?}"
+        );
+    }
+}
+
+#[test]
+fn a_pass_of_a_list_push_loop_and_of_a_record_update_loop_store_nothing_to_the_frame() {
+    let push = "function f(xs0: List<I64>, n: I64) -> List<I64> {
+  var xs = xs0
+  var m = 0
+  while m < n {
+    xs = list_push<I64>(xs, m)
+    m = m + 1
+  }
+  return xs
+}
+";
+    let update = "type P = record {
+  n: I64
+  m: I64
+}
+
+function f(p0: P, n: I64) -> P {
+  var p = p0
+  var i = 0
+  while i < n {
+    p = P { ..p, n: i }
+    i = i + 1
+  }
+  return p
+}
+";
+    for src in [push, update] {
+        let words = code(src, "f");
+        let &(start, end) = loops_by_length(&words)
+            .first()
+            .expect("the code has a loop");
+        let pass = &words[start..=end];
+        assert!(!pass.iter().any(|&w| stores_to_frame(w)), "{pass:08x?}");
+    }
+}
+
+/// The instructions of one pass of the inner loop of `bench/lang/rift/sieve.rift` in a
+/// release build, counted in the listing of `RIFT_DUMP_CODE=sieve.main`: the step of the
+/// pass and the step of the test (two each), the load of the list's address from its
+/// slot, the tests of its kind, its count, and the index (three each), the element
+/// (two), the sum, and the test (two). Before plan 101 it had 28, nine of them moves of
+/// the list from slot to slot.
+const PASS_OF_SIEVE: usize = 19;
+
+#[test]
+fn the_inner_pass_of_sieve_rift_has_at_most_nineteen_instructions() {
+    // A debug build adds the calls of its checks to the pass.
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let words = bench_main("sieve");
+    let loops = loops_by_length(&words);
+    assert_eq!(loops.len(), 3, "{loops:?}");
+    let (start, end) = loops[0];
+    // The shortest loop is the one inside another.
+    assert!(
+        loops.iter().any(|&(s, e)| s < start && end < e),
+        "{loops:?}"
+    );
+    let pass = &words[start..=end];
+    assert_eq!(pass.iter().filter(|&&w| stores_byte(w)).count(), 1);
+    assert!(!pass.iter().any(|&w| stores_to_frame(w)), "{pass:08x?}");
+    assert!(pass.len() <= PASS_OF_SIEVE, "{}: {pass:08x?}", pass.len());
+}
