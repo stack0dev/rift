@@ -2199,6 +2199,41 @@ unsafe extern "C" fn rt_check_empty(raw: *mut RawContext, slot: SlotPtr) -> u64 
     done.is_none() as u64
 }
 
+/// Checks, in a debug build, the registers that a loop keeps for the list at `list`
+/// (plan 103, `regs::KeptList`): `base`, the address of its first element, unless it is
+/// 0, and `len`, its length, unless it is `u64::MAX`, through `Items`' own interface.
+/// Returns 0, or 1 after a panic, which a failed check is.
+unsafe extern "C" fn rt_check_kept(
+    raw: *mut RawContext,
+    list: SlotPtr,
+    base: u64,
+    len: u64,
+) -> u64 {
+    // SAFETY: as in `rt_dup`.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let Value::List(items) = list.borrow() else {
+                panic!("a loop keeps {:?} in registers", list.borrow());
+            };
+            if base != 0 {
+                assert_eq!(
+                    base,
+                    items.as_ptr() as u64 + layout::LIST_DATA as u64,
+                    "a loop's register for the elements of a list is out of date"
+                );
+            }
+            if len != u64::MAX {
+                assert_eq!(
+                    len,
+                    items.len() as u64,
+                    "a loop's register for the length of a list is out of date"
+                );
+            }
+        })
+    };
+    done.is_none() as u64
+}
+
 /// Stops the process: inline code added a reference to a count above `isize::MAX`, which
 /// `Thin::clone` and `Items::clone` stop the process for too.
 extern "C" fn rt_count_overflow() -> ! {
@@ -2783,6 +2818,10 @@ pub fn list_push_address() -> u64 {
 
 pub fn list_ready_address() -> u64 {
     rt_list_ready as *const () as u64
+}
+
+pub fn check_kept_address() -> u64 {
+    rt_check_kept as *const () as u64
 }
 
 pub fn check_list_address() -> u64 {

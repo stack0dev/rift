@@ -700,11 +700,14 @@ function f(p0: P, n: I64) -> P {
 /// slot, the test of the index (three), the element (two), the sum, and the test (two).
 /// Before plan 101 it had 28, nine of them moves of the list from slot to slot; before
 /// plan 102, 19, with a test of the kind; and before plan 103, 16, with a test of the
-/// count, which the way into the loop now makes once.
-const PASS_OF_SIEVE: usize = 13;
+/// count, which the way into the loop now makes once, and three loads and sums for the
+/// length and the address of the elements, which the outer loop now keeps in registers:
+/// the two steps (two each), the compare and the branch of the index, the store, the
+/// sum, and the test (two).
+const PASS_OF_SIEVE: usize = 10;
 
 #[test]
-fn the_inner_pass_of_sieve_rift_has_at_most_thirteen_instructions() {
+fn the_inner_pass_of_sieve_rift_has_at_most_ten_instructions() {
     // A debug build adds the calls of its checks to the pass.
     if cfg!(debug_assertions) {
         return;
@@ -799,7 +802,8 @@ fn list_tests(pass: &[u32]) -> (usize, usize, usize, usize) {
 #[test]
 fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
     // The kind is tested on the way into the loop (plan 103), so the first read of a
-    // pass tests the index only; the second read relies on both (plan 102).
+    // pass tests the index only, against the length that the loop keeps in a register;
+    // the second read relies on both (plan 102).
     let words = code(
         "function f(xs: List<I64>, n: I64) -> List<I64> {
   var ys = xs
@@ -818,7 +822,7 @@ fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
         .first()
         .expect("the code has a loop");
     let pass = &words[start..=end];
-    assert_eq!(list_tests(pass), (0, 1, 0, 0), "{pass:08x?}");
+    assert_eq!(list_tests(pass), (0, 0, 0, 0), "{pass:08x?}");
     // Two loads of an element, scaled by 8.
     let loads = pass.iter().filter(|&&w| w & 0xFFE0_FC00 == 0xF860_7800);
     assert_eq!(loads.count(), 2, "{pass:08x?}");
@@ -827,7 +831,8 @@ fn two_reads_of_one_list_at_one_index_test_its_kind_and_the_index_once() {
 #[test]
 fn a_take_an_update_and_a_put_at_one_index_test_the_list_once_and_give_up_nothing() {
     // The kind and the count of the list are tested on the way into the loop (plan
-    // 103), so the take tests the index only. The update tests the count of the record,
+    // 103), so the take tests the index only, against the length that the loop keeps
+    // in a register. The update tests the count of the record,
     // which another list may hold too. The put relies on the three facts of the take,
     // and moves the record over the `Unit` the take left, so it reads no old element
     // and gives none up (plan 102).
@@ -852,7 +857,7 @@ function f(xs: List<P>, n: I64) -> List<P> {
         .first()
         .expect("the code has a loop");
     let pass = &words[start..=end];
-    assert_eq!(list_tests(pass), (0, 1, 1, 0), "{pass:08x?}");
+    assert_eq!(list_tests(pass), (0, 0, 1, 0), "{pass:08x?}");
 }
 
 /// How many words of `pass` store a general or a floating-point register through the
@@ -1099,4 +1104,70 @@ fn a_loop_whose_set_a_pass_may_not_reach_tests_its_list_in_the_pass() {
             &words[start..=end]
         );
     }
+}
+
+/// Whether `w` is `ldr x, [sp, #n]`: a load of a word of the frame, as the address of a
+/// list is loaded from its slot.
+fn loads_from_frame(w: u32) -> bool {
+    w & 0xFFC0_03E0 == 0xF940_03E0
+}
+
+#[test]
+fn a_pass_of_a_loop_of_sets_or_reads_loads_neither_the_list_nor_its_length() {
+    // The loop keeps the address of the elements and the length in registers (plan
+    // 103), which the way in loads: a pass compares the index with a register and
+    // reads or writes the element through a register, and loads nothing of the list.
+    for (kind, body) in [
+        ("Bool", "    xs = list_set<Bool>(xs, m, true)"),
+        ("I64", "    xs = list_set<I64>(xs, m, m)"),
+        ("F64", "    xs = list_set<F64>(xs, m, 0.5)"),
+        (
+            "I64",
+            "    xs = list_set<I64>(xs, m, 7)\n    xs = list_set<I64>(xs, m, xs[m])",
+        ),
+    ] {
+        let words = code(&list_loop(kind, body), "f");
+        let &(start, end) = loops_by_length(&words)
+            .first()
+            .expect("the code has a loop");
+        let pass = &words[start..=end];
+        // A debug build stores what its checks read.
+        if !cfg!(debug_assertions) {
+            assert_eq!(list_tests(pass), (0, 0, 0, 0), "{body}: {pass:08x?}");
+            assert!(
+                !pass.iter().any(|&w| loads_from_frame(w)),
+                "{body}: {pass:08x?}"
+            );
+            // No sum of the header's address and the offset of the elements.
+            let adds_data = |w: u32| sum_immediate(w) == Some((false, 32, false));
+            assert!(!pass.iter().any(|&w| adds_data(w)), "{body}: {pass:08x?}");
+        }
+    }
+}
+
+#[test]
+fn a_pass_of_a_loop_of_pushes_reads_the_length_and_not_the_address_of_the_list() {
+    // A push changes the length, so the loop keeps only the address of the elements,
+    // and reads the length and the capacity before them (`ldur`).
+    if cfg!(debug_assertions) {
+        return;
+    }
+    let words = code(&list_loop("I64", "    xs = list_push<I64>(xs, m)"), "f");
+    let &(start, end) = loops_by_length(&words)
+        .first()
+        .expect("the code has a loop");
+    let pass = &words[start..=end];
+    assert!(!pass.iter().any(|&w| loads_from_frame(w)), "{pass:08x?}");
+    let is_ldur = |w: u32| w & 0xFFE0_0C00 == 0xF840_0000;
+    let is_stur = |w: u32| w & 0xFFE0_0C00 == 0xF800_0000;
+    assert_eq!(
+        pass.iter().filter(|&&w| is_ldur(w)).count(),
+        2,
+        "{pass:08x?}"
+    );
+    assert_eq!(
+        pass.iter().filter(|&&w| is_stur(w)).count(),
+        1,
+        "{pass:08x?}"
+    );
 }

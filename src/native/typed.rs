@@ -90,7 +90,7 @@ use super::arm64::{Asm, Cond, D, Extend, INDEX_LIMIT, Imm12, Label, SP, X, XZR};
 use super::consts::{Immediate, Uses, immediate};
 use super::facts::{Entry, Facts, Known, Make, SlotFacts, flat_kind, stored_kind};
 use super::num::{self, F0, F1, F2, Operands, T0, T1, T2, T3};
-use super::regs::{self, Assignment, Held, Loc};
+use super::regs::{self, Assignment, Held, KeptList, Loc};
 use super::store::{Batch, BatchId, EntryCode, Tables, table_index};
 use super::typed_rt::{
     self, ARGS, CALLS_LEFT, ENTRIES, OPERANDS, RESULT_ADDRESS, RESULT_D, RESULT_X, SAVED_SP,
@@ -1380,13 +1380,17 @@ enum Cold {
         back: Label,
     },
     /// A list instruction whose inline code does not apply: writes the slot of `held`, a
-    /// list the code keeps in registers, calls its runtime function, and goes back to
-    /// `back`, after the tests of `again` when the code at `back` relies on facts.
+    /// list the code keeps in registers, calls its runtime function, with every register
+    /// kept when `kept` (`Facts::keeps_registers`), loads the registers of `reload`
+    /// again (`FnGen::reloads`), and goes back to `back`, after the tests of `again`
+    /// when the code at `back` relies on facts.
     List {
         slow: ListSlow,
         back: Label,
         held: Option<Val>,
         again: Option<Again>,
+        kept: bool,
+        reload: Vec<KeptList>,
     },
     /// On the way into a loop, the list in the owned slot at `sp + slot` did not pass
     /// the tests of the facts that the loop's body relies on (plan 103, `FnGen::enter`):
@@ -1400,6 +1404,7 @@ enum Cold {
         extra: u8,
         again: Again,
         back: Label,
+        reload: Vec<KeptList>,
     },
     /// Where the code made with no facts comes to the body of the loop with header
     /// `header`, which makes facts on the way in: tests every fact known at the start of
@@ -1449,12 +1454,13 @@ enum Test {
 }
 
 /// An argument of a runtime call after the context: the address of the 16-byte slot at
-/// an offset from `sp`, a number, or the context's first operand word.
+/// an offset from `sp`, a number, or the context's first or second operand word.
 #[derive(Clone, Copy, Debug)]
 enum Arg {
     Slot(u32),
     Imm(u64),
     Operand,
+    Operand1,
 }
 
 /// The runtime call that does what an inline list instruction does when the list has
@@ -2233,6 +2239,7 @@ impl<'g> FnGen<'g> {
                 Arg::Slot(at) => self.address(X(1 + i as u8), at + shift),
                 Arg::Imm(v) => self.a.mov_imm(X(1 + i as u8), v),
                 Arg::Operand => self.a.ldr_x(X(1 + i as u8), CONTEXT, OPERANDS),
+                Arg::Operand1 => self.a.ldr_x(X(1 + i as u8), CONTEXT, OPERANDS + 1),
             }
         }
     }
@@ -2514,7 +2521,7 @@ impl<'g> FnGen<'g> {
                 self.blocks[bi] = self.a.label();
             }
             let facts = self.facts;
-            for e in facts.entries().iter().filter(|e| copied[e.at.body]) {
+            for e in facts.entries().filter(|e| copied[e.at.body]) {
                 let body = e.at.body;
                 self.second_starts.entry(body).or_insert(self.blocks[body]);
                 self.blocks[body] = self.a.label();
@@ -2792,11 +2799,16 @@ impl<'g> FnGen<'g> {
                 back,
                 held,
                 again,
+                kept,
+                reload,
             } => {
                 if let Some(list) = held {
                     self.held_to_slot(list);
                 }
-                self.list_slow(slow);
+                self.list_slow(slow, kept);
+                for k in &reload {
+                    self.load_kept(k);
+                }
                 match again {
                     Some(again) => self.test_again(again, back),
                     None => self.a.b(back),
@@ -2819,6 +2831,7 @@ impl<'g> FnGen<'g> {
                 extra,
                 again,
                 back,
+                reload,
             } => {
                 // The call can make the list ready only when it has the kind already,
                 // or is the empty list and the kind is a flat one (`Items::ready`). Any
@@ -2836,10 +2849,10 @@ impl<'g> FnGen<'g> {
                 self.a.bind(call);
                 self.address(X(12), again.slot);
                 self.a.mov_imm(X(13), kind as u64 | (extra as u64) << 8);
-                self.a.mov_imm(TARGET, typed_rt::list_ready_address());
-                self.a.bl(self.link.kept);
-                let stopped = self.stopped();
-                self.a.cbnz(TARGET, stopped);
+                self.kept_status(typed_rt::list_ready_address());
+                for k in &reload {
+                    self.load_kept(k);
+                }
                 self.test_again(again, back);
                 return;
             }
@@ -2851,6 +2864,12 @@ impl<'g> FnGen<'g> {
                 for (slot, known) in &entry.known {
                     let at = self.frame.owned_slot(*slot);
                     self.tests_of(at, known, fail);
+                }
+                // The registers of every loop around the body: the runtime calls of the
+                // code made with no facts can have written any slot.
+                let lists = self.asg.lists.iter().filter(|k| k.holds(body));
+                for k in lists.copied().collect::<Vec<_>>() {
+                    self.load_kept(&k);
                 }
                 self.a.b(self.first[body]);
                 self.a.bind(fail);
@@ -2905,10 +2924,86 @@ impl<'g> FnGen<'g> {
                 extra,
                 again,
                 back,
+                reload: self.reloads(slot, entry.at.header),
             };
             self.cold.push((slow, ready));
             self.a.bind(back);
         }
+        // The registers of the lists that the loop keeps (`regs::keep_lists`).
+        let header = entry.at.header;
+        let lists = self.asg.lists.iter().filter(|k| k.header == header);
+        for k in lists.copied().collect::<Vec<_>>() {
+            self.load_kept(&k);
+        }
+    }
+
+    /// Loads the registers of `k` from the list in its slot: the length from the
+    /// header, and the address of the first element, which is the header's and
+    /// `LIST_DATA`.
+    fn load_kept(&mut self, k: &KeptList) {
+        let word = self.frame.owned_slot(k.slot) / 8 + PAYLOAD_WORD;
+        match (k.base, k.len) {
+            (Some(base), len) => {
+                self.a.ldr_x(X(base), SP, word);
+                if let Some(len) = len {
+                    self.a.ldr_x(X(len), X(base), LIST_LEN_WORD);
+                }
+                self.a.add_imm(X(base), X(base), layout::LIST_DATA as u32);
+            }
+            (None, Some(len)) => {
+                self.a.ldr_x(X(len), SP, word);
+                self.a.ldr_x(X(len), X(len), LIST_LEN_WORD);
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// The lists in registers that a runtime call on owned slot `slot`, made for an
+    /// instruction of block `block` or on the way into the loop with that header, can
+    /// put out of date, when the call comes back to the code made with facts: those of
+    /// the slot, of every loop that holds the block. The call can have written another
+    /// list to the slot, and a push can have moved the list as it grew.
+    fn reloads(&self, slot: u32, block: usize) -> Vec<KeptList> {
+        let of_slot = |k: &&KeptList| k.slot == slot && k.header <= block && block <= k.last;
+        self.asg.lists.iter().filter(of_slot).copied().collect()
+    }
+
+    /// The registers that hold the address of the first element and the length of list
+    /// `list` at the instruction being written (`regs::KeptList`): none in the code
+    /// made with no facts, and none for a list that is not in an owned slot.
+    fn kept(&self, list: Val) -> (Option<X>, Option<X>) {
+        let Some(Loc::Owned(slot)) = self.loc(list).filter(|_| self.with_facts) else {
+            return (None, None);
+        };
+        let block = self.at.0;
+        let of_list = |k: &&KeptList| k.slot == slot && k.holds(block);
+        let base = self.asg.lists.iter().filter(of_list).find_map(|k| k.base);
+        let len = self.asg.lists.iter().filter(of_list).find_map(|k| k.len);
+        (base.map(X), len.map(X))
+    }
+
+    /// In a debug build, checks the registers `kept` of list `list` against the list
+    /// in its slot (`rt_check_kept`). The call keeps every register (`debug_check`).
+    fn check_kept(&mut self, list: Val, kept: (Option<X>, Option<X>)) {
+        if !cfg!(debug_assertions) || kept == (None, None) {
+            return;
+        }
+        let at = self.owned(list);
+        match kept.0 {
+            Some(base) => self.a.str_x(base, CONTEXT, OPERANDS),
+            None => self.a.str_x(XZR, CONTEXT, OPERANDS),
+        }
+        match kept.1 {
+            Some(len) => self.a.str_x(len, CONTEXT, OPERANDS + 1),
+            None => {
+                // `x16` holds nothing between the instructions of a fast path; the
+                // scratch registers of the instruction may.
+                self.a.mov_imm(TARGET, u64::MAX);
+                self.a.str_x(TARGET, CONTEXT, OPERANDS + 1);
+            }
+        }
+        let args = [Arg::Slot(at), Arg::Operand, Arg::Operand1];
+        self.debug_check(typed_rt::check_kept_address(), &args);
     }
 
     /// After the runtime call of a list instruction's slow path: tests each fact of
@@ -2984,8 +3079,54 @@ impl<'g> FnGen<'g> {
     /// The runtime call of a list instruction whose inline code does not apply. The
     /// operands are where the instruction found them: the inline code branched here
     /// before it wrote anything.
-    fn list_slow(&mut self, slow: ListSlow) {
+    ///
+    /// With `kept`, the call keeps every register (`kept_call`): the arguments go to the
+    /// scratch registers, and the results come back in `x16` and `x17`. Only `ListGet`
+    /// and `ListSet` are called that way (`Facts::keeps_registers`).
+    fn list_slow(&mut self, slow: ListSlow, kept: bool) {
         match slow {
+            ListSlow::Get {
+                site,
+                list,
+                index,
+                dst,
+            } if kept => {
+                let i = self.read_x(index, X(14));
+                if i != X(14) {
+                    self.a.mov(X(14), i);
+                }
+                self.a.mov_imm(X(12), site);
+                self.address(X(13), list);
+                self.kept_status(typed_rt::list_get_address());
+                match self.f.kind(dst) {
+                    Kind::F64 => {
+                        let r = self.dst_d(dst, F2);
+                        self.a.fmov_from_x(r, X(17));
+                        self.write_d(dst, r);
+                    }
+                    _ => self.write_x(dst, X(17)),
+                }
+            }
+            ListSlow::Set {
+                site,
+                list,
+                index,
+                value,
+                out,
+            } if kept => {
+                // Boxing uses `T0` and `T1`, which are `x12` and `x13`.
+                let item = self.element_slot(value);
+                let i = self.read_x(index, X(14));
+                if i != X(14) {
+                    self.a.mov(X(14), i);
+                }
+                self.a.mov_imm(X(12), site);
+                self.address(X(13), list);
+                self.address(X(15), item);
+                self.address(X(17), out);
+                self.kept_status(typed_rt::list_set_address());
+            }
+            _ if kept => unreachable!("only `ListGet` and `ListSet` keep every register"),
             ListSlow::Get {
                 site,
                 list,
@@ -3097,6 +3238,16 @@ impl<'g> FnGen<'g> {
                 self.call_status(typed_rt::list_put_at_address());
             }
         }
+    }
+
+    /// Calls the runtime function at `address` through `kept_call`, with its arguments
+    /// after the context in `x12` to `x15` and `x17`, and stops when it returns a status
+    /// other than 0. Every register that holds a value is as it was after the call.
+    fn kept_status(&mut self, address: u64) {
+        self.a.mov_imm(TARGET, address);
+        self.a.bl(self.link.kept);
+        let stopped = self.stopped();
+        self.a.cbnz(TARGET, stopped);
     }
 
     /// The owned slot that holds the element `value` of a `ListSet` or `ListPush` for its
@@ -3721,7 +3872,10 @@ impl<'g> FnGen<'g> {
         });
         let head = self.payload(holder, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, false, Some(i));
+        let len = self.kept(holder).1;
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, false, Some(i), len);
+        self.check_kept(holder, (None, len));
         let access = typed_rt::ListAccess::Get;
         self.check_list(holder, access, layout::KIND_VALUES, Some(i));
         self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
@@ -4077,6 +4231,11 @@ impl<'g> FnGen<'g> {
         let slow = slow(self);
         let (label, back) = (self.a.label(), self.a.label());
         let held = self.held(list).map(|_| list);
+        let kept = self.facts.keeps_registers(self.at.0, self.at.1);
+        let reload = match self.loc(list) {
+            Some(Loc::Owned(slot)) => self.reloads(slot, self.at.0),
+            _ => Vec::new(),
+        };
         let again = (!known.after.is_empty()).then(|| {
             let slot = self.owned(list);
             let a = &mut *self.a;
@@ -4093,6 +4252,8 @@ impl<'g> FnGen<'g> {
                 back,
                 held,
                 again,
+                kept,
+                reload,
             },
         ));
         Some((label, back))
@@ -4117,35 +4278,50 @@ impl<'g> FnGen<'g> {
         }
         let slow = slow(self);
         self.held_to_slot(list);
-        self.list_slow(slow);
+        let kept = self.facts.keeps_registers(self.at.0, self.at.1);
+        self.list_slow(slow, kept);
         None
     }
 
     /// The tests of a list instruction that are not known to pass (`known`), on the list
     /// at `head`: its element kind is `kind`, it has one reference when the instruction
-    /// writes it (`write`), and the index in `i` is below its length. A test that fails
-    /// branches to the slow path of `paths`. Uses `T1`.
+    /// writes it (`write`), and the index in `i` is below its length, which is read from
+    /// the header, or is in `len` when a loop keeps it in a register (`kept`). A test
+    /// that fails branches to the slow path of `paths`. Uses `T1`.
+    #[allow(clippy::too_many_arguments)]
     fn list_tests(
         &mut self,
         paths: Option<(Label, Label)>,
         known: &Known,
-        head: X,
+        head: Option<X>,
         kind: u8,
         write: bool,
         i: Option<X>,
+        len: Option<X>,
     ) {
         let slow = |paths: Option<(Label, Label)>| paths.expect("a test has a slow path").0;
+        let head = || head.expect("a test of the header has its address");
         if !known.kind {
-            self.unless_list_kind(head, kind, slow(paths));
+            self.unless_list_kind(head(), kind, slow(paths));
         }
         if write && !known.unique {
-            self.unless_list_unique(head, slow(paths));
+            self.unless_list_unique(head(), slow(paths));
         }
         if let Some(i) = i
             && !known.inside
         {
-            self.unless_list_index(head, i, slow(paths));
+            match len {
+                Some(len) => self.unless_below(i, len, slow(paths)),
+                None => self.unless_list_index(head(), i, slow(paths)),
+            }
         }
+    }
+
+    /// Whether the code of a list instruction reads the header of its list: for a test
+    /// of the kind, of the count when the instruction writes (`write`), or of the index
+    /// when no register holds the length (`len`).
+    fn reads_header(known: &Known, write: bool, index: bool, len: Option<X>) -> bool {
+        !known.kind || write && !known.unique || index && !known.inside && len.is_none()
     }
 
     /// Branches to `slow` unless the list at `head` has element kind `kind`. Uses `T1`.
@@ -4171,7 +4347,17 @@ impl<'g> FnGen<'g> {
             return;
         }
         self.a.ldr_x(T1, head, LIST_LEN_WORD);
-        self.a.cmp(i, T1);
+        self.unless_below(i, T1, slow);
+    }
+
+    /// Branches to `slow` unless the index in `i` is below the length in `len`, compared
+    /// unsigned.
+    fn unless_below(&mut self, i: X, len: X, slow: Label) {
+        #[cfg(rift_stage2)]
+        if crate::tir::prove::stage2::proved(self.f.symbol, self.current) {
+            return;
+        }
+        self.a.cmp(i, len);
         self.a.b_cond(Cond::Hs, slow);
     }
 
@@ -4219,6 +4405,13 @@ impl<'g> FnGen<'g> {
     /// `ListLen`: the length word of the header, for a list of any kind (rule 2).
     fn list_len(&mut self, v: Val, list: Val) {
         self.check_list(list, typed_rt::ListAccess::Len, 0, None);
+        let kept = self.kept(list);
+        if let (_, Some(len)) = kept {
+            // A loop keeps the length in a register.
+            self.check_kept(list, kept);
+            self.write_x(v, len);
+            return;
+        }
         let head = self.payload(list, T0);
         let r = self.dst_x(v, T1);
         self.a.ldr_x(r, head, LIST_LEN_WORD);
@@ -4241,31 +4434,47 @@ impl<'g> FnGen<'g> {
         let Some(paths) = self.list_paths(tested, &known, list, slow) else {
             return;
         };
-        let head = self.payload(list, T0);
+        // The header is read only for what no register of a loop holds (`kept`).
+        let kept = self.kept(list);
+        let (base, len) = kept;
+        let head = (base.is_none() || Self::reads_header(&known, false, true, len))
+            .then(|| self.payload(list, T0));
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, flat_kind(kind), false, Some(i));
+        self.list_tests(paths, &known, head, flat_kind(kind), false, Some(i), len);
         self.check_list(list, typed_rt::ListAccess::Get, flat_kind(kind), Some(i));
-        self.a.add_imm(T0, head, layout::LIST_DATA as u32);
+        self.check_kept(list, kept);
+        let data = self.elements(head, base, T0);
         match kind {
             Kind::F64 => {
                 let r = self.dst_d(v, F2);
-                self.a.ldr_d_scaled(r, T0, i);
+                self.a.ldr_d_scaled(r, data, i);
                 self.write_d(v, r);
             }
             Kind::Bool => {
                 let r = self.dst_x(v, T1);
-                self.a.ldrb_indexed(r, T0, i);
+                self.a.ldrb_indexed(r, data, i);
                 self.write_x(v, r);
             }
             _ => {
                 let r = self.dst_x(v, T1);
-                self.a.ldr_x_scaled(r, T0, i);
+                self.a.ldr_x_scaled(r, data, i);
                 self.write_x(v, r);
             }
         }
         if let Some((_, back)) = paths {
             self.a.bind(back);
         }
+    }
+
+    /// The register that holds the address of the first element of a list: `base`, when
+    /// a loop keeps it, or `scratch` after adding `LIST_DATA` to the header's address.
+    fn elements(&mut self, head: Option<X>, base: Option<X>, scratch: X) -> X {
+        if let Some(base) = base {
+            return base;
+        }
+        let head = head.expect("the header's address was loaded");
+        self.a.add_imm(scratch, head, layout::LIST_DATA as u32);
+        scratch
     }
 
     /// `BytesGet` at `span`, which defines `v`: byte `index` of a `Bytes`, whose allocation
@@ -4321,13 +4530,16 @@ impl<'g> FnGen<'g> {
         let (slow, back) = paths.expect("the instruction has a slow path");
         let head = self.payload(list, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, false, Some(i));
+        let kept = (None, self.kept(list).1);
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, false, Some(i), kept.1);
         self.check_list(
             list,
             typed_rt::ListAccess::Get,
             layout::KIND_VALUES,
             Some(i),
         );
+        self.check_kept(list, kept);
         self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
         self.a
             .ldrb(T3, T0, (layout::LIST_DATA + layout::TAG) as u32);
@@ -4359,13 +4571,16 @@ impl<'g> FnGen<'g> {
         };
         let head = self.payload(list, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, true, Some(i));
+        let kept = (None, self.kept(list).1);
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, true, Some(i), kept.1);
         self.check_list(
             list,
             typed_rt::ListAccess::Take,
             layout::KIND_VALUES,
             Some(i),
         );
+        self.check_kept(list, kept);
         self.a.add_lsl(T0, head, i, LIST_VALUE_SHIFT);
         self.a.ldr_x(T1, T0, LIST_VALUE_TAG_WORD);
         self.a.ldr_x(T2, T0, LIST_VALUE_PAYLOAD_WORD);
@@ -4396,7 +4611,10 @@ impl<'g> FnGen<'g> {
         };
         let head = self.payload(list, T0);
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, layout::KIND_VALUES, true, Some(i));
+        let kept = (None, self.kept(list).1);
+        let values = layout::KIND_VALUES;
+        self.list_tests(paths, &known, Some(head), values, true, Some(i), kept.1);
+        self.check_kept(list, kept);
         if known.taken {
             // A put after a take at the same index value, with no write of the list
             // between (`facts.rs`): the element holds `Unit`, which owns nothing, so the
@@ -4477,18 +4695,29 @@ impl<'g> FnGen<'g> {
         let Some(paths) = self.list_paths(tested, &known, list, slow) else {
             return;
         };
-        let head = self.payload(list, T0);
+        // The header is read only for what no register of a loop holds (`kept`), and
+        // to move the list to another slot. An owned element is put through the header.
+        let (base, len) = self.kept(list);
+        let kept = (base.filter(|_| !owned), len);
+        let reads = owned || at != to || kept.0.is_none();
+        let head =
+            (reads || Self::reads_header(&known, true, true, len)).then(|| self.payload(list, T0));
         let i = self.read_x(index, T2);
-        self.list_tests(paths, &known, head, kind, true, Some(i));
+        self.list_tests(paths, &known, head, kind, true, Some(i), len);
         self.check_list(list, typed_rt::ListAccess::Set, kind, Some(i));
+        self.check_kept(list, kept);
         if owned {
+            let head = head.expect("an owned element is put through the header");
             let slot = self.owned(value);
             self.put_value(head, at, to, slot, i);
         } else {
             let loc = self.number_loc(value);
-            self.a.add_imm(T1, head, layout::LIST_DATA as u32);
-            self.store_element(value, loc, T1, i);
-            self.move_list(head, at, to);
+            let data = self.elements(head, kept.0, T1);
+            self.store_element(value, loc, data, i);
+            if at != to {
+                let head = head.expect("a list that moves has its header's address");
+                self.move_list(head, at, to);
+            }
         }
         if let Some((_, back)) = paths {
             self.a.bind(back);
@@ -4531,8 +4760,36 @@ impl<'g> FnGen<'g> {
             return;
         };
         let (slow, back) = paths.expect("the instruction has a slow path");
+        if let (Some(base), _) = self.kept(list)
+            && known.kind
+            && known.unique
+            && !owned
+            && at == to
+        {
+            // A loop keeps the address of the elements in a register, and the list is
+            // known to have its kind and one reference: the length and the capacity
+            // are read from the header before the elements, and the header's address
+            // is not loaded.
+            const _: () = assert!(layout::LIST_DATA == 32);
+            let (len, cap) = (
+                layout::LIST_LEN as i32 - layout::LIST_DATA as i32,
+                layout::LIST_CAP as i32 - layout::LIST_DATA as i32,
+            );
+            self.a.ldur_x(T1, base, len);
+            self.a.ldur_x(T2, base, cap);
+            self.a.cmp(T1, T2);
+            self.a.b_cond(Cond::Hs, slow);
+            self.check_list(list, typed_rt::ListAccess::Push, kind, None);
+            self.check_kept(list, (Some(base), None));
+            let loc = self.number_loc(value);
+            self.store_element(value, loc, base, T1);
+            self.a.add_imm(T1, T1, 1);
+            self.a.stur_x(T1, base, len);
+            self.a.bind(back);
+            return;
+        }
         let head = self.payload(list, T0);
-        self.list_tests(paths, &known, head, kind, true, None);
+        self.list_tests(paths, &known, Some(head), kind, true, None, None);
         self.a.ldr_x(T1, head, LIST_LEN_WORD);
         self.a.ldr_x(T2, head, LIST_CAP_WORD);
         self.a.cmp(T1, T2);
@@ -5991,7 +6248,9 @@ function fib(n: I64) -> I64 {
             (list_get_address(), "list_get"),
             (list_set_address(), "list_set"),
             (list_push_address(), "list_push"),
+            (list_ready_address(), "list_ready"),
             (check_list_address(), "check_list"),
+            (check_kept_address(), "check_kept"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (dup_address(), "dup"),
@@ -6251,7 +6510,9 @@ function fib(n: I64) -> I64 {
             (list_get_address(), "list_get"),
             (list_set_address(), "list_set"),
             (list_push_address(), "list_push"),
+            (list_ready_address(), "list_ready"),
             (check_list_address(), "check_list"),
+            (check_kept_address(), "check_kept"),
             (concat_address(), "concat"),
             (compare_text_address(), "compare_text"),
             (compare_value_address(), "compare_value"),
@@ -6448,6 +6709,7 @@ function fib(n: I64) -> I64 {
             if cfg!(debug_assertions) {
                 let checks = [
                     "check_list",
+                    "check_kept",
                     "check_part",
                     "check_count",
                     "check_borrow",
@@ -8503,7 +8765,7 @@ function advance(xs: List<F64>, vs: List<F64>) -> List<F64> {
             // borrows is still alive.
             let calls = runtime_calls(l);
             if cfg!(debug_assertions) {
-                let checks = ["check_list", "check_lent", "check_empty"];
+                let checks = ["check_list", "check_kept", "check_lent", "check_empty"];
                 assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
             } else {
                 assert_eq!(calls, Vec::<&str>::new());
@@ -8923,6 +9185,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         let (ws, _) = Workspace::build(vec![("t.rift".into(), LIST_LOOPS.into())], 1);
         let checks = [
             "check_list",
+            "check_kept",
             "check_part",
             "check_count",
             "check_borrow",

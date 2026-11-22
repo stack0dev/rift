@@ -1,7 +1,9 @@
 //! List checks before the loop (plan 103): machine code tests the kind and the one
 //! reference of a list once on the way into a loop whose body starts with an instruction
-//! that needs them, and calls the runtime there to copy a shared list or to give the
-//! empty list an allocation (`src/native/facts.rs`, `typed.rs`). Each program here is built to show a
+//! that needs them, calls the runtime there to copy a shared list or to give the empty
+//! list an allocation, and keeps the address of the elements and the length in
+//! registers across the loop (`src/native/facts.rs`, `regs.rs`, `typed.rs`). Each
+//! program here is built to show a
 //! difference if one of those were done where it must not be: the list has another
 //! holder before the loop or gets one inside it, the loop makes no pass, the instruction
 //! is under an `if` or after a `break`, an index is outside the list in the first, a
@@ -12,7 +14,8 @@
 //! every step limit from 1 to the steps of the whole run. Live allocations are counted
 //! around runs at every step limit. A debug build of this file runs the checks that
 //! machine code calls: `rt_check_list` tests the kind, the count, and the index at every
-//! instruction, whether or not its inline test was left out.
+//! instruction, whether or not its inline test was left out, and `rt_check_kept` tests
+//! the registers that hold a list's elements and length.
 
 mod common;
 #[path = "common/counting.rs"]
@@ -856,4 +859,90 @@ fn two_tasks_that_write_lists_stop_at_the_same_place_at_every_step_limit() {
     for mode in [Native::Typed, Native::Tir] {
         modes::agree_on_threads(&ws, main, mode, None, &whole, "the tasks");
     }
+}
+
+/// Loops whose lists are in registers while numbers are live in the other registers.
+/// `mix` reads a list in one loop and sets it in another, with four numbers live through
+/// both: when the list is one of numbers stored as values, every read and set goes
+/// through its runtime call, which must keep every register. `full` pushes with six
+/// numbers live across the push, which take every register a call keeps, so the loop
+/// keeps the list in none. `pair` pushes to an empty list of texts and to a full list of
+/// numbers: the way in cannot make the empty list ready, so the first pass goes through
+/// the runtime calls, which move the list of numbers as it grows, and the second pass
+/// comes back to the code that keeps that list's elements in a register.
+const REGISTERS: &str = "function mix(xs0: List<I64>, n: I64, a: I64, b: I64) -> Text {
+  var xs = xs0
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + xs[i] * a + b
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    xs = list_set<I64>(xs, i, t)
+    t = t + a + b * i
+    i = i + 1
+  }
+  return text_of_int(t + n + a + b) + ints(xs)
+}
+
+function pair(n: I64) -> Text {
+  var ws: List<Text> = []
+  var xs = [1, 2, 3]
+  var i = 0
+  while i < n {
+    ws = list_push<Text>(ws, \"w\")
+    xs = list_push<I64>(xs, i)
+    i = i + 1
+  }
+  return texts(ws) + ints(xs)
+}
+
+function full(n: I64, a: I64, b: I64, c: I64) -> Text {
+  var xs: List<I64> = []
+  var t = 1
+  var m = 0
+  while m < n {
+    xs = list_push<I64>(xs, t)
+    t = t + a + b + c
+    m = m + 1
+  }
+  return text_of_int(t + a + b + c + n) + ints(xs)
+}
+";
+
+#[test]
+fn a_list_in_registers_and_the_numbers_of_its_loop_keep_their_registers_through_runtime_calls() {
+    let ws = workspace(&format!("{SHOW}{REGISTERS}"));
+    let int = Value::Int;
+    let flat = || Value::List(vec![int(5), int(6), int(7), int(8)].into());
+    // The same numbers stored as values: a list that held a text, which was removed.
+    let values = || {
+        let mut items: rift::items::Items =
+            vec![int(5), int(6), int(7), int(8), Value::text("x")].into();
+        items.remove(4);
+        assert_eq!(items.kind(), rift::items::Kind::Values);
+        Value::List(items)
+    };
+    let mut shown = Vec::new();
+    let lists: [&dyn Fn() -> Value; 2] = [&flat, &values];
+    for list in lists {
+        for n in [0, 1, 4] {
+            let o = check(&ws, "mix", &[list(), int(n), int(3), int(10)], true);
+            shown.push(o.result.unwrap());
+        }
+        let o = check(&ws, "mix", &[list(), int(5), int(3), int(10)], false);
+        assert!(modes::message(&o).contains("is outside the list"));
+    }
+    // Both lists give the same texts.
+    assert_eq!(shown[..3], shown[3..]);
+    assert_eq!(shown[2], "Text(\"207[118 121 134 157 ]\")");
+    assert_eq!(text(&ws, "pair", &[0]), "[][1 2 3 ]");
+    assert_eq!(text(&ws, "pair", &[1]), "[w][1 2 3 0 ]");
+    assert_eq!(text(&ws, "pair", &[4]), "[w w w w][1 2 3 0 1 2 3 ]");
+    assert_eq!(text(&ws, "full", &[0, 1, 2, 3]), "7[]");
+    assert_eq!(text(&ws, "full", &[5, 1, 2, 3]), "42[1 7 13 19 25 ]");
+    let forty = text(&ws, "full", &[40, 1, 2, 3]);
+    assert!(forty.ends_with(" 229 235 ]"), "{forty}");
 }
