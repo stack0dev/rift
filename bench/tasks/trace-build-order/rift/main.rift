@@ -55,7 +55,7 @@ function split_words(line: Text) -> List<Text> {
   return words
 }
 
-function run(lines: List<Text>) -> Result<List<Text>, graph.GraphError> {
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
   var state = graph.new_build_graph()
   var out: List<Text> = []
 
@@ -138,13 +138,6 @@ effects { io }
       }
     }
   }
-  match run(lines) {
-    Ok(out) => {
-      print(text_join(out, "\n"))
-      return Ok(())
-    }
-    Err(error) => {
-      return Err(error.message)
-    }
-  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
 }

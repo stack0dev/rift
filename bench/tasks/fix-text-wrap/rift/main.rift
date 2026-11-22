@@ -2,12 +2,15 @@ module main
 import wrap
 
 /// Run: rift run . --entry main.main
-function main() -> Result<Unit, Text>
+function main() -> Unit
 effects { io }
 {
   match sample() {
-    Ok(_) => return Ok(())
-    Err(error) => return Err(error.message)
+    Ok(_) => {}
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
   }
 }
 

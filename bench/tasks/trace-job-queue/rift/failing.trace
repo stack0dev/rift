@@ -1,4 +1,4 @@
-{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"abc6fc3eca65296d","returned":{"error":"worker w1 is recorded as working on j0110, but that job is done"}}
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"033ec21c1aa21f58","returned":{"error":"worker w1 is recorded as working on j0110, but that job is done"}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0001 2"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0002 0"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["enqueue j0003 9"]}}

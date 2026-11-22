@@ -74,10 +74,6 @@ type MeterSummary = record {
   refused: I64
 }
 
-type AuditError = record {
-  message: Text
-}
-
 type MeterBook = record {
   meters: Map<Text, Meter>
 }
@@ -185,15 +181,15 @@ function bill(book: MeterBook) -> Billing {
   return Billing { book: MeterBook { meters: meters }, entries: result }
 }
 
-function audit(book: MeterBook, id: Text, recorded_total: I64) -> Result<Outcome, AuditError> {
+function audit(book: MeterBook, id: Text, recorded_total: I64) -> Result<Outcome, Text> {
   match map_get<Text, Meter>(book.meters, id) {
     None => return Ok(refuse(Reason.UnknownMeter))
     Some(meter) => {
       if meter.total != recorded_total {
-        return Err(AuditError {
-          message: "audit failed for " + id + ": this program has " + text_of_int(meter.total) +
-            ", the utility's records have " + text_of_int(recorded_total),
-        })
+        return Err(
+          "audit failed for " + id + ": this program has " + text_of_int(meter.total) +
+            ", the utility's records have " + text_of_int(recorded_total)
+        )
       }
       return Ok(ok())
     }

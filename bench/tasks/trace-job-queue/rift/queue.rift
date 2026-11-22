@@ -114,10 +114,6 @@ function first_delay_ms() -> I64 {
   return 1000
 }
 
-type InvariantError = record {
-  message: Text
-}
-
 type JobQueue = record {
   now: I64
   jobs: Map<Text, Job>
@@ -402,7 +398,7 @@ function dead_jobs(queue: JobQueue) -> List<Text> {
   return list_sort<Text>(list_map<Job, Text>(dead, fn(job: Job) -> Text { return job.id }))
 }
 
-function check_invariants(queue: JobQueue) -> Result<Unit, InvariantError> {
+function check_invariants(queue: JobQueue) -> Result<Unit, Text> {
   for worker in map_keys<Text, Text>(queue.working) {
     const job_id = map_get_or<Text, Text>(queue.working, worker, "")
     const lease = map_get<Text, Lease>(queue.leases, job_id)
@@ -415,13 +411,13 @@ function check_invariants(queue: JobQueue) -> Result<Unit, InvariantError> {
         Some(job) => state_text(job.state)
         None => "unknown"
       }
-      return Err(InvariantError {
-        message: "worker " + worker + " is recorded as working on " + job_id + ", but that job is " + state +
+      return Err(
+        "worker " + worker + " is recorded as working on " + job_id + ", but that job is " + state +
           (match lease {
             Some(found) => " and its lease belongs to " + found.worker
             None => ""
-          }),
-      })
+          })
+      )
     }
   }
   for lease in map_values<Text, Lease>(queue.leases) {
@@ -430,17 +426,17 @@ function check_invariants(queue: JobQueue) -> Result<Unit, InvariantError> {
       None => "unknown"
     }
     if state != "leased" {
-      return Err(InvariantError { message: "job " + lease.job + " has a lease but is " + state })
+      return Err("job " + lease.job + " has a lease but is " + state)
     }
     if map_get<Text, Text>(queue.working, lease.worker) != Some(lease.job) {
-      return Err(InvariantError { message: "job " + lease.job + " is leased to " + lease.worker + ", but that worker is not recorded as working on it" })
+      return Err("job " + lease.job + " is leased to " + lease.worker + ", but that worker is not recorded as working on it")
     }
   }
   const leased = counts(queue).leased
   if leased != map_size<Text, Lease>(queue.leases) {
-    return Err(InvariantError {
-      message: text_of_int(leased) + " jobs are in the leased state but there are " + text_of_int(map_size<Text, Lease>(queue.leases)) + " leases",
-    })
+    return Err(
+      text_of_int(leased) + " jobs are in the leased state but there are " + text_of_int(map_size<Text, Lease>(queue.leases)) + " leases"
+    )
   }
   return Ok(())
 }

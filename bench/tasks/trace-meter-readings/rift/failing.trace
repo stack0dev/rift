@@ -1,4 +1,4 @@
-{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"4e639dd3bbea4b60","returned":{"error":"audit failed for M004: this program has 952, the utility's records have 6927"}}
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"4562e865206cd0a5","returned":{"error":"audit failed for M004: this program has 952, the utility's records have 6927"}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["meter M001 5 99912"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["meter M002 4 7058"]}}
 {"effect":"read_line","args":[],"result":{"tag":0,"values":["meter M003 5 99217"]}}

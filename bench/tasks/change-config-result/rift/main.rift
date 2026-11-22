@@ -37,7 +37,7 @@ effects { io }
 }
 
 /// Run: rift run . --entry main.main
-function main() -> Result<Unit, Text>
+function main() -> Unit
 effects { io }
 {
   show("good", good(), [])
@@ -45,7 +45,9 @@ effects { io }
   show("bad", bad(), [])
   match parser.parse_config(good()) {
     Ok(config) => print(parser.render_config(config))
-    Err(error) => return Err(error.message)
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
   }
-  return Ok(())
 }

@@ -149,8 +149,8 @@ points in pass rate and not much less.
 the tables for all tasks. `groups.txt` gives each measured task a group and a reason:
 `neutral` (the same work in both languages), `rift-favored` (easier in Rift, mostly
 because the TypeScript task turns on comparison by identity or on a number that goes
-into text unseen), and `rift-hindered` (harder in Rift: a trace task whose crash is an
-`Err` from `main`, with no call stack). A group has fewer tasks than the whole set and
+into text unseen), and `rift-hindered` (harder in Rift: a trace task whose crash does not
+say where it began, where TypeScript prints a call stack). A group has fewer tasks than the whole set and
 shows less.
 
 ## Not yet in place

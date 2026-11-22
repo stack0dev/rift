@@ -109,10 +109,6 @@ type JournalEntry = union {
   Capture(Text)
 }
 
-type AuditError = record {
-  message: Text
-}
-
 type Ledger = record {
   accounts: Map<Text, Account>
   generations: Map<Text, I64>
@@ -386,7 +382,7 @@ function open_accounts(ledger: Ledger) -> List<OpenAccount> {
 
 /// Rebuilds the balance of every life of every account from the journal and
 /// compares the open accounts with what the ledger carries.
-function audit(ledger: Ledger) -> Result<AuditResult, AuditError> {
+function audit(ledger: Ledger) -> Result<AuditResult, Text> {
   var rebuilt = map_empty<Text, I64>()
   const key = fn(account: Text, generation: I64) -> Text {
     return account + "#" + text_of_int(generation)
@@ -430,9 +426,9 @@ function audit(ledger: Ledger) -> Result<AuditResult, AuditError> {
   for account in map_values<Text, Account>(ledger.accounts) {
     const expected = map_get_or<Text, I64>(rebuilt, key(account.name, account.generation), 0)
     if expected != account.balance {
-      return Err(AuditError {
-        message: "audit failed for " + account.name + ": the journal gives " + text_of_int(expected) + ", the ledger carries " + text_of_int(account.balance),
-      })
+      return Err(
+        "audit failed for " + account.name + ": the journal gives " + text_of_int(expected) + ", the ledger carries " + text_of_int(account.balance)
+      )
     }
     total = total + account.balance
   }

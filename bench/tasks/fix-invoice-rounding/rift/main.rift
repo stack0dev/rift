@@ -2,7 +2,7 @@ module main
 import invoice
 
 /// A sample invoice. Run: rift run . --entry main.main
-function main() -> Result<Unit, Text>
+function main() -> Unit
 effects { io }
 {
   const sample = invoice.InvoiceInput {
@@ -19,8 +19,10 @@ effects { io }
   match invoice.compute_invoice(sample) {
     Ok(computed) => {
       print(invoice.render_invoice(computed))
-      return Ok(())
     }
-    Err(error) => return Err(error.message)
+    Err(error) => {
+      eprint(error.message)
+      set_exit_status(1)
+    }
   }
 }

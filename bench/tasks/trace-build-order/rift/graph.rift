@@ -64,10 +64,6 @@ type Plan = record {
   span_minutes: I64
 }
 
-type GraphError = record {
-  message: Text
-}
-
 type BuildGraph = record {
   targets: Map<Text, Target>
 }
@@ -168,7 +164,7 @@ function needed_by(graph: BuildGraph, name: Text) -> Option<List<Text>> {
   return Some(list_sort<Text>(list_map<Target, Text>(users, fn(target: Target) -> Text { return target.name })))
 }
 
-function place(graph: BuildGraph, progress: Progress, target: Target) -> Result<Placed, GraphError> {
+function place(graph: BuildGraph, progress: Progress, target: Target) -> Result<Placed, Text> {
   match map_get<Text, I64>(progress.span, target.name) {
     Some(known) => {
       return Ok(Placed { progress: progress, span: known })
@@ -176,7 +172,7 @@ function place(graph: BuildGraph, progress: Progress, target: Target) -> Result<
     None => {}
   }
   if map_has<Text, Bool>(progress.placing, target.name) {
-    return Err(GraphError { message: "the dependencies of " + target.name + " lead back to " + target.name })
+    return Err("the dependencies of " + target.name + " lead back to " + target.name)
   }
   var current = Progress { ..progress, placing: map_set<Text, Bool>(progress.placing, target.name, true) }
   var longest = 0
@@ -184,7 +180,7 @@ function place(graph: BuildGraph, progress: Progress, target: Target) -> Result<
     const needed = match map_get<Text, Target>(graph.targets, needed_name) {
       Some(found) => found
       None => {
-        return Err(GraphError { message: target.name + " needs " + needed_name + ", which does not exist" })
+        return Err(target.name + " needs " + needed_name + ", which does not exist")
       }
     }
     const placed = place(graph, current, needed)?
@@ -201,7 +197,7 @@ function place(graph: BuildGraph, progress: Progress, target: Target) -> Result<
   return Ok(Placed { progress: current, span: own })
 }
 
-function plan(graph: BuildGraph, name: Text) -> Result<Option<Plan>, GraphError> {
+function plan(graph: BuildGraph, name: Text) -> Result<Option<Plan>, Text> {
   const root = match map_get<Text, Target>(graph.targets, name) {
     Some(found) => found
     None => {

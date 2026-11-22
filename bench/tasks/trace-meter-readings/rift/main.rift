@@ -63,7 +63,7 @@ function split_words(text: Text) -> List<Text> {
   return list_push<Text>(words, word)
 }
 
-function run(lines: List<Text>) -> Result<List<Text>, meters.AuditError> {
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
   var book = meters.new_meter_book()
   var out: List<Text> = []
 
@@ -176,11 +176,6 @@ effects { io }
       None => reading = false
     }
   }
-  match run(lines) {
-    Ok(out) => {
-      print(text_join(out, "\n"))
-      return Ok(())
-    }
-    Err(error) => return Err(error.message)
-  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
 }

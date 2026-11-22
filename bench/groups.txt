@@ -15,16 +15,16 @@ change-seat-id               rift-favored   # records compare by value, and a re
 change-shift-times           rift-favored   # a number needs `text_of_int` to go into text, so the checker finds every place that prints a time
 change-ticket-status         rift-favored   # `==` on a union compares by value, and a union cannot be joined to text; TypeScript compiles both and goes wrong
 fix-stock-allocation         rift-favored   # the stock a rejected order keeps is passed on in the code in Rift; in TypeScript it is a change made in place
-fix-search-pagination        rift-favored   # by the porter's note to the reviewer
-fix-invoice-rounding         rift-favored   # by the porter's note to the reviewer
-fix-order-transitions        rift-favored   # by the porter's note to the reviewer
-trace-ledger-audit           rift-favored   # by the porter's note to the reviewer
+fix-search-pagination        rift-favored   # the Rift starter must clamp the slice end by hand three lines above a fault, and the clamp is nearly the fix
+fix-invoice-rounding         rift-favored   # the rounding fault is written out as add 0.5 then floor, where TypeScript hides it in Math.round
+fix-order-transitions        rift-favored   # the fault relies on mutation before a refusal; in Rift the refusal must return the changed order explicitly
+trace-ledger-audit           rift-favored   # the refusal returns a changed ledger where every other refusal returns the unchanged one
 
-trace-build-order            rift-hindered  # the crash is an `Err` from `main`: no call stack at the crash, where TypeScript prints one
-trace-calc-definitions       rift-hindered  # no call stack at the crash
-trace-job-queue              rift-hindered  # no call stack at the crash
-trace-meter-readings         rift-hindered  # no call stack at the crash
-trace-session-report         rift-hindered  # no call stack at the crash
+trace-build-order            neutral        # the crash is an `Err` from `main`; `rift run --json` gives where it was made, as the TypeScript stack does
+trace-calc-definitions       rift-hindered  # the crash is an internal error that `main` makes again as text, so `rift run --json` gives that place and not where it began; TypeScript prints the stack
+trace-job-queue              neutral        # as trace-build-order
+trace-meter-readings         neutral        # as trace-build-order
+trace-session-report         neutral        # as trace-build-order
 
 fix-quote-cache              neutral        # the cache class is a record in Rift; the faults are the same code
 fix-recurring-dates          neutral        # the same arithmetic in both

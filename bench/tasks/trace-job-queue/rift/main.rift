@@ -43,14 +43,14 @@ function whole_number(text: Text) -> Option<I64> {
   return int_of_text(text)
 }
 
-function stats_text(jobs: queue.JobQueue) -> Result<Text, queue.InvariantError> {
+function stats_text(jobs: queue.JobQueue) -> Result<Text, Text> {
   queue.check_invariants(jobs)?
   const c = queue.counts(jobs)
   return Ok("stats waiting " + text_of_int(c.waiting) + " delayed " + text_of_int(c.delayed) + " leased " + text_of_int(c.leased) +
     " done " + text_of_int(c.done) + " dead " + text_of_int(c.dead) + " cancelled " + text_of_int(c.cancelled))
 }
 
-function run(lines: List<Text>) -> Result<List<Text>, queue.InvariantError> {
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
   var jobs = queue.new_queue()
   var out: List<Text> = []
 
@@ -167,11 +167,6 @@ effects { io }
       None => done = true
     }
   }
-  match run(lines) {
-    Ok(out) => {
-      print(text_join(out, "\n"))
-      return Ok(())
-    }
-    Err(error) => return Err(error.message)
-  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
 }

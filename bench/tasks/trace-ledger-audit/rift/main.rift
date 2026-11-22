@@ -63,7 +63,7 @@ function split_words(line: Text) -> List<Text> {
   return words
 }
 
-function run(lines: List<Text>) -> Result<List<Text>, ledger.AuditError> {
+function run(lines: List<Text>) -> Result<List<Text>, Text> {
   var state = ledger.new_ledger()
   var out: List<Text> = []
 
@@ -149,13 +149,6 @@ effects { io }
       }
     }
   }
-  match run(lines) {
-    Ok(out) => {
-      print(text_join(out, "\n"))
-      return Ok(())
-    }
-    Err(error) => {
-      return Err(error.message)
-    }
-  }
+  print(text_join(run(lines)?, "\n"))
+  return Ok(())
 }
