@@ -230,7 +230,12 @@ fn the_environment_check_passes_on_an_empty_configuration_folder() {
     std::fs::write(config.join("settings.json"), r#"{"theme":"dark"}"#).unwrap();
     let run = harness(
         &outside.join("tmp"),
-        &["--mode", "check-env", "--config-dir", config.to_str().unwrap()],
+        &[
+            "--mode",
+            "check-env",
+            "--config-dir",
+            config.to_str().unwrap(),
+        ],
     );
     assert!(run.status.success(), "{}", text(&run.stderr));
     assert!(text(&run.stdout).contains("no instruction file"));
@@ -273,7 +278,12 @@ fn the_environment_check_fails_when_the_run_would_be_given_something() {
         std::fs::write(&path, content).unwrap();
         let run = harness(
             &outside.join("tmp"),
-            &["--mode", "check-env", "--config-dir", config.to_str().unwrap()],
+            &[
+                "--mode",
+                "check-env",
+                "--config-dir",
+                config.to_str().unwrap(),
+            ],
         );
         if says.is_empty() {
             // Memory of another project is not given to a run in a new work folder.
@@ -297,7 +307,12 @@ fn the_environment_check_fails_when_an_instruction_file_is_above_the_work_folder
     std::fs::write(project.join("CLAUDE.md"), "Always add a license header.\n").unwrap();
     let run = harness(
         &project.join("tmp"),
-        &["--mode", "check-env", "--config-dir", config.to_str().unwrap()],
+        &[
+            "--mode",
+            "check-env",
+            "--config-dir",
+            config.to_str().unwrap(),
+        ],
     );
     assert_eq!(run.status.code(), Some(1));
     let stderr = text(&run.stderr);
@@ -408,23 +423,39 @@ fn a_claude_run_records_what_it_was_given_and_what_it_cost_and_is_not_run_twice(
     );
     assert_eq!(field(given, "mcp_servers").to_string(), "[]");
     let transcript = PathBuf::from(word(line, "transcript"));
-    assert!(std::fs::read_to_string(&transcript)
-        .unwrap()
-        .contains(r#""subtype":"init""#));
+    assert!(
+        std::fs::read_to_string(&transcript)
+            .unwrap()
+            .contains(r#""subtype":"init""#)
+    );
 
     // The run got the configuration folder and the guide, and nothing of the
     // caller's environment that the harness does not pass on.
     let work = PathBuf::from(word(line, "work"));
     let env = std::fs::read_to_string(work.join("given-env.txt")).unwrap();
-    assert!(env.contains(&format!("CLAUDE_CONFIG_DIR={}", config.display())), "{env}");
+    assert!(
+        env.contains(&format!("CLAUDE_CONFIG_DIR={}", config.display())),
+        "{env}"
+    );
     assert!(!env.contains("RIFT_BENCH_CANARY"), "{env}");
     assert!(work.join("guide.md").exists());
     let given_args = std::fs::read_to_string(work.join("given-args.txt")).unwrap();
-    for flag in ["--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "Bash(rift *)"] {
+    for flag in [
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--no-session-persistence",
+        "Bash(rift *)",
+    ] {
         assert!(given_args.contains(flag), "{flag}: {given_args}");
     }
-    assert!(given_args.contains("In Rift:"), "the task's Rift paragraph is in the prompt");
-    assert!(given_args.contains("guide.md"), "the prompt names the guide");
+    assert!(
+        given_args.contains("In Rift:"),
+        "the task's Rift paragraph is in the prompt"
+    );
+    assert!(
+        given_args.contains("guide.md"),
+        "the prompt names the guide"
+    );
 
     // The same command again runs nothing: the run is in the results file.
     let again = harness(&outside.join("tmp"), &args);
@@ -492,7 +523,13 @@ fn made_up_results() -> String {
         ("trace-b", 1, 0),
     ];
     let mut text = String::new();
-    let mut line = |task: &str, lang: &str, run: i64, pass: bool, agent: &str, counted: bool, env_ok: bool| {
+    let mut line = |task: &str,
+                    lang: &str,
+                    run: i64,
+                    pass: bool,
+                    agent: &str,
+                    counted: bool,
+                    env_ok: bool| {
         let kind = task.split('-').next().unwrap();
         let seconds = if lang == "rift" { 100.0 } else { 120.0 };
         let guide = if lang == "rift" { 120_000 } else { 0 };
@@ -528,7 +565,9 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
     assert!(run.status.success(), "{}", text(&run.stderr));
     let out = text(&run.stdout);
     let has = |what: &str| assert!(out.contains(what), "no `{what}` in:\n{out}");
-    has("80 counted, 2 left out (not counted, or the environment check failed), 1 of another agent, 1 line(s) not read");
+    has(
+        "80 counted, 2 left out (not counted, or the environment check failed), 1 of another agent, 1 line(s) not read",
+    );
     let row = |lang: &str, kind: &str| -> Vec<String> {
         out.lines()
             .find(|l| {
@@ -543,11 +582,17 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
     // language kind runs passed rate low "to" high per-hour tokens out-tokens cost timed-out
     assert_eq!(
         row("rift", "all"),
-        ["rift", "all", "40", "25", "62.5%", "47.0%", "to", "75.8%", "22.50", "1920", "320", "0.800", "0"]
+        [
+            "rift", "all", "40", "25", "62.5%", "47.0%", "to", "75.8%", "22.50", "1920", "320",
+            "0.800", "0"
+        ]
     );
     assert_eq!(
         row("ts", "all"),
-        ["ts", "all", "40", "18", "45.0%", "30.7%", "to", "60.2%", "13.50", "2667", "444", "1.111", "0"]
+        [
+            "ts", "all", "40", "18", "45.0%", "30.7%", "to", "60.2%", "13.50", "2667", "444",
+            "1.111", "0"
+        ]
     );
     assert_eq!(
         row("rift", "fix")[..8],
@@ -560,7 +605,9 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
     has("correct tasks per agent-hour, Rift over TypeScript: 1.67 (the target is 1.25)");
     has("the guide in a Rift run: 120000 bytes, about 30000 tokens");
     has("change-b                      2/5      4/5      -40.0");
-    has("tasks in both languages: 8; Rift higher on 5, TypeScript higher on 1, equal on 2; mean difference +17.5 points");
+    has(
+        "tasks in both languages: 8; Rift higher on 5, TypeScript higher on 1, equal on 2; mean difference +17.5 points",
+    );
     // 2 * (C(6,0) + C(6,1)) / 2^6
     has("sign test over the tasks that differ, two-sided: p = 0.2188");
     has("Rift runs that failed:");
