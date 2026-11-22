@@ -1060,3 +1060,132 @@ fn the_way_into_a_loop_copies_a_list_only_where_the_first_instruction_would() {
         "{copied_at:?}"
     );
 }
+
+/// Programs of the review of plan 103. `cont` has two `continue`s, so three jumps go
+/// back to the top of its loop. `forpush` pushes in a `for` loop over another list, and
+/// `formut` sets the list that its `for` loop reads. In `inner` and `moved` a loop in
+/// a loop pushes to an empty list of texts, which the way in cannot make ready, so
+/// the first pass of the inner loop runs through the runtime calls, which move the
+/// list of numbers as it grows; the pass after comes back to the code made with
+/// facts in the middle of a pass of the outer loop, which keeps that list in
+/// registers and reads it after the inner loop.
+const REVIEWED: &str = "function cont(n: I64) -> Text {
+  var xs = [0, 0, 0, 0, 0, 0, 0, 0]
+  const kept = xs
+  var t = 0
+  var i = 0
+  while i < n {
+    i = i + 1
+    if i % 3 == 0 {
+      continue
+    }
+    xs = list_set<I64>(xs, i - 1, i)
+    if i % 4 == 0 {
+      continue
+    }
+    t = t + xs[i - 1] + list_length<I64>(xs)
+  }
+  return text_of_int(t) + ints(xs) + ints(kept)
+}
+
+function forpush(n: I64) -> Text {
+  var xs = [1, 2, 3]
+  var ys: List<I64> = []
+  var k = 0
+  while k < n {
+    for x in xs {
+      ys = list_push<I64>(ys, x + k)
+    }
+    xs = list_push<I64>(xs, list_length<I64>(ys))
+    k = k + 1
+  }
+  return ints(xs) + ints(ys)
+}
+
+function formut(n: I64) -> Text {
+  var xs = [1, 2, 3, 4]
+  var t = 0
+  var k = 0
+  while k < n {
+    for x in xs {
+      xs = list_set<I64>(xs, (x + k) % 4, x + t)
+      t = t + xs[k % 4]
+    }
+    k = k + 1
+  }
+  return text_of_int(t) + ints(xs)
+}
+
+function inner(n: I64) -> Text {
+  var ws: List<Text> = []
+  var xs = [1, 2, 3]
+  var t = 0
+  var i = 0
+  while i < n {
+    ws = list_push<Text>(ws, \"w\")
+    xs = list_push<I64>(xs, i)
+    xs = list_push<I64>(xs, i + 100)
+    var j = 0
+    while j < list_length<I64>(xs) {
+      t = t + xs[j]
+      j = j + 1
+    }
+    xs = list_set<I64>(xs, i, t)
+    i = i + 1
+  }
+  return text_of_int(t) + ints(xs) + text_of_int(list_length<Text>(ws))
+}
+
+function moved(n: I64) -> Text {
+  var xs = [1, 2, 3]
+  var t = 0
+  var i = 0
+  while i < n {
+    xs = list_set<I64>(xs, i % 3, i)
+    var ws: List<Text> = []
+    var j = 0
+    while j < 3 {
+      ws = list_push<Text>(ws, \"a\")
+      xs = list_push<I64>(xs, j + t)
+      j = j + 1
+    }
+    t = t + xs[i] + list_length<Text>(ws)
+    xs = list_set<I64>(xs, i + 1, t)
+    i = i + 1
+  }
+  return text_of_int(t) + ints(xs)
+}
+";
+
+#[test]
+fn loops_with_continue_for_loops_and_an_inner_loop_that_comes_back_agree_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{REVIEWED}"));
+    assert_eq!(
+        text(&ws, "cont", &[8]),
+        "47[1 2 0 4 5 0 7 8 ][0 0 0 0 0 0 0 0 ]"
+    );
+    assert_eq!(
+        text(&ws, "cont", &[0]),
+        "0[0 0 0 0 0 0 0 0 ][0 0 0 0 0 0 0 0 ]"
+    );
+    let message = stops(&ws, "cont", &[10]);
+    assert!(message.contains("is outside the list"), "{message}");
+    assert_eq!(text(&ws, "forpush", &[0]), "[1 2 3 ][]");
+    assert_eq!(
+        text(&ws, "forpush", &[3]),
+        "[1 2 3 3 7 12 ][1 2 3 2 3 4 4 3 4 5 5 9 ]"
+    );
+    for n in [0, 1, 5] {
+        text(&ws, "formut", &[n]);
+        text(&ws, "inner", &[n]);
+        text(&ws, "moved", &[n]);
+    }
+    assert_eq!(
+        text(&ws, "inner", &[5]),
+        "9184[106 419 1253 3443 9184 1 101 2 102 3 103 4 104 ]5"
+    );
+    assert_eq!(
+        text(&ws, "moved", &[5]),
+        "57[3 4 2 12 27 57 3 4 5 7 8 9 12 13 14 27 28 29 ]"
+    );
+}

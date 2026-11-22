@@ -1025,10 +1025,14 @@ fn list_loop(kind: &str, body: &str) -> String {
     format!(
         "function f(xs0: List<{kind}>, n: I64, k: I64) -> List<{kind}> {{
   var xs = xs0
+  var t = k
   var m = 0
   while m < n {{
 {body}
     m = m + 1
+  }}
+  if t > 0 {{
+    return []
   }}
   return xs
 }}
@@ -1126,6 +1130,9 @@ fn a_pass_of_a_loop_of_sets_or_reads_loads_neither_the_list_nor_its_length() {
             "I64",
             "    xs = list_set<I64>(xs, m, 7)\n    xs = list_set<I64>(xs, m, xs[m])",
         ),
+        // Reads only: the function gives back the list, so it owns it.
+        ("I64", "    t = t + xs[m]"),
+        ("Bool", "    if xs[m] {\n      t = t + 1\n    }"),
     ] {
         let words = code(&list_loop(kind, body), "f");
         let &(start, end) = loops_by_length(&words)
