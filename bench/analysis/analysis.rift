@@ -35,29 +35,46 @@ type Interval = record {
 }
 
 /// Reads a results file of the benchmark harness and prints the measurement:
-/// `rift run bench/analysis -- results.jsonl [--agent claude]`
+/// `rift run bench/analysis -- results.jsonl [--agent claude] [--groups bench/groups.txt]`
 ///
 /// Per language and kind of task: the pass rate with its 95% interval (Wilson),
 /// correct tasks per agent-hour, and tokens per correct task. Then, per task, the
-/// difference between the languages, with a sign test. Only runs that count are
-/// read: a run with `counted` or `env_ok` false is left out and counted apart.
+/// difference between the languages, with a sign test. With a groups file, the
+/// tables are printed for all tasks and again for the tasks of each group. Only
+/// runs that count are read: a run with `counted` or `env_ok` false is left out
+/// and counted apart.
 function main() -> Unit
 effects { io, fs, env }
 {
   const args = program_args()
-  if list_length<Text>(args) != 1 && list_length<Text>(args) != 3 {
-    eprint("usage: analysis RESULTS.jsonl [--agent NAME]")
+  if list_length<Text>(args) % 2 != 1 {
+    eprint("usage: analysis RESULTS.jsonl [--agent NAME] [--groups FILE]")
     set_exit_status(2)
     return ()
   }
   var agent = "claude"
-  if list_length<Text>(args) == 3 {
-    if args[1] != "--agent" {
-      eprint("unknown option `" + args[1] + "`")
-      set_exit_status(2)
-      return ()
+  var groups = map_empty<Text, Text>()
+  var i = 1
+  while i < list_length<Text>(args) {
+    match args[i] {
+      "--agent" => agent = args[i + 1]
+      "--groups" => {
+        match file_read(args[i + 1]) {
+          Ok(text) => groups = groups_of(text)
+          Err(message) => {
+            eprint(message)
+            set_exit_status(1)
+            return ()
+          }
+        }
+      }
+      other => {
+        eprint("unknown option `" + other + "`")
+        set_exit_status(2)
+        return ()
+      }
     }
-    agent = args[2]
+    i = i + 2
   }
   match file_read(args[0]) {
     Err(message) => {
@@ -65,15 +82,29 @@ effects { io, fs, env }
       set_exit_status(1)
     }
     Ok(text) => {
-      for line in report(text, agent) {
+      for line in report(text, agent, groups) {
         print(line)
       }
     }
   }
 }
 
+/// The group of each task in the text of a groups file. A line is a task name, a
+/// group name, and after `#` a reason that is not read. Other lines that start with
+/// `#` and empty lines are skipped.
+function groups_of(text: Text) -> Map<Text, Text> {
+  var groups = map_empty<Text, Text>()
+  for line in text_split(text, "\n") {
+    const words = list_filter<Text>(text_split(text_trim(text_split(line, "#")[0]), " "), fn(word: Text) -> Bool { return word != "" })
+    if list_length<Text>(words) == 2 {
+      groups = map_set<Text, Text>(groups, words[0], words[1])
+    }
+  }
+  return groups
+}
+
 /// The lines of the report for the text of a results file.
-function report(text: Text, agent: Text) -> List<Text> {
+function report(text: Text, agent: Text, groups: Map<Text, Text>) -> List<Text> {
   var read: List<Row> = []
   var left_out = 0
   var other_agent = 0
@@ -100,9 +131,27 @@ function report(text: Text, agent: Text) -> List<Text> {
   if list_length<Row>(rows) == 0 {
     return lines
   }
+  lines = list_concat<Text>(lines, tables("all tasks", rows))
+  if map_size<Text, Text>(groups) > 0 {
+    const names = distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return map_get_or<Text, Text>(groups, r.task, "no group") }))
+    for name in list_sort<Text>(names) {
+      lines = list_concat<Text>(lines, tables("group " + name, list_filter<Row>(rows, fn(r: Row) -> Bool { return map_get_or<Text, Text>(groups, r.task, "no group") == name })))
+    }
+  }
+  lines = list_concat<Text>(lines, guide_lines(rows))
+  lines = list_concat<Text>(lines, failure_lines(rows))
+  lines = list_push<Text>(lines, "")
+  lines = list_push<Text>(lines, "What this can show: with 24 tasks and 5 runs of each in a language, a difference of about 25 points in pass rate, and not much less; a group of fewer tasks shows less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages; the groups say which way each task leans.")
+  return lines
+}
+
+/// The tables for one set of runs: per language and kind, the ratio between the
+/// languages, and per task.
+function tables(title: Text, rows: List<Row>) -> List<Text> {
   const langs = distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.lang }))
   const kinds = distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.kind }))
-  lines = list_push<Text>(lines, "")
+  const tasks = distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.task }))
+  var lines = ["", "== " + title + " (" + text_of_int(list_length<Text>(tasks)) + " tasks, " + text_of_int(list_length<Row>(rows)) + " runs)", ""]
   lines = list_push<Text>(lines, "language  kind     runs  passed  rate    95% interval      correct/agent-hour  tokens/correct  output tokens/correct  $/correct  timed out")
   var per_hour = map_empty<Text, F64>()
   for lang in langs {
@@ -118,12 +167,7 @@ function report(text: Text, agent: Text) -> List<Text> {
     }
   }
   lines = list_concat<Text>(lines, ratio_lines(per_hour))
-  lines = list_concat<Text>(lines, guide_lines(rows))
-  lines = list_concat<Text>(lines, paired_lines(rows))
-  lines = list_concat<Text>(lines, failure_lines(rows))
-  lines = list_push<Text>(lines, "")
-  lines = list_push<Text>(lines, "What this can show: with 24 tasks and 5 runs of each in a language, a difference of about 25 points in pass rate, and not much less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages.")
-  return lines
+  return list_concat<Text>(lines, paired_lines(rows))
 }
 
 function row_of(f: Map<Text, Json>) -> Row {

@@ -1,0 +1,36 @@
+# Which way each measured task leans because of how it was made and ported, for
+# `rift run bench/analysis -- RESULTS --groups bench/groups.txt`. A line is a task, its
+# group, and the reason after `#`. The tasks were written in TypeScript first; several
+# are hard there for a reason that does not exist in Rift, and some lose something in
+# the port. The groups follow the porters' notes.
+#
+#   neutral        the task is the same work in both languages
+#   rift-favored   easier in Rift than in TypeScript
+#   rift-hindered  harder in Rift than in TypeScript
+
+change-config-result         rift-favored   # the Rift starter already returns `Result`, so the checker finds every caller; in TypeScript every throw is found by reading
+change-route-cost            rift-favored   # two roads cannot share one `Cost` value in Rift, so the trap of slowing both directions does not exist
+change-rule-priority         rift-favored   # `Option<I64>` to `I64` makes the checker flag every place, the JSON reader included; the TypeScript cast still compiles
+change-seat-id               rift-favored   # records compare by value, and a record as a map key is refused by the checker; TypeScript compares by identity
+change-shift-times           rift-favored   # a number needs `text_of_int` to go into text, so the checker finds every place that prints a time
+change-ticket-status         rift-favored   # `==` on a union compares by value, and a union cannot be joined to text; TypeScript compiles both and goes wrong
+fix-stock-allocation         rift-favored   # the stock a rejected order keeps is passed on in the code in Rift; in TypeScript it is a change made in place
+fix-search-pagination        rift-favored   # by the porter's note to the reviewer
+fix-invoice-rounding         rift-favored   # by the porter's note to the reviewer
+fix-order-transitions        rift-favored   # by the porter's note to the reviewer
+trace-ledger-audit           rift-favored   # by the porter's note to the reviewer
+
+trace-build-order            rift-hindered  # the crash is an `Err` from `main`: no call stack at the crash, where TypeScript prints one
+trace-calc-definitions       rift-hindered  # no call stack at the crash
+trace-job-queue              rift-hindered  # no call stack at the crash
+trace-meter-readings         rift-hindered  # no call stack at the crash
+trace-session-report         rift-hindered  # no call stack at the crash
+
+fix-quote-cache              neutral        # the cache class is a record in Rift; the faults are the same code
+fix-recurring-dates          neutral        # the same arithmetic in both
+fix-room-free-slots          neutral        # the same comparisons in both
+fix-text-wrap                neutral        # the same text handling in both
+change-expense-money         neutral        # the duplicate key built from text still compiles in both
+change-session-milliseconds  neutral        # plain numbers in both, so neither checker helps
+trace-rate-limit             neutral        # whole numbers in both, and no crash
+trace-statement-match        neutral        # no crash in either language

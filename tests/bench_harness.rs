@@ -557,8 +557,19 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
     let tmp = TestDir::new("bench-analysis");
     let file = tmp.join("results.jsonl");
     std::fs::write(&file, made_up_results()).unwrap();
+    // Three groups: Rift passes 8 of 15 against 7 of 15 in the first, 14 of 15
+    // against 7 of 15 in the second, and 3 of 10 against 4 of 10 in the third.
+    let groups = tmp.join("groups.txt");
+    std::fs::write(
+        &groups,
+        "# made-up groups\nfix-b neutral # a reason\nfix-c neutral\nchange-c   neutral\n\n\
+         fix-a rift-favored\nchange-a rift-favored\ntrace-a rift-favored\n\
+         change-b rift-hindered # another reason\ntrace-b rift-hindered\n",
+    )
+    .unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_rift"))
         .args(["run", "bench/analysis", "--", file.to_str().unwrap()])
+        .args(["--groups", groups.to_str().unwrap()])
         .current_dir(root())
         .output()
         .unwrap();
@@ -613,4 +624,69 @@ fn the_analysis_gives_the_known_rates_of_a_made_up_results_file() {
     has("Rift runs that failed:");
     has("change-b /t/change-b-rift-3.jsonl");
     has("a difference of about 25 points");
+
+    // Each group has the tables of its own tasks, in this order after all tasks.
+    let sections: Vec<&str> = out.split("\n== ").collect();
+    let titles: Vec<&str> = sections[1..]
+        .iter()
+        .map(|s| s.lines().next().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "all tasks (8 tasks, 80 runs)",
+            "group neutral (3 tasks, 30 runs)",
+            "group rift-favored (3 tasks, 30 runs)",
+            "group rift-hindered (2 tasks, 20 runs)"
+        ]
+    );
+    let in_section = |at: usize, what: &str| {
+        assert!(
+            sections[at].contains(what),
+            "no `{what}` in:\n{}",
+            sections[at]
+        )
+    };
+    in_section(
+        2,
+        "rift      all      15    8       53.3%   30.1% to 75.2%    19.20",
+    );
+    in_section(
+        2,
+        "ts        all      15    7       46.7%   24.8% to 69.9%    14.00",
+    );
+    in_section(2, "Rift over TypeScript: 1.37");
+    in_section(
+        2,
+        "Rift higher on 1, TypeScript higher on 0, equal on 2; mean difference +6.7 points",
+    );
+    in_section(2, "p = 1.0000");
+    in_section(
+        3,
+        "rift      all      15    14      93.3%   70.2% to 98.8%    33.60",
+    );
+    in_section(3, "Rift over TypeScript: 2.40");
+    in_section(
+        3,
+        "Rift higher on 3, TypeScript higher on 0, equal on 0; mean difference +46.7 points",
+    );
+    // 2 * C(3,0) / 2^3
+    in_section(3, "p = 0.2500");
+    in_section(
+        4,
+        "rift      all      10    3       30.0%   10.8% to 60.3%    10.80",
+    );
+    in_section(
+        4,
+        "ts        all      10    4       40.0%   16.8% to 68.7%    12.00",
+    );
+    in_section(4, "Rift over TypeScript: 0.90");
+    in_section(
+        4,
+        "Rift higher on 1, TypeScript higher on 1, equal on 0; mean difference -10.0 points",
+    );
+    assert!(
+        !sections[2].contains("trace-a"),
+        "a task of another group is in the neutral group"
+    );
 }
