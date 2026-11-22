@@ -1,0 +1,206 @@
+module fines
+// Late fines of a lending library. Days are whole day numbers; money is in
+// whole cents.
+//
+// Rules
+//
+// 1. A loan is late by the number of days after its due day: up to the day it
+//    was returned, or up to today while it is still out. A loan returned or
+//    checked on its due day is not late.
+// 2. The uncapped fine of a loan is its days late times its daily fine. A
+//    member is charged at most member_cap_cents in total: going down the
+//    member's statement, each loan is charged its uncapped fine while the cap
+//    lasts, the loan at which the cap runs out is charged what is left of it,
+//    and the loans after that are charged 0.
+// 3. A member's total is the sum of what the member's loans are charged.
+// 4. A member whose total is block_at_cents or more may not borrow.
+// 5. A statement lists the member's loans that have a fine, earliest due day
+//    first, and loans with the same due day in order of loan id.
+// 6. A payment pays the fines of the statement from the top: each fine in full
+//    while the money lasts, then a part of the next one. Money left when all
+//    fines are paid is given back.
+
+type Loan = record {
+  id: Text
+  member: Text
+  item: Text
+  due_day: I64
+  // The day the item came back, or -1 while it is still out.
+  returned_day: I64
+  daily_fine_cents: I64
+}
+
+type StatementLine = record {
+  loan_id: Text
+  item: Text
+  days_late: I64
+  uncapped_cents: I64
+  charged_cents: I64
+}
+
+/// What a payment pays of one loan's fine.
+type Paid = record {
+  loan_id: Text
+  cents: I64
+}
+
+type PaymentResult = record {
+  paid: List<Paid>
+  left_over_cents: I64
+}
+
+/// A member and the member's total.
+type Debtor = record {
+  member: Text
+  cents: I64
+}
+
+function member_cap_cents() -> I64 {
+  return 2500
+}
+
+function block_at_cents() -> I64 {
+  return 2000
+}
+
+function days_late(loan: Loan, today: I64) -> I64 {
+  const until = if loan.returned_day >= 0 { loan.returned_day } else { today }
+  if until > loan.due_day {
+    return until - loan.due_day
+  }
+  return 0
+}
+
+function uncapped_fine(loan: Loan, today: I64) -> I64 {
+  return days_late(loan, today) * loan.daily_fine_cents
+}
+
+function before(a: Loan, b: Loan) -> Bool {
+  return a.due_day < b.due_day || (a.due_day == b.due_day && a.id < b.id)
+}
+
+/// The member's loans, earliest due day first, then by loan id.
+function loans_of(loans: List<Loan>, member: Text) -> List<Loan> {
+  var mine = list_filter<Loan>(loans, fn(loan: Loan) -> Bool { return loan.member == member })
+  for i in list_range(1, list_length<Loan>(mine)) {
+    var j = i
+    while j > 0 && before(mine[j], mine[j - 1]) {
+      const swap = mine[j - 1]
+      mine = list_set<Loan>(mine, j - 1, mine[j])
+      mine = list_set<Loan>(mine, j, swap)
+      j = j - 1
+    }
+  }
+  return mine
+}
+
+function statement(loans: List<Loan>, member: Text, today: I64) -> List<StatementLine> {
+  var lines: List<StatementLine> = []
+  var cap_left = member_cap_cents()
+  for loan in loans_of(loans, member) {
+    const uncapped_cents = uncapped_fine(loan, today)
+    if uncapped_cents > 0 {
+      const charged_cents = if uncapped_cents < cap_left { uncapped_cents } else { cap_left }
+      cap_left = cap_left - charged_cents
+      lines = list_push<StatementLine>(lines, StatementLine { loan_id: loan.id, item: loan.item, days_late: days_late(loan, today), uncapped_cents: uncapped_cents, charged_cents: charged_cents })
+    }
+  }
+  return lines
+}
+
+function member_total(loans: List<Loan>, member: Text, today: I64) -> I64 {
+  var total = 0
+  for line in statement(loans, member, today) {
+    total = total + line.charged_cents
+  }
+  return total
+}
+
+function is_blocked(loans: List<Loan>, member: Text, today: I64) -> Bool {
+  return member_total(loans, member, today) >= block_at_cents()
+}
+
+function apply_payment(loans: List<Loan>, member: Text, today: I64, amount_cents: I64) -> PaymentResult {
+  var paid: List<Paid> = []
+  var left = amount_cents
+  for line in statement(loans, member, today) {
+    if left == 0 {
+      break
+    }
+    if line.charged_cents == 0 {
+      continue
+    }
+    const cents = if line.charged_cents < left { line.charged_cents } else { left }
+    paid = list_push<Paid>(paid, Paid { loan_id: line.loan_id, cents: cents })
+    left = left - cents
+  }
+  return PaymentResult { paid: paid, left_over_cents: left }
+}
+
+/// The fines charged for one item, over all the loans of it.
+function item_fines(loans: List<Loan>, item: Text, today: I64) -> I64 {
+  // What a loan is charged depends on the member's other loans, so the
+  // statements of all members are needed.
+  var total = 0
+  for member in members(loans) {
+    for line in statement(loans, member, today) {
+      if line.item == item {
+        total = total + line.charged_cents
+      }
+    }
+  }
+  return total
+}
+
+function library_total(loans: List<Loan>, today: I64) -> I64 {
+  var total = 0
+  for member in members(loans) {
+    total = total + member_total(loans, member, today)
+  }
+  return total
+}
+
+/// The members, in alphabetical order, without repeats.
+function members(loans: List<Loan>) -> List<Text> {
+  var names: List<Text> = []
+  for loan in loans {
+    var position = 0
+    while position < list_length<Text>(names) && names[position] < loan.member {
+      position = position + 1
+    }
+    if position == list_length<Text>(names) || names[position] != loan.member {
+      names = list_insert<Text>(names, position, loan.member)
+    }
+  }
+  return names
+}
+
+/// The `count` members with the highest totals above 0, highest first; members
+/// with the same total in alphabetical order.
+function top_debtors(loans: List<Loan>, today: I64, count: I64) -> List<Debtor> {
+  var rest = list_filter<Debtor>(list_map<Text, Debtor>(members(loans), fn(member: Text) -> Debtor { return Debtor { member: member, cents: member_total(loans, member, today) } }), fn(entry: Debtor) -> Bool { return entry.cents > 0 })
+  var top: List<Debtor> = []
+  while list_length<Debtor>(top) < count && list_length<Debtor>(rest) > 0 {
+    var best = rest[0]
+    for entry in rest {
+      if entry.cents > best.cents {
+        best = entry
+      }
+    }
+    top = list_push<Debtor>(top, best)
+    const chosen = best.member
+    rest = list_filter<Debtor>(rest, fn(entry: Debtor) -> Bool { return entry.member != chosen })
+  }
+  return top
+}
+
+function render_statement(loans: List<Loan>, member: Text, today: I64) -> List<Text> {
+  var out: List<Text> = []
+  out = list_push<Text>(out, member + " on day " + text_of_int(today))
+  for line in statement(loans, member, today) {
+    const waived = line.uncapped_cents - line.charged_cents
+    out = list_push<Text>(out, "  " + line.loan_id + " " + line.item + ": " + text_of_int(line.days_late) + " days late, fine " + text_of_int(line.charged_cents) + (if waived > 0 { " (waived " + text_of_int(waived) + ")" } else { "" }))
+  }
+  out = list_push<Text>(out, "  total " + text_of_int(member_total(loans, member, today)) + (if is_blocked(loans, member, today) { " BLOCKED" } else { "" }))
+  return out
+}

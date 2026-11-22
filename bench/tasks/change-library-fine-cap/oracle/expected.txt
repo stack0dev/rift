@@ -1,0 +1,141 @@
+cap 2500 block at 2000
+L01:4:200 L02:48:1200 L03:40:2000 L04:45:4500 L05:30:1500 L06:1:100 L07:0:0 L08:0:0 L09:0:0 L10:0:0 L11:20:2500 L12:9:90 L13:4:2000 L14:4:1996 L15:53:1590 L16:53:1590 L17:2:2 L18:58:58000 L19:1:1 L20:1:400 L21:1:300
+members: ana ben cho dee eve fay gus hal ivy
+-- ana
+L01/atlas/4/200/200 L02/novel/48/1200/1200 L04/film/45/4500/1100 L05/atlas/30/1500/0
+ana on day 60
+  L01 atlas: 4 days late, fine 200
+  L02 novel: 48 days late, fine 1200
+  L04 film: 45 days late, fine 1100 (waived 3400)
+  L05 atlas: 30 days late, fine 0 (waived 1500)
+  total 2500 BLOCKED
+total 2500 blocked true
+pay 0: - left 0
+pay 150: L01=150 left 0
+pay 1400: L01=200 L02=1200 left 0
+pay 2500: L01=200 L02=1200 L04=1100 left 0
+pay 9999: L01=200 L02=1200 L04=1100 left 7499
+-- ben
+L21/film/1/300/300 L03/atlas/40/2000/2000 L20/novel/1/400/200
+ben on day 60
+  L21 film: 1 days late, fine 300
+  L03 atlas: 40 days late, fine 2000
+  L20 novel: 1 days late, fine 200 (waived 200)
+  total 2500 BLOCKED
+total 2500 blocked true
+pay 0: - left 0
+pay 150: L21=150 left 0
+pay 1400: L21=300 L03=1100 left 0
+pay 2500: L21=300 L03=2000 L20=200 left 0
+pay 9999: L21=300 L03=2000 L20=200 left 7499
+-- cho
+L06/film/1/100/100
+cho on day 60
+  L06 film: 1 days late, fine 100
+  total 100
+total 100 blocked false
+pay 0: - left 0
+pay 150: L06=100 left 50
+pay 1400: L06=100 left 1300
+pay 2500: L06=100 left 2400
+pay 9999: L06=100 left 9899
+-- dee
+(no lines)
+dee on day 60
+  total 0
+total 0 blocked false
+pay 0: - left 0
+pay 150: - left 150
+pay 1400: - left 1400
+pay 2500: - left 2500
+pay 9999: - left 9999
+-- eve
+L11/film/20/2500/2500 L12/novel/9/90/0
+eve on day 60
+  L11 film: 20 days late, fine 2500
+  L12 novel: 9 days late, fine 0 (waived 90)
+  total 2500 BLOCKED
+total 2500 blocked true
+pay 0: - left 0
+pay 150: L11=150 left 0
+pay 1400: L11=1400 left 0
+pay 2500: L11=2500 left 0
+pay 9999: L11=2500 left 7499
+-- fay
+L13/atlas/4/2000/2000
+fay on day 60
+  L13 atlas: 4 days late, fine 2000
+  total 2000 BLOCKED
+total 2000 blocked true
+pay 0: - left 0
+pay 150: L13=150 left 0
+pay 1400: L13=1400 left 0
+pay 2500: L13=2000 left 500
+pay 9999: L13=2000 left 7999
+-- gus
+L14/novel/4/1996/1996
+gus on day 60
+  L14 novel: 4 days late, fine 1996
+  total 1996
+total 1996 blocked false
+pay 0: - left 0
+pay 150: L14=150 left 0
+pay 1400: L14=1400 left 0
+pay 2500: L14=1996 left 504
+pay 9999: L14=1996 left 8003
+-- hal
+L17/novel/2/2/2 L15/atlas/53/1590/1590 L16/film/53/1590/908
+hal on day 60
+  L17 novel: 2 days late, fine 2
+  L15 atlas: 53 days late, fine 1590
+  L16 film: 53 days late, fine 908 (waived 682)
+  total 2500 BLOCKED
+total 2500 blocked true
+pay 0: - left 0
+pay 150: L17=2 L15=148 left 0
+pay 1400: L17=2 L15=1398 left 0
+pay 2500: L17=2 L15=1590 L16=908 left 0
+pay 9999: L17=2 L15=1590 L16=908 left 7499
+-- ivy
+L18/atlas/58/58000/2500 L19/atlas/1/1/0
+ivy on day 60
+  L18 atlas: 58 days late, fine 2500 (waived 55500)
+  L19 atlas: 1 days late, fine 0 (waived 1)
+  total 2500 BLOCKED
+total 2500 blocked true
+pay 0: - left 0
+pay 150: L18=150 left 0
+pay 1400: L18=1400 left 0
+pay 2500: L18=2500 left 0
+pay 9999: L18=2500 left 7499
+-- nobody
+(no lines)
+nobody on day 60
+  total 0
+total 0 blocked false
+pay 0: - left 0
+pay 150: - left 150
+pay 1400: - left 1400
+pay 2500: - left 2500
+pay 9999: - left 9999
+-- items and library
+atlas 8290
+novel 3398
+film 4908
+map 0
+library 16596
+items add up to the library total: true
+top 0: -
+top 1: ana 2500
+top 3: ana 2500, ben 2500, eve 2500
+top 20: ana 2500, ben 2500, eve 2500, hal 2500, ivy 2500, fay 2000, gus 1996, cho 100
+-- other days
+day 0: library 7488 ana 200 [L01=200] atlas 4700 blocked fay,ivy
+day 11: library 7728 ana 200 [L01=200] atlas 4820 blocked fay,ivy
+day 16: library 8228 ana 400 [L01=200 L02=100 L04=100] atlas 4970 blocked fay,ivy
+day 21: library 9203 ana 1025 [L01=200 L02=225 L04=600] atlas 5170 blocked fay,ivy
+day 35: library 12218 ana 2500 [L01=200 L02=575 L04=1725 L05=0] atlas 6290 blocked ana,fay,ivy
+day 45: library 13943 ana 2500 [L01=200 L02=825 L04=1475 L05=0] atlas 7090 blocked ana,fay,hal,ivy
+day 100: library 18996 ana 2500 [L01=200 L02=2200 L04=100 L05=0] atlas 9398 blocked ana,ben,cho,eve,fay,hal,ivy
+day 1000: library 18996 ana 2500 [L01=200 L02=2300 L04=0 L05=0] atlas 9398 blocked ana,ben,cho,eve,fay,hal,ivy
+empty: 0 0 0 0

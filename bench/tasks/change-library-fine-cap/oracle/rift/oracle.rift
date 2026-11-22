@@ -1,0 +1,93 @@
+module oracle
+import fines
+
+function loan(id: Text, member: Text, item: Text, due_day: I64, returned_day: I64, daily_fine_cents: I64) -> fines.Loan {
+  return fines.Loan { id: id, member: member, item: item, due_day: due_day, returned_day: returned_day, daily_fine_cents: daily_fine_cents }
+}
+
+function today() -> I64 {
+  return 60
+}
+
+function line_text(line: fines.StatementLine) -> Text {
+  return line.loan_id + "/" + line.item + "/" + text_of_int(line.days_late) + "/" + text_of_int(line.uncapped_cents) + "/" + text_of_int(line.charged_cents)
+}
+
+function or_text(text: Text, empty: Text) -> Text {
+  if text == "" {
+    return empty
+  }
+  return text
+}
+
+function bool_text(value: Bool) -> Text {
+  return if value { "true" } else { "false" }
+}
+
+function debtors(list: List<fines.Debtor>) -> Text {
+  return text_join(list_map<fines.Debtor, Text>(list, fn(d: fines.Debtor) -> Text { return d.member + " " + text_of_int(d.cents) }), ", ")
+}
+
+function main() -> Unit
+effects { io }
+{
+  const loans = [
+    loan("L01", "ana", "atlas", 10, 14, 50),
+    loan("L02", "ana", "novel", 12, -1, 25),
+    loan("L03", "ben", "atlas", 20, -1, 50),
+    loan("L04", "ana", "film", 15, -1, 100),
+    loan("L05", "ana", "atlas", 30, -1, 50),
+    loan("L06", "cho", "film", 59, -1, 100),
+    loan("L07", "cho", "novel", 60, -1, 100),
+    loan("L08", "cho", "atlas", 61, -1, 100),
+    loan("L09", "dee", "atlas", 5, 5, 50),
+    loan("L10", "dee", "film", 5, 3, 50),
+    loan("L11", "eve", "film", 40, -1, 125),
+    loan("L12", "eve", "novel", 41, 50, 10),
+    loan("L13", "fay", "atlas", 50, 54, 500),
+    loan("L14", "gus", "novel", 50, 54, 499),
+    loan("L15", "hal", "atlas", 7, -1, 30),
+    loan("L16", "hal", "film", 7, -1, 30),
+    loan("L17", "hal", "novel", 6, 8, 1),
+    loan("L18", "ivy", "atlas", 1, 59, 1000),
+    loan("L19", "ivy", "atlas", 1, 2, 1),
+    loan("L20", "ben", "novel", 58, 59, 400),
+    loan("L21", "ben", "film", 19, 20, 300),
+  ]
+
+  print("cap " + text_of_int(fines.member_cap_cents()) + " block at " + text_of_int(fines.block_at_cents()))
+  print(text_join(list_map<fines.Loan, Text>(loans, fn(l: fines.Loan) -> Text { return l.id + ":" + text_of_int(fines.days_late(l, today())) + ":" + text_of_int(fines.uncapped_fine(l, today())) }), " "))
+  print("members: " + text_join(fines.members(loans), " "))
+
+  for member in list_push<Text>(fines.members(loans), "nobody") {
+    print("-- " + member)
+    print(or_text(text_join(list_map<fines.StatementLine, Text>(fines.statement(loans, member, today()), line_text), " "), "(no lines)"))
+    for line in fines.render_statement(loans, member, today()) {
+      print(line)
+    }
+    print("total " + text_of_int(fines.member_total(loans, member, today())) + " blocked " + bool_text(fines.is_blocked(loans, member, today())))
+    for amount in [0, 150, 1400, 2500, 9999] {
+      const p = fines.apply_payment(loans, member, today(), amount)
+      print("pay " + text_of_int(amount) + ": " + or_text(text_join(list_map<fines.Paid, Text>(p.paid, fn(x: fines.Paid) -> Text { return x.loan_id + "=" + text_of_int(x.cents) }), " "), "-") + " left " + text_of_int(p.left_over_cents))
+    }
+  }
+
+  print("-- items and library")
+  for item in ["atlas", "novel", "film", "map"] {
+    print(item + " " + text_of_int(fines.item_fines(loans, item, today())))
+  }
+  print("library " + text_of_int(fines.library_total(loans, today())))
+  const item_sum = fines.item_fines(loans, "atlas", today()) + fines.item_fines(loans, "novel", today()) + fines.item_fines(loans, "film", today())
+  print("items add up to the library total: " + bool_text(item_sum == fines.library_total(loans, today())))
+  for count in [0, 1, 3, 20] {
+    print("top " + text_of_int(count) + ": " + or_text(debtors(fines.top_debtors(loans, today(), count)), "-"))
+  }
+
+  print("-- other days")
+  for day in [0, 11, 16, 21, 35, 45, 100, 1000] {
+    print("day " + text_of_int(day) + ": library " + text_of_int(fines.library_total(loans, day)) + " ana " + text_of_int(fines.member_total(loans, "ana", day)) + " " +
+      "[" + text_join(list_map<fines.StatementLine, Text>(fines.statement(loans, "ana", day), fn(l: fines.StatementLine) -> Text { return l.loan_id + "=" + text_of_int(l.charged_cents) }), " ") + "] " +
+      "atlas " + text_of_int(fines.item_fines(loans, "atlas", day)) + " blocked " + or_text(text_join(list_filter<Text>(fines.members(loans), fn(m: Text) -> Bool { return fines.is_blocked(loans, m, day) }), ","), "-"))
+  }
+  print("empty: " + text_of_int(fines.library_total([], 5)) + " " + text_of_int(fines.member_total([], "x", 5)) + " " + text_of_int(fines.item_fines([], "x", 5)) + " " + text_of_int(list_length<fines.Debtor>(fines.top_debtors([], 5, 3))))
+}
