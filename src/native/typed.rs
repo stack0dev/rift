@@ -1418,16 +1418,22 @@ enum Cold {
         reload: Vec<KeptList>,
         early: u32,
     },
-    /// On the way into a loop, the list in the owned slot at `sp + slot` did not pass
-    /// the tests of the facts that the loop's body relies on (plan 103, `FnGen::enter`):
-    /// calls `rt_list_ready` for kind `kind` and room for `extra` elements when the list
-    /// has that kind, or is the empty list and the kind is a flat one, then tests the
-    /// facts of `again`, and goes back to `back`. A list that the call cannot make
-    /// ready, or that fails a test after it, goes to `again.resume`, the start of the
-    /// body in the code made with no facts.
+    /// On the way into a loop, the list in the owned slot at `sp + again.slot` did not
+    /// pass the tests of the facts that the loop's body relies on (plan 103,
+    /// `FnGen::enter`): calls `rt_list_ready` for kind `kind` and room for `extra`
+    /// elements when the list has that kind, or is the empty list before a push of a
+    /// flat kind, then tests the facts of `again`, and goes back to `back`. The call is
+    /// made only when the instruction it stands in for is sure to run and to copy or
+    /// allocate itself: at least `steps` steps are left, the `Step`s of the body before
+    /// that instruction, and its index `index`, when it has one, is inside the list
+    /// (`facts::Make`). A list that the call cannot make ready or is not made for, or
+    /// that fails a test after it, goes to `again.resume`, the start of the body in the
+    /// code made with no facts.
     Ready {
         kind: u8,
         extra: u8,
+        index: Option<Val>,
+        steps: u32,
         again: Again,
         back: Label,
         reload: Vec<KeptList>,
@@ -2890,23 +2896,46 @@ impl<'g> FnGen<'g> {
             Cold::Ready {
                 kind,
                 extra,
+                index,
+                steps,
                 again,
                 back,
                 reload,
             } => {
                 // The call can make the list ready only when it has the kind already,
-                // or is the empty list and the kind is a flat one (`Items::ready`). Any
-                // other list goes to the code made with no facts with no call.
-                let call = self.a.label();
+                // or is the empty list before a push of a flat kind (`Items::ready`).
+                // It copies or allocates only what the instruction would: so not when
+                // a `Step` before the instruction may end the run, and not when the
+                // instruction's index is outside the list, for which it stops before
+                // it copies. An empty list is outside every index. Any other list
+                // goes to the code made with no facts with no call.
+                let (call, same, not) = (self.a.label(), self.a.label(), self.a.label());
+                if steps > 0 {
+                    self.a.cmp_imm(STEPS, steps);
+                    self.a.b_cond(Cond::Lo, not);
+                }
                 self.a.ldr_x(T0, SP, again.slot / 8 + PAYLOAD_WORD);
                 self.a.ldrb(T1, T0, layout::LIST_KIND as u32);
                 self.a.cmp_imm(T1, kind as u32);
-                self.a.b_cond(Cond::Eq, call);
-                if kind != layout::KIND_VALUES {
+                self.a.b_cond(Cond::Eq, same);
+                if kind != layout::KIND_VALUES && index.is_none() && extra == 1 {
                     self.a.cmp_imm(T1, layout::KIND_EMPTY as u32);
                     self.a.b_cond(Cond::Eq, call);
                 }
                 self.a.b(again.resume);
+                self.a.bind(same);
+                if let Some(v) = index {
+                    let i = match self.ints[v.0 as usize] {
+                        Some(n) => {
+                            self.a.mov_imm(T2, n as u64);
+                            T2
+                        }
+                        None => self.read_x(v, T2),
+                    };
+                    self.a.ldr_x(T1, T0, LIST_LEN_WORD);
+                    self.a.cmp(i, T1);
+                    self.a.b_cond(Cond::Hs, not);
+                }
                 self.a.bind(call);
                 self.address(X(12), again.slot);
                 self.a.mov_imm(X(13), kind as u64 | (extra as u64) << 8);
@@ -2914,7 +2943,12 @@ impl<'g> FnGen<'g> {
                 for k in &reload {
                     self.load_kept(k);
                 }
+                let resume = again.resume;
                 self.test_again(again, back, 0);
+                // After the code above, so that every conditional branch here goes
+                // forward, as the tests that find loops by their branches back expect.
+                self.a.bind(not);
+                self.a.b(resume);
                 return;
             }
             Cold::Reenter { header } => {
@@ -2957,6 +2991,8 @@ impl<'g> FnGen<'g> {
                 test_kind,
                 test_unique,
                 extra,
+                index,
+                steps,
             } = make;
             let at = self.frame.owned_slot(slot);
             if cfg!(debug_assertions) {
@@ -2983,6 +3019,8 @@ impl<'g> FnGen<'g> {
             let ready = Cold::Ready {
                 kind,
                 extra,
+                index,
+                steps,
                 again,
                 back,
                 reload: self.reloads(slot, entry.at.header),

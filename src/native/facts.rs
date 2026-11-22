@@ -75,11 +75,20 @@
 //! each jump back (`not_kept`). The body is then reached only from the way in, which
 //! made the fact, and from the end of a pass, which kept it.
 //!
+//! A fact is made only when the instruction it is for relies on it where it runs
+//! (`not_used`): an instruction before it in the body can end the facts of the slot,
+//! and a copy made on the way in for a list that a `Dup` then shares again would be
+//! made a second time by the instruction.
+//!
 //! The way in tests the kind byte and the count as the instruction would
 //! (`typed::FnGen::enter`). A list that fails calls `rt_list_ready`, which copies a
-//! shared list of the kind and gives the empty list an allocation of a flat kind, as
-//! the instruction's own runtime call would have done in the first pass; its comment
-//! in `typed_rt.rs` says why no program can see the difference. No function is trusted
+//! shared list of the kind, and gives the empty list an allocation of a flat kind
+//! before a push, as the instruction's own runtime call would have done in the first
+//! pass. It is called only when that instruction is sure to run and to do the same:
+//! as many steps are left as the body counts before it, and its index, when it has
+//! one, is inside the list (`typed::Cold::Ready`). Else the pass runs in the second
+//! copy, where the instruction's own call copies, or stops the program with nothing
+//! copied. Its comment in `typed_rt.rs` says why no program can see the difference. No function is trusted
 //! to have made a fact: the tests are made again after the call. A list that cannot be
 //! made ready, one of another kind, or the empty list where the kind is that of
 //! values, runs the pass in the second copy of the code, and the end of each such pass
@@ -417,6 +426,15 @@ pub struct Make {
     pub test_kind: bool,
     pub test_unique: bool,
     pub extra: u8,
+    /// The index operand of the instruction that needs the fact, when it has one: the
+    /// way in copies or allocates nothing unless that index is inside the list, since
+    /// the instruction stops for an index outside it before it copies. The value is
+    /// live where the body starts or is a constant, so the way in can read it.
+    pub index: Option<Val>,
+    /// The `Step`s of the body's block before that instruction: the way in copies or
+    /// allocates nothing unless as many steps are left, since a run can end at a `Step`
+    /// that finds none.
+    pub steps: u32,
 }
 
 /// What the code does on the way into a loop: the facts it makes there, and the facts
@@ -442,6 +460,12 @@ struct Wanted {
     kind: u8,
     unique: bool,
     extra: u8,
+    /// The index in the body's block of the instruction that needs the fact.
+    inst: usize,
+    /// That instruction's index operand, and the `Step`s of the block before it
+    /// (`Make::index`, `Make::steps`).
+    index: Option<Val>,
+    steps: u32,
 }
 
 /// A fact some instruction relies on, of one slot.
@@ -549,7 +573,9 @@ impl Facts {
         let mut wanted = wanted(func, slot_of, live, &loops);
         let starts = loop {
             let starts = starts(func, slot_of, &loops, &wanted);
-            let Some((at, kind_kept)) = not_kept(func, slot_of, &loops, &wanted, &starts) else {
+            let found = not_kept(func, slot_of, &loops, &wanted, &starts)
+                .or_else(|| not_used(func, slot_of, &loops, &wanted, &starts));
+            let Some((at, kind_kept)) = found else {
                 break starts;
             };
             // A list whose kind every pass keeps, but not its one reference, still has
@@ -693,6 +719,8 @@ impl Facts {
                         test_kind: f.is_none_or(|f| f.kind != Some(w.kind)),
                         test_unique: w.unique && f.is_none_or(|f| !f.unique),
                         extra: w.extra,
+                        index: w.index,
+                        steps: w.steps,
                     }
                 })
                 .filter(|m| m.test_kind || m.test_unique)
@@ -814,6 +842,38 @@ fn not_kept(
     None
 }
 
+/// The first fact of `wanted` that the instruction it is made for does not rely on
+/// where it runs, with whether that instruction still relies on the kind. An
+/// instruction of the body before it can end the facts of the slot: a `Dup` of the
+/// list gives it a second reference, so a list that the way in copied to have one
+/// reference would be copied again by the instruction, where one copy was made
+/// before. A fact that its instruction does not rely on saves no test, so it is not
+/// made, whatever ended it. `starts` are the facts with every fact of `wanted` taken
+/// as made.
+fn not_used(
+    func: &Func,
+    slot_of: &dyn Fn(Val) -> Option<u32>,
+    loops: &[Entered],
+    wanted: &[Wanted],
+    starts: &[Option<State>],
+) -> Option<(usize, bool)> {
+    for (at, w) in wanted.iter().enumerate() {
+        let body = loops[w.at].body;
+        let mut state = (starts[body].clone()).expect("every block is reached");
+        let insts = &func.blocks[body].insts;
+        for inst in &insts[..w.inst] {
+            step(func, slot_of, inst, &mut state);
+        }
+        let known = step(func, slot_of, &insts[w.inst], &mut state).map(|k| k.1);
+        let kind = known.as_ref().is_some_and(|k| k.kind);
+        let unique = known.as_ref().is_some_and(|k| k.unique);
+        if !kind || w.unique && !unique {
+            return Some((at, kind));
+        }
+    }
+    None
+}
+
 /// The facts that the code could make on the way into each loop of `loops`: for the
 /// list of each list instruction at the start of the loop's body that every first pass
 /// reaches, its kind, and one reference when the instruction writes the list.
@@ -821,6 +881,11 @@ fn not_kept(
 /// The instruction is reached when every instruction of the body's block before it
 /// goes on to the next (`goes_on`), and its list is the value that the slot holds where
 /// the body starts: one that is live there.
+///
+/// One reference is wanted only where the way in can tell that the instruction would
+/// copy a shared list itself: a push always does, and an instruction with an index
+/// does when the index is inside the list, which the way in can test when the index
+/// is live where the body starts or is a constant (`Make::index`).
 fn wanted(
     func: &Func,
     slot_of: &dyn Fn(Val) -> Option<u32>,
@@ -828,6 +893,10 @@ fn wanted(
     loops: &[Entered],
 ) -> Vec<Wanted> {
     let mut out: Vec<Wanted> = Vec::new();
+    let constants: HashSet<Val> = (func.blocks.iter().flat_map(|b| &b.insts))
+        .filter(|i| matches!(i.op, Op::Const(crate::tir::Const::Int(_))))
+        .filter_map(|i| i.dst)
+        .collect();
     for (at, l) in loops.iter().enumerate() {
         // A loop that calls a function gains little from two tests fewer in a pass, and
         // would pay for them with a second copy of its blocks, the call included.
@@ -835,7 +904,9 @@ fn wanted(
         if (blocks.iter().flat_map(|b| &b.insts)).any(|i| calls_out(&i.op)) {
             continue;
         }
-        for inst in &func.blocks[l.body].insts {
+        let mut steps = 0;
+        for (k, inst) in func.blocks[l.body].insts.iter().enumerate() {
+            steps += matches!(inst.op, Op::Step) as u32;
             if let Some(o) = list_op(func, inst)
                 && let Some(kind) = o.kind
                 && let Some(slot) = slot_of(o.list)
@@ -844,13 +915,18 @@ fn wanted(
             {
                 let mut uses = 0;
                 inst.op.each_operand(|v, _| uses += (v == o.list) as u32);
+                let readable = |i: Val| live.live_in[l.body].contains(i) || constants.contains(&i);
+                let writes = !matches!(o.access, Access::Len | Access::Read);
                 if uses == 1 {
                     out.push(Wanted {
                         at,
                         slot,
                         kind,
-                        unique: !matches!(o.access, Access::Len | Access::Read),
+                        unique: writes && o.index.is_none_or(readable),
                         extra: (o.access == Access::Push) as u8,
+                        inst: k,
+                        index: o.index.filter(|&i| readable(i)),
+                        steps,
                     });
                 }
             }
@@ -1491,6 +1567,44 @@ pub(super) mod tests {
         // A loop that calls a function, after the set.
         let calls = "    xs = list_set<I64>(xs, i, 7)\n    t = t + int_abs(k - i)";
         assert_eq!(made(&looping(calls), "f"), none);
+    }
+
+    #[test]
+    fn a_loop_makes_no_fact_that_its_instruction_does_not_rely_on_or_could_not_have_made() {
+        let (ints, values) = (layout::KIND_INTS, layout::KIND_VALUES);
+        // The body takes a second reference to the list before it sets an element: the
+        // set relies on nothing, and tests the list itself. A copy made on the way in
+        // would be made again by the set. The list of lists is made ready for its push.
+        let again = "function f(xs0: List<I64>, n: I64) -> List<List<I64>> {
+  var xs = xs0
+  var olds: List<List<I64>> = []
+  var i = 0
+  while i < n {
+    olds = list_push<List<I64>>(olds, xs)
+    xs = list_set<I64>(xs, 0, i)
+    i = i + 1
+  }
+  return list_push<List<I64>>(olds, xs)
+}
+";
+        assert_eq!(made(again, "f"), [format!("k{values}u+")]);
+        // The index of the set is computed in the body, so the way in cannot tell
+        // whether the set would stop before it copies: only the kind is made.
+        let computed = "function f(xs0: List<I64>) -> List<I64> {
+  var xs = xs0
+  var i = 0
+  while i < 4 {
+    xs = list_set<I64>(xs, i + 1, 7)
+    i = i + 1
+  }
+  return xs
+}
+";
+        assert_eq!(made(computed, "f"), [format!("k{ints}")]);
+        // A constant index and one that is live where the body starts can be read on
+        // the way in.
+        let constant = computed.replace("i + 1, 7", "2, 7");
+        assert_eq!(made(&constant, "f"), [format!("k{ints}u")]);
     }
 
     #[test]

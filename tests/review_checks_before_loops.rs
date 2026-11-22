@@ -947,3 +947,245 @@ fn a_list_in_registers_and_the_numbers_of_its_loop_keep_their_registers_through_
     let forty = text(&ws, "full", &[40, 1, 2, 3]);
     assert!(forty.ends_with(" 229 235 ]"), "{forty}");
 }
+
+/// Loops that must not copy a list on the way in, each on a list of 200,000 numbers,
+/// 1.6 MB, that another name holds. In `again` the body takes a second reference to
+/// the list before it sets an element, so the set copies whatever the way in did: one
+/// copy a pass, not two. In `outside` the first set has its index outside the list and
+/// stops the program before it copies. `first(n)` sets an element in each of `n`
+/// passes; a run that a step limit ends before the first set has copied nothing.
+const NO_EARLY_COPY: &str = "function again(n: I64) -> I64 {
+  var xs = list_range(0, 200000)
+  var olds: List<List<I64>> = []
+  var t = 0
+  var r = 0
+  while r < n {
+    const snap = xs
+    var i = 0
+    while i < 1 {
+      olds = list_push<List<I64>>(olds, xs)
+      xs = list_set<I64>(xs, i, r)
+      i = i + 1
+    }
+    t = t + snap[0]
+    if list_length<List<I64>>(olds) > 2 {
+      olds = []
+    }
+    r = r + 1
+  }
+  return t + xs[0] + list_length<List<I64>>(olds)
+}
+
+function outside(from: I64) -> I64 {
+  var xs = list_range(0, 200000)
+  const kept = xs
+  var i = from
+  while i < 200002 {
+    xs = list_set<I64>(xs, i, 7)
+    i = i + 1
+  }
+  return xs[0] + kept[0]
+}
+
+function first(n: I64) -> I64 {
+  var xs = list_range(0, 200000)
+  const kept = xs
+  var i = 0
+  while i < n {
+    xs = list_set<I64>(xs, i, 7)
+    i = i + 1
+  }
+  return xs[0] + kept[0]
+}
+";
+
+/// Runs `t.name` with `args` in `mode` and returns what it gives and how many
+/// allocations of 1 MB or more it made: the lists of `NO_EARLY_COPY` and their copies.
+fn big_allocations(
+    ws: &Workspace,
+    name: &str,
+    args: &[i64],
+    mode: Native,
+    limit: Option<u64>,
+) -> (Outcome, u64) {
+    let entry = ws.lookup("t", name).unwrap();
+    let args: Vec<Value> = args.iter().map(|&n| Value::Int(n)).collect();
+    let before = counting::bigs();
+    let limit = limit.or(Some(STEP_CAP));
+    let (o, _) = modes::run_entry(ws, entry, args, mode, limit);
+    (o, counting::bigs() - before)
+}
+
+#[test]
+fn the_way_into_a_loop_copies_a_list_only_where_the_first_instruction_would() {
+    let ws = workspace(NO_EARLY_COPY);
+    let modes = [Native::Typed, Native::Tir, Native::Off];
+    // What the three modes give and allocate must be the same, whole and at a limit.
+    let same = |name: &str, args: &[i64], limit: Option<u64>| {
+        let typed = big_allocations(&ws, name, args, Native::Typed, limit);
+        for mode in modes {
+            let other = big_allocations(&ws, name, args, mode, limit);
+            assert_eq!(other.0, typed.0, "{name}{args:?} at {limit:?} in {mode:?}");
+            assert_eq!(other.1, typed.1, "{name}{args:?} at {limit:?} in {mode:?}");
+        }
+        typed
+    };
+    // The list, and one copy for each pass: the set copies the list that the push
+    // shared, and a copy on the way in would be a second one.
+    let (o, bigs) = same("again", &[6], None);
+    assert!(o.result.is_ok(), "{:?}", o.result);
+    assert_eq!(bigs, 1 + 6);
+    // An index outside the list in the first pass, and in the third: the list, and a
+    // copy only where a set ran.
+    let (o, bigs) = same("outside", &[200000], None);
+    assert!(modes::message(&o).contains("is outside the list"));
+    assert_eq!(bigs, 1);
+    let (o, bigs) = same("outside", &[199998], None);
+    assert!(modes::message(&o).contains("is outside the list"));
+    assert_eq!(bigs, 2);
+    // No pass copies nothing, and so does a run that a step limit ends before the
+    // first set; any pass copies once.
+    assert_eq!(same("first", &[0], None).1, 1);
+    let (whole, bigs) = same("first", &[3], None);
+    assert_eq!(bigs, 2);
+    let mut copied_at = Vec::new();
+    for limit in 1..=whole.steps + 1 {
+        let (o, bigs) = same("first", &[3], Some(limit));
+        assert_eq!(modes::by_step_limit(&o), limit < whole.steps, "at {limit}");
+        copied_at.push(bigs);
+    }
+    // Both happen: a limit before the first set, with the list alone, and one after.
+    assert!(
+        copied_at.contains(&1) && copied_at.contains(&2),
+        "{copied_at:?}"
+    );
+}
+
+/// Programs of the review of plan 103. `cont` has two `continue`s, so three jumps go
+/// back to the top of its loop. `forpush` pushes in a `for` loop over another list, and
+/// `formut` sets the list that its `for` loop reads. In `inner` and `moved` a loop in
+/// a loop pushes to an empty list of texts, which the way in cannot make ready, so
+/// the first pass of the inner loop runs through the runtime calls, which move the
+/// list of numbers as it grows; the pass after comes back to the code made with
+/// facts in the middle of a pass of the outer loop, which keeps that list in
+/// registers and reads it after the inner loop.
+const REVIEWED: &str = "function cont(n: I64) -> Text {
+  var xs = [0, 0, 0, 0, 0, 0, 0, 0]
+  const kept = xs
+  var t = 0
+  var i = 0
+  while i < n {
+    i = i + 1
+    if i % 3 == 0 {
+      continue
+    }
+    xs = list_set<I64>(xs, i - 1, i)
+    if i % 4 == 0 {
+      continue
+    }
+    t = t + xs[i - 1] + list_length<I64>(xs)
+  }
+  return text_of_int(t) + ints(xs) + ints(kept)
+}
+
+function forpush(n: I64) -> Text {
+  var xs = [1, 2, 3]
+  var ys: List<I64> = []
+  var k = 0
+  while k < n {
+    for x in xs {
+      ys = list_push<I64>(ys, x + k)
+    }
+    xs = list_push<I64>(xs, list_length<I64>(ys))
+    k = k + 1
+  }
+  return ints(xs) + ints(ys)
+}
+
+function formut(n: I64) -> Text {
+  var xs = [1, 2, 3, 4]
+  var t = 0
+  var k = 0
+  while k < n {
+    for x in xs {
+      xs = list_set<I64>(xs, (x + k) % 4, x + t)
+      t = t + xs[k % 4]
+    }
+    k = k + 1
+  }
+  return text_of_int(t) + ints(xs)
+}
+
+function inner(n: I64) -> Text {
+  var ws: List<Text> = []
+  var xs = [1, 2, 3]
+  var t = 0
+  var i = 0
+  while i < n {
+    ws = list_push<Text>(ws, \"w\")
+    xs = list_push<I64>(xs, i)
+    xs = list_push<I64>(xs, i + 100)
+    var j = 0
+    while j < list_length<I64>(xs) {
+      t = t + xs[j]
+      j = j + 1
+    }
+    xs = list_set<I64>(xs, i, t)
+    i = i + 1
+  }
+  return text_of_int(t) + ints(xs) + text_of_int(list_length<Text>(ws))
+}
+
+function moved(n: I64) -> Text {
+  var xs = [1, 2, 3]
+  var t = 0
+  var i = 0
+  while i < n {
+    xs = list_set<I64>(xs, i % 3, i)
+    var ws: List<Text> = []
+    var j = 0
+    while j < 3 {
+      ws = list_push<Text>(ws, \"a\")
+      xs = list_push<I64>(xs, j + t)
+      j = j + 1
+    }
+    t = t + xs[i] + list_length<Text>(ws)
+    xs = list_set<I64>(xs, i + 1, t)
+    i = i + 1
+  }
+  return text_of_int(t) + ints(xs)
+}
+";
+
+#[test]
+fn loops_with_continue_for_loops_and_an_inner_loop_that_comes_back_agree_at_every_step_limit() {
+    let ws = workspace(&format!("{SHOW}{REVIEWED}"));
+    assert_eq!(
+        text(&ws, "cont", &[8]),
+        "47[1 2 0 4 5 0 7 8 ][0 0 0 0 0 0 0 0 ]"
+    );
+    assert_eq!(
+        text(&ws, "cont", &[0]),
+        "0[0 0 0 0 0 0 0 0 ][0 0 0 0 0 0 0 0 ]"
+    );
+    let message = stops(&ws, "cont", &[10]);
+    assert!(message.contains("is outside the list"), "{message}");
+    assert_eq!(text(&ws, "forpush", &[0]), "[1 2 3 ][]");
+    assert_eq!(
+        text(&ws, "forpush", &[3]),
+        "[1 2 3 3 7 12 ][1 2 3 2 3 4 4 3 4 5 5 9 ]"
+    );
+    for n in [0, 1, 5] {
+        text(&ws, "formut", &[n]);
+        text(&ws, "inner", &[n]);
+        text(&ws, "moved", &[n]);
+    }
+    assert_eq!(
+        text(&ws, "inner", &[5]),
+        "9184[106 419 1253 3443 9184 1 101 2 102 3 103 4 104 ]5"
+    );
+    assert_eq!(
+        text(&ws, "moved", &[5]),
+        "57[3 4 2 12 27 57 3 4 5 7 8 9 12 13 14 27 28 29 ]"
+    );
+}
