@@ -67,9 +67,19 @@
 //! that the code after the instruction may rely on (`Known::after`), from the slot and
 //! the allocation as they are then. When all hold it goes back to the code after the
 //! instruction. When one does not, it goes to the same place in a second copy of the
-//! function's blocks, made with no facts, so with every test (`FnGen::emit`). That copy
-//! never goes back to the first. A function in which no instruction relies on a fact
-//! has no second copy.
+//! code, made with no facts (`FnGen::emit`). A function in which no instruction relies
+//! on a fact has no second copy.
+//!
+//! The second copy is kept short, since it runs only after a list was found with a kind
+//! other than the one its instructions test for. It holds the blocks that a slow path
+//! can go to and the blocks those reach, up to each block at whose start the first copy
+//! relies on no fact (`Facts::free`): there the second copy jumps back to the first,
+//! which is right for any list from that point. A loop that is entered with no fact
+//! starts each pass in the first copy. And in the second copy a list instruction other
+//! than a `Borrow`, and a record update, is its runtime call alone, with no inline
+//! path. The code of `bench/lang` grew by 15% of its words as it runs (2,929 of 19,566
+//! words in the 13 programs measured), and by 8% in what
+//! `every_typed_form_and_code` prints for it with the prelude.
 //!
 //! In a debug build each instruction still calls `rt_check_list`, which tests the kind,
 //! the count, the index, and for a put after a take the `Unit`, through `Items`' own
@@ -285,6 +295,9 @@ pub struct Known {
 #[derive(Debug, Default)]
 pub struct Facts {
     known: HashMap<(u32, u32), Known>,
+    /// By block: whether some fact known at its start is relied on by an instruction of
+    /// the function. Empty when no fact is.
+    relied_at: Vec<bool>,
 }
 
 /// A fact some instruction relies on, of one slot.
@@ -301,6 +314,14 @@ impl Facts {
     /// that is not a list instruction on an owned slot.
     pub fn known(&self, block: usize, inst: usize) -> Option<&Known> {
         self.known.get(&(block as u32, inst as u32))
+    }
+
+    /// Whether the code made with facts relies on none where block `block` starts: no
+    /// fact known there is one that an instruction of the function relies on. The code
+    /// from the start of such a block is right whatever the lists are, as the code made
+    /// with no facts is.
+    pub fn free(&self, block: usize) -> bool {
+        !self.relied_at.get(block).copied().unwrap_or(false)
     }
 
     /// Whether some instruction relies on a fact: its code leaves a test out.
@@ -391,7 +412,19 @@ impl Facts {
                 (at, k)
             })
             .collect();
-        Facts { known }
+        let relied_at = (starts.iter())
+            .map(|state| {
+                let state = state.as_ref().expect("every block is reached");
+                state.0.iter().any(|(slot, f)| {
+                    let has = |r: Relied| relied.contains(&(*slot, r));
+                    f.kind.is_some() && has(Relied::Kind)
+                        || f.unique && has(Relied::Unique)
+                        || f.inside.iter().any(|&i| has(Relied::Inside(i)))
+                        || f.taken.is_some_and(|i| has(Relied::Taken(i)))
+                })
+            })
+            .collect();
+        Facts { known, relied_at }
     }
 }
 
