@@ -1,0 +1,234 @@
+module main
+// A rate limiter, replayed over a recorded stream of requests.
+//
+// Input, one item per line:
+//
+//   limit <client> <tokens per minute> <burst>
+//   req <time in ms> <client> <cost>
+//
+// Every number is a whole number. A limit has at least 1 token per minute and a
+// burst of at least 1. A cost is at least 1.
+//
+// Rules
+//
+// 1. Every client has a bucket of tokens. The bucket holds at most `burst`
+//    tokens and is full at the client's first request.
+// 2. Tokens flow into the bucket all the time, at the client's rate:
+//    `tokens per minute` tokens every 60000 ms, spread evenly. After 1500 ms at
+//    60 tokens per minute the bucket has gained exactly 1.5 tokens. Part of a
+//    token is never lost while the bucket is not full: it counts towards the
+//    next whole token. All the numbers are whole, so this can be worked out
+//    exactly.
+// 3. A bucket that is full gains nothing. Whatever would flow in while it is
+//    full is gone.
+// 4. A request is allowed when the bucket holds at least `cost` tokens at the
+//    time of the request, and then takes `cost` tokens out. Otherwise it is
+//    denied and takes nothing.
+// 5. A client without a limit line gets 60 tokens per minute and a burst of 10.
+//    A limit line for a client that has already made a request is refused
+//    (late_limit); a later limit line for a client that has not made a request
+//    yet replaces the earlier one.
+// 6. Request times never go down. A request with a time lower than the time
+//    of the request before it is refused (time) and is otherwise ignored.
+//
+// Output
+//
+//   <line>: refused <bad_line|late_limit|time>     for a line that is refused
+//   <line>: denied <client> <cost>                 for every denied request
+//   and after the last line, for every client that made a request, in
+//   alphabetical order:
+//   <client> allowed <count> denied <count> left <whole tokens in the bucket after its last request>
+//
+// Run: rift run . < failing-input.txt
+
+function default_per_minute() -> I64 {
+  return 60
+}
+
+function default_burst() -> I64 {
+  return 10
+}
+
+function ms_per_minute() -> I64 {
+  return 60000
+}
+
+type Limit = record {
+  per_minute: I64
+  burst: I64
+}
+
+type Bucket = record {
+  limit: Limit
+  // What the bucket holds, counted in 60000ths of a token, so that parts of a
+  // token are kept exactly (rule 2).
+  parts: I64
+  last_refill: I64
+  allowed: I64
+  denied: I64
+}
+
+type Limiter = record {
+  limits: Map<Text, Limit>
+  buckets: Map<Text, Bucket>
+}
+
+/// The limiter after a request, and whether the request is allowed.
+type Requested = record {
+  limiter: Limiter
+  allowed: Bool
+}
+
+function new_limiter() -> Limiter {
+  return Limiter { limits: map_empty<Text, Limit>(), buckets: map_empty<Text, Bucket>() }
+}
+
+/// Returns None when the client has already made a request.
+function set_limit(limiter: Limiter, client: Text, per_minute: I64, burst: I64) -> Option<Limiter> {
+  if map_has<Text, Bucket>(limiter.buckets, client) {
+    return None
+  }
+  return Some(Limiter { ..limiter, limits: map_set<Text, Limit>(limiter.limits, client, Limit { per_minute: per_minute, burst: burst }) })
+}
+
+function bucket_for(limiter: Limiter, client: Text, now: I64) -> Bucket {
+  match map_get<Text, Bucket>(limiter.buckets, client) {
+    Some(bucket) => return bucket
+    None => {
+      const limit = map_get_or<Text, Limit>(limiter.limits, client, Limit { per_minute: default_per_minute(), burst: default_burst() })
+      return Bucket { limit: limit, parts: limit.burst * ms_per_minute(), last_refill: now, allowed: 0, denied: 0 }
+    }
+  }
+}
+
+function refill(bucket: Bucket, now: I64) -> Bucket {
+  const elapsed = now - bucket.last_refill
+  const full = bucket.limit.burst * ms_per_minute()
+  return Bucket { ..bucket, parts: int_min(full, bucket.parts + elapsed * bucket.limit.per_minute), last_refill: now }
+}
+
+/// `allowed` is true when the request is allowed.
+function request(limiter: Limiter, client: Text, now: I64, cost: I64) -> Requested {
+  var bucket = refill(bucket_for(limiter, client, now), now)
+  var allowed = false
+  if bucket.parts >= cost * ms_per_minute() {
+    bucket = Bucket { ..bucket, parts: bucket.parts - cost * ms_per_minute(), allowed: bucket.allowed + 1 }
+    allowed = true
+  } else {
+    bucket = Bucket { ..bucket, denied: bucket.denied + 1 }
+  }
+  return Requested { limiter: Limiter { ..limiter, buckets: map_set<Text, Bucket>(limiter.buckets, client, bucket) }, allowed: allowed }
+}
+
+function summary(limiter: Limiter) -> List<Text> {
+  return list_map<Text, Text>(list_sort<Text>(map_keys<Text, Bucket>(limiter.buckets)), fn(client: Text) -> Text {
+    match map_get<Text, Bucket>(limiter.buckets, client) {
+      None => return client
+      Some(bucket) => return client + " allowed " + text_of_int(bucket.allowed) + " denied " + text_of_int(bucket.denied) + " left " + text_of_int(bucket.parts / ms_per_minute())
+    }
+  })
+}
+
+function whole_number(text: Text) -> Option<I64> {
+  if text == "" || !list_all<I64>(text_codes(text), fn(code: I64) -> Bool { return code >= 48 && code <= 57 }) {
+    return None
+  }
+  return int_of_text(text)
+}
+
+/// The parts of a text between its runs of white space.
+function split_at_spaces(text: Text) -> List<Text> {
+  var words: List<Text> = []
+  var word = ""
+  for character in text_chars(text) {
+    if text_trim(character) == "" {
+      if word != "" {
+        words = list_push<Text>(words, word)
+        word = ""
+      }
+    } else {
+      word = word + character
+    }
+  }
+  return list_push<Text>(words, word)
+}
+
+function run(lines: List<Text>) -> List<Text> {
+  var limiter = new_limiter()
+  var out: List<Text> = []
+  var last_time = 0
+
+  for i in list_range(0, list_length<Text>(lines)) {
+    const line = text_trim(lines[i])
+    if line == "" {
+      continue
+    }
+    const line_number = text_of_int(i + 1)
+    const words = split_at_spaces(line)
+
+    if words[0] == "limit" && list_length<Text>(words) == 4 {
+      match whole_number(words[2]) {
+        Some(per_minute) => {
+          match whole_number(words[3]) {
+            Some(burst) => {
+              if per_minute < 1 || burst < 1 {
+                out = list_push<Text>(out, line_number + ": refused bad_line")
+              } else {
+                match set_limit(limiter, words[1], per_minute, burst) {
+                  Some(next) => limiter = next
+                  None => out = list_push<Text>(out, line_number + ": refused late_limit")
+                }
+              }
+            }
+            None => out = list_push<Text>(out, line_number + ": refused bad_line")
+          }
+        }
+        None => out = list_push<Text>(out, line_number + ": refused bad_line")
+      }
+      continue
+    }
+
+    if words[0] == "req" && list_length<Text>(words) == 4 {
+      const time = match whole_number(words[1]) {
+        Some(n) => n
+        None => -1
+      }
+      const cost = match whole_number(words[3]) {
+        Some(n) => n
+        None => -1
+      }
+      if time < 0 || cost < 1 {
+        out = list_push<Text>(out, line_number + ": refused bad_line")
+        continue
+      }
+      if time < last_time {
+        out = list_push<Text>(out, line_number + ": refused time")
+        continue
+      }
+      last_time = time
+      const requested = request(limiter, words[2], time, cost)
+      limiter = requested.limiter
+      if !requested.allowed {
+        out = list_push<Text>(out, line_number + ": denied " + words[2] + " " + text_of_int(cost))
+      }
+      continue
+    }
+
+    out = list_push<Text>(out, line_number + ": refused bad_line")
+  }
+
+  return list_concat<Text>(out, summary(limiter))
+}
+
+function main() -> Unit
+effects { io }
+{
+  var input: List<Text> = []
+  while true {
+    match read_line() {
+      Some(line) => input = list_push<Text>(input, line)
+      None => break
+    }
+  }
+  print(text_join(run(input), "\n"))
+}
