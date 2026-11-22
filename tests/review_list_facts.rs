@@ -924,3 +924,452 @@ fn the_nesting_limit_inside_a_function_value_written_in_place_is_the_same_in_eve
         assert_eq!(at[2], at[0] - 1, "{at:?}");
     });
 }
+
+// Only an instruction in a loop relies on a fact, so the programs of one block above
+// make every test in machine code. Each has a form here whose statements are the body
+// of a loop of one pass: the same result, from code that relies on the facts.
+
+/// `block` of `shared(how)`, with the updates and the holder in a loop of one pass.
+fn shared_in_a_loop(how: usize) -> String {
+    let (declare, hold, show) = HOLDERS[how];
+    format!(
+        "function block_loop() -> Text {{
+  var xs = [p(1), p(2), p(3)]
+  {declare}
+  var once = 0
+  while once < 1 {{
+    xs = list_update<P>(xs, 1, fn(q: P) -> P {{ return bump(q) }})
+    {hold}
+    xs = list_update<P>(xs, 1, fn(q: P) -> P {{ return bump(q) }})
+    xs = list_set<P>(xs, 0, p(9))
+    xs = list_update<P>(xs, 2, fn(q: P) -> P {{ return bump(q) }})
+    once = once + 1
+  }}
+  return ps(xs) + \"|\" + {show}
+}}
+"
+    )
+}
+
+#[test]
+fn a_list_shared_in_a_loop_of_one_pass_is_copied_as_in_one_block() {
+    for how in 0..HOLDERS.len() {
+        let ws = workspace(&format!("{SHOW}{}{}", shared(how), shared_in_a_loop(how)));
+        let block = agree(&ws, "block", &[], None).result.unwrap();
+        let looped = check(&ws, "block_loop", &[], true).result.unwrap();
+        assert_eq!(looped, block, "holder {how}");
+        let expected = "[9:0.5:9 4:2.5:2 4:1.5:3 ]|[1:0.5:1 3:1.5:2 3:0.5:3 ]";
+        assert!(looped.contains(expected), "holder {how}: {looped}");
+    }
+}
+
+/// `join` and `shrink` of `LENGTHS` in a loop of one pass.
+const LENGTH_LOOPS: &str = "function join_loop(c: I64, i: I64) -> Text {
+  var xs = [10, 20, 30]
+  var out = 0
+  var kept: List<I64> = []
+  var once = 0
+  while once < 1 {
+    xs = list_set<I64>(xs, 0, 11)
+    if c == 1 {
+      if i < 3 {
+        out = xs[i]
+      }
+    }
+    if c == 2 {
+      kept = xs
+    }
+    out = out + xs[i]
+    xs = list_set<I64>(xs, i, out)
+    once = once + 1
+  }
+  return text_of_int(out) + ints(xs) + ints(kept)
+}
+
+function shrink_once(drop: I64, i: I64) -> Text {
+  var xs = [10, 20, 30, 40]
+  var out = \"\"
+  var once = 0
+  while once < 1 {
+    xs = list_set<I64>(xs, 0, 11)
+    out = text_of_int(xs[i])
+    if drop == 1 {
+      xs = list_remove<I64>(xs, 3)
+    }
+    if drop == 2 {
+      xs = list_slice<I64>(xs, 0, 2)
+    }
+    if drop == 3 {
+      xs = [7]
+    }
+    if drop == 4 {
+      xs = list_reverse<I64>(xs)
+    }
+    out = out + text_of_int(xs[i])
+    xs = list_set<I64>(xs, i, 5)
+    once = once + 1
+  }
+  return out + ints(xs)
+}
+";
+
+#[test]
+fn a_join_and_a_shorter_list_in_a_loop_of_one_pass_test_what_one_side_did_not() {
+    let ws = workspace(&format!("{SHOW}{LENGTHS}{LENGTH_LOOPS}"));
+    for c in 0..3 {
+        for i in 0..4 {
+            let args = [int(c), int(i)];
+            let block = agree(&ws, "join", &args, None);
+            let looped = check(&ws, "join_loop", &args, i < 3);
+            assert_eq!(looped.result.is_ok(), block.result.is_ok(), "{c} {i}");
+            match (&looped.result, &block.result) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "{c} {i}"),
+                _ => assert_eq!(message(&looped), message(&block), "{c} {i}"),
+            }
+        }
+    }
+    for drop in 0..=4 {
+        for i in 0..4 {
+            let args = [int(drop), int(i)];
+            let block = agree(&ws, "shrink", &args, None);
+            let looped = check(&ws, "shrink_once", &args, block.result.is_ok());
+            match (&looped.result, &block.result) {
+                (Ok(a), Ok(b)) => assert_eq!(a, b, "{drop} {i}"),
+                _ => assert_eq!(message(&looped), message(&block), "{drop} {i}"),
+            }
+        }
+    }
+}
+
+/// `twice` and `mixed` of `GENERIC` in a loop of one pass, and the callers of both.
+const GENERIC_LOOPS: &str = "function twice_loop<T>(xs: List<T>, i: I64, j: I64, x: T) -> List<T> {
+  var ys = list_push<T>(xs, x)
+  var once = 0
+  while once < 1 {
+    const a = ys[i]
+    const b = ys[j]
+    ys = list_set<T>(ys, i, b)
+    ys = list_set<T>(ys, j, a)
+    ys = list_update<T>(ys, i, fn(v: T) -> T { return v })
+    once = once + 1
+  }
+  return list_push<T>(ys, ys[i])
+}
+
+function mixed_loop<T>(xs: List<T>, i: I64) -> List<T> {
+  var ys = xs
+  const first = ys[0]
+  var once = 0
+  while once < 1 {
+    ys = list_update<T>(ys, i, fn(v: T) -> T { return first })
+    const a = ys[i]
+    ys = list_update<T>(ys, 0, fn(v: T) -> T { return a })
+    once = once + 1
+  }
+  return list_push<T>(ys, ys[i])
+}
+
+function twice_numbers(i: I64, j: I64, looped: Bool) -> Text {
+  const xs = [1, 2, 3]
+  const fs = [0.5, 1.5]
+  const got = if looped { twice_loop<I64>(xs, i, j, 9) } else { twice<I64>(xs, i, j, 9) }
+  const halves = if looped { twice_loop<F64>(fs, i, j, 2.5) } else { twice<F64>(fs, i, j, 2.5) }
+  var out = ints(got)
+  for f in halves {
+    out = out + text_of_f64(f)
+  }
+  return out + ints(xs)
+}
+
+function twice_texts(i: I64, j: I64, looped: Bool) -> Text {
+  const ts = [\"a\", \"b\", \"c\"]
+  const got = if looped { twice_loop<Text>(ts, i, j, \"z\") } else { twice<Text>(ts, i, j, \"z\") }
+  return texts(got) + texts(ts)
+}
+
+function mixed_numbers(i: I64, looped: Bool) -> Text {
+  const xs = [1, 2, 3]
+  const got = if looped { mixed_loop<I64>(xs, i) } else { mixed<I64>(xs, i) }
+  return ints(got) + ints(xs)
+}
+
+function mixed_texts(i: I64, looped: Bool) -> Text {
+  const ts = [\"a\", \"b\", \"c\"]
+  const got = if looped { mixed_loop<Text>(ts, i) } else { mixed<Text>(ts, i) }
+  return texts(got) + texts(ts)
+}
+";
+
+/// Checks `t.name` with `args` and then `true`, the form in a loop, at every step limit,
+/// against the same with `false`, the form of one block.
+fn same_in_a_loop(ws: &Workspace, name: &str, args: &[Value]) {
+    let with = |looped: bool| {
+        let mut all = args.to_vec();
+        all.push(Value::Bool(looped));
+        all
+    };
+    let block = agree(ws, name, &with(false), None);
+    let looped = check(ws, name, &with(true), block.result.is_ok());
+    match (&looped.result, &block.result) {
+        (Ok(a), Ok(b)) => assert_eq!(a, b, "{name}({args:?})"),
+        _ => assert_eq!(message(&looped), message(&block), "{name}({args:?})"),
+    }
+}
+
+#[test]
+fn twice_in_a_loop_of_one_pass_runs_the_code_made_with_no_facts_on_a_flat_list() {
+    let ws = workspace(&format!("{SHOW}{GENERIC}{GENERIC_LOOPS}"));
+    for (i, j) in [(0, 1), (1, 1), (2, 0), (0, 4), (-1, 0)] {
+        same_in_a_loop(&ws, "twice_numbers", &[int(i), int(j)]);
+        same_in_a_loop(&ws, "twice_texts", &[int(i), int(j)]);
+    }
+}
+
+#[test]
+fn mixed_in_a_loop_of_one_pass_runs_the_code_made_with_no_facts_on_a_flat_list() {
+    let ws = workspace(&format!("{SHOW}{GENERIC}{GENERIC_LOOPS}"));
+    for i in [0, 1, 2, 3] {
+        same_in_a_loop(&ws, "mixed_numbers", &[int(i)]);
+        same_in_a_loop(&ws, "mixed_texts", &[int(i)]);
+    }
+}
+
+/// A list instruction in the test of a loop, which machine code writes at the top of
+/// the loop and again at the bottom of each pass (plan 099): `drain` reads a list of
+/// numbers there, and `fill` a list of lists. With `touched`, the list of `drain` went
+/// through a generic function that takes an element out and puts it back, so it may be
+/// a list of values that holds numbers, for which the read in the test takes its runtime
+/// call in every pass. At `bad`, the index of the next test is outside the list. `spin`
+/// is generic and reads its list in the test of its loop, so on a list of numbers that
+/// read takes its runtime call at the top and at the bottom, finds the list flat, and
+/// goes on in the second copy of the code.
+const IN_THE_TEST: &str = "function touch<T>(xs: List<T>) -> List<T> {
+  return list_update<T>(xs, 0, fn(v: T) -> T { return v })
+}
+
+function drain(n: I64, touched: Bool, bad: I64) -> Text {
+  var ys = [3, 2, 4]
+  if touched {
+    ys = touch<I64>(ys)
+  }
+  ys = list_set<I64>(ys, 0, n)
+  var t = 0
+  var i = 0
+  while ys[i] > 0 {
+    ys = list_set<I64>(ys, i, ys[i] - 1)
+    t = t + ys[i] + 1
+    i = (i + 1) % 3
+    if t == bad {
+      i = 7
+    }
+  }
+  return ints(ys) + text_of_int(t)
+}
+
+function keep<T>(v: T, left: I64) -> Bool {
+  return left > 0 && list_length<T>([v]) == 1
+}
+
+function spin<T>(xs: List<T>, n: I64, bad: I64) -> List<T> {
+  var ys = list_push<T>(xs, xs[0])
+  var left = n
+  var i = 0
+  while keep<T>(ys[i], left) {
+    ys = list_set<T>(ys, i, ys[(i + 1) % 3])
+    left = left - 1
+    i = (i + 1) % 3
+    if left == bad {
+      i = 9
+    }
+  }
+  return ys
+}
+
+function spun(n: I64, bad: I64) -> Text {
+  return ints(spin<I64>([1, 2, 3], n, bad)) + texts(spin<Text>([\"a\", \"b\", \"c\"], n, bad))
+}
+
+function fill(n: I64) -> Text {
+  var rows: List<List<I64>> = [[], [1]]
+  var i = 0
+  while list_length<I64>(rows[i]) < n {
+    const at = i
+    rows = list_update<List<I64>>(rows, at, fn(r: List<I64>) -> List<I64> { return list_push<I64>(r, at) })
+    i = (i + 1) % 2
+  }
+  var out = \"\"
+  for r in rows {
+    out = out + ints(r)
+  }
+  return out
+}
+";
+
+#[test]
+fn a_list_read_in_the_test_of_a_loop_agrees_at_the_top_and_at_the_bottom_of_a_pass() {
+    let ws = workspace(&format!("{SHOW}{IN_THE_TEST}"));
+    for touched in [false, true] {
+        for n in [0, 1, 3] {
+            check(&ws, "drain", &[int(n), Value::Bool(touched), int(-1)], true);
+        }
+        for bad in [3, 9] {
+            let o = check(
+                &ws,
+                "drain",
+                &[int(3), Value::Bool(touched), int(bad)],
+                false,
+            );
+            assert_eq!(message(&o), "index 7 is outside the list (length 3)");
+        }
+    }
+    for n in 0..4 {
+        check(&ws, "fill", &[int(n)], true);
+    }
+    for n in [0, 1, 4] {
+        check(&ws, "spun", &[int(n), int(-1)], true);
+    }
+    for bad in [3, 1] {
+        let o = check(&ws, "spun", &[int(4), int(bad)], false);
+        assert_eq!(message(&o), "index 9 is outside the list (length 4)");
+    }
+}
+
+/// A function with proved sites and facts about a list: `scale` divides by `d`, which
+/// its `requires` makes positive, so the division has no check of zero, and a call with a
+/// constant enters it after the `requires` (plan 097); its loop sets an element it read,
+/// so the set relies on the kind and the index of the read. `n` passes; the list has
+/// four elements. `pick` is the same in a generic function, which on a list of numbers
+/// goes on in the second copy of its code.
+const PROVED: &str = "function touch<T>(xs: List<T>) -> List<T> {
+  return list_update<T>(xs, 0, fn(v: T) -> T { return v })
+}
+
+function scale(xs: List<I64>, d: I64, n: I64) -> List<I64>
+requires d > 0
+{
+  var ys = list_push<I64>(xs, 7)
+  var i = 0
+  while i < n {
+    ys = list_set<I64>(ys, i, ys[i] / d + ys[i] % d)
+    i = i + 1
+  }
+  return ys
+}
+
+function pick<T>(xs: List<T>, d: I64, n: I64) -> List<T>
+requires d > 0
+{
+  var ys = list_push<T>(xs, xs[0])
+  var i = 0
+  while i < n {
+    ys = list_set<T>(ys, i, ys[(i + 6 / d) % 4])
+    i = i + 1
+  }
+  return ys
+}
+
+function picked(n: I64) -> Text {
+  return ints(pick<I64>([8, 9, 10], 2, n)) + texts(pick<Text>([\"a\", \"b\", \"c\"], 3, n))
+}
+
+function scaled(d: I64, n: I64, touched: Bool) -> Text {
+  var xs = [8, 9, 10]
+  if touched {
+    xs = touch<I64>(xs)
+  }
+  if d > 0 {
+    return ints(scale(xs, d, n)) + ints(scale([20, 30, 40], 2, n))
+  }
+  return ints(scale(xs, d, n))
+}
+";
+
+#[test]
+fn a_function_with_proved_sites_and_list_facts_agrees_with_and_without_the_audit() {
+    for audited in [false, true] {
+        let mut ws = workspace(&format!("{SHOW}{PROVED}"));
+        if audited {
+            ws.audit_proofs();
+        }
+        for touched in [false, true] {
+            for n in [0, 2, 4] {
+                check(&ws, "scaled", &[int(3), int(n), Value::Bool(touched)], true);
+            }
+            let o = check(
+                &ws,
+                "scaled",
+                &[int(3), int(5), Value::Bool(touched)],
+                false,
+            );
+            assert_eq!(message(&o), "index 4 is outside the list (length 4)");
+            let o = check(
+                &ws,
+                "scaled",
+                &[int(0), int(2), Value::Bool(touched)],
+                false,
+            );
+            assert!(message(&o).contains("requires"), "{}", message(&o));
+        }
+        for n in [0, 1, 4] {
+            check(&ws, "picked", &[int(n)], true);
+        }
+        let o = check(&ws, "picked", &[int(5)], false);
+        assert_eq!(message(&o), "index 4 is outside the list (length 4)");
+    }
+}
+
+#[test]
+fn the_programs_of_the_second_copy_agree_in_a_workspace_that_audits_proofs() {
+    let mut ws = workspace(&format!("{SHOW}{GENERIC}{GENERIC_LOOPS}"));
+    ws.audit_proofs();
+    for (i, j) in [(0, 1), (2, 0), (0, 4)] {
+        same_in_a_loop(&ws, "twice_numbers", &[int(i), int(j)]);
+        same_in_a_loop(&ws, "twice_texts", &[int(i), int(j)]);
+        let ok = j < 4;
+        check(&ws, "numbers", &[int(i), int(j)], ok);
+        check(&ws, "owned", &[int(i), int(j)], ok);
+    }
+    let mut ws = workspace(&format!("{SHOW}{IN_THE_TEST}"));
+    ws.audit_proofs();
+    for touched in [false, true] {
+        check(&ws, "drain", &[int(3), Value::Bool(touched), int(-1)], true);
+    }
+    let mut ws = workspace(&format!("{SHOW}{}", shared(0)));
+    ws.audit_proofs();
+    check(&ws, "loop", &[int(1)], true);
+}
+
+/// A program with effects whose loop takes the second copy of its code in every pass:
+/// `round` of `GENERIC` on a list of numbers, as many passes as `random_below` says.
+const RECORDED: &str = "function main() -> Unit
+effects { io, random }
+{
+  var xs = [1, 2, 3]
+  var ts = [\"a\", \"b\", \"c\"]
+  var i = 0
+  while i < 5 {
+    const passes = random_below(3)
+    xs = round<I64>(xs, passes)
+    ts = round<Text>(ts, passes)
+    print(ints(xs) + texts(ts))
+    i = i + 1
+  }
+}
+";
+
+#[test]
+fn a_run_that_takes_the_second_copy_is_recorded_and_replayed_the_same_in_every_mode() {
+    use common::owned::{record, replay};
+    let ws = workspace(&format!("{SHOW}{GENERIC}{RECORDED}"));
+    let modes = [Native::Off, Native::Tir, Native::Typed];
+    for from in modes {
+        let (trace, out, status) = record(&ws, from);
+        assert_eq!(status, 0);
+        assert_eq!(trace.matches("random_below").count(), 5, "{trace}");
+        let text = String::from_utf8(out.clone()).unwrap();
+        assert_eq!(text.lines().count(), 5, "{text}");
+        for to in modes {
+            assert_eq!(replay(&ws, to, &trace), out, "{from:?} replayed in {to:?}");
+        }
+    }
+}
