@@ -1,0 +1,344 @@
+module tree
+// A tree of directories and files with space quotas.
+//
+// A path is "/" for the root, or one or more names each with "/" in front:
+// "/photos/2024/a.jpg". A name is made of letters, digits, "." and "-".
+//
+// Rules
+//
+//  1. An entry is a directory or a file. A file has a size in bytes. The space
+//     used by a directory is the total size of all files at any depth below it.
+//  2. A directory may have a quota. A change that would make the space used by
+//     any directory larger than that directory's quota is refused
+//     (quota_exceeded). A quota may be set below what is already used; nothing
+//     is removed, but nothing more can be added.
+//  3. mkdir and write need the parent directory to exist (no_parent). mkdir
+//     refuses a path that exists (exists). write creates a file or replaces
+//     the size of an existing file; it refuses a directory (is_directory).
+//  4. rm removes an entry and, for a directory, everything below it. The root
+//     cannot be removed (bad_path); an entry that does not exist gives
+//     not_found.
+//  5. mv gives an entry, with everything below it, a new path. The source must
+//     exist (not_found) and not be the root (bad_path); the destination must
+//     not exist (exists), its parent must be a directory (no_parent), and it
+//     must not be the source or below the source (into_itself). For the quota
+//     check, only directories that will hold the entry afterwards and do not
+//     hold it now can be exceeded.
+//  6. "Below": /a/b/c and /a/b/c/d are below /a/b. /a/bc is not below /a/b; it
+//     is another entry of /a whose name starts with the same letters.
+//  7. A refused command changes nothing. When several reasons apply, the one
+//     named first in the description of the command above is reported.
+//
+// To answer quickly, each directory entry carries the space used below it, and
+// every change keeps those figures up to date. `recount` works the figures out
+// again from the files alone; the two must always agree.
+
+type Kind = union {
+  Dir
+  File
+}
+
+type Entry = record {
+  path: Text
+  kind: Kind
+  // For a file, its size. For a directory, the space used below it.
+  bytes: I64
+  // For a directory, its quota, or 0 for none. Always 0 for a file.
+  quota: I64
+}
+
+type Reason = union {
+  BadPath
+  NoParent
+  Exists
+  IsDirectory
+  NotFound
+  NotDirectory
+  IntoItself
+  QuotaExceeded
+}
+
+/// The tree after a change, or the reason the change is refused.
+type Change = union {
+  Changed(List<Entry>)
+  Refused(Reason)
+}
+
+function reason_text(reason: Reason) -> Text {
+  match reason {
+    Reason.BadPath => return "bad_path"
+    Reason.NoParent => return "no_parent"
+    Reason.Exists => return "exists"
+    Reason.IsDirectory => return "is_directory"
+    Reason.NotFound => return "not_found"
+    Reason.NotDirectory => return "not_directory"
+    Reason.IntoItself => return "into_itself"
+    Reason.QuotaExceeded => return "quota_exceeded"
+  }
+}
+
+function empty_tree() -> List<Entry> {
+  return [Entry { path: "/", kind: Kind.Dir, bytes: 0, quota: 0 }]
+}
+
+function name_characters() -> Text {
+  return "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+}
+
+/// The character at a position of the text.
+function at(text: Text, index: I64) -> Text {
+  return text_slice(text, index, index + 1)
+}
+
+function is_path(text: Text) -> Bool {
+  if text == "/" {
+    return true
+  }
+  if text_length(text) == 0 || at(text, 0) != "/" || at(text, text_length(text) - 1) == "/" {
+    return false
+  }
+  for i in list_range(1, text_length(text)) {
+    if at(text, i) == "/" {
+      if at(text, i - 1) == "/" {
+        return false
+      }
+    } else if !text_contains(name_characters(), at(text, i)) {
+      return false
+    }
+  }
+  return true
+}
+
+/// The path of the directory that holds the entry. The root has no parent; for
+/// the root this returns "/".
+function parent_of(path: Text) -> Text {
+  var cut = text_length(path) - 1
+  while cut > 0 && at(path, cut) != "/" {
+    cut = cut - 1
+  }
+  if cut == 0 {
+    return "/"
+  }
+  return text_slice(path, 0, cut)
+}
+
+function has_prefix(text: Text, prefix: Text) -> Bool {
+  if text_length(prefix) > text_length(text) {
+    return false
+  }
+  for i in list_range(0, text_length(prefix)) {
+    if at(text, i) != at(prefix, i) {
+      return false
+    }
+  }
+  return true
+}
+
+/// Whether `path` is below the directory `dir` (rule 6).
+function is_below(path: Text, dir: Text) -> Bool {
+  if dir == "/" {
+    return path != "/"
+  }
+  return text_length(path) > text_length(dir) && has_prefix(path, dir)
+}
+
+function find(tree: List<Entry>, path: Text) -> Option<Entry> {
+  for entry in tree {
+    if entry.path == path {
+      return Some(entry)
+    }
+  }
+  return None
+}
+
+function is_directory(tree: List<Entry>, path: Text) -> Bool {
+  match find(tree, path) {
+    Some(entry) => return entry.kind == Kind.Dir
+    None => return false
+  }
+}
+
+/// The directories that hold the path, at any depth: its parent, its parent's
+/// parent, and so on up to the root.
+function holders(path: Text) -> List<Text> {
+  var result: List<Text> = []
+  var current = path
+  while current != "/" {
+    current = parent_of(current)
+    result = list_push<Text>(result, current)
+  }
+  return result
+}
+
+function listed(list: List<Text>, item: Text) -> Bool {
+  for entry in list {
+    if entry == item {
+      return true
+    }
+  }
+  return false
+}
+
+/// True when adding `bytes` to each of the directories would exceed a quota.
+function would_exceed(tree: List<Entry>, directories: List<Text>, bytes: I64) -> Bool {
+  if bytes <= 0 {
+    return false
+  }
+  for entry in tree {
+    if entry.kind == Kind.Dir && entry.quota > 0 && listed(directories, entry.path) && entry.bytes + bytes > entry.quota {
+      return true
+    }
+  }
+  return false
+}
+
+/// Adds `bytes` (which may be negative) to the space used by each directory.
+function adjust(tree: List<Entry>, directories: List<Text>, bytes: I64) -> List<Entry> {
+  return list_map<Entry, Entry>(tree, fn(entry: Entry) -> Entry {
+    if entry.kind == Kind.Dir && listed(directories, entry.path) {
+      return Entry { path: entry.path, kind: entry.kind, bytes: entry.bytes + bytes, quota: entry.quota }
+    }
+    return entry
+  })
+}
+
+function mkdir(tree: List<Entry>, path: Text) -> Change {
+  if path == "/" {
+    return Change.Refused(Reason.Exists)
+  }
+  if !is_directory(tree, parent_of(path)) {
+    return Change.Refused(Reason.NoParent)
+  }
+  if find(tree, path) != None {
+    return Change.Refused(Reason.Exists)
+  }
+  return Change.Changed(list_push<Entry>(tree, Entry { path: path, kind: Kind.Dir, bytes: 0, quota: 0 }))
+}
+
+function write(tree: List<Entry>, path: Text, bytes: I64) -> Change {
+  if path == "/" {
+    return Change.Refused(Reason.IsDirectory)
+  }
+  if !is_directory(tree, parent_of(path)) {
+    return Change.Refused(Reason.NoParent)
+  }
+  const existing = find(tree, path)
+  const before = match existing {
+    Some(entry) => {
+      if entry.kind == Kind.Dir {
+        return Change.Refused(Reason.IsDirectory)
+      }
+      entry.bytes
+    }
+    None => 0
+  }
+  if would_exceed(tree, holders(path), bytes - before) {
+    return Change.Refused(Reason.QuotaExceeded)
+  }
+  const without = list_filter<Entry>(tree, fn(entry: Entry) -> Bool { return entry.path != path })
+  const file = Entry { path: path, kind: Kind.File, bytes: bytes, quota: 0 }
+  return Change.Changed(adjust(list_push<Entry>(without, file), holders(path), bytes - before))
+}
+
+function remove(tree: List<Entry>, path: Text) -> Change {
+  if path == "/" {
+    return Change.Refused(Reason.BadPath)
+  }
+  const found = match find(tree, path) {
+    Some(entry) => entry
+    None => {
+      return Change.Refused(Reason.NotFound)
+    }
+  }
+  const kept = list_filter<Entry>(tree, fn(entry: Entry) -> Bool { return entry.path != path && !is_below(entry.path, path) })
+  return Change.Changed(adjust(kept, holders(path), -found.bytes))
+}
+
+function move(tree: List<Entry>, source: Text, destination: Text) -> Change {
+  if source == "/" {
+    return Change.Refused(Reason.BadPath)
+  }
+  const found = match find(tree, source) {
+    Some(entry) => entry
+    None => {
+      return Change.Refused(Reason.NotFound)
+    }
+  }
+  if find(tree, destination) != None {
+    return Change.Refused(Reason.Exists)
+  }
+  if !is_directory(tree, parent_of(destination)) {
+    return Change.Refused(Reason.NoParent)
+  }
+  if destination == source || is_below(destination, source) {
+    return Change.Refused(Reason.IntoItself)
+  }
+  const leaving = holders(source)
+  const receiving = holders(destination)
+  const bytes = found.bytes
+  if would_exceed(tree, list_filter<Text>(receiving, fn(dir: Text) -> Bool { return !listed(leaving, dir) }), bytes) {
+    return Change.Refused(Reason.QuotaExceeded)
+  }
+  const renamed = list_map<Entry, Entry>(tree, fn(entry: Entry) -> Entry {
+    if entry.path == source {
+      return Entry { path: destination, kind: entry.kind, bytes: entry.bytes, quota: entry.quota }
+    }
+    if is_below(entry.path, source) {
+      return Entry { path: destination + text_slice(entry.path, text_length(source), text_length(entry.path)), kind: entry.kind, bytes: entry.bytes, quota: entry.quota }
+    }
+    return entry
+  })
+  return Change.Changed(adjust(adjust(renamed, leaving, -bytes), receiving, bytes))
+}
+
+function set_quota(tree: List<Entry>, path: Text, quota: I64) -> Change {
+  const found = match find(tree, path) {
+    Some(entry) => entry
+    None => {
+      return Change.Refused(Reason.NotFound)
+    }
+  }
+  if found.kind != Kind.Dir {
+    return Change.Refused(Reason.NotDirectory)
+  }
+  return Change.Changed(list_map<Entry, Entry>(tree, fn(entry: Entry) -> Entry {
+    if entry.path == path {
+      return Entry { path: path, kind: entry.kind, bytes: entry.bytes, quota: quota }
+    }
+    return entry
+  }))
+}
+
+type Recount = record {
+  directories: I64
+  files: I64
+  bytes: I64
+  // The first directory, in the order of the tree, whose carried figure is not
+  // what its files add up to; "" when all agree.
+  wrong_path: Text
+  carried: I64
+  counted: I64
+}
+
+/// Works out the space used by every directory from the files alone, going up
+/// from each file through its parents, and compares it with the carried figure.
+function recount(tree: List<Entry>) -> Recount {
+  var result = Recount { directories: 0, files: 0, bytes: 0, wrong_path: "", carried: 0, counted: 0 }
+  for entry in tree {
+    if entry.kind == Kind.File {
+      result = Recount { ..result, files: result.files + 1, bytes: result.bytes + entry.bytes }
+      continue
+    }
+    var counted = 0
+    for other in tree {
+      if other.kind == Kind.File && listed(holders(other.path), entry.path) {
+        counted = counted + other.bytes
+      }
+    }
+    result = Recount { ..result, directories: result.directories + 1 }
+    if counted != entry.bytes && result.wrong_path == "" {
+      result = Recount { ..result, wrong_path: entry.path, carried: entry.bytes, counted: counted }
+    }
+  }
+  return result
+}

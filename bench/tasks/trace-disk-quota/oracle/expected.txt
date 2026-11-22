@@ -1,0 +1,1614 @@
+11: refused no_parent
+12: du /proj/doc/ab 0
+13: refused bad_command
+15: refused no_parent
+16: refused no_parent
+18: du /proj/doc/ab 0
+22: refused quota_exceeded
+23: refused no_parent
+25: verify ok 9 6 11877
+28: refused quota_exceeded
+34: refused not_found
+35: verify ok 8 5 10315
+37: verify ok 8 4 6905
+43: du /proj/img/srcs 2735
+44: du /proj/doc 0
+45: refused bad_command
+47: du /home/a/log 0
+51: refused no_parent
+53: refused quota_exceeded
+54: du /home 6030
+56: refused quota_exceeded
+58: refused bad_command
+59: refused into_itself
+60: refused into_itself
+61: refused quota_exceeded
+63: refused quota_exceeded
+67: refused quota_exceeded
+71: verify ok 12 15 15390
+74: refused bad_command
+81: refused not_found
+82: refused no_parent
+83: refused quota_exceeded
+85: refused is_directory
+87: refused quota_exceeded
+88: refused no_parent
+89: refused quota_exceeded
+90: refused bad_command
+92: refused into_itself
+94: du / 22120
+97: refused quota_exceeded
+99: refused is_directory
+102: refused into_itself
+103: refused quota_exceeded
+104: refused not_found
+105: refused quota_exceeded
+106: refused quota_exceeded
+107: refused quota_exceeded
+108: refused quota_exceeded
+109: refused quota_exceeded
+110: refused bad_command
+114: du /proj/raw 0
+118: du /proj/img/srcs/ab/xy 380
+119: refused exists
+126: refused not_found
+127: refused bad_command
+129: du /proj/img/srcs/ab/f1 3152
+130: du /proj/f1 1198
+131: du /f1 849
+133: refused quota_exceeded
+134: refused bad_command
+136: refused no_parent
+137: refused not_found
+139: verify ok 20 22 26299
+140: du /proj/img/srcs/ab 4992
+141: refused is_directory
+143: refused quota_exceeded
+145: refused quota_exceeded
+147: verify ok 20 24 30243
+150: verify ok 20 25 30243
+153: refused not_found
+155: refused no_parent
+157: refused quota_exceeded
+161: refused quota_exceeded
+162: verify ok 22 29 33869
+164: du /ab 1419
+165: du /proj/doc/imgs 0
+166: refused is_directory
+168: du /imgs/logs 0
+171: du /proj/img/v1 0
+173: refused not_found
+179: refused quota_exceeded
+180: refused is_directory
+185: refused quota_exceeded
+186: refused bad_command
+189: refused quota_exceeded
+190: refused not_found
+191: refused not_found
+192: du /proj/img/logs/x 4047
+194: refused exists
+196: refused quota_exceeded
+199: refused quota_exceeded
+209: verify ok 14 17 23762
+210: du /proj/doc/raw.gz2 54
+214: verify ok 14 18 31874
+215: refused exists
+216: du /proj/doc/imgs 0
+217: refused no_parent
+222: refused exists
+233: refused not_found
+236: du /imgs/logs/a.txt.bak 0
+242: refused into_itself
+244: refused quota_exceeded
+253: refused not_found
+259: du /docs 0
+262: refused exists
+265: du /ab/data.old 3869
+276: du /imgs/a.txt.bak 1807
+281: refused quota_exceeded
+285: refused not_found
+286: refused exists
+287: du /notes 2285
+289: verify ok 19 38 75187
+293: refused no_parent
+296: refused not_directory
+301: refused quota_exceeded
+303: du /ab/docs/b 4325
+304: refused not_found
+307: refused quota_exceeded
+309: du /ab/docs/v2/b 0
+313: verify ok 21 40 71838
+314: refused bad_command
+315: refused is_directory
+317: du /proj/doc/img2 0
+318: refused bad_command
+319: du /ab/docs/v2/v1 0
+321: du / 66099
+324: verify ok 21 38 66099
+325: du /proj/v1 4162
+332: du /proj/f10 0
+335: du /proj/v1/a.txt.bak 0
+339: refused exists
+342: refused bad_command
+345: du /imgs 1807
+348: refused bad_command
+351: refused is_directory
+355: du /ab/docs/v22/v1/x 2500
+356: refused exists
+359: du /docs 9784
+374: verify ok 34 48 100077
+376: du /ab/docs/v22/img2 2169
+377: du /proj/doc/img2/b 4557
+378: refused not_found
+382: refused quota_exceeded
+384: refused quota_exceeded
+385: du /ab/docs/logs/v2 6907
+386: refused quota_exceeded
+388: verify ok 33 48 101057
+389: refused quota_exceeded
+390: refused quota_exceeded
+391: du /ab/docs/logs/v10/notes 3867
+392: refused no_parent
+397: verify ok 32 46 96784
+399: refused bad_command
+400: refused is_directory
+401: refused not_found
+403: refused no_parent
+409: refused quota_exceeded
+411: refused quota_exceeded
+413: refused exists
+415: refused quota_exceeded
+417: verify ok 34 49 101921
+423: verify ok 35 51 103105
+425: refused quota_exceeded
+428: refused bad_command
+430: verify ok 37 53 107795
+431: du /imgs/abc 0
+432: refused exists
+433: refused not_found
+435: refused quota_exceeded
+436: refused quota_exceeded
+438: refused quota_exceeded
+439: refused into_itself
+441: refused quota_exceeded
+443: verify ok 39 53 108637
+444: refused bad_command
+445: du /ab/raw.gz 37
+446: refused is_directory
+449: refused is_directory
+450: refused quota_exceeded
+462: du /docs/v1/raw 2006
+465: refused bad_command
+467: refused not_found
+468: refused is_directory
+470: refused exists
+474: refused exists
+475: refused quota_exceeded
+479: refused into_itself
+480: refused quota_exceeded
+484: refused bad_command
+485: du /ab/docs/v10/ab 2163
+489: refused exists
+491: du /docs/v1/notes.md 2357
+497: du /ab/docs/notes 157
+498: refused quota_exceeded
+501: refused not_found
+503: verify ok 34 40 70318
+510: refused is_directory
+514: refused quota_exceeded
+515: refused no_parent
+516: refused into_itself
+517: refused quota_exceeded
+518: refused exists
+519: refused not_found
+520: refused no_parent
+528: refused exists
+529: refused is_directory
+532: refused quota_exceeded
+533: refused quota_exceeded
+535: refused quota_exceeded
+538: refused quota_exceeded
+539: refused exists
+541: refused quota_exceeded
+546: du /ab/docs/v22/srcs 11960
+547: verify ok 44 45 79320
+549: refused not_found
+553: refused exists
+554: refused is_directory
+559: du /ab/docs/v22/srcs 11960
+560: refused not_found
+561: du /ab/docs/v10/f10 1151
+565: du /ab/docs/logs/notes.md 4061
+567: verify ok 46 48 90198
+568: refused quota_exceeded
+571: refused quota_exceeded
+572: refused quota_exceeded
+574: refused not_found
+575: refused quota_exceeded
+577: refused is_directory
+580: du /docs/tmp/v2 0
+581: refused is_directory
+582: refused quota_exceeded
+584: refused no_parent
+585: verify ok 47 47 89736
+586: verify ok 47 47 89736
+588: refused quota_exceeded
+590: refused exists
+591: refused not_directory
+594: refused bad_command
+595: refused quota_exceeded
+596: refused quota_exceeded
+600: refused quota_exceeded
+601: refused quota_exceeded
+602: du /ab/docs/v22/srcs/a.txt 3580
+604: refused exists
+605: verify ok 51 47 91978
+607: refused quota_exceeded
+611: refused bad_path
+612: refused quota_exceeded
+613: du /img/a.txt 4724
+616: refused bad_command
+617: refused bad_command
+618: verify ok 53 51 101403
+619: refused quota_exceeded
+621: du /proj/doc 2357
+622: refused not_found
+624: refused not_found
+625: refused quota_exceeded
+626: refused quota_exceeded
+627: refused exists
+628: refused quota_exceeded
+633: refused quota_exceeded
+634: refused quota_exceeded
+635: refused quota_exceeded
+639: refused no_parent
+640: refused not_found
+641: verify ok 56 52 105073
+642: refused exists
+644: refused quota_exceeded
+645: du /proj/doc/srcs 2357
+647: refused quota_exceeded
+651: refused bad_command
+652: refused exists
+653: refused quota_exceeded
+656: refused bad_command
+657: refused exists
+663: refused quota_exceeded
+664: refused bad_path
+668: refused quota_exceeded
+671: verify ok 59 59 119639
+672: refused quota_exceeded
+673: verify ok 59 59 119639
+674: du /img/a.txt 4724
+675: refused not_found
+678: refused no_parent
+679: verify ok 60 58 117256
+681: du /imgs/a.txt.bak 1807
+682: du /imgs/abc/srcs/tmp 2104
+684: refused into_itself
+685: refused quota_exceeded
+687: refused quota_exceeded
+689: du /img/a.txt 4724
+691: refused not_found
+693: refused not_found
+694: refused quota_exceeded
+696: refused no_parent
+697: refused exists
+701: refused quota_exceeded
+703: du /ab/docs/log/imgs/ab/imgs 0
+704: verify ok 64 59 115871
+706: du /raw.gz 1587
+707: verify ok 64 60 118206
+709: du /ab/docs/v22/b 0
+712: refused bad_command
+714: refused is_directory
+718: refused quota_exceeded
+720: refused into_itself
+721: refused is_directory
+722: refused exists
+727: refused exists
+728: refused quota_exceeded
+729: refused quota_exceeded
+730: refused quota_exceeded
+731: refused quota_exceeded
+732: refused quota_exceeded
+733: refused not_found
+735: refused is_directory
+736: refused quota_exceeded
+739: refused quota_exceeded
+740: refused quota_exceeded
+747: refused quota_exceeded
+750: refused quota_exceeded
+752: refused not_found
+755: refused not_found
+756: refused quota_exceeded
+757: verify ok 71 65 131034
+758: refused quota_exceeded
+760: refused exists
+761: verify ok 71 66 133511
+762: verify ok 71 66 133511
+764: du /imgs/abc/abc 0
+765: refused quota_exceeded
+766: refused exists
+767: refused bad_command
+769: refused quota_exceeded
+771: refused quota_exceeded
+773: refused quota_exceeded
+775: du /ab/docs/v22/b 0
+776: refused no_parent
+777: refused quota_exceeded
+778: refused no_parent
+779: refused quota_exceeded
+781: refused is_directory
+783: refused not_found
+784: du /proj/doc 10048
+785: refused bad_command
+786: du /ab/img/logs/x 2500
+788: refused quota_exceeded
+792: refused quota_exceeded
+796: refused not_found
+799: refused exists
+800: refused quota_exceeded
+803: refused no_parent
+804: refused bad_path
+806: refused not_found
+808: refused quota_exceeded
+810: refused quota_exceeded
+811: refused quota_exceeded
+812: refused is_directory
+816: refused quota_exceeded
+819: refused quota_exceeded
+821: du /proj/v1/img2/src 0
+822: refused quota_exceeded
+824: refused bad_command
+826: du /proj/v1/a/img 0
+832: refused not_found
+837: refused quota_exceeded
+838: refused quota_exceeded
+846: refused quota_exceeded
+849: refused quota_exceeded
+850: refused quota_exceeded
+851: refused quota_exceeded
+853: refused not_found
+854: refused bad_command
+859: du /ab2/docs/v22/srcs/b 4720
+860: refused quota_exceeded
+862: du /imgs/v10/docs 0
+864: refused quota_exceeded
+865: refused quota_exceeded
+866: refused exists
+869: refused not_found
+874: du /proj/a/raw.gz 1469
+875: refused quota_exceeded
+876: refused bad_command
+877: du /proj/doc/doc 2465
+884: refused not_found
+885: du /tmp/notes.md 817
+888: verify ok 90 80 149482
+890: du /ab2/docs/log 0
+892: refused not_found
+894: refused exists
+895: du /ab2/docs/logs/data 0
+899: verify ok 89 79 146492
+901: du /proj/docs 0
+902: refused not_found
+903: refused exists
+904: du /imgs/abc/docs 113
+905: refused not_found
+908: refused quota_exceeded
+915: du /docs/tmp/img/data.old/ab/logs/xy 0
+917: refused into_itself
+918: refused quota_exceeded
+920: refused bad_command
+924: du /imgs/f1 1909
+926: refused quota_exceeded
+928: refused no_parent
+930: refused exists
+933: refused quota_exceeded
+938: refused no_parent
+939: refused exists
+940: refused not_found
+941: refused quota_exceeded
+945: refused quota_exceeded
+946: refused not_found
+947: refused quota_exceeded
+949: refused not_directory
+950: du /proj/doc/doc/srcs/f1 819
+952: refused bad_command
+954: refused not_found
+955: refused is_directory
+957: refused no_parent
+960: refused quota_exceeded
+962: refused quota_exceeded
+966: refused quota_exceeded
+967: du /proj/docs/tmp-1/tmp-1 570
+968: du /proj/docs/log 0
+971: refused quota_exceeded
+973: refused quota_exceeded
+976: refused no_parent
+978: du /proj/v1/img2/src 0
+979: du /docs/tmp/v2/src 4680
+980: du /docs/notes.md 3355
+981: du /proj/v1/img2/src 0
+985: refused exists
+987: du /imgs/v10/docs 0
+988: refused quota_exceeded
+993: verify ok 66 50 89033
+995: refused quota_exceeded
+996: du /tmp-1 7189
+997: refused quota_exceeded
+1001: du /tmp-1/tmp 2827
+1002: du /proj/v1/img2/src 0
+1003: refused quota_exceeded
+1004: refused quota_exceeded
+1008: refused bad_command
+1011: refused quota_exceeded
+1012: du /docs/tmp/b2 1244
+1015: refused quota_exceeded
+1018: refused quota_exceeded
+1019: refused exists
+1021: refused exists
+1022: du /proj/v1/img2/data/raw.gz 401
+1023: refused quota_exceeded
+1028: verify ok 67 57 103592
+1029: verify ok 67 57 103592
+1032: du /docs/tmp/v2 17533
+1033: refused quota_exceeded
+1036: du /proj/logs 0
+1037: refused quota_exceeded
+1038: refused quota_exceeded
+1041: refused quota_exceeded
+1042: verify ok 67 49 86270
+1044: refused not_directory
+1045: refused quota_exceeded
+1046: du /img/doc/abc/data.old/f10 2796
+1049: refused into_itself
+1050: refused quota_exceeded
+1055: refused bad_command
+1061: du /img/imgs/srcs/f1 472
+1064: refused is_directory
+1067: refused exists
+1068: refused quota_exceeded
+1069: refused quota_exceeded
+1070: refused exists
+1073: refused quota_exceeded
+1074: refused not_found
+1079: refused into_itself
+1081: refused quota_exceeded
+1082: refused not_found
+1083: refused quota_exceeded
+1085: refused bad_command
+1086: refused bad_command
+1088: refused not_found
+1091: du /imgs/v2 0
+1093: refused quota_exceeded
+1096: refused not_found
+1099: refused quota_exceeded
+1100: refused quota_exceeded
+1103: refused not_found
+1106: refused not_found
+1107: refused bad_command
+1108: refused quota_exceeded
+1110: refused is_directory
+1111: du /imgs/abc/tmp2/ab 0
+1112: refused quota_exceeded
+1115: du /docs/notes.md 3355
+1118: du /img/imgs/data 0
+1120: du /img/imgs/srcs 11116
+1121: du /imgs/abc/src/data 0
+1122: refused quota_exceeded
+1124: refused quota_exceeded
+1126: refused quota_exceeded
+1129: refused exists
+1130: refused bad_path
+1131: refused quota_exceeded
+1132: refused not_found
+1134: refused quota_exceeded
+1136: du /docs/tmp/img/ab/b2 0
+1138: refused into_itself
+1139: du /img/doc/raw 2857
+1141: du /img/imgs/srcs 11116
+1143: refused quota_exceeded
+1149: refused bad_command
+1152: refused not_found
+1157: refused quota_exceeded
+1158: refused quota_exceeded
+1164: verify ok 50 56 109513
+1166: refused no_parent
+1169: refused bad_command
+1170: refused not_found
+1171: refused is_directory
+1173: refused exists
+1174: verify ok 51 58 111593
+1178: refused quota_exceeded
+1181: refused not_found
+1183: du /docs 25752
+1187: du /proj/doc 13382
+1189: refused is_directory
+1190: refused no_parent
+1194: refused quota_exceeded
+1195: refused quota_exceeded
+1196: refused is_directory
+1198: du /imgs/a.txt 458
+1199: verify ok 54 55 98783
+1200: refused bad_path
+1202: refused exists
+1205: refused not_found
+1210: refused is_directory
+1212: du /v1 1610
+1214: refused exists
+1215: refused exists
+1216: refused quota_exceeded
+1218: refused bad_command
+1219: refused not_found
+1220: refused not_found
+1222: refused not_found
+1223: refused exists
+1237: refused bad_command
+1239: du /v1 3995
+1240: refused quota_exceeded
+1241: refused exists
+1246: refused quota_exceeded
+1247: refused exists
+1250: refused quota_exceeded
+1252: du /proj/a/data.old/srcs 845
+1261: verify ok 60 70 127438
+1263: refused exists
+1264: refused quota_exceeded
+1269: du /img/imgs/data 5422
+1271: refused quota_exceeded
+1273: refused is_directory
+1274: refused quota_exceeded
+1276: refused quota_exceeded
+1278: refused quota_exceeded
+1279: verify ok 61 74 135448
+1280: refused bad_command
+1282: refused exists
+1284: refused exists
+1286: refused quota_exceeded
+1287: refused not_found
+1289: refused quota_exceeded
+1290: du /img/imgs/data/b2 25
+1292: du /docs/tmp/img/data.old/logs/doc 0
+1293: refused quota_exceeded
+1294: du /img/imgs/data/a.txt.bak 2367
+1295: du /docs/tmp/tmp-1 0
+1296: refused bad_command
+1297: du /docs/tmp/img/a.txt.bak 258
+1298: refused is_directory
+1300: verify ok 60 71 126740
+1301: refused not_found
+1302: refused bad_command
+1303: refused exists
+1304: refused quota_exceeded
+1308: du /imgs/b 0
+1312: refused quota_exceeded
+1314: refused is_directory
+1315: refused is_directory
+1317: refused exists
+1319: refused quota_exceeded
+1320: verify ok 61 72 126632
+1323: refused quota_exceeded
+1324: du /proj/doc/doc/srcs/f1 819
+1326: refused exists
+1329: refused bad_command
+1337: refused quota_exceeded
+1339: refused bad_command
+1343: refused quota_exceeded
+1345: refused quota_exceeded
+1348: refused quota_exceeded
+1349: verify ok 60 71 118496
+1350: du /a.txt.bak 0
+1356: refused no_parent
+1357: refused quota_exceeded
+1360: refused is_directory
+1362: refused quota_exceeded
+1363: refused quota_exceeded
+1364: refused exists
+1366: refused is_directory
+1371: verify ok 51 59 109943
+1380: refused quota_exceeded
+1381: refused quota_exceeded
+1383: refused bad_command
+1386: du /tmp-1/img/xy 4591
+1388: du /proj/a/xy 0
+1391: du /proj/doc/doc/srcs 0
+1393: refused bad_command
+1394: refused bad_path
+1397: refused quota_exceeded
+1398: du /img/imgs/b 4123
+1402: du /tmp-1/tmp/ab/a 3531
+1403: refused is_directory
+1404: refused no_parent
+1406: verify ok 50 56 117691
+1407: du /img/imgs/data/b2 25
+1408: refused bad_command
+1410: refused quota_exceeded
+1413: refused not_found
+1414: verify ok 51 58 122522
+1416: refused exists
+1418: du /proj/a/data.old2/srcs 374
+1421: refused no_parent
+1427: verify ok 54 60 126500
+1429: refused is_directory
+1435: refused quota_exceeded
+1438: refused quota_exceeded
+1441: refused quota_exceeded
+1443: refused quota_exceeded
+1444: refused bad_command
+1445: refused bad_path
+1446: refused exists
+1451: refused quota_exceeded
+1454: du /raw.gz2 1587
+1455: du /proj/a/data.old2/srcs/raw 374
+1457: refused no_parent
+1459: refused quota_exceeded
+1460: refused bad_path
+1461: refused is_directory
+1463: refused quota_exceeded
+1465: refused no_parent
+1466: refused no_parent
+1467: refused not_found
+1468: du /docs/imgs/f10 1464
+1471: du /proj/a/docs/abc 0
+1475: refused not_found
+1477: refused quota_exceeded
+1479: du /tmp-1/data.old 3878
+1480: refused not_directory
+1482: refused quota_exceeded
+1483: refused quota_exceeded
+1484: refused quota_exceeded
+1486: verify ok 58 71 136993
+1490: refused no_parent
+1491: refused is_directory
+1492: verify ok 58 73 137396
+1495: refused quota_exceeded
+1497: refused exists
+1498: refused quota_exceeded
+1503: refused quota_exceeded
+1505: refused quota_exceeded
+1506: refused not_directory
+1507: refused not_found
+1511: refused quota_exceeded
+1512: refused not_found
+1514: verify ok 62 75 133655
+1516: refused no_parent
+1518: du /tmp-1/tmp/x 715
+1520: du /tmp-1/tmp/srcs/v1 4246
+1521: verify ok 60 73 127321
+1522: refused not_found
+1524: du /a.txt.bak 0
+1528: refused quota_exceeded
+1534: refused exists
+1535: du /img/doc 10113
+1537: refused bad_path
+1538: du /imgs/f1 1909
+1540: refused quota_exceeded
+1542: du /tmp-1/data.old/abc/b 3505
+1543: refused exists
+1546: du /imgs 2367
+1547: du /proj/doc/doc/log 0
+1549: refused not_found
+1553: verify ok 64 69 124646
+1555: du /img/abc/x 4595
+1556: verify ok 64 69 124646
+1557: du /imgs/b 0
+1558: refused bad_path
+1559: verify ok 64 69 124646
+1564: refused not_found
+1567: du /img/doc/abc/img2 0
+1569: refused quota_exceeded
+1572: du /tmp-1/data.old/abc/b 3505
+1576: verify ok 67 73 125536
+1577: verify ok 67 73 125536
+1578: refused quota_exceeded
+1579: refused not_directory
+1581: verify ok 67 73 125536
+1582: refused quota_exceeded
+1584: refused quota_exceeded
+1585: refused bad_command
+1589: refused quota_exceeded
+1590: refused into_itself
+1594: refused not_found
+1598: refused not_found
+1600: refused quota_exceeded
+1604: refused quota_exceeded
+1607: refused exists
+1613: refused bad_command
+1615: refused is_directory
+1618: refused exists
+1620: du /img/abc/x 4595
+1622: refused quota_exceeded
+1623: refused quota_exceeded
+1625: du /doc/data/imgs/imgs/doc 0
+1629: refused exists
+1631: refused is_directory
+1632: refused exists
+1633: verify ok 77 79 135765
+1634: refused not_found
+1635: du /a.txt.bak 2840
+1637: du /tmp-1/tmp2 14879
+1642: refused quota_exceeded
+1643: refused quota_exceeded
+1649: refused no_parent
+1651: du /tmp-1/tmp-12/x 3624
+1653: refused quota_exceeded
+1656: du /proj/a/docs 122
+1657: du /img/doc/abc/img2/f1 0
+1658: verify ok 79 80 141274
+1662: du /img/imgs/imgs/src 0
+1664: du /img/imgs/logs 3664
+1665: du /proj/a/src 618
+1667: verify ok 80 80 143179
+1668: refused exists
+1669: du /doc/data/imgs/imgs/doc 0
+1671: refused exists
+1672: du /proj/a/src 618
+1676: refused quota_exceeded
+1680: refused bad_command
+1690: refused quota_exceeded
+1691: du /tmp-1/tmp2/x 715
+1696: du /img/imgs/logs/b 1541
+1698: refused quota_exceeded
+1700: refused bad_command
+1701: refused quota_exceeded
+1708: du /img/doc/abc/tmp-1/doc/xy 210
+1710: du /img/a/tmp-1/abc/ab/b 2126
+1718: refused quota_exceeded
+1722: refused not_found
+1728: refused bad_command
+1729: refused exists
+1730: du /img/imgs/imgs/src 0
+1733: du /img/a/tmp-1 18459
+1736: refused quota_exceeded
+1738: refused not_found
+1739: refused is_directory
+1740: refused quota_exceeded
+1741: refused not_found
+1742: refused quota_exceeded
+1744: refused quota_exceeded
+1745: du /img/imgs/data/b 1283
+1747: refused bad_path
+1751: refused quota_exceeded
+1753: du /proj/a/v10/img2 0
+1754: refused quota_exceeded
+1756: refused quota_exceeded
+1759: refused quota_exceeded
+1762: refused quota_exceeded
+1764: refused not_found
+1766: refused quota_exceeded
+1768: refused quota_exceeded
+1771: refused no_parent
+1773: verify ok 92 92 151502
+1775: du /tmp-1/tmp2/ab 6955
+1776: du /tmp-1/tmp2/ab/ab/data.old 486
+1778: refused quota_exceeded
+1779: refused quota_exceeded
+1780: du /docs/v10/f10 3347
+1783: du /tmp-1/b 2035
+1784: refused quota_exceeded
+1785: refused quota_exceeded
+1787: refused is_directory
+1791: du /img/doc/a/data.old/src/a.txt.bak 3453
+1794: refused no_parent
+1795: du /docs 16384
+1796: du /img/imgs/logs/b 1541
+1798: refused quota_exceeded
+1800: refused exists
+1802: du /img/imgs/img2/xy 0
+1803: verify ok 94 96 158073
+1805: refused not_found
+1808: du /doc/log 0
+1809: refused quota_exceeded
+1810: refused not_found
+1811: refused quota_exceeded
+1812: refused bad_path
+1815: du /tmp-1/data.old/notes.md 216
+1817: du /tmp-1/tmp2/ab/ab 486
+1819: refused quota_exceeded
+1825: refused quota_exceeded
+1826: refused not_found
+1828: du /doc/data/imgs/imgs/doc/raw.gz 1038
+1833: refused quota_exceeded
+1835: du /img/notes2 2315
+1836: refused no_parent
+1839: refused exists
+1841: refused quota_exceeded
+1843: verify ok 97 102 161088
+1850: refused quota_exceeded
+1851: du /tmp-1/log/notes 1377
+1852: refused quota_exceeded
+1853: refused exists
+1854: refused bad_path
+1855: verify ok 100 104 163743
+1857: refused quota_exceeded
+1862: refused quota_exceeded
+1863: du /tmp-1/tmp2/ab/ab/data.old/b 486
+1864: refused not_found
+1866: refused quota_exceeded
+1867: refused exists
+1869: verify ok 103 106 170257
+1873: refused quota_exceeded
+1875: refused quota_exceeded
+1876: refused quota_exceeded
+1878: du /img/doc/abc/tmp-1/doc 266
+1879: du /docs/doc/notes 3600
+1882: du /docs/v10/notes.md 1589
+1886: refused bad_path
+1887: refused exists
+1893: verify ok 105 114 193213
+1894: refused quota_exceeded
+1897: refused quota_exceeded
+1903: refused quota_exceeded
+1908: refused bad_command
+1910: refused exists
+1913: refused bad_command
+1914: refused quota_exceeded
+1915: refused into_itself
+1922: refused no_parent
+1925: verify ok 109 120 203820
+1926: du /doc 7231
+1927: refused no_parent
+1928: refused is_directory
+1931: refused exists
+1938: refused quota_exceeded
+1940: refused quota_exceeded
+1943: refused bad_command
+1945: refused quota_exceeded
+1949: refused quota_exceeded
+1953: du /doc/log 0
+1954: refused not_found
+1955: du /proj/a/data.old2/log 0
+1957: du /docs/v10/b 3137
+1958: refused quota_exceeded
+1959: refused quota_exceeded
+1960: refused quota_exceeded
+1961: refused quota_exceeded
+1963: refused quota_exceeded
+1965: du /doc/data/imgs/imgs 1947
+1966: du /img/doc/a/data.old 8583
+1969: refused bad_command
+1970: du /tmp-1/notes.md 1741
+1973: du /tmp-1/a/imgs 0
+1974: du /img/imgs/logs/v10 851
+1976: refused no_parent
+1981: refused is_directory
+1982: refused bad_command
+1983: refused quota_exceeded
+1986: refused quota_exceeded
+1987: refused quota_exceeded
+1989: refused is_directory
+1990: du /img/a/tmp-1/a 0
+1991: du /docs/raw 25
+1992: du /img/doc/a 9877
+1993: du /tmp-1/a/imgs 0
+1998: refused quota_exceeded
+2000: refused not_found
+2001: refused no_parent
+2002: du /tmp-1/log/a/a/xy 140
+2003: refused quota_exceeded
+2004: refused quota_exceeded
+2005: verify ok 106 126 213560
+2006: refused quota_exceeded
+2007: refused quota_exceeded
+2009: refused quota_exceeded
+2010: refused no_parent
+2014: refused no_parent
+2018: refused not_found
+2020: refused quota_exceeded
+2021: du /img/a/tmp-1/abc/ab/doc/log 0
+2022: refused no_parent
+2023: refused not_found
+2025: du /img/a/tmp-1/abc/ab/srcs 9702
+2026: du /proj/a/v10/tmp 0
+2027: refused bad_command
+2028: refused bad_command
+2031: verify ok 112 127 215585
+2037: refused quota_exceeded
+2040: refused not_found
+2041: refused quota_exceeded
+2043: refused quota_exceeded
+2044: refused quota_exceeded
+2045: refused bad_command
+2047: du /proj/a/src/a.txt.bak 0
+2050: refused quota_exceeded
+2051: refused quota_exceeded
+2054: refused no_parent
+2055: verify ok 114 128 213416
+2056: du /docs/v10/data.old/x 1375
+2057: refused not_found
+2058: refused bad_path
+2059: refused exists
+2060: verify ok 114 128 213416
+2061: refused no_parent
+2062: refused quota_exceeded
+2064: refused quota_exceeded
+2065: refused not_found
+2066: du /tmp-1/xy 4104
+2072: refused exists
+2073: refused not_found
+2077: verify ok 117 127 207954
+2084: refused not_found
+2085: refused is_directory
+2090: du /proj/a/data.old2/b 389
+2094: refused quota_exceeded
+2095: refused exists
+2097: du /proj/a/raw.gz 3958
+2100: refused bad_command
+2101: verify ok 117 131 224676
+2102: du /tmp-1/tmp2/notes.md 2286
+2106: refused quota_exceeded
+2108: refused bad_command
+2110: refused quota_exceeded
+2111: refused quota_exceeded
+2112: refused quota_exceeded
+2114: du /doc/abc/src 0
+2122: refused exists
+2123: refused not_found
+2125: refused exists
+2129: refused not_directory
+2130: refused quota_exceeded
+2131: refused exists
+2132: refused quota_exceeded
+2133: refused bad_path
+2134: du /doc/abc/img2/raw.gz 0
+2135: du /tmp-1/tmp2/ab/ab/a.txt.bak 2490
+2139: refused not_found
+2142: refused no_parent
+2144: refused quota_exceeded
+2152: refused no_parent
+2153: refused bad_command
+2155: refused into_itself
+2157: du /tmp-1/tmp2/ab/ab/a.txt.bak 2490
+2167: refused quota_exceeded
+2168: refused no_parent
+2170: refused exists
+2172: du /proj/a/data 0
+2175: refused bad_path
+2179: refused quota_exceeded
+2181: refused quota_exceeded
+2183: du /docs/raw 25
+2184: refused no_parent
+2186: refused quota_exceeded
+2187: verify ok 86 92 150303
+2188: refused quota_exceeded
+2189: refused no_parent
+2191: refused not_found
+2192: du /tmp-1/tmp2/ab/src 468
+2193: refused quota_exceeded
+2195: du /tmp-1/tmp2/ab 27986
+2196: du /tmp-1/tmp2/ab/docs2/f1 400
+2200: du /tmp-1/log/data.old/img/img2 0
+2201: du /tmp-1/img 8959
+2203: refused quota_exceeded
+2205: refused quota_exceeded
+2206: refused quota_exceeded
+2208: refused exists
+2209: du /proj/a/src/data.old 0
+2212: du /docs/xy 4610
+2214: refused quota_exceeded
+2216: refused quota_exceeded
+2219: du /proj/log 0
+2225: du /proj/a/xy 0
+2226: refused bad_command
+2230: verify ok 94 91 144845
+2231: refused is_directory
+2233: refused quota_exceeded
+2237: refused quota_exceeded
+2238: du /tmp-1/a 0
+2239: refused not_found
+2240: verify ok 95 91 148423
+2241: refused into_itself
+2243: refused not_found
+2244: refused quota_exceeded
+2245: verify ok 96 91 148423
+2248: du /tmp-1/img/v1/img 0
+2249: refused bad_command
+2252: refused exists
+2254: du /tmp-1/log/a 0
+2255: du /tmp-1/tmp2/ab/a.txt.bak 4206
+2257: refused exists
+2260: refused quota_exceeded
+2263: refused quota_exceeded
+2264: du /doc/abc/img/notes 898
+2267: du /imgs/src/img2 0
+2270: refused not_found
+2271: du /v10 0
+2274: du /tmp-1/img/v10/f1 4288
+2276: refused bad_command
+2279: refused quota_exceeded
+2281: refused is_directory
+2286: verify ok 100 96 158399
+2287: refused quota_exceeded
+2293: refused is_directory
+2294: refused bad_path
+2300: refused bad_command
+2301: refused quota_exceeded
+2303: refused not_found
+2304: refused quota_exceeded
+2305: du /logs 0
+2316: verify ok 105 101 168138
+2321: du /tmp-1/tmp2/doc/imgs 3050
+2322: refused quota_exceeded
+2323: refused quota_exceeded
+2329: refused not_found
+2330: refused quota_exceeded
+2331: refused quota_exceeded
+2333: refused exists
+2334: verify ok 109 102 168138
+2335: refused quota_exceeded
+2339: refused quota_exceeded
+2345: verify ok 111 105 173438
+2348: refused not_found
+2349: verify ok 111 104 170222
+2353: refused quota_exceeded
+2355: verify ok 113 106 173077
+2356: du /tmp-1/tmp-12/tmp-1/raw.gz 731
+2358: refused bad_command
+2360: refused quota_exceeded
+2364: du /tmp-1/tmp2/ab/v2/b2 1081
+2367: refused quota_exceeded
+2370: refused exists
+2373: refused quota_exceeded
+2374: refused no_parent
+2376: du /tmp-1/log/a 829
+2379: refused quota_exceeded
+2382: du /tmp-1/tmp2/srcs/log/f1 1197
+2383: du /imgs/src/img2 0
+2384: refused bad_command
+2387: refused is_directory
+2388: du /doc/abc/img/notes 898
+2389: du /tmp-1/tmp2/doc/srcs 0
+2391: refused quota_exceeded
+2392: refused quota_exceeded
+2394: refused quota_exceeded
+2397: du /tmp-1/tmp2/ab/v2/notes 2482
+2400: refused quota_exceeded
+2403: verify ok 116 113 184586
+2405: refused no_parent
+2407: du /tmp-1/tmp2/ab/ab/a.txt.bak 2490
+2408: refused quota_exceeded
+2409: refused exists
+2411: refused quota_exceeded
+2412: du /doc/abc/logs/img2 0
+2414: du /proj/tmp/img 5584
+2418: du /tmp-1/tmp2/doc/imgs/raw 522
+2419: refused quota_exceeded
+2420: du /tmp-1/log/src 2855
+2421: du /tmp-1/img/b 573
+2424: refused quota_exceeded
+2425: refused quota_exceeded
+2429: verify ok 114 112 182322
+2430: refused bad_path
+2431: du /proj/tmp/img/a.txt 4351
+2434: refused quota_exceeded
+2436: refused quota_exceeded
+2437: du /doc/abc/v10 1009
+2440: refused quota_exceeded
+2442: refused no_parent
+2445: refused not_found
+2446: refused quota_exceeded
+2448: refused bad_command
+2451: refused quota_exceeded
+2453: refused quota_exceeded
+2454: refused exists
+2455: refused not_found
+2457: refused exists
+2461: refused bad_path
+2462: verify ok 63 55 67765
+2464: refused quota_exceeded
+2467: refused quota_exceeded
+2469: refused exists
+2470: refused no_parent
+2471: refused exists
+2472: refused exists
+2473: refused is_directory
+2474: verify ok 64 56 67853
+2476: refused exists
+2479: refused quota_exceeded
+2480: refused exists
+2483: refused quota_exceeded
+2484: refused no_parent
+2486: du /v10 9009
+2487: refused quota_exceeded
+2490: verify ok 65 63 73333
+2492: refused quota_exceeded
+2496: refused quota_exceeded
+2497: refused quota_exceeded
+2500: du /logs/f10 2963
+2502: refused exists
+2503: refused quota_exceeded
+2504: du /proj/a/srcs/v10/b 249
+2507: refused quota_exceeded
+2512: refused exists
+2513: refused bad_path
+2516: refused quota_exceeded
+2519: refused bad_command
+2521: refused not_found
+2525: refused quota_exceeded
+2528: refused quota_exceeded
+2529: refused is_directory
+2530: refused quota_exceeded
+2536: verify ok 65 66 78873
+2538: refused not_found
+2539: refused quota_exceeded
+2543: du /doc/abc/img2/raw.gz2 0
+2546: refused not_found
+2550: verify ok 65 69 80122
+2556: du /proj/a/data.old2/log 0
+2557: refused quota_exceeded
+2559: refused quota_exceeded
+2561: refused quota_exceeded
+2563: verify ok 64 65 75907
+2564: refused quota_exceeded
+2565: refused bad_command
+2566: verify ok 64 65 75907
+2568: du /proj/log/notes 0
+2569: refused not_found
+2570: refused bad_command
+2572: du /proj/a.txt 118
+2575: du /v10/logs/notes.md 2872
+2578: verify ok 64 66 76316
+2579: du /imgs/a.txt.bak 0
+2584: refused quota_exceeded
+2586: refused quota_exceeded
+2587: du /proj/a/data.old2/a.txt.bak 452
+2588: refused not_directory
+2590: refused quota_exceeded
+2593: refused quota_exceeded
+2595: refused quota_exceeded
+2596: refused bad_command
+2597: du /docs/a.txt 1036
+2598: refused quota_exceeded
+2600: du /proj/a/v2 0
+2602: refused quota_exceeded
+2603: du /proj/tmp/img 2128
+2607: verify ok 68 67 82796
+2609: du /v10/docs/img2/img2 0
+2613: refused bad_path
+2614: du /proj/tmp/img/notes.md 1113
+2616: du /proj/raw.gz 894
+2617: refused exists
+2618: du /proj/a/data.old2/data/notes 76
+2619: refused quota_exceeded
+2621: verify ok 68 67 76647
+2624: refused exists
+2625: verify ok 68 67 76647
+2627: refused quota_exceeded
+2630: refused quota_exceeded
+2631: verify ok 70 67 76647
+2633: refused quota_exceeded
+2635: refused exists
+2637: du /imgs/src/img/f10 9
+2640: refused quota_exceeded
+2642: refused bad_command
+2645: verify ok 72 67 76822
+2646: refused quota_exceeded
+2651: refused quota_exceeded
+2653: refused not_found
+2657: refused quota_exceeded
+2661: refused quota_exceeded
+2663: refused quota_exceeded
+2664: refused is_directory
+2665: refused no_parent
+2666: refused quota_exceeded
+2667: refused quota_exceeded
+2670: refused quota_exceeded
+2671: refused quota_exceeded
+2674: refused quota_exceeded
+2675: refused quota_exceeded
+2677: refused quota_exceeded
+2679: verify ok 57 44 59976
+2680: refused into_itself
+2681: refused quota_exceeded
+2683: refused quota_exceeded
+2684: refused no_parent
+2685: du /imgs/src/v2 2473
+2686: du /docs/img/data.old/f1 4876
+2690: refused not_found
+2692: du /docs/a.txt 1036
+2693: refused quota_exceeded
+2694: refused quota_exceeded
+2698: du /imgs/src/img/logs 0
+2701: refused quota_exceeded
+2703: refused quota_exceeded
+2704: refused quota_exceeded
+2707: refused quota_exceeded
+2709: refused quota_exceeded
+2710: refused exists
+2713: refused into_itself
+2715: du /v10/docs/img2/logs 0
+2719: refused no_parent
+2720: refused bad_command
+2726: refused quota_exceeded
+2728: du /v10/img2/logs 0
+2732: refused quota_exceeded
+2735: refused quota_exceeded
+2736: verify ok 51 39 67785
+2738: du /docs/abc 0
+2741: du /a 0
+2742: refused quota_exceeded
+2745: du /doc 6287
+2746: verify ok 51 40 73151
+2751: refused quota_exceeded
+2752: refused no_parent
+2753: du /v10/b2 1832
+2754: du /imgs/logs/imgs 414
+2756: refused not_found
+2758: refused quota_exceeded
+2759: refused quota_exceeded
+2760: refused quota_exceeded
+2764: du /docs/img/tmp-1/raw 2178
+2765: refused bad_command
+2766: du /docs/img/b2 0
+2768: refused quota_exceeded
+2772: refused quota_exceeded
+2774: du /doc/log 1195
+2776: refused exists
+2778: verify ok 52 42 82702
+2779: refused not_found
+2780: du /v10/logs 11229
+2782: refused no_parent
+2783: refused quota_exceeded
+2785: refused quota_exceeded
+2786: refused quota_exceeded
+2790: refused quota_exceeded
+2791: refused quota_exceeded
+2792: refused not_found
+2794: refused quota_exceeded
+2795: du /docs/img/a.txt 0
+2796: refused quota_exceeded
+2799: du /docs/img/data.old/src/srcs 0
+2800: refused quota_exceeded
+2802: du /doc/log 1195
+2805: refused not_found
+2806: refused quota_exceeded
+2807: refused quota_exceeded
+2809: refused quota_exceeded
+2810: refused exists
+2811: refused quota_exceeded
+2812: du /doc/logs/imgs/log 0
+2814: refused bad_command
+2815: du /doc/xy 813
+2816: refused quota_exceeded
+2817: refused quota_exceeded
+2819: refused quota_exceeded
+2821: refused quota_exceeded
+2822: refused not_found
+2823: refused exists
+2824: refused not_found
+2826: refused quota_exceeded
+2827: du / 82702
+2828: refused quota_exceeded
+2829: refused quota_exceeded
+2830: refused quota_exceeded
+2832: refused bad_command
+2834: du /doc/raw 497
+2835: verify ok 61 42 82702
+2836: refused quota_exceeded
+2837: refused quota_exceeded
+2838: refused not_found
+2840: verify ok 61 41 82702
+2842: refused quota_exceeded
+2843: refused quota_exceeded
+2845: refused quota_exceeded
+2848: refused quota_exceeded
+2850: du /imgs/src/img/imgs 0
+2852: refused quota_exceeded
+2853: refused bad_command
+2855: refused quota_exceeded
+2858: refused not_found
+2861: refused quota_exceeded
+2862: refused exists
+2863: refused exists
+2868: du /doc/tmp 1547
+2870: refused quota_exceeded
+2872: du /imgs/doc/xy 2759
+2873: refused is_directory
+2874: verify ok 61 37 79744
+2875: verify ok 61 37 79744
+2876: refused quota_exceeded
+2877: refused quota_exceeded
+2878: refused not_found
+2879: refused no_parent
+2881: refused quota_exceeded
+2883: du /docs/img/tmp-1/data.old 0
+2884: refused quota_exceeded
+2893: verify ok 63 38 79942
+2894: refused quota_exceeded
+2896: refused quota_exceeded
+2897: refused exists
+2901: du /v10/logs/tmp 0
+2903: refused quota_exceeded
+2904: verify ok 62 40 81529
+2906: refused quota_exceeded
+2908: refused no_parent
+2909: refused quota_exceeded
+2911: du /logs 4982
+2913: refused quota_exceeded
+2914: refused no_parent
+2917: refused no_parent
+2919: du /docs/img/data.old/img2/a 0
+2922: du /doc/tmp 1547
+2923: refused quota_exceeded
+2924: verify ok 62 42 79230
+2928: refused quota_exceeded
+2932: refused bad_command
+2933: du /docs/img/data.old/img2/a 0
+2934: refused quota_exceeded
+2937: du /docs/img/tmp-1 3473
+2946: du /doc/raw 497
+2948: refused no_parent
+2953: refused quota_exceeded
+2957: du /a2/imgs/doc/notes 0
+2964: verify ok 71 48 80154
+2966: refused quota_exceeded
+2969: refused bad_command
+2971: refused quota_exceeded
+2972: refused is_directory
+2973: refused not_found
+2976: refused quota_exceeded
+2979: du /imgs/src/v2 0
+2980: refused no_parent
+2983: refused quota_exceeded
+2986: refused no_parent
+2990: refused quota_exceeded
+2992: du /v10/b2 1832
+2993: refused not_found
+2994: refused quota_exceeded
+2999: verify ok 73 53 82115
+3005: du /imgs/src/logs 0
+3006: du /v10/docs/img2/logs 0
+3007: verify ok 74 55 82283
+3009: refused bad_command
+3011: verify ok 74 55 82283
+3012: refused quota_exceeded
+3013: du /a2/imgs/xy 0
+3014: verify ok 74 55 82283
+3015: refused exists
+3016: refused no_parent
+3018: refused quota_exceeded
+3020: refused not_found
+3021: verify ok 75 55 82283
+3022: du /a2/imgs/doc/abc/docs 1074
+3023: refused quota_exceeded
+3024: refused quota_exceeded
+3025: verify ok 75 55 82283
+3026: du /docs/img/b2 0
+3028: verify ok 76 55 82283
+3029: refused quota_exceeded
+3030: refused no_parent
+3031: refused quota_exceeded
+3032: refused quota_exceeded
+3033: refused quota_exceeded
+3034: refused quota_exceeded
+3036: refused quota_exceeded
+3038: refused quota_exceeded
+3039: du /imgs/doc/b2 0
+3042: refused quota_exceeded
+3043: refused quota_exceeded
+3044: refused quota_exceeded
+3045: du /docs/docs/v10 0
+3047: refused quota_exceeded
+3049: verify ok 79 56 82283
+3054: refused quota_exceeded
+3055: refused quota_exceeded
+3056: refused quota_exceeded
+3061: refused quota_exceeded
+3062: du /a2/imgs/doc 1074
+3063: du /v10/f1 2536
+3064: refused quota_exceeded
+3065: refused quota_exceeded
+3066: du /v10/logs/tmp 0
+3068: refused exists
+3072: refused not_found
+3073: du /docs/abc/img2/ab 0
+3074: refused into_itself
+3075: verify ok 83 58 82372
+3077: refused bad_command
+3078: refused quota_exceeded
+3080: du /docs/img/tmp-1/raw 2178
+3081: refused quota_exceeded
+3083: refused quota_exceeded
+3085: refused not_found
+3086: refused bad_command
+3088: du /imgs/src/v2 0
+3090: refused quota_exceeded
+3092: refused no_parent
+3096: du /docs/img/data.old 3007
+3097: du /imgs/xy 3065
+3100: du /imgs/src/img/a.txt.bak 3894
+3102: verify ok 81 55 78541
+3104: refused bad_command
+3105: refused quota_exceeded
+3106: refused bad_path
+3108: refused quota_exceeded
+3110: refused quota_exceeded
+3111: du /docs/a.txt 1036
+3115: refused exists
+3117: refused exists
+3119: refused quota_exceeded
+3120: du /a2/imgs/doc/abc 1074
+3121: refused not_found
+3124: refused quota_exceeded
+3127: refused bad_command
+3128: refused quota_exceeded
+3129: refused quota_exceeded
+3132: refused quota_exceeded
+3135: refused quota_exceeded
+3137: refused quota_exceeded
+3143: refused quota_exceeded
+3146: refused not_found
+3148: refused bad_path
+3149: refused quota_exceeded
+3150: refused quota_exceeded
+3152: refused quota_exceeded
+3153: refused exists
+3155: refused quota_exceeded
+3157: refused quota_exceeded
+3164: refused no_parent
+3166: refused bad_command
+3170: refused quota_exceeded
+3173: du /v10/logs/notes.md 559
+3176: refused no_parent
+3177: du /v10/logs/abc 0
+3180: refused exists
+3187: du /a2/imgs/data 0
+3193: refused quota_exceeded
+3195: refused quota_exceeded
+3197: refused quota_exceeded
+3199: refused quota_exceeded
+3201: du /doc/logs/log/notes 2845
+3202: refused quota_exceeded
+3205: du /doc/data2 19
+3206: verify ok 66 46 70874
+3207: refused bad_command
+3209: refused quota_exceeded
+3211: refused quota_exceeded
+3212: refused bad_command
+3215: refused no_parent
+3222: refused exists
+3223: refused quota_exceeded
+3224: refused not_found
+3228: du /v10/docs 11005
+3230: refused exists
+3233: refused no_parent
+3234: du /a2/imgs/v2/data 1074
+3235: refused is_directory
+3236: verify ok 69 45 67814
+3237: refused quota_exceeded
+3240: refused is_directory
+3241: refused not_found
+3244: du /a2/imgs/v2 1074
+3245: refused quota_exceeded
+3249: du /doc/doc/b 1460
+3250: du /v10/logs/raw 4676
+3251: refused quota_exceeded
+3252: refused quota_exceeded
+3256: refused quota_exceeded
+3259: verify ok 71 49 71573
+3260: refused quota_exceeded
+3261: refused quota_exceeded
+3262: refused quota_exceeded
+3263: refused bad_path
+3264: verify ok 71 49 71573
+3265: refused bad_command
+3272: refused not_found
+3280: verify ok 62 46 70834
+3282: verify ok 62 47 70834
+3283: refused quota_exceeded
+3284: refused bad_command
+3285: refused not_found
+3286: du /doc/data/imgs 609
+3288: du /v10/docs 9793
+3290: verify ok 62 47 72036
+3291: refused exists
+3292: du /imgs/doc/v10/f10 5
+3299: refused quota_exceeded
+3300: du /v10/a 1425
+3302: refused quota_exceeded
+3305: refused quota_exceeded
+3306: refused quota_exceeded
+3307: refused quota_exceeded
+3309: refused quota_exceeded
+3310: refused quota_exceeded
+3313: refused not_found
+3314: refused quota_exceeded
+3316: refused bad_command
+3319: refused bad_command
+3320: du /f1 2558
+3321: refused exists
+3322: refused exists
+3323: du /v10/b2 1832
+3324: verify ok 69 49 71146
+3325: refused bad_command
+3332: refused quota_exceeded
+3334: du /doc/data/abc 0
+3336: refused is_directory
+3337: refused not_directory
+3338: refused quota_exceeded
+3339: refused exists
+3340: refused quota_exceeded
+3341: refused quota_exceeded
+3344: refused no_parent
+3346: refused exists
+3347: refused quota_exceeded
+3349: refused quota_exceeded
+3350: refused is_directory
+3351: du /v10/a/xy 1425
+3352: refused bad_path
+3353: refused no_parent
+3354: refused quota_exceeded
+3355: du /v10/doc/tmp 0
+3356: verify ok 71 54 76068
+3358: du /v10/logs/tmp/src 6241
+3360: refused exists
+3361: refused quota_exceeded
+3363: refused quota_exceeded
+3365: verify ok 71 54 73640
+3367: refused quota_exceeded
+3368: refused quota_exceeded
+3369: verify ok 72 54 73640
+3371: refused not_found
+3373: refused bad_command
+3375: refused quota_exceeded
+3376: refused no_parent
+3378: du /v10/docs/img2 8073
+3381: refused bad_path
+3386: refused bad_command
+3388: verify ok 69 49 65252
+3389: refused exists
+3390: refused bad_command
+3397: verify ok 70 52 65780
+3399: refused exists
+3402: du /doc/data2/tmp-1/doc 0
+3404: du /v10/doc/docs/doc 0
+3405: refused is_directory
+3407: refused quota_exceeded
+3409: refused exists
+3410: du /v10/logs/x 448
+3411: refused no_parent
+3413: du /v10/doc/img2 130
+3416: refused quota_exceeded
+3417: du /v10/img2/x 0
+3418: du /doc/logs/log/a/raw.gz 1282
+3422: refused quota_exceeded
+3424: refused not_found
+3425: refused is_directory
+3430: refused is_directory
+3431: refused into_itself
+3433: du /v10/img2/logs/docs/raw.gz 0
+3434: refused into_itself
+3435: refused quota_exceeded
+3437: refused is_directory
+3438: refused quota_exceeded
+3440: refused quota_exceeded
+3445: refused quota_exceeded
+3446: refused quota_exceeded
+3447: verify ok 82 55 82112
+3448: refused not_found
+3449: verify ok 82 55 82112
+3451: du /doc/data/a 0
+3452: refused quota_exceeded
+3454: refused not_found
+3455: du /raw 1299
+3456: refused exists
+3457: du /v10/img2/logs/docs 3998
+3458: du /doc/logs/v10 0
+3461: refused quota_exceeded
+3464: refused bad_command
+3469: refused exists
+3472: refused quota_exceeded
+3474: refused not_found
+3476: du /ab 0
+3480: refused no_parent
+3481: refused quota_exceeded
+3483: verify ok 92 55 80262
+3487: refused quota_exceeded
+3489: refused quota_exceeded
+3490: refused quota_exceeded
+3491: refused quota_exceeded
+3492: du /v10/img2/logs/docs/img2/ab 0
+3493: refused quota_exceeded
+3500: refused quota_exceeded
+end: 94 directories, 56 files, 81437 bytes
