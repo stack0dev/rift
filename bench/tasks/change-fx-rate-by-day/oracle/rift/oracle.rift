@@ -1,0 +1,113 @@
+module oracle
+import fx
+
+function rate(currency: Text, from_day: I64, per_thousand: I64) -> fx.Rate {
+  return fx.Rate { currency: currency, from_day: from_day, per_thousand: per_thousand }
+}
+
+function inv(id: Text, customer: Text, currency: Text, amount_cents: I64, issued_day: I64) -> fx.Invoice {
+  return fx.Invoice { id: id, customer: customer, currency: currency, amount_cents: amount_cents, issued_day: issued_day }
+}
+
+function pay(invoice_id: Text, amount_cents: I64, paid_day: I64) -> fx.Payment {
+  return fx.Payment { invoice_id: invoice_id, amount_cents: amount_cents, paid_day: paid_day }
+}
+
+function m(money: Result<I64, fx.Reason>) -> Text {
+  match money {
+    Ok(cents) => return text_of_int(cents)
+    Err(reason) => return fx.reason_text(reason)
+  }
+}
+
+function books() -> fx.Books {
+  return fx.Books {
+    home_currency: "EUR",
+    rates: [
+      rate("USD", 30, 931),
+      rate("USD", 10, 920),
+      rate("USD", 50, 905),
+      rate("SEK", 20, 88),
+      rate("SEK", 40, 91),
+      rate("USD", 30, 933),
+      rate("JPY", 0, 6),
+      rate("JPY", 45, 7),
+      rate("EUR", 0, 5),
+    ],
+    invoices: [
+      inv("A1", "acme", "USD", 150000, 10),
+      inv("A2", "acme", "EUR", 40000, 12),
+      inv("A3", "acme", "USD", 33333, 29),
+      inv("N1", "nord", "SEK", 990000, 20),
+      inv("N2", "nord", "SEK", 500, 15),
+      inv("N3", "nord", "USD", 1000, 35),
+      inv("T1", "toyo", "JPY", 1234567, 44),
+      inv("T2", "toyo", "JPY", 83, 0),
+      inv("Z1", "zeta", "CHF", 7000, 5),
+      inv("E1", "early", "USD", 20000, 4),
+      inv("L1", "late", "USD", 77777, 60),
+    ],
+    payments: [
+      pay("A1", 50000, 25),
+      pay("A1", 33333, 30),
+      pay("A1", 1, 49),
+      pay("A1", 66666, 50),
+      pay("A2", 15000, 31),
+      pay("A3", 33333, 55),
+      pay("N1", 495001, 39),
+      pay("N1", 494999, 40),
+      pay("N2", 250, 22),
+      pay("T1", 617283, 44),
+      pay("T1", 617283, 45),
+      pay("T2", 83, 46),
+      pay("E1", 5000, 12),
+      pay("E1", 5000, 9),
+      pay("X9", 5, 1),
+    ],
+  }
+}
+
+function main() -> Unit
+effects { io }
+{
+  const b = books()
+
+  print("== rates")
+  for currency in ["USD", "SEK", "JPY", "EUR", "CHF"] {
+    print(currency + ": " + text_join(list_map<I64, Text>([0, 9, 10, 19, 20, 29, 30, 39, 40, 44, 45, 49, 50, 999], fn(day: I64) -> Text { return text_of_int(day) + "=" + m(fx.rate_on(b, currency, day)) }), " "))
+  }
+  print(text_join(list_map<Result<I64, fx.Reason>, Text>([
+    fx.to_home(b, "USD", 1000, 10), fx.to_home(b, "USD", 1000, 30), fx.to_home(b, "USD", 1, 30), fx.to_home(b, "USD", 0, 30),
+    fx.to_home(b, "USD", 1000, 9), fx.to_home(b, "JPY", 83, 0), fx.to_home(b, "JPY", 84, 0), fx.to_home(b, "JPY", 250, 44),
+    fx.to_home(b, "JPY", 71, 45), fx.to_home(b, "JPY", 72, 45), fx.to_home(b, "EUR", 12345, 3), fx.to_home(b, "CHF", 5, 100),
+  ], m), " "))
+
+  print("== invoices")
+  const ids = list_push<Text>(list_map<fx.Invoice, Text>(b.invoices, fn(invoice: fx.Invoice) -> Text { return invoice.id }), "Q0")
+  for id in ids {
+    print(id + ": value " + m(fx.invoice_value(b, id)))
+    for as_of in [0, 12, 25, 30, 39, 40, 45, 49, 50, 60] {
+      print("  as of " + text_of_int(as_of) + ": paid " + text_of_int(fx.paid_foreign(b, id, as_of)) + " received " + m(fx.received_value(b, id, as_of)) + " " +
+        "open " + m(fx.open_value(b, id, as_of)) + " realized " + m(fx.realized_gain(b, id, as_of)) + " unrealized " + m(fx.unrealized_gain(b, id, as_of)))
+    }
+  }
+
+  print("== customers")
+  for customer in ["acme", "nord", "toyo", "zeta", "early", "late", "nobody"] {
+    print(customer + ": " + text_join(list_map<I64, Text>([5, 11, 20, 29, 36, 44, 50, 59, 60], fn(as_of: I64) -> Text { return text_of_int(as_of) + "=" + m(fx.customer_exposure(b, customer, as_of)) }), " "))
+  }
+
+  print("== overdue")
+  for pair in [[45, 30], [45, 0], [30, 9], [50, 10], [100, 30], [25, 10], [39, 18], [40, 18]] {
+    const ids_text = text_join(fx.overdue(b, pair[0], pair[1]), " ")
+    print("today " + text_of_int(pair[0]) + ", " + text_of_int(pair[1]) + " days: " + (if ids_text == "" { "-" } else { ids_text }))
+  }
+
+  print("== summaries")
+  for as_of in [3, 22, 45, 61] {
+    print("as of " + text_of_int(as_of))
+    for line in fx.summary(b, as_of) {
+      print("  " + line)
+    }
+  }
+}

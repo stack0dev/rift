@@ -1,0 +1,191 @@
+== rates
+USD: 0=no_rate 9=no_rate 10=920 19=920 20=920 29=920 30=933 39=933 40=933 44=933 45=933 49=933 50=905 999=905
+SEK: 0=no_rate 9=no_rate 10=no_rate 19=no_rate 20=88 29=88 30=88 39=88 40=91 44=91 45=91 49=91 50=91 999=91
+JPY: 0=6 9=6 10=6 19=6 20=6 29=6 30=6 39=6 40=6 44=6 45=7 49=7 50=7 999=7
+EUR: 0=1000 9=1000 10=1000 19=1000 20=1000 29=1000 30=1000 39=1000 40=1000 44=1000 45=1000 49=1000 50=1000 999=1000
+CHF: 0=no_rate 9=no_rate 10=no_rate 19=no_rate 20=no_rate 29=no_rate 30=no_rate 39=no_rate 40=no_rate 44=no_rate 45=no_rate 49=no_rate 50=no_rate 999=no_rate
+920 933 1 0 no_rate 0 1 2 0 1 12345 no_rate
+== invoices
+A1: value 138000
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 0 received 0 open 138000 realized 0 unrealized 0
+  as of 25: paid 50000 received 46000 open 92000 realized 0 unrealized 0
+  as of 30: paid 83333 received 77100 open 62200 realized 434 unrealized 866
+  as of 39: paid 83333 received 77100 open 62200 realized 434 unrealized 866
+  as of 40: paid 83333 received 77100 open 62200 realized 434 unrealized 866
+  as of 45: paid 83333 received 77100 open 62200 realized 434 unrealized 866
+  as of 49: paid 83334 received 77101 open 62199 realized 434 unrealized 866
+  as of 50: paid 150000 received 137434 open 0 realized -566 unrealized 0
+  as of 60: paid 150000 received 137434 open 0 realized -566 unrealized 0
+A2: value 40000
+  as of 0: paid 0 received 0 open 40000 realized 0 unrealized 0
+  as of 12: paid 0 received 0 open 40000 realized 0 unrealized 0
+  as of 25: paid 0 received 0 open 40000 realized 0 unrealized 0
+  as of 30: paid 0 received 0 open 40000 realized 0 unrealized 0
+  as of 39: paid 15000 received 15000 open 25000 realized 0 unrealized 0
+  as of 40: paid 15000 received 15000 open 25000 realized 0 unrealized 0
+  as of 45: paid 15000 received 15000 open 25000 realized 0 unrealized 0
+  as of 49: paid 15000 received 15000 open 25000 realized 0 unrealized 0
+  as of 50: paid 15000 received 15000 open 25000 realized 0 unrealized 0
+  as of 60: paid 15000 received 15000 open 25000 realized 0 unrealized 0
+A3: value 30666
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 0 received 0 open 30666 realized 0 unrealized 0
+  as of 25: paid 0 received 0 open 30666 realized 0 unrealized 0
+  as of 30: paid 0 received 0 open 31100 realized 0 unrealized 434
+  as of 39: paid 0 received 0 open 31100 realized 0 unrealized 434
+  as of 40: paid 0 received 0 open 31100 realized 0 unrealized 434
+  as of 45: paid 0 received 0 open 31100 realized 0 unrealized 434
+  as of 49: paid 0 received 0 open 31100 realized 0 unrealized 434
+  as of 50: paid 0 received 0 open 30166 realized 0 unrealized -500
+  as of 60: paid 33333 received 30166 open 0 realized -500 unrealized 0
+N1: value 87120
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 25: paid 0 received 0 open 87120 realized 0 unrealized 0
+  as of 30: paid 0 received 0 open 87120 realized 0 unrealized 0
+  as of 39: paid 495001 received 43560 open 43560 realized 0 unrealized 0
+  as of 40: paid 990000 received 88605 open 0 realized 1485 unrealized 0
+  as of 45: paid 990000 received 88605 open 0 realized 1485 unrealized 0
+  as of 49: paid 990000 received 88605 open 0 realized 1485 unrealized 0
+  as of 50: paid 990000 received 88605 open 0 realized 1485 unrealized 0
+  as of 60: paid 990000 received 88605 open 0 realized 1485 unrealized 0
+N2: value no_rate
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 25: paid 250 received 22 open 22 realized no_rate unrealized no_rate
+  as of 30: paid 250 received 22 open 22 realized no_rate unrealized no_rate
+  as of 39: paid 250 received 22 open 22 realized no_rate unrealized no_rate
+  as of 40: paid 250 received 22 open 23 realized no_rate unrealized no_rate
+  as of 45: paid 250 received 22 open 23 realized no_rate unrealized no_rate
+  as of 49: paid 250 received 22 open 23 realized no_rate unrealized no_rate
+  as of 50: paid 250 received 22 open 23 realized no_rate unrealized no_rate
+  as of 60: paid 250 received 22 open 23 realized no_rate unrealized no_rate
+N3: value 933
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 0 received 0 open 920 realized 0 unrealized -13
+  as of 25: paid 0 received 0 open 920 realized 0 unrealized -13
+  as of 30: paid 0 received 0 open 933 realized 0 unrealized 0
+  as of 39: paid 0 received 0 open 933 realized 0 unrealized 0
+  as of 40: paid 0 received 0 open 933 realized 0 unrealized 0
+  as of 45: paid 0 received 0 open 933 realized 0 unrealized 0
+  as of 49: paid 0 received 0 open 933 realized 0 unrealized 0
+  as of 50: paid 0 received 0 open 905 realized 0 unrealized -28
+  as of 60: paid 0 received 0 open 905 realized 0 unrealized -28
+T1: value 7407
+  as of 0: paid 0 received 0 open 7407 realized 0 unrealized 0
+  as of 12: paid 0 received 0 open 7407 realized 0 unrealized 0
+  as of 25: paid 0 received 0 open 7407 realized 0 unrealized 0
+  as of 30: paid 0 received 0 open 7407 realized 0 unrealized 0
+  as of 39: paid 0 received 0 open 7407 realized 0 unrealized 0
+  as of 40: paid 0 received 0 open 7407 realized 0 unrealized 0
+  as of 45: paid 1234566 received 8025 open 0 realized 617 unrealized 0
+  as of 49: paid 1234566 received 8025 open 0 realized 617 unrealized 0
+  as of 50: paid 1234566 received 8025 open 0 realized 617 unrealized 0
+  as of 60: paid 1234566 received 8025 open 0 realized 617 unrealized 0
+T2: value 0
+  as of 0: paid 0 received 0 open 0 realized 0 unrealized 0
+  as of 12: paid 0 received 0 open 0 realized 0 unrealized 0
+  as of 25: paid 0 received 0 open 0 realized 0 unrealized 0
+  as of 30: paid 0 received 0 open 0 realized 0 unrealized 0
+  as of 39: paid 0 received 0 open 0 realized 0 unrealized 0
+  as of 40: paid 0 received 0 open 0 realized 0 unrealized 0
+  as of 45: paid 0 received 0 open 1 realized 0 unrealized 1
+  as of 49: paid 83 received 1 open 0 realized 1 unrealized 0
+  as of 50: paid 83 received 1 open 0 realized 1 unrealized 0
+  as of 60: paid 83 received 1 open 0 realized 1 unrealized 0
+Z1: value no_rate
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 25: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 30: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 39: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 40: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 45: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 49: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 50: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 60: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+E1: value no_rate
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 10000 received no_rate open 9200 realized no_rate unrealized no_rate
+  as of 25: paid 10000 received no_rate open 9200 realized no_rate unrealized no_rate
+  as of 30: paid 10000 received no_rate open 9330 realized no_rate unrealized no_rate
+  as of 39: paid 10000 received no_rate open 9330 realized no_rate unrealized no_rate
+  as of 40: paid 10000 received no_rate open 9330 realized no_rate unrealized no_rate
+  as of 45: paid 10000 received no_rate open 9330 realized no_rate unrealized no_rate
+  as of 49: paid 10000 received no_rate open 9330 realized no_rate unrealized no_rate
+  as of 50: paid 10000 received no_rate open 9050 realized no_rate unrealized no_rate
+  as of 60: paid 10000 received no_rate open 9050 realized no_rate unrealized no_rate
+L1: value 70388
+  as of 0: paid 0 received 0 open no_rate realized 0 unrealized no_rate
+  as of 12: paid 0 received 0 open 71555 realized 0 unrealized 1167
+  as of 25: paid 0 received 0 open 71555 realized 0 unrealized 1167
+  as of 30: paid 0 received 0 open 72566 realized 0 unrealized 2178
+  as of 39: paid 0 received 0 open 72566 realized 0 unrealized 2178
+  as of 40: paid 0 received 0 open 72566 realized 0 unrealized 2178
+  as of 45: paid 0 received 0 open 72566 realized 0 unrealized 2178
+  as of 49: paid 0 received 0 open 72566 realized 0 unrealized 2178
+  as of 50: paid 0 received 0 open 70388 realized 0 unrealized 0
+  as of 60: paid 0 received 0 open 70388 realized 0 unrealized 0
+Q0: value unknown_invoice
+  as of 0: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 12: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 25: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 30: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 39: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 40: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 45: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 49: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 50: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+  as of 60: paid 0 received unknown_invoice open unknown_invoice realized unknown_invoice unrealized unknown_invoice
+== customers
+acme: 5=0 11=138000 20=178000 29=162666 36=118300 44=118300 50=55166 59=25000 60=25000
+nord: 5=0 11=0 20=87164 29=87142 36=88075 44=956 50=928 59=928 60=928
+toyo: 5=0 11=0 20=0 29=0 36=0 44=3704 50=0 59=0 60=0
+zeta: 5=no_rate 11=no_rate 20=no_rate 29=no_rate 36=no_rate 44=no_rate 50=no_rate 59=no_rate 60=no_rate
+early: 5=no_rate 11=13800 20=9200 29=9200 36=9330 44=9330 50=9050 59=9050 60=9050
+late: 5=0 11=0 20=0 29=0 36=0 44=0 50=0 59=0 60=70388
+nobody: 5=0 11=0 20=0 29=0 36=0 44=0 50=0 59=0 60=0
+== overdue
+today 45, 30 days: A1 A2 T2 Z1 E1
+today 45, 0 days: A1 A2 A3 N2 N3 T1 T2 Z1 E1
+today 30, 9 days: A1 A2 N1 N2 T2 Z1 E1
+today 50, 10 days: A2 A3 N2 N3 Z1 E1
+today 100, 30 days: A2 N2 N3 T1 Z1 E1 L1
+today 25, 10 days: A1 A2 T2 Z1 E1
+today 39, 18 days: A1 A2 N1 N2 T2 Z1 E1
+today 40, 18 days: A1 A2 N2 T2 Z1 E1
+== summaries
+as of 3
+  T2 toyo 83 JPY: value 0 received 0 open 0 realized 0 unrealized 0
+as of 22
+  A1 acme 150000 USD: value 138000 received 0 open 138000 realized 0 unrealized 0
+  A2 acme 40000 EUR: value 40000 received 0 open 40000 realized 0 unrealized 0
+  N1 nord 990000 SEK: value 87120 received 0 open 87120 realized 0 unrealized 0
+  N2 nord 500 SEK: value no_rate received 22 open 22 realized no_rate unrealized no_rate
+  T2 toyo 83 JPY: value 0 received 0 open 0 realized 0 unrealized 0
+  Z1 zeta 7000 CHF: value no_rate received 0 open no_rate realized 0 unrealized no_rate
+  E1 early 20000 USD: value no_rate received no_rate open 9200 realized no_rate unrealized no_rate
+as of 45
+  A1 acme 150000 USD: value 138000 received 77100 open 62200 realized 434 unrealized 866
+  A2 acme 40000 EUR: value 40000 received 15000 open 25000 realized 0 unrealized 0
+  A3 acme 33333 USD: value 30666 received 0 open 31100 realized 0 unrealized 434
+  N1 nord 990000 SEK: value 87120 received 88605 open 0 realized 1485 unrealized 0
+  N2 nord 500 SEK: value no_rate received 22 open 23 realized no_rate unrealized no_rate
+  N3 nord 1000 USD: value 933 received 0 open 933 realized 0 unrealized 0
+  T1 toyo 1234567 JPY: value 7407 received 8025 open 0 realized 617 unrealized 0
+  T2 toyo 83 JPY: value 0 received 0 open 1 realized 0 unrealized 1
+  Z1 zeta 7000 CHF: value no_rate received 0 open no_rate realized 0 unrealized no_rate
+  E1 early 20000 USD: value no_rate received no_rate open 9330 realized no_rate unrealized no_rate
+as of 61
+  A1 acme 150000 USD: value 138000 received 137434 open 0 realized -566 unrealized 0
+  A2 acme 40000 EUR: value 40000 received 15000 open 25000 realized 0 unrealized 0
+  A3 acme 33333 USD: value 30666 received 30166 open 0 realized -500 unrealized 0
+  N1 nord 990000 SEK: value 87120 received 88605 open 0 realized 1485 unrealized 0
+  N2 nord 500 SEK: value no_rate received 22 open 23 realized no_rate unrealized no_rate
+  N3 nord 1000 USD: value 933 received 0 open 905 realized 0 unrealized -28
+  T1 toyo 1234567 JPY: value 7407 received 8025 open 0 realized 617 unrealized 0
+  T2 toyo 83 JPY: value 0 received 1 open 0 realized 1 unrealized 0
+  Z1 zeta 7000 CHF: value no_rate received 0 open no_rate realized 0 unrealized no_rate
+  E1 early 20000 USD: value no_rate received no_rate open 9050 realized no_rate unrealized no_rate
+  L1 late 77777 USD: value 70388 received 0 open 70388 realized 0 unrealized 0
