@@ -1,0 +1,19 @@
+module main
+import league
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  const teams = ["Ajax", "Brava", "Corinth", "Dynamo"]
+  const results = [
+    league.MatchResult { home: "Ajax", away: "Brava", home_goals: 2, away_goals: 0 },
+    league.MatchResult { home: "Brava", away: "Corinth", home_goals: 1, away_goals: 1 },
+    league.MatchResult { home: "Corinth", away: "Dynamo", home_goals: 3, away_goals: 2 },
+    league.MatchResult { home: "Dynamo", away: "Ajax", home_goals: 1, away_goals: 0 },
+    league.MatchResult { home: "Ajax", away: "Brava", home_goals: 2, away_goals: 1 },
+  ]
+  for line in league.render_table(league.table(teams, results)) {
+    print(line)
+  }
+}

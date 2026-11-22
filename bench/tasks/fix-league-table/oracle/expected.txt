@@ -1,0 +1,67 @@
+== no matches
+1. Alpha P0 W0 D0 L0 0:0 0pts
+2. Bravo P0 W0 D0 L0 0:0 0pts
+3. Charlie P0 W0 D0 L0 0:0 0pts
+4. Delta P0 W0 D0 L0 0:0 0pts
+== no teams
+== points first
+1. A P3 W1 D1 L1 2:2 4pts
+2. C P3 W1 D1 L1 2:6 4pts
+3. B P2 W1 D0 L1 5:1 3pts
+== goal difference before goals scored
+1. Riverside P2 W2 D0 L0 5:0 6pts
+2. Harbour P2 W2 D0 L0 7:5 6pts
+3. Third P4 W0 D0 L4 5:12 0pts
+== goals scored when the difference is equal
+1. B P1 W1 D0 L0 3:2 3pts
+2. A P1 W1 D0 L0 1:0 3pts
+3. D P2 W0 D1 L1 2:3 1pts
+4. C P2 W0 D1 L1 0:1 1pts
+== correction replaces
+1. Corinth P2 W1 D1 L0 4:3 4pts
+2. Dynamo P2 W1 D0 L1 3:3 3pts
+3. Ajax P2 W1 D0 L1 2:2 3pts
+4. Brava P2 W0 D1 L1 2:3 1pts
+== correction changes the winner, return match stays
+1. A P2 W0 D2 L0 1:1 2pts
+2. B P2 W0 D2 L0 1:1 2pts
+== three corrections of one match
+1. A P2 W0 D2 L0 6:6 2pts
+2. B P2 W0 D2 L0 4:4 2pts
+3. C P2 W0 D2 L0 2:2 2pts
+== ignored results
+1. B P1 W1 D0 L0 2:1 3pts
+2. A P1 W0 D0 L1 1:2 0pts
+== three level, one beat both
+1. Q P3 W2 D0 L1 2:1 6pts
+2. Zeta P4 W2 D0 L2 2:2 6pts
+3. Mira P4 W2 D0 L2 2:2 6pts
+4. Alba P4 W2 D0 L2 2:2 6pts
+5. P P3 W1 D0 L2 1:2 3pts
+== two level, head to head
+1. O2 P1 W1 D0 L0 1:0 3pts
+2. Nova P2 W1 D0 L1 1:1 3pts
+3. Mars P2 W1 D0 L1 1:1 3pts
+4. O1 P1 W0 D0 L1 0:1 0pts
+== three level, a cycle
+1. Bears P3 W1 D1 L1 1:1 4pts
+2. Lions P3 W1 D1 L1 1:1 4pts
+3. Tigers P3 W1 D1 L1 1:1 4pts
+4. Owls P3 W0 D3 L0 0:0 3pts
+== four level
+1. Top P4 W2 D0 L2 2:2 6pts
+2. Wren P2 W1 D0 L1 1:1 3pts
+3. Yew P2 W1 D0 L1 1:1 3pts
+4. Ash P2 W1 D0 L1 1:1 3pts
+5. Elm P2 W1 D0 L1 1:1 3pts
+== draw in head to head falls to names
+1. Abe P2 W1 D1 L0 3:2 4pts
+2. Zed P2 W1 D1 L0 3:2 4pts
+3. Mid P2 W0 D0 L2 0:2 0pts
+== correction inside a head to head
+1. K P4 W2 D0 L2 2:2 6pts
+2. L P4 W2 D0 L2 2:2 6pts
+3. M P4 W2 D0 L2 2:2 6pts
+== parts
+A 0 B 0 | B 2 A 2 | C 1 A 0
+B:1:2 A:4:3

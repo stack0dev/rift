@@ -1,0 +1,182 @@
+module league
+// League table for a football season.
+//
+// Rules
+//
+// 1. A result names the home team, the away team and the goals of each. A win
+//    earns 3 points, a draw 1 point each, a defeat 0.
+// 2. Two teams meet at most once at each ground. When a second result is
+//    reported for the same home team and away team, it is a correction: it
+//    replaces the earlier result, which no longer counts for anything.
+// 3. A result between a team and itself, or one that names a team that is not
+//    in the league, is ignored.
+// 4. The table lists every team of the league, also teams that have not played.
+// 5. Order of the table:
+//      a. more points first;
+//      b. then the better goal difference (goals scored minus goals conceded);
+//      c. then more goals scored;
+//      d. teams still level on a, b and c form a group. Inside the group, the
+//         team with more points from the matches played among the teams of
+//         that group comes first;
+//      e. teams still level are in alphabetical order of name.
+//    Rule d looks only at matches in which both teams belong to the group, and
+//    it is applied once to the whole group, not again to a part of it.
+
+type MatchResult = record {
+  home: Text
+  away: Text
+  home_goals: I64
+  away_goals: I64
+}
+
+type Row = record {
+  team: Text
+  played: I64
+  won: I64
+  drawn: I64
+  lost: I64
+  goals_for: I64
+  goals_against: I64
+  points: I64
+}
+
+function contains(list: List<Text>, item: Text) -> Bool {
+  for entry in list {
+    if entry == item {
+      return true
+    }
+  }
+  return false
+}
+
+/// The results that count: rules 2 and 3.
+function counted_results(teams: List<Text>, results: List<MatchResult>) -> List<MatchResult> {
+  var counted: List<MatchResult> = []
+  for result in results {
+    if result.home == result.away || !contains(teams, result.home) || !contains(teams, result.away) {
+      continue
+    }
+    var replaced = false
+    for i in list_range(0, list_length<MatchResult>(counted)) {
+      if counted[i].home == result.home && counted[i].away == result.away {
+        counted = list_set<MatchResult>(counted, i, result)
+        replaced = true
+      }
+    }
+    if !replaced {
+      counted = list_push<MatchResult>(counted, result)
+    }
+  }
+  return counted
+}
+
+function empty_row(team: Text) -> Row {
+  return Row { team: team, played: 0, won: 0, drawn: 0, lost: 0, goals_for: 0, goals_against: 0, points: 0 }
+}
+
+function add_match(row: Row, scored: I64, conceded: I64) -> Row {
+  const won = if scored > conceded { 1 } else { 0 }
+  const drawn = if scored == conceded { 1 } else { 0 }
+  return Row {
+    team: row.team,
+    played: row.played + 1,
+    won: row.won + won,
+    drawn: row.drawn + drawn,
+    lost: row.lost + (1 - won - drawn),
+    goals_for: row.goals_for + scored,
+    goals_against: row.goals_against + conceded,
+    points: row.points + won * 3 + drawn,
+  }
+}
+
+/// One row per team, in the order of `teams`, from the given results.
+function rows_for(teams: List<Text>, results: List<MatchResult>) -> List<Row> {
+  return list_map<Text, Row>(teams, fn(team: Text) -> Row {
+    var row = empty_row(team)
+    for result in results {
+      if result.home == team {
+        row = add_match(row, result.home_goals, result.away_goals)
+      } else if result.away == team {
+        row = add_match(row, result.away_goals, result.home_goals)
+      }
+    }
+    return row
+  })
+}
+
+function goal_difference(row: Row) -> I64 {
+  return row.goals_for - row.goals_against
+}
+
+/// Negative when a comes before b by rules 5a to 5c, 0 when they are level.
+function compare_overall(a: Row, b: Row) -> I64 {
+  if a.points != b.points {
+    return b.points - a.points
+  }
+  if goal_difference(a) != goal_difference(b) {
+    return goal_difference(b) - goal_difference(a)
+  }
+  return b.goals_for - a.goals_for
+}
+
+function compare_names(a: Text, b: Text) -> I64 {
+  if a < b {
+    return -1
+  }
+  if a > b {
+    return 1
+  }
+  return 0
+}
+
+/// Orders one group of level teams by rules 5d and 5e.
+function order_group(group: List<Row>, results: List<MatchResult>) -> List<Row> {
+  const names = list_map<Row, Text>(group, fn(row: Row) -> Text { return row.team })
+  const among = list_filter<MatchResult>(results, fn(result: MatchResult) -> Bool { return contains(names, result.home) && contains(names, result.away) })
+  const mini = rows_for(names, among)
+  const points_of = fn(team: Text) -> I64 {
+    for row in mini {
+      if row.team == team {
+        return row.points
+      }
+    }
+    return 0
+  }
+  return list_sort_by<Row>(group, fn(a: Row, b: Row) -> Bool {
+    const pa = points_of(a.team)
+    const pb = points_of(b.team)
+    return (if pa != pb { pb - pa } else { compare_names(a.team, b.team) }) < 0
+  })
+}
+
+function table(teams: List<Text>, results: List<MatchResult>) -> List<Row> {
+  const counted = counted_results(teams, results)
+  const rows = list_sort_by<Row>(rows_for(teams, counted), fn(a: Row, b: Row) -> Bool {
+    const overall = compare_overall(a, b)
+    return (if overall != 0 { overall } else { compare_names(a.team, b.team) }) < 0
+  })
+  var ordered: List<Row> = []
+  var start = 0
+  while start < list_length<Row>(rows) {
+    var end = start + 1
+    while end < list_length<Row>(rows) && compare_overall(rows[start], rows[end]) == 0 {
+      end = end + 1
+    }
+    const group = list_slice<Row>(rows, start, end)
+    for row in if list_length<Row>(group) > 1 { order_group(group, counted) } else { group } {
+      ordered = list_push<Row>(ordered, row)
+    }
+    start = end
+  }
+  return ordered
+}
+
+function render_table(rows: List<Row>) -> List<Text> {
+  var lines: List<Text> = []
+  for index in list_range(0, list_length<Row>(rows)) {
+    const row = rows[index]
+    lines = list_push<Text>(lines, text_of_int(index + 1) + ". " + row.team + " P" + text_of_int(row.played) + " W" + text_of_int(row.won) + " D" + text_of_int(row.drawn) + " L" + text_of_int(row.lost) + " " +
+      text_of_int(row.goals_for) + ":" + text_of_int(row.goals_against) + " " + text_of_int(row.points) + "pts")
+  }
+  return lines
+}
