@@ -87,15 +87,25 @@ fn field<'a>(line: &'a rift::json::Json, name: &str) -> &'a rift::json::Json {
 }
 
 fn flag(line: &rift::json::Json, name: &str) -> bool {
-    field(line, name).as_bool().unwrap()
+    matches!(field(line, name), rift::json::Json::Bool(true))
+}
+
+fn number(line: &rift::json::Json, name: &str) -> f64 {
+    match field(line, name) {
+        rift::json::Json::Num(n) => n.parse().unwrap(),
+        other => panic!("`{name}` is not a number: {other}"),
+    }
 }
 
 fn whole(line: &rift::json::Json, name: &str) -> i64 {
-    field(line, name).as_i64().unwrap()
+    number(line, name) as i64
 }
 
 fn word(line: &rift::json::Json, name: &str) -> String {
-    field(line, name).as_str().unwrap().to_string()
+    match field(line, name) {
+        rift::json::Json::Str(s) => s.clone(),
+        other => panic!("`{name}` is not text: {other}"),
+    }
 }
 
 fn langs() -> &'static str {
@@ -388,15 +398,15 @@ fn a_claude_run_records_what_it_was_given_and_what_it_cost_and_is_not_run_twice(
     assert_eq!(whole(line, "tokens_cache_write"), 100);
     assert_eq!(whole(line, "tokens_cache_read"), 110);
     assert_eq!(whole(line, "tokens_out"), 27);
-    assert_eq!(field(line, "model_seconds").as_f64(), Some(2.5));
-    assert_eq!(field(line, "cost_usd").as_f64(), Some(0.0125));
+    assert_eq!(number(line, "model_seconds"), 2.5);
+    assert_eq!(number(line, "cost_usd"), 0.0125);
     assert!(whole(line, "guide_bytes") > 50_000);
     let given = field(line, "given");
     assert_eq!(
-        rift::json::to_text(field(given, "tools")),
+        field(given, "tools").to_string(),
         r#"["Read","Edit","Write","Glob","Grep","Bash"]"#
     );
-    assert_eq!(rift::json::to_text(field(given, "mcp_servers")), "[]");
+    assert_eq!(field(given, "mcp_servers").to_string(), "[]");
     let transcript = PathBuf::from(word(line, "transcript"));
     assert!(std::fs::read_to_string(&transcript)
         .unwrap()
