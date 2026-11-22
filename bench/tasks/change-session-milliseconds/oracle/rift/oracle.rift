@@ -1,0 +1,242 @@
+module oracle
+import policy
+import report
+import sessions
+
+function start() -> I64 {
+  return 1700000000000
+}
+
+/// The policy of a text that the check knows to be valid.
+function policy_of(text: Text) -> policy.SessionPolicy {
+  match policy.parse_policy(text) {
+    Ok(p) => return p
+    Err(_) => return policy.default_policy()
+  }
+}
+
+function numbers(p: policy.SessionPolicy) -> Text {
+  return text_of_int(p.ttl_ms) + " " + text_of_int(p.idle_ms) + " " + text_of_int(p.renew_window_ms) + " " + text_of_int(p.max_per_user) + " " + text_of_int(p.remember_factor)
+}
+
+/// The session as the store holds it now, or as it was last seen when the store
+/// no longer holds it.
+function now_of(store: sessions.SessionStore, last: sessions.Session) -> sessions.Session {
+  match sessions.get(store, last.id) {
+    Some(s) => return s
+    None => return last
+  }
+}
+
+function show(store: sessions.SessionStore, session: sessions.Session, now: I64) -> Text {
+  return "  " + report.session_line(store, session, now) + " | " + report.cookie_for(store, session, now) + " | " +
+    "remaining " + text_of_int(sessions.remaining(store, session.id, now)) + " created +" + text_of_int(session.created_at - start()) + " seen +" + text_of_int(session.last_seen_at - start()) + " expires +" + text_of_int(session.expires_at - start())
+}
+
+function ids(list: List<sessions.Session>, separator: Text) -> Text {
+  return text_join(list_map<sessions.Session, Text>(list, fn(s: sessions.Session) -> Text { return s.id }), separator)
+}
+
+function state(store: sessions.SessionStore, session: sessions.Session, now: I64) -> Text {
+  return sessions.state_name(sessions.state_of(store, session, now))
+}
+
+function main() -> Unit
+effects { io }
+{
+  durations()
+  policies()
+  session_cases()
+  skew_and_removal()
+  idle()
+  max_per_user()
+  report_cases()
+}
+
+function durations() -> Unit
+effects { io }
+{
+  print("== durations")
+  for text in ["45", "45s", "30m", "2h", "1d", "250ms", "0", "1500ms", "0ms", "90m"] {
+    match policy.parse_duration(text) {
+      Ok(ms) => print(text + " = " + text_of_int(ms))
+      Err(_) => print(text + ": refused")
+    }
+  }
+  for text in ["", "ms", "5 m", "1.5s", "-3s", "10w", "5sm", "m5", "5msm"] {
+    match policy.parse_duration(text) {
+      Ok(ms) => print("\"" + text + "\" = " + text_of_int(ms))
+      Err(_) => print("\"" + text + "\": refused")
+    }
+  }
+  print(text_join(list_map<I64, Text>([0, 999, 1000, 45000, 59999, 60000, 125000, 3599999, 3600000, 3723999, 86400000, 360000000], fn(ms: I64) -> Text { return text_of_int(ms) + ":" + report.format_duration(ms) }), " | "))
+}
+
+function policies() -> Unit
+effects { io }
+{
+  print("== policy")
+  print(numbers(policy.default_policy()))
+  print(policy.describe_policy(policy.default_policy()))
+  for text in ["", "ttl=30m idle=10m renew=5m max=2", "ttl=90 idle=45s renew=30", "ttl=2500ms renew=1999ms idle=999ms", "remember=2 max=1", "ttl=1h renew=3599999ms", "ttl=1000ms renew=999ms"] {
+    match policy.parse_policy(text) {
+      Ok(p) => print("\"" + text + "\" -> " + numbers(p) + " -> " + policy.describe_policy(p))
+      Err(_) => print("\"" + text + "\": refused")
+    }
+  }
+  for text in ["ttl=999ms", "ttl=0", "ttl=10m renew=10m", "ttl=10m renew=600001ms", "ttl", "speed=3", "max=0", "ttl=1s renew=1s"] {
+    match policy.parse_policy(text) {
+      Ok(_) => print("\"" + text + "\": accepted")
+      Err(_) => print("\"" + text + "\": refused")
+    }
+  }
+}
+
+function session_cases() -> Unit
+effects { io }
+{
+  print("== sessions")
+  const t = start()
+  var store = sessions.new_store(policy_of("ttl=30m idle=10m renew=5m max=2"))
+  const made_a = sessions.create(store, "ana", t + 250, false)
+  store = made_a.store
+  var a = made_a.session
+  const made_b = sessions.create(store, "ben", t + 120500, true)
+  store = made_b.store
+  const b = made_b.session
+  print(show(store, a, t + 250))
+  print(show(store, b, t + 121499))
+  print(show(store, a, t + 600250))
+  print(show(store, a, t + 600251))
+  print("state at idle limit: " + state(store, a, t + 600250) + " then " + state(store, a, t + 600251))
+  const touch1 = sessions.touch(store, a.id, t + 500000)
+  store = touch1.store
+  a = now_of(store, a)
+  print("touch a: " + sessions.touch_name(touch1.result))
+  print(show(store, a, t + 500000))
+  const touch2 = sessions.touch(store, a.id, t + 1100000)
+  store = touch2.store
+  const touch3 = sessions.touch(store, a.id, t + 1500249)
+  store = touch3.store
+  a = now_of(store, a)
+  print("touch a just outside renew window: " + sessions.touch_name(touch2.result) + " " + sessions.touch_name(touch3.result))
+  print(show(store, a, t + 1500249))
+  const touch4 = sessions.touch(store, a.id, t + 1500250)
+  store = touch4.store
+  a = now_of(store, a)
+  print("touch a at renew window: " + sessions.touch_name(touch4.result))
+  print(show(store, a, t + 1500250))
+  print("remaining a: " + text_of_int(sessions.remaining(store, a.id, t + 3300249)) + " " + text_of_int(sessions.remaining(store, a.id, t + 3300250)) + " " + text_of_int(sessions.remaining(store, a.id, t + 3300251)))
+  print("a around expiry: " + state(store, a, t + 3300250) + " " + state(store, a, t + 3305249) + " " + state(store, a, t + 3305250))
+  print("b after 23h59m: " + state(store, b, t + 120500 + 86340000) + " remaining " + text_of_int(sessions.remaining(store, b.id, t + 120500 + 86340000)))
+  print("b lifetime: " + text_of_int(b.expires_at - b.created_at))
+  print("b around expiry: " + state(store, b, b.expires_at - 1) + " " + state(store, b, b.expires_at + 4999) + " " + state(store, b, b.expires_at + 5000))
+  print("touch missing: " + sessions.touch_name(sessions.touch(store, "nobody-9", t).result))
+}
+
+function skew_and_removal() -> Unit
+effects { io }
+{
+  print("== skew and removal")
+  const t = start()
+  var s2 = sessions.new_store(policy_of("ttl=10s idle=1h renew=2s max=3"))
+  const made_c = sessions.create(s2, "cho", t, false)
+  s2 = made_c.store
+  var c = made_c.session
+  for now in [t + 7999, t + 8000, t + 18000 + 4999] {
+    const touched = sessions.touch(s2, c.id, now)
+    s2 = touched.store
+    c = now_of(s2, c)
+    print(sessions.touch_name(touched.result) + " " + text_of_int(c.expires_at - t))
+  }
+  const last = sessions.touch(s2, c.id, t + 32999 + 5000)
+  s2 = last.store
+  print(sessions.touch_name(last.result) + " " + (match sessions.get(s2, c.id) {
+    None => "removed"
+    Some(_) => "kept"
+  }))
+  const made_d = sessions.create(s2, "cho", t + 50000, false)
+  s2 = made_d.store
+  const d = made_d.session
+  var results: List<Text> = []
+  for now in [t + 50000 + 14999, t + 50000 + 14999 + 10000 + 4999, t + 200000, t + 200001] {
+    const touched = sessions.touch(s2, d.id, now)
+    s2 = touched.store
+    results = list_push<Text>(results, sessions.touch_name(touched.result))
+  }
+  print(text_join(results, " then "))
+}
+
+function idle() -> Unit
+effects { io }
+{
+  print("== idle")
+  const t = start()
+  var s3 = sessions.new_store(policy_of("ttl=1h idle=1500ms renew=1s max=3"))
+  const made_e = sessions.create(s3, "eve", t, false)
+  s3 = made_e.store
+  const e = made_e.session
+  const made_f = sessions.create(s3, "eve", t, true)
+  s3 = made_f.store
+  const f = made_f.session
+  print(state(s3, e, t + 1500) + " " + state(s3, e, t + 1501) + " " + state(s3, f, t + 1501) + " " + state(s3, f, t + 172800000 - 1))
+  const first = sessions.touch(s3, e.id, t + 1500)
+  s3 = first.store
+  const second = sessions.touch(s3, e.id, t + 3001)
+  s3 = second.store
+  print(sessions.touch_name(first.result) + " " + sessions.touch_name(second.result) + " " + ids(sessions.sessions_of(s3, "eve"), ","))
+}
+
+function max_per_user() -> Unit
+effects { io }
+{
+  print("== max per user")
+  const t = start()
+  var s4 = sessions.new_store(policy_of("ttl=30m idle=10m renew=5m max=2"))
+  const made1 = sessions.create(s4, "gus", t + 1, false)
+  s4 = made1.store
+  const made2 = sessions.create(s4, "gus", t + 2, false)
+  s4 = made2.store
+  s4 = sessions.touch(s4, made1.session.id, t + 3).store
+  const made3 = sessions.create(s4, "gus", t + 4, false)
+  s4 = made3.store
+  print(ids(sessions.sessions_of(s4, "gus"), ","))
+  s4 = sessions.create(s4, "gus", t + 4, false).store
+  print(ids(sessions.sessions_of(s4, "gus"), ","))
+  s4 = sessions.create(s4, "hal", t + 5, false).store
+  print(ids(sessions.all(s4), ",") + " " + made2.session.id + " " + made3.session.id)
+}
+
+function report_cases() -> Unit
+effects { io }
+{
+  print("== report")
+  const t = start()
+  var s5 = sessions.new_store(policy_of("ttl=30m idle=11m renew=5m max=5"))
+  s5 = sessions.create(s5, "ivy", t + 3599999 - t % 3600000, false).store
+  s5 = sessions.create(s5, "ivy", t + 3600000 - t % 3600000, false).store
+  s5 = sessions.create(s5, "jon", t + 3600000 - t % 3600000 + 59999, true).store
+  s5 = sessions.create(s5, "jon", t + 7200000 - t % 3600000 + 1, false).store
+  const report_now = t + 7200000 - t % 3600000 + 601500
+  print(report.render_report(s5, report_now))
+  print("average age: " + text_of_int(report.average_age(sessions.all(s5), report_now)) + " of none: " + text_of_int(report.average_age([], report_now)))
+  const per_hour = report.creations_per_hour(sessions.all(s5))
+  print(text_join(list_map<I64, Text>(map_keys<I64, I64>(per_hour), fn(hour: I64) -> Text { return text_of_int(hour) + "=" + text_of_int(map_get_or<I64, I64>(per_hour, hour, 0)) }), " "))
+  for within in [1198500, 1198501, 82258499, 82258500] {
+    print("jon within " + text_of_int(within) + ": " + (match report.expiring_soon(s5, "jon", report_now, within) {
+      None => "none"
+      Some(soon) => soon.id
+    }))
+  }
+  print("ivy within a day: " + (match report.expiring_soon(s5, "ivy", report_now, 86400000) {
+    None => "none"
+    Some(soon) => soon.id
+  }))
+  const swept = sessions.sweep(s5, report_now)
+  s5 = swept.store
+  print("swept at report time: " + text_join(swept.removed, " ") + "; left " + ids(sessions.all(s5), " "))
+  const before = sessions.sweep(s5, report_now + 58501)
+  s5 = before.store
+  const after = sessions.sweep(s5, report_now + 58502)
+  print("swept just before jon-4 is idle: " + (if list_length<Text>(before.removed) == 0 { "none" } else { text_join(before.removed, " ") }) + "; a millisecond later: " + text_join(after.removed, " "))
+}
