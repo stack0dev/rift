@@ -1,0 +1,1954 @@
+{"rift_trace":1,"version":"0.0.1","entry":"main.main","program":"637fcc7afcc31946","returned":{"ok":true}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 0 devon 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 0 harper 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 0 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 3 harper 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 3 casey 20 R0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 3 devon 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 3 ellis 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 3 devon 40 R0002"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 3 casey 220 R0003"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 3 devon 300 R0004"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 3 ellis 270 R0005"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 3 ellis 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 3 harper 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 6 blake 250 R0006"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 6 devon 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 6 R0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 8 devon 80 R0007"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 8 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 11 casey 30 R0008"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 11 harper 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 11 blake 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 11 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 11 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 11 harper 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 11 devon 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 11 finley 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 12 R0006"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 12 finley 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 12 finley 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 15 casey 270 R0009"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 18 blake 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 18 casey 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 19 harper 300 R0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 16 finley 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 19 devon 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 19 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 19 harper 160 R0011"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 20 ellis 60 R0012"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 20 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 20 R0012"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 20 devon 280 R0013"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 25 avery 310 R0014"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 25 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 25 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 26 devon 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 26 R0007"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 26 R0010"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 26 ellis ten"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 28 gray 350 R0015"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 30 ellis 140 R0016"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 30 finley 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 30 harper 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 30 harper 130 R0017"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 32 finley 290 R0018"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 32 avery 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 32 blake 110 R0019"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 32 casey 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 32 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 32 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 32 R0013"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 33 avery 200 R0020"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 33 finley 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 33 blake 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 33 harper 150 R0021"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 33 gray 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 33 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 36 devon 150 R0022"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 36 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 37 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 42 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 42 harper 190 R0023"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 42 R0002"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 42 R0023"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 42 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 42 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["expire all"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 43 gray 150 R0024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 46 R0024"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 52 harper 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 54 ellis 230 R0025"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 54 gray 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 54 devon 280 R0026"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 54 finley 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 56 devon 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 56 ellis 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 56 ellis 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 56 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 56 finley 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 56 harper 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 56 finley 50 R0027"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 56 blake 190 R0028"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 56 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 56 blake 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 58 finley 40 R0029"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 58 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 58 avery 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 58 avery 200 R0030"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 61 ellis 50 R0031"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 61 blake 220 R0032"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 61 casey 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 61 R0004"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 61 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 61 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 62 finley 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 62 ellis 60 R0033"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 64 R0031"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 65 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 avery 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 finley 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 gray 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 67"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 casey 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 67 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 67 gray 180 R0034"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 67 R0014"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 casey 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 blake 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 ellis 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 gray 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 gray 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 67 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 casey 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 ellis 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 67 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 blake 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 blake 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 67 avery 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 68 R0011"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 68 finley 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 65 avery 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 70 devon 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 70 avery 330 R0035"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 70 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 73 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 73 blake 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 75 devon 110 R0036"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 75 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 75 devon 70 R0037"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 75 avery 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 75 ellis 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 76 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 76 finley 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 76 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 79 harper 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 79 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 79 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 79 ellis 150 R0038"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 79 devon 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 79 ellis 40 R0039"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 80 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 80 harper 340 R0040"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 80 blake 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 80 finley 20 R0041"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 80 blake 60 R0042"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 80 R0028"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 80 devon 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 80 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 80 harper 350 R0043"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 80 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 80 devon 320 R0044"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 86 blake 180 R0045"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 86 blake 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 86 finley 150 R0046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 86 ellis 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 86 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 86 blake 210 R0047"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 86 ellis 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 86 harper 90 R0048"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 88 R0035"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 90 gray 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 90 ellis 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 90 gray 150 R0049"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 87 harper 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 90 gray 100 R0050"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 90 devon 160 R0051"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 90 finley 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 95 gray 210 R0052"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 97 R0046"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 97 R0047"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 101 harper 240 R0053"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 101 casey 340 R0054"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 101 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 101 ellis 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 105 R0045"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 108 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 109 devon 20 R0055"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 109 R0054"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 109 gray 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 109 finley 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 109 ellis 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 109 gray 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 109 ellis 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 110 R0053"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 110 harper 230 R0056"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 110 R0044"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 113 gray 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 113 gray 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 113 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 113 finley 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 114 finley 110 R0057"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 119 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 119 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 124 finley 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 124 harper 130 R0058"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 124 casey 300 R0059"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 125 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 125 ellis 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 125 gray 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 127 casey 30 R0060"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 127 ellis 190 R0061"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 127 harper 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 127 harper 110 R0062"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 127 devon 260 R0063"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 130 finley 60 R0064"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 133 ellis 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 133 casey 180 R0065"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 136 R0063"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 136 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 138 blake 150 R0066"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 138 finley 220 R0067"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 138 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 140 avery 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 140 R0042"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 142 R0052"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 144 ellis 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 144 casey 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 144 casey 140 R0068"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 144 harper 30 R0069"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 144 gray 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 144 avery 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 147 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 147 gray 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 147 ellis 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 147 devon 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 147 casey 300 R0070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 149 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 149 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 149 devon 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 gray 100 R0071"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 149 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 149 R0065"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 finley 280 R0072"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 149 ellis 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 finley 240 R0073"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 149 ellis 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 149 R0062"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 finley 150 R0074"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 avery 40 R0075"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 149 R0065"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 avery 340 R0076"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 149 ellis 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 finley 330 R0077"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 149 finley 180 R0078"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 149 ellis 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 155 ellis 90 R0079"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 155 devon 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 155 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 155 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 158 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 158 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 158 finley 130 R0080"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 158 casey 60 R0081"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 160 avery 180 R0082"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 160 devon 310 R0083"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 160 R0082"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 160 finley 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 166 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 166 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 166 devon 50 R0084"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 166 devon 340 R0085"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 166 R0080"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 166 casey 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 166 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 166 devon 340 R0086"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 166 finley 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 169 casey 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 169 R0064"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 169 avery 200 R0087"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 172 finley 340 R0088"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 172 R0081"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 172 avery 330 R0089"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 172 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 175 avery 30 R0090"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 175 ellis 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 175 ellis 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 175 R0078"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 178 gray 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 178 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 179 casey 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 179 avery 50 R0091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 181 R0069"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 181 R0079"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 181 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 181 avery 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 183 ellis 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 183 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 185 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 185 ellis 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 185 devon 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 185 harper 100 R0092"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 185 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 185 R0092"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 185 finley 330 R0093"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 186 finley 280 R0094"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 189 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["expire all"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 189 casey 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 189 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 189 R0090"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 190 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 190 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 190 finley 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 193 harper 220 R0095"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 harper 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 193 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 devon 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 finley 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 193 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 193 harper 260 R0096"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 avery 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 avery 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 harper 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 193 finley 100 R0097"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 193 harper 250 R0098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 193 finley 280 R0099"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 ellis 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 193 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 gray 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 blake 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 finley 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 193 casey 190 R0100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 blake 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 193 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 avery 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 193 ellis 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 194 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 194 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 194 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 194 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 197 R0070"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 197 ellis 180 R0101"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 199 avery 170 R0102"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 199 gray 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 199 gray 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 199 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 199 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 199 blake 250 R0103"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 199 blake 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 199 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 199 harper 30 R0104"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 200 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 200 blake 290 R0105"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 200 R0093"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 200 R0075"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 200 gray 60 R0106"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 200 harper 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 200 gray 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 202 R0078"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 203 casey 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 203 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 203 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 203 finley 350 R0107"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 203 avery 220 R0108"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 204 blake 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 204 devon 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 204 ellis 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 204 devon 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 204 R0091"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 205 blake 350 R0109"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 208 harper 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 208 finley 330 R0110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 208 finley 310 R0111"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 208 casey 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 208 blake 100 R0112"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 208 harper 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 208 casey 240 R0113"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 208 ellis 90 R0114"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 209 blake 110 R0115"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 209 casey 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 211 ellis 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 212 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 212 harper 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 212 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 212 casey 60 R0116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 212 blake 300 R0117"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 212 avery 160 R0118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 212 avery 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 212 avery 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 212 gray 240 R0119"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 212 blake 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 212 finley 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 214 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 216 harper 10 R0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 216 R0110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 218 finley 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 218 R0098"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 219 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 219 casey 100 R0120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 219 devon 100 R0121"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 219 avery 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 219 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 219 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 219 finley 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 219 ellis 100 R0122"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 219 devon 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 219 R0086"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 219 casey 320 R0123"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 220 blake 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 220 avery 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 220 finley 300 R0124"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 220 devon 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 220 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 220 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 221 ellis 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 221 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 222 R0086"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 222 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 222 avery 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 222 harper 350 R0125"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 222 R0116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 222 finley 10 R0126"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 222 gray 60 R0127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 222 gray 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 222 gray 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 225 blake 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 225 gray 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 225 devon 50 R0128"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 226 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 226 avery 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 230 R0118"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 230 devon 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 230 blake 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 230 R0127"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 236 avery 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 236 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 236 devon 120 R0129"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 242 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 242 R0095"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 242 R0100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 242 gray 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 242 R0116"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 243 devon 60 R0130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 243 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 243 gray 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 243 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 243 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 243 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 245 ellis 320 R0131"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 245 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 245 ellis 200 R0132"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 246 harper 170 R0133"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 246 harper 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 246 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 246 harper 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 246 R0097"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 246 finley 60 R0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 246 avery 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 246 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 250 finley 330 R0135"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 250 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 250 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 250 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 250 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 250 avery 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 250 harper 80 R0136"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 250 gray 230 R0137"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 250 harper 340 R0138"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 250 R0134"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 250 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 250 ellis 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 250 gray 130 R0139"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 252 casey 70 R0140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 252 harper 280 R0141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 252 blake 180 R0142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 253 ellis 100 R0143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 253 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 253 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 256 R0133"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 256 ellis 190 R0144"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 256 harper 60 R0145"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 260 blake 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 263 harper 60 R0146"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 269 ellis 30 R0147"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 272 blake 120 R0148"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 272 blake 110 R0149"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 272 R0141"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 272 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 273 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 273 harper 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 275 finley 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 275 devon 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 275 blake 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 276 finley 260 R0150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 276 harper 310 R0151"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 276 devon 150 R0152"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 280 harper 210 R0153"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 280 avery 120 R0154"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 280 R0124"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 282 blake 40 R0155"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 282 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 285 gray 60 R0156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 285 devon 10 R0157"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 285 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 287 devon 160 R0158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 287 avery 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 288 R0156"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 288 casey 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 288 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 288 blake 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 288 devon 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 288 blake 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 288 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 288 casey 190 R0159"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 288 finley 130 R0160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 292 gray 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 292 ellis 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 292 blake 210 R0161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 292 ellis 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 292 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 292 blake 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 293 R0143"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 293 gray 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 293 harper 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 293 R0130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 293 ellis 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 293 R0161"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 293 avery 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 295 finley 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 295 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 295 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 295 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 295 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 295 devon 290 R0162"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 295 gray 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 295 blake 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 295 avery 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 295 gray 310 R0163"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 297 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 297 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 294 finley 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 297 casey 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 298 harper 10 R0164"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 301 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 301 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 301 blake 250 R0165"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 301 ellis 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 303 casey 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 303 gray 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 303 R0142"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 303 blake 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 303 ellis 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 306 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 306 avery 230 R0166"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 309 R0149"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 311 finley 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 311 casey 80 R0167"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 311 R0158"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 311 casey 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 311 gray 170 R0168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 311 gray 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 311 R0150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 311 harper 230 R0169"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 311 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 311 gray 260 R0170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 313 devon 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 313 blake 150 R0171"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 314 devon 10 R0172"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 314 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 317 harper 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 317 blake 260 R0173"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 317 gray 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 317 ellis 190 R0174"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 317 avery 270 R0175"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 317 gray 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 317 harper 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 317 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 317 blake 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 320 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 320 R0168"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 320 ellis 40 R0176"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 320 R0167"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 320 gray 140 R0177"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 326 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 326 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 329 casey 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 329 gray 140 R0178"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 329 avery 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 329 blake 20 R0179"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 331 finley 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 331 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 334 casey 220 R0180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 340 gray 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 340 gray 50 R0181"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 343 blake 140 R0182"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 343 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 343 R0160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 343 blake 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 343 gray 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 343 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 343 casey 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 343 R0172"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 343 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 343 ellis 270 R0183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 346 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 348 blake 10 R0184"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 348 gray 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 348 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 348 avery 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 350 finley 320 R0185"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 350 avery 200 R0186"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 350 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 352 casey 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 352 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 352 harper 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 352 casey 330 R0187"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 352 harper 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 352 devon 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 352 avery 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 352 harper 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 352 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 352 casey 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 355 avery 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 355 ellis 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 355 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 355 blake 240 R0188"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 355 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 355 ellis 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 357 casey 200 R0189"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 357 ellis 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 357 devon 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 357 harper 40 R0190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 357 casey 330 R0191"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 357 avery 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 357 R0183"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 358 R0188"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 358 gray 60 R0192"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 358 devon 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 358 blake 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 361 ellis 240 R0193"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 361 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 364 devon 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 367 devon 160 R0194"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 367 R0190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 367 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 367 devon 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 367 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 367 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 367 harper 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 367 harper 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 367 casey 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 370 gray 280 R0195"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 370 casey 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 372 devon 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 372 avery 30 R0196"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 372 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 372 blake 20 R0197"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 372 finley 110 R0198"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 372 harper 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 372 blake 290 R0199"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 372 finley 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 372 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 372 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 372 R0194"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 372 avery 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 avery 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 casey 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 finley 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 casey 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 blake 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 gray 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 finley 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 devon 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 casey 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 ellis 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 373 gray 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 373 casey 50 R0200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 376 R0192"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 378 blake 240 R0201"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 378 harper 350 R0202"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 383 avery 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 383 R0179"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 383 avery 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 383 gray 10 R0203"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 383 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 383 ellis 300 R0204"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 383 harper 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 383 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 383"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 383 ellis 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 388 ellis 140 R0205"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 388 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 388 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 388 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 388 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 388 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 391 blake 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 391 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 391 R0193"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 391 ellis 200 R0206"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 391 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 394 gray 70 R0207"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 395 casey 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 395 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 395 casey 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 395 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 395 ellis 180 R0208"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 395 avery 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 395 avery 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 398 blake 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 398 gray 290 R0209"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 401 avery 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 401 gray 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 401 ellis 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 401 ellis 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 401 finley 10 R0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 402 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 402 gray 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 402 harper 280 R0210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 402 harper 200 R0211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 402 ellis 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 402 devon 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 402 blake 90 R0212"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 402 ellis 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 402 devon 310 R0213"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 402 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 403 gray 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 404 devon 40 R0214"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 404 R0189"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 405 casey 240 R0215"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 405 devon 260 R0216"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 405 blake 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 405 avery 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 405 blake 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 405 ellis 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 405 ellis 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 405 blake 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 408 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 408 blake 350 R0217"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 408 devon 190 R0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 409 avery 340 R0219"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 409 devon 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 409 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 411 ellis 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 411 casey 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 411 avery 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 412 casey 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 418 finley 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 418 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 422 avery 150 R0220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 422 ellis 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 422 harper 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 425 harper 330 R0221"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 426 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 426 ellis 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 431 R0204"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 431 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 431 R0218"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 431 finley 150 R0222"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 431 ellis 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 431 R0203"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 431 casey 250 R0223"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 431 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 431 devon 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 431 R0221"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 431 ellis 200 R0224"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 431 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 434 devon 90 R0225"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 434 R0212"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 434 harper 160 R0226"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 435 avery 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 435 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 435 ellis 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 438 finley 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 441 blake 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 444 avery 260 R0227"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 444 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 444 casey ten"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 444 ellis 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 444 blake 270 R0228"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 444 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 444 R0205"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 444 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 452 gray 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 452 R0223"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 452 ellis 250 R0229"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 452 R0211"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 452 gray 340 R0230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 452 R0229"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 453 casey 310 R0231"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 453 harper 160 R0232"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 453 finley 330 R0233"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 453 devon 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 453 harper 20 R0234"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 453 finley 350 R0235"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 453 devon 60 R0236"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 453 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 453 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 453 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 453 gray 260 R0237"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 453 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 453 blake 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 453 harper 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 453 harper 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 455 finley 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 455 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 455 R0230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 455 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 455 devon 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 458 R0215"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 460 gray 240 R0238"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 460 finley 260 R0239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 460 harper 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 463 ellis 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 463 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["expire all"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 464 harper 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 464 finley 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 467 devon 230 R0240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 467 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 468 ellis 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 468 blake 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 468 avery 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 468 ellis 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 469 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 469 avery 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 470 casey 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 470 R0232"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 470 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 473 devon 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 473 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 473 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 476 harper 20 R0241"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 476 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 479 avery 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 479 devon 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 483 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 483 blake 230 R0242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 483 ellis 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 483 blake 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 483 avery 320 R0243"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 483 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 483 harper 100 R0244"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 483 blake 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 483 casey 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 483 harper 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 483 blake 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 489 harper 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 489 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 489 R0239"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 489 harper 80 R0245"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 489 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 489 avery 310 R0246"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 489 finley 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 489 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 489 avery 50 R0247"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 489 casey 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 489 blake 10 R0248"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 489 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 489 devon 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 489 harper 170 R0249"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 489 R0234"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 489 casey 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 489 devon 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 489 casey 350 R0250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 489 ellis 10 R0251"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 489 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 491 harper 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 491 casey 160 R0252"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 491 gray 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 491 devon 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 491 finley 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 491 avery 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 491 gray 280 R0253"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 491 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 491 avery 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 494 devon 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 494 R0226"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 494 blake 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 495 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 495 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 495 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 495 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 495 avery 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 495 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 495 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 495 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 495 avery 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 497 blake 140 R0254"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 497 blake 10 R0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 497 harper 220 R0255"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 497 gray 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 499 casey 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 502 devon 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 507 devon 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 507 casey 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 510 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 510 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 510 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 510 avery 220 R0256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 510 blake 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 510 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 510 avery 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 510 gray 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 510 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 510 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 510 avery 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 510 gray 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 510 finley 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 510 gray 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 510 gray 320 R0257"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 510 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 513 gray 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 513 ellis 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 514 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 514 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 514 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 516 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 516 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 516 R0241"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 516 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 516 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 517 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 517 R0243"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 521 casey 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 521 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 524 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 524 gray 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 524 finley 300 R0258"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 524 ellis 330 R0259"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 529 blake 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 529 devon 70 R0260"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 529 devon 340 R0261"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 531 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 531 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 531 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 531 finley 210 R0262"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 531 harper 330 R0263"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 531 avery 270 R0264"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 531 avery 120 R0265"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 531 avery ten"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 531 R0264"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 532 R0242"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 532 gray 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 532 harper 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 533 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 533 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 533 ellis 90 R0266"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 533 casey 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 536 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 536 harper 240 R0267"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 536 gray 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 536 casey 130 R0268"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 536 gray 280 R0269"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 537 avery 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 537 devon 230 R0270"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 538 harper 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 540 devon 60 R0271"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 540 gray 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 540 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 540 devon 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 540 gray 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 540 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 540 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 540 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 540 blake 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 540 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 540 harper 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 541 finley 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 541 casey 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 541 R0271"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 542 blake 160 R0272"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 542 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 543 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 543 devon 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 543 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 543 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 543 blake 210 R0273"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 543 blake 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 544 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 544 finley 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 549 gray 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 549 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 549 gray 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 549 gray 190 R0274"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 549 devon 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 549 finley 150 R0275"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 549 finley 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 549 R0265"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 549 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 549 casey 70 R0276"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 549 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 549 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 549 finley 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 549 ellis 170 R0277"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 549 harper 10 R0001"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 551 finley 290 R0278"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 551 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 551 harper 50 R0279"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 551 gray 120 R0280"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 551 casey 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 551 avery 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 551 finley 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 554 avery 350 R0281"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 555 gray 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 555 R0256"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 555 finley 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 555 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 555"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["expire all"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 557 ellis 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 557 harper 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 557 harper 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 557 ellis 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 557 R0263"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 557 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 557 ellis 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 557 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 561 avery 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 561 gray 40 R0282"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 561 harper 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 561 R0259"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 561 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 564 ellis 190 R0283"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 564 harper 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 564"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 564 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 564 R0270"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 564 harper 260 R0284"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 567 casey 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 567 blake 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 568 gray 270 R0285"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 568 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 568 ellis 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 569 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 569 gray 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 569 harper 320 R0286"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 571 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 571 avery 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 573 finley 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 573 blake 70 R0287"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 573 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 573 devon 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 574 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 574 ellis 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 574 devon 220 R0288"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 578 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 583 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 587 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 587 blake 250 R0289"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 587 ellis 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 587 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 587 ellis 250 R0290"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 590 finley 260 R0291"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 590 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 590 devon 130 R0292"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 590 avery 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 590 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 590 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 590 devon 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 590 ellis 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 590 ellis 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 590 blake 90 R0293"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 590 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 597 harper 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 599 harper 210 R0294"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 599 devon 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 599 devon 160 R0295"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 599 devon 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 599 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 599 devon 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 604 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 604 gray 340 R0296"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 604 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 608 R0279"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 608 devon 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 608 devon 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 609 blake 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 612 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 612 harper 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 612 ellis 20 R0297"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 612 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 612 gray 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 612 avery 60 R0298"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 613 devon 240 R0299"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 613 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 613 avery 340 R0300"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 613 harper 330 R0301"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 616 avery ten"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 616 ellis 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 616 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 616 ellis 320 R0302"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 616 casey 260 R0303"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 616 finley 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 616 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 616 devon 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 617 finley 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 617 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 617 casey 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 617 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 617 harper 240 R0304"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 617 avery 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 619 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 621 devon 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 621 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 621 finley 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 623 harper 90 R0305"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 623 devon 30 R0306"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 626 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 626 avery 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 626 harper 130 R0307"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 626 devon 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 626 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 632 devon 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 632 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 632 R0303"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 632 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 635 finley 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 635 harper 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 635 casey 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 635 R0299"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 636 R0297"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 636 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 636 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 636 harper 270 R0308"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 638 ellis 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 638 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 638 gray 20 R0309"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 638 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 640 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 640 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 640 harper 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 640 casey 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 640 R0301"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 640 casey 240 R0310"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 640 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 640 blake 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 640 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 640 casey 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 640 devon 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 642 finley 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 645 avery 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 645 devon 260 R0311"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 648 ellis 0"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 648 harper 220 R0312"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 648 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 650 harper 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 650 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 650 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 650 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 650 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 650 finley 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 653 harper 270 R0313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 653 gray 300 R0314"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 653 R0309"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 653 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 653 avery 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 653 harper 50 R0315"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 653 finley 50 R0316"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 653 R0294"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 653 blake 230 R0317"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 653 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 653 harper 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 654 ellis 20 R0318"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 654 devon 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 660 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 661 ellis 50 R0319"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 662 blake 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 662 avery 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 667 harper 10 R0320"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 668 finley 280 R0321"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 668 casey 20 R0322"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 674 finley 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 674 gray 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 676 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 676 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 676 finley 140 R0323"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 681 R9999"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 681 casey 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 681 finley 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 681 blake 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 681 avery 230 R0324"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 682 ellis 20 R0325"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 682 casey 140 R0326"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 682 harper 60 R0327"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 682"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 682 devon 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 682 R0320"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 682 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 683 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 683 avery 130 R0328"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 683 gray 280 R0329"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 687 avery 120 R0330"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 687 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["expire all"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 687 blake 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 689 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 691 blake 200 R0331"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 691 finley 150 R0332"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 691 blake 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 692 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 695 avery 90 R0333"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 695 R0321"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 695 harper 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 695 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 695 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 695 avery 210"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 698 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 702 ellis 320 R0334"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 702 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 704 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 705 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 705 finley 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 705 R0314"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 705 R0325"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 708 finley 240 R0335"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 708 finley 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 708 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 708 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 708 gray 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 708 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 712 devon 40"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 713 finley 210 R0336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 713 blake 230 R0337"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 713 harper 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 713 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 713 R0313"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 713 devon 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 713 avery 240 R0338"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 713 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 716 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 716"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 716 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 716 blake 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 716 R0330"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 716 ellis 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 716 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 716 harper 10 R0339"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 716 gray 320 R0340"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 716 ellis 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 716 blake 340 R0341"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 716 ellis 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 716 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 716 R0333"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 716 harper 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 716 harper 170 R0342"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 716 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 716 devon 240"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 722 ellis 310 R0343"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 722 avery 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 722 blake 60 R0344"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 722 harper 50 R0345"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 725 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 725 finley 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 725 ellis 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 725 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 725 ellis 160 R0346"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 725 gray 20 R0347"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 725 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 725 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 728 avery 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 729 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 729 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 729 harper 100 R0348"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 729 R0345"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 729 devon 90"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 729 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 729 harper 40 R0349"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 730 avery 350 R0350"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 730 R0343"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 730 casey 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 730 finley 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 730 gray 330 R0351"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 730 devon 120 R0352"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 732 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 732 R0327"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 732 devon 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 732 gray 10 R0353"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 732 ellis 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 732 R0336"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 732 avery 170"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 732 blake 110 R0354"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 734 ellis 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 734 blake 290 R0355"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 734 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 734 blake 100"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 734 avery 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 734 casey 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 734 blake 300 R0356"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 734 avery 50 R0357"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 734 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 737 finley 350 R0358"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 737 ellis 30"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 740 gray 220 R0359"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 740 devon 230 R0360"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 740 devon 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 740 blake 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 740 blake 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 740 avery 60 R0361"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 740 ellis 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 742 devon 200 R0362"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 745 R0361"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 745 finley 150 R0363"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 745 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 745 casey 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 745"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 745 blake 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 745 blake 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 745 devon 140 R0364"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 745 ellis 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 749 ellis 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 749 devon 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 752 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 752 harper 220"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 755 devon 170 R0365"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 755 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 761 devon 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 761 blake 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 761 ellis 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 761 harper 80"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 763 harper 200"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 763 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 763 R0352"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 763 harper 330 R0366"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 763 casey 330 R0367"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 763 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 763 avery 40 R0368"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 763 devon 210 R0369"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 766 avery 160 R0370"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 766 avery 190"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 766 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 769 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 769 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 769 R0363"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 769 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 769 avery 140 R0371"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 769 devon 60 R0372"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 769 finley 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 769 harper 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 769 R0351"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 772 avery"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 772 casey 310 R0373"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 772 avery 200 R0374"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 772 devon 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 772 casey 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 772 R0354"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 772 blake"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 775 gray 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 775 ellis 130"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 778 casey 140"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 778 casey 120"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 779 casey 60"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 779 devon 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 779 devon 150"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 779 harper 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 782 blake 10 R0375"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 782 R0368"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 784 ellis 230 R0376"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 786 blake 190 R0377"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 786 harper"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 786 devon 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 787 harper 300 R0378"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 787 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 787 gray 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 789 finley 20 R0379"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 789 avery 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 789 gray 120 R0380"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 789 gray"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 789 finley 300 R0381"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 789 gray 230"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 789 ellis 250"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 789 finley 20"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["refund 789 R0377"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 794 finley 100 R0382"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 794 blake 320 R0383"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 794 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 794 devon 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 794 ellis 110"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 794 devon 260 R0384"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 794 ellis"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 794 finley 310 R0385"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 794 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 794 devon 10 R0386"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 794 blake 130 R0387"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 794 finley 160"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 797 gray 290 R0388"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 797 devon 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 797 devon 260 R0389"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 797 harper 180"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 797 devon"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 797 ellis 70 R0390"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 797 finley"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 797 blake 330 R0391"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 797 ellis 230 R0392"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["redeem 799 blake 280 R0393"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 799 harper 70"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 802 nobody"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 802 gray 50"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["earn 802 blake 10"]}}
+{"effect":"read_line","args":[],"result":{"tag":0,"values":["balance 802 casey"]}}
+{"effect":"read_line","args":[],"result":{"tag":1,"values":[]}}
+{"effect":"print","args":["3: balance casey 0"],"result":null}
+{"effect":"print","args":["5: refused insufficient_points"],"result":null}
+{"effect":"print","args":["9: refused insufficient_points"],"result":null}
+{"effect":"print","args":["10: refused insufficient_points"],"result":null}
+{"effect":"print","args":["11: refused insufficient_points"],"result":null}
+{"effect":"print","args":["14: refused insufficient_points"],"result":null}
+{"effect":"print","args":["16: refused unknown_ref"],"result":null}
+{"effect":"print","args":["18: balance finley 0"],"result":null}
+{"effect":"print","args":["19: refused insufficient_points"],"result":null}
+{"effect":"print","args":["22: balance gray 0"],"result":null}
+{"effect":"print","args":["23: balance harper 300"],"result":null}
+{"effect":"print","args":["27: refused unknown_ref"],"result":null}
+{"effect":"print","args":["30: refused insufficient_points"],"result":null}
+{"effect":"print","args":["34: refused out_of_order"],"result":null}
+{"effect":"print","args":["36: balance casey 100"],"result":null}
+{"effect":"print","args":["37: refused insufficient_points"],"result":null}
+{"effect":"print","args":["39: balance ellis 290"],"result":null}
+{"effect":"print","args":["40: refunded R0012 60 lost 0"],"result":null}
+{"effect":"print","args":["42: refused insufficient_points"],"result":null}
+{"effect":"print","args":["43: balance gray 0"],"result":null}
+{"effect":"print","args":["44: balance casey 100"],"result":null}
+{"effect":"print","args":["46: refunded R0007 80 lost 0"],"result":null}
+{"effect":"print","args":["47: refunded R0010 300 lost 0"],"result":null}
+{"effect":"print","args":["48: refused bad_command"],"result":null}
+{"effect":"print","args":["49: refused insufficient_points"],"result":null}
+{"effect":"print","args":["56: refused insufficient_points"],"result":null}
+{"effect":"print","args":["58: balance devon 400"],"result":null}
+{"effect":"print","args":["59: balance harper 460"],"result":null}
+{"effect":"print","args":["60: refunded R0013 280 lost 0"],"result":null}
+{"effect":"print","args":["61: refused insufficient_points"],"result":null}
+{"effect":"print","args":["66: balance nobody 0"],"result":null}
+{"effect":"print","args":["68: balance finley 60"],"result":null}
+{"effect":"print","args":["69: balance gray 100"],"result":null}
+{"effect":"print","args":["70: balance blake 150"],"result":null}
+{"effect":"print","args":["72: refunded R0002 40 lost 0"],"result":null}
+{"effect":"print","args":["73: refunded R0023 190 lost 0"],"result":null}
+{"effect":"print","args":["74: balance finley 60"],"result":null}
+{"effect":"print","args":["75: balance gray 100"],"result":null}
+{"effect":"print","args":["76: refused bad_command"],"result":null}
+{"effect":"print","args":["77: refused insufficient_points"],"result":null}
+{"effect":"print","args":["78: refused unknown_ref"],"result":null}
+{"effect":"print","args":["80: refused insufficient_points"],"result":null}
+{"effect":"print","args":["87: balance nobody 0"],"result":null}
+{"effect":"print","args":["91: refused insufficient_points"],"result":null}
+{"effect":"print","args":["92: balance devon 380"],"result":null}
+{"effect":"print","args":["95: balance devon 380"],"result":null}
+{"effect":"print","args":["101: refused unknown_ref"],"result":null}
+{"effect":"print","args":["102: balance harper 550"],"result":null}
+{"effect":"print","args":["103: balance ellis 500"],"result":null}
+{"effect":"print","args":["106: refunded R0031 50 lost 0"],"result":null}
+{"effect":"print","args":["107: balance casey 390"],"result":null}
+{"effect":"print","args":["111: refused bad_command"],"result":null}
+{"effect":"print","args":["113: balance gray 470"],"result":null}
+{"effect":"print","args":["115: refused unknown_ref"],"result":null}
+{"effect":"print","args":["121: balance avery 200"],"result":null}
+{"effect":"print","args":["124: refused unknown_ref"],"result":null}
+{"effect":"print","args":["128: refused unknown_ref"],"result":null}
+{"effect":"print","args":["130: refused out_of_order"],"result":null}
+{"effect":"print","args":["132: refused insufficient_points"],"result":null}
+{"effect":"print","args":["133: balance harper 550"],"result":null}
+{"effect":"print","args":["134: balance gray 540"],"result":null}
+{"effect":"print","args":["137: balance casey 680"],"result":null}
+{"effect":"print","args":["141: balance finley 430"],"result":null}
+{"effect":"print","args":["143: balance blake 850"],"result":null}
+{"effect":"print","args":["145: balance avery 320"],"result":null}
+{"effect":"print","args":["146: balance ellis 1070"],"result":null}
+{"effect":"print","args":["150: balance gray 540"],"result":null}
+{"effect":"print","args":["155: refused unknown_ref"],"result":null}
+{"effect":"print","args":["157: balance harper 350"],"result":null}
+{"effect":"print","args":["159: balance devon 760"],"result":null}
+{"effect":"print","args":["165: balance casey 680"],"result":null}
+{"effect":"print","args":["168: refused insufficient_points"],"result":null}
+{"effect":"print","args":["169: refused unknown_ref"],"result":null}
+{"effect":"print","args":["170: refused bad_command"],"result":null}
+{"effect":"print","args":["174: refused out_of_order"],"result":null}
+{"effect":"print","args":["179: refunded R0046 150 lost 0"],"result":null}
+{"effect":"print","args":["180: refunded R0047 210 lost 0"],"result":null}
+{"effect":"print","args":["181: refused insufficient_points"],"result":null}
+{"effect":"print","args":["183: balance devon 280"],"result":null}
+{"effect":"print","args":["185: refunded R0045 180 lost 0"],"result":null}
+{"effect":"print","args":["186: balance ellis 1440"],"result":null}
+{"effect":"print","args":["188: refunded R0054 340 lost 0"],"result":null}
+{"effect":"print","args":["194: refused unknown_ref"],"result":null}
+{"effect":"print","args":["195: refused insufficient_points"],"result":null}
+{"effect":"print","args":["196: refunded R0044 320 lost 0"],"result":null}
+{"effect":"print","args":["199: balance casey 680"],"result":null}
+{"effect":"print","args":["202: balance avery 320"],"result":null}
+{"effect":"print","args":["203: balance gray 810"],"result":null}
+{"effect":"print","args":["205: refused insufficient_points"],"result":null}
+{"effect":"print","args":["207: balance harper 0"],"result":null}
+{"effect":"print","args":["218: refunded R0063 260 lost 0"],"result":null}
+{"effect":"print","args":["219: balance devon 580"],"result":null}
+{"effect":"print","args":["222: balance devon 580"],"result":null}
+{"effect":"print","args":["224: refunded R0042 60 lost 0"],"result":null}
+{"effect":"print","args":["225: refunded R0052 210 lost 0"],"result":null}
+{"effect":"print","args":["232: refused unknown_ref"],"result":null}
+{"effect":"print","args":["236: refused insufficient_points"],"result":null}
+{"effect":"print","args":["237: balance ellis 2140"],"result":null}
+{"effect":"print","args":["238: balance blake 940"],"result":null}
+{"effect":"print","args":["241: balance harper 10"],"result":null}
+{"effect":"print","args":["242: refunded R0065 180 lost 0"],"result":null}
+{"effect":"print","args":["247: refunded R0062 110 lost 0"],"result":null}
+{"effect":"print","args":["250: refused already_refunded"],"result":null}
+{"effect":"print","args":["253: refused insufficient_points"],"result":null}
+{"effect":"print","args":["254: refused insufficient_points"],"result":null}
+{"effect":"print","args":["258: balance harper 120"],"result":null}
+{"effect":"print","args":["259: refused unknown_ref"],"result":null}
+{"effect":"print","args":["260: balance casey 350"],"result":null}
+{"effect":"print","args":["261: balance devon 790"],"result":null}
+{"effect":"print","args":["262: refused insufficient_points"],"result":null}
+{"effect":"print","args":["266: refunded R0082 180 lost 0"],"result":null}
+{"effect":"print","args":["268: balance gray 1260"],"result":null}
+{"effect":"print","args":["269: balance ellis 2760"],"result":null}
+{"effect":"print","args":["272: refused unknown_ref"],"result":null}
+{"effect":"print","args":["274: balance casey 380"],"result":null}
+{"effect":"print","args":["275: refused insufficient_points"],"result":null}
+{"effect":"print","args":["278: refunded R0064 60 lost 0"],"result":null}
+{"effect":"print","args":["280: refused insufficient_points"],"result":null}
+{"effect":"print","args":["281: refunded R0081 60 lost 0"],"result":null}
+{"effect":"print","args":["282: refused insufficient_points"],"result":null}
+{"effect":"print","args":["283: balance blake 940"],"result":null}
+{"effect":"print","args":["287: refused unknown_ref"],"result":null}
+{"effect":"print","args":["289: balance devon 90"],"result":null}
+{"effect":"print","args":["292: refunded R0069 30 lost 0"],"result":null}
+{"effect":"print","args":["293: refunded R0079 90 lost 0"],"result":null}
+{"effect":"print","args":["294: balance blake 940"],"result":null}
+{"effect":"print","args":["297: balance blake 940"],"result":null}
+{"effect":"print","args":["298: balance finley 330"],"result":null}
+{"effect":"print","args":["299: refused bad_command"],"result":null}
+{"effect":"print","args":["302: balance harper 50"],"result":null}
+{"effect":"print","args":["303: refunded R0092 100 lost 0"],"result":null}
+{"effect":"print","args":["305: refused insufficient_points"],"result":null}
+{"effect":"print","args":["306: balance devon 340"],"result":null}
+{"effect":"print","args":["307: refused bad_command"],"result":null}
+{"effect":"print","args":["309: balance gray 1460"],"result":null}
+{"effect":"print","args":["310: refunded R0090 30 lost 0"],"result":null}
+{"effect":"print","args":["311: balance casey 750"],"result":null}
+{"effect":"print","args":["312: balance avery 270"],"result":null}
+{"effect":"print","args":["314: refused insufficient_points"],"result":null}
+{"effect":"print","args":["316: balance nobody 0"],"result":null}
+{"effect":"print","args":["319: balance harper 280"],"result":null}
+{"effect":"print","args":["325: refused insufficient_points"],"result":null}
+{"effect":"print","args":["326: refused insufficient_points"],"result":null}
+{"effect":"print","args":["328: balance harper 190"],"result":null}
+{"effect":"print","args":["334: balance blake 1230"],"result":null}
+{"effect":"print","args":["337: balance finley 50"],"result":null}
+{"effect":"print","args":["338: balance gray 1610"],"result":null}
+{"effect":"print","args":["339: balance ellis 3400"],"result":null}
+{"effect":"print","args":["340: balance finley 50"],"result":null}
+{"effect":"print","args":["341: refused unknown_ref"],"result":null}
+{"effect":"print","args":["346: refused unknown_ref"],"result":null}
+{"effect":"print","args":["347: balance blake 1230"],"result":null}
+{"effect":"print","args":["350: balance blake 1100"],"result":null}
+{"effect":"print","args":["352: balance avery 370"],"result":null}
+{"effect":"print","args":["354: refunded R0093 330 lost 0"],"result":null}
+{"effect":"print","args":["355: refunded R0075 40 lost 0"],"result":null}
+{"effect":"print","args":["359: refused unknown_ref"],"result":null}
+{"effect":"print","args":["361: balance finley 380"],"result":null}
+{"effect":"print","args":["362: balance devon 570"],"result":null}
+{"effect":"print","args":["369: refunded R0091 50 lost 0"],"result":null}
+{"effect":"print","args":["372: refused insufficient_points"],"result":null}
+{"effect":"print","args":["373: refused insufficient_points"],"result":null}
+{"effect":"print","args":["382: balance harper 400"],"result":null}
+{"effect":"print","args":["384: balance harper 610"],"result":null}
+{"effect":"print","args":["393: balance gray 1880"],"result":null}
+{"effect":"print","args":["395: refused unknown_ref"],"result":null}
+{"effect":"print","args":["397: refused unknown_ref"],"result":null}
+{"effect":"print","args":["398: balance harper 600"],"result":null}
+{"effect":"print","args":["402: balance devon 710"],"result":null}
+{"effect":"print","args":["403: balance devon 710"],"result":null}
+{"effect":"print","args":["407: refused unknown_ref"],"result":null}
+{"effect":"print","args":["413: balance devon 980"],"result":null}
+{"effect":"print","args":["414: balance ellis 3410"],"result":null}
+{"effect":"print","args":["416: balance ellis 3420"],"result":null}
+{"effect":"print","args":["417: refused unknown_ref"],"result":null}
+{"effect":"print","args":["418: balance gray 1880"],"result":null}
+{"effect":"print","args":["421: refunded R0116 60 lost 0"],"result":null}
+{"effect":"print","args":["429: balance finley 10"],"result":null}
+{"effect":"print","args":["431: refunded R0118 160 lost 0"],"result":null}
+{"effect":"print","args":["433: refused bad_command"],"result":null}
+{"effect":"print","args":["434: refunded R0127 60 lost 0"],"result":null}
+{"effect":"print","args":["436: balance casey 320"],"result":null}
+{"effect":"print","args":["438: balance avery 1060"],"result":null}
+{"effect":"print","args":["439: refused unknown_ref"],"result":null}
+{"effect":"print","args":["440: refunded R0100 190 lost 0"],"result":null}
+{"effect":"print","args":["442: refused already_refunded"],"result":null}
+{"effect":"print","args":["444: balance harper 250"],"result":null}
+{"effect":"print","args":["446: balance casey 510"],"result":null}
+{"effect":"print","args":["447: balance blake 510"],"result":null}
+{"effect":"print","args":["448: balance finley 10"],"result":null}
+{"effect":"print","args":["450: balance devon 890"],"result":null}
+{"effect":"print","args":["454: balance finley 10"],"result":null}
+{"effect":"print","args":["456: refunded R0097 100 lost 0"],"result":null}
+{"effect":"print","args":["459: balance gray 2300"],"result":null}
+{"effect":"print","args":["460: refused insufficient_points"],"result":null}
+{"effect":"print","args":["461: balance casey 510"],"result":null}
+{"effect":"print","args":["462: balance casey 510"],"result":null}
+{"effect":"print","args":["463: balance blake 510"],"result":null}
+{"effect":"print","args":["464: balance casey 510"],"result":null}
+{"effect":"print","args":["468: refused insufficient_points"],"result":null}
+{"effect":"print","args":["469: refunded R0134 60 lost 0"],"result":null}
+{"effect":"print","args":["470: balance harper 70"],"result":null}
+{"effect":"print","args":["474: refused insufficient_points"],"result":null}
+{"effect":"print","args":["477: balance devon 890"],"result":null}
+{"effect":"print","args":["478: balance devon 890"],"result":null}
+{"effect":"print","args":["479: refunded R0133 170 lost 0"],"result":null}
+{"effect":"print","args":["487: refused unknown_ref"],"result":null}
+{"effect":"print","args":["488: balance blake 240"],"result":null}
+{"effect":"print","args":["489: balance blake 240"],"result":null}
+{"effect":"print","args":["494: refused insufficient_points"],"result":null}
+{"effect":"print","args":["495: refused insufficient_points"],"result":null}
+{"effect":"print","args":["497: refused insufficient_points"],"result":null}
+{"effect":"print","args":["499: refunded R0124 300 lost 0"],"result":null}
+{"effect":"print","args":["501: balance avery 1130"],"result":null}
+{"effect":"print","args":["504: balance blake 230"],"result":null}
+{"effect":"print","args":["507: refunded R0156 60 lost 0"],"result":null}
+{"effect":"print","args":["509: balance casey 670"],"result":null}
+{"effect":"print","args":["513: balance devon 830"],"result":null}
+{"effect":"print","args":["520: balance gray 2010"],"result":null}
+{"effect":"print","args":["522: refunded R0143 100 lost 0"],"result":null}
+{"effect":"print","args":["525: refunded R0130 60 lost 0"],"result":null}
+{"effect":"print","args":["527: refunded R0161 210 lost 0"],"result":null}
+{"effect":"print","args":["530: refused unknown_ref"],"result":null}
+{"effect":"print","args":["531: balance blake 620"],"result":null}
+{"effect":"print","args":["532: balance blake 620"],"result":null}
+{"effect":"print","args":["533: balance ellis 3290"],"result":null}
+{"effect":"print","args":["539: balance ellis 3290"],"result":null}
+{"effect":"print","args":["540: balance casey 480"],"result":null}
+{"effect":"print","args":["541: refused out_of_order"],"result":null}
+{"effect":"print","args":["544: balance finley 360"],"result":null}
+{"effect":"print","args":["545: balance finley 360"],"result":null}
+{"effect":"print","args":["550: refunded R0142 180 lost 0"],"result":null}
+{"effect":"print","args":["553: balance finley 360"],"result":null}
+{"effect":"print","args":["555: refunded R0149 110 lost 0"],"result":null}
+{"effect":"print","args":["558: refunded R0158 160 lost 0"],"result":null}
+{"effect":"print","args":["559: refused bad_command"],"result":null}
+{"effect":"print","args":["562: refused unknown_ref"],"result":null}
+{"effect":"print","args":["564: balance ellis 3640"],"result":null}
+{"effect":"print","args":["569: balance finley 480"],"result":null}
+{"effect":"print","args":["577: balance harper 280"],"result":null}
+{"effect":"print","args":["579: balance finley 480"],"result":null}
+{"effect":"print","args":["580: refunded R0168 170 lost 0"],"result":null}
+{"effect":"print","args":["582: refunded R0167 80 lost 0"],"result":null}
+{"effect":"print","args":["584: balance ellis 3410"],"result":null}
+{"effect":"print","args":["585: balance finley 480"],"result":null}
+{"effect":"print","args":["591: balance gray 1920"],"result":null}
+{"effect":"print","args":["596: balance blake 480"],"result":null}
+{"effect":"print","args":["597: refunded R0160 130 lost 0"],"result":null}
+{"effect":"print","args":["600: balance blake 590"],"result":null}
+{"effect":"print","args":["602: refunded R0172 10 lost 0"],"result":null}
+{"effect":"print","args":["603: balance blake 590"],"result":null}
+{"effect":"print","args":["605: refused unknown_ref"],"result":null}
+{"effect":"print","args":["608: balance finley 800"],"result":null}
+{"effect":"print","args":["612: balance avery 890"],"result":null}
+{"effect":"print","args":["614: balance blake 580"],"result":null}
+{"effect":"print","args":["621: balance gray 2200"],"result":null}
+{"effect":"print","args":["625: balance casey 650"],"result":null}
+{"effect":"print","args":["627: balance gray 2200"],"result":null}
+{"effect":"print","args":["635: refunded R0183 270 lost 0"],"result":null}
+{"effect":"print","args":["636: refunded R0188 240 lost 0"],"result":null}
+{"effect":"print","args":["641: balance casey 120"],"result":null}
+{"effect":"print","args":["644: refunded R0190 40 lost 0"],"result":null}
+{"effect":"print","args":["645: balance finley 480"],"result":null}
+{"effect":"print","args":["647: balance avery 1240"],"result":null}
+{"effect":"print","args":["648: balance devon 1290"],"result":null}
+{"effect":"print","args":["656: balance gray 1860"],"result":null}
+{"effect":"print","args":["662: balance devon 1500"],"result":null}
+{"effect":"print","args":["663: balance finley 600"],"result":null}
+{"effect":"print","args":["664: refunded R0194 160 lost 0"],"result":null}
+{"effect":"print","args":["678: refunded R0192 60 lost 0"],"result":null}
+{"effect":"print","args":["682: refunded R0179 20 lost 0"],"result":null}
+{"effect":"print","args":["685: balance ellis 3980"],"result":null}
+{"effect":"print","args":["688: balance avery 1760"],"result":null}
+{"effect":"print","args":["689: refused bad_command"],"result":null}
+{"effect":"print","args":["692: balance blake 350"],"result":null}
+{"effect":"print","args":["693: balance finley 740"],"result":null}
+{"effect":"print","args":["694: balance gray 2010"],"result":null}
+{"effect":"print","args":["695: balance avery 1760"],"result":null}
+{"effect":"print","args":["696: balance finley 740"],"result":null}
+{"effect":"print","args":["698: balance casey 1010"],"result":null}
+{"effect":"print","args":["699: refunded R0193 240 lost 0"],"result":null}
+{"effect":"print","args":["701: balance casey 1010"],"result":null}
+{"effect":"print","args":["704: balance avery 1760"],"result":null}
+{"effect":"print","args":["706: balance casey 1130"],"result":null}
+{"effect":"print","args":["716: refused duplicate_ref"],"result":null}
+{"effect":"print","args":["717: balance gray 1850"],"result":null}
+{"effect":"print","args":["726: balance devon 1400"],"result":null}
+{"effect":"print","args":["729: refunded R0189 200 lost 0"],"result":null}
+{"effect":"print","args":["738: balance finley 740"],"result":null}
+{"effect":"print","args":["743: balance avery 1990"],"result":null}
+{"effect":"print","args":["749: balance gray 2190"],"result":null}
+{"effect":"print","args":["754: balance gray 2190"],"result":null}
+{"effect":"print","args":["756: refunded R0204 300 lost 0"],"result":null}
+{"effect":"print","args":["757: balance casey 1310"],"result":null}
+{"effect":"print","args":["758: refunded R0218 190 lost 0"],"result":null}
+{"effect":"print","args":["761: refunded R0203 10 lost 0"],"result":null}
+{"effect":"print","args":["763: balance casey 1060"],"result":null}
+{"effect":"print","args":["765: refunded R0221 330 lost 0"],"result":null}
+{"effect":"print","args":["767: balance blake 600"],"result":null}
+{"effect":"print","args":["769: refunded R0212 90 lost 0"],"result":null}
+{"effect":"print","args":["772: balance blake 690"],"result":null}
+{"effect":"print","args":["777: balance ellis 5600"],"result":null}
+{"effect":"print","args":["778: refused bad_command"],"result":null}
+{"effect":"print","args":["781: balance casey 1060"],"result":null}
+{"effect":"print","args":["782: refunded R0205 140 lost 0"],"result":null}
+{"effect":"print","args":["783: balance finley 870"],"result":null}
+{"effect":"print","args":["785: refunded R0223 250 lost 0"],"result":null}
+{"effect":"print","args":["787: refunded R0211 200 lost 0"],"result":null}
+{"effect":"print","args":["789: refunded R0229 250 lost 0"],"result":null}
+{"effect":"print","args":["797: balance devon 1230"],"result":null}
+{"effect":"print","args":["798: balance harper 460"],"result":null}
+{"effect":"print","args":["799: balance ellis 5890"],"result":null}
+{"effect":"print","args":["801: balance casey 1000"],"result":null}
+{"effect":"print","args":["806: balance devon 1230"],"result":null}
+{"effect":"print","args":["807: refunded R0230 340 lost 0"],"result":null}
+{"effect":"print","args":["808: balance avery 1860"],"result":null}
+{"effect":"print","args":["810: refunded R0215 240 lost 0"],"result":null}
+{"effect":"print","args":["815: balance finley 80"],"result":null}
+{"effect":"print","args":["816: refused bad_command"],"result":null}
+{"effect":"print","args":["820: balance ellis 6070"],"result":null}
+{"effect":"print","args":["825: balance avery 1920"],"result":null}
+{"effect":"print","args":["827: refused bad_command"],"result":null}
+{"effect":"print","args":["828: refunded R0232 160 lost 0"],"result":null}
+{"effect":"print","args":["829: balance finley 200"],"result":null}
+{"effect":"print","args":["831: balance blake 940"],"result":null}
+{"effect":"print","args":["832: balance casey 1240"],"result":null}
+{"effect":"print","args":["834: balance devon 1330"],"result":null}
+{"effect":"print","args":["837: balance gray 1920"],"result":null}
+{"effect":"print","args":["839: refused bad_command"],"result":null}
+{"effect":"print","args":["842: balance avery 1930"],"result":null}
+{"effect":"print","args":["849: balance avery 1930"],"result":null}
+{"effect":"print","args":["850: refunded R0239 260 lost 0"],"result":null}
+{"effect":"print","args":["852: balance casey 1340"],"result":null}
+{"effect":"print","args":["855: balance devon 1460"],"result":null}
+{"effect":"print","args":["859: balance devon 1460"],"result":null}
+{"effect":"print","args":["862: refunded R0234 20 lost 0"],"result":null}
+{"effect":"print","args":["867: balance finley 550"],"result":null}
+{"effect":"print","args":["875: balance ellis 6310"],"result":null}
+{"effect":"print","args":["878: refunded R0226 160 lost 0"],"result":null}
+{"effect":"print","args":["880: balance harper 1070"],"result":null}
+{"effect":"print","args":["881: balance harper 1070"],"result":null}
+{"effect":"print","args":["882: balance avery 1790"],"result":null}
+{"effect":"print","args":["883: balance finley 580"],"result":null}
+{"effect":"print","args":["885: balance casey 1010"],"result":null}
+{"effect":"print","args":["886: balance finley 580"],"result":null}
+{"effect":"print","args":["887: balance nobody 0"],"result":null}
+{"effect":"print","args":["890: refused duplicate_ref"],"result":null}
+{"effect":"print","args":["897: balance casey 1280"],"result":null}
+{"effect":"print","args":["898: balance blake 840"],"result":null}
+{"effect":"print","args":["899: balance devon 2420"],"result":null}
+{"effect":"print","args":["902: balance avery 1840"],"result":null}
+{"effect":"print","args":["905: balance harper 850"],"result":null}
+{"effect":"print","args":["906: balance finley 580"],"result":null}
+{"effect":"print","args":["912: balance casey 1280"],"result":null}
+{"effect":"print","args":["915: balance harper 850"],"result":null}
+{"effect":"print","args":["916: balance gray 2000"],"result":null}
+{"effect":"print","args":["917: refused unknown_ref"],"result":null}
+{"effect":"print","args":["918: balance gray 2000"],"result":null}
+{"effect":"print","args":["919: balance harper 850"],"result":null}
+{"effect":"print","args":["920: refunded R0241 20 lost 0"],"result":null}
+{"effect":"print","args":["921: balance devon 2420"],"result":null}
+{"effect":"print","args":["922: balance gray 2000"],"result":null}
+{"effect":"print","args":["923: balance casey 1280"],"result":null}
+{"effect":"print","args":["924: refunded R0243 320 lost 0"],"result":null}
+{"effect":"print","args":["926: balance harper 870"],"result":null}
+{"effect":"print","args":["927: balance blake 1090"],"result":null}
+{"effect":"print","args":["934: balance avery 2290"],"result":null}
+{"effect":"print","args":["935: balance avery 2290"],"result":null}
+{"effect":"print","args":["936: balance harper 870"],"result":null}
+{"effect":"print","args":["941: refused bad_command"],"result":null}
+{"effect":"print","args":["942: refunded R0264 270 lost 0"],"result":null}
+{"effect":"print","args":["943: refunded R0242 230 lost 0"],"result":null}
+{"effect":"print","args":["946: balance blake 1430"],"result":null}
+{"effect":"print","args":["947: balance ellis 6110"],"result":null}
+{"effect":"print","args":["950: balance finley 220"],"result":null}
+{"effect":"print","args":["960: balance casey 1380"],"result":null}
+{"effect":"print","args":["963: balance finley 220"],"result":null}
+{"effect":"print","args":["964: balance nobody 0"],"result":null}
+{"effect":"print","args":["965: balance casey 1380"],"result":null}
+{"effect":"print","args":["967: balance devon 1930"],"result":null}
+{"effect":"print","args":["971: refunded R0271 60 lost 0"],"result":null}
+{"effect":"print","args":["973: balance ellis 6020"],"result":null}
+{"effect":"print","args":["974: balance finley 460"],"result":null}
+{"effect":"print","args":["976: balance avery 2400"],"result":null}
+{"effect":"print","args":["977: balance harper 690"],"result":null}
+{"effect":"print","args":["980: balance harper 690"],"result":null}
+{"effect":"print","args":["983: balance avery 2400"],"result":null}
+{"effect":"print","args":["989: refunded R0265 120 lost 0"],"result":null}
+{"effect":"print","args":["990: balance ellis 6020"],"result":null}
+{"effect":"print","args":["992: balance harper 690"],"result":null}
+{"effect":"print","args":["993: balance avery 2520"],"result":null}
+{"effect":"print","args":["996: refused duplicate_ref"],"result":null}
+{"effect":"print","args":["998: balance avery 2520"],"result":null}
+{"effect":"print","args":["1006: refunded R0256 220 lost 0"],"result":null}
+{"effect":"print","args":["1008: balance finley 710"],"result":null}
+{"effect":"print","args":["1009: refused bad_command"],"result":null}
+{"effect":"print","args":["1010: refused bad_command"],"result":null}
+{"effect":"print","args":["1015: refunded R0263 330 lost 0"],"result":null}
+{"effect":"print","args":["1016: balance gray 2190"],"result":null}
+{"effect":"print","args":["1018: balance gray 2190"],"result":null}
+{"effect":"print","args":["1022: refunded R0259 330 lost 0"],"result":null}
+{"effect":"print","args":["1023: balance devon 2180"],"result":null}
+{"effect":"print","args":["1026: refused bad_command"],"result":null}
+{"effect":"print","args":["1027: balance nobody 0"],"result":null}
+{"effect":"print","args":["1028: refunded R0270 230 lost 0"],"result":null}
+{"effect":"print","args":["1033: balance avery 2680"],"result":null}
+{"effect":"print","args":["1035: balance ellis 6550"],"result":null}
+{"effect":"print","args":["1036: refused bad_command"],"result":null}
+{"effect":"print","args":["1038: balance blake 1420"],"result":null}
+{"effect":"print","args":["1042: balance devon 2410"],"result":null}
+{"effect":"print","args":["1044: balance blake 1350"],"result":null}
+{"effect":"print","args":["1047: balance harper 710"],"result":null}
+{"effect":"print","args":["1048: balance avery 2920"],"result":null}
+{"effect":"print","args":["1049: balance blake 1350"],"result":null}
+{"effect":"print","args":["1052: balance gray 1880"],"result":null}
+{"effect":"print","args":["1055: balance finley 550"],"result":null}
+{"effect":"print","args":["1058: balance ellis 6640"],"result":null}
+{"effect":"print","args":["1059: balance harper 710"],"result":null}
+{"effect":"print","args":["1064: balance avery 3060"],"result":null}
+{"effect":"print","args":["1070: balance blake 1010"],"result":null}
+{"effect":"print","args":["1072: balance finley 550"],"result":null}
+{"effect":"print","args":["1074: balance casey 1550"],"result":null}
+{"effect":"print","args":["1075: refunded R0279 50 lost 0"],"result":null}
+{"effect":"print","args":["1079: balance ellis 6800"],"result":null}
+{"effect":"print","args":["1082: balance casey 1550"],"result":null}
+{"effect":"print","args":["1086: balance devon 2120"],"result":null}
+{"effect":"print","args":["1089: refused bad_command"],"result":null}
+{"effect":"print","args":["1091: balance blake 1070"],"result":null}
+{"effect":"print","args":["1095: balance casey 1290"],"result":null}
+{"effect":"print","args":["1098: balance finley 1030"],"result":null}
+{"effect":"print","args":["1100: balance ellis 6620"],"result":null}
+{"effect":"print","args":["1103: balance avery 2730"],"result":null}
+{"effect":"print","args":["1105: balance ellis 6620"],"result":null}
+{"effect":"print","args":["1107: refused insufficient_points"],"result":null}
+{"effect":"print","args":["1109: balance finley 1250"],"result":null}
+{"effect":"print","args":["1111: refused insufficient_points"],"result":null}
+{"effect":"print","args":["1113: balance harper 70"],"result":null}
+{"effect":"print","args":["1115: balance devon 2610"],"result":null}
+{"effect":"print","args":["1116: refunded R0303 260 lost 0"],"result":null}
+{"effect":"print","args":["1117: balance blake 1070"],"result":null}
+{"effect":"print","args":["1121: refunded R0299 240 lost 0"],"result":null}
+{"effect":"print","args":["1122: refunded R0297 20 lost 0"],"result":null}
+{"effect":"print","args":["1123: balance ellis 6640"],"result":null}
+{"effect":"print","args":["1124: balance finley 1460"],"result":null}
+{"effect":"print","args":["1125: refused insufficient_points"],"result":null}
+{"effect":"print","args":["1127: balance finley 1460"],"result":null}
+{"effect":"print","args":["1129: balance harper 190"],"result":null}
+{"effect":"print","args":["1130: balance nobody 0"],"result":null}
+{"effect":"print","args":["1131: balance casey 1790"],"result":null}
+{"effect":"print","args":["1134: refunded R0301 330 lost 0"],"result":null}
+{"effect":"print","args":["1136: balance avery 2760"],"result":null}
+{"effect":"print","args":["1138: balance blake 1100"],"result":null}
+{"effect":"print","args":["1144: refused bad_command"],"result":null}
+{"effect":"print","args":["1146: balance gray 1610"],"result":null}
+{"effect":"print","args":["1148: balance avery 3000"],"result":null}
+{"effect":"print","args":["1149: balance harper 410"],"result":null}
+{"effect":"print","args":["1150: balance ellis 6700"],"result":null}
+{"effect":"print","args":["1151: balance gray 1610"],"result":null}
+{"effect":"print","args":["1155: refunded R0309 20 lost 0"],"result":null}
+{"effect":"print","args":["1156: balance finley 1710"],"result":null}
+{"effect":"print","args":["1160: refunded R0294 210 lost 0"],"result":null}
+{"effect":"print","args":["1162: balance avery 3060"],"result":null}
+{"effect":"print","args":["1166: balance avery 3060"],"result":null}
+{"effect":"print","args":["1175: balance devon 2950"],"result":null}
+{"effect":"print","args":["1176: balance harper 430"],"result":null}
+{"effect":"print","args":["1178: refused unknown_ref"],"result":null}
+{"effect":"print","args":["1186: refused bad_command"],"result":null}
+{"effect":"print","args":["1188: refunded R0320 10 lost 0"],"result":null}
+{"effect":"print","args":["1189: balance harper 380"],"result":null}
+{"effect":"print","args":["1190: balance avery 2980"],"result":null}
+{"effect":"print","args":["1194: balance avery 2730"],"result":null}
+{"effect":"print","args":["1195: refused bad_command"],"result":null}
+{"effect":"print","args":["1197: balance gray 1270"],"result":null}
+{"effect":"print","args":["1201: balance ellis 6430"],"result":null}
+{"effect":"print","args":["1203: refunded R0321 280 lost 0"],"result":null}
+{"effect":"print","args":["1205: balance blake 1190"],"result":null}
+{"effect":"print","args":["1206: balance blake 1190"],"result":null}
+{"effect":"print","args":["1208: balance finley 1700"],"result":null}
+{"effect":"print","args":["1210: balance finley 1700"],"result":null}
+{"effect":"print","args":["1211: balance ellis 6110"],"result":null}
+{"effect":"print","args":["1212: balance harper 600"],"result":null}
+{"effect":"print","args":["1214: refunded R0314 300 lost 0"],"result":null}
+{"effect":"print","args":["1215: refunded R0325 20 lost 0"],"result":null}
+{"effect":"print","args":["1218: balance ellis 6130"],"result":null}
+{"effect":"print","args":["1219: balance gray 1570"],"result":null}
+{"effect":"print","args":["1221: balance gray 1730"],"result":null}
+{"effect":"print","args":["1226: balance gray 1730"],"result":null}
+{"effect":"print","args":["1227: refunded R0313 270 lost 0"],"result":null}
+{"effect":"print","args":["1230: balance finley 1610"],"result":null}
+{"effect":"print","args":["1231: balance blake 960"],"result":null}
+{"effect":"print","args":["1232: refused bad_command"],"result":null}
+{"effect":"print","args":["1233: balance avery 2610"],"result":null}
+{"effect":"print","args":["1235: refunded R0330 120 lost 0"],"result":null}
+{"effect":"print","args":["1237: balance devon 3210"],"result":null}
+{"effect":"print","args":["1243: balance casey 1710"],"result":null}
+{"effect":"print","args":["1244: refunded R0333 90 lost 0"],"result":null}
+{"effect":"print","args":["1247: balance casey 1710"],"result":null}
+{"effect":"print","args":["1250: refused bad_command"],"result":null}
+{"effect":"print","args":["1253: balance gray 1410"],"result":null}
+{"effect":"print","args":["1256: balance avery 2820"],"result":null}
+{"effect":"print","args":["1259: balance casey 1710"],"result":null}
+{"effect":"print","args":["1260: balance devon 3450"],"result":null}
+{"effect":"print","args":["1262: balance casey 1710"],"result":null}
+{"effect":"print","args":["1263: balance devon 3450"],"result":null}
+{"effect":"print","args":["1265: refunded R0345 50 lost 0"],"result":null}
+{"effect":"print","args":["1267: balance finley 1720"],"result":null}
+{"effect":"print","args":["1270: refunded R0343 310 lost 0"],"result":null}
+{"effect":"print","args":["1275: balance gray 1060"],"result":null}
+{"effect":"print","args":["1276: refunded R0327 60 lost 0"],"result":null}
+{"effect":"print","args":["1280: refunded R0336 210 lost 0"],"result":null}
+{"effect":"print","args":["1285: balance ellis 6330"],"result":null}
+{"effect":"print","args":["1291: balance gray 1050"],"result":null}
+{"effect":"print","args":["1302: refunded R0361 60 lost 0"],"result":null}
+{"effect":"print","args":["1304: balance gray 830"],"result":null}
+{"effect":"print","args":["1306: refused bad_command"],"result":null}
+{"effect":"print","args":["1307: refused bad_command"],"result":null}
+{"effect":"print","args":["1313: balance devon 3360"],"result":null}
+{"effect":"print","args":["1316: balance avery 2840"],"result":null}
+{"effect":"print","args":["1322: balance blake 460"],"result":null}
+{"effect":"print","args":["1323: refunded R0352 120 lost 0"],"result":null}
+{"effect":"print","args":["1326: balance blake 460"],"result":null}
+{"effect":"print","args":["1331: balance finley 1550"],"result":null}
+{"effect":"print","args":["1332: balance casey 1860"],"result":null}
+{"effect":"print","args":["1333: balance avery 2830"],"result":null}
+{"effect":"print","args":["1334: refunded R0363 150 lost 0"],"result":null}
+{"effect":"print","args":["1335: balance ellis 5920"],"result":null}
+{"effect":"print","args":["1340: refunded R0351 330 lost 0"],"result":null}
+{"effect":"print","args":["1341: balance avery 2690"],"result":null}
+{"effect":"print","args":["1346: refunded R0354 110 lost 0"],"result":null}
+{"effect":"print","args":["1347: balance blake 570"],"result":null}
+{"effect":"print","args":["1357: refunded R0368 40 lost 0"],"result":null}
+{"effect":"print","args":["1360: balance harper 1200"],"result":null}
+{"effect":"print","args":["1363: balance finley 1710"],"result":null}
+{"effect":"print","args":["1368: balance gray 1340"],"result":null}
+{"effect":"print","args":["1373: refunded R0377 190 lost 0"],"result":null}
+{"effect":"print","args":["1376: balance ellis 5370"],"result":null}
+{"effect":"print","args":["1380: balance ellis 5480"],"result":null}
+{"effect":"print","args":["1382: balance finley 1000"],"result":null}
+{"effect":"print","args":["1390: balance devon 3190"],"result":null}
+{"effect":"print","args":["1392: balance finley 1160"],"result":null}
+{"effect":"print","args":["1393: refused insufficient_points"],"result":null}
+{"effect":"print","args":["1395: refused insufficient_points"],"result":null}
+{"effect":"print","args":["1397: balance nobody 0"],"result":null}
+{"effect":"print","args":["1400: balance casey 1930"],"result":null}
+{"effect":"print","args":["avery earned 8050 redeemed 7040 returned 1700 expired 0 balance 2710"],"result":null}
+{"effect":"print","args":["blake earned 7070 redeemed 8780 returned 1830 expired 0 balance 120"],"result":null}
+{"effect":"print","args":["casey earned 6310 redeemed 6240 returned 1860 expired 0 balance 1930"],"result":null}
+{"effect":"print","args":["devon earned 9140 redeemed 8160 returned 2210 expired 0 balance 3190"],"result":null}
+{"effect":"print","args":["ellis earned 12170 redeemed 6790 returned 2180 expired 2840 balance 4720"],"result":null}
+{"effect":"print","args":["finley earned 7050 redeemed 7920 returned 2030 expired 0 balance 1160"],"result":null}
+{"effect":"print","args":["gray earned 7660 redeemed 7890 returned 1560 expired 0 balance 1330"],"result":null}
+{"effect":"print","args":["harper earned 6690 redeemed 8680 returned 3140 expired 0 balance 1150"],"result":null}
