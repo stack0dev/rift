@@ -1,0 +1,236 @@
+module sheet
+// A sheet of cells holding whole numbers.
+//
+// Rules
+//
+// 1. A cell has a name and a definition. A definition is a number; or an
+//    operation (add, sub, mul, min, max) on two cells; or the sum of one or
+//    more cells. A cell may be named more than once in a definition.
+// 2. Defining a cell that exists replaces its definition.
+// 3. Every cell named in a definition must exist (unknown_cell).
+// 4. No cell may depend on itself, directly or through other cells. A
+//    definition that would make it so is refused (cycle).
+// 5. A refused definition changes nothing.
+// 6. The value of a cell with an operation or a sum is what the operation
+//    gives for the present values of the cells it names. This holds for every
+//    cell at all times: after any definition, every cell that depends on the
+//    changed cell, directly or through other cells, has its new value.
+//
+// Each cell carries its value, so that reading a cell needs no calculation.
+// After a definition only the cells that depend on the changed cell are worked
+// out again. `recalculate_all` works every value out from the definitions alone;
+// the carried values must always agree with it.
+
+type Operation = union {
+  Add
+  Sub
+  Mul
+  Min
+  Max
+}
+
+type Definition = union {
+  Number(I64)
+  Operation(Operation, Text, Text)
+  Sum(List<Text>)
+}
+
+type Cell = record {
+  name: Text
+  definition: Definition
+  value: I64
+}
+
+type Reason = union {
+  UnknownCell
+  Cycle
+}
+
+/// The sheet after a definition, or the reason the definition is refused.
+type DefineResult = union {
+  Defined(List<Cell>)
+  Refused(Reason)
+}
+
+function reason_text(reason: Reason) -> Text {
+  match reason {
+    Reason.UnknownCell => return "unknown_cell"
+    Reason.Cycle => return "cycle"
+  }
+}
+
+function listed(list: List<Text>, item: Text) -> Bool {
+  for entry in list {
+    if entry == item {
+      return true
+    }
+  }
+  return false
+}
+
+/// The cells a definition names.
+function inputs_of(definition: Definition) -> List<Text> {
+  match definition {
+    Definition.Number(_) => return []
+    Definition.Operation(_, left, right) => return [left, right]
+    Definition.Sum(cells) => return cells
+  }
+}
+
+function has(sheet: List<Cell>, name: Text) -> Bool {
+  for cell in sheet {
+    if cell.name == name {
+      return true
+    }
+  }
+  return false
+}
+
+/// The carried value of a cell; 0 for a cell that does not exist.
+function value_of(sheet: List<Cell>, name: Text) -> I64 {
+  for cell in sheet {
+    if cell.name == name {
+      return cell.value
+    }
+  }
+  return 0
+}
+
+function evaluate(sheet: List<Cell>, definition: Definition) -> I64 {
+  match definition {
+    Definition.Number(value) => return value
+    Definition.Operation(operation, left_name, right_name) => {
+      const left = value_of(sheet, left_name)
+      const right = value_of(sheet, right_name)
+      match operation {
+        Operation.Add => return left + right
+        Operation.Sub => return left - right
+        Operation.Mul => return left * right
+        Operation.Min => return if left < right { left } else { right }
+        Operation.Max => return if left > right { left } else { right }
+      }
+    }
+    Definition.Sum(cells) => {
+      var total = 0
+      for name in cells {
+        total = total + value_of(sheet, name)
+      }
+      return total
+    }
+  }
+}
+
+/// The cells whose definition names the given cell, in the order of the sheet.
+function direct_dependents(sheet: List<Cell>, name: Text) -> List<Text> {
+  return list_map<Cell, Text>(list_filter<Cell>(sheet, fn(cell: Cell) -> Bool { return listed(inputs_of(cell.definition), name) }), fn(cell: Cell) -> Text { return cell.name })
+}
+
+/// Whether `from` depends on `target`, directly or through other cells, with the
+/// definitions of the sheet.
+function depends_on(sheet: List<Cell>, from: Text, target: Text) -> Bool {
+  var seen: List<Text> = []
+  var pending = [from]
+  while list_length<Text>(pending) > 0 {
+    const current = pending[0]
+    pending = list_slice<Text>(pending, 1, list_length<Text>(pending))
+    if listed(seen, current) {
+      continue
+    }
+    seen = list_push<Text>(seen, current)
+    for cell in sheet {
+      if cell.name != current {
+        continue
+      }
+      for input in inputs_of(cell.definition) {
+        if input == target {
+          return true
+        }
+        pending = list_push<Text>(pending, input)
+      }
+    }
+  }
+  return false
+}
+
+function with_value(sheet: List<Cell>, name: Text, value: I64) -> List<Cell> {
+  return list_map<Cell, Cell>(sheet, fn(cell: Cell) -> Cell {
+    if cell.name == name {
+      return Cell { name: name, definition: cell.definition, value: value }
+    }
+    return cell
+  })
+}
+
+/// Works out again the cells that depend on the changed cell.
+function refresh_dependents(sheet: List<Cell>, changed: Text) -> List<Cell> {
+  var result = sheet
+  var queued = direct_dependents(sheet, changed)
+  var pending = queued
+  while list_length<Text>(pending) > 0 {
+    const name = pending[0]
+    pending = list_slice<Text>(pending, 1, list_length<Text>(pending))
+    for cell in result {
+      if cell.name == name {
+        result = with_value(result, name, evaluate(result, cell.definition))
+      }
+    }
+    for dependent in direct_dependents(result, name) {
+      if !listed(queued, dependent) {
+        queued = list_push<Text>(queued, dependent)
+        pending = list_push<Text>(pending, dependent)
+      }
+    }
+  }
+  return result
+}
+
+function define(sheet: List<Cell>, name: Text, definition: Definition) -> DefineResult {
+  const inputs = inputs_of(definition)
+  for input in inputs {
+    if input != name && !has(sheet, input) {
+      return DefineResult.Refused(Reason.UnknownCell)
+    }
+  }
+  for input in inputs {
+    if input == name || depends_on(sheet, input, name) {
+      return DefineResult.Refused(Reason.Cycle)
+    }
+  }
+  const cell = Cell { name: name, definition: definition, value: evaluate(sheet, definition) }
+  const placed = if has(sheet, name) {
+    list_map<Cell, Cell>(sheet, fn(existing: Cell) -> Cell {
+      if existing.name == name {
+        return cell
+      }
+      return existing
+    })
+  } else {
+    list_push<Cell>(sheet, cell)
+  }
+  return DefineResult.Defined(refresh_dependents(placed, name))
+}
+
+/// Every value worked out from the definitions alone. Returns the cells in the
+/// order of the sheet with their values worked out afresh.
+function recalculate_all(sheet: List<Cell>) -> List<Cell> {
+  var done: List<Text> = []
+  var result = sheet
+  while list_length<Text>(done) < list_length<Cell>(sheet) {
+    for cell in sheet {
+      if listed(done, cell.name) {
+        continue
+      }
+      var ready = true
+      for input in inputs_of(cell.definition) {
+        if !listed(done, input) {
+          ready = false
+        }
+      }
+      if ready {
+        result = with_value(result, cell.name, evaluate(result, cell.definition))
+        done = list_push<Text>(done, cell.name)
+      }
+    }
+  }
+  return result
+}

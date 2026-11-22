@@ -1,0 +1,900 @@
+set c1 8
+set c2 12
+set c3 2
+set c4 4
+set c5 12
+set c6 18
+set c4 -16
+calc c2 add c5 zz1
+set c6 42
+set c1 17
+sum c7 c4
+set c7 36
+print c1
+print c1
+print c4
+set c7 47
+print c4
+set c4 -40
+calc c2 sub c3 c2
+calc c8 add c7 c1
+set c5 13
+set c7 5
+print
+sum
+set c2 -17
+calc c9 add c2 c7
+sum c10 c5 c9 c2 c8 c8
+sum
+calc c4 sub c3 c9
+print c3
+audit
+set c11 -1
+set c2 -25
+sum c10 c8 c10
+sum c12 c2 c8 c10 c5
+set c7 -16
+set c5 -27
+calc c13 add c6 zz4
+set c6 -24
+set c1 -40
+set c9 --3
+set c14 -36
+set c14 14
+set c15 -12
+sum c16 c14 c8
+set c6 29
+calc c17 max c1 c9
+set c16 54
+sum c1 c9 c1
+set c14 -12
+set c18 42
+set c1 6
+print c14
+sum c12 c16 c12
+set c3 31
+calc c18 div c18 c18
+set c6 --3
+set c15 18
+print zz1
+set c19 34
+print c5
+set c3 19
+print
+set c2 12
+calc c19 add c12 c14
+set c15 38
+sum c20 c4 c1 c9
+print zz7
+sum c1 c8 c19 c15
+calc c21 min c7 c14
+set c22 -22
+print c17
+set c23 -33
+print c11
+set c15 18
+calc c5 add c18 zz8
+set c23 -29
+print c4
+calc c24 min c16 c4
+set c25 20
+print c15
+calc c1 max c1 c5
+audit
+calc c6 add c12 c18
+audit
+print c10
+print c24
+audit
+set c25 -11
+print c1
+set c2 -27
+print c15
+set c22 58
+calc c26 add c7 c19
+set c11 -38
+set c23 47
+print c15
+set c27 -10
+print c23
+set c11 43
+set c28 28
+set c1 -18
+print c20
+set c25 -32
+print c7
+audit
+set c17 -15
+calc c3 mul c23 c15
+calc c22 max c22 c27
+print c3
+print c10
+print c22
+set c27 21
+set c11 51
+set c4 27
+sum c27 c7 c1 c11
+set c2 56
+sum c29 c18 c25 c11 c1
+calc c11 max c17 c20
+set c8 -32
+set c22 1
+set c14 -20
+audit
+set c30 -15
+print c16
+print c15
+set c17 47
+set c4 -22
+calc c9 add c8 c24
+set c14 -12
+print c23
+set c25 -18
+calc c8 add c1 zz6
+calc c31 add c22 c28
+set c21 15
+set c22 25
+set c16 34
+calc c32 add c3 c6
+print c12
+print c27
+set c25 40
+set c1 2
+set c15 53
+set c33 20
+set c34 14
+set c35 36
+set c15 -37
+set c21 29
+print c18
+set c24 -29
+calc c36 add c9 c9
+set c23 17
+set c2 57
+calc c5 max c5 c33
+print c6
+calc c37 add c12 c31
+print c25
+calc c38 add c17 zz3
+set c35 -4
+set c25 36
+set c17 15
+print c32
+print c8
+audit
+print c20
+set c23 -25
+sum c39 c28 c6 c14
+print c28
+print c28
+print c27
+set c34 33
+sum c40 c21 c36 c28
+set c35 48
+set c41 14
+print c8
+print c14
+set c41 1.5
+set c24 -27
+set c7 44
+set c42 -39
+set c4 20
+calc c43 add c40 c29
+calc c44 max c1 c33
+sum c45 c37 c33 c24 c4 c15
+set c25 -22
+calc c35 add c41 zz8
+calc c46 add c35 c43
+calc c47 add c45 c25
+calc c48 sub c24 c41
+sum c49 c48 c33 c44
+print c44
+set c23 -20
+print c49
+set c41
+calc c50 sub c14 c4
+total
+audit
+calc c51 add c41 c41
+print c46
+set rate 3
+calc net mul rate c1
+calc tax add net net
+calc due add rate tax
+set rate 7
+calc c25 add c11 zz5
+calc c52 max c18 c3
+set c35 35
+set c15 -29
+print c16
+print net
+set c42 43
+set c2 25
+sum c3 c1 c22 c45 c40 c35
+print c32
+sum c30 c23 c45 c51 c16
+set c7 45
+set c33 43
+print
+set c17 -2
+set c17 15
+set c4 39
+calc c4 max tax c8
+set c23 -29
+set c21 4
+sum c53 c29
+set rate -20
+print c3
+calc c54 add c29 c39
+set c23 19
+set c34 52
+set c46 19
+set c25 1.5
+set c55 46
+set c41 26
+set c35 -3
+calc c44 add c28 zz5
+sum c53 c45 c53
+set c55 -28
+set c34 20
+print c15
+print c37
+calc c35 min c32 c43
+sum c1 c49 c5 c30 c33 c34
+print zz3
+set c56 -4
+set c23 31
+calc c57 sub c3 c8
+sum c58 c31 c48 c8
+sum c21 c49 c30 c30 c4
+set c42 -35
+set c59 2
+print c51
+calc c60 add c11 zz6
+set c61 -12
+calc c62 sub c58 c50
+set c42 18
+set c59 -31
+calc c63 sub c37 c32
+calc c24 add c17 c24
+set c55 -39
+sum c11 c48 c19
+set c64 52
+set c46 10
+print c50
+calc c65 add c36 c20
+print c49
+print c4
+print c23
+calc c52 max c52 c65
+print c36
+set c23 -16
+set c55 44
+calc c66 add c43 c12
+set c18 28
+print net
+calc c67 add c41 zz6
+calc c68 add c51 c62
+set c16 16
+print c46
+set c7 4
+set c65 -36
+print c12
+set c46 8
+sum c5 c37 c1 c4 c12 c48
+print c19
+set c65 6
+calc c69 sub c14 c2
+print c28
+set c61 8
+set c70 12
+calc c71 sub c64 c50
+calc c72 sub c65 c9
+print c31
+print c57
+calc c68 max c68 c4
+print c41
+calc c73 sub c23 c52
+set c74 -29
+set c21 -10
+calc c75 min c19 c17
+print c21
+calc c54 max c54 c44
+calc c37 add c24 zz2
+sum c76 c23 c14 c16 c52 c19
+set rate -34
+calc c15 max tax c62
+print c61
+set c46 -26
+calc c41 add c41
+sum c77 c66 c47 c34
+calc c35 max c35 c55
+set c66 11
+calc c78 max c50 c6
+set c42 -30
+print rate
+set c34 58
+print c42
+set c17 -21
+calc c79 max c40 c11
+set c65 10
+set c42 49
+print c77
+calc c80 add c22 c71
+sum c81 c12 c61 c3 c43 c31
+set c56 14
+set c7 53
+print c53
+print c36
+set c64 -22
+sum c42 c70 c42
+calc c16 max c16 c16
+calc c17 max c17 c55
+calc c82 add c76 zz1
+set c49 43
+calc c83 add c24 zz9
+print c19
+print c69
+print c50
+set c61 1
+calc c84 add c40 c74
+set c66 2
+print c64
+calc c85 sub rate c72
+calc c86 add c71 zz1
+calc c87 add c49 zz6
+set rate 18
+set c88 -32
+set c89 -18
+calc c90 add c20 zz5
+print c63
+print c3
+sum c16 c69 c16
+set c78 12345678901
+calc c91 sub net c19
+sum c92 c78
+set rate 52
+sum c93 c24 c19 c55 c9 c84
+set c21 -30
+sum
+print c69
+set c49 48
+set c94 -30
+print c81
+set c95 -28
+print c40
+set c21 -18
+calc c96 mul c91 c20
+print c3
+set c65 43
+set c21 32
+set c46 -31
+calc c97 add c39 c28
+set c59 -32
+set c70 --3
+set c46 33
+set c99 20
+set c42 37
+calc c100 add c6 c17
+calc c101 add c76 zz9
+print c74
+sum c102 c100 c99 c100
+sum c103 c71 c63 c10
+set c104 51
+calc c66 add c14 zz4
+calc c105 max c61 c18
+sum c106 c31 c4
+sum c41 c85 c41
+print c32
+print net
+print c34
+sum c107 c106
+calc c46 sub c103 c106
+calc c108 add c73 c48
+sum c109 c65
+sum c65 c68 c65
+set c99 -28
+print c62
+calc c110 add c30 zz2
+print c75
+calc c111 add c27 c47
+set c35 -25
+set c17 -29
+print c97
+set c7 1
+sum c112 c56 c55 c3
+print c95
+sum c113 c27
+set c73 20
+print c93
+calc c114 sub c79 c96
+calc c49 div c49 c49
+calc c115 add rate c36
+calc c116 max c24 c52
+print c66
+print
+calc c1 add c27 c70
+sum c31 c95 c31
+calc c117 max c15 c55
+set c64 -15
+sum c118 c58 c111
+print c20
+set c119 -16
+sum c50 c22 c50
+calc c120 min tax c63
+print c16
+set c25 -24
+print
+sum c121 c42 c75 c81 c35 c94
+set c102 --3
+calc c122 add c11 zz9
+set c56 -17
+calc c123 add c30 zz8
+print c57
+set c46 7
+print c102
+set c55 -1
+print c43
+set c104 42
+calc c124 sub c70 c57
+set c49 -35
+print c77
+set c76 1.5
+set c56 46
+calc c125 add c102 c44
+print c25
+print c113
+calc c114 add c34 zz3
+set c126 -27
+calc c127 min c9 c102
+set c99 -10
+set c49 60
+calc c129 max c19 c111
+print c46
+sum c64 c6
+set c130 -28
+set c42 7
+print c32
+calc c89 add c55 zz1
+set c131 -37
+print c104
+set c89 -5
+set c132 32
+print c9
+calc c133 add c32 c81
+print c23
+set c66 3
+set c33 44
+set c131 12345678901
+print c8
+set c134 -7
+print c28
+set c135 9
+print c118
+calc c136 add c5 c36
+set c134 53
+print c84
+print c116
+print net
+set c55 -8
+set c33 7
+calc c137 add c132 zz8
+print c91
+print c57
+print c10
+set c74 -17
+set c45 -18
+calc c138 sub c127 c130
+set c139 -27
+set c99 8
+sum c77 c28 c77
+set c104 -25
+total
+set c49 11
+set c42 57
+calc c140 max c27 c75
+sum c141 c3
+calc c24 max c61 c97
+set c72 1
+set c61 -16
+print c34
+set c94 46
+set c111 12345678901
+set c25 -4
+print c131
+set c33 55
+set c130 12
+print c68
+print c97
+calc c142 sub c91 c78
+set c143 59
+calc c144 sub c85 c29
+print net
+set c16 49
+print c80
+set c130 48
+set c143 -19
+calc c145 min c61 c8
+print c29
+set c146 29
+set c80 42
+print c113
+set c147 48
+print zz3
+set c131 41
+set c88 33
+set c95 37
+calc c147 add c37 zz2
+print c125
+set c143 45
+sum c148 c84 c20 c36 c16 c30
+set c134 -25
+sum c109 c74 c109
+calc c149 sub c64 c53
+set c142 5
+set c142 31
+set c33 -2
+set c150 -19
+calc c151 sub c136 c100
+set c66 34
+print c24
+set c49 30
+set c111 36
+print c46
+set c47 50
+set c77 -39
+print c147
+set c94 30
+set c152 -19
+set c153 -15
+calc c154 add c113 c95
+calc c155 add c100 c28
+calc c156 sub c134 c55
+set c126 10
+print c93
+set c152 -13
+set c104 -7
+set c47 -31
+calc c157 max net c42
+calc c158 add rate c129
+calc c159 add c40 zz1
+calc c160 sub c1 c76
+print zz3
+set c70 27
+print c6
+sum c161 c41 c61 c15
+sum c162 c106 c158 c40 c109 rate
+set c85 -17
+set c126 -33
+sum c132 c26 c136 c143 c144 c120
+set c49 -16
+set c163 14
+set c95 -27
+set c22 56
+sum c164 c2 c94
+print c114
+set c119 34
+set c16 3
+set c104 52
+sum c50 c103 c50
+calc c165 min c43 c164
+set c21 42
+set c89 -37
+print c47
+print c149
+sum c49 c88 c49
+print c103
+print c107
+print c33
+print c156
+set c119 15
+print c129
+print c129
+print c21
+print
+print c91
+calc c111 add c111
+calc c126 max c106 c68
+set c166 28
+sum c50
+set c70 -28
+set c167 45
+set c168 57
+sum c169 c7
+set c170 47
+set c104 49
+sum
+print c111
+set c170 15
+set c166 -38
+set c74 36
+print net
+sum c23 c40 c23
+calc c171 add c138 zz4
+set c16 -4
+set c153 17
+set c34 -29
+set c143 -14
+calc c172 add c146 zz1
+set c173 -35
+set c174 39
+print c97
+print c41
+print c66
+calc c146 max c25 c34
+set c126 31
+print c93
+set c16 39
+print c48
+print c168
+set c175 -1
+set c168 27
+print zz9
+calc c176 min c119 c131
+sum c177 c162
+calc c168 div c168 c168
+calc c178 max c103 c105
+set c179 55
+set c42 41
+set c180 -38
+set c181 45
+set c89 42
+set c22 -1
+print c99
+set c150 4
+set c182 -24
+set c152 -37
+print c66
+set c183 -7
+set c157 9
+sum c184 c167
+print c93
+print c17
+set c185 -33
+calc c186 add c106 zz1
+print c153
+calc c187 add c27 zz8
+set c22 38
+calc c112 add c112
+set c56 16
+set c149 50
+calc c188 add c25 c121
+set c77 19
+set c147 15
+set c147 -5
+calc c189 sub c113 c3
+calc c190 mul c50 c160
+set c111 -4
+print c5
+print c74
+set c191 -18
+calc c192 add c15 zz5
+set c193 -9
+set c80 46
+print c105
+set c134 45
+print c183
+print zz6
+set c194 43
+sum c166
+calc c185 add c18 c20
+set c195 27
+set c196 4
+print c8
+set c197 28
+sum c198 c121
+set c183 48
+calc c199 add c157 c173
+calc c2 add c126 zz8
+print c191
+print c124
+set c200 28
+set c95 50
+set c33 -30
+print c119
+calc c201 max c194 c68
+sum c202 c135 c99 c72 net
+print c154
+set c163 -32
+print c37
+set c33 -39
+print c125
+set c22 -13
+print c12
+sum c203 c193 c7 c68
+set c29
+set c166 53
+set c48 1.5
+set c204 10
+set c155 -40
+set c174 1
+set c205 35
+print c100
+print c180
+sum c206 c127 c195 c11
+set c66 21
+set c207 20
+calc c208 sub c15 c153
+set c194 29
+sum c84 c132 c84
+calc c185 max c185 c103
+set c167 -15
+print c17
+set c130 55
+set c209 28
+print c126
+set c164 43
+calc c210 add c6 c78
+sum c6
+print c200
+print c169
+print c188
+print c152
+calc c211 sub c194 c113
+set c71 -19
+calc c66 min c70 c184
+print c142
+set c212 -39
+calc c213 add c184 c199
+print c57
+calc c214 sub c27 c125
+set c215 -24
+set c174 -19
+set c196 -35
+set c119 59
+calc c216 add c153 zz5
+set c16 38
+set c196 1.5
+print c19
+set c135 4
+print c143
+calc c211 div c211 c211
+print c182
+set c89 -22
+print c134
+print c156
+print c105
+set c99 -17
+set c118 -4
+sum c217 c45 c42 c5 c183 c25
+audit
+set c218 33
+set c200 20
+print c28
+calc c219 add c168 c170
+calc c220 add c197 c132
+set c195 18
+sum c221 c125 c204 c51 c154 c217
+print c23
+set c219 -29
+print c202
+set c112 1.5
+print c158
+set c222 -30
+set c223 -20
+set c130 -19
+print c46
+set c224 1
+audit
+calc c225 add c200 c183
+set c197 -36
+set c226 10
+set c77 -4
+set c168 40
+set c227 33
+sum c228 c25 c190
+set c180 10
+sum c229 c148 c3
+sum c230 c224 c169 c194
+print c31
+calc c231 add c141 c97
+calc c85 add c6 c39
+sum c232 c224 c43 c118 c62
+set c234 24
+calc c235 sub c120 c61
+sum c236 c52
+calc c237 sub c177 c221
+print c222
+print c231
+calc c238 max c56 c94
+set c175 --3
+print c61
+set c226 -16
+set c239 1
+sum c240 c37
+print c205
+set c191 -32
+print c46
+set c56 47
+calc c241 mul c238 c59
+print c227
+print c4
+print zz1
+calc c242 add c157 zz8
+calc c243 sub c30 c42
+print c168
+calc c244 min c37 c75
+print c29
+print zz4
+calc c245 add c170 zz7
+calc c246 min c61 c69
+print c85
+print c50
+set c247 17
+print c201
+set c248 53
+set c155 44
+calc c249 max c135 c219
+print c94
+print c27
+print c119
+set c49 11
+calc c119 min c208 c239
+set c139 14
+set c215 36
+set c17 52
+print c197
+set c14 -12
+calc c250 add c61 zz5
+print c214
+audit
+set c153 -19
+set c251 28
+set c76 -7
+calc c20 add c29 c204
+calc c252 add c164 c151
+calc c253 add c41 c227
+audit
+print c102
+set c142 49
+set c157 14
+calc c254 add c35 c25
+set c255 14
+print c94
+calc c226 add c11 c136
+calc c256 max c155 c56
+print c92
+set c147 -8
+sum c208
+set c248 -1
+set c165 46
+audit
+print c111
+set c163 -7
+print c69
+set c174 1
+set c157 34
+calc c257 add c66 zz9
+set c212 -21
+set c94 28
+sum c258 c42 c132
+print c11
+sum c203 c198 c203
+calc c259 add c251 zz7
+calc c260 sub c160 c58
+print c141
+sum c261 c19
+set c168 18
+sum c262 c161 c260 c126 c26
+set c26
+print c17
+audit
+calc c80 max c180 c214
+print c15
+calc c263 add c188 c47
+set c228 -29
+calc c264 add c66 c32
+print c156
+set c181 20
+set c33 45
+calc c265 max c52 c243
+set c263 -38
+set c59 15
+sum due c55 due
+set c266 25
+set c194 -22
+print c61
+set c95 -33
+print c166
+calc c267 add c252 zz8
+sum
