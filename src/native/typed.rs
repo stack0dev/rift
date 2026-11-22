@@ -8840,6 +8840,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
 
     #[test]
     fn a_second_read_of_a_list_whose_first_read_took_the_runtime_path_tests_the_kind_again() {
+        let _everywhere = RelyEverywhere::set();
         let f = two_gets();
         let run = |l: Value, i: i64, j: i64| {
             run_graph(&[&f], vec![l, Value::Int(i), Value::Int(j)], 1).map_err(|s| s.message)
@@ -8886,6 +8887,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
 
     #[test]
     fn a_read_after_a_push_tests_the_index_against_the_new_length() {
+        let _everywhere = RelyEverywhere::set();
         let f = push_then_get();
         let run = |l: Value, x: i64, j: i64| {
             run_graph(&[&f], vec![l, Value::Int(x), Value::Int(j)], 1).map_err(|s| s.message)
@@ -8954,6 +8956,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
 
     #[test]
     fn a_take_after_a_borrow_that_took_the_runtime_path_tests_the_kind_again() {
+        let _everywhere = RelyEverywhere::set();
         let f = borrow_then_take();
         // Lists of numbers take the runtime path of the borrow, and must take that of
         // the take too: a take that kept the borrow's kind would move 16 bytes out of a
@@ -9025,6 +9028,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
 
     #[test]
     fn a_take_after_a_copy_of_the_list_tests_its_count_again() {
+        let _everywhere = RelyEverywhere::set();
         let f = take_dup_take();
         let run = |l: Value, i: i64| run_graph(&[&f], vec![l, Value::Int(i), Value::text("z")], 1);
         // The copy shares the list: the second take must copy it, so the copy keeps
@@ -9080,8 +9084,26 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         record(vec![Value::Int(n)])
     }
 
+    /// Lets the code made on this thread rely on a fact in a function of one block
+    /// (`facts::tests::EVERYWHERE`), until the value is dropped.
+    struct RelyEverywhere;
+
+    impl RelyEverywhere {
+        fn set() -> RelyEverywhere {
+            crate::native::facts::tests::EVERYWHERE.set(true);
+            RelyEverywhere
+        }
+    }
+
+    impl Drop for RelyEverywhere {
+        fn drop(&mut self) {
+            crate::native::facts::tests::EVERYWHERE.set(false);
+        }
+    }
+
     #[test]
     fn a_second_put_at_an_index_gives_up_the_value_the_first_put_wrote() {
+        let _everywhere = RelyEverywhere::set();
         let f = take_put_put();
         let l = || Value::List(vec![numbered(0), numbered(1), numbered(2)].into());
         for i in 0..3 {
@@ -9132,6 +9154,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
 
     #[test]
     fn a_put_at_another_index_value_than_the_take_reads_and_gives_up_the_element_there() {
+        let _everywhere = RelyEverywhere::set();
         let f = take_put_elsewhere();
         for (i, j) in [(0, 0), (0, 2), (2, 0), (1, 1), (1, 2)] {
             let mut kept = [numbered(0), numbered(1), numbered(2)];

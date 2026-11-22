@@ -81,6 +81,11 @@
 //! words in the 13 programs measured), and by 8% in what
 //! `every_typed_form_and_code` prints for it with the prelude.
 //!
+//! Only an instruction in a loop relies on a fact (`in_loops`). A test left out of code
+//! that runs once saves a few instructions once, and costs the second copy of the code
+//! after it; in a loop it saves them in every pass. An instruction outside every loop
+//! makes every test, and still makes its facts for the loops after it.
+//!
 //! In a debug build each instruction still calls `rt_check_list`, which tests the kind,
 //! the count, the index, and for a put after a take the `Unit`, through `Items`' own
 //! interface, whether or not the inline test was left out.
@@ -330,8 +335,19 @@ impl Facts {
         (self.known.values()).any(|k| k.kind || k.unique || k.inside || k.taken)
     }
 
-    /// The facts of `func`, whose values live where `asg` says.
+    /// The facts of `func`, whose values live where `asg` says. Only an instruction in a
+    /// loop relies on one.
     pub fn of(func: &Func, asg: &Assignment) -> Facts {
+        #[cfg(test)]
+        let everywhere = tests::EVERYWHERE.get();
+        #[cfg(not(test))]
+        let everywhere = false;
+        Facts::relied(func, asg, everywhere)
+    }
+
+    /// `of`, where every instruction relies on the facts known at it (`everywhere`), or
+    /// only an instruction in a loop.
+    fn relied(func: &Func, asg: &Assignment, everywhere: bool) -> Facts {
         let slot_of = |v: Val| match asg.locs[v.0 as usize] {
             Some(Loc::Owned(k)) => Some(k),
             _ => None,
@@ -374,12 +390,19 @@ impl Facts {
         // What is known at each list instruction, and the facts relied on, by slot.
         let mut known = HashMap::new();
         let mut relied: HashSet<(u32, Relied)> = HashSet::new();
+        let in_loops = in_loops(func);
         for (bi, b) in func.blocks.iter().enumerate() {
             let mut state = (starts[bi].clone()).expect("every block is reached from the entry");
             for (ii, inst) in b.insts.iter().enumerate() {
-                let Some((slot, k)) = step(func, &slot_of, inst, &mut state) else {
+                let Some((slot, mut k)) = step(func, &slot_of, inst, &mut state) else {
                     continue;
                 };
+                if !everywhere && !in_loops[bi] {
+                    k = Known {
+                        after: k.after,
+                        ..Known::default()
+                    };
+                }
                 let op = list_op(func, inst).expect("`step` found a list instruction");
                 if k.kind {
                     relied.insert((slot, Relied::Kind));
@@ -426,6 +449,26 @@ impl Facts {
             .collect();
         Facts { known, relied_at }
     }
+}
+
+/// By block: whether the block is in a loop, found from the order of the blocks as
+/// `regs::loops` finds one: a block that a block at or after it jumps to starts a loop,
+/// which holds the blocks from it to the last block that jumps to it. A block that `own`
+/// added at the end for one side of a branch, and that jumps back to the start of a
+/// loop, makes that loop reach to the end, so the blocks after the loop count as in it:
+/// their instructions then rely on facts as those of a loop do, which is right, and
+/// only costs the copy of the code after them.
+fn in_loops(func: &Func) -> Vec<bool> {
+    let mut out = vec![false; func.blocks.len()];
+    for (from, b) in func.blocks.iter().enumerate() {
+        for t in b.end.each_target() {
+            let to = t.block.0 as usize;
+            if to <= from {
+                out[to..=from].fill(true);
+            }
+        }
+    }
+    out
 }
 
 /// Changes `state`, the facts where `inst` starts, to the facts after it. For a list
@@ -530,9 +573,17 @@ fn passed(func: &Func, slot_of: &dyn Fn(Val) -> Option<u32>, state: &State, t: &
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::store::Workspace;
+
+    thread_local! {
+        /// Whether `Facts::of` lets every instruction rely on a fact, in a loop or not,
+        /// on this thread: a test of the facts, or of the code that relies on them, sets
+        /// it to try an instruction in a function of one block, where the form is short
+        /// enough to write by hand. Code outside tests has no such switch.
+        pub static EVERYWHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
     /// What is known at each list instruction of function `name` of the module body
     /// `src`, in the order of the form: the instruction's name, then `k` for the kind,
@@ -545,7 +596,7 @@ mod tests {
             .lookup("t", name)
             .expect("the module defines the function");
         let f = ws.typed(id).expect("the function has a typed form");
-        let facts = Facts::of(f, &regs::assign(f));
+        let facts = Facts::relied(f, &regs::assign(f), true);
         let mut out = Vec::new();
         for (bi, b) in f.blocks.iter().enumerate() {
             for (ii, inst) in b.insts.iter().enumerate() {
@@ -751,5 +802,54 @@ mod tests {
             "set:kui-",
         ];
         assert_eq!(found, expected);
+    }
+
+    #[test]
+    fn only_an_instruction_in_a_loop_relies_on_a_fact() {
+        let (ws, _) = Workspace::build(
+            vec![(
+                "t.rift".into(),
+                "module t
+
+function f(xs: List<I64>, n: I64, k: I64) -> List<I64> {
+  var ys = list_set<I64>(xs, k, 1)
+  var t = ys[k] + ys[k]
+  var i = 0
+  while i < n {
+    t = t + ys[k] + ys[k]
+    i = i + 1
+  }
+  return list_set<I64>(ys, k, t + ys[k])
+}
+"
+                .into(),
+            )],
+            1,
+        );
+        let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+        let facts = Facts::of(f, &regs::assign(f));
+        let relies = |k: &Known| k.kind || k.unique || k.inside || k.taken;
+        let mut found = Vec::new();
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for ii in 0..b.insts.len() {
+                if let Some(k) = facts.known(bi, ii) {
+                    found.push((in_loops(f)[bi], relies(k)));
+                }
+            }
+        }
+        // The set and the two reads before the loop, the two reads in it, and the read
+        // and the set after it. The kind, the count, and `k` are known from the first
+        // set on, and only the reads in the loop rely on them.
+        let expected = [
+            (false, false),
+            (false, false),
+            (false, false),
+            (true, true),
+            (true, true),
+            (false, false),
+            (false, false),
+        ];
+        assert_eq!(found, expected);
+        assert!(facts.relied_on());
     }
 }
