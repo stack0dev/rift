@@ -119,6 +119,9 @@ nothing when it finds something:
   directory or any directory above it. So `TMPDIR` must not be inside a project or the
   home directory; the default on macOS (`/var/folders/...`) is not.
 
+The harness also looks once before the first run, before it makes the results file. A
+harness that refuses to start writes no results file and no transcript.
+
 After every run it reads the first event of the transcript, in which Claude Code lists
 what the run was given. An MCP server, a plugin, a skill, a command, or a tool outside
 the six makes the run not count (`counted` and `env_ok` false) and stops the harness. So
@@ -144,10 +147,12 @@ per agent-hour, what the guide costs, the pass rate of each task in each languag
 a two-sided sign test over the tasks, and every Rift run that failed with its
 transcript.
 
-With 24 tasks and 5 runs of each, a measurement can show a difference of about 25
-points in pass rate and not much less. With the 36 tasks that is about 20 points by the
-same reckoning (the figure falls with the square root of the number of tasks); it is an
-estimate, not a computed power.
+The comparison to report first is the one over the 24 tasks of the group `neutral` in
+`groups.txt`. With those 24 tasks and 5 runs of each, a measurement can show a
+difference of about 25 points in pass rate and not much less. Over all 36 tasks the
+figure is about 20 points by the same reckoning (it falls with the square root of the
+number of tasks), but 12 of the 36 lean to one language. Both figures are estimates,
+not computed powers.
 
 Several of the first 24 tasks are hard in TypeScript for reasons that do not exist in
 Rift (see `groups.txt`). The last 12 (the second set in `measured.txt`) have faults that are

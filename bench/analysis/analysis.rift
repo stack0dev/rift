@@ -141,7 +141,7 @@ function report(text: Text, agent: Text, groups: Map<Text, Text>) -> List<Text> 
   lines = list_concat<Text>(lines, guide_lines(rows))
   lines = list_concat<Text>(lines, failure_lines(rows))
   lines = list_push<Text>(lines, "")
-  lines = list_push<Text>(lines, "What this can show: with 24 tasks and 5 runs of each in a language, a difference of about 25 points in pass rate, and not much less; with 36 tasks, about 20 points by the same reckoning; a group of fewer tasks shows less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages; the groups say which way each task leans.")
+  lines = list_push<Text>(lines, "What this can show: with 5 runs of each task in a language, the 24 tasks of the group `neutral`, which is the comparison to report first, show a difference of about 25 points in pass rate, and not much less; all 36 tasks show about 20 points by the same reckoning; a group of fewer tasks shows less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages; the groups say which way each task leans.")
   return lines
 }
 

@@ -250,6 +250,11 @@ effects { io, fs, env, process, clock }
   if list_length<Run>(runs) == 0 && skipped == 0 {
     return Err("no tasks match")
   }
+  // The environment is checked before the results file is made, so a harness that
+  // refuses to start leaves no results file.
+  if s.agent == "claude" && list_length<Run>(runs) > 0 {
+    refuse_unclean(s.config_dir, work_root())?
+  }
   // A results file that cannot be written must stop the harness before a run is spent.
   file_append(s.out, "")?
   if skipped > 0 {
@@ -411,6 +416,18 @@ effects { env }
   return vars
 }
 
+/// Fails when a run of Claude Code in `work`, or in a folder inside it, would be
+/// given anything besides the task.
+function refuse_unclean(config_dir: Text, work: Text) -> Result<Unit, Text>
+effects { fs, env }
+{
+  const found = environment_problems(config_dir, work)
+  if list_length<Text>(found) > 0 {
+    return Err("the environment is not clean, so nothing was run:\n" + text_join(found, "\n"))
+  }
+  return Ok(())
+}
+
 /// Runs Claude Code in print mode in `work` and reads what it wrote. The stream is
 /// kept as a file in the transcripts folder. The run does not count when the
 /// environment is not clean or when Claude Code ended without a result for a reason
@@ -418,10 +435,7 @@ effects { env }
 function run_claude(s: Settings, name: Text, work: Text, path: Text, prompt: Text, allowed: List<Text>) -> Result<Outcome, Text>
 effects { fs, env, process }
 {
-  const found = environment_problems(s.config_dir, work)
-  if list_length<Text>(found) > 0 {
-    return Err("the environment is not clean, so nothing was run:\n" + text_join(found, "\n"))
-  }
+  refuse_unclean(s.config_dir, work)?
   const flags = ["timeout", text_of_int(s.timeout_seconds), s.claude, "-p", prompt, "--output-format", "stream-json", "--verbose", "--model", s.model, "--permission-mode", "acceptEdits", "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands", "--tools", text_join(tools(), ","), "--allowedTools"]
   const ran = process_run_in(work, "env", list_concat<Text>(claude_env(s, path), list_concat<Text>(flags, allowed)))?
   make_dir(s.transcripts)?
