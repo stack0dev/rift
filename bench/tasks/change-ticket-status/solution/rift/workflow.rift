@@ -1,0 +1,131 @@
+module workflow
+// Actions that move a ticket from one status to another, and the audit log.
+//
+// Rules
+//
+// - start: open -> in_progress. The ticket must have an assignee.
+// - wait (on customer or vendor): in_progress or waiting -> waiting on that party.
+// - resume: waiting -> in_progress.
+// - close (fixed or wontfix): any status -> closed with that resolution.
+// - duplicate (of another ticket): any status -> closed as a duplicate of it.
+//   A ticket cannot be a duplicate of itself.
+// - reopen: closed -> open.
+// - An action that would leave the status exactly as it is (for example wait on
+//   customer when already waiting on customer, or duplicate of the same ticket
+//   again) is "unchanged": the ticket and the log are not touched.
+// - An action that the rules do not allow is "refused": nothing is touched.
+// - A "changed" action sets the status and the updated day and adds one log entry.
+import ticket
+
+type Action = union {
+  Start
+  Wait(ticket.Party)
+  Resume
+  Close(ticket.Resolution)
+  Duplicate(Text)
+  Reopen
+}
+
+type LogEntry = record {
+  ticket_id: Text
+  day: I64
+  from: ticket.Status
+  to: ticket.Status
+}
+
+type Outcome = union {
+  Changed
+  Unchanged
+  Refused
+}
+
+/// The ticket and the log after `apply_action`, and what the action did.
+type Applied = record {
+  ticket: ticket.Ticket
+  log: List<LogEntry>
+  outcome: Outcome
+}
+
+function outcome_name(outcome: Outcome) -> Text {
+  match outcome {
+    Outcome.Changed => return "changed"
+    Outcome.Unchanged => return "unchanged"
+    Outcome.Refused => return "refused"
+  }
+}
+
+/// The status the action leads to, or None when the action is not allowed.
+function target(t: ticket.Ticket, action: Action) -> Option<ticket.Status> {
+  match action {
+    Action.Start => {
+      if t.status == ticket.Status.Open && t.assignee != None {
+        return Some(ticket.Status.InProgress)
+      }
+      return None
+    }
+    Action.Wait(on) => {
+      if t.status == ticket.Status.InProgress || ticket.is_waiting(t) {
+        return Some(ticket.Status.Waiting(on))
+      }
+      return None
+    }
+    Action.Resume => {
+      if ticket.is_waiting(t) {
+        return Some(ticket.Status.InProgress)
+      }
+      return None
+    }
+    Action.Close(resolution) => return Some(ticket.Status.Closed(resolution))
+    Action.Duplicate(of) => {
+      if of == t.id {
+        return None
+      }
+      return Some(ticket.Status.Duplicate(of))
+    }
+    Action.Reopen => {
+      if ticket.is_closed(t) {
+        return Some(ticket.Status.Open)
+      }
+      return None
+    }
+  }
+}
+
+function apply_action(t: ticket.Ticket, action: Action, day: I64, log: List<LogEntry>) -> Applied {
+  const next = match target(t, action) {
+    Some(status) => status
+    None => {
+      return Applied { ticket: t, log: log, outcome: Outcome.Refused }
+    }
+  }
+  if next == t.status {
+    return Applied { ticket: t, log: log, outcome: Outcome.Unchanged }
+  }
+  return Applied {
+    ticket: ticket.Ticket { ..t, status: next, updated_day: day },
+    log: list_push<LogEntry>(log, LogEntry { ticket_id: t.id, day: day, from: t.status, to: next }),
+    outcome: Outcome.Changed,
+  }
+}
+
+/// How many times each ticket was reopened.
+function reopen_counts(log: List<LogEntry>) -> Map<Text, I64> {
+  var counts = map_empty<Text, I64>()
+  for entry in log {
+    if ticket.is_closed_status(entry.from) && entry.to == ticket.Status.Open {
+      counts = map_set<Text, I64>(counts, entry.ticket_id, map_get_or<Text, I64>(counts, entry.ticket_id, 0) + 1)
+    }
+  }
+  return counts
+}
+
+/// Log entries where a closed ticket was closed again with another resolution.
+function reclassifications(log: List<LogEntry>) -> List<LogEntry> {
+  return list_filter<LogEntry>(log, fn(entry: LogEntry) -> Bool {
+    return ticket.is_closed_status(entry.from) && ticket.is_closed_status(entry.to) && entry.from != entry.to
+  })
+}
+
+function format_log_entry(entry: LogEntry) -> Text {
+  return "day " + text_of_int(entry.day) + " " + entry.ticket_id + ": " + ticket.format_status(entry.from) + " -> " + ticket.format_status(entry.to)
+}

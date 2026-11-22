@@ -1,0 +1,150 @@
+module ticket
+// Support tickets and their stored text form.
+//
+// A status is one of these texts:
+//
+//   open
+//   in_progress
+//   waiting:customer      waiting:vendor
+//   closed:fixed          closed:wontfix
+//   closed:duplicate:<id of the ticket this one duplicates>
+//
+// A stored ticket is one line:
+//
+//   id|title|assignee or -|status|priority|opened day|updated day
+
+type Ticket = record {
+  id: Text
+  title: Text
+  assignee: Option<Text>
+  status: Text
+  // 1 (highest) to 4
+  priority: I64
+  opened_day: I64
+  updated_day: I64
+}
+
+type TicketError = record {
+  message: Text
+}
+
+/// Who a waiting ticket waits on.
+type Party = union {
+  Customer
+  Vendor
+}
+
+/// How a ticket was closed.
+type Resolution = union {
+  Fixed
+  Wontfix
+}
+
+function party_name(party: Party) -> Text {
+  match party {
+    Party.Customer => return "customer"
+    Party.Vendor => return "vendor"
+  }
+}
+
+function resolution_name(resolution: Resolution) -> Text {
+  match resolution {
+    Resolution.Fixed => return "fixed"
+    Resolution.Wontfix => return "wontfix"
+  }
+}
+
+/// True when the text is one character or more, each a letter, a digit or "-".
+function is_id_text(text: Text) -> Bool {
+  return text != "" && list_all<I64>(text_codes(text), fn(code: I64) -> Bool {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 45
+  })
+}
+
+/// True when the text is one digit or more and nothing else.
+function is_digits(text: Text) -> Bool {
+  return text != "" && list_all<I64>(text_codes(text), fn(code: I64) -> Bool { return code >= 48 && code <= 57 })
+}
+
+function is_valid_status(status: Text) -> Bool {
+  if status == "open" || status == "in_progress" {
+    return true
+  }
+  if status == "waiting:customer" || status == "waiting:vendor" {
+    return true
+  }
+  if status == "closed:fixed" || status == "closed:wontfix" {
+    return true
+  }
+  const prefix = "closed:duplicate:"
+  return text_starts_with(status, prefix) && is_id_text(text_slice(status, text_length(prefix), text_length(status)))
+}
+
+function is_closed(ticket: Ticket) -> Bool {
+  return text_starts_with(ticket.status, "closed:")
+}
+
+function is_waiting(ticket: Ticket) -> Bool {
+  return text_starts_with(ticket.status, "waiting:")
+}
+
+/// The id of the ticket this one duplicates, or None.
+function duplicate_of(ticket: Ticket) -> Option<Text> {
+  const prefix = "closed:duplicate:"
+  if text_starts_with(ticket.status, prefix) {
+    return Some(text_slice(ticket.status, text_length(prefix), text_length(ticket.status)))
+  }
+  return None
+}
+
+function format_ticket(ticket: Ticket) -> Text {
+  const assignee = match ticket.assignee {
+    Some(name) => name
+    None => "-"
+  }
+  return text_join([
+    ticket.id, ticket.title, assignee, ticket.status,
+    text_of_int(ticket.priority), text_of_int(ticket.opened_day), text_of_int(ticket.updated_day),
+  ], "|")
+}
+
+function number_of(text: Text) -> Result<I64, TicketError> {
+  match int_of_text(text) {
+    Some(number) => return Ok(number)
+    None => return Err(TicketError { message: "bad number" })
+  }
+}
+
+function parse_ticket(line: Text) -> Result<Ticket, TicketError> {
+  const fields = text_split(line, "|")
+  if list_length<Text>(fields) != 7 {
+    return Err(TicketError { message: "expected 7 fields, found " + text_of_int(list_length<Text>(fields)) })
+  }
+  const status = fields[3]
+  const priority = fields[4]
+  if !is_valid_status(status) {
+    return Err(TicketError { message: "unknown status \"" + status + "\"" })
+  }
+  if !(priority == "1" || priority == "2" || priority == "3" || priority == "4") || !is_digits(fields[5]) || !is_digits(fields[6]) {
+    return Err(TicketError { message: "bad number" })
+  }
+  return Ok(Ticket {
+    id: fields[0],
+    title: fields[1],
+    assignee: if fields[2] == "-" { None } else { Some(fields[2]) },
+    status: status,
+    priority: number_of(priority)?,
+    opened_day: number_of(fields[5])?,
+    updated_day: number_of(fields[6])?,
+  })
+}
+
+function parse_tickets(text: Text) -> Result<List<Ticket>, TicketError> {
+  var tickets: List<Ticket> = []
+  for line in text_split(text, "\n") {
+    if text_trim(line) != "" {
+      tickets = list_push<Ticket>(tickets, parse_ticket(text_trim(line))?)
+    }
+  }
+  return Ok(tickets)
+}
