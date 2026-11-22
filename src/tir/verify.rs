@@ -355,6 +355,30 @@ fn held_are_live(
     if !func.holds_owned() {
         return Ok(());
     }
+    // Where a `Return` can be reached, `ownership` has checked this already: a value
+    // held there is given up before that `Return`, and giving it up reads it. So the
+    // check is needed only in a function with a block, other than one that only stops,
+    // from which no `Return` is reached: a loop that never ends, or instructions that
+    // lead only to stops. Most functions have none, and skip the live values.
+    let only_stops = |b: &Block| matches!(b.end, End::Stop { .. }) && b.insts.is_empty();
+    let mut returns: Vec<bool> = (func.blocks.iter())
+        .map(|b| matches!(b.end, End::Return(_)))
+        .collect();
+    loop {
+        let mut changed = false;
+        for (b, block) in func.blocks.iter().enumerate().rev() {
+            if !returns[b] && block.end.each_target().any(|t| returns[t.block.0 as usize]) {
+                returns[b] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if (func.blocks.iter().zip(&returns)).all(|(b, &reached)| reached || only_stops(b)) {
+        return Ok(());
+    }
     let live = super::liveness(func);
     // By `Val`: the last position of the block being checked that reads the value, an
     // instruction's index or the count of instructions for the block's end, and the
@@ -372,7 +396,7 @@ fn held_are_live(
         let Some(mut held) = at_start[b].clone() else {
             continue;
         };
-        if matches!(block.end, End::Stop { .. }) && block.insts.is_empty() {
+        if only_stops(block) {
             continue;
         }
         let end = block.insts.len();
