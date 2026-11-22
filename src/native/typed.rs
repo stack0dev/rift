@@ -9380,9 +9380,14 @@ function move(ps: List<P>, steps: I64) -> List<P> {
     /// The words of nbody's pair loop and of `trees.check`, which plan 072 made shorter by
     /// keeping borrowed values in registers: the bodies `a` and `b` of the pair loop, read
     /// field by field, and the tree `check` borrows, whose tag it tests and whose parts
-    /// it borrows. Each bound is a little above the count after plan 072 in a release
-    /// build (265 and 131 words), so a change that undoes it shows here; before it they
-    /// were 279 and 138. Printed for `clang -c` and `otool -tv`:
+    /// it borrows. Each bound is a little above the count in a release build, so a change
+    /// that undoes it shows here. After plan 072 they were 265 and 131 words (279 and 138
+    /// before it). Plan 102 took the pair loop from 222 words, of which a pass ran about
+    /// 188, to 116, all of which a pass runs: the list's kind, count, and indexes are
+    /// tested once for its two reads, two takes, and two puts (`facts.rs`), a put moves
+    /// its record over the `Unit` of the take, an update stores three numbers and no
+    /// tags, the address of a record is loaded once for its fields, and the two bodies
+    /// written in place count no call. Printed for `clang -c` and `otool -tv`:
     /// `cargo test --release --lib the_pair_loop_of_nbody_and_trees_check -- --nocapture`.
     #[test]
     fn the_pair_loop_of_nbody_and_trees_check_keep_their_words_below_the_counts_of_plan_072() {
@@ -9396,10 +9401,11 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         let g = generate(&[ws.typed(main).unwrap()], &[], false).expect("`main` has machine code");
         let words = &g.words[g.funcs[&(main, None)].word..];
         let is_fsqrt = |w: u32| w & 0xFFFF_FC00 == 0x1E61_C000;
-        // The pair loop comes before the loops of the energy, which have an `fsqrt` too.
+        // The pair loop ends before the loops around it, and before the loops of the
+        // energy, which have an `fsqrt` too.
         let pair = (loops(words).into_iter())
             .filter(|l| l.iter().filter(|&&w| is_fsqrt(w)).count() == 1)
-            .min_by_key(|l| l.as_ptr())
+            .min_by_key(|l| l.as_ptr_range().end)
             .expect("the pair loop");
         let ws = read("trees");
         let check = ws.lookup("trees", "check").unwrap();
@@ -9414,7 +9420,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
         if cfg!(debug_assertions) {
             return;
         }
-        assert!(pair.len() <= 270, "{}", pair.len());
-        assert!(check_words.len() <= 133, "{}", check_words.len());
+        assert!(pair.len() <= 118, "{}", pair.len());
+        assert!(check_words.len() <= 126, "{}", check_words.len());
     }
 }

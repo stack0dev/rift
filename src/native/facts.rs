@@ -41,8 +41,9 @@
 //!   before. A write ends `taken`: the element is no longer known to be `Unit`, and two
 //!   values may be one index. `ListTakeAt` then makes `taken` for its own index.
 //! - `ListPush` stores one element and adds one to the length after testing the kind,
-//!   the count, and the room. The kind and the count are as before; every `inside` and
-//!   `taken` ends.
+//!   the count, and the room. The kind and the count are as before. Every `inside` and
+//!   `taken` ends: the rule is kept short, though the longer list still has every
+//!   element that the list had.
 //!
 //! The result of `ListSet`, `ListPutAt`, and `ListPush` is the same list. When it has the
 //! operand's slot, the facts stay; when it has another slot, the facts of both end.
@@ -77,9 +78,8 @@
 //! which is right for any list from that point. A loop that is entered with no fact
 //! starts each pass in the first copy. And in the second copy a list instruction other
 //! than a `Borrow`, and a record update, is its runtime call alone, with no inline
-//! path. The code of `bench/lang` grew by 15% of its words as it runs (2,929 of 19,566
-//! words in the 13 programs measured), and by 8% in what
-//! `every_typed_form_and_code` prints for it with the prelude.
+//! path. The code that 13 programs of `bench/lang` run grew by 2,451 words, 12.5% of
+//! 19,549.
 //!
 //! Only an instruction in a loop relies on a fact (`in_loops`). A test left out of code
 //! that runs once saves a few instructions once, and costs the second copy of the code

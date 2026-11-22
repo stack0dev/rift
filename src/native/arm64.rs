@@ -1690,7 +1690,8 @@ mod tests {
         assert!(!a.holds(R, WORD));
         // A store to the word, through `sp` or through any other register, which may
         // hold an address of the frame; a store of one byte to the frame.
-        let ends: [(&str, fn(&mut Asm)); 14] = [
+        type Ends = fn(&mut Asm);
+        let ends: [(&str, Ends); 14] = [
             ("str_x to the word", |a| a.str_x(A, SP, WORD)),
             ("str_d to the word", |a| a.str_d(D(1), SP, WORD)),
             ("str_x through a register", |a| a.str_x(A, B, 0)),
@@ -1718,7 +1719,7 @@ mod tests {
             assert!(!a.holds(R, WORD), "{name}");
         }
         for (name, end) in [
-            ("br", (|a| a.br(A)) as fn(&mut Asm)),
+            ("br", (|a| a.br(A)) as Ends),
             ("ret", |a| a.ret()),
             ("brk", |a| a.brk(1)),
         ] {
