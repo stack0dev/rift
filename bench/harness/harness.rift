@@ -250,6 +250,8 @@ effects { io, fs, env, process, clock }
   if list_length<Run>(runs) == 0 && skipped == 0 {
     return Err("no tasks match")
   }
+  // A results file that cannot be written must stop the harness before a run is spent.
+  file_append(s.out, "")?
   if skipped > 0 {
     eprint(text_of_int(skipped) + " run(s) are in " + s.out + " already and are not run again")
   }
