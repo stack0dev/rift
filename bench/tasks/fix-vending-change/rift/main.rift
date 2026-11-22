@@ -1,0 +1,28 @@
+module main
+import vending
+
+type Step = record {
+  product: Text
+  inserted: List<I64>
+}
+
+/// Run: rift run . --entry main.main
+function main() -> Unit
+effects { io }
+{
+  var machine = vending.Machine {
+    coins: [vending.CoinCount { value: 200, count: 0 }, vending.CoinCount { value: 100, count: 1 }, vending.CoinCount { value: 50, count: 1 }, vending.CoinCount { value: 20, count: 3 }, vending.CoinCount { value: 10, count: 0 }],
+    products: [vending.Product { id: "water", price_cents: 140, stock: 2 }, vending.Product { id: "nuts", price_cents: 90, stock: 1 }],
+  }
+  const sales = [Step { product: "nuts", inserted: [100] }, Step { product: "water", inserted: [200] }, Step { product: "water", inserted: [100, 50] }]
+  for step in sales {
+    match vending.sell(machine, step.product, step.inserted) {
+      vending.SaleResult.Sold(sale) => {
+        machine = sale.machine
+        print(step.product + ": sold, change " + vending.describe_coins(sale.change))
+      }
+      vending.SaleResult.Refused(reason) => print(step.product + ": refused " + vending.reason_text(reason))
+    }
+    print("  " + vending.describe_machine(machine))
+  }
+}
