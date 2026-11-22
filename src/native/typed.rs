@@ -2042,6 +2042,31 @@ impl<'g> FnGen<'g> {
         TARGET
     }
 
+    /// In a debug build, checks that the owned slot at `sp + at` holds `Unit`, before the
+    /// code writes a value there (`rt_check_empty`). The call keeps every register
+    /// (`debug_check`).
+    fn check_empty(&mut self, at: u32) {
+        self.debug_check(typed_rt::check_empty_address(), &[Arg::Slot(at)]);
+    }
+
+    /// In a debug build, checks before instruction `op` that the owned slot of its
+    /// result `v` holds `Unit` (`check_empty`). The slot is free there: no value of its
+    /// group is live (`regs::owned_slots`), and no operand of the instruction has it
+    /// (rule 3 of `regs::apart`), but for the operand the instruction changes in place
+    /// (`regs::in_place`), whose slot the result may have; nothing is checked then.
+    fn check_result_empty(&mut self, v: Val, op: &Op) {
+        if !cfg!(debug_assertions) {
+            return;
+        }
+        let Some(Loc::Owned(k)) = self.loc(v) else {
+            return;
+        };
+        let same = regs::in_place(op).is_some_and(|o| self.loc(o) == Some(Loc::Owned(k)));
+        if !same {
+            self.check_empty(self.frame.owned_slot(k));
+        }
+    }
+
     /// Drops every owned slot of the frame, as a stop leaves it.
     fn drop_frame(&mut self) {
         if self.frame.slots == 0 {
@@ -2607,6 +2632,9 @@ impl<'g> FnGen<'g> {
         }
         let dst = inst.dst;
         let out = || dst.expect("the instruction has a result");
+        if let Some(d) = dst {
+            self.check_result_empty(d, &inst.op);
+        }
         if cfg!(debug_assertions) {
             inst.op.each_operand(|v, _| {
                 if matches!(self.loc(v), Some(Loc::Borrowed(_))) {
@@ -5079,6 +5107,9 @@ impl<'g> FnGen<'g> {
         let cycle = self.frame.owned;
         for (from, to) in regs::order_through(&self.owned_moves(t), cycle) {
             let (from, to) = (self.frame.owned_slot(from), self.frame.owned_slot(to));
+            // The order writes a slot only after every move that reads it, and each
+            // move takes its value, so the slot is empty by then.
+            self.check_empty(to);
             self.take_value((SP, from), (SP, to));
         }
     }
@@ -5198,6 +5229,7 @@ function fib(n: I64) -> I64 {
         let names = [
             (check_borrow_address(), "check_borrow"),
             (check_lent_address(), "check_lent"),
+            (check_empty_address(), "check_empty"),
             (borrow_index_address(), "borrow_index"),
             (stop_address(), "stop"),
             (steps_address(), "steps"),
@@ -5434,6 +5466,7 @@ function fib(n: I64) -> I64 {
         let names = [
             (check_borrow_address(), "check_borrow"),
             (check_lent_address(), "check_lent"),
+            (check_empty_address(), "check_empty"),
             (borrow_index_address(), "borrow_index"),
             (value_target_address(), "value_target"),
             (check_part_address(), "check_part"),
@@ -5662,7 +5695,13 @@ function fib(n: I64) -> I64 {
             with_sqrt += 1;
             assert!(!l.iter().any(|&w| is_bl(w)), "the loop calls a function");
             if cfg!(debug_assertions) {
-                let checks = ["check_list", "check_part", "check_count", "check_borrow"];
+                let checks = [
+                    "check_list",
+                    "check_part",
+                    "check_count",
+                    "check_borrow",
+                    "check_empty",
+                ];
                 assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
             } else {
                 assert_eq!(calls, Vec::<&str>::new());
@@ -6178,9 +6217,11 @@ function nine(a: Text, b: I64, c: I64, d: I64, e: I64, f: I64, g: I64, h: I64, i
         assert_eq!(run_hand(&round_trip(Kind::Unit), &[]), 0);
         // The calls are the stub's, the step trampoline's, the out-of-line `Dup` and `Drop`
         // of a map, a function value, or a last reference, the stop of a count that would
-        // overflow, and the drop of the frame's slots when one of those stops.
+        // overflow, and the drop of the frame's slots when one of those stops. A debug
+        // build adds the checks of the two counts and of the two results' slots
+        // (`check_empty`).
         let words = generate(&[&round_trip(I)], &[], false).unwrap().words;
-        let calls = if cfg!(debug_assertions) { 8 } else { 6 };
+        let calls = if cfg!(debug_assertions) { 10 } else { 6 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
     }
 
@@ -6887,7 +6928,8 @@ function run(p: P, steps: I64) -> P {
         assert!(!l.iter().any(|&w| is_bl(w)), "the loop calls: {l:x?}");
         let calls = runtime_calls(l);
         if cfg!(debug_assertions) {
-            assert!(calls.iter().all(|&c| c == "check_part"), "{calls:?}");
+            let checks = ["check_part", "check_empty"];
+            assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
         } else {
             assert_eq!(calls, Vec::<&str>::new());
             assert!(!l.iter().any(|&w| is_blr(w)), "the loop calls: {l:x?}");
@@ -6953,8 +6995,9 @@ function run(p: P, steps: I64) -> P {
         let words = generate(&[&bare], &[], false).unwrap().words;
         // The stub's call, the step trampoline's, the out-of-line `Drop` of a value with a
         // count of 1, a map, or a function value, the drop of the frame's slots after it
-        // stops, and in a debug build the check of the `Drop`.
-        let calls = if cfg!(debug_assertions) { 5 } else { 4 };
+        // stops, and in a debug build the check of the `Drop` and of the slot of each of
+        // the two results (`check_empty`).
+        let calls = if cfg!(debug_assertions) { 7 } else { 4 };
         assert_eq!(words.iter().filter(|&&w| is_blr(w)).count(), calls);
         let tag_is = one_block(
             &[V, B],
@@ -7069,8 +7112,9 @@ function run(p: P, steps: I64) -> P {
         assert_eq!(path.omitted, 0);
     }
 
-    /// `f1(r)` holds `r` and a case of it, and stops: no `match` arm matched. `f0(r)`
-    /// holds a record and a case of `r` while it calls `f1(r)`.
+    /// `f1(r)` holds `r` and a case of it, tests the case, and stops on the side it
+    /// takes: no `match` arm matched. `f0(r)` holds a record and a case of `r` while it
+    /// calls `f1(r)`.
     fn stop_holding_shapes() -> [Func; 2] {
         let caller = hand_calling(
             0,
@@ -7114,26 +7158,49 @@ function run(p: P, steps: I64) -> P {
         let callee = hand_calling(
             1,
             &[],
-            &[V, V, V],
+            &[V, V, V, Kind::Bool, I],
             1,
             I,
-            vec![block(
-                &[],
-                vec![
-                    inst(Some(1), Op::Dup { a: Val(0) }),
-                    inst(
-                        Some(2),
-                        Op::MakeVariant {
-                            tag: 1,
-                            values: vec![Val(1)],
-                        },
-                    ),
-                ],
-                End::Stop {
-                    message: "no arm matched".into(),
-                    span: crate::span::Span { start: 4, end: 8 },
-                },
-            )],
+            vec![
+                block(
+                    &[],
+                    vec![
+                        inst(Some(1), Op::Dup { a: Val(0) }),
+                        inst(
+                            Some(2),
+                            Op::MakeVariant {
+                                tag: 1,
+                                values: vec![Val(1)],
+                            },
+                        ),
+                        inst(Some(3), Op::TagIs { a: Val(2), tag: 1 }),
+                    ],
+                    End::Branch {
+                        cond: Val(3),
+                        then: target(1, &[]),
+                        els: target(2, &[]),
+                    },
+                ),
+                // A block that only stops is reached with the values the other side
+                // gives up (`tir::verify`).
+                block(
+                    &[],
+                    vec![],
+                    End::Stop {
+                        message: "no arm matched".into(),
+                        span: crate::span::Span { start: 4, end: 8 },
+                    },
+                ),
+                block(
+                    &[],
+                    vec![
+                        inst(None, Op::Drop { a: Val(0) }),
+                        inst(None, Op::Drop { a: Val(2) }),
+                        inst(Some(4), Op::Const(Const::Int(0))),
+                    ],
+                    End::Return(Val(4)),
+                ),
+            ],
         );
         [caller, callee]
     }
@@ -7686,7 +7753,7 @@ function advance(xs: List<F64>, vs: List<F64>) -> List<F64> {
             // borrows is still alive.
             let calls = runtime_calls(l);
             if cfg!(debug_assertions) {
-                let checks = ["check_list", "check_lent"];
+                let checks = ["check_list", "check_lent", "check_empty"];
                 assert!(calls.iter().all(|c| checks.contains(c)), "{calls:?}");
             } else {
                 assert_eq!(calls, Vec::<&str>::new());
@@ -8110,6 +8177,7 @@ function move(ps: List<P>, steps: I64) -> List<P> {
             "check_count",
             "check_borrow",
             "check_lent",
+            "check_empty",
         ];
         // The `while` loop and the `for` loop. `run` borrows its list (plan 068), so it
         // does not drop it before it returns.

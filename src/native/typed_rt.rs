@@ -1190,6 +1190,13 @@ unsafe extern "C" fn rt_select(
     // SAFETY: as in `rt_dup`; `frame` is the `sp` of the code that calls, each offset of
     // the site is the offset of a slot of that frame that holds the arm's channel, task,
     // or value (`FnGen::select`), and `out` is a slot of the frame that holds `Unit`.
+    // `out` is none of the arms' slots: each is an operand of the `Select` and `out` the
+    // slot of its result, which rule 3 of `regs::apart` keeps apart, since `Select` is
+    // not an instruction of `regs::in_place`. The value of a `send` arm, which is taken,
+    // is in a slot no other arm names: the operands of one instruction are live there
+    // together, rule 1 of `regs::apart` keeps two such values apart, and `tir::verify`
+    // lets an instruction take a value once. Two arms may name one channel or task; both
+    // only read it.
     let r = unsafe {
         with_context(raw, |cx| {
             let tables = cx.rust.tables;
@@ -2088,6 +2095,30 @@ unsafe extern "C" fn rt_check_lent(raw: *mut RawContext, value: SlotPtr) -> u64 
     done.is_none() as u64
 }
 
+/// Checks, in a debug build, that the owned slot at `slot` holds `Unit` before inline code
+/// writes a value there, as `SlotPtr::put` checks before a runtime function writes one
+/// (plan 102). Owned values share slots (`regs::owned_slots`), and a slot is free for the
+/// next value of its group only because the one before was given up, which leaves `Unit`:
+/// a value there would be lost without a drop. Returns 0, or 1 after a panic, which a
+/// failed check is.
+unsafe extern "C" fn rt_check_empty(raw: *mut RawContext, slot: SlotPtr) -> u64 {
+    // SAFETY: as in `rt_dup`; `slot` is an owned slot of the frame of the code that
+    // calls, which holds an initialized `Value` (see `SlotPtr`), and only its tag byte is
+    // read.
+    let done = unsafe {
+        with_context(raw, |_| {
+            let tag = slot.tag();
+            assert_eq!(
+                tag,
+                layout::TAG_UNIT,
+                "slot {:?} is written inline while it holds a value",
+                slot.0
+            );
+        })
+    };
+    done.is_none() as u64
+}
+
 /// Stops the process: inline code added a reference to a count above `isize::MAX`, which
 /// `Thin::clone` and `Items::clone` stop the process for too.
 extern "C" fn rt_count_overflow() -> ! {
@@ -2211,9 +2242,11 @@ unsafe extern "C" fn rt_take_field(
     index: u64,
     out: SlotPtr,
 ) -> u64 {
-    // SAFETY: as in `rt_dup`. `record` and `out` are different slots: `out` is the slot of
-    // the value the instruction defines, which is not its operand, so the reference
-    // `borrow_mut` makes is the only one to the record's slot.
+    // SAFETY: as in `rt_dup`. `record` and `out` are different slots: `record` is an
+    // operand of the instruction and `out` the slot of its result, which rule 3 of
+    // `regs::apart` keeps apart, since `TakeField` is not an instruction of
+    // `regs::in_place`. So the reference `borrow_mut` makes is the only one to the
+    // record's slot.
     let done = unsafe {
         with_context(raw, |_| {
             let v = vm::take_field(record.borrow_mut(), index as u16);
@@ -2491,9 +2524,11 @@ unsafe extern "C" fn rt_list_take_at(
     out: SlotPtr,
 ) -> u64 {
     // SAFETY: as in `rt_take_field`: the pointer the code was entered with (see
-    // `RawContext`), and two different slots of its frame, since `out` holds the value
-    // the instruction defines, so the reference `borrow_mut` makes is the only one to the
-    // list's slot (see `SlotPtr`).
+    // `RawContext`), and two different slots of its frame: `list` is an operand of the
+    // instruction and `out` the slot of its result, which rule 3 of `regs::apart` keeps
+    // apart, since `ListTakeAt` is not an instruction of `regs::in_place` (the list stays
+    // in its slot and the result is the element). So the reference `borrow_mut` makes is
+    // the only one to the list's slot (see `SlotPtr`).
     let r = unsafe {
         with_context(raw, |cx| match vm::list_take_at(list.borrow_mut(), index) {
             Ok(element) => {
@@ -2552,10 +2587,13 @@ unsafe extern "C" fn rt_map_take_at(
     out: SlotPtr,
 ) -> u64 {
     // SAFETY: the pointer the code was entered with (see `RawContext`), and four
-    // different slots of its frame: the map and the key, which have different types, the
-    // default, which the instruction takes, and the value it defines. So the reference
-    // `borrow_mut` makes is the only one to the map's slot, and the key's slot, which
-    // this function empties, is written again before it returns (see `SlotPtr`).
+    // different slots of its frame. The map, the key, and the default are three values
+    // the instruction reads, so all three are live there, and rule 1 of `regs::apart`
+    // keeps values that are live at one position apart. `out` is the slot of the result,
+    // which rule 3 keeps apart from each operand, since `MapTakeAt` is not an instruction
+    // of `regs::in_place`. So the reference `borrow_mut` makes is the only one to the
+    // map's slot, and the key's slot, which this function empties, is written again
+    // before it returns (see `SlotPtr`).
     let done = unsafe {
         with_context(raw, |_| {
             let default = default.take();
@@ -2681,6 +2719,10 @@ pub fn check_borrow_address() -> u64 {
 
 pub fn check_lent_address() -> u64 {
     rt_check_lent as *const () as u64
+}
+
+pub fn check_empty_address() -> u64 {
+    rt_check_empty as *const () as u64
 }
 
 pub fn borrow_index_address() -> u64 {

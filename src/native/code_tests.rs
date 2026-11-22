@@ -708,3 +708,47 @@ fn the_inner_pass_of_sieve_rift_has_at_most_nineteen_instructions() {
     assert!(!pass.iter().any(|&w| stores_to_frame(w)), "{pass:08x?}");
     assert!(pass.len() <= PASS_OF_SIEVE, "{}: {pass:08x?}", pass.len());
 }
+
+/// A function body of `lines` statements, each of which makes one owned value that
+/// takes the place of the one before: a `list_push` and a `list_set` in turn.
+fn many_owned_values(lines: usize) -> String {
+    let mut body = String::from("function f() -> List<I64> {\n  var xs = [0]\n");
+    for i in 0..lines {
+        if i % 2 == 0 {
+            body += &format!("  xs = list_push<I64>(xs, {i})\n");
+        } else {
+            body += &format!("  xs = list_set<I64>(xs, {}, {i})\n", i / 2);
+        }
+    }
+    body + "  return xs\n}\n"
+}
+
+/// A function with between 2,049 and 4,096 owned values had a frame over the 32 KB of
+/// `typed::Frame::new` while each owned value had a slot of its own, and ran in the typed
+/// interpreter. Its values share slots since plan 101 (`regs::owned_slots`, up to
+/// `MOST_GROUPED` values), so it fits a frame and has machine code.
+/// `tests/review_owned_slots.rs` runs the same function in the three modes.
+#[test]
+fn a_function_with_three_thousand_owned_values_shares_slots_and_has_machine_code() {
+    use crate::tir::Kind;
+    let text = format!("module t\n\n{}", many_owned_values(3000));
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let id = ws.lookup("t", "f").expect("the module defines `f`");
+    let f = ws.typed(id).expect("the function has a typed form");
+    let borrowed = f.borrowed();
+    let owned = (0..f.kinds.len() as u32)
+        .map(crate::tir::Val)
+        .filter(|&v| f.kind(v) == Kind::Value && !borrowed.contains(v))
+        .count();
+    assert!((2049..=4096).contains(&owned), "{owned} owned values");
+    let asg = super::regs::assign(f);
+    assert!(asg.owned <= 2, "{} owned slots", asg.owned);
+    assert!(generate_graph(&[f], &[], false).is_some());
+    // With more values than the groups take, each keeps a slot of its own, and the
+    // function has no code.
+    let text = format!("module t\n\n{}", many_owned_values(4100));
+    let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+    let f = ws.typed(ws.lookup("t", "f").unwrap()).unwrap();
+    assert!(super::regs::assign(f).owned > 4096);
+    assert!(generate_graph(&[f], &[], false).is_none());
+}
