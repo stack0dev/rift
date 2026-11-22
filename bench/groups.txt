@@ -34,3 +34,17 @@ change-expense-money         neutral        # the duplicate key built from text 
 change-session-milliseconds  neutral        # plain numbers in both, so neither checker helps
 trace-rate-limit             neutral        # whole numbers in both, and no crash
 trace-statement-match        neutral        # no crash in either language
+
+# The second set. Its author aimed at faults that do not depend on the language.
+fix-card-hands               neutral        # a missing case and two missing orderings, in insertion loops written the same way in both
+fix-league-table             neutral        # an order of comparisons, a missing replace, and an "or" for an "and", the same code in both
+fix-parking-fee              neutral        # boundaries and a limit per period, whole-number arithmetic in both
+fix-vending-change           neutral        # a greedy algorithm where a search is needed, the same loop in both
+change-cost-breakdown        neutral        # the result type changes from a number to a record, and each checker flags the same uses
+change-fx-rate-by-day        neutral        # a new parameter that each checker flags at every call; Rift passes a missing rate on with `?` where TypeScript tests `ok`
+change-library-fine-cap      neutral        # removing `fine_for` breaks the same five places in both
+change-vote-ranking          neutral        # the counting is rewritten in both; the field that goes away is flagged by each checker
+trace-disk-quota             neutral        # the prefix test is written out character by character in both; the program prints FAULT and exits 1 in both, with no stack in either
+trace-points-expiry          neutral        # no crash in either; the fix adds a record to a redemption in both
+trace-share-lots             neutral        # one comparison too many in `split`; FAULT line and exit 1 in both
+trace-sheet-recalc           neutral        # the order of recalculation is wrong in the same loop in both; FAULT line and exit 1 in both

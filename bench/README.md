@@ -14,7 +14,9 @@ tasks/<name>/
   oracle/<lang>/     Added after the agent finishes: check.sh and test code.
   oracle/expected.txt
   solution/<lang>/   A reference solution, laid over the starter to test the oracle.
-measured.txt         The 24 tasks of the measurement, for `--list`.
+measured.txt         The 36 tasks of the measurement, for `--list`.
+groups.txt           Which way each measured task leans, for the analysis.
+smoke.txt            Three of the tasks, for a first run with a model.
 harness/harness.rift The runner, written in Rift.
 analysis/analysis.rift  Reads the runner's results file and prints the measurement.
 ```
@@ -25,7 +27,7 @@ with a script in place of Claude Code.
 
 ## The tasks
 
-`measured.txt` lists 24 tasks in three kinds, 8 of each: a bug to fix from a report
+`measured.txt` lists 36 tasks in three kinds, 12 of each: a bug to fix from a report
 (`fix-`), a change to an interface that many callers use (`change-`), and a fault to
 find from a failing run (`trace-`). Each was written in TypeScript, with its description
 and hidden check, by an author who had seen no Rift, outside this repository. The
@@ -142,8 +144,15 @@ per agent-hour, what the guide costs, the pass rate of each task in each languag
 a two-sided sign test over the tasks, and every Rift run that failed with its
 transcript.
 
-With 24 tasks and 5 runs of each, the measurement can show a difference of about 25
-points in pass rate and not much less.
+With 24 tasks and 5 runs of each, a measurement can show a difference of about 25
+points in pass rate and not much less. With the 36 tasks that is about 20 points by the
+same reckoning (the figure falls with the square root of the number of tasks); it is an
+estimate, not a computed power.
+
+Several of the first 24 tasks are hard in TypeScript for reasons that do not exist in
+Rift (see `groups.txt`). The last 12 (the second set in `measured.txt`) have faults that are
+errors in a rule or an algorithm, in programs written as functions over records, lists,
+and whole numbers.
 
 `--groups bench/groups.txt` prints the tables again for the tasks of each group, after
 the tables for all tasks. `groups.txt` gives each measured task a group and a reason:
@@ -160,4 +169,4 @@ shows less.
   decided.
 - Rift through MCP. Agents use the `rift` command line for now.
 - A measurement. The harness has run with `solution`, with `none`, and with a script in
-  place of Claude Code; no model has run on the 24 tasks.
+  place of Claude Code; no model has run on the 36 tasks.

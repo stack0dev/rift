@@ -1,4 +1,4 @@
-# The 24 tasks of the first measurement (plan 104), for `--list`. They were written
+# The 36 tasks of the first measurement (plan 104), for `--list`. They were written
 # in TypeScript outside this repository by an author who had seen no Rift, and ported
 # to Rift afterwards. The three older tasks in `tasks/` were written by the language's
 # author and are not measured.
@@ -32,3 +32,18 @@ trace-meter-readings
 trace-rate-limit
 trace-session-report
 trace-statement-match
+
+# The second set: 12 tasks whose faults are errors in a rule or an algorithm, written
+# so that the fault does not depend on the language.
+fix-card-hands
+fix-league-table
+fix-parking-fee
+fix-vending-change
+change-cost-breakdown
+change-fx-rate-by-day
+change-library-fine-cap
+change-vote-ranking
+trace-disk-quota
+trace-points-expiry
+trace-share-lots
+trace-sheet-recalc

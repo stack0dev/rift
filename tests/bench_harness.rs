@@ -164,7 +164,7 @@ fn the_solution_agent_passes_every_measured_task_and_the_agent_that_does_nothing
         assert!(run.status.success(), "{agent}: {}", text(&run.stderr));
         let lines = results(&out);
         let per_task = langs().split(',').count();
-        assert_eq!(lines.len(), 24 * per_task, "{agent}");
+        assert_eq!(lines.len(), 36 * per_task, "{agent}");
         for line in &lines {
             assert_eq!(
                 flag(line, "pass"),
