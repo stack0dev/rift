@@ -1,0 +1,346 @@
+module analysis
+
+/// One line of the results file that the harness wrote.
+type Row = record {
+  task: Text
+  kind: Text
+  lang: Text
+  pass: Bool
+  seconds: F64
+  model_seconds: F64
+  tokens: I64
+  tokens_out: I64
+  cost_usd: F64
+  timed_out: Bool
+  guide_bytes: I64
+  note: Text
+  transcript: Text
+}
+
+/// The sums over a group of runs.
+type Sum = record {
+  runs: I64
+  passed: I64
+  seconds: F64
+  model_seconds: F64
+  tokens: I64
+  tokens_out: I64
+  cost_usd: F64
+  timed_out: I64
+}
+
+type Interval = record {
+  low: F64
+  high: F64
+}
+
+/// Reads a results file of the benchmark harness and prints the measurement:
+/// `rift run bench/analysis -- results.jsonl [--agent claude]`
+///
+/// Per language and kind of task: the pass rate with its 95% interval (Wilson),
+/// correct tasks per agent-hour, and tokens per correct task. Then, per task, the
+/// difference between the languages, with a sign test. Only runs that count are
+/// read: a run with `counted` or `env_ok` false is left out and counted apart.
+function main() -> Unit
+effects { io, fs, env }
+{
+  const args = program_args()
+  if list_length<Text>(args) != 1 && list_length<Text>(args) != 3 {
+    eprint("usage: analysis RESULTS.jsonl [--agent NAME]")
+    set_exit_status(2)
+    return ()
+  }
+  var agent = "claude"
+  if list_length<Text>(args) == 3 {
+    if args[1] != "--agent" {
+      eprint("unknown option `" + args[1] + "`")
+      set_exit_status(2)
+      return ()
+    }
+    agent = args[2]
+  }
+  match file_read(args[0]) {
+    Err(message) => {
+      eprint(message)
+      set_exit_status(1)
+    }
+    Ok(text) => {
+      for line in report(text, agent) {
+        print(line)
+      }
+    }
+  }
+}
+
+/// The lines of the report for the text of a results file.
+function report(text: Text, agent: Text) -> List<Text> {
+  var read: List<Row> = []
+  var left_out = 0
+  var other_agent = 0
+  var unreadable = 0
+  for line in text_split(text, "\n") {
+    if text_trim(line) == "" {
+      continue
+    }
+    match json_parse(line) {
+      Ok(Json.Object(f)) => {
+        if text_of(map_get<Text, Json>(f, "agent")) != agent {
+          other_agent = other_agent + 1
+        } else if !bool_of(map_get<Text, Json>(f, "counted")) || !bool_of(map_get<Text, Json>(f, "env_ok")) {
+          left_out = left_out + 1
+        } else {
+          read = list_push<Row>(read, row_of(f))
+        }
+      }
+      _ => unreadable = unreadable + 1
+    }
+  }
+  const rows = read
+  var lines = ["runs of the agent `" + agent + "`: " + text_of_int(list_length<Row>(rows)) + " counted, " + text_of_int(left_out) + " left out (not counted, or the environment check failed), " + text_of_int(other_agent) + " of another agent, " + text_of_int(unreadable) + " line(s) not read"]
+  if list_length<Row>(rows) == 0 {
+    return lines
+  }
+  const langs = distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.lang }))
+  const kinds = distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.kind }))
+  lines = list_push<Text>(lines, "")
+  lines = list_push<Text>(lines, "language  kind     runs  passed  rate    95% interval      correct/agent-hour  tokens/correct  output tokens/correct  $/correct  timed out")
+  var per_hour = map_empty<Text, F64>()
+  for lang in langs {
+    for kind in list_push<Text>(kinds, "all") {
+      const s = sum_of(list_filter<Row>(rows, fn(r: Row) -> Bool { return r.lang == lang && (kind == "all" || r.kind == kind) }))
+      if s.runs == 0 {
+        continue
+      }
+      lines = list_push<Text>(lines, sum_line(lang, kind, s))
+      if kind == "all" {
+        per_hour = map_set<Text, F64>(per_hour, lang, correct_per_hour(s))
+      }
+    }
+  }
+  lines = list_concat<Text>(lines, ratio_lines(per_hour))
+  lines = list_concat<Text>(lines, guide_lines(rows))
+  lines = list_concat<Text>(lines, paired_lines(rows))
+  lines = list_concat<Text>(lines, failure_lines(rows))
+  lines = list_push<Text>(lines, "")
+  lines = list_push<Text>(lines, "What this can show: with 24 tasks and 5 runs of each in a language, a difference of about 25 points in pass rate, and not much less. An agent-hour is an hour of wall time of agent runs, one at a time. The tasks were written in TypeScript first, so they are not neutral between the languages.")
+  return lines
+}
+
+function row_of(f: Map<Text, Json>) -> Row {
+  const tokens_in = int_of(map_get<Text, Json>(f, "tokens_in")) + int_of(map_get<Text, Json>(f, "tokens_cache_write")) + int_of(map_get<Text, Json>(f, "tokens_cache_read"))
+  const tokens_out = int_of(map_get<Text, Json>(f, "tokens_out"))
+  return Row { task: text_of(map_get<Text, Json>(f, "task")), kind: text_of(map_get<Text, Json>(f, "kind")), lang: text_of(map_get<Text, Json>(f, "lang")), pass: bool_of(map_get<Text, Json>(f, "pass")), seconds: number_of(map_get<Text, Json>(f, "seconds")), model_seconds: number_of(map_get<Text, Json>(f, "model_seconds")), tokens: tokens_in + tokens_out, tokens_out: tokens_out, cost_usd: number_of(map_get<Text, Json>(f, "cost_usd")), timed_out: bool_of(map_get<Text, Json>(f, "timed_out")), guide_bytes: int_of(map_get<Text, Json>(f, "guide_bytes")), note: text_of(map_get<Text, Json>(f, "note")), transcript: text_of(map_get<Text, Json>(f, "transcript")) }
+}
+
+function sum_of(rows: List<Row>) -> Sum {
+  var s = Sum { runs: 0, passed: 0, seconds: 0.0, model_seconds: 0.0, tokens: 0, tokens_out: 0, cost_usd: 0.0, timed_out: 0 }
+  for r in rows {
+    s = Sum { runs: s.runs + 1, passed: s.passed + (if r.pass { 1 } else { 0 }), seconds: s.seconds + r.seconds, model_seconds: s.model_seconds + r.model_seconds, tokens: s.tokens + r.tokens, tokens_out: s.tokens_out + r.tokens_out, cost_usd: s.cost_usd + r.cost_usd, timed_out: s.timed_out + (if r.timed_out { 1 } else { 0 }) }
+  }
+  return s
+}
+
+/// The 95% interval of Wilson for `passed` of `runs`.
+function wilson(passed: I64, runs: I64) -> Interval
+requires runs > 0
+{
+  const z = 1.959963984540054
+  const n = f64_of_int(runs)
+  const p = f64_of_int(passed) / n
+  const scale = 1.0 + z * z / n
+  const center = (p + z * z / (2.0 * n)) / scale
+  const half = z * f64_sqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n)) / scale
+  return Interval { low: clamp(center - half), high: clamp(center + half) }
+}
+
+function clamp(x: F64) -> F64 {
+  if x < 0.0 {
+    return 0.0
+  }
+  if x > 1.0 {
+    return 1.0
+  }
+  return x
+}
+
+/// Tasks passed per hour of wall time of the runs, the failed ones included.
+function correct_per_hour(s: Sum) -> F64 {
+  if s.seconds <= 0.0 {
+    return 0.0
+  }
+  return f64_of_int(s.passed) / (s.seconds / 3600.0)
+}
+
+function percent(x: F64) -> Text {
+  return text_of_f64_fixed(x * 100.0, 1) + "%"
+}
+
+function per_correct(amount: F64, passed: I64, decimals: I64) -> Text {
+  if passed == 0 {
+    return "-"
+  }
+  return text_of_f64_fixed(amount / f64_of_int(passed), decimals)
+}
+
+function sum_line(lang: Text, kind: Text, s: Sum) -> Text {
+  const w = wilson(s.passed, s.runs)
+  return pad(lang, 10) + pad(kind, 9) + pad(text_of_int(s.runs), 6) + pad(text_of_int(s.passed), 8) + pad(percent(f64_of_int(s.passed) / f64_of_int(s.runs)), 8) + pad(percent(w.low) + " to " + percent(w.high), 18) + pad(text_of_f64_fixed(correct_per_hour(s), 2), 20) + pad(per_correct(f64_of_int(s.tokens), s.passed, 0), 16) + pad(per_correct(f64_of_int(s.tokens_out), s.passed, 0), 23) + pad(per_correct(s.cost_usd, s.passed, 3), 11) + text_of_int(s.timed_out)
+}
+
+function pad(text: Text, width: I64) -> Text {
+  var out = text
+  while text_length(out) < width {
+    out = out + " "
+  }
+  return out
+}
+
+/// Rift against TypeScript in correct tasks per agent-hour. The target of
+/// `docs/plan.md` is 1.25.
+function ratio_lines(per_hour: Map<Text, F64>) -> List<Text> {
+  const rift = map_get_or<Text, F64>(per_hour, "rift", 0.0)
+  const ts = map_get_or<Text, F64>(per_hour, "ts", 0.0)
+  if !map_has<Text, F64>(per_hour, "rift") || !map_has<Text, F64>(per_hour, "ts") || ts <= 0.0 {
+    return []
+  }
+  return ["", "correct tasks per agent-hour, Rift over TypeScript: " + text_of_f64_fixed(rift / ts, 2) + " (the target is 1.25)"]
+}
+
+/// What the guide costs a Rift run. The tokens are an estimate of 4 bytes each; the
+/// transcript of a run has the count of the read itself.
+function guide_lines(rows: List<Row>) -> List<Text> {
+  var bytes = 0
+  var runs = 0
+  for r in rows {
+    if r.guide_bytes > 0 {
+      bytes = bytes + r.guide_bytes
+      runs = runs + 1
+    }
+  }
+  if runs == 0 {
+    return []
+  }
+  const each = bytes / runs
+  return ["", "the guide in a Rift run: " + text_of_int(each) + " bytes, about " + text_of_int(each / 4) + " tokens each time the agent reads all of it (an estimate of 4 bytes per token)"]
+}
+
+/// Per task that ran in both languages: the pass rate in each and the difference,
+/// then the sign test over the tasks.
+function paired_lines(rows: List<Row>) -> List<Text> {
+  var lines = ["", "task                          rift     ts       difference (points)"]
+  var rift_higher = 0
+  var ts_higher = 0
+  var ties = 0
+  var sum = 0.0
+  for task in distinct(list_map<Row, Text>(rows, fn(r: Row) -> Text { return r.task })) {
+    const rift = sum_of(list_filter<Row>(rows, fn(r: Row) -> Bool { return r.task == task && r.lang == "rift" }))
+    const ts = sum_of(list_filter<Row>(rows, fn(r: Row) -> Bool { return r.task == task && r.lang == "ts" }))
+    if rift.runs == 0 || ts.runs == 0 {
+      continue
+    }
+    const a = f64_of_int(rift.passed) / f64_of_int(rift.runs)
+    const b = f64_of_int(ts.passed) / f64_of_int(ts.runs)
+    if a > b {
+      rift_higher = rift_higher + 1
+    } else if b > a {
+      ts_higher = ts_higher + 1
+    } else {
+      ties = ties + 1
+    }
+    sum = sum + (a - b)
+    lines = list_push<Text>(lines, pad(task, 30) + pad(text_of_int(rift.passed) + "/" + text_of_int(rift.runs), 9) + pad(text_of_int(ts.passed) + "/" + text_of_int(ts.runs), 9) + signed((a - b) * 100.0))
+  }
+  const tasks = rift_higher + ts_higher + ties
+  if tasks == 0 {
+    return []
+  }
+  lines = list_push<Text>(lines, "")
+  lines = list_push<Text>(lines, "tasks in both languages: " + text_of_int(tasks) + "; Rift higher on " + text_of_int(rift_higher) + ", TypeScript higher on " + text_of_int(ts_higher) + ", equal on " + text_of_int(ties) + "; mean difference " + signed(sum / f64_of_int(tasks) * 100.0) + " points")
+  lines = list_push<Text>(lines, "sign test over the tasks that differ, two-sided: p = " + text_of_f64_fixed(sign_test(rift_higher, ts_higher), 4))
+  return lines
+}
+
+function signed(x: F64) -> Text {
+  if x > 0.0 {
+    return "+" + text_of_f64_fixed(x, 1)
+  }
+  return text_of_f64_fixed(x, 1)
+}
+
+/// The two-sided sign test: the chance of a split at least this uneven between
+/// `a` and `b` when each side is as likely as the other. 1 when nothing differs.
+function sign_test(a: I64, b: I64) -> F64
+requires a >= 0 && b >= 0
+{
+  const n = a + b
+  if n == 0 {
+    return 1.0
+  }
+  const k = int_min(a, b)
+  var term = 1.0
+  for _ in list_range(0, n) {
+    term = term / 2.0
+  }
+  var tail = 0.0
+  for i in list_range(0, k + 1) {
+    tail = tail + term
+    term = term * f64_of_int(n - i) / f64_of_int(i + 1)
+  }
+  if 2.0 * tail > 1.0 {
+    return 1.0
+  }
+  return 2.0 * tail
+}
+
+/// Every Rift run that failed, for the write-up: the reason is read from the
+/// transcript by a person.
+function failure_lines(rows: List<Row>) -> List<Text> {
+  var lines: List<Text> = []
+  for r in rows {
+    if r.lang == "rift" && !r.pass {
+      lines = list_push<Text>(lines, r.task + (if r.timed_out { " (timed out)" } else { "" }) + (if r.note == "" { "" } else { ": " + r.note }) + (if r.transcript == "" { "" } else { " " + r.transcript }))
+    }
+  }
+  if list_length<Text>(lines) == 0 {
+    return []
+  }
+  return list_concat<Text>(["", "Rift runs that failed:"], lines)
+}
+
+/// The values in the order they first appear, each once.
+function distinct(values: List<Text>) -> List<Text> {
+  var seen = map_empty<Text, Bool>()
+  for v in values {
+    seen = map_set<Text, Bool>(seen, v, true)
+  }
+  return map_keys<Text, Bool>(seen)
+}
+
+function text_of(j: Option<Json>) -> Text {
+  match j {
+    Some(Json.Text(t)) => return t
+    _ => return ""
+  }
+}
+
+function bool_of(j: Option<Json>) -> Bool {
+  match j {
+    Some(Json.Bool(b)) => return b
+    _ => return false
+  }
+}
+
+function number_of(j: Option<Json>) -> F64 {
+  match j {
+    Some(Json.Float(f)) => return f
+    Some(Json.Int(n)) => return f64_of_int(n)
+    _ => return 0.0
+  }
+}
+
+function int_of(j: Option<Json>) -> I64 {
+  match j {
+    Some(Json.Int(n)) => return n
+    _ => return 0
+  }
+}

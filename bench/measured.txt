@@ -1,0 +1,34 @@
+# The 24 tasks of the first measurement (plan 104), for `--list`. They were written
+# in TypeScript outside this repository by an author who had seen no Rift, and ported
+# to Rift afterwards. The three older tasks in `tasks/` were written by the language's
+# author and are not measured.
+
+# A bug to fix from a report.
+fix-invoice-rounding
+fix-order-transitions
+fix-quote-cache
+fix-recurring-dates
+fix-room-free-slots
+fix-search-pagination
+fix-stock-allocation
+fix-text-wrap
+
+# A change to an interface that many callers use.
+change-config-result
+change-expense-money
+change-route-cost
+change-rule-priority
+change-seat-id
+change-session-milliseconds
+change-shift-times
+change-ticket-status
+
+# A fault to find from a recording of a failing run.
+trace-build-order
+trace-calc-definitions
+trace-job-queue
+trace-ledger-audit
+trace-meter-readings
+trace-rate-limit
+trace-session-report
+trace-statement-match
