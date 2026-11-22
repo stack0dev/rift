@@ -616,8 +616,21 @@ extern "C" fn rt_f64_rem(a: f64, b: f64) -> f64 {
 /// ownership rule that `tir::verify` checks means that a slot a runtime function takes
 /// from is owned by that frame, and is not read again as a value until it is written; a
 /// slot a runtime function writes to holds `Unit`, so nothing is lost. The frames
-/// outlive the runtime call, because the function returns to them. No two addresses of
-/// one call name the same slot, except two operands that borrow.
+/// outlive the runtime call, because the function returns to them.
+///
+/// Two addresses of one call name the same slot in two cases only. Two operands that
+/// borrow may be one slot: both are read and neither is written. And the operand that an
+/// instruction changes in place and its result may be one slot (plan 101,
+/// `regs::in_place` and `regs::owned_slots`): `list` and `out` of `rt_list_set`,
+/// `rt_list_push`, and `rt_list_put_at`, `base` and `out` of `rt_update_record`, and `map`
+/// and `out` of `rt_map_put_at`. Each of those functions takes the operand out of its
+/// slot, which leaves `Unit` there, before it writes the result, so the write finds
+/// `Unit` as `put` requires, and no reference to the slot is held between the two. When
+/// such a function stops the program or panics, it has taken the operand and written no
+/// result: the slot holds `Unit`, the operand is dropped once, by the function that took
+/// it, and the frame's stop drops a `Unit` there. Every other pair of addresses of one
+/// call names two slots: an operand and a result otherwise never share a slot
+/// (`regs::apart`, rule 3), and two operands that are both live never do.
 ///
 /// A borrowed slot (`typed::Frame`) holds the 16 bytes of a value that its holder keeps
 /// alive, with no reference of its own, or, for a parameter the function borrows, that
@@ -1759,6 +1772,13 @@ unsafe extern "C" fn rt_list_get(
 /// the element at `item`, boxed when it is a number, and writes the list with the
 /// element at `index` to `out`. Returns 0, or 1 when the program stops, after recording
 /// the error, or after a panic.
+///
+/// `list` and `out` may be one slot (see `SlotPtr`). Both operands are taken before
+/// anything else runs, so the slot holds `Unit` from then on. `vm::list_set` owns the
+/// list and the element: it returns the list, which is written to `out`, a slot that
+/// holds `Unit` either way, or it returns an error and has dropped both, and then, as
+/// after a panic, which drops them as it unwinds, the slot keeps its `Unit` and the
+/// frame's stop drops nothing there.
 unsafe extern "C" fn rt_list_set(
     raw: *mut RawContext,
     site: u64,
@@ -1767,7 +1787,10 @@ unsafe extern "C" fn rt_list_set(
     item: SlotPtr,
     out: SlotPtr,
 ) -> u64 {
-    // SAFETY: as in `rt_dup`; the three slots are different slots of the frame.
+    // SAFETY: as in `rt_dup`. `item` is a slot apart from `list` and from `out`: the
+    // element's own slot, or the first slot of the argument area. `list` and `out` are
+    // two slots or one, and each is used once, `list` by `take` and then `out` by `put`,
+    // with no reference to either kept (the comment above).
     let r = unsafe {
         with_context(raw, |cx| {
             let (l, v) = (list.take(), item.take());
@@ -1789,13 +1812,20 @@ unsafe extern "C" fn rt_list_set(
 /// `ListPush` when the inline push does not apply: takes the list at `list` and the
 /// element at `item`, boxed when it is a number, and writes the list with the element
 /// at the end to `out`. Returns 0, or 1 after a panic.
+///
+/// `list` and `out` may be one slot (see `SlotPtr`). The two `take`s are arguments of
+/// `vm::list_push`, whose result is the argument of `put`, so both run before the write
+/// and the slot holds `Unit` when `put` writes the list there. `vm::list_push` returns
+/// no error; a panic in it drops the list and the element as it unwinds, and the slot
+/// keeps its `Unit`.
 unsafe extern "C" fn rt_list_push(
     raw: *mut RawContext,
     list: SlotPtr,
     item: SlotPtr,
     out: SlotPtr,
 ) -> u64 {
-    // SAFETY: as in `rt_list_set`.
+    // SAFETY: as in `rt_list_set`: `item` is apart from the other two, and `list` and
+    // `out`, two slots or one, are used one after the other.
     let done = unsafe { with_context(raw, |_| out.put(vm::list_push(list.take(), item.take()))) };
     done.is_none() as u64
 }
@@ -2196,6 +2226,13 @@ unsafe extern "C" fn rt_take_field(
 /// Takes the record at `base` and the `count` values from `values`, writes each value at
 /// its field in update `update`'s positions (`Tables::positions`), and writes the
 /// record to `out` (`vm::update_record`). Returns 0, or 1 after a panic.
+///
+/// `base` and `out` may be one slot (see `SlotPtr`). The record is taken first, so the
+/// slot holds `Unit` while `vm::update_record` runs and when `put` writes the record
+/// there. The values are taken one by one as `vm::update_record` asks for them, from the
+/// argument area, which is neither slot. `vm::update_record` returns no error; a panic in
+/// it drops the record and the values it took as it unwinds, the slot keeps its `Unit`,
+/// and the frame's stop drops the values still in the area.
 unsafe extern "C" fn rt_update_record(
     raw: *mut RawContext,
     update: u64,
@@ -2204,8 +2241,10 @@ unsafe extern "C" fn rt_update_record(
     count: u64,
     out: SlotPtr,
 ) -> u64 {
-    // SAFETY: as in `rt_extern`; `base` is a slot apart from the `count` consecutive
-    // slots from `values`, and `out` is apart from both.
+    // SAFETY: as in `rt_extern`; the `count` consecutive slots from `values` are the
+    // argument area, apart from `base` and from `out`, which are owned slots. `base` and
+    // `out` are two slots or one, and each is used once, `base` by `take` and then `out`
+    // by `put`, with no reference to either kept (the comment above).
     let done = unsafe {
         with_context(raw, |cx| {
             let positions = cx.rust.tables.positions(update);
@@ -2473,6 +2512,11 @@ unsafe extern "C" fn rt_list_take_at(
 /// `ListPutAt`: takes the list at `list` and the value at `value`, writes the value at
 /// `index`, which `rt_list_take_at` checked, and writes the list to `out`
 /// (`vm::list_put_at`). Returns 0, or 1 after a panic.
+///
+/// `list` and `out` may be one slot (see `SlotPtr`). The value and the list are taken
+/// into locals first, so the slot holds `Unit` while `vm::list_put_at` changes the local
+/// list and when `put` writes it there. `vm::list_put_at` returns no error; a panic in it
+/// drops the two locals as it unwinds, and the slot keeps its `Unit`.
 unsafe extern "C" fn rt_list_put_at(
     raw: *mut RawContext,
     list: SlotPtr,
@@ -2480,9 +2524,11 @@ unsafe extern "C" fn rt_list_put_at(
     value: SlotPtr,
     out: SlotPtr,
 ) -> u64 {
-    // SAFETY: the pointer the code was entered with (see `RawContext`), and three
-    // different slots of its frame: two operands the instruction takes and the value it
-    // defines (see `SlotPtr`).
+    // SAFETY: the pointer the code was entered with (see `RawContext`), and slots of its
+    // frame: `value` is the slot of an operand the instruction takes, apart from `list`
+    // and from `out`; `list` and `out`, the list the instruction takes and the value it
+    // defines, are two slots or one, and each is used once, `list` by `take` and then
+    // `out` by `put`, with no reference to either kept (see `SlotPtr`).
     let done = unsafe {
         with_context(raw, |_| {
             let value = value.take();
@@ -2525,6 +2571,11 @@ unsafe extern "C" fn rt_map_take_at(
 /// `MapPutAt`: takes the map at `map`, the key at `key`, and the value at `value`,
 /// writes the value for the key, and writes the map to `out` (`vm::map_put_at`).
 /// Returns 0, or 1 after a panic.
+///
+/// `map` and `out` may be one slot (see `SlotPtr`). The value, the key, and the map are
+/// taken into locals first, so the slot holds `Unit` while `vm::map_put_at` changes the
+/// local map and when `put` writes it there. `vm::map_put_at` returns no error; a panic
+/// in it drops the locals as it unwinds, and the slot keeps its `Unit`.
 unsafe extern "C" fn rt_map_put_at(
     raw: *mut RawContext,
     map: SlotPtr,
@@ -2532,9 +2583,12 @@ unsafe extern "C" fn rt_map_put_at(
     value: SlotPtr,
     out: SlotPtr,
 ) -> u64 {
-    // SAFETY: the pointer the code was entered with (see `RawContext`), and four
-    // different slots of its frame: three operands the instruction takes and the value
-    // it defines (see `SlotPtr`).
+    // SAFETY: the pointer the code was entered with (see `RawContext`), and slots of its
+    // frame: `key` and `value` are the slots of two operands the instruction takes, apart
+    // from each other, from `map`, and from `out`; `map` and `out`, the map the
+    // instruction takes and the value it defines, are two slots or one, and each is used
+    // once, `map` by `take` and then `out` by `put`, with no reference to either kept
+    // (see `SlotPtr`).
     let done = unsafe {
         with_context(raw, |_| {
             let value = value.take();

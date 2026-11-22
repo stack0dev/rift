@@ -22,6 +22,14 @@
 //! definition on (the comment in `assign`). After the pass, a constant used in a loop is
 //! moved to a register that no value holds across the loop, when there is one, and is
 //! built once before the loop (`keep_constants`).
+//!
+//! Owned values share slots in groups (plan 101, `owned_slots`): an owned value that a
+//! jump passes to a block parameter is in the parameter's group, and the result of an
+//! instruction that changes an operand in place (`in_place`) is in that operand's group,
+//! each only while no two values of the group are live at one position, written by one
+//! jump, or operand and result of one instruction. A group has one slot, so a list that
+//! `list_set` changes in a loop stays in one slot for the whole loop and the code moves
+//! nothing.
 
 use std::collections::HashMap;
 
@@ -442,15 +450,18 @@ pub fn assign(func: &Func) -> Assignment {
         call_positions.get(after).is_some_and(|&c| c < hi[i])
     };
     let mut locs: Vec<Option<Loc>> = vec![None; n];
-    let (mut owned, mut borrowed) = (0, 0);
+    let mut borrowed = 0;
     let needs = borrowed_needs(func);
     for (i, &k) in func.kinds.iter().enumerate() {
         if k == Kind::Value && needs[i].is_some() {
             locs[i] = Some(Loc::Borrowed(borrowed));
             borrowed += 1;
-        } else if k == Kind::Value {
-            locs[i] = Some(Loc::Owned(owned));
-            owned += 1;
+        }
+    }
+    let (owned_slot, owned) = owned_slots(func, &live, &needs);
+    for (i, &slot) in owned_slot.iter().enumerate() {
+        if slot != NO_SLOT {
+            locs[i] = Some(Loc::Owned(slot));
         }
     }
     // The registers a value takes: one for a number, `Bool`, or `F64`, and one or two for
@@ -588,6 +599,256 @@ pub fn assign(func: &Func) -> Assignment {
         saved_d: in_pairs(used_d, &CALLEE_D),
         held,
     }
+}
+
+/// In `owned_slots`: the value is not an owned value.
+const NO_SLOT: u32 = u32::MAX;
+
+/// The most owned values of a function whose slots are shared. The sets of `Apart` and of
+/// the groups take two bits for each pair of owned values, 4 MB at this count. A function
+/// with more owned values keeps a slot for each, as before plan 101; its frame is then
+/// over the 32 KB of `typed::Frame::new`, so it runs in the typed interpreter, as it did.
+const MOST_GROUPED: usize = 4096;
+
+/// The operand that `op` changes in place and gives back as its result: the list of
+/// `ListSet`, `ListPush`, and `ListPutAt`, the record of `UpdateRecord`, and the map of
+/// `MapPutAt`. The instruction takes that operand, so nothing reads it again, and the
+/// result may live in the operand's slot. The inline code then leaves the slot as it is,
+/// and the runtime function of each takes the operand out of the slot before it writes
+/// the result there (the comments of `rt_list_set`, `rt_list_push`, `rt_list_put_at`,
+/// `rt_update_record`, and `rt_map_put_at` in `typed_rt.rs`).
+pub fn in_place(op: &Op) -> Option<Val> {
+    match op {
+        Op::ListSet { list, .. } | Op::ListPush { list, .. } | Op::ListPutAt { list, .. } => {
+            Some(*list)
+        }
+        Op::UpdateRecord { base, .. } => Some(*base),
+        Op::MapPutAt { map, .. } => Some(*map),
+        _ => None,
+    }
+}
+
+/// Which owned values may not share a slot, as rows of bits by owned value: bit `j` of
+/// row `i` is set when value `i` must be apart from value `j`. A pair is written in one
+/// direction only, so a test reads both rows.
+struct Apart {
+    /// The words of one row.
+    words: usize,
+    rows: Vec<u64>,
+}
+
+impl Apart {
+    fn row(&mut self, i: u32) -> &mut [u64] {
+        let at = i as usize * self.words;
+        &mut self.rows[at..at + self.words]
+    }
+
+    fn set(&mut self, i: u32, j: u32) {
+        self.row(i)[j as usize / 64] |= 1 << (j % 64);
+    }
+
+    /// Whether values `i` and `j` must be apart.
+    #[cfg(test)]
+    fn has(&self, i: u32, j: u32) -> bool {
+        let bit = |i: u32, j: u32| {
+            self.rows[i as usize * self.words + j as usize / 64] & (1 << (j % 64)) != 0
+        };
+        bit(i, j) || bit(j, i)
+    }
+}
+
+/// The pairs of owned values of `func` that may not share a slot (plan 101), with
+/// `index` the place of each owned value among the `count` owned values:
+///
+/// 1. Two values live at one position. The live values at each instruction come from
+///    one backward pass over each block from its live-out set (`tir::liveness` gives the
+///    sets at the ends of blocks only). A value is apart from every value that is live
+///    just after the instruction that defines it, whether or not anything reads it, and
+///    a block parameter from every value live at the start of its block. Every use of a
+///    value is reached only through its definition, so of two values live at one
+///    position one is live where the other is defined, and these pairs are all of them.
+/// 2. Two parameters of one block, which the moves of one jump write at once, and two
+///    parameters of the function, which the prologue writes.
+/// 3. An operand of an instruction and its result, but for the operand the instruction
+///    changes in place (`in_place`). An instruction that takes an operand leaves it dead,
+///    so rule 1 alone would let the element of a `ListSet`, a value of an `UpdateRecord`,
+///    or an argument of a call share the result's slot. The code and the runtime
+///    functions rely on those being different slots: `put_value` and `update_record` in
+///    `typed.rs` use the value's slot for the old element after the result is written,
+///    a call passes the address of each argument's slot and of the result's, and
+///    `typed_rt::SlotPtr` says which addresses of one call may name one slot.
+fn apart(func: &Func, live: &Liveness, index: &[u32], count: usize) -> Apart {
+    let words = count.div_ceil(64);
+    let mut apart = Apart {
+        words,
+        rows: vec![0; count * words],
+    };
+    let owned = |v: Val| Some(index[v.0 as usize]).filter(|&i| i != NO_SLOT);
+    let set = |now: &mut [u64], i: u32| now[i as usize / 64] |= 1 << (i % 64);
+    let clear = |now: &mut [u64], i: u32| now[i as usize / 64] &= !(1 << (i % 64));
+    // The owned values live at the position the pass has reached.
+    let mut now = vec![0u64; words];
+    let mut params = Vec::new();
+    for (bi, b) in func.blocks.iter().enumerate() {
+        now.fill(0);
+        for i in live.live_out[bi].iter().filter_map(owned) {
+            set(&mut now, i);
+        }
+        b.end.each_operand(|v, _| {
+            if let Some(i) = owned(v) {
+                set(&mut now, i);
+            }
+        });
+        for inst in b.insts.iter().rev() {
+            if let Some(d) = inst.dst.and_then(owned) {
+                clear(&mut now, d);
+                for (to, from) in apart.row(d).iter_mut().zip(&now) {
+                    *to |= from;
+                }
+                let same = in_place(&inst.op);
+                inst.op.each_operand(|v, _| {
+                    if let Some(i) = owned(v).filter(|_| Some(v) != same) {
+                        apart.set(d, i);
+                    }
+                });
+            }
+            inst.op.each_operand(|v, _| {
+                if let Some(i) = owned(v) {
+                    set(&mut now, i);
+                }
+            });
+        }
+        params.clear();
+        params.extend(b.params.iter().copied().filter_map(owned));
+        if bi == 0 {
+            params.extend(func.params.iter().copied().filter_map(owned));
+        }
+        for &p in &params {
+            clear(&mut now, p);
+        }
+        for &p in &params {
+            for (to, from) in apart.row(p).iter_mut().zip(&now) {
+                *to |= from;
+            }
+            for &q in &params {
+                if q != p {
+                    apart.set(p, q);
+                }
+            }
+        }
+    }
+    apart
+}
+
+/// The place of each owned value of `func` among its owned values, by `Val`, `NO_SLOT`
+/// for every other value, and their count. An owned value is one of kind `Value` that is
+/// not borrowed (`needs`, from `borrowed_needs`).
+fn owned_index(func: &Func, needs: &[Option<Need>]) -> (Vec<u32>, usize) {
+    let mut index = vec![NO_SLOT; func.kinds.len()];
+    let mut count = 0;
+    for (i, &k) in func.kinds.iter().enumerate() {
+        if k == Kind::Value && needs[i].is_none() {
+            index[i] = count as u32;
+            count += 1;
+        }
+    }
+    (index, count)
+}
+
+/// The pairs of owned values that share a slot when they can, in the order they are
+/// tried, each as places among the owned values (`owned_index`): the result of an
+/// instruction that changes an operand in place with that operand (`in_place`), and each
+/// argument of a jump with the block parameter it is passed to, for every jump to the
+/// block. A pair that shares a slot costs no move.
+fn slot_pairs(func: &Func, index: &[u32]) -> Vec<(u32, u32)> {
+    let owned = |v: Val| Some(index[v.0 as usize]).filter(|&i| i != NO_SLOT);
+    let mut pairs = Vec::new();
+    for b in &func.blocks {
+        for inst in &b.insts {
+            let operand = in_place(&inst.op).and_then(owned);
+            if let (Some(d), Some(o)) = (inst.dst.and_then(owned), operand) {
+                pairs.push((d, o));
+            }
+        }
+        for t in b.end.each_target() {
+            let params = &func.blocks[t.block.0 as usize].params;
+            for (&a, &q) in t.args.iter().zip(params) {
+                if let (Some(a), Some(q)) = (owned(a), owned(q)) {
+                    pairs.push((a, q));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// The owned slot of each owned value of `func`, by `Val`, `NO_SLOT` for every other
+/// value, and the number of owned slots (plan 101).
+///
+/// Owned values are in groups, and a group has one slot. Each value starts in a group of
+/// its own, and each pair of `slot_pairs` joins its two groups when no value of one must
+/// be apart from a value of the other (`apart`). So no two values of a group are live at
+/// one position, and the slot holds at most one of them at any time: before the next
+/// value of the group is written there, the one before it was taken, which leaves `Unit`
+/// in the slot, or it is the operand that the instruction changes in place. A stop drops
+/// the slot once, with the one value it holds or `Unit`.
+///
+/// A jump whose argument and parameter have one slot moves nothing (`order_through`
+/// leaves such a move out), and an instruction that changes its operand in place leaves
+/// the slot as it is when the result has it too.
+#[inline(never)]
+fn owned_slots(func: &Func, live: &Liveness, needs: &[Option<Need>]) -> (Vec<u32>, u32) {
+    let (mut index, count) = owned_index(func, needs);
+    let pairs = slot_pairs(func, &index);
+    if pairs.is_empty() || count > MOST_GROUPED {
+        return (index, count as u32);
+    }
+    let mut apart = apart(func, live, &index, count);
+    let words = apart.words;
+    // The values of each group, as a row of bits, at the group's first value.
+    let mut members = vec![0u64; count * words];
+    for i in 0..count {
+        members[i * words + i / 64] |= 1 << (i % 64);
+    }
+    // By value, an earlier value of its group, or itself for the group's first value.
+    let mut group: Vec<u32> = (0..count as u32).collect();
+    let first = |group: &[u32], mut i: u32| {
+        while group[i as usize] != i {
+            i = group[i as usize];
+        }
+        i
+    };
+    let meet = |x: &[u64], i: usize, y: &[u64], j: usize| {
+        (0..words).any(|k| x[i * words + k] & y[j * words + k] != 0)
+    };
+    for (a, b) in pairs {
+        let (a, b) = (first(&group, a), first(&group, b));
+        if a == b {
+            continue;
+        }
+        let (keep, gone) = (a.min(b) as usize, a.max(b) as usize);
+        if meet(&apart.rows, keep, &members, gone) || meet(&apart.rows, gone, &members, keep) {
+            continue;
+        }
+        for k in 0..words {
+            apart.rows[keep * words + k] |= apart.rows[gone * words + k];
+            members[keep * words + k] |= members[gone * words + k];
+        }
+        group[gone] = keep as u32;
+    }
+    // The groups take slots in the order of their first values.
+    let mut slot = vec![NO_SLOT; count];
+    let mut slots = 0;
+    for i in 0..count {
+        if group[i] as usize == i {
+            slot[i] = slots;
+            slots += 1;
+        }
+    }
+    for at in index.iter_mut().filter(|at| **at != NO_SLOT) {
+        *at = slot[first(&group, *at) as usize];
+    }
+    (index, slots)
 }
 
 /// In `passed_to`: the value is passed to no block parameter.
@@ -985,6 +1246,466 @@ function f(n: I64, unused: I64, m: I64) -> I64 {
         );
         assert_eq!((a.held[4], a.held[5]), (None, None));
         assert!(matches!(a.locs[4], Some(Loc::Borrowed(_))));
+    }
+
+    /// The typed form of function `name` of the module body `src`.
+    fn form(src: &str, name: &str) -> Func {
+        let text = format!("module t\n\n{src}");
+        let (ws, _) = Workspace::build(vec![("t.rift".into(), text)], 1);
+        ws.typed(ws.lookup("t", name).unwrap()).unwrap().clone()
+    }
+
+    /// The owned slot of `v`.
+    fn slot(a: &Assignment, v: Val) -> u32 {
+        match a.locs[v.0 as usize] {
+            Some(Loc::Owned(k)) => k,
+            other => panic!("{v} is in {other:?}"),
+        }
+    }
+
+    /// The first instruction of `f` that `which` accepts: its block, its place in the
+    /// block, its result, and the instruction.
+    fn find(f: &Func, which: impl Fn(&Op) -> bool) -> (usize, usize, Val, Op) {
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for (k, inst) in b.insts.iter().enumerate() {
+                if which(&inst.op) {
+                    let d = inst.dst.expect("the instruction defines a value");
+                    return (bi, k, d, inst.op.clone());
+                }
+            }
+        }
+        panic!("no such instruction in\n{f}")
+    }
+
+    /// The jumps of `f` that pass `arg` to a block parameter, each as the parameter.
+    fn passed(f: &Func, arg: Val) -> Vec<Val> {
+        let mut out = Vec::new();
+        for b in &f.blocks {
+            for t in b.end.each_target() {
+                let params = &f.blocks[t.block.0 as usize].params;
+                out.extend(
+                    (t.args.iter().zip(params))
+                        .filter(|(a, _)| **a == arg)
+                        .map(|(_, &q)| q),
+                );
+            }
+        }
+        out
+    }
+
+    /// Whether `a` and `b` must be apart by the rules of `apart`.
+    fn kept_apart(f: &Func, a: Val, b: Val) -> bool {
+        let (index, count) = owned_index(f, &borrowed_needs(f));
+        let apart = apart(f, &liveness(f), &index, count);
+        apart.has(index[a.0 as usize], index[b.0 as usize])
+    }
+
+    const MARK: &str = "function mark(n: I64) -> List<Bool> {
+  var xs: List<Bool> = []
+  var i = 0
+  while i < n {
+    xs = list_push<Bool>(xs, false)
+    i = i + 1
+  }
+  i = 0
+  while i < n {
+    xs = list_set<Bool>(xs, i, true)
+    i = i + 1
+  }
+  return xs
+}
+";
+
+    #[test]
+    fn a_list_passed_through_list_set_in_a_loop_has_one_slot() {
+        let f = form(MARK, "mark");
+        let a = assign(&f);
+        for which in [
+            (|op: &Op| matches!(op, Op::ListSet { .. })) as fn(&Op) -> bool,
+            |op: &Op| matches!(op, Op::ListPush { .. }),
+        ] {
+            let (_, _, result, op) = find(&f, which);
+            let list = in_place(&op).unwrap();
+            // The list is the loop's parameter, and the result goes back to it.
+            assert!(f.blocks.iter().any(|b| b.params.contains(&list)), "{f}");
+            assert_eq!(passed(&f, result), [list], "{f}");
+            assert_eq!(slot(&a, list), slot(&a, result), "{f}");
+        }
+        // The empty list, the two parameters, the two results: one slot for all of them.
+        assert_eq!(a.owned, 1, "{f}\n{:?}", a.locs);
+    }
+
+    #[test]
+    fn two_lists_carried_through_one_loop_have_two_slots() {
+        let f = form(
+            "function two(n: I64, xs0: List<I64>, ys0: List<I64>) -> I64 {
+  var xs = xs0
+  var ys = ys0
+  var i = 0
+  while i < n {
+    xs = list_set<I64>(xs, 0, i)
+    ys = list_push<I64>(ys, i)
+    i = i + 1
+  }
+  return xs[0] + list_length<I64>(ys)
+}
+",
+            "two",
+        );
+        let a = assign(&f);
+        let (_, _, set, set_op) = find(&f, |op| matches!(op, Op::ListSet { .. }));
+        let (_, _, push, push_op) = find(&f, |op| matches!(op, Op::ListPush { .. }));
+        let (xs, ys) = (in_place(&set_op).unwrap(), in_place(&push_op).unwrap());
+        assert_eq!(slot(&a, xs), slot(&a, set), "{f}");
+        assert_eq!(slot(&a, ys), slot(&a, push), "{f}");
+        assert_ne!(slot(&a, xs), slot(&a, ys), "{f}");
+        assert_eq!(a.owned, 2, "{f}\n{:?}", a.locs);
+    }
+
+    #[test]
+    fn a_list_read_after_a_copy_of_it_is_changed_keeps_a_slot_of_its_own() {
+        let f = form(
+            "function keep(n: I64) -> I64 {
+  const xs = [n, n]
+  const ys = list_set<I64>(xs, 0, 1)
+  return xs[0] + ys[0]
+}
+",
+            "keep",
+        );
+        let a = assign(&f);
+        let (_, _, ys, op) = find(&f, |op| matches!(op, Op::ListSet { .. }));
+        let copy = in_place(&op).unwrap();
+        let (_, _, _, dup) = find(&f, |op| matches!(op, Op::Dup { .. }));
+        let Op::Dup { a: xs } = dup else {
+            unreachable!()
+        };
+        // `ListSet` takes the copy, whose slot the result has; `xs` is read after it.
+        assert!(kept_apart(&f, xs, ys) && kept_apart(&f, xs, copy), "{f}");
+        assert_eq!(slot(&a, copy), slot(&a, ys), "{f}");
+        assert_ne!(slot(&a, xs), slot(&a, ys), "{f}");
+    }
+
+    const SWAP: &str = "function swap(n: I64, a0: List<I64>, b0: List<I64>) -> List<I64> {
+  var a = a0
+  var b = b0
+  var i = 0
+  while i < n {
+    const t = a
+    a = b
+    b = t
+    i = i + 1
+  }
+  return a
+}
+";
+
+    #[test]
+    fn two_lists_that_trade_places_at_a_jump_keep_two_slots_and_move_through_the_cycle_slot() {
+        let f = form(SWAP, "swap");
+        let a = assign(&f);
+        // The jump back passes each of the header's two owned parameters as the other.
+        let mut found = false;
+        for b in &f.blocks {
+            for t in b.end.each_target() {
+                let params = &f.blocks[t.block.0 as usize].params;
+                let owned = |v: &Val| f.kind(*v) == Kind::Value;
+                let moves: Vec<(u32, u32)> = (t.args.iter().zip(params))
+                    .filter(|(a, q)| owned(a) && owned(q))
+                    .map(|(&x, &q)| (slot(&a, x), slot(&a, q)))
+                    .collect();
+                let crossed = moves.len() == 2 && moves[0] == (moves[1].1, moves[1].0);
+                if !crossed {
+                    continue;
+                }
+                found = true;
+                assert_ne!(moves[0].0, moves[0].1, "{f}");
+                let cycle = a.owned;
+                let ordered = order_through(&moves, cycle);
+                assert_eq!(ordered.len(), 3, "{ordered:?}");
+                assert!(ordered.iter().any(|m| m.1 == cycle), "{ordered:?}");
+                assert!(ordered.iter().any(|m| m.0 == cycle), "{ordered:?}");
+            }
+        }
+        assert!(found, "no jump passes two lists crossed in\n{f}");
+        assert_eq!(a.owned, 2, "{f}\n{:?}", a.locs);
+    }
+
+    #[test]
+    fn the_parameters_of_one_block_and_of_the_function_never_share_a_slot() {
+        let sources = [
+            (MARK, "mark"),
+            (SWAP, "swap"),
+            (
+                "function pick(a: List<I64>, b: List<I64>, c: Bool) -> List<I64> {
+  var x = a
+  var y = b
+  if c {
+    x = list_push<I64>(y, 1)
+    y = [2]
+  }
+  return list_push<I64>(x, list_length<I64>(y))
+}
+",
+                "pick",
+            ),
+        ];
+        for (src, name) in sources {
+            let f = form(src, name);
+            let a = assign(&f);
+            let apart = |vals: &[Val]| {
+                let slots: Vec<u32> = (vals.iter())
+                    .filter(|v| matches!(a.locs[v.0 as usize], Some(Loc::Owned(_))))
+                    .map(|&v| slot(&a, v))
+                    .collect();
+                (slots.iter().enumerate()).all(|(i, s)| !slots[i + 1..].contains(s))
+            };
+            assert!(apart(&f.params), "{f}\n{:?}", a.locs);
+            for b in &f.blocks {
+                assert!(apart(&b.params), "{f}\n{:?}", a.locs);
+            }
+        }
+    }
+
+    const RECORD: &str = "type P = record {
+  n: I64
+  t: Text
+}
+
+";
+
+    #[test]
+    fn an_operand_an_instruction_takes_never_shares_the_slot_of_its_result() {
+        // The element of `ListSet`, the value of `ListPutAt`, a value of `UpdateRecord`,
+        // and an argument of a call are dead after their instruction, and each has a
+        // slot apart from the result all the same (rule 3 of `apart`).
+        let set = "function f(xs: List<Text>, t: Text) -> List<Text> {
+  return list_set<Text>(xs, 0, t + \"!\")
+}
+";
+        let put = "function f(xs: List<Text>) -> List<Text> {
+  return list_update<Text>(xs, 0, fn(x: Text) -> Text { return x + \"!\" })
+}
+";
+        let update = format!(
+            "{RECORD}function f(p: P, t: Text) -> P {{\n  return P {{ ..p, t: t + \"!\" }}\n}}\n"
+        );
+        let call = "function g(x: List<I64>) -> List<I64> {
+  return list_push<I64>(x, 1)
+}
+
+function f(n: I64) -> List<I64> {
+  var x: List<I64> = []
+  var i = 0
+  while i < n {
+    x = g(x)
+    i = i + 1
+  }
+  return x
+}
+";
+        let cases: [(&str, fn(&Op) -> Option<Val>); 4] = [
+            (set, |op| match op {
+                Op::ListSet { value, .. } => Some(*value),
+                _ => None,
+            }),
+            (put, |op| match op {
+                Op::ListPutAt { value, .. } => Some(*value),
+                _ => None,
+            }),
+            (&update, |op| match op {
+                Op::UpdateRecord { values, .. } => Some(values[0]),
+                _ => None,
+            }),
+            (call, |op| match op {
+                Op::Call { args, .. } => Some(args[0]),
+                _ => None,
+            }),
+        ];
+        for (src, operand) in cases {
+            let f = form(src, "f");
+            let a = assign(&f);
+            let (bi, k, result, op) = find(&f, |op| operand(op).is_some());
+            let taken = operand(&op).unwrap();
+            assert_eq!(f.kind(taken), Kind::Value, "{f}");
+            assert!(dead_after(&f, &liveness(&f), taken, (bi, k)), "{f}");
+            assert!(kept_apart(&f, result, taken), "{f}");
+            assert_ne!(slot(&a, result), slot(&a, taken), "{f}");
+        }
+        // `x = g(x)` in a loop keeps its move: the result is passed to the parameter that
+        // the call took.
+        let f = form(call, "f");
+        let a = assign(&f);
+        let (_, _, result, op) = find(&f, |op| matches!(op, Op::Call { .. }));
+        let Op::Call { args, .. } = op else {
+            unreachable!()
+        };
+        assert_eq!(passed(&f, result), [args[0]], "{f}");
+        assert_ne!(slot(&a, result), slot(&a, args[0]), "{f}");
+    }
+
+    #[test]
+    fn the_element_of_a_list_set_passed_round_a_loop_as_the_result_keeps_its_own_slot() {
+        // The loop carries a list and a text, and sets the text as the list's element.
+        // The form is then changed by hand so that the jump back passes the result of
+        // `ListSet` to the parameter that was its element, which no checked program does:
+        // the parameter is dead from the `ListSet` on and the result is defined there, so
+        // the two are never live at once, and only rule 3 of `apart` keeps them apart.
+        let mut f = form(
+            "function f(n: I64) -> List<Text> {
+  var xs: List<Text> = [\"a\"]
+  var t = \"b\"
+  var i = 0
+  while i < n {
+    xs = list_set<Text>(xs, 0, t)
+    t = \"c\"
+    i = i + 1
+  }
+  return xs
+}
+",
+            "f",
+        );
+        let (bi, k, result, op) = find(&f, |op| matches!(op, Op::ListSet { .. }));
+        let Op::ListSet { list, value, .. } = op else {
+            unreachable!()
+        };
+        let header = (f.blocks.iter())
+            .position(|b| b.params.contains(&value))
+            .expect("the element is a parameter of the loop's header");
+        let places = |v: Val| f.blocks[header].params.iter().position(|&p| p == v);
+        let (of_list, of_value) = (places(list).unwrap(), places(value).unwrap());
+        let mut changed = 0;
+        for b in &mut f.blocks {
+            let crate::tir::End::Jump(t) = &mut b.end else {
+                continue;
+            };
+            if t.block.0 as usize == header && t.args[of_list] == result {
+                t.args.swap(of_list, of_value);
+                changed += 1;
+            }
+        }
+        assert_eq!(changed, 1, "{f}");
+        assert_eq!(passed(&f, result), [value], "{f}");
+        assert!(dead_after(&f, &liveness(&f), value, (bi, k)), "{f}");
+        assert!(kept_apart(&f, result, value), "{f}");
+        let a = assign(&f);
+        assert_ne!(slot(&a, result), slot(&a, value), "{f}");
+        assert_eq!(slot(&a, result), slot(&a, list), "{f}");
+    }
+
+    /// Checks, with sets of its own and not the rows of `apart`, that at every position
+    /// of `f` no two live owned values have one slot: after each instruction, counting
+    /// the value it defines whether or not anything reads it, and at the start of each
+    /// block, counting its parameters; and that no instruction's result has the slot of
+    /// one of its operands but the one it changes in place. Returns the owned values and
+    /// the slots.
+    fn check_slots(f: &Func) -> (usize, u32) {
+        use std::collections::{HashMap, HashSet};
+        let a = assign(f);
+        let live = liveness(f);
+        let owned = |v: Val| matches!(a.locs[v.0 as usize], Some(Loc::Owned(_)));
+        let distinct = |set: &HashSet<Val>, at: &str| {
+            let mut held: HashMap<u32, Val> = HashMap::new();
+            for &v in set {
+                if let Some(other) = held.insert(slot(&a, v), v) {
+                    panic!(
+                        "{v} and {other} are live {at} in one slot:\n{f}\n{:?}",
+                        a.locs
+                    );
+                }
+            }
+        };
+        for (bi, b) in f.blocks.iter().enumerate() {
+            let mut now: HashSet<Val> = live.live_out[bi].iter().filter(|&v| owned(v)).collect();
+            b.end.each_operand(|v, _| {
+                if owned(v) {
+                    now.insert(v);
+                }
+            });
+            distinct(&now, &format!("at the end of b{bi}"));
+            for (k, inst) in b.insts.iter().enumerate().rev() {
+                if let Some(d) = inst.dst.filter(|&d| owned(d)) {
+                    now.insert(d);
+                    distinct(&now, &format!("after instruction {k} of b{bi}"));
+                    now.remove(&d);
+                    let same = in_place(&inst.op);
+                    inst.op.each_operand(|v, _| {
+                        let shares = owned(v) && slot(&a, v) == slot(&a, d);
+                        assert!(
+                            !shares || Some(v) == same,
+                            "{d} has the slot of its operand {v}:\n{f}\n{:?}",
+                            a.locs
+                        );
+                    });
+                }
+                inst.op.each_operand(|v, _| {
+                    if owned(v) {
+                        now.insert(v);
+                    }
+                });
+                distinct(&now, &format!("before instruction {k} of b{bi}"));
+            }
+            now.extend(b.params.iter().copied().filter(|&p| owned(p)));
+            if bi == 0 {
+                now.extend(f.params.iter().copied().filter(|&p| owned(p)));
+            }
+            distinct(&now, &format!("at the start of b{bi}"));
+        }
+        let values = (0..f.kinds.len()).filter(|&i| owned(Val(i as u32))).count();
+        (values, a.owned)
+    }
+
+    #[test]
+    fn no_two_owned_values_live_at_one_position_share_a_slot_in_any_function() {
+        // Every function and function value of the benchmarks, the examples, and the
+        // prelude, which each workspace holds.
+        let root = env!("CARGO_MANIFEST_DIR");
+        let mut programs: Vec<Vec<(String, String)>> = Vec::new();
+        let read = |path: &std::path::Path| {
+            let name = path.to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(path).unwrap())
+        };
+        for dir in ["bench/lang/rift", "examples"] {
+            let mut paths: Vec<_> = std::fs::read_dir(format!("{root}/{dir}"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            paths.sort();
+            for path in paths {
+                if path.is_dir() {
+                    let mut files: Vec<_> = std::fs::read_dir(&path)
+                        .unwrap()
+                        .map(|e| e.unwrap().path())
+                        .filter(|p| p.extension().is_some_and(|e| e == "rift"))
+                        .map(|p| read(&p))
+                        .collect();
+                    files.sort();
+                    programs.push(files);
+                } else if path.extension().is_some_and(|e| e == "rift") {
+                    programs.push(vec![read(&path)]);
+                }
+            }
+        }
+        assert!(programs.len() > 10);
+        let (mut functions, mut values, mut slots) = (0, 0, 0);
+        for files in programs {
+            let (ws, _) = Workspace::build(files, 1);
+            for id in 0..ws.headers.len() as crate::check::SymbolId {
+                let Ok(f) = ws.typed(id) else { continue };
+                for f in std::iter::once(f).chain(&f.lambdas) {
+                    let (v, s) = check_slots(f);
+                    functions += 1;
+                    values += v;
+                    slots += s as usize;
+                }
+            }
+        }
+        // The rules do share slots in these programs.
+        assert!(
+            functions > 300 && slots < values,
+            "{functions} {values} {slots}"
+        );
     }
 
     #[test]
