@@ -1,0 +1,4643 @@
+55: refused implausible
+56: refused implausible
+57: refused implausible
+59: audit ok M003
+61: refused implausible
+66: refused implausible
+80: bill 3 M001 231
+80: bill 3 M002 101
+80: bill 3 M003 85
+80: bill 3 M004 154
+80: bill 3 M005 0
+80: bill 3 M006 726
+80: bill 3 M007 27
+80: bill 3 M008 67
+80: bill 3 M009 250
+80: bill 3 M010 0
+80: bill 3 M011 292
+80: bill 3 M012 0
+80: bill 3 M013 0
+80: bill 3 M014 501
+80: bill 3 M015 52
+80: bill 3 M016 0
+80: bill 3 M017 0
+80: bill 3 M018 0
+80: bill 3 M019 157
+80: bill 3 M020 0
+80: bill 3 M021 0
+80: bill 3 M022 124
+80: bill 3 M023 32
+80: bill 3 M024 226
+80: bill 3 M025 6
+80: bill 3 M026 79
+80: bill 3 M027 319
+80: bill 3 M028 32
+80: bill 3 M029 81
+80: bill 3 M030 0
+80: bill 3 total 3542
+101: bill 6 M001 287
+101: bill 6 M002 16
+101: bill 6 M003 0
+101: bill 6 M004 35
+101: bill 6 M005 0
+101: bill 6 M006 0
+101: bill 6 M007 0
+101: bill 6 M008 1
+101: bill 6 M009 0
+101: bill 6 M010 0
+101: bill 6 M011 3
+101: bill 6 M012 15
+101: bill 6 M013 0
+101: bill 6 M014 327
+101: bill 6 M015 0
+101: bill 6 M016 121
+101: bill 6 M017 89
+101: bill 6 M018 189
+101: bill 6 M019 63
+101: bill 6 M020 0
+101: bill 6 M021 46
+101: bill 6 M022 259
+101: bill 6 M023 0
+101: bill 6 M024 127
+101: bill 6 M025 75
+101: bill 6 M026 0
+101: bill 6 M027 0
+101: bill 6 M028 0
+101: bill 6 M029 3
+101: bill 6 M030 68
+101: bill 6 total 1724
+106: bill 7 M001 0
+106: bill 7 M002 0
+106: bill 7 M003 0
+106: bill 7 M004 0
+106: bill 7 M005 0
+106: bill 7 M006 0
+106: bill 7 M007 107
+106: bill 7 M008 68
+106: bill 7 M009 0
+106: bill 7 M010 0
+106: bill 7 M011 0
+106: bill 7 M012 0
+106: bill 7 M013 0
+106: bill 7 M014 0
+106: bill 7 M015 0
+106: bill 7 M016 0
+106: bill 7 M017 0
+106: bill 7 M018 0
+106: bill 7 M019 7
+106: bill 7 M020 0
+106: bill 7 M021 0
+106: bill 7 M022 0
+106: bill 7 M023 11
+106: bill 7 M024 0
+106: bill 7 M025 0
+106: bill 7 M026 0
+106: bill 7 M027 0
+106: bill 7 M028 0
+106: bill 7 M029 0
+106: bill 7 M030 0
+106: bill 7 total 193
+115: audit ok M012
+118: refused implausible
+121: audit ok M022
+122: bill 11 M001 0
+122: bill 11 M002 0
+122: bill 11 M003 0
+122: bill 11 M004 0
+122: bill 11 M005 0
+122: bill 11 M006 0
+122: bill 11 M007 20
+122: bill 11 M008 0
+122: bill 11 M009 53
+122: bill 11 M010 41
+122: bill 11 M011 210
+122: bill 11 M012 2
+122: bill 11 M013 0
+122: bill 11 M014 0
+122: bill 11 M015 0
+122: bill 11 M016 142
+122: bill 11 M017 0
+122: bill 11 M018 0
+122: bill 11 M019 0
+122: bill 11 M020 0
+122: bill 11 M021 70
+122: bill 11 M022 0
+122: bill 11 M023 68
+122: bill 11 M024 0
+122: bill 11 M025 0
+122: bill 11 M026 0
+122: bill 11 M027 0
+122: bill 11 M028 235
+122: bill 11 M029 0
+122: bill 11 M030 0
+122: bill 11 total 841
+128: refused unknown_meter
+132: audit ok M002
+137: refused implausible
+150: bill 15 M001 0
+150: bill 15 M002 0
+150: bill 15 M003 0
+150: bill 15 M004 365
+150: bill 15 M005 0
+150: bill 15 M006 0
+150: bill 15 M007 92
+150: bill 15 M008 127
+150: bill 15 M009 108
+150: bill 15 M010 0
+150: bill 15 M011 173
+150: bill 15 M012 0
+150: bill 15 M013 200
+150: bill 15 M014 121
+150: bill 15 M015 0
+150: bill 15 M016 0
+150: bill 15 M017 529
+150: bill 15 M018 0
+150: bill 15 M019 187
+150: bill 15 M020 0
+150: bill 15 M021 149
+150: bill 15 M022 78
+150: bill 15 M023 0
+150: bill 15 M024 248
+150: bill 15 M025 0
+150: bill 15 M026 0
+150: bill 15 M027 47
+150: bill 15 M028 126
+150: bill 15 M029 0
+150: bill 15 M030 0
+150: bill 15 total 2550
+174: audit ok M029
+175: refused implausible
+176: refused out_of_range
+180: refused unknown_meter
+188: bill 22 M001 221
+188: bill 22 M002 131
+188: bill 22 M003 181
+188: bill 22 M004 266
+188: bill 22 M005 149
+188: bill 22 M006 121
+188: bill 22 M007 303
+188: bill 22 M008 36
+188: bill 22 M009 404
+188: bill 22 M010 2
+188: bill 22 M011 189
+188: bill 22 M012 0
+188: bill 22 M013 12
+188: bill 22 M014 54
+188: bill 22 M015 35
+188: bill 22 M016 0
+188: bill 22 M017 511
+188: bill 22 M018 133
+188: bill 22 M019 117
+188: bill 22 M020 0
+188: bill 22 M021 44
+188: bill 22 M022 284
+188: bill 22 M023 0
+188: bill 22 M024 108
+188: bill 22 M025 0
+188: bill 22 M026 131
+188: bill 22 M027 107
+188: bill 22 M028 0
+188: bill 22 M029 0
+188: bill 22 M030 0
+188: bill 22 total 3539
+189: refused unknown_meter
+192: refused bad_command
+220: refused out_of_range
+225: audit ok M019
+228: refused implausible
+243: refused unknown_meter
+244: audit ok M005
+247: bill 30 M001 169
+247: bill 30 M002 80
+247: bill 30 M003 374
+247: bill 30 M004 0
+247: bill 30 M005 430
+247: bill 30 M006 469
+247: bill 30 M007 532
+247: bill 30 M008 40
+247: bill 30 M009 0
+247: bill 30 M010 0
+247: bill 30 M011 2
+247: bill 30 M012 39
+247: bill 30 M013 332
+247: bill 30 M014 763
+247: bill 30 M015 62
+247: bill 30 M016 208
+247: bill 30 M017 1
+247: bill 30 M018 175
+247: bill 30 M019 43
+247: bill 30 M020 0
+247: bill 30 M021 104
+247: bill 30 M022 331
+247: bill 30 M023 86
+247: bill 30 M024 137
+247: bill 30 M025 39
+247: bill 30 M026 0
+247: bill 30 M027 160
+247: bill 30 M028 75
+247: bill 30 M029 73
+247: bill 30 M030 54
+247: bill 30 total 4778
+288: audit ok M014
+301: refused implausible
+304: refused duplicate
+311: bill 36 M001 406
+311: bill 36 M002 380
+311: bill 36 M003 0
+311: bill 36 M004 278
+311: bill 36 M005 38
+311: bill 36 M006 274
+311: bill 36 M007 203
+311: bill 36 M008 143
+311: bill 36 M009 105
+311: bill 36 M010 90
+311: bill 36 M011 202
+311: bill 36 M012 85
+311: bill 36 M013 614
+311: bill 36 M014 0
+311: bill 36 M015 51
+311: bill 36 M016 138
+311: bill 36 M017 77
+311: bill 36 M018 105
+311: bill 36 M019 322
+311: bill 36 M020 0
+311: bill 36 M021 80
+311: bill 36 M022 310
+311: bill 36 M023 116
+311: bill 36 M024 195
+311: bill 36 M025 208
+311: bill 36 M026 110
+311: bill 36 M027 400
+311: bill 36 M028 96
+311: bill 36 M029 71
+311: bill 36 M030 38
+311: bill 36 total 5135
+313: audit ok M001
+315: refused implausible
+318: refused implausible
+328: refused implausible
+330: refused implausible
+337: audit ok M030
+348: refused bad_command
+370: refused bad_command
+371: refused implausible
+372: refused implausible
+383: refused bad_command
+385: bill 39 M001 354
+385: bill 39 M002 19
+385: bill 39 M003 493
+385: bill 39 M004 46
+385: bill 39 M005 198
+385: bill 39 M006 301
+385: bill 39 M007 0
+385: bill 39 M008 0
+385: bill 39 M009 301
+385: bill 39 M010 10
+385: bill 39 M011 827
+385: bill 39 M012 7
+385: bill 39 M013 244
+385: bill 39 M014 299
+385: bill 39 M015 27
+385: bill 39 M016 161
+385: bill 39 M017 336
+385: bill 39 M018 151
+385: bill 39 M019 53
+385: bill 39 M020 527
+385: bill 39 M021 165
+385: bill 39 M022 75
+385: bill 39 M023 169
+385: bill 39 M024 152
+385: bill 39 M025 195
+385: bill 39 M026 27
+385: bill 39 M027 386
+385: bill 39 M028 338
+385: bill 39 M029 52
+385: bill 39 M030 25
+385: bill 39 total 5938
+403: refused out_of_range
+407: refused implausible
+431: refused implausible
+432: refused unknown_meter
+439: refused implausible
+465: refused out_of_range
+470: refused implausible
+475: refused implausible
+489: refused unknown_meter
+505: refused bad_command
+509: refused duplicate
+512: audit ok M002
+518: audit ok M022
+521: audit ok M012
+524: audit ok M003
+525: refused unknown_meter
+527: audit ok M022
+535: refused implausible
+536: bill 60 M001 658
+536: bill 60 M002 177
+536: bill 60 M003 293
+536: bill 60 M004 432
+536: bill 60 M005 1093
+536: bill 60 M006 127
+536: bill 60 M007 937
+536: bill 60 M008 54
+536: bill 60 M009 679
+536: bill 60 M010 56
+536: bill 60 M011 895
+536: bill 60 M012 119
+536: bill 60 M013 1296
+536: bill 60 M014 649
+536: bill 60 M015 49
+536: bill 60 M016 0
+536: bill 60 M017 397
+536: bill 60 M018 641
+536: bill 60 M019 435
+536: bill 60 M020 984
+536: bill 60 M021 244
+536: bill 60 M022 333
+536: bill 60 M023 341
+536: bill 60 M024 382
+536: bill 60 M025 97
+536: bill 60 M026 105
+536: bill 60 M027 327
+536: bill 60 M028 427
+536: bill 60 M029 413
+536: bill 60 M030 428
+536: bill 60 total 13068
+548: refused unknown_meter
+554: refused out_of_range
+568: refused out_of_range
+569: audit ok M028
+606: refused implausible
+616: audit ok M007
+620: audit ok M021
+629: refused out_of_range
+646: audit ok M022
+662: audit ok M012
+670: refused unknown_meter
+671: refused bad_command
+675: bill 80 M001 152
+675: bill 80 M002 547
+675: bill 80 M003 83
+675: bill 80 M004 344
+675: bill 80 M005 82
+675: bill 80 M006 1508
+675: bill 80 M007 187
+675: bill 80 M008 153
+675: bill 80 M009 992
+675: bill 80 M010 183
+675: bill 80 M011 171
+675: bill 80 M012 94
+675: bill 80 M013 164
+675: bill 80 M014 1050
+675: bill 80 M015 149
+675: bill 80 M016 637
+675: bill 80 M017 1750
+675: bill 80 M018 271
+675: bill 80 M019 347
+675: bill 80 M020 855
+675: bill 80 M021 55
+675: bill 80 M022 692
+675: bill 80 M023 405
+675: bill 80 M024 121
+675: bill 80 M025 102
+675: bill 80 M026 72
+675: bill 80 M027 430
+675: bill 80 M028 135
+675: bill 80 M029 289
+675: bill 80 M030 184
+675: bill 80 total 12204
+678: audit ok M010
+679: refused implausible
+680: refused bad_command
+689: audit ok M004
+691: refused bad_command
+703: bill 82 M001 134
+703: bill 82 M002 0
+703: bill 82 M003 0
+703: bill 82 M004 64
+703: bill 82 M005 717
+703: bill 82 M006 305
+703: bill 82 M007 0
+703: bill 82 M008 71
+703: bill 82 M009 272
+703: bill 82 M010 0
+703: bill 82 M011 0
+703: bill 82 M012 75
+703: bill 82 M013 0
+703: bill 82 M014 0
+703: bill 82 M015 0
+703: bill 82 M016 0
+703: bill 82 M017 14
+703: bill 82 M018 0
+703: bill 82 M019 147
+703: bill 82 M020 0
+703: bill 82 M021 55
+703: bill 82 M022 0
+703: bill 82 M023 136
+703: bill 82 M024 26
+703: bill 82 M025 107
+703: bill 82 M026 124
+703: bill 82 M027 0
+703: bill 82 M028 12
+703: bill 82 M029 0
+703: bill 82 M030 0
+703: bill 82 total 2259
+711: refused bad_command
+714: bill 83 M001 0
+714: bill 83 M002 0
+714: bill 83 M003 0
+714: bill 83 M004 0
+714: bill 83 M005 0
+714: bill 83 M006 0
+714: bill 83 M007 0
+714: bill 83 M008 0
+714: bill 83 M009 0
+714: bill 83 M010 0
+714: bill 83 M011 0
+714: bill 83 M012 0
+714: bill 83 M013 242
+714: bill 83 M014 0
+714: bill 83 M015 0
+714: bill 83 M016 0
+714: bill 83 M017 0
+714: bill 83 M018 0
+714: bill 83 M019 114
+714: bill 83 M020 0
+714: bill 83 M021 85
+714: bill 83 M022 350
+714: bill 83 M023 0
+714: bill 83 M024 0
+714: bill 83 M025 0
+714: bill 83 M026 31
+714: bill 83 M027 0
+714: bill 83 M028 86
+714: bill 83 M029 0
+714: bill 83 M030 110
+714: bill 83 total 1018
+715: refused implausible
+720: bill 84 M001 0
+720: bill 84 M002 0
+720: bill 84 M003 0
+720: bill 84 M004 0
+720: bill 84 M005 0
+720: bill 84 M006 0
+720: bill 84 M007 0
+720: bill 84 M008 0
+720: bill 84 M009 0
+720: bill 84 M010 98
+720: bill 84 M011 0
+720: bill 84 M012 19
+720: bill 84 M013 0
+720: bill 84 M014 205
+720: bill 84 M015 0
+720: bill 84 M016 0
+720: bill 84 M017 0
+720: bill 84 M018 0
+720: bill 84 M019 0
+720: bill 84 M020 0
+720: bill 84 M021 0
+720: bill 84 M022 0
+720: bill 84 M023 0
+720: bill 84 M024 0
+720: bill 84 M025 0
+720: bill 84 M026 0
+720: bill 84 M027 176
+720: bill 84 M028 0
+720: bill 84 M029 0
+720: bill 84 M030 0
+720: bill 84 total 498
+723: audit ok M006
+731: bill 85 M001 0
+731: bill 85 M002 0
+731: bill 85 M003 0
+731: bill 85 M004 0
+731: bill 85 M005 0
+731: bill 85 M006 0
+731: bill 85 M007 0
+731: bill 85 M008 0
+731: bill 85 M009 261
+731: bill 85 M010 0
+731: bill 85 M011 0
+731: bill 85 M012 0
+731: bill 85 M013 0
+731: bill 85 M014 0
+731: bill 85 M015 0
+731: bill 85 M016 0
+731: bill 85 M017 0
+731: bill 85 M018 0
+731: bill 85 M019 112
+731: bill 85 M020 31
+731: bill 85 M021 0
+731: bill 85 M022 0
+731: bill 85 M023 0
+731: bill 85 M024 0
+731: bill 85 M025 79
+731: bill 85 M026 13
+731: bill 85 M027 0
+731: bill 85 M028 92
+731: bill 85 M029 6
+731: bill 85 M030 0
+731: bill 85 total 594
+745: refused implausible
+770: audit ok M030
+778: audit ok M006
+792: audit ok M011
+793: audit ok M020
+797: refused implausible
+799: audit ok M019
+825: bill 97 M001 0
+825: bill 97 M002 234
+825: bill 97 M003 231
+825: bill 97 M004 40
+825: bill 97 M005 0
+825: bill 97 M006 874
+825: bill 97 M007 84
+825: bill 97 M008 19
+825: bill 97 M009 100
+825: bill 97 M010 242
+825: bill 97 M011 213
+825: bill 97 M012 91
+825: bill 97 M013 140
+825: bill 97 M014 702
+825: bill 97 M015 44
+825: bill 97 M016 499
+825: bill 97 M017 182
+825: bill 97 M018 912
+825: bill 97 M019 64
+825: bill 97 M020 797
+825: bill 97 M021 93
+825: bill 97 M022 856
+825: bill 97 M023 242
+825: bill 97 M024 152
+825: bill 97 M025 196
+825: bill 97 M026 403
+825: bill 97 M027 21
+825: bill 97 M028 124
+825: bill 97 M029 99
+825: bill 97 M030 308
+825: bill 97 total 7962
+832: audit ok M003
+841: audit ok M013
+844: bill 100 M001 0
+844: bill 100 M002 0
+844: bill 100 M003 0
+844: bill 100 M004 477
+844: bill 100 M005 0
+844: bill 100 M006 71
+844: bill 100 M007 0
+844: bill 100 M008 0
+844: bill 100 M009 27
+844: bill 100 M010 0
+844: bill 100 M011 0
+844: bill 100 M012 0
+844: bill 100 M013 0
+844: bill 100 M014 0
+844: bill 100 M015 11
+844: bill 100 M016 31
+844: bill 100 M017 119
+844: bill 100 M018 0
+844: bill 100 M019 126
+844: bill 100 M020 52
+844: bill 100 M021 57
+844: bill 100 M022 0
+844: bill 100 M023 10
+844: bill 100 M024 125
+844: bill 100 M025 0
+844: bill 100 M026 82
+844: bill 100 M027 0
+844: bill 100 M028 159
+844: bill 100 M029 0
+844: bill 100 M030 0
+844: bill 100 total 1347
+846: refused out_of_range
+850: refused out_of_range
+851: bill 105 M001 0
+851: bill 105 M002 6
+851: bill 105 M003 0
+851: bill 105 M004 0
+851: bill 105 M005 0
+851: bill 105 M006 0
+851: bill 105 M007 0
+851: bill 105 M008 0
+851: bill 105 M009 0
+851: bill 105 M010 82
+851: bill 105 M011 0
+851: bill 105 M012 0
+851: bill 105 M013 0
+851: bill 105 M014 0
+851: bill 105 M015 0
+851: bill 105 M016 0
+851: bill 105 M017 159
+851: bill 105 M018 0
+851: bill 105 M019 0
+851: bill 105 M020 0
+851: bill 105 M021 0
+851: bill 105 M022 0
+851: bill 105 M023 0
+851: bill 105 M024 0
+851: bill 105 M025 0
+851: bill 105 M026 0
+851: bill 105 M027 228
+851: bill 105 M028 0
+851: bill 105 M029 0
+851: bill 105 M030 0
+851: bill 105 total 475
+862: bill 106 M001 0
+862: bill 106 M002 0
+862: bill 106 M003 14
+862: bill 106 M004 0
+862: bill 106 M005 0
+862: bill 106 M006 136
+862: bill 106 M007 151
+862: bill 106 M008 0
+862: bill 106 M009 0
+862: bill 106 M010 0
+862: bill 106 M011 0
+862: bill 106 M012 0
+862: bill 106 M013 0
+862: bill 106 M014 0
+862: bill 106 M015 0
+862: bill 106 M016 0
+862: bill 106 M017 0
+862: bill 106 M018 0
+862: bill 106 M019 10
+862: bill 106 M020 0
+862: bill 106 M021 70
+862: bill 106 M022 147
+862: bill 106 M023 0
+862: bill 106 M024 204
+862: bill 106 M025 0
+862: bill 106 M026 0
+862: bill 106 M027 0
+862: bill 106 M028 0
+862: bill 106 M029 24
+862: bill 106 M030 0
+862: bill 106 total 756
+872: bill 107 M001 0
+872: bill 107 M002 9
+872: bill 107 M003 18
+872: bill 107 M004 0
+872: bill 107 M005 0
+872: bill 107 M006 0
+872: bill 107 M007 0
+872: bill 107 M008 0
+872: bill 107 M009 0
+872: bill 107 M010 10
+872: bill 107 M011 0
+872: bill 107 M012 0
+872: bill 107 M013 215
+872: bill 107 M014 0
+872: bill 107 M015 0
+872: bill 107 M016 0
+872: bill 107 M017 0
+872: bill 107 M018 261
+872: bill 107 M019 70
+872: bill 107 M020 0
+872: bill 107 M021 0
+872: bill 107 M022 0
+872: bill 107 M023 91
+872: bill 107 M024 0
+872: bill 107 M025 0
+872: bill 107 M026 89
+872: bill 107 M027 0
+872: bill 107 M028 0
+872: bill 107 M029 0
+872: bill 107 M030 0
+872: bill 107 total 763
+883: audit ok M024
+886: audit ok M010
+889: audit ok M019
+898: refused out_of_range
+903: refused unknown_meter
+904: audit ok M009
+915: refused implausible
+920: bill 110 M001 13
+920: bill 110 M002 309
+920: bill 110 M003 68
+920: bill 110 M004 0
+920: bill 110 M005 682
+920: bill 110 M006 0
+920: bill 110 M007 16
+920: bill 110 M008 0
+920: bill 110 M009 214
+920: bill 110 M010 0
+920: bill 110 M011 392
+920: bill 110 M012 38
+920: bill 110 M013 45
+920: bill 110 M014 360
+920: bill 110 M015 34
+920: bill 110 M016 0
+920: bill 110 M017 195
+920: bill 110 M018 152
+920: bill 110 M019 0
+920: bill 110 M020 192
+920: bill 110 M021 83
+920: bill 110 M022 228
+920: bill 110 M023 0
+920: bill 110 M024 44
+920: bill 110 M025 28
+920: bill 110 M026 209
+920: bill 110 M027 371
+920: bill 110 M028 306
+920: bill 110 M029 66
+920: bill 110 M030 202
+920: bill 110 total 4247
+924: refused out_of_range
+929: refused implausible
+936: refused implausible
+950: bill 111 M001 176
+950: bill 111 M002 0
+950: bill 111 M003 0
+950: bill 111 M004 0
+950: bill 111 M005 0
+950: bill 111 M006 0
+950: bill 111 M007 32
+950: bill 111 M008 3
+950: bill 111 M009 228
+950: bill 111 M010 0
+950: bill 111 M011 73
+950: bill 111 M012 43
+950: bill 111 M013 294
+950: bill 111 M014 0
+950: bill 111 M015 0
+950: bill 111 M016 162
+950: bill 111 M017 139
+950: bill 111 M018 0
+950: bill 111 M019 46
+950: bill 111 M020 108
+950: bill 111 M021 18
+950: bill 111 M022 289
+950: bill 111 M023 33
+950: bill 111 M024 0
+950: bill 111 M025 22
+950: bill 111 M026 0
+950: bill 111 M027 0
+950: bill 111 M028 68
+950: bill 111 M029 154
+950: bill 111 M030 224
+950: bill 111 total 2112
+957: refused implausible
+961: refused implausible
+963: refused implausible
+974: bill 115 M001 0
+974: bill 115 M002 0
+974: bill 115 M003 34
+974: bill 115 M004 121
+974: bill 115 M005 0
+974: bill 115 M006 249
+974: bill 115 M007 137
+974: bill 115 M008 32
+974: bill 115 M009 30
+974: bill 115 M010 33
+974: bill 115 M011 0
+974: bill 115 M012 14
+974: bill 115 M013 531
+974: bill 115 M014 0
+974: bill 115 M015 0
+974: bill 115 M016 0
+974: bill 115 M017 87
+974: bill 115 M018 0
+974: bill 115 M019 0
+974: bill 115 M020 0
+974: bill 115 M021 0
+974: bill 115 M022 0
+974: bill 115 M023 130
+974: bill 115 M024 173
+974: bill 115 M025 0
+974: bill 115 M026 0
+974: bill 115 M027 0
+974: bill 115 M028 76
+974: bill 115 M029 0
+974: bill 115 M030 85
+974: bill 115 total 1732
+975: refused unknown_meter
+984: refused duplicate
+986: audit ok M011
+991: refused implausible
+1009: bill 117 M001 283
+1009: bill 117 M002 164
+1009: bill 117 M003 0
+1009: bill 117 M004 0
+1009: bill 117 M005 0
+1009: bill 117 M006 0
+1009: bill 117 M007 330
+1009: bill 117 M008 0
+1009: bill 117 M009 115
+1009: bill 117 M010 0
+1009: bill 117 M011 197
+1009: bill 117 M012 30
+1009: bill 117 M013 0
+1009: bill 117 M014 592
+1009: bill 117 M015 0
+1009: bill 117 M016 0
+1009: bill 117 M017 99
+1009: bill 117 M018 66
+1009: bill 117 M019 29
+1009: bill 117 M020 31
+1009: bill 117 M021 89
+1009: bill 117 M022 187
+1009: bill 117 M023 87
+1009: bill 117 M024 96
+1009: bill 117 M025 37
+1009: bill 117 M026 16
+1009: bill 117 M027 0
+1009: bill 117 M028 152
+1009: bill 117 M029 0
+1009: bill 117 M030 86
+1009: bill 117 total 2686
+1022: refused out_of_range
+1034: refused bad_command
+1043: audit ok M016
+1045: refused out_of_range
+1052: refused unknown_meter
+1053: refused unknown_meter
+1060: bill 123 M001 430
+1060: bill 123 M002 98
+1060: bill 123 M003 196
+1060: bill 123 M004 473
+1060: bill 123 M005 78
+1060: bill 123 M006 560
+1060: bill 123 M007 415
+1060: bill 123 M008 0
+1060: bill 123 M009 275
+1060: bill 123 M010 0
+1060: bill 123 M011 146
+1060: bill 123 M012 0
+1060: bill 123 M013 0
+1060: bill 123 M014 336
+1060: bill 123 M015 37
+1060: bill 123 M016 48
+1060: bill 123 M017 113
+1060: bill 123 M018 280
+1060: bill 123 M019 148
+1060: bill 123 M020 482
+1060: bill 123 M021 0
+1060: bill 123 M022 388
+1060: bill 123 M023 322
+1060: bill 123 M024 107
+1060: bill 123 M025 0
+1060: bill 123 M026 285
+1060: bill 123 M027 0
+1060: bill 123 M028 0
+1060: bill 123 M029 71
+1060: bill 123 M030 86
+1060: bill 123 total 5374
+1061: refused out_of_range
+1068: audit ok M018
+1097: refused implausible
+1108: refused implausible
+1111: audit ok M030
+1114: refused duplicate
+1130: audit ok M028
+1138: refused out_of_range
+1147: audit ok M015
+1150: bill 143 M001 125
+1150: bill 143 M002 113
+1150: bill 143 M003 121
+1150: bill 143 M004 554
+1150: bill 143 M005 0
+1150: bill 143 M006 723
+1150: bill 143 M007 364
+1150: bill 143 M008 55
+1150: bill 143 M009 253
+1150: bill 143 M010 92
+1150: bill 143 M011 314
+1150: bill 143 M012 100
+1150: bill 143 M013 565
+1150: bill 143 M014 95
+1150: bill 143 M015 103
+1150: bill 143 M016 737
+1150: bill 143 M017 193
+1150: bill 143 M018 397
+1150: bill 143 M019 215
+1150: bill 143 M020 635
+1150: bill 143 M021 79
+1150: bill 143 M022 361
+1150: bill 143 M023 206
+1150: bill 143 M024 150
+1150: bill 143 M025 35
+1150: bill 143 M026 445
+1150: bill 143 M027 328
+1150: bill 143 M028 189
+1150: bill 143 M029 20
+1150: bill 143 M030 330
+1150: bill 143 total 7897
+1168: audit ok M030
+1199: audit ok M004
+1209: refused out_of_range
+1219: audit ok M007
+1225: audit ok M002
+1234: refused out_of_range
+1241: audit ok M014
+1243: refused unknown_meter
+1256: audit ok M002
+1268: refused bad_command
+1270: refused unknown_meter
+1275: refused implausible
+1280: refused bad_command
+1283: refused implausible
+1290: refused unknown_meter
+1302: refused bad_command
+1304: refused unknown_meter
+1306: refused implausible
+1308: bill 148 M001 810
+1308: bill 148 M002 153
+1308: bill 148 M003 453
+1308: bill 148 M004 925
+1308: bill 148 M005 1178
+1308: bill 148 M006 570
+1308: bill 148 M007 282
+1308: bill 148 M008 183
+1308: bill 148 M009 355
+1308: bill 148 M010 298
+1308: bill 148 M011 835
+1308: bill 148 M012 116
+1308: bill 148 M013 548
+1308: bill 148 M014 1720
+1308: bill 148 M015 93
+1308: bill 148 M016 742
+1308: bill 148 M017 1283
+1308: bill 148 M018 228
+1308: bill 148 M019 889
+1308: bill 148 M020 1543
+1308: bill 148 M021 94
+1308: bill 148 M022 906
+1308: bill 148 M023 137
+1308: bill 148 M024 364
+1308: bill 148 M025 98
+1308: bill 148 M026 148
+1308: bill 148 M027 625
+1308: bill 148 M028 416
+1308: bill 148 M029 226
+1308: bill 148 M030 350
+1308: bill 148 total 16568
+1312: refused implausible
+1318: refused implausible
+1320: bill 149 M001 0
+1320: bill 149 M002 9
+1320: bill 149 M003 143
+1320: bill 149 M004 0
+1320: bill 149 M005 0
+1320: bill 149 M006 0
+1320: bill 149 M007 0
+1320: bill 149 M008 0
+1320: bill 149 M009 0
+1320: bill 149 M010 0
+1320: bill 149 M011 0
+1320: bill 149 M012 0
+1320: bill 149 M013 0
+1320: bill 149 M014 0
+1320: bill 149 M015 8
+1320: bill 149 M016 0
+1320: bill 149 M017 181
+1320: bill 149 M018 0
+1320: bill 149 M019 0
+1320: bill 149 M020 0
+1320: bill 149 M021 0
+1320: bill 149 M022 458
+1320: bill 149 M023 97
+1320: bill 149 M024 0
+1320: bill 149 M025 49
+1320: bill 149 M026 0
+1320: bill 149 M027 0
+1320: bill 149 M028 0
+1320: bill 149 M029 0
+1320: bill 149 M030 0
+1320: bill 149 total 945
+1331: bill 150 M001 140
+1331: bill 150 M002 0
+1331: bill 150 M003 0
+1331: bill 150 M004 248
+1331: bill 150 M005 174
+1331: bill 150 M006 0
+1331: bill 150 M007 0
+1331: bill 150 M008 58
+1331: bill 150 M009 0
+1331: bill 150 M010 0
+1331: bill 150 M011 0
+1331: bill 150 M012 0
+1331: bill 150 M013 34
+1331: bill 150 M014 0
+1331: bill 150 M015 0
+1331: bill 150 M016 0
+1331: bill 150 M017 212
+1331: bill 150 M018 0
+1331: bill 150 M019 0
+1331: bill 150 M020 332
+1331: bill 150 M021 0
+1331: bill 150 M022 0
+1331: bill 150 M023 11
+1331: bill 150 M024 84
+1331: bill 150 M025 0
+1331: bill 150 M026 0
+1331: bill 150 M027 0
+1331: bill 150 M028 0
+1331: bill 150 M029 0
+1331: bill 150 M030 0
+1331: bill 150 total 1293
+1340: refused implausible
+1352: refused out_of_range
+1353: refused unknown_meter
+1368: audit ok M011
+1374: bill 158 M001 61
+1374: bill 158 M002 172
+1374: bill 158 M003 107
+1374: bill 158 M004 0
+1374: bill 158 M005 0
+1374: bill 158 M006 325
+1374: bill 158 M007 190
+1374: bill 158 M008 0
+1374: bill 158 M009 98
+1374: bill 158 M010 134
+1374: bill 158 M011 186
+1374: bill 158 M012 9
+1374: bill 158 M013 0
+1374: bill 158 M014 551
+1374: bill 158 M015 69
+1374: bill 158 M016 378
+1374: bill 158 M017 124
+1374: bill 158 M018 103
+1374: bill 158 M019 276
+1374: bill 158 M020 0
+1374: bill 158 M021 31
+1374: bill 158 M022 45
+1374: bill 158 M023 168
+1374: bill 158 M024 36
+1374: bill 158 M025 0
+1374: bill 158 M026 159
+1374: bill 158 M027 0
+1374: bill 158 M028 212
+1374: bill 158 M029 35
+1374: bill 158 M030 0
+1374: bill 158 total 3469
+1389: bill 159 M001 0
+1389: bill 159 M002 102
+1389: bill 159 M003 0
+1389: bill 159 M004 0
+1389: bill 159 M005 0
+1389: bill 159 M006 0
+1389: bill 159 M007 194
+1389: bill 159 M008 0
+1389: bill 159 M009 0
+1389: bill 159 M010 63
+1389: bill 159 M011 0
+1389: bill 159 M012 0
+1389: bill 159 M013 0
+1389: bill 159 M014 224
+1389: bill 159 M015 0
+1389: bill 159 M016 0
+1389: bill 159 M017 174
+1389: bill 159 M018 0
+1389: bill 159 M019 0
+1389: bill 159 M020 0
+1389: bill 159 M021 48
+1389: bill 159 M022 510
+1389: bill 159 M023 0
+1389: bill 159 M024 118
+1389: bill 159 M025 0
+1389: bill 159 M026 85
+1389: bill 159 M027 137
+1389: bill 159 M028 157
+1389: bill 159 M029 0
+1389: bill 159 M030 0
+1389: bill 159 total 1812
+1394: refused implausible
+1398: refused out_of_range
+1402: audit ok M014
+1404: audit ok M016
+1420: audit ok M022
+1422: refused unknown_meter
+1429: bill 162 M001 345
+1429: bill 162 M002 98
+1429: bill 162 M003 92
+1429: bill 162 M004 156
+1429: bill 162 M005 272
+1429: bill 162 M006 0
+1429: bill 162 M007 0
+1429: bill 162 M008 15
+1429: bill 162 M009 37
+1429: bill 162 M010 0
+1429: bill 162 M011 562
+1429: bill 162 M012 0
+1429: bill 162 M013 450
+1429: bill 162 M014 0
+1429: bill 162 M015 24
+1429: bill 162 M016 264
+1429: bill 162 M017 170
+1429: bill 162 M018 230
+1429: bill 162 M019 0
+1429: bill 162 M020 142
+1429: bill 162 M021 18
+1429: bill 162 M022 84
+1429: bill 162 M023 181
+1429: bill 162 M024 19
+1429: bill 162 M025 8
+1429: bill 162 M026 0
+1429: bill 162 M027 0
+1429: bill 162 M028 114
+1429: bill 162 M029 0
+1429: bill 162 M030 144
+1429: bill 162 total 3425
+1431: audit ok M017
+1434: bill 163 M001 0
+1434: bill 163 M002 0
+1434: bill 163 M003 0
+1434: bill 163 M004 0
+1434: bill 163 M005 0
+1434: bill 163 M006 0
+1434: bill 163 M007 0
+1434: bill 163 M008 62
+1434: bill 163 M009 0
+1434: bill 163 M010 0
+1434: bill 163 M011 237
+1434: bill 163 M012 0
+1434: bill 163 M013 0
+1434: bill 163 M014 0
+1434: bill 163 M015 0
+1434: bill 163 M016 0
+1434: bill 163 M017 0
+1434: bill 163 M018 0
+1434: bill 163 M019 0
+1434: bill 163 M020 0
+1434: bill 163 M021 0
+1434: bill 163 M022 0
+1434: bill 163 M023 0
+1434: bill 163 M024 0
+1434: bill 163 M025 0
+1434: bill 163 M026 0
+1434: bill 163 M027 0
+1434: bill 163 M028 0
+1434: bill 163 M029 0
+1434: bill 163 M030 76
+1434: bill 163 total 375
+1440: refused unknown_meter
+1444: refused out_of_range
+1452: audit ok M019
+1457: refused implausible
+1461: bill 164 M001 0
+1461: bill 164 M002 148
+1461: bill 164 M003 0
+1461: bill 164 M004 97
+1461: bill 164 M005 57
+1461: bill 164 M006 0
+1461: bill 164 M007 0
+1461: bill 164 M008 24
+1461: bill 164 M009 243
+1461: bill 164 M010 0
+1461: bill 164 M011 146
+1461: bill 164 M012 13
+1461: bill 164 M013 321
+1461: bill 164 M014 194
+1461: bill 164 M015 23
+1461: bill 164 M016 0
+1461: bill 164 M017 292
+1461: bill 164 M018 189
+1461: bill 164 M019 189
+1461: bill 164 M020 0
+1461: bill 164 M021 0
+1461: bill 164 M022 0
+1461: bill 164 M023 50
+1461: bill 164 M024 0
+1461: bill 164 M025 0
+1461: bill 164 M026 0
+1461: bill 164 M027 147
+1461: bill 164 M028 0
+1461: bill 164 M029 0
+1461: bill 164 M030 213
+1461: bill 164 total 2346
+1464: refused implausible
+1468: bill 165 M001 0
+1468: bill 165 M002 0
+1468: bill 165 M003 0
+1468: bill 165 M004 0
+1468: bill 165 M005 0
+1468: bill 165 M006 282
+1468: bill 165 M007 0
+1468: bill 165 M008 0
+1468: bill 165 M009 0
+1468: bill 165 M010 0
+1468: bill 165 M011 115
+1468: bill 165 M012 0
+1468: bill 165 M013 0
+1468: bill 165 M014 0
+1468: bill 165 M015 0
+1468: bill 165 M016 0
+1468: bill 165 M017 0
+1468: bill 165 M018 0
+1468: bill 165 M019 0
+1468: bill 165 M020 0
+1468: bill 165 M021 113
+1468: bill 165 M022 250
+1468: bill 165 M023 0
+1468: bill 165 M024 0
+1468: bill 165 M025 0
+1468: bill 165 M026 0
+1468: bill 165 M027 0
+1468: bill 165 M028 0
+1468: bill 165 M029 0
+1468: bill 165 M030 0
+1468: bill 165 total 760
+1470: audit ok M014
+1478: bill 171 M001 0
+1478: bill 171 M002 0
+1478: bill 171 M003 0
+1478: bill 171 M004 0
+1478: bill 171 M005 0
+1478: bill 171 M006 0
+1478: bill 171 M007 0
+1478: bill 171 M008 4
+1478: bill 171 M009 0
+1478: bill 171 M010 114
+1478: bill 171 M011 0
+1478: bill 171 M012 22
+1478: bill 171 M013 0
+1478: bill 171 M014 0
+1478: bill 171 M015 40
+1478: bill 171 M016 0
+1478: bill 171 M017 0
+1478: bill 171 M018 0
+1478: bill 171 M019 0
+1478: bill 171 M020 0
+1478: bill 171 M021 0
+1478: bill 171 M022 26
+1478: bill 171 M023 23
+1478: bill 171 M024 0
+1478: bill 171 M025 0
+1478: bill 171 M026 0
+1478: bill 171 M027 107
+1478: bill 171 M028 0
+1478: bill 171 M029 0
+1478: bill 171 M030 0
+1478: bill 171 total 336
+1503: refused implausible
+1507: refused unknown_meter
+1528: refused implausible
+1543: audit ok M026
+1550: bill 176 M001 222
+1550: bill 176 M002 232
+1550: bill 176 M003 69
+1550: bill 176 M004 408
+1550: bill 176 M005 532
+1550: bill 176 M006 373
+1550: bill 176 M007 266
+1550: bill 176 M008 48
+1550: bill 176 M009 218
+1550: bill 176 M010 32
+1550: bill 176 M011 249
+1550: bill 176 M012 43
+1550: bill 176 M013 176
+1550: bill 176 M014 412
+1550: bill 176 M015 56
+1550: bill 176 M016 0
+1550: bill 176 M017 464
+1550: bill 176 M018 224
+1550: bill 176 M019 250
+1550: bill 176 M020 444
+1550: bill 176 M021 72
+1550: bill 176 M022 205
+1550: bill 176 M023 44
+1550: bill 176 M024 182
+1550: bill 176 M025 57
+1550: bill 176 M026 0
+1550: bill 176 M027 224
+1550: bill 176 M028 529
+1550: bill 176 M029 77
+1550: bill 176 M030 143
+1550: bill 176 total 6251
+1561: refused out_of_range
+1569: bill 178 M001 0
+1569: bill 178 M002 112
+1569: bill 178 M003 0
+1569: bill 178 M004 160
+1569: bill 178 M005 139
+1569: bill 178 M006 0
+1569: bill 178 M007 0
+1569: bill 178 M008 0
+1569: bill 178 M009 317
+1569: bill 178 M010 0
+1569: bill 178 M011 0
+1569: bill 178 M012 67
+1569: bill 178 M013 312
+1569: bill 178 M014 36
+1569: bill 178 M015 0
+1569: bill 178 M016 176
+1569: bill 178 M017 0
+1569: bill 178 M018 24
+1569: bill 178 M019 0
+1569: bill 178 M020 323
+1569: bill 178 M021 72
+1569: bill 178 M022 0
+1569: bill 178 M023 93
+1569: bill 178 M024 0
+1569: bill 178 M025 76
+1569: bill 178 M026 26
+1569: bill 178 M027 0
+1569: bill 178 M028 28
+1569: bill 178 M029 0
+1569: bill 178 M030 0
+1569: bill 178 total 1961
+1584: refused out_of_range
+1588: refused implausible
+1601: bill 182 M001 148
+1601: bill 182 M002 0
+1601: bill 182 M003 9
+1601: bill 182 M004 0
+1601: bill 182 M005 0
+1601: bill 182 M006 0
+1601: bill 182 M007 0
+1601: bill 182 M008 0
+1601: bill 182 M009 379
+1601: bill 182 M010 65
+1601: bill 182 M011 361
+1601: bill 182 M012 35
+1601: bill 182 M013 283
+1601: bill 182 M014 246
+1601: bill 182 M015 65
+1601: bill 182 M016 272
+1601: bill 182 M017 236
+1601: bill 182 M018 115
+1601: bill 182 M019 5
+1601: bill 182 M020 128
+1601: bill 182 M021 25
+1601: bill 182 M022 239
+1601: bill 182 M023 95
+1601: bill 182 M024 55
+1601: bill 182 M025 30
+1601: bill 182 M026 78
+1601: bill 182 M027 0
+1601: bill 182 M028 175
+1601: bill 182 M029 0
+1601: bill 182 M030 128
+1601: bill 182 total 3172
+1607: audit ok M029
+1613: audit ok M017
+1616: refused duplicate
+1621: audit ok M021
+1626: refused bad_command
+1630: refused implausible
+1644: bill 186 M001 216
+1644: bill 186 M002 91
+1644: bill 186 M003 0
+1644: bill 186 M004 0
+1644: bill 186 M005 653
+1644: bill 186 M006 587
+1644: bill 186 M007 172
+1644: bill 186 M008 0
+1644: bill 186 M009 160
+1644: bill 186 M010 49
+1644: bill 186 M011 154
+1644: bill 186 M012 0
+1644: bill 186 M013 224
+1644: bill 186 M014 175
+1644: bill 186 M015 0
+1644: bill 186 M016 0
+1644: bill 186 M017 259
+1644: bill 186 M018 555
+1644: bill 186 M019 36
+1644: bill 186 M020 578
+1644: bill 186 M021 54
+1644: bill 186 M022 0
+1644: bill 186 M023 6
+1644: bill 186 M024 187
+1644: bill 186 M025 82
+1644: bill 186 M026 100
+1644: bill 186 M027 0
+1644: bill 186 M028 65
+1644: bill 186 M029 13
+1644: bill 186 M030 151
+1644: bill 186 total 4567
+1651: refused bad_command
+1653: bill 188 M001 0
+1653: bill 188 M002 0
+1653: bill 188 M003 27
+1653: bill 188 M004 222
+1653: bill 188 M005 0
+1653: bill 188 M006 0
+1653: bill 188 M007 0
+1653: bill 188 M008 0
+1653: bill 188 M009 0
+1653: bill 188 M010 0
+1653: bill 188 M011 109
+1653: bill 188 M012 0
+1653: bill 188 M013 0
+1653: bill 188 M014 400
+1653: bill 188 M015 0
+1653: bill 188 M016 0
+1653: bill 188 M017 0
+1653: bill 188 M018 0
+1653: bill 188 M019 0
+1653: bill 188 M020 0
+1653: bill 188 M021 33
+1653: bill 188 M022 263
+1653: bill 188 M023 0
+1653: bill 188 M024 0
+1653: bill 188 M025 0
+1653: bill 188 M026 0
+1653: bill 188 M027 0
+1653: bill 188 M028 0
+1653: bill 188 M029 0
+1653: bill 188 M030 0
+1653: bill 188 total 1054
+1658: bill 189 M001 0
+1658: bill 189 M002 0
+1658: bill 189 M003 0
+1658: bill 189 M004 0
+1658: bill 189 M005 0
+1658: bill 189 M006 0
+1658: bill 189 M007 0
+1658: bill 189 M008 0
+1658: bill 189 M009 117
+1658: bill 189 M010 93
+1658: bill 189 M011 0
+1658: bill 189 M012 0
+1658: bill 189 M013 0
+1658: bill 189 M014 0
+1658: bill 189 M015 0
+1658: bill 189 M016 144
+1658: bill 189 M017 0
+1658: bill 189 M018 0
+1658: bill 189 M019 0
+1658: bill 189 M020 351
+1658: bill 189 M021 0
+1658: bill 189 M022 0
+1658: bill 189 M023 0
+1658: bill 189 M024 0
+1658: bill 189 M025 0
+1658: bill 189 M026 0
+1658: bill 189 M027 0
+1658: bill 189 M028 0
+1658: bill 189 M029 0
+1658: bill 189 M030 0
+1658: bill 189 total 705
+1666: refused unknown_meter
+1678: bill 191 M001 79
+1678: bill 191 M002 120
+1678: bill 191 M003 0
+1678: bill 191 M004 236
+1678: bill 191 M005 0
+1678: bill 191 M006 0
+1678: bill 191 M007 138
+1678: bill 191 M008 48
+1678: bill 191 M009 54
+1678: bill 191 M010 101
+1678: bill 191 M011 144
+1678: bill 191 M012 0
+1678: bill 191 M013 571
+1678: bill 191 M014 640
+1678: bill 191 M015 8
+1678: bill 191 M016 0
+1678: bill 191 M017 0
+1678: bill 191 M018 0
+1678: bill 191 M019 50
+1678: bill 191 M020 0
+1678: bill 191 M021 0
+1678: bill 191 M022 0
+1678: bill 191 M023 0
+1678: bill 191 M024 0
+1678: bill 191 M025 24
+1678: bill 191 M026 125
+1678: bill 191 M027 0
+1678: bill 191 M028 0
+1678: bill 191 M029 74
+1678: bill 191 M030 87
+1678: bill 191 total 2499
+1684: audit ok M008
+1687: audit ok M025
+1691: refused bad_command
+1709: refused unknown_meter
+1725: audit ok M005
+1728: refused implausible
+1731: refused unknown_meter
+1733: bill 198 M001 0
+1733: bill 198 M002 251
+1733: bill 198 M003 33
+1733: bill 198 M004 0
+1733: bill 198 M005 400
+1733: bill 198 M006 257
+1733: bill 198 M007 204
+1733: bill 198 M008 20
+1733: bill 198 M009 34
+1733: bill 198 M010 44
+1733: bill 198 M011 37
+1733: bill 198 M012 40
+1733: bill 198 M013 568
+1733: bill 198 M014 66
+1733: bill 198 M015 45
+1733: bill 198 M016 0
+1733: bill 198 M017 0
+1733: bill 198 M018 668
+1733: bill 198 M019 204
+1733: bill 198 M020 0
+1733: bill 198 M021 133
+1733: bill 198 M022 253
+1733: bill 198 M023 105
+1733: bill 198 M024 176
+1733: bill 198 M025 32
+1733: bill 198 M026 78
+1733: bill 198 M027 158
+1733: bill 198 M028 0
+1733: bill 198 M029 171
+1733: bill 198 M030 0
+1733: bill 198 total 3977
+1738: audit ok M019
+1751: refused out_of_range
+1766: audit ok M006
+1775: audit ok M018
+1780: bill 212 M001 223
+1780: bill 212 M002 218
+1780: bill 212 M003 2
+1780: bill 212 M004 240
+1780: bill 212 M005 136
+1780: bill 212 M006 206
+1780: bill 212 M007 129
+1780: bill 212 M008 44
+1780: bill 212 M009 1
+1780: bill 212 M010 122
+1780: bill 212 M011 60
+1780: bill 212 M012 25
+1780: bill 212 M013 509
+1780: bill 212 M014 508
+1780: bill 212 M015 44
+1780: bill 212 M016 0
+1780: bill 212 M017 0
+1780: bill 212 M018 474
+1780: bill 212 M019 0
+1780: bill 212 M020 347
+1780: bill 212 M021 98
+1780: bill 212 M022 514
+1780: bill 212 M023 0
+1780: bill 212 M024 143
+1780: bill 212 M025 33
+1780: bill 212 M026 25
+1780: bill 212 M027 0
+1780: bill 212 M028 109
+1780: bill 212 M029 24
+1780: bill 212 M030 235
+1780: bill 212 total 4469
+1803: refused unknown_meter
+1805: audit ok M002
+1811: bill 214 M001 32
+1811: bill 214 M002 0
+1811: bill 214 M003 4
+1811: bill 214 M004 242
+1811: bill 214 M005 210
+1811: bill 214 M006 60
+1811: bill 214 M007 0
+1811: bill 214 M008 0
+1811: bill 214 M009 147
+1811: bill 214 M010 186
+1811: bill 214 M011 0
+1811: bill 214 M012 26
+1811: bill 214 M013 57
+1811: bill 214 M014 0
+1811: bill 214 M015 0
+1811: bill 214 M016 0
+1811: bill 214 M017 277
+1811: bill 214 M018 5
+1811: bill 214 M019 0
+1811: bill 214 M020 315
+1811: bill 214 M021 0
+1811: bill 214 M022 671
+1811: bill 214 M023 0
+1811: bill 214 M024 53
+1811: bill 214 M025 0
+1811: bill 214 M026 37
+1811: bill 214 M027 513
+1811: bill 214 M028 149
+1811: bill 214 M029 0
+1811: bill 214 M030 0
+1811: bill 214 total 2984
+1820: bill 215 M001 0
+1820: bill 215 M002 0
+1820: bill 215 M003 0
+1820: bill 215 M004 0
+1820: bill 215 M005 0
+1820: bill 215 M006 0
+1820: bill 215 M007 91
+1820: bill 215 M008 36
+1820: bill 215 M009 0
+1820: bill 215 M010 32
+1820: bill 215 M011 0
+1820: bill 215 M012 0
+1820: bill 215 M013 0
+1820: bill 215 M014 0
+1820: bill 215 M015 0
+1820: bill 215 M016 0
+1820: bill 215 M017 0
+1820: bill 215 M018 0
+1820: bill 215 M019 0
+1820: bill 215 M020 109
+1820: bill 215 M021 0
+1820: bill 215 M022 0
+1820: bill 215 M023 0
+1820: bill 215 M024 10
+1820: bill 215 M025 0
+1820: bill 215 M026 0
+1820: bill 215 M027 289
+1820: bill 215 M028 0
+1820: bill 215 M029 0
+1820: bill 215 M030 27
+1820: bill 215 total 594
+1824: refused implausible
+1827: bill 216 M001 0
+1827: bill 216 M002 0
+1827: bill 216 M003 0
+1827: bill 216 M004 0
+1827: bill 216 M005 0
+1827: bill 216 M006 0
+1827: bill 216 M007 0
+1827: bill 216 M008 0
+1827: bill 216 M009 0
+1827: bill 216 M010 0
+1827: bill 216 M011 172
+1827: bill 216 M012 0
+1827: bill 216 M013 16
+1827: bill 216 M014 0
+1827: bill 216 M015 0
+1827: bill 216 M016 0
+1827: bill 216 M017 0
+1827: bill 216 M018 26
+1827: bill 216 M019 0
+1827: bill 216 M020 0
+1827: bill 216 M021 0
+1827: bill 216 M022 0
+1827: bill 216 M023 0
+1827: bill 216 M024 20
+1827: bill 216 M025 0
+1827: bill 216 M026 32
+1827: bill 216 M027 0
+1827: bill 216 M028 0
+1827: bill 216 M029 0
+1827: bill 216 M030 0
+1827: bill 216 total 266
+1842: refused implausible
+1864: bill 222 M001 213
+1864: bill 222 M002 0
+1864: bill 222 M003 76
+1864: bill 222 M004 0
+1864: bill 222 M005 753
+1864: bill 222 M006 0
+1864: bill 222 M007 345
+1864: bill 222 M008 46
+1864: bill 222 M009 0
+1864: bill 222 M010 75
+1864: bill 222 M011 88
+1864: bill 222 M012 0
+1864: bill 222 M013 0
+1864: bill 222 M014 0
+1864: bill 222 M015 17
+1864: bill 222 M016 140
+1864: bill 222 M017 500
+1864: bill 222 M018 197
+1864: bill 222 M019 98
+1864: bill 222 M020 290
+1864: bill 222 M021 0
+1864: bill 222 M022 487
+1864: bill 222 M023 48
+1864: bill 222 M024 96
+1864: bill 222 M025 21
+1864: bill 222 M026 86
+1864: bill 222 M027 0
+1864: bill 222 M028 29
+1864: bill 222 M029 0
+1864: bill 222 M030 20
+1864: bill 222 total 3625
+1865: refused unknown_meter
+1889: refused out_of_range
+1905: refused bad_command
+1930: bill 229 M001 0
+1930: bill 229 M002 116
+1930: bill 229 M003 130
+1930: bill 229 M004 286
+1930: bill 229 M005 234
+1930: bill 229 M006 255
+1930: bill 229 M007 200
+1930: bill 229 M008 171
+1930: bill 229 M009 155
+1930: bill 229 M010 174
+1930: bill 229 M011 682
+1930: bill 229 M012 31
+1930: bill 229 M013 270
+1930: bill 229 M014 522
+1930: bill 229 M015 57
+1930: bill 229 M016 236
+1930: bill 229 M017 735
+1930: bill 229 M018 109
+1930: bill 229 M019 131
+1930: bill 229 M020 188
+1930: bill 229 M021 52
+1930: bill 229 M022 419
+1930: bill 229 M023 287
+1930: bill 229 M024 120
+1930: bill 229 M025 56
+1930: bill 229 M026 0
+1930: bill 229 M027 113
+1930: bill 229 M028 408
+1930: bill 229 M029 115
+1930: bill 229 M030 133
+1930: bill 229 total 6385
+1942: audit ok M015
+1943: refused implausible
+1948: refused implausible
+1965: refused implausible
+1966: refused out_of_range
+1972: audit ok M003
+1981: refused implausible
+1983: audit ok M012
+1996: refused out_of_range
+1997: refused unknown_meter
+2005: bill 247 M001 19
+2005: bill 247 M002 4
+2005: bill 247 M003 419
+2005: bill 247 M004 234
+2005: bill 247 M005 344
+2005: bill 247 M006 1254
+2005: bill 247 M007 0
+2005: bill 247 M008 70
+2005: bill 247 M009 319
+2005: bill 247 M010 27
+2005: bill 247 M011 139
+2005: bill 247 M012 93
+2005: bill 247 M013 376
+2005: bill 247 M014 340
+2005: bill 247 M015 145
+2005: bill 247 M016 171
+2005: bill 247 M017 237
+2005: bill 247 M018 0
+2005: bill 247 M019 309
+2005: bill 247 M020 423
+2005: bill 247 M021 153
+2005: bill 247 M022 575
+2005: bill 247 M023 0
+2005: bill 247 M024 135
+2005: bill 247 M025 49
+2005: bill 247 M026 243
+2005: bill 247 M027 353
+2005: bill 247 M028 75
+2005: bill 247 M029 0
+2005: bill 247 M030 0
+2005: bill 247 total 6506
+2023: bill 248 M001 355
+2023: bill 248 M002 0
+2023: bill 248 M003 0
+2023: bill 248 M004 104
+2023: bill 248 M005 0
+2023: bill 248 M006 0
+2023: bill 248 M007 0
+2023: bill 248 M008 0
+2023: bill 248 M009 234
+2023: bill 248 M010 0
+2023: bill 248 M011 0
+2023: bill 248 M012 22
+2023: bill 248 M013 211
+2023: bill 248 M014 0
+2023: bill 248 M015 0
+2023: bill 248 M016 176
+2023: bill 248 M017 0
+2023: bill 248 M018 0
+2023: bill 248 M019 0
+2023: bill 248 M020 202
+2023: bill 248 M021 0
+2023: bill 248 M022 2
+2023: bill 248 M023 40
+2023: bill 248 M024 5
+2023: bill 248 M025 0
+2023: bill 248 M026 0
+2023: bill 248 M027 230
+2023: bill 248 M028 168
+2023: bill 248 M029 0
+2023: bill 248 M030 99
+2023: bill 248 total 1848
+2025: refused bad_command
+2028: refused implausible
+2030: bill 250 M001 0
+2030: bill 250 M002 0
+2030: bill 250 M003 0
+2030: bill 250 M004 0
+2030: bill 250 M005 286
+2030: bill 250 M006 0
+2030: bill 250 M007 0
+2030: bill 250 M008 0
+2030: bill 250 M009 0
+2030: bill 250 M010 0
+2030: bill 250 M011 0
+2030: bill 250 M012 0
+2030: bill 250 M013 0
+2030: bill 250 M014 0
+2030: bill 250 M015 0
+2030: bill 250 M016 0
+2030: bill 250 M017 0
+2030: bill 250 M018 0
+2030: bill 250 M019 0
+2030: bill 250 M020 0
+2030: bill 250 M021 0
+2030: bill 250 M022 0
+2030: bill 250 M023 0
+2030: bill 250 M024 0
+2030: bill 250 M025 39
+2030: bill 250 M026 0
+2030: bill 250 M027 0
+2030: bill 250 M028 58
+2030: bill 250 M029 0
+2030: bill 250 M030 13
+2030: bill 250 total 396
+2036: refused implausible
+2047: refused implausible
+2056: refused implausible
+2073: audit ok M029
+2091: refused unknown_meter
+2108: audit ok M018
+2114: refused implausible
+2146: refused implausible
+2182: bill 264 M001 421
+2182: bill 264 M002 289
+2182: bill 264 M003 348
+2182: bill 264 M004 916
+2182: bill 264 M005 239
+2182: bill 264 M006 225
+2182: bill 264 M007 60
+2182: bill 264 M008 69
+2182: bill 264 M009 336
+2182: bill 264 M010 154
+2182: bill 264 M011 770
+2182: bill 264 M012 75
+2182: bill 264 M013 1593
+2182: bill 264 M014 416
+2182: bill 264 M015 53
+2182: bill 264 M016 722
+2182: bill 264 M017 904
+2182: bill 264 M018 797
+2182: bill 264 M019 681
+2182: bill 264 M020 1041
+2182: bill 264 M021 159
+2182: bill 264 M022 1414
+2182: bill 264 M023 234
+2182: bill 264 M024 322
+2182: bill 264 M025 300
+2182: bill 264 M026 217
+2182: bill 264 M027 571
+2182: bill 264 M028 471
+2182: bill 264 M029 102
+2182: bill 264 M030 383
+2182: bill 264 total 14282
+2188: refused implausible
+2195: refused duplicate
+2217: refused unknown_meter
+2219: bill 265 M001 0
+2219: bill 265 M002 91
+2219: bill 265 M003 0
+2219: bill 265 M004 443
+2219: bill 265 M005 198
+2219: bill 265 M006 0
+2219: bill 265 M007 341
+2219: bill 265 M008 53
+2219: bill 265 M009 212
+2219: bill 265 M010 0
+2219: bill 265 M011 217
+2219: bill 265 M012 0
+2219: bill 265 M013 0
+2219: bill 265 M014 346
+2219: bill 265 M015 85
+2219: bill 265 M016 318
+2219: bill 265 M017 617
+2219: bill 265 M018 0
+2219: bill 265 M019 0
+2219: bill 265 M020 1080
+2219: bill 265 M021 0
+2219: bill 265 M022 204
+2219: bill 265 M023 44
+2219: bill 265 M024 0
+2219: bill 265 M025 42
+2219: bill 265 M026 28
+2219: bill 265 M027 34
+2219: bill 265 M028 0
+2219: bill 265 M029 76
+2219: bill 265 M030 152
+2219: bill 265 total 4581
+2225: refused out_of_range
+2226: refused out_of_range
+2238: refused implausible
+2241: audit ok M028
+2243: audit ok M012
+2250: bill 266 M001 0
+2250: bill 266 M002 127
+2250: bill 266 M003 121
+2250: bill 266 M004 276
+2250: bill 266 M005 277
+2250: bill 266 M006 287
+2250: bill 266 M007 185
+2250: bill 266 M008 0
+2250: bill 266 M009 0
+2250: bill 266 M010 51
+2250: bill 266 M011 0
+2250: bill 266 M012 0
+2250: bill 266 M013 344
+2250: bill 266 M014 297
+2250: bill 266 M015 46
+2250: bill 266 M016 20
+2250: bill 266 M017 0
+2250: bill 266 M018 0
+2250: bill 266 M019 27
+2250: bill 266 M020 304
+2250: bill 266 M021 0
+2250: bill 266 M022 334
+2250: bill 266 M023 0
+2250: bill 266 M024 97
+2250: bill 266 M025 21
+2250: bill 266 M026 124
+2250: bill 266 M027 44
+2250: bill 266 M028 42
+2250: bill 266 M029 0
+2250: bill 266 M030 16
+2250: bill 266 total 3040
+2255: refused unknown_meter
+2258: audit ok M017
+2275: audit ok M021
+2299: refused implausible
+2309: bill 271 M001 143
+2309: bill 271 M002 100
+2309: bill 271 M003 246
+2309: bill 271 M004 121
+2309: bill 271 M005 647
+2309: bill 271 M006 254
+2309: bill 271 M007 175
+2309: bill 271 M008 126
+2309: bill 271 M009 19
+2309: bill 271 M010 92
+2309: bill 271 M011 76
+2309: bill 271 M012 23
+2309: bill 271 M013 149
+2309: bill 271 M014 0
+2309: bill 271 M015 54
+2309: bill 271 M016 0
+2309: bill 271 M017 264
+2309: bill 271 M018 534
+2309: bill 271 M019 274
+2309: bill 271 M020 267
+2309: bill 271 M021 0
+2309: bill 271 M022 482
+2309: bill 271 M023 76
+2309: bill 271 M024 0
+2309: bill 271 M025 125
+2309: bill 271 M026 0
+2309: bill 271 M027 466
+2309: bill 271 M028 83
+2309: bill 271 M029 154
+2309: bill 271 M030 234
+2309: bill 271 total 5184
+2310: refused bad_command
+2317: refused out_of_range
+2325: refused implausible
+2336: refused implausible
+2337: refused unknown_meter
+2342: bill 275 M001 0
+2342: bill 275 M002 162
+2342: bill 275 M003 34
+2342: bill 275 M004 0
+2342: bill 275 M005 377
+2342: bill 275 M006 96
+2342: bill 275 M007 0
+2342: bill 275 M008 0
+2342: bill 275 M009 0
+2342: bill 275 M010 0
+2342: bill 275 M011 170
+2342: bill 275 M012 0
+2342: bill 275 M013 259
+2342: bill 275 M014 0
+2342: bill 275 M015 64
+2342: bill 275 M016 294
+2342: bill 275 M017 260
+2342: bill 275 M018 235
+2342: bill 275 M019 5
+2342: bill 275 M020 246
+2342: bill 275 M021 35
+2342: bill 275 M022 0
+2342: bill 275 M023 19
+2342: bill 275 M024 0
+2342: bill 275 M025 56
+2342: bill 275 M026 0
+2342: bill 275 M027 195
+2342: bill 275 M028 89
+2342: bill 275 M029 0
+2342: bill 275 M030 94
+2342: bill 275 total 2690
+2345: refused unknown_meter
+2347: refused implausible
+2355: refused unknown_meter
+2365: bill 276 M001 0
+2365: bill 276 M002 122
+2365: bill 276 M003 0
+2365: bill 276 M004 0
+2365: bill 276 M005 0
+2365: bill 276 M006 294
+2365: bill 276 M007 0
+2365: bill 276 M008 43
+2365: bill 276 M009 99
+2365: bill 276 M010 0
+2365: bill 276 M011 0
+2365: bill 276 M012 0
+2365: bill 276 M013 323
+2365: bill 276 M014 0
+2365: bill 276 M015 14
+2365: bill 276 M016 15
+2365: bill 276 M017 0
+2365: bill 276 M018 0
+2365: bill 276 M019 116
+2365: bill 276 M020 0
+2365: bill 276 M021 46
+2365: bill 276 M022 256
+2365: bill 276 M023 0
+2365: bill 276 M024 0
+2365: bill 276 M025 0
+2365: bill 276 M026 226
+2365: bill 276 M027 0
+2365: bill 276 M028 60
+2365: bill 276 M029 0
+2365: bill 276 M030 44
+2365: bill 276 total 1658
+2369: bill 277 M001 0
+2369: bill 277 M002 0
+2369: bill 277 M003 0
+2369: bill 277 M004 0
+2369: bill 277 M005 76
+2369: bill 277 M006 0
+2369: bill 277 M007 180
+2369: bill 277 M008 0
+2369: bill 277 M009 0
+2369: bill 277 M010 0
+2369: bill 277 M011 0
+2369: bill 277 M012 0
+2369: bill 277 M013 0
+2369: bill 277 M014 0
+2369: bill 277 M015 0
+2369: bill 277 M016 0
+2369: bill 277 M017 0
+2369: bill 277 M018 0
+2369: bill 277 M019 0
+2369: bill 277 M020 0
+2369: bill 277 M021 0
+2369: bill 277 M022 0
+2369: bill 277 M023 0
+2369: bill 277 M024 0
+2369: bill 277 M025 0
+2369: bill 277 M026 0
+2369: bill 277 M027 0
+2369: bill 277 M028 0
+2369: bill 277 M029 72
+2369: bill 277 M030 0
+2369: bill 277 total 328
+2371: refused implausible
+2392: refused unknown_meter
+2394: refused bad_command
+2399: bill 284 M001 164
+2399: bill 284 M002 0
+2399: bill 284 M003 0
+2399: bill 284 M004 394
+2399: bill 284 M005 0
+2399: bill 284 M006 0
+2399: bill 284 M007 0
+2399: bill 284 M008 40
+2399: bill 284 M009 127
+2399: bill 284 M010 0
+2399: bill 284 M011 64
+2399: bill 284 M012 0
+2399: bill 284 M013 111
+2399: bill 284 M014 271
+2399: bill 284 M015 16
+2399: bill 284 M016 0
+2399: bill 284 M017 0
+2399: bill 284 M018 561
+2399: bill 284 M019 0
+2399: bill 284 M020 0
+2399: bill 284 M021 0
+2399: bill 284 M022 292
+2399: bill 284 M023 12
+2399: bill 284 M024 0
+2399: bill 284 M025 0
+2399: bill 284 M026 89
+2399: bill 284 M027 222
+2399: bill 284 M028 412
+2399: bill 284 M029 10
+2399: bill 284 M030 84
+2399: bill 284 total 2869
+2402: bill 285 M001 0
+2402: bill 285 M002 0
+2402: bill 285 M003 0
+2402: bill 285 M004 0
+2402: bill 285 M005 0
+2402: bill 285 M006 0
+2402: bill 285 M007 0
+2402: bill 285 M008 0
+2402: bill 285 M009 0
+2402: bill 285 M010 0
+2402: bill 285 M011 0
+2402: bill 285 M012 0
+2402: bill 285 M013 0
+2402: bill 285 M014 0
+2402: bill 285 M015 9
+2402: bill 285 M016 31
+2402: bill 285 M017 0
+2402: bill 285 M018 0
+2402: bill 285 M019 0
+2402: bill 285 M020 0
+2402: bill 285 M021 0
+2402: bill 285 M022 0
+2402: bill 285 M023 0
+2402: bill 285 M024 0
+2402: bill 285 M025 0
+2402: bill 285 M026 0
+2402: bill 285 M027 0
+2402: bill 285 M028 0
+2402: bill 285 M029 0
+2402: bill 285 M030 0
+2402: bill 285 total 40
+2406: audit ok M030
+2410: audit ok M005
+2411: bill 286 M001 0
+2411: bill 286 M002 0
+2411: bill 286 M003 14
+2411: bill 286 M004 0
+2411: bill 286 M005 0
+2411: bill 286 M006 228
+2411: bill 286 M007 0
+2411: bill 286 M008 0
+2411: bill 286 M009 0
+2411: bill 286 M010 0
+2411: bill 286 M011 0
+2411: bill 286 M012 0
+2411: bill 286 M013 0
+2411: bill 286 M014 0
+2411: bill 286 M015 0
+2411: bill 286 M016 0
+2411: bill 286 M017 0
+2411: bill 286 M018 0
+2411: bill 286 M019 0
+2411: bill 286 M020 140
+2411: bill 286 M021 0
+2411: bill 286 M022 0
+2411: bill 286 M023 0
+2411: bill 286 M024 129
+2411: bill 286 M025 0
+2411: bill 286 M026 0
+2411: bill 286 M027 0
+2411: bill 286 M028 0
+2411: bill 286 M029 0
+2411: bill 286 M030 0
+2411: bill 286 total 511
+2421: refused implausible
+2422: refused implausible
+2428: audit ok M007
+2430: refused bad_command
+2437: refused implausible
+2439: refused out_of_range
+2444: refused bad_command
+2469: refused implausible
+2475: bill 292 M001 441
+2475: bill 292 M002 533
+2475: bill 292 M003 285
+2475: bill 292 M004 89
+2475: bill 292 M005 240
+2475: bill 292 M006 527
+2475: bill 292 M007 42
+2475: bill 292 M008 12
+2475: bill 292 M009 66
+2475: bill 292 M010 44
+2475: bill 292 M011 511
+2475: bill 292 M012 105
+2475: bill 292 M013 239
+2475: bill 292 M014 285
+2475: bill 292 M015 96
+2475: bill 292 M016 386
+2475: bill 292 M017 200
+2475: bill 292 M018 389
+2475: bill 292 M019 0
+2475: bill 292 M020 176
+2475: bill 292 M021 56
+2475: bill 292 M022 0
+2475: bill 292 M023 0
+2475: bill 292 M024 4
+2475: bill 292 M025 47
+2475: bill 292 M026 78
+2475: bill 292 M027 399
+2475: bill 292 M028 82
+2475: bill 292 M029 0
+2475: bill 292 M030 19
+2475: bill 292 total 5351
+2479: refused duplicate
+2482: audit ok M024
+2507: refused implausible
+2537: bill 296 M001 239
+2537: bill 296 M002 229
+2537: bill 296 M003 126
+2537: bill 296 M004 94
+2537: bill 296 M005 381
+2537: bill 296 M006 269
+2537: bill 296 M007 199
+2537: bill 296 M008 138
+2537: bill 296 M009 50
+2537: bill 296 M010 58
+2537: bill 296 M011 204
+2537: bill 296 M012 56
+2537: bill 296 M013 466
+2537: bill 296 M014 187
+2537: bill 296 M015 37
+2537: bill 296 M016 350
+2537: bill 296 M017 477
+2537: bill 296 M018 0
+2537: bill 296 M019 217
+2537: bill 296 M020 67
+2537: bill 296 M021 169
+2537: bill 296 M022 163
+2537: bill 296 M023 73
+2537: bill 296 M024 150
+2537: bill 296 M025 53
+2537: bill 296 M026 391
+2537: bill 296 M027 92
+2537: bill 296 M028 125
+2537: bill 296 M029 28
+2537: bill 296 M030 258
+2537: bill 296 total 5346
+2540: refused out_of_range
+2548: refused out_of_range
+2560: refused out_of_range
+2577: audit ok M008
+2586: bill 299 M001 61
+2586: bill 299 M002 0
+2586: bill 299 M003 106
+2586: bill 299 M004 58
+2586: bill 299 M005 43
+2586: bill 299 M006 0
+2586: bill 299 M007 248
+2586: bill 299 M008 240
+2586: bill 299 M009 33
+2586: bill 299 M010 200
+2586: bill 299 M011 229
+2586: bill 299 M012 24
+2586: bill 299 M013 309
+2586: bill 299 M014 234
+2586: bill 299 M015 16
+2586: bill 299 M016 163
+2586: bill 299 M017 0
+2586: bill 299 M018 70
+2586: bill 299 M019 58
+2586: bill 299 M020 369
+2586: bill 299 M021 35
+2586: bill 299 M022 381
+2586: bill 299 M023 0
+2586: bill 299 M024 35
+2586: bill 299 M025 0
+2586: bill 299 M026 158
+2586: bill 299 M027 323
+2586: bill 299 M028 37
+2586: bill 299 M029 81
+2586: bill 299 M030 0
+2586: bill 299 total 3511
+2595: audit ok M024
+2597: bill 300 M001 0
+2597: bill 300 M002 0
+2597: bill 300 M003 93
+2597: bill 300 M004 0
+2597: bill 300 M005 0
+2597: bill 300 M006 0
+2597: bill 300 M007 0
+2597: bill 300 M008 0
+2597: bill 300 M009 0
+2597: bill 300 M010 125
+2597: bill 300 M011 0
+2597: bill 300 M012 0
+2597: bill 300 M013 0
+2597: bill 300 M014 85
+2597: bill 300 M015 2
+2597: bill 300 M016 0
+2597: bill 300 M017 0
+2597: bill 300 M018 0
+2597: bill 300 M019 0
+2597: bill 300 M020 0
+2597: bill 300 M021 0
+2597: bill 300 M022 259
+2597: bill 300 M023 63
+2597: bill 300 M024 0
+2597: bill 300 M025 0
+2597: bill 300 M026 100
+2597: bill 300 M027 0
+2597: bill 300 M028 0
+2597: bill 300 M029 0
+2597: bill 300 M030 0
+2597: bill 300 total 727
+2611: refused out_of_range
+2616: audit ok M016
+2627: refused implausible
+2640: audit ok M020
+2641: refused unknown_meter
+2659: bill 309 M001 606
+2659: bill 309 M002 235
+2659: bill 309 M003 0
+2659: bill 309 M004 273
+2659: bill 309 M005 141
+2659: bill 309 M006 128
+2659: bill 309 M007 52
+2659: bill 309 M008 5
+2659: bill 309 M009 0
+2659: bill 309 M010 83
+2659: bill 309 M011 392
+2659: bill 309 M012 11
+2659: bill 309 M013 81
+2659: bill 309 M014 229
+2659: bill 309 M015 17
+2659: bill 309 M016 240
+2659: bill 309 M017 172
+2659: bill 309 M018 359
+2659: bill 309 M019 87
+2659: bill 309 M020 42
+2659: bill 309 M021 0
+2659: bill 309 M022 318
+2659: bill 309 M023 0
+2659: bill 309 M024 194
+2659: bill 309 M025 72
+2659: bill 309 M026 93
+2659: bill 309 M027 249
+2659: bill 309 M028 287
+2659: bill 309 M029 78
+2659: bill 309 M030 0
+2659: bill 309 total 4444
+2686: audit ok M021
+2689: audit ok M011
+2704: refused unknown_meter
+2705: refused implausible
+2717: audit ok M002
+2729: refused bad_command
+2733: bill 312 M001 697
+2733: bill 312 M002 47
+2733: bill 312 M003 0
+2733: bill 312 M004 228
+2733: bill 312 M005 0
+2733: bill 312 M006 0
+2733: bill 312 M007 508
+2733: bill 312 M008 21
+2733: bill 312 M009 316
+2733: bill 312 M010 114
+2733: bill 312 M011 92
+2733: bill 312 M012 47
+2733: bill 312 M013 208
+2733: bill 312 M014 998
+2733: bill 312 M015 31
+2733: bill 312 M016 548
+2733: bill 312 M017 920
+2733: bill 312 M018 198
+2733: bill 312 M019 233
+2733: bill 312 M020 76
+2733: bill 312 M021 3
+2733: bill 312 M022 11
+2733: bill 312 M023 239
+2733: bill 312 M024 123
+2733: bill 312 M025 40
+2733: bill 312 M026 237
+2733: bill 312 M027 257
+2733: bill 312 M028 319
+2733: bill 312 M029 85
+2733: bill 312 M030 121
+2733: bill 312 total 6717
+2744: bill 318 M001 0
+2744: bill 318 M002 0
+2744: bill 318 M003 131
+2744: bill 318 M004 0
+2744: bill 318 M005 36
+2744: bill 318 M006 44
+2744: bill 318 M007 0
+2744: bill 318 M008 25
+2744: bill 318 M009 0
+2744: bill 318 M010 10
+2744: bill 318 M011 0
+2744: bill 318 M012 0
+2744: bill 318 M013 0
+2744: bill 318 M014 0
+2744: bill 318 M015 47
+2744: bill 318 M016 0
+2744: bill 318 M017 0
+2744: bill 318 M018 137
+2744: bill 318 M019 0
+2744: bill 318 M020 0
+2744: bill 318 M021 0
+2744: bill 318 M022 0
+2744: bill 318 M023 0
+2744: bill 318 M024 54
+2744: bill 318 M025 0
+2744: bill 318 M026 0
+2744: bill 318 M027 0
+2744: bill 318 M028 0
+2744: bill 318 M029 0
+2744: bill 318 M030 0
+2744: bill 318 total 484
+2756: bill 320 M001 0
+2756: bill 320 M002 0
+2756: bill 320 M003 0
+2756: bill 320 M004 0
+2756: bill 320 M005 242
+2756: bill 320 M006 487
+2756: bill 320 M007 344
+2756: bill 320 M008 0
+2756: bill 320 M009 6
+2756: bill 320 M010 0
+2756: bill 320 M011 0
+2756: bill 320 M012 0
+2756: bill 320 M013 188
+2756: bill 320 M014 0
+2756: bill 320 M015 0
+2756: bill 320 M016 0
+2756: bill 320 M017 18
+2756: bill 320 M018 0
+2756: bill 320 M019 0
+2756: bill 320 M020 246
+2756: bill 320 M021 0
+2756: bill 320 M022 76
+2756: bill 320 M023 0
+2756: bill 320 M024 0
+2756: bill 320 M025 0
+2756: bill 320 M026 0
+2756: bill 320 M027 0
+2756: bill 320 M028 0
+2756: bill 320 M029 0
+2756: bill 320 M030 0
+2756: bill 320 total 1607
+2775: bill 324 M001 0
+2775: bill 324 M002 74
+2775: bill 324 M003 48
+2775: bill 324 M004 0
+2775: bill 324 M005 0
+2775: bill 324 M006 349
+2775: bill 324 M007 52
+2775: bill 324 M008 8
+2775: bill 324 M009 0
+2775: bill 324 M010 0
+2775: bill 324 M011 263
+2775: bill 324 M012 0
+2775: bill 324 M013 0
+2775: bill 324 M014 556
+2775: bill 324 M015 41
+2775: bill 324 M016 126
+2775: bill 324 M017 0
+2775: bill 324 M018 0
+2775: bill 324 M019 0
+2775: bill 324 M020 0
+2775: bill 324 M021 69
+2775: bill 324 M022 0
+2775: bill 324 M023 0
+2775: bill 324 M024 0
+2775: bill 324 M025 33
+2775: bill 324 M026 8
+2775: bill 324 M027 118
+2775: bill 324 M028 164
+2775: bill 324 M029 0
+2775: bill 324 M030 80
+2775: bill 324 total 1989
+2780: audit ok M004
+2804: refused unknown_meter
+2834: refused implausible
+2839: audit ok M026
+2841: bill 334 M001 113
+2841: bill 334 M002 91
+2841: bill 334 M003 457
+2841: bill 334 M004 1019
+2841: bill 334 M005 0
+2841: bill 334 M006 365
+2841: bill 334 M007 136
+2841: bill 334 M008 42
+2841: bill 334 M009 437
+2841: bill 334 M010 111
+2841: bill 334 M011 0
+2841: bill 334 M012 98
+2841: bill 334 M013 0
+2841: bill 334 M014 387
+2841: bill 334 M015 0
+2841: bill 334 M016 255
+2841: bill 334 M017 254
+2841: bill 334 M018 421
+2841: bill 334 M019 191
+2841: bill 334 M020 0
+2841: bill 334 M021 101
+2841: bill 334 M022 107
+2841: bill 334 M023 113
+2841: bill 334 M024 145
+2841: bill 334 M025 84
+2841: bill 334 M026 170
+2841: bill 334 M027 66
+2841: bill 334 M028 130
+2841: bill 334 M029 55
+2841: bill 334 M030 50
+2841: bill 334 total 5398
+2847: refused unknown_meter
+2848: audit ok M006
+2864: refused bad_command
+2866: audit ok M024
+2868: audit ok M013
+2870: refused implausible
+2876: refused implausible
+2889: bill 343 M001 24
+2889: bill 343 M002 30
+2889: bill 343 M003 110
+2889: bill 343 M004 439
+2889: bill 343 M005 0
+2889: bill 343 M006 354
+2889: bill 343 M007 120
+2889: bill 343 M008 72
+2889: bill 343 M009 29
+2889: bill 343 M010 0
+2889: bill 343 M011 0
+2889: bill 343 M012 40
+2889: bill 343 M013 105
+2889: bill 343 M014 374
+2889: bill 343 M015 23
+2889: bill 343 M016 140
+2889: bill 343 M017 389
+2889: bill 343 M018 86
+2889: bill 343 M019 289
+2889: bill 343 M020 243
+2889: bill 343 M021 50
+2889: bill 343 M022 0
+2889: bill 343 M023 0
+2889: bill 343 M024 0
+2889: bill 343 M025 130
+2889: bill 343 M026 161
+2889: bill 343 M027 7
+2889: bill 343 M028 204
+2889: bill 343 M029 0
+2889: bill 343 M030 48
+2889: bill 343 total 3467
+2895: bill 344 M001 0
+2895: bill 344 M002 0
+2895: bill 344 M003 0
+2895: bill 344 M004 0
+2895: bill 344 M005 0
+2895: bill 344 M006 0
+2895: bill 344 M007 0
+2895: bill 344 M008 84
+2895: bill 344 M009 81
+2895: bill 344 M010 0
+2895: bill 344 M011 0
+2895: bill 344 M012 0
+2895: bill 344 M013 0
+2895: bill 344 M014 0
+2895: bill 344 M015 13
+2895: bill 344 M016 0
+2895: bill 344 M017 0
+2895: bill 344 M018 0
+2895: bill 344 M019 0
+2895: bill 344 M020 0
+2895: bill 344 M021 0
+2895: bill 344 M022 0
+2895: bill 344 M023 0
+2895: bill 344 M024 0
+2895: bill 344 M025 0
+2895: bill 344 M026 0
+2895: bill 344 M027 0
+2895: bill 344 M028 0
+2895: bill 344 M029 0
+2895: bill 344 M030 0
+2895: bill 344 total 178
+2896: audit ok M002
+2914: audit ok M024
+2915: audit ok M004
+2916: refused unknown_meter
+2933: refused unknown_meter
+2937: refused out_of_range
+2942: audit ok M010
+2945: refused unknown_meter
+2946: bill 349 M001 205
+2946: bill 349 M002 5
+2946: bill 349 M003 122
+2946: bill 349 M004 92
+2946: bill 349 M005 57
+2946: bill 349 M006 191
+2946: bill 349 M007 0
+2946: bill 349 M008 40
+2946: bill 349 M009 109
+2946: bill 349 M010 0
+2946: bill 349 M011 590
+2946: bill 349 M012 70
+2946: bill 349 M013 107
+2946: bill 349 M014 817
+2946: bill 349 M015 74
+2946: bill 349 M016 336
+2946: bill 349 M017 82
+2946: bill 349 M018 309
+2946: bill 349 M019 204
+2946: bill 349 M020 242
+2946: bill 349 M021 46
+2946: bill 349 M022 523
+2946: bill 349 M023 0
+2946: bill 349 M024 101
+2946: bill 349 M025 88
+2946: bill 349 M026 74
+2946: bill 349 M027 0
+2946: bill 349 M028 0
+2946: bill 349 M029 0
+2946: bill 349 M030 25
+2946: bill 349 total 4509
+2951: refused implausible
+2967: audit ok M001
+2971: audit ok M023
+2984: audit ok M019
+2993: refused unknown_meter
+3009: refused unknown_meter
+3015: bill 359 M001 273
+3015: bill 359 M002 78
+3015: bill 359 M003 89
+3015: bill 359 M004 124
+3015: bill 359 M005 0
+3015: bill 359 M006 305
+3015: bill 359 M007 0
+3015: bill 359 M008 85
+3015: bill 359 M009 212
+3015: bill 359 M010 81
+3015: bill 359 M011 222
+3015: bill 359 M012 6
+3015: bill 359 M013 259
+3015: bill 359 M014 577
+3015: bill 359 M015 58
+3015: bill 359 M016 390
+3015: bill 359 M017 358
+3015: bill 359 M018 339
+3015: bill 359 M019 116
+3015: bill 359 M020 942
+3015: bill 359 M021 98
+3015: bill 359 M022 39
+3015: bill 359 M023 224
+3015: bill 359 M024 3
+3015: bill 359 M025 77
+3015: bill 359 M026 104
+3015: bill 359 M027 365
+3015: bill 359 M028 5
+3015: bill 359 M029 100
+3015: bill 359 M030 95
+3015: bill 359 total 5624
+3024: refused unknown_meter
+3026: bill 360 M001 206
+3026: bill 360 M002 0
+3026: bill 360 M003 0
+3026: bill 360 M004 48
+3026: bill 360 M005 216
+3026: bill 360 M006 253
+3026: bill 360 M007 0
+3026: bill 360 M008 0
+3026: bill 360 M009 0
+3026: bill 360 M010 55
+3026: bill 360 M011 0
+3026: bill 360 M012 0
+3026: bill 360 M013 0
+3026: bill 360 M014 0
+3026: bill 360 M015 0
+3026: bill 360 M016 0
+3026: bill 360 M017 0
+3026: bill 360 M018 0
+3026: bill 360 M019 0
+3026: bill 360 M020 336
+3026: bill 360 M021 76
+3026: bill 360 M022 0
+3026: bill 360 M023 0
+3026: bill 360 M024 0
+3026: bill 360 M025 0
+3026: bill 360 M026 0
+3026: bill 360 M027 0
+3026: bill 360 M028 0
+3026: bill 360 M029 33
+3026: bill 360 M030 0
+3026: bill 360 total 1223
+3050: audit ok M013
+3053: audit ok M024
+3059: bill 362 M001 0
+3059: bill 362 M002 93
+3059: bill 362 M003 172
+3059: bill 362 M004 0
+3059: bill 362 M005 502
+3059: bill 362 M006 167
+3059: bill 362 M007 121
+3059: bill 362 M008 0
+3059: bill 362 M009 9
+3059: bill 362 M010 0
+3059: bill 362 M011 197
+3059: bill 362 M012 6
+3059: bill 362 M013 310
+3059: bill 362 M014 0
+3059: bill 362 M015 32
+3059: bill 362 M016 0
+3059: bill 362 M017 300
+3059: bill 362 M018 0
+3059: bill 362 M019 0
+3059: bill 362 M020 0
+3059: bill 362 M021 94
+3059: bill 362 M022 0
+3059: bill 362 M023 160
+3059: bill 362 M024 116
+3059: bill 362 M025 2
+3059: bill 362 M026 0
+3059: bill 362 M027 0
+3059: bill 362 M028 14
+3059: bill 362 M029 103
+3059: bill 362 M030 1
+3059: bill 362 total 2399
+3065: refused implausible
+3097: bill 364 M001 544
+3097: bill 364 M002 158
+3097: bill 364 M003 0
+3097: bill 364 M004 235
+3097: bill 364 M005 56
+3097: bill 364 M006 0
+3097: bill 364 M007 216
+3097: bill 364 M008 35
+3097: bill 364 M009 107
+3097: bill 364 M010 0
+3097: bill 364 M011 205
+3097: bill 364 M012 62
+3097: bill 364 M013 51
+3097: bill 364 M014 0
+3097: bill 364 M015 0
+3097: bill 364 M016 199
+3097: bill 364 M017 0
+3097: bill 364 M018 407
+3097: bill 364 M019 202
+3097: bill 364 M020 626
+3097: bill 364 M021 0
+3097: bill 364 M022 76
+3097: bill 364 M023 81
+3097: bill 364 M024 134
+3097: bill 364 M025 0
+3097: bill 364 M026 169
+3097: bill 364 M027 109
+3097: bill 364 M028 0
+3097: bill 364 M029 0
+3097: bill 364 M030 0
+3097: bill 364 total 3672
+3098: bill 365 M001 0
+3098: bill 365 M002 0
+3098: bill 365 M003 0
+3098: bill 365 M004 0
+3098: bill 365 M005 0
+3098: bill 365 M006 0
+3098: bill 365 M007 0
+3098: bill 365 M008 0
+3098: bill 365 M009 0
+3098: bill 365 M010 0
+3098: bill 365 M011 0
+3098: bill 365 M012 0
+3098: bill 365 M013 0
+3098: bill 365 M014 0
+3098: bill 365 M015 0
+3098: bill 365 M016 0
+3098: bill 365 M017 0
+3098: bill 365 M018 0
+3098: bill 365 M019 0
+3098: bill 365 M020 0
+3098: bill 365 M021 0
+3098: bill 365 M022 0
+3098: bill 365 M023 0
+3098: bill 365 M024 0
+3098: bill 365 M025 0
+3098: bill 365 M026 0
+3098: bill 365 M027 0
+3098: bill 365 M028 0
+3098: bill 365 M029 0
+3098: bill 365 M030 0
+3098: bill 365 total 0
+3104: refused duplicate
+3108: bill 366 M001 0
+3108: bill 366 M002 0
+3108: bill 366 M003 0
+3108: bill 366 M004 0
+3108: bill 366 M005 0
+3108: bill 366 M006 0
+3108: bill 366 M007 0
+3108: bill 366 M008 0
+3108: bill 366 M009 177
+3108: bill 366 M010 88
+3108: bill 366 M011 0
+3108: bill 366 M012 0
+3108: bill 366 M013 189
+3108: bill 366 M014 0
+3108: bill 366 M015 0
+3108: bill 366 M016 0
+3108: bill 366 M017 283
+3108: bill 366 M018 0
+3108: bill 366 M019 0
+3108: bill 366 M020 0
+3108: bill 366 M021 0
+3108: bill 366 M022 323
+3108: bill 366 M023 0
+3108: bill 366 M024 0
+3108: bill 366 M025 0
+3108: bill 366 M026 0
+3108: bill 366 M027 3
+3108: bill 366 M028 28
+3108: bill 366 M029 0
+3108: bill 366 M030 0
+3108: bill 366 total 1091
+3109: bill 367 M001 0
+3109: bill 367 M002 0
+3109: bill 367 M003 0
+3109: bill 367 M004 0
+3109: bill 367 M005 0
+3109: bill 367 M006 0
+3109: bill 367 M007 0
+3109: bill 367 M008 0
+3109: bill 367 M009 0
+3109: bill 367 M010 0
+3109: bill 367 M011 0
+3109: bill 367 M012 0
+3109: bill 367 M013 0
+3109: bill 367 M014 0
+3109: bill 367 M015 0
+3109: bill 367 M016 0
+3109: bill 367 M017 0
+3109: bill 367 M018 0
+3109: bill 367 M019 0
+3109: bill 367 M020 0
+3109: bill 367 M021 0
+3109: bill 367 M022 0
+3109: bill 367 M023 0
+3109: bill 367 M024 0
+3109: bill 367 M025 0
+3109: bill 367 M026 0
+3109: bill 367 M027 0
+3109: bill 367 M028 0
+3109: bill 367 M029 0
+3109: bill 367 M030 0
+3109: bill 367 total 0
+3114: bill 369 M001 0
+3114: bill 369 M002 0
+3114: bill 369 M003 0
+3114: bill 369 M004 0
+3114: bill 369 M005 0
+3114: bill 369 M006 0
+3114: bill 369 M007 0
+3114: bill 369 M008 0
+3114: bill 369 M009 0
+3114: bill 369 M010 0
+3114: bill 369 M011 0
+3114: bill 369 M012 5
+3114: bill 369 M013 0
+3114: bill 369 M014 0
+3114: bill 369 M015 0
+3114: bill 369 M016 0
+3114: bill 369 M017 0
+3114: bill 369 M018 0
+3114: bill 369 M019 0
+3114: bill 369 M020 0
+3114: bill 369 M021 29
+3114: bill 369 M022 0
+3114: bill 369 M023 0
+3114: bill 369 M024 195
+3114: bill 369 M025 0
+3114: bill 369 M026 0
+3114: bill 369 M027 0
+3114: bill 369 M028 0
+3114: bill 369 M029 0
+3114: bill 369 M030 0
+3114: bill 369 total 229
+3116: refused out_of_range
+3117: refused implausible
+3134: bill 376 M001 0
+3134: bill 376 M002 0
+3134: bill 376 M003 0
+3134: bill 376 M004 0
+3134: bill 376 M005 108
+3134: bill 376 M006 169
+3134: bill 376 M007 0
+3134: bill 376 M008 0
+3134: bill 376 M009 241
+3134: bill 376 M010 0
+3134: bill 376 M011 0
+3134: bill 376 M012 0
+3134: bill 376 M013 222
+3134: bill 376 M014 646
+3134: bill 376 M015 0
+3134: bill 376 M016 0
+3134: bill 376 M017 0
+3134: bill 376 M018 0
+3134: bill 376 M019 0
+3134: bill 376 M020 199
+3134: bill 376 M021 0
+3134: bill 376 M022 139
+3134: bill 376 M023 75
+3134: bill 376 M024 29
+3134: bill 376 M025 0
+3134: bill 376 M026 0
+3134: bill 376 M027 28
+3134: bill 376 M028 0
+3134: bill 376 M029 75
+3134: bill 376 M030 32
+3134: bill 376 total 1963
+3153: refused out_of_range
+3154: bill 377 M001 0
+3154: bill 377 M002 24
+3154: bill 377 M003 114
+3154: bill 377 M004 111
+3154: bill 377 M005 0
+3154: bill 377 M006 0
+3154: bill 377 M007 0
+3154: bill 377 M008 0
+3154: bill 377 M009 0
+3154: bill 377 M010 131
+3154: bill 377 M011 48
+3154: bill 377 M012 0
+3154: bill 377 M013 294
+3154: bill 377 M014 0
+3154: bill 377 M015 40
+3154: bill 377 M016 230
+3154: bill 377 M017 0
+3154: bill 377 M018 12
+3154: bill 377 M019 0
+3154: bill 377 M020 0
+3154: bill 377 M021 0
+3154: bill 377 M022 0
+3154: bill 377 M023 97
+3154: bill 377 M024 0
+3154: bill 377 M025 0
+3154: bill 377 M026 0
+3154: bill 377 M027 0
+3154: bill 377 M028 0
+3154: bill 377 M029 67
+3154: bill 377 M030 0
+3154: bill 377 total 1168
+3183: audit ok M021
+3204: refused implausible
+3210: audit ok M003
+3214: refused implausible
+3215: refused out_of_range
+3240: bill 389 M001 349
+3240: bill 389 M002 128
+3240: bill 389 M003 397
+3240: bill 389 M004 0
+3240: bill 389 M005 914
+3240: bill 389 M006 1435
+3240: bill 389 M007 63
+3240: bill 389 M008 204
+3240: bill 389 M009 811
+3240: bill 389 M010 119
+3240: bill 389 M011 308
+3240: bill 389 M012 84
+3240: bill 389 M013 145
+3240: bill 389 M014 476
+3240: bill 389 M015 67
+3240: bill 389 M016 198
+3240: bill 389 M017 58
+3240: bill 389 M018 431
+3240: bill 389 M019 0
+3240: bill 389 M020 291
+3240: bill 389 M021 133
+3240: bill 389 M022 249
+3240: bill 389 M023 194
+3240: bill 389 M024 252
+3240: bill 389 M025 112
+3240: bill 389 M026 108
+3240: bill 389 M027 209
+3240: bill 389 M028 192
+3240: bill 389 M029 180
+3240: bill 389 M030 191
+3240: bill 389 total 8298
+3248: audit ok M020
+3249: refused out_of_range
+3251: bill 393 M001 0
+3251: bill 393 M002 0
+3251: bill 393 M003 0
+3251: bill 393 M004 0
+3251: bill 393 M005 0
+3251: bill 393 M006 0
+3251: bill 393 M007 0
+3251: bill 393 M008 0
+3251: bill 393 M009 0
+3251: bill 393 M010 0
+3251: bill 393 M011 86
+3251: bill 393 M012 0
+3251: bill 393 M013 0
+3251: bill 393 M014 0
+3251: bill 393 M015 0
+3251: bill 393 M016 0
+3251: bill 393 M017 14
+3251: bill 393 M018 245
+3251: bill 393 M019 0
+3251: bill 393 M020 324
+3251: bill 393 M021 0
+3251: bill 393 M022 0
+3251: bill 393 M023 0
+3251: bill 393 M024 0
+3251: bill 393 M025 15
+3251: bill 393 M026 106
+3251: bill 393 M027 0
+3251: bill 393 M028 0
+3251: bill 393 M029 13
+3251: bill 393 M030 0
+3251: bill 393 total 803
+3252: audit ok M002
+3253: bill 394 M001 0
+3253: bill 394 M002 0
+3253: bill 394 M003 0
+3253: bill 394 M004 0
+3253: bill 394 M005 0
+3253: bill 394 M006 0
+3253: bill 394 M007 0
+3253: bill 394 M008 0
+3253: bill 394 M009 0
+3253: bill 394 M010 0
+3253: bill 394 M011 0
+3253: bill 394 M012 0
+3253: bill 394 M013 0
+3253: bill 394 M014 0
+3253: bill 394 M015 0
+3253: bill 394 M016 0
+3253: bill 394 M017 0
+3253: bill 394 M018 0
+3253: bill 394 M019 0
+3253: bill 394 M020 0
+3253: bill 394 M021 0
+3253: bill 394 M022 0
+3253: bill 394 M023 0
+3253: bill 394 M024 0
+3253: bill 394 M025 0
+3253: bill 394 M026 0
+3253: bill 394 M027 0
+3253: bill 394 M028 0
+3253: bill 394 M029 0
+3253: bill 394 M030 0
+3253: bill 394 total 0
+3254: bill 395 M001 0
+3254: bill 395 M002 0
+3254: bill 395 M003 0
+3254: bill 395 M004 0
+3254: bill 395 M005 0
+3254: bill 395 M006 0
+3254: bill 395 M007 0
+3254: bill 395 M008 0
+3254: bill 395 M009 0
+3254: bill 395 M010 0
+3254: bill 395 M011 0
+3254: bill 395 M012 0
+3254: bill 395 M013 0
+3254: bill 395 M014 0
+3254: bill 395 M015 0
+3254: bill 395 M016 0
+3254: bill 395 M017 0
+3254: bill 395 M018 0
+3254: bill 395 M019 0
+3254: bill 395 M020 0
+3254: bill 395 M021 0
+3254: bill 395 M022 0
+3254: bill 395 M023 0
+3254: bill 395 M024 0
+3254: bill 395 M025 0
+3254: bill 395 M026 0
+3254: bill 395 M027 0
+3254: bill 395 M028 0
+3254: bill 395 M029 0
+3254: bill 395 M030 0
+3254: bill 395 total 0
+3255: refused out_of_range
+3260: audit ok M030
+3270: refused implausible
+3281: refused unknown_meter
+3292: refused unknown_meter
+3320: audit ok M017
+3323: refused implausible
+3335: refused out_of_range
+3337: bill 400 M001 7
+3337: bill 400 M002 82
+3337: bill 400 M003 209
+3337: bill 400 M004 234
+3337: bill 400 M005 350
+3337: bill 400 M006 75
+3337: bill 400 M007 395
+3337: bill 400 M008 196
+3337: bill 400 M009 623
+3337: bill 400 M010 271
+3337: bill 400 M011 621
+3337: bill 400 M012 79
+3337: bill 400 M013 565
+3337: bill 400 M014 90
+3337: bill 400 M015 33
+3337: bill 400 M016 13
+3337: bill 400 M017 0
+3337: bill 400 M018 522
+3337: bill 400 M019 253
+3337: bill 400 M020 0
+3337: bill 400 M021 115
+3337: bill 400 M022 292
+3337: bill 400 M023 139
+3337: bill 400 M024 227
+3337: bill 400 M025 78
+3337: bill 400 M026 213
+3337: bill 400 M027 211
+3337: bill 400 M028 440
+3337: bill 400 M029 83
+3337: bill 400 M030 255
+3337: bill 400 total 6671
+3338: bill 401 M001 0
+3338: bill 401 M002 0
+3338: bill 401 M003 0
+3338: bill 401 M004 0
+3338: bill 401 M005 0
+3338: bill 401 M006 0
+3338: bill 401 M007 0
+3338: bill 401 M008 0
+3338: bill 401 M009 0
+3338: bill 401 M010 0
+3338: bill 401 M011 0
+3338: bill 401 M012 0
+3338: bill 401 M013 0
+3338: bill 401 M014 0
+3338: bill 401 M015 0
+3338: bill 401 M016 0
+3338: bill 401 M017 0
+3338: bill 401 M018 0
+3338: bill 401 M019 0
+3338: bill 401 M020 0
+3338: bill 401 M021 0
+3338: bill 401 M022 0
+3338: bill 401 M023 0
+3338: bill 401 M024 0
+3338: bill 401 M025 0
+3338: bill 401 M026 0
+3338: bill 401 M027 0
+3338: bill 401 M028 0
+3338: bill 401 M029 0
+3338: bill 401 M030 0
+3338: bill 401 total 0
+3342: bill 402 M001 0
+3342: bill 402 M002 72
+3342: bill 402 M003 56
+3342: bill 402 M004 0
+3342: bill 402 M005 0
+3342: bill 402 M006 0
+3342: bill 402 M007 0
+3342: bill 402 M008 0
+3342: bill 402 M009 0
+3342: bill 402 M010 0
+3342: bill 402 M011 0
+3342: bill 402 M012 0
+3342: bill 402 M013 0
+3342: bill 402 M014 0
+3342: bill 402 M015 0
+3342: bill 402 M016 0
+3342: bill 402 M017 0
+3342: bill 402 M018 0
+3342: bill 402 M019 0
+3342: bill 402 M020 0
+3342: bill 402 M021 0
+3342: bill 402 M022 0
+3342: bill 402 M023 0
+3342: bill 402 M024 0
+3342: bill 402 M025 0
+3342: bill 402 M026 0
+3342: bill 402 M027 253
+3342: bill 402 M028 0
+3342: bill 402 M029 0
+3342: bill 402 M030 0
+3342: bill 402 total 381
+3351: refused unknown_meter
+3374: audit ok M018
+3386: refused unknown_meter
+3393: refused implausible
+3398: bill 407 M001 183
+3398: bill 407 M002 0
+3398: bill 407 M003 276
+3398: bill 407 M004 429
+3398: bill 407 M005 493
+3398: bill 407 M006 159
+3398: bill 407 M007 204
+3398: bill 407 M008 59
+3398: bill 407 M009 0
+3398: bill 407 M010 73
+3398: bill 407 M011 262
+3398: bill 407 M012 20
+3398: bill 407 M013 5
+3398: bill 407 M014 568
+3398: bill 407 M015 26
+3398: bill 407 M016 440
+3398: bill 407 M017 222
+3398: bill 407 M018 116
+3398: bill 407 M019 50
+3398: bill 407 M020 147
+3398: bill 407 M021 5
+3398: bill 407 M022 508
+3398: bill 407 M023 134
+3398: bill 407 M024 37
+3398: bill 407 M025 35
+3398: bill 407 M026 230
+3398: bill 407 M027 127
+3398: bill 407 M028 0
+3398: bill 407 M029 0
+3398: bill 407 M030 222
+3398: bill 407 total 5030
+3400: audit ok M007
+3421: refused implausible
+3426: refused unknown_meter
+3438: refused bad_command
+3446: refused implausible
+3450: audit ok M008
+3457: audit ok M009
+3463: bill 409 M001 0
+3463: bill 409 M002 99
+3463: bill 409 M003 83
+3463: bill 409 M004 0
+3463: bill 409 M005 430
+3463: bill 409 M006 0
+3463: bill 409 M007 54
+3463: bill 409 M008 98
+3463: bill 409 M009 451
+3463: bill 409 M010 63
+3463: bill 409 M011 461
+3463: bill 409 M012 51
+3463: bill 409 M013 633
+3463: bill 409 M014 0
+3463: bill 409 M015 0
+3463: bill 409 M016 204
+3463: bill 409 M017 106
+3463: bill 409 M018 146
+3463: bill 409 M019 105
+3463: bill 409 M020 0
+3463: bill 409 M021 110
+3463: bill 409 M022 271
+3463: bill 409 M023 90
+3463: bill 409 M024 196
+3463: bill 409 M025 194
+3463: bill 409 M026 11
+3463: bill 409 M027 27
+3463: bill 409 M028 662
+3463: bill 409 M029 20
+3463: bill 409 M030 0
+3463: bill 409 total 4565
+3468: bill 410 M001 0
+3468: bill 410 M002 0
+3468: bill 410 M003 0
+3468: bill 410 M004 0
+3468: bill 410 M005 0
+3468: bill 410 M006 0
+3468: bill 410 M007 0
+3468: bill 410 M008 46
+3468: bill 410 M009 0
+3468: bill 410 M010 0
+3468: bill 410 M011 0
+3468: bill 410 M012 0
+3468: bill 410 M013 0
+3468: bill 410 M014 0
+3468: bill 410 M015 0
+3468: bill 410 M016 0
+3468: bill 410 M017 0
+3468: bill 410 M018 0
+3468: bill 410 M019 0
+3468: bill 410 M020 0
+3468: bill 410 M021 0
+3468: bill 410 M022 0
+3468: bill 410 M023 0
+3468: bill 410 M024 0
+3468: bill 410 M025 40
+3468: bill 410 M026 105
+3468: bill 410 M027 180
+3468: bill 410 M028 0
+3468: bill 410 M029 0
+3468: bill 410 M030 0
+3468: bill 410 total 371
+3469: bill 411 M001 0
+3469: bill 411 M002 0
+3469: bill 411 M003 0
+3469: bill 411 M004 0
+3469: bill 411 M005 0
+3469: bill 411 M006 0
+3469: bill 411 M007 0
+3469: bill 411 M008 0
+3469: bill 411 M009 0
+3469: bill 411 M010 0
+3469: bill 411 M011 0
+3469: bill 411 M012 0
+3469: bill 411 M013 0
+3469: bill 411 M014 0
+3469: bill 411 M015 0
+3469: bill 411 M016 0
+3469: bill 411 M017 0
+3469: bill 411 M018 0
+3469: bill 411 M019 0
+3469: bill 411 M020 0
+3469: bill 411 M021 0
+3469: bill 411 M022 0
+3469: bill 411 M023 0
+3469: bill 411 M024 0
+3469: bill 411 M025 0
+3469: bill 411 M026 0
+3469: bill 411 M027 0
+3469: bill 411 M028 0
+3469: bill 411 M029 0
+3469: bill 411 M030 0
+3469: bill 411 total 0
+3479: refused out_of_range
+3483: bill 415 M001 0
+3483: bill 415 M002 63
+3483: bill 415 M003 0
+3483: bill 415 M004 48
+3483: bill 415 M005 206
+3483: bill 415 M006 0
+3483: bill 415 M007 0
+3483: bill 415 M008 0
+3483: bill 415 M009 0
+3483: bill 415 M010 0
+3483: bill 415 M011 191
+3483: bill 415 M012 0
+3483: bill 415 M013 0
+3483: bill 415 M014 0
+3483: bill 415 M015 0
+3483: bill 415 M016 214
+3483: bill 415 M017 0
+3483: bill 415 M018 267
+3483: bill 415 M019 0
+3483: bill 415 M020 0
+3483: bill 415 M021 0
+3483: bill 415 M022 0
+3483: bill 415 M023 0
+3483: bill 415 M024 0
+3483: bill 415 M025 46
+3483: bill 415 M026 17
+3483: bill 415 M027 0
+3483: bill 415 M028 0
+3483: bill 415 M029 140
+3483: bill 415 M030 0
+3483: bill 415 total 1192
+3504: bill 424 M001 211
+3504: bill 424 M002 105
+3504: bill 424 M003 0
+3504: bill 424 M004 360
+3504: bill 424 M005 0
+3504: bill 424 M006 0
+3504: bill 424 M007 0
+3504: bill 424 M008 37
+3504: bill 424 M009 68
+3504: bill 424 M010 0
+3504: bill 424 M011 0
+3504: bill 424 M012 35
+3504: bill 424 M013 378
+3504: bill 424 M014 452
+3504: bill 424 M015 0
+3504: bill 424 M016 0
+3504: bill 424 M017 214
+3504: bill 424 M018 0
+3504: bill 424 M019 0
+3504: bill 424 M020 0
+3504: bill 424 M021 0
+3504: bill 424 M022 0
+3504: bill 424 M023 0
+3504: bill 424 M024 0
+3504: bill 424 M025 164
+3504: bill 424 M026 198
+3504: bill 424 M027 0
+3504: bill 424 M028 111
+3504: bill 424 M029 0
+3504: bill 424 M030 0
+3504: bill 424 total 2333
+3506: audit ok M011
+3517: bill 425 M001 214
+3517: bill 425 M002 0
+3517: bill 425 M003 55
+3517: bill 425 M004 0
+3517: bill 425 M005 0
+3517: bill 425 M006 0
+3517: bill 425 M007 0
+3517: bill 425 M008 0
+3517: bill 425 M009 0
+3517: bill 425 M010 23
+3517: bill 425 M011 31
+3517: bill 425 M012 44
+3517: bill 425 M013 0
+3517: bill 425 M014 124
+3517: bill 425 M015 0
+3517: bill 425 M016 0
+3517: bill 425 M017 140
+3517: bill 425 M018 0
+3517: bill 425 M019 0
+3517: bill 425 M020 0
+3517: bill 425 M021 28
+3517: bill 425 M022 0
+3517: bill 425 M023 0
+3517: bill 425 M024 0
+3517: bill 425 M025 78
+3517: bill 425 M026 0
+3517: bill 425 M027 140
+3517: bill 425 M028 0
+3517: bill 425 M029 15
+3517: bill 425 M030 0
+3517: bill 425 total 892
+3537: audit ok M001
+3557: audit ok M006
+3564: audit ok M014
+3571: bill 434 M001 349
+3571: bill 434 M002 65
+3571: bill 434 M003 252
+3571: bill 434 M004 22
+3571: bill 434 M005 438
+3571: bill 434 M006 302
+3571: bill 434 M007 0
+3571: bill 434 M008 125
+3571: bill 434 M009 190
+3571: bill 434 M010 77
+3571: bill 434 M011 253
+3571: bill 434 M012 43
+3571: bill 434 M013 680
+3571: bill 434 M014 0
+3571: bill 434 M015 0
+3571: bill 434 M016 13
+3571: bill 434 M017 119
+3571: bill 434 M018 244
+3571: bill 434 M019 124
+3571: bill 434 M020 226
+3571: bill 434 M021 120
+3571: bill 434 M022 284
+3571: bill 434 M023 157
+3571: bill 434 M024 21
+3571: bill 434 M025 86
+3571: bill 434 M026 101
+3571: bill 434 M027 212
+3571: bill 434 M028 0
+3571: bill 434 M029 157
+3571: bill 434 M030 104
+3571: bill 434 total 4764
+3574: refused bad_command
+3578: bill 435 M001 0
+3578: bill 435 M002 0
+3578: bill 435 M003 0
+3578: bill 435 M004 0
+3578: bill 435 M005 0
+3578: bill 435 M006 186
+3578: bill 435 M007 0
+3578: bill 435 M008 32
+3578: bill 435 M009 0
+3578: bill 435 M010 0
+3578: bill 435 M011 0
+3578: bill 435 M012 0
+3578: bill 435 M013 192
+3578: bill 435 M014 0
+3578: bill 435 M015 0
+3578: bill 435 M016 0
+3578: bill 435 M017 0
+3578: bill 435 M018 0
+3578: bill 435 M019 0
+3578: bill 435 M020 252
+3578: bill 435 M021 80
+3578: bill 435 M022 0
+3578: bill 435 M023 0
+3578: bill 435 M024 0
+3578: bill 435 M025 0
+3578: bill 435 M026 0
+3578: bill 435 M027 0
+3578: bill 435 M028 0
+3578: bill 435 M029 0
+3578: bill 435 M030 0
+3578: bill 435 total 742
+3590: bill 436 M001 0
+3590: bill 436 M002 87
+3590: bill 436 M003 69
+3590: bill 436 M004 0
+3590: bill 436 M005 0
+3590: bill 436 M006 110
+3590: bill 436 M007 0
+3590: bill 436 M008 0
+3590: bill 436 M009 237
+3590: bill 436 M010 0
+3590: bill 436 M011 0
+3590: bill 436 M012 13
+3590: bill 436 M013 0
+3590: bill 436 M014 0
+3590: bill 436 M015 39
+3590: bill 436 M016 0
+3590: bill 436 M017 0
+3590: bill 436 M018 0
+3590: bill 436 M019 0
+3590: bill 436 M020 0
+3590: bill 436 M021 36
+3590: bill 436 M022 21
+3590: bill 436 M023 0
+3590: bill 436 M024 133
+3590: bill 436 M025 0
+3590: bill 436 M026 0
+3590: bill 436 M027 0
+3590: bill 436 M028 54
+3590: bill 436 M029 0
+3590: bill 436 M030 0
+3590: bill 436 total 799
+3592: refused out_of_range
+3599: audit ok M012
+3602: audit ok M004
+3616: refused bad_command
+3619: bill 444 M001 627
+3619: bill 444 M002 0
+3619: bill 444 M003 0
+3619: bill 444 M004 0
+3619: bill 444 M005 172
+3619: bill 444 M006 272
+3619: bill 444 M007 0
+3619: bill 444 M008 53
+3619: bill 444 M009 0
+3619: bill 444 M010 180
+3619: bill 444 M011 0
+3619: bill 444 M012 0
+3619: bill 444 M013 172
+3619: bill 444 M014 224
+3619: bill 444 M015 0
+3619: bill 444 M016 24
+3619: bill 444 M017 0
+3619: bill 444 M018 163
+3619: bill 444 M019 51
+3619: bill 444 M020 87
+3619: bill 444 M021 0
+3619: bill 444 M022 0
+3619: bill 444 M023 0
+3619: bill 444 M024 0
+3619: bill 444 M025 0
+3619: bill 444 M026 192
+3619: bill 444 M027 133
+3619: bill 444 M028 0
+3619: bill 444 M029 0
+3619: bill 444 M030 34
+3619: bill 444 total 2384
+3626: refused implausible
+3636: bill 445 M001 0
+3636: bill 445 M002 0
+3636: bill 445 M003 120
+3636: bill 445 M004 156
+3636: bill 445 M005 48
+3636: bill 445 M006 172
+3636: bill 445 M007 188
+3636: bill 445 M008 0
+3636: bill 445 M009 0
+3636: bill 445 M010 98
+3636: bill 445 M011 60
+3636: bill 445 M012 0
+3636: bill 445 M013 529
+3636: bill 445 M014 0
+3636: bill 445 M015 0
+3636: bill 445 M016 0
+3636: bill 445 M017 0
+3636: bill 445 M018 0
+3636: bill 445 M019 0
+3636: bill 445 M020 83
+3636: bill 445 M021 82
+3636: bill 445 M022 139
+3636: bill 445 M023 55
+3636: bill 445 M024 0
+3636: bill 445 M025 0
+3636: bill 445 M026 0
+3636: bill 445 M027 0
+3636: bill 445 M028 120
+3636: bill 445 M029 0
+3636: bill 445 M030 0
+3636: bill 445 total 1850
+3652: refused implausible
+3655: audit ok M022
+3657: audit ok M025
+3669: audit ok M018
+3673: bill 449 M001 79
+3673: bill 449 M002 0
+3673: bill 449 M003 0
+3673: bill 449 M004 120
+3673: bill 449 M005 4
+3673: bill 449 M006 155
+3673: bill 449 M007 182
+3673: bill 449 M008 0
+3673: bill 449 M009 315
+3673: bill 449 M010 47
+3673: bill 449 M011 87
+3673: bill 449 M012 5
+3673: bill 449 M013 626
+3673: bill 449 M014 0
+3673: bill 449 M015 72
+3673: bill 449 M016 0
+3673: bill 449 M017 483
+3673: bill 449 M018 186
+3673: bill 449 M019 0
+3673: bill 449 M020 193
+3673: bill 449 M021 98
+3673: bill 449 M022 246
+3673: bill 449 M023 0
+3673: bill 449 M024 0
+3673: bill 449 M025 0
+3673: bill 449 M026 0
+3673: bill 449 M027 328
+3673: bill 449 M028 0
+3673: bill 449 M029 72
+3673: bill 449 M030 182
+3673: bill 449 total 3480
+3677: refused implausible
+3700: refused implausible
+3703: refused implausible
+3712: audit ok M030
+3714: refused bad_command
+3750: refused implausible
+3763: refused duplicate
+3773: refused unknown_meter
+3777: refused out_of_range
+3784: refused implausible
+3785: refused implausible
+3786: refused implausible
+3787: audit ok M030
+3797: refused implausible
+3801: refused implausible
+3817: refused bad_command
+3836: refused bad_command
+3840: audit ok M030
+3841: bill 472 M001 582
+3841: bill 472 M002 84
+3841: bill 472 M003 510
+3841: bill 472 M004 1333
+3841: bill 472 M005 670
+3841: bill 472 M006 704
+3841: bill 472 M007 1011
+3841: bill 472 M008 139
+3841: bill 472 M009 933
+3841: bill 472 M010 214
+3841: bill 472 M011 504
+3841: bill 472 M012 100
+3841: bill 472 M013 289
+3841: bill 472 M014 959
+3841: bill 472 M015 111
+3841: bill 472 M016 228
+3841: bill 472 M017 850
+3841: bill 472 M018 199
+3841: bill 472 M019 352
+3841: bill 472 M020 1363
+3841: bill 472 M021 99
+3841: bill 472 M022 560
+3841: bill 472 M023 283
+3841: bill 472 M024 859
+3841: bill 472 M025 166
+3841: bill 472 M026 311
+3841: bill 472 M027 860
+3841: bill 472 M028 496
+3841: bill 472 M029 177
+3841: bill 472 M030 346
+3841: bill 472 total 15292
+3842: refused unknown_meter
+3847: refused implausible
+3895: refused implausible
+3896: refused implausible
+3900: audit ok M029
+3905: bill 481 M001 0
+3905: bill 481 M002 119
+3905: bill 481 M003 254
+3905: bill 481 M004 71
+3905: bill 481 M005 242
+3905: bill 481 M006 299
+3905: bill 481 M007 5
+3905: bill 481 M008 50
+3905: bill 481 M009 562
+3905: bill 481 M010 119
+3905: bill 481 M011 230
+3905: bill 481 M012 96
+3905: bill 481 M013 700
+3905: bill 481 M014 415
+3905: bill 481 M015 46
+3905: bill 481 M016 97
+3905: bill 481 M017 105
+3905: bill 481 M018 0
+3905: bill 481 M019 43
+3905: bill 481 M020 513
+3905: bill 481 M021 39
+3905: bill 481 M022 334
+3905: bill 481 M023 27
+3905: bill 481 M024 300
+3905: bill 481 M025 72
+3905: bill 481 M026 0
+3905: bill 481 M027 0
+3905: bill 481 M028 234
+3905: bill 481 M029 187
+3905: bill 481 M030 297
+3905: bill 481 total 5456
+3912: audit ok M023
+3915: audit ok M028
+3925: audit ok M028
+3938: audit ok M028
+3945: bill 486 M001 0
+3945: bill 486 M002 45
+3945: bill 486 M003 0
+3945: bill 486 M004 0
+3945: bill 486 M005 50
+3945: bill 486 M006 0
+3945: bill 486 M007 0
+3945: bill 486 M008 0
+3945: bill 486 M009 212
+3945: bill 486 M010 185
+3945: bill 486 M011 691
+3945: bill 486 M012 74
+3945: bill 486 M013 58
+3945: bill 486 M014 0
+3945: bill 486 M015 32
+3945: bill 486 M016 30
+3945: bill 486 M017 0
+3945: bill 486 M018 0
+3945: bill 486 M019 56
+3945: bill 486 M020 286
+3945: bill 486 M021 85
+3945: bill 486 M022 111
+3945: bill 486 M023 46
+3945: bill 486 M024 126
+3945: bill 486 M025 33
+3945: bill 486 M026 223
+3945: bill 486 M027 43
+3945: bill 486 M028 0
+3945: bill 486 M029 21
+3945: bill 486 M030 141
+3945: bill 486 total 2548
+3950: refused implausible
+3961: refused out_of_range
+3968: audit ok M003
+3969: bill 487 M001 15
+3969: bill 487 M002 0
+3969: bill 487 M003 0
+3969: bill 487 M004 209
+3969: bill 487 M005 0
+3969: bill 487 M006 0
+3969: bill 487 M007 0
+3969: bill 487 M008 50
+3969: bill 487 M009 14
+3969: bill 487 M010 101
+3969: bill 487 M011 0
+3969: bill 487 M012 0
+3969: bill 487 M013 52
+3969: bill 487 M014 0
+3969: bill 487 M015 22
+3969: bill 487 M016 80
+3969: bill 487 M017 128
+3969: bill 487 M018 316
+3969: bill 487 M019 0
+3969: bill 487 M020 0
+3969: bill 487 M021 0
+3969: bill 487 M022 0
+3969: bill 487 M023 0
+3969: bill 487 M024 84
+3969: bill 487 M025 0
+3969: bill 487 M026 2
+3969: bill 487 M027 232
+3969: bill 487 M028 0
+3969: bill 487 M029 0
+3969: bill 487 M030 134
+3969: bill 487 total 1439
+3980: audit ok M021
+3993: bill 488 M001 0
+3993: bill 488 M002 80
+3993: bill 488 M003 255
+3993: bill 488 M004 243
+3993: bill 488 M005 0
+3993: bill 488 M006 0
+3993: bill 488 M007 62
+3993: bill 488 M008 82
+3993: bill 488 M009 235
+3993: bill 488 M010 42
+3993: bill 488 M011 298
+3993: bill 488 M012 12
+3993: bill 488 M013 0
+3993: bill 488 M014 0
+3993: bill 488 M015 0
+3993: bill 488 M016 0
+3993: bill 488 M017 0
+3993: bill 488 M018 134
+3993: bill 488 M019 149
+3993: bill 488 M020 0
+3993: bill 488 M021 0
+3993: bill 488 M022 0
+3993: bill 488 M023 0
+3993: bill 488 M024 131
+3993: bill 488 M025 0
+3993: bill 488 M026 0
+3993: bill 488 M027 34
+3993: bill 488 M028 360
+3993: bill 488 M029 0
+3993: bill 488 M030 0
+3993: bill 488 total 2117
+4016: audit ok M011
+4020: bill 490 M001 138
+4020: bill 490 M002 138
+4020: bill 490 M003 148
+4020: bill 490 M004 0
+4020: bill 490 M005 0
+4020: bill 490 M006 36
+4020: bill 490 M007 0
+4020: bill 490 M008 116
+4020: bill 490 M009 34
+4020: bill 490 M010 0
+4020: bill 490 M011 0
+4020: bill 490 M012 0
+4020: bill 490 M013 35
+4020: bill 490 M014 0
+4020: bill 490 M015 28
+4020: bill 490 M016 70
+4020: bill 490 M017 159
+4020: bill 490 M018 0
+4020: bill 490 M019 0
+4020: bill 490 M020 259
+4020: bill 490 M021 64
+4020: bill 490 M022 0
+4020: bill 490 M023 216
+4020: bill 490 M024 0
+4020: bill 490 M025 62
+4020: bill 490 M026 54
+4020: bill 490 M027 171
+4020: bill 490 M028 167
+4020: bill 490 M029 0
+4020: bill 490 M030 0
+4020: bill 490 total 1895
+4025: bill 491 M001 0
+4025: bill 491 M002 27
+4025: bill 491 M003 0
+4025: bill 491 M004 0
+4025: bill 491 M005 0
+4025: bill 491 M006 0
+4025: bill 491 M007 0
+4025: bill 491 M008 0
+4025: bill 491 M009 0
+4025: bill 491 M010 0
+4025: bill 491 M011 0
+4025: bill 491 M012 0
+4025: bill 491 M013 0
+4025: bill 491 M014 0
+4025: bill 491 M015 0
+4025: bill 491 M016 0
+4025: bill 491 M017 0
+4025: bill 491 M018 0
+4025: bill 491 M019 69
+4025: bill 491 M020 145
+4025: bill 491 M021 0
+4025: bill 491 M022 0
+4025: bill 491 M023 0
+4025: bill 491 M024 0
+4025: bill 491 M025 0
+4025: bill 491 M026 0
+4025: bill 491 M027 163
+4025: bill 491 M028 0
+4025: bill 491 M029 0
+4025: bill 491 M030 0
+4025: bill 491 total 404
+4027: refused out_of_range
+4033: refused bad_command
+4038: audit ok M010
+4039: refused bad_command
+4043: refused unknown_meter
+4049: audit ok M014
+4051: refused out_of_range
+4055: refused bad_command
+4064: refused implausible
+4066: bill 498 M001 0
+4066: bill 498 M002 29
+4066: bill 498 M003 0
+4066: bill 498 M004 192
+4066: bill 498 M005 0
+4066: bill 498 M006 0
+4066: bill 498 M007 79
+4066: bill 498 M008 0
+4066: bill 498 M009 0
+4066: bill 498 M010 60
+4066: bill 498 M011 142
+4066: bill 498 M012 44
+4066: bill 498 M013 395
+4066: bill 498 M014 0
+4066: bill 498 M015 31
+4066: bill 498 M016 157
+4066: bill 498 M017 25
+4066: bill 498 M018 226
+4066: bill 498 M019 0
+4066: bill 498 M020 162
+4066: bill 498 M021 0
+4066: bill 498 M022 621
+4066: bill 498 M023 93
+4066: bill 498 M024 127
+4066: bill 498 M025 25
+4066: bill 498 M026 0
+4066: bill 498 M027 0
+4066: bill 498 M028 345
+4066: bill 498 M029 113
+4066: bill 498 M030 0
+4066: bill 498 total 2866
+4078: refused unknown_meter
+4084: audit ok M009
+4091: audit ok M022
+4107: audit ok M023
+4114: refused implausible
+4123: refused unknown_meter
+4137: refused bad_command
+4145: refused implausible
+4151: bill 505 M001 234
+4151: bill 505 M002 185
+4151: bill 505 M003 92
+4151: bill 505 M004 251
+4151: bill 505 M005 669
+4151: bill 505 M006 427
+4151: bill 505 M007 238
+4151: bill 505 M008 42
+4151: bill 505 M009 168
+4151: bill 505 M010 9
+4151: bill 505 M011 833
+4151: bill 505 M012 41
+4151: bill 505 M013 154
+4151: bill 505 M014 194
+4151: bill 505 M015 36
+4151: bill 505 M016 484
+4151: bill 505 M017 985
+4151: bill 505 M018 566
+4151: bill 505 M019 56
+4151: bill 505 M020 345
+4151: bill 505 M021 52
+4151: bill 505 M022 148
+4151: bill 505 M023 148
+4151: bill 505 M024 123
+4151: bill 505 M025 106
+4151: bill 505 M026 177
+4151: bill 505 M027 0
+4151: bill 505 M028 401
+4151: bill 505 M029 167
+4151: bill 505 M030 252
+4151: bill 505 total 7583
+4154: refused out_of_range
+4155: bill 509 M001 0
+4155: bill 509 M002 0
+4155: bill 509 M003 0
+4155: bill 509 M004 0
+4155: bill 509 M005 0
+4155: bill 509 M006 0
+4155: bill 509 M007 27
+4155: bill 509 M008 0
+4155: bill 509 M009 0
+4155: bill 509 M010 0
+4155: bill 509 M011 0
+4155: bill 509 M012 0
+4155: bill 509 M013 0
+4155: bill 509 M014 0
+4155: bill 509 M015 0
+4155: bill 509 M016 0
+4155: bill 509 M017 0
+4155: bill 509 M018 0
+4155: bill 509 M019 0
+4155: bill 509 M020 0
+4155: bill 509 M021 0
+4155: bill 509 M022 0
+4155: bill 509 M023 0
+4155: bill 509 M024 0
+4155: bill 509 M025 0
+4155: bill 509 M026 0
+4155: bill 509 M027 190
+4155: bill 509 M028 0
+4155: bill 509 M029 0
+4155: bill 509 M030 0
+4155: bill 509 total 217
+4176: audit ok M001
+4177: refused out_of_range
+4192: refused implausible
+4204: refused implausible
+4211: bill 516 M001 198
+4211: bill 516 M002 226
+4211: bill 516 M003 72
+4211: bill 516 M004 51
+4211: bill 516 M005 1218
+4211: bill 516 M006 0
+4211: bill 516 M007 55
+4211: bill 516 M008 84
+4211: bill 516 M009 0
+4211: bill 516 M010 68
+4211: bill 516 M011 510
+4211: bill 516 M012 86
+4211: bill 516 M013 0
+4211: bill 516 M014 85
+4211: bill 516 M015 8
+4211: bill 516 M016 187
+4211: bill 516 M017 398
+4211: bill 516 M018 7
+4211: bill 516 M019 175
+4211: bill 516 M020 158
+4211: bill 516 M021 130
+4211: bill 516 M022 297
+4211: bill 516 M023 5
+4211: bill 516 M024 118
+4211: bill 516 M025 78
+4211: bill 516 M026 0
+4211: bill 516 M027 26
+4211: bill 516 M028 0
+4211: bill 516 M029 85
+4211: bill 516 M030 0
+4211: bill 516 total 4325
+4219: bill 518 M001 0
+4219: bill 518 M002 0
+4219: bill 518 M003 0
+4219: bill 518 M004 0
+4219: bill 518 M005 119
+4219: bill 518 M006 168
+4219: bill 518 M007 0
+4219: bill 518 M008 0
+4219: bill 518 M009 0
+4219: bill 518 M010 88
+4219: bill 518 M011 0
+4219: bill 518 M012 0
+4219: bill 518 M013 0
+4219: bill 518 M014 0
+4219: bill 518 M015 0
+4219: bill 518 M016 121
+4219: bill 518 M017 35
+4219: bill 518 M018 0
+4219: bill 518 M019 0
+4219: bill 518 M020 0
+4219: bill 518 M021 0
+4219: bill 518 M022 0
+4219: bill 518 M023 0
+4219: bill 518 M024 0
+4219: bill 518 M025 63
+4219: bill 518 M026 121
+4219: bill 518 M027 0
+4219: bill 518 M028 0
+4219: bill 518 M029 0
+4219: bill 518 M030 0
+4219: bill 518 total 715
+4233: bill 520 M001 0
+4233: bill 520 M002 0
+4233: bill 520 M003 0
+4233: bill 520 M004 0
+4233: bill 520 M005 0
+4233: bill 520 M006 0
+4233: bill 520 M007 218
+4233: bill 520 M008 76
+4233: bill 520 M009 323
+4233: bill 520 M010 58
+4233: bill 520 M011 0
+4233: bill 520 M012 23
+4233: bill 520 M013 0
+4233: bill 520 M014 0
+4233: bill 520 M015 47
+4233: bill 520 M016 0
+4233: bill 520 M017 0
+4233: bill 520 M018 0
+4233: bill 520 M019 0
+4233: bill 520 M020 0
+4233: bill 520 M021 64
+4233: bill 520 M022 0
+4233: bill 520 M023 35
+4233: bill 520 M024 0
+4233: bill 520 M025 0
+4233: bill 520 M026 0
+4233: bill 520 M027 0
+4233: bill 520 M028 0
+4233: bill 520 M029 0
+4233: bill 520 M030 0
+4233: bill 520 total 844
+4237: refused out_of_range
+4241: refused out_of_range
+4245: audit ok M016
+4250: refused unknown_meter
+4252: bill 521 M001 186
+4252: bill 521 M002 153
+4252: bill 521 M003 0
+4252: bill 521 M004 94
+4252: bill 521 M005 0
+4252: bill 521 M006 0
+4252: bill 521 M007 0
+4252: bill 521 M008 0
+4252: bill 521 M009 114
+4252: bill 521 M010 39
+4252: bill 521 M011 519
+4252: bill 521 M012 0
+4252: bill 521 M013 0
+4252: bill 521 M014 0
+4252: bill 521 M015 48
+4252: bill 521 M016 0
+4252: bill 521 M017 0
+4252: bill 521 M018 147
+4252: bill 521 M019 154
+4252: bill 521 M020 0
+4252: bill 521 M021 0
+4252: bill 521 M022 0
+4252: bill 521 M023 0
+4252: bill 521 M024 0
+4252: bill 521 M025 0
+4252: bill 521 M026 0
+4252: bill 521 M027 209
+4252: bill 521 M028 0
+4252: bill 521 M029 27
+4252: bill 521 M030 0
+4252: bill 521 total 1690
+4257: audit ok M023
+4273: refused out_of_range
+4283: audit ok M010
+4286: refused implausible
+4294: audit ok M019
+4298: audit ok M026
+4300: refused out_of_range
+4303: audit ok M008
+4323: refused implausible
+4325: audit ok M014
+4326: refused bad_command
+4333: refused out_of_range
+4334: bill 535 M001 468
+4334: bill 535 M002 152
+4334: bill 535 M003 50
+4334: bill 535 M004 722
+4334: bill 535 M005 155
+4334: bill 535 M006 514
+4334: bill 535 M007 191
+4334: bill 535 M008 33
+4334: bill 535 M009 108
+4334: bill 535 M010 5
+4334: bill 535 M011 141
+4334: bill 535 M012 7
+4334: bill 535 M013 711
+4334: bill 535 M014 233
+4334: bill 535 M015 2
+4334: bill 535 M016 71
+4334: bill 535 M017 55
+4334: bill 535 M018 429
+4334: bill 535 M019 310
+4334: bill 535 M020 440
+4334: bill 535 M021 172
+4334: bill 535 M022 225
+4334: bill 535 M023 125
+4334: bill 535 M024 173
+4334: bill 535 M025 61
+4334: bill 535 M026 184
+4334: bill 535 M027 321
+4334: bill 535 M028 118
+4334: bill 535 M029 82
+4334: bill 535 M030 261
+4334: bill 535 total 6519
+4340: refused bad_command
+4348: audit ok M023
+4376: refused implausible
+4378: refused unknown_meter
+4396: refused implausible
+4438: refused implausible
+4455: bill 547 M001 333
+4455: bill 547 M002 197
+4455: bill 547 M003 228
+4455: bill 547 M004 1049
+4455: bill 547 M005 11
+4455: bill 547 M006 295
+4455: bill 547 M007 398
+4455: bill 547 M008 89
+4455: bill 547 M009 853
+4455: bill 547 M010 133
+4455: bill 547 M011 993
+4455: bill 547 M012 30
+4455: bill 547 M013 464
+4455: bill 547 M014 1085
+4455: bill 547 M015 123
+4455: bill 547 M016 477
+4455: bill 547 M017 742
+4455: bill 547 M018 905
+4455: bill 547 M019 396
+4455: bill 547 M020 763
+4455: bill 547 M021 60
+4455: bill 547 M022 328
+4455: bill 547 M023 40
+4455: bill 547 M024 287
+4455: bill 547 M025 73
+4455: bill 547 M026 198
+4455: bill 547 M027 205
+4455: bill 547 M028 49
+4455: bill 547 M029 30
+4455: bill 547 M030 427
+4455: bill 547 total 11261
+4478: audit ok M029
+4493: refused unknown_meter
+4500: refused bad_command
+4508: bill 550 M001 211
+4508: bill 550 M002 60
+4508: bill 550 M003 226
+4508: bill 550 M004 291
+4508: bill 550 M005 111
+4508: bill 550 M006 66
+4508: bill 550 M007 53
+4508: bill 550 M008 47
+4508: bill 550 M009 0
+4508: bill 550 M010 0
+4508: bill 550 M011 88
+4508: bill 550 M012 70
+4508: bill 550 M013 376
+4508: bill 550 M014 0
+4508: bill 550 M015 62
+4508: bill 550 M016 291
+4508: bill 550 M017 0
+4508: bill 550 M018 169
+4508: bill 550 M019 327
+4508: bill 550 M020 558
+4508: bill 550 M021 70
+4508: bill 550 M022 0
+4508: bill 550 M023 95
+4508: bill 550 M024 231
+4508: bill 550 M025 60
+4508: bill 550 M026 0
+4508: bill 550 M027 52
+4508: bill 550 M028 34
+4508: bill 550 M029 171
+4508: bill 550 M030 199
+4508: bill 550 total 3918
+4512: refused out_of_range
+4514: audit ok M004
+4539: bill 551 M001 0
+4539: bill 551 M002 20
+4539: bill 551 M003 131
+4539: bill 551 M004 267
+4539: bill 551 M005 146
+4539: bill 551 M006 125
+4539: bill 551 M007 74
+4539: bill 551 M008 127
+4539: bill 551 M009 0
+4539: bill 551 M010 41
+4539: bill 551 M011 0
+4539: bill 551 M012 4
+4539: bill 551 M013 0
+4539: bill 551 M014 0
+4539: bill 551 M015 0
+4539: bill 551 M016 163
+4539: bill 551 M017 139
+4539: bill 551 M018 0
+4539: bill 551 M019 0
+4539: bill 551 M020 0
+4539: bill 551 M021 18
+4539: bill 551 M022 473
+4539: bill 551 M023 20
+4539: bill 551 M024 0
+4539: bill 551 M025 0
+4539: bill 551 M026 9
+4539: bill 551 M027 96
+4539: bill 551 M028 0
+4539: bill 551 M029 120
+4539: bill 551 M030 0
+4539: bill 551 total 1973
+4548: bill 552 M001 62
+4548: bill 552 M002 75
+4548: bill 552 M003 141
+4548: bill 552 M004 0
+4548: bill 552 M005 0
+4548: bill 552 M006 0
+4548: bill 552 M007 0
+4548: bill 552 M008 0
+4548: bill 552 M009 200
+4548: bill 552 M010 0
+4548: bill 552 M011 0
+4548: bill 552 M012 0
+4548: bill 552 M013 301
+4548: bill 552 M014 0
+4548: bill 552 M015 0
+4548: bill 552 M016 0
+4548: bill 552 M017 238
+4548: bill 552 M018 0
+4548: bill 552 M019 0
+4548: bill 552 M020 0
+4548: bill 552 M021 0
+4548: bill 552 M022 0
+4548: bill 552 M023 0
+4548: bill 552 M024 0
+4548: bill 552 M025 0
+4548: bill 552 M026 0
+4548: bill 552 M027 25
+4548: bill 552 M028 0
+4548: bill 552 M029 0
+4548: bill 552 M030 0
+4548: bill 552 total 1042
+4556: refused unknown_meter
+4562: refused unknown_meter
+4566: bill 553 M001 203
+4566: bill 553 M002 0
+4566: bill 553 M003 0
+4566: bill 553 M004 0
+4566: bill 553 M005 0
+4566: bill 553 M006 0
+4566: bill 553 M007 0
+4566: bill 553 M008 0
+4566: bill 553 M009 0
+4566: bill 553 M010 87
+4566: bill 553 M011 411
+4566: bill 553 M012 0
+4566: bill 553 M013 264
+4566: bill 553 M014 0
+4566: bill 553 M015 0
+4566: bill 553 M016 260
+4566: bill 553 M017 0
+4566: bill 553 M018 0
+4566: bill 553 M019 0
+4566: bill 553 M020 0
+4566: bill 553 M021 0
+4566: bill 553 M022 0
+4566: bill 553 M023 0
+4566: bill 553 M024 74
+4566: bill 553 M025 45
+4566: bill 553 M026 50
+4566: bill 553 M027 0
+4566: bill 553 M028 102
+4566: bill 553 M029 0
+4566: bill 553 M030 0
+4566: bill 553 total 1496
+4569: refused implausible
+4571: refused unknown_meter
+4578: audit ok M027
+4591: bill 554 M001 0
+4591: bill 554 M002 0
+4591: bill 554 M003 46
+4591: bill 554 M004 539
+4591: bill 554 M005 48
+4591: bill 554 M006 28
+4591: bill 554 M007 179
+4591: bill 554 M008 0
+4591: bill 554 M009 29
+4591: bill 554 M010 0
+4591: bill 554 M011 173
+4591: bill 554 M012 0
+4591: bill 554 M013 430
+4591: bill 554 M014 91
+4591: bill 554 M015 0
+4591: bill 554 M016 63
+4591: bill 554 M017 0
+4591: bill 554 M018 0
+4591: bill 554 M019 0
+4591: bill 554 M020 0
+4591: bill 554 M021 79
+4591: bill 554 M022 423
+4591: bill 554 M023 0
+4591: bill 554 M024 104
+4591: bill 554 M025 0
+4591: bill 554 M026 0
+4591: bill 554 M027 0
+4591: bill 554 M028 277
+4591: bill 554 M029 0
+4591: bill 554 M030 0
+4591: bill 554 total 2509
+4611: audit ok M024
+4615: refused implausible
+4675: bill 565 M001 0
+4675: bill 565 M002 410
+4675: bill 565 M003 57
+4675: bill 565 M004 540
+4675: bill 565 M005 599
+4675: bill 565 M006 0
+4675: bill 565 M007 380
+4675: bill 565 M008 127
+4675: bill 565 M009 265
+4675: bill 565 M010 251
+4675: bill 565 M011 490
+4675: bill 565 M012 34
+4675: bill 565 M013 542
+4675: bill 565 M014 854
+4675: bill 565 M015 24
+4675: bill 565 M016 514
+4675: bill 565 M017 363
+4675: bill 565 M018 353
+4675: bill 565 M019 515
+4675: bill 565 M020 666
+4675: bill 565 M021 107
+4675: bill 565 M022 289
+4675: bill 565 M023 0
+4675: bill 565 M024 44
+4675: bill 565 M025 87
+4675: bill 565 M026 52
+4675: bill 565 M027 0
+4675: bill 565 M028 129
+4675: bill 565 M029 98
+4675: bill 565 M030 234
+4675: bill 565 total 8024
+4684: refused implausible
+4694: refused implausible
+4696: refused unknown_meter
+4700: refused implausible
+4710: audit ok M014
+4712: audit ok M017
+4714: audit ok M030
+4719: refused bad_command
+4726: refused out_of_range
+4730: refused implausible
+4736: bill 570 M001 62
+4736: bill 570 M002 248
+4736: bill 570 M003 117
+4736: bill 570 M004 146
+4736: bill 570 M005 309
+4736: bill 570 M006 310
+4736: bill 570 M007 132
+4736: bill 570 M008 96
+4736: bill 570 M009 0
+4736: bill 570 M010 100
+4736: bill 570 M011 469
+4736: bill 570 M012 31
+4736: bill 570 M013 788
+4736: bill 570 M014 313
+4736: bill 570 M015 81
+4736: bill 570 M016 9
+4736: bill 570 M017 334
+4736: bill 570 M018 423
+4736: bill 570 M019 140
+4736: bill 570 M020 0
+4736: bill 570 M021 9
+4736: bill 570 M022 457
+4736: bill 570 M023 0
+4736: bill 570 M024 211
+4736: bill 570 M025 94
+4736: bill 570 M026 0
+4736: bill 570 M027 347
+4736: bill 570 M028 110
+4736: bill 570 M029 0
+4736: bill 570 M030 0
+4736: bill 570 total 5336
+4745: refused implausible
+4748: audit ok M001
+4753: bill 575 M001 0
+4753: bill 575 M002 0
+4753: bill 575 M003 0
+4753: bill 575 M004 4
+4753: bill 575 M005 172
+4753: bill 575 M006 323
+4753: bill 575 M007 114
+4753: bill 575 M008 0
+4753: bill 575 M009 0
+4753: bill 575 M010 66
+4753: bill 575 M011 0
+4753: bill 575 M012 0
+4753: bill 575 M013 0
+4753: bill 575 M014 0
+4753: bill 575 M015 46
+4753: bill 575 M016 208
+4753: bill 575 M017 0
+4753: bill 575 M018 0
+4753: bill 575 M019 0
+4753: bill 575 M020 227
+4753: bill 575 M021 0
+4753: bill 575 M022 275
+4753: bill 575 M023 0
+4753: bill 575 M024 0
+4753: bill 575 M025 51
+4753: bill 575 M026 0
+4753: bill 575 M027 172
+4753: bill 575 M028 7
+4753: bill 575 M029 0
+4753: bill 575 M030 0
+4753: bill 575 total 1665
+4761: refused out_of_range
+4764: refused implausible
+4765: bill 579 M001 0
+4765: bill 579 M002 0
+4765: bill 579 M003 0
+4765: bill 579 M004 0
+4765: bill 579 M005 260
+4765: bill 579 M006 0
+4765: bill 579 M007 0
+4765: bill 579 M008 0
+4765: bill 579 M009 0
+4765: bill 579 M010 0
+4765: bill 579 M011 0
+4765: bill 579 M012 0
+4765: bill 579 M013 0
+4765: bill 579 M014 0
+4765: bill 579 M015 2
+4765: bill 579 M016 0
+4765: bill 579 M017 0
+4765: bill 579 M018 0
+4765: bill 579 M019 0
+4765: bill 579 M020 0
+4765: bill 579 M021 46
+4765: bill 579 M022 274
+4765: bill 579 M023 64
+4765: bill 579 M024 0
+4765: bill 579 M025 84
+4765: bill 579 M026 0
+4765: bill 579 M027 0
+4765: bill 579 M028 147
+4765: bill 579 M029 0
+4765: bill 579 M030 0
+4765: bill 579 total 877
+4767: refused out_of_range
+4779: audit ok M027
+4825: refused out_of_range
+4827: audit ok M007
+4828: refused unknown_meter
+4831: audit ok M005
+4841: audit ok M016
+4845: refused implausible
+4846: bill 586 M001 142
+4846: bill 586 M002 21
+4846: bill 586 M003 122
+4846: bill 586 M004 141
+4846: bill 586 M005 333
+4846: bill 586 M006 265
+4846: bill 586 M007 536
+4846: bill 586 M008 342
+4846: bill 586 M009 0
+4846: bill 586 M010 159
+4846: bill 586 M011 613
+4846: bill 586 M012 104
+4846: bill 586 M013 943
+4846: bill 586 M014 232
+4846: bill 586 M015 71
+4846: bill 586 M016 112
+4846: bill 586 M017 468
+4846: bill 586 M018 155
+4846: bill 586 M019 0
+4846: bill 586 M020 181
+4846: bill 586 M021 103
+4846: bill 586 M022 308
+4846: bill 586 M023 101
+4846: bill 586 M024 261
+4846: bill 586 M025 23
+4846: bill 586 M026 57
+4846: bill 586 M027 73
+4846: bill 586 M028 207
+4846: bill 586 M029 63
+4846: bill 586 M030 108
+4846: bill 586 total 6244
+4847: audit ok M020
+4850: refused out_of_range
+4856: refused out_of_range
+4868: audit ok M010
+4886: refused out_of_range
+4911: audit ok M004
+4920: audit ok M018
+4947: audit ok M028
+4959: refused unknown_meter
+4969: refused implausible
+4970: refused bad_command
+4971: audit ok M009
+4978: bill 600 M001 342
+4978: bill 600 M002 215
+4978: bill 600 M003 110
+4978: bill 600 M004 1056
+4978: bill 600 M005 1218
+4978: bill 600 M006 1034
+4978: bill 600 M007 315
+4978: bill 600 M008 135
+4978: bill 600 M009 233
+4978: bill 600 M010 125
+4978: bill 600 M011 0
+4978: bill 600 M012 130
+4978: bill 600 M013 630
+4978: bill 600 M014 1458
+4978: bill 600 M015 50
+4978: bill 600 M016 828
+4978: bill 600 M017 559
+4978: bill 600 M018 134
+4978: bill 600 M019 282
+4978: bill 600 M020 702
+4978: bill 600 M021 262
+4978: bill 600 M022 667
+4978: bill 600 M023 119
+4978: bill 600 M024 266
+4978: bill 600 M025 265
+4978: bill 600 M026 239
+4978: bill 600 M027 431
+4978: bill 600 M028 283
+4978: bill 600 M029 221
+4978: bill 600 M030 500
+4978: bill 600 total 12809
+4982: refused unknown_meter
+4989: bill 601 M001 0
+4989: bill 601 M002 0
+4989: bill 601 M003 0
+4989: bill 601 M004 0
+4989: bill 601 M005 0
+4989: bill 601 M006 0
+4989: bill 601 M007 0
+4989: bill 601 M008 0
+4989: bill 601 M009 0
+4989: bill 601 M010 79
+4989: bill 601 M011 0
+4989: bill 601 M012 40
+4989: bill 601 M013 618
+4989: bill 601 M014 0
+4989: bill 601 M015 0
+4989: bill 601 M016 0
+4989: bill 601 M017 33
+4989: bill 601 M018 0
+4989: bill 601 M019 0
+4989: bill 601 M020 0
+4989: bill 601 M021 0
+4989: bill 601 M022 307
+4989: bill 601 M023 0
+4989: bill 601 M024 0
+4989: bill 601 M025 10
+4989: bill 601 M026 0
+4989: bill 601 M027 0
+4989: bill 601 M028 0
+4989: bill 601 M029 0
+4989: bill 601 M030 0
+4989: bill 601 total 1087
+4998: refused bad_command
+M001 total 16005 readings 133 refused 3
+M002 total 9883 readings 145 refused 5
+M003 total 10447 readings 136 refused 2
+M004 total 20735 readings 146 refused 5
+M005 total 22308 readings 143 refused 10
+M006 total 23065 readings 140 refused 5
+M007 total 14430 readings 142 refused 5
+M008 total 5321 readings 144 refused 11
+M009 total 17190 readings 152 refused 6
+M010 total 6925 readings 140 refused 8
+M011 total 22290 readings 162 refused 5
+M012 total 3241 readings 129 refused 6
+M013 total 27428 readings 172 refused 4
+M014 total 26950 readings 138 refused 4
+M015 total 3323 readings 126 refused 2
+M016 total 15902 readings 132 refused 5
+M017 total 22717 readings 159 refused 3
+M018 total 18217 readings 140 refused 6
+M019 total 11556 readings 145 refused 1
+M020 total 25422 readings 133 refused 4
+M021 total 5951 readings 146 refused 5
+M022 total 24703 readings 153 refused 6
+M023 total 7566 readings 132 refused 12
+M024 total 10792 readings 165 refused 6
+M025 total 5417 readings 135 refused 10
+M026 total 8828 readings 136 refused 3
+M027 total 15214 readings 115 refused 8
+M028 total 13017 readings 152 refused 6
+M029 total 5518 readings 130 refused 10
+M030 total 9670 readings 139 refused 8

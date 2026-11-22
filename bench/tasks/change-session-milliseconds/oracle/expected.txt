@@ -1,0 +1,89 @@
+== durations
+45 = 45000
+45s = 45000
+30m = 1800000
+2h = 7200000
+1d = 86400000
+250ms = 250
+0 = 0
+1500ms = 1500
+0ms = 0
+90m = 5400000
+"": refused
+"ms": refused
+"5 m": refused
+"1.5s": refused
+"-3s": refused
+"10w": refused
+"5sm": refused
+"m5": refused
+"5msm": refused
+0:0s | 999:0s | 1000:1s | 45000:45s | 59999:59s | 60000:1m 00s | 125000:2m 05s | 3599999:59m 59s | 3600000:1h 00m 00s | 3723999:1h 02m 03s | 86400000:24h 00m 00s | 360000000:100h 00m 00s
+== policy
+1800000 600000 300000 3 48
+ttl=1800s idle=600s renew=300s max=3 remember=48
+"" -> 1800000 600000 300000 3 48 -> ttl=1800s idle=600s renew=300s max=3 remember=48
+"ttl=30m idle=10m renew=5m max=2" -> 1800000 600000 300000 2 48 -> ttl=1800s idle=600s renew=300s max=2 remember=48
+"ttl=90 idle=45s renew=30" -> 90000 45000 30000 3 48 -> ttl=90s idle=45s renew=30s max=3 remember=48
+"ttl=2500ms renew=1999ms idle=999ms" -> 2500 999 1999 3 48 -> ttl=2s idle=0s renew=1s max=3 remember=48
+"remember=2 max=1" -> 1800000 600000 300000 1 2 -> ttl=1800s idle=600s renew=300s max=1 remember=2
+"ttl=1h renew=3599999ms" -> 3600000 600000 3599999 3 48 -> ttl=3600s idle=600s renew=3599s max=3 remember=48
+"ttl=1000ms renew=999ms" -> 1000 600000 999 3 48 -> ttl=1s idle=600s renew=0s max=3 remember=48
+"ttl=999ms": refused
+"ttl=0": refused
+"ttl=10m renew=10m": refused
+"ttl=10m renew=600001ms": refused
+"ttl": refused
+"speed=3": refused
+"max=0": refused
+"ttl=1s renew=1s": refused
+== sessions
+  ana-1 active: age 0s, unused 0s, expires in 30m 00s | sid=ana-1; Max-Age=1800; HttpOnly | remaining 1800000 created +250 seen +250 expires +1800250
+  ben-2 active remembered: age 0s, unused 0s, expires in 23h 59m 59s | sid=ben-2; Max-Age=86399; HttpOnly | remaining 86399001 created +120500 seen +120500 expires +86520500
+  ana-1 active: age 10m 00s, unused 10m 00s, expires in 20m 00s | sid=ana-1; Max-Age=1200; HttpOnly | remaining 1200000 created +250 seen +250 expires +1800250
+  ana-1 idle: age 10m 00s, unused 10m 00s, expires in 19m 59s | sid=ana-1; Max-Age=1199; HttpOnly | remaining 1199999 created +250 seen +250 expires +1800250
+state at idle limit: active then idle
+touch a: ok
+  ana-1 active: age 8m 19s, unused 0s, expires in 21m 40s | sid=ana-1; Max-Age=1300; HttpOnly | remaining 1300250 created +250 seen +500000 expires +1800250
+touch a just outside renew window: ok ok
+  ana-1 active: age 24m 59s, unused 0s, expires in 5m 00s | sid=ana-1; Max-Age=300; HttpOnly | remaining 300001 created +250 seen +1500249 expires +1800250
+touch a at renew window: renewed
+  ana-1 active: age 25m 00s, unused 0s, expires in 30m 00s | sid=ana-1; Max-Age=1800; HttpOnly | remaining 1800000 created +250 seen +1500250 expires +3300250
+remaining a: 1 0 0
+a around expiry: idle idle expired
+b after 23h59m: active remaining 60000
+b lifetime: 86400000
+b around expiry: active active expired
+touch missing: rejected
+== skew and removal
+ok 10000
+renewed 18000
+renewed 32999
+rejected removed
+renewed then renewed then rejected then rejected
+== idle
+active idle active active
+ok rejected eve-2
+== max per user
+gus-1,gus-3
+gus-3,gus-4
+gus-3,gus-4,hal-5 gus-2 gus-3
+== report
+Sessions: 4
+  ivy-1 expired: age 1h 10m 01s, unused 1h 10m 01s, expires in 0s
+  ivy-2 expired: age 1h 10m 01s, unused 1h 10m 01s, expires in 0s
+  jon-3 active remembered: age 1h 09m 01s, unused 1h 09m 01s, expires in 22h 50m 58s
+  jon-4 active: age 10m 01s, unused 10m 01s, expires in 19m 58s
+Average age: 54m 46s
+Created in hour 472222: 1
+Created in hour 472223: 2
+Created in hour 472224: 1
+average age: 3286500 of none: 0
+472222=1 472223=2 472224=1
+jon within 1198500: none
+jon within 1198501: jon-4
+jon within 82258499: jon-4
+jon within 82258500: jon-4
+ivy within a day: none
+swept at report time: ivy-1 ivy-2; left jon-3 jon-4
+swept just before jon-4 is idle: none; a millisecond later: jon-4

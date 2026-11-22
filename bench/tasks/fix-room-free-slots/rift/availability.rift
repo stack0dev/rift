@@ -1,0 +1,158 @@
+module availability
+// Free time in a meeting room for one day.
+//
+// A time is a number of minutes after midnight (0 to 1440). An interval covers
+// start up to but not including end, and always has start < end.
+//
+// Rules
+//
+// 1. merge_busy returns the busy time as intervals sorted by start, where no two
+//    intervals overlap or touch. Two intervals that overlap, or where one ends
+//    exactly when the other starts, become one interval. An interval that lies
+//    inside another one changes nothing.
+// 2. free_slots returns the gaps in the busy time between opens_at and closes_at,
+//    sorted by start. Busy time outside opening hours is ignored, and a busy
+//    interval that crosses opening or closing time counts only for the part inside.
+//    No free slot starts before opens_at or ends after closes_at.
+// 3. A gap is returned only if it is at least min_length minutes long. A gap of
+//    exactly min_length minutes is returned.
+// 4. first_fit returns the earliest start time at which a meeting of the given length
+//    fits in a free slot, or None when none fits.
+// 5. The input is not changed by any function.
+
+type Interval = record {
+  start: I64
+  end: I64
+}
+
+type Room = record {
+  name: Text
+  opens_at: I64
+  closes_at: I64
+  busy: List<Interval>
+}
+
+type AvailabilityError = record {
+  message: Text
+}
+
+function check_interval(interval: Interval) -> Result<Unit, AvailabilityError> {
+  if interval.start < 0 || interval.end > 1440 {
+    return Err(AvailabilityError { message: "times must be within one day" })
+  }
+  if interval.start >= interval.end {
+    return Err(AvailabilityError { message: "an interval must start before it ends" })
+  }
+  return Ok(())
+}
+
+function merge_busy(intervals: List<Interval>) -> Result<List<Interval>, AvailabilityError> {
+  for interval in intervals {
+    check_interval(interval)?
+  }
+  const sorted = list_sort_by<Interval>(intervals, fn(a: Interval, b: Interval) -> Bool { return a.start < b.start })
+  var merged: List<Interval> = []
+  for current in sorted {
+    const count = list_length<Interval>(merged)
+    if count > 0 && current.start < merged[count - 1].end {
+      merged = list_set<Interval>(merged, count - 1, Interval { ..merged[count - 1], end: current.end })
+    } else {
+      merged = list_push<Interval>(merged, Interval { start: current.start, end: current.end })
+    }
+  }
+  return Ok(merged)
+}
+
+function free_slots(room: Room, min_length: I64) -> Result<List<Interval>, AvailabilityError> {
+  if room.opens_at >= room.closes_at {
+    return Err(AvailabilityError { message: "a room must open before it closes" })
+  }
+  if min_length < 1 {
+    return Err(AvailabilityError { message: "the minimum length must be at least one minute" })
+  }
+  const busy = merge_busy(room.busy)?
+  var slots: List<Interval> = []
+  var cursor = room.opens_at
+  for interval in busy {
+    if interval.end <= room.opens_at {
+      continue
+    }
+    if interval.start - cursor > min_length {
+      slots = list_push<Interval>(slots, Interval { start: cursor, end: interval.start })
+    }
+    cursor = interval.end
+  }
+  if room.closes_at - cursor > min_length {
+    slots = list_push<Interval>(slots, Interval { start: cursor, end: room.closes_at })
+  }
+  return Ok(slots)
+}
+
+function first_fit(room: Room, length: I64) -> Result<Option<I64>, AvailabilityError> {
+  const slots = free_slots(room, length)?
+  if list_length<Interval>(slots) > 0 {
+    return Ok(Some(slots[0].start))
+  }
+  return Ok(None)
+}
+
+function total_free_minutes(room: Room) -> Result<I64, AvailabilityError> {
+  const slots = free_slots(room, 1)?
+  return Ok(list_fold<Interval, I64>(slots, 0, fn(sum: I64, slot: Interval) -> I64 { return sum + (slot.end - slot.start) }))
+}
+
+function two_digits(value: I64) -> Text {
+  if value < 10 {
+    return "0" + text_of_int(value)
+  }
+  return text_of_int(value)
+}
+
+function format_time(minutes: I64) -> Text {
+  const hours = minutes / 60
+  const rest = minutes % 60
+  return two_digits(hours) + ":" + two_digits(rest)
+}
+
+function format_intervals(intervals: List<Interval>) -> Text {
+  if list_length<Interval>(intervals) == 0 {
+    return "none"
+  }
+  return text_join(list_map<Interval, Text>(intervals, fn(i: Interval) -> Text { return format_time(i.start) + "-" + format_time(i.end) }), " ")
+}
+
+/// The number written by two digits at `at`, or None when they are not two digits.
+function digits_at(text: Text, at: I64) -> Option<I64> {
+  const part = text_slice(text, at, at + 2)
+  for code in text_codes(part) {
+    if code < 48 || code > 57 {
+      return None
+    }
+  }
+  return int_of_text(part)
+}
+
+/// Reads one interval written as "09:00-10:30".
+function parse_interval(part: Text) -> Option<Interval> {
+  if text_length(part) != 11 || text_slice(part, 2, 3) != ":" || text_slice(part, 5, 6) != "-" || text_slice(part, 8, 9) != ":" {
+    return None
+  }
+  const start = digits_at(part, 0)? * 60 + digits_at(part, 3)?
+  const end = digits_at(part, 6)? * 60 + digits_at(part, 9)?
+  return Some(Interval { start: start, end: end })
+}
+
+/// Parses "09:00-10:30 13:00-14:00" into intervals.
+function parse_intervals(text: Text) -> Result<List<Interval>, AvailabilityError> {
+  var result: List<Interval> = []
+  for part in text_split(text, " ") {
+    if part == "" {
+      continue
+    }
+    match parse_interval(part) {
+      Some(interval) => result = list_push<Interval>(result, interval)
+      None => return Err(AvailabilityError { message: "cannot read interval \"" + part + "\"" })
+    }
+  }
+  return Ok(result)
+}

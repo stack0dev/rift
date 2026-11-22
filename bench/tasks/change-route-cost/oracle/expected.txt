@@ -1,0 +1,111 @@
+Ashby Birch Cedar Dover Elm Fenn Gale Hythe Isle Jarrow
+10 places, 23 roads, 8 h 36 min of road, longest Hythe -> Ashby (1 h 30 min)
+10 23 516 Hythe>Ashby 90min/20c
+roads: 20min/300c 20min/300c 25min/0c 15min/150c none
+== routes
+fastest Ashby to Cedar: Ashby -> Gale -> Cedar (15 min, toll 22.50) | 3 stops 15min/2250c
+cheapest Ashby to Cedar: Ashby -> Dover -> Cedar (1 h 1 min, no toll) | 3 stops 61min/0c
+fastest Cedar to Ashby: Cedar -> Gale -> Ashby (15 min, toll 22.50) | 3 stops 15min/2250c
+cheapest Cedar to Ashby: Cedar -> Dover -> Ashby (1 h 1 min, no toll) | 3 stops 61min/0c
+fastest Ashby to Elm: Ashby -> Gale -> Cedar -> Elm (30 min, toll 24.00) | 4 stops 30min/2400c
+cheapest Ashby to Elm: Ashby -> Dover -> Elm (1 h 23 min, no toll) | 3 stops 83min/0c
+fastest Ashby to Fenn: Ashby -> Gale -> Cedar -> Elm -> Fenn (1 h 0 min, toll 24.00) | 5 stops 60min/2400c
+cheapest Ashby to Fenn: Ashby -> Dover -> Elm -> Fenn (1 h 53 min, no toll) | 4 stops 113min/0c
+fastest Elm to Ashby: Elm -> Fenn -> Hythe -> Ashby (2 h 4 min, toll 0.20) | 4 stops 124min/20c
+cheapest Elm to Ashby: Elm -> Fenn -> Hythe -> Ashby (2 h 4 min, toll 0.20) | 4 stops 124min/20c
+fastest Birch to Elm: Birch -> Cedar -> Elm (40 min, toll 1.50) | 3 stops 40min/150c
+cheapest Birch to Elm: Birch -> Cedar -> Dover -> Elm (1 h 9 min, no toll) | 4 stops 69min/0c
+fastest Dover to Ashby: Dover -> Cedar -> Gale -> Ashby (26 min, toll 22.50) | 4 stops 26min/2250c
+cheapest Dover to Ashby: Dover -> Ashby (50 min, no toll) | 2 stops 50min/0c
+fastest Gale to Dover: Gale -> Cedar -> Dover (19 min, toll 12.50) | 3 stops 19min/1250c
+cheapest Gale to Dover: Gale -> Ashby -> Dover (57 min, toll 10.00) | 3 stops 57min/1000c
+fastest Hythe to Cedar: Hythe -> Ashby -> Gale -> Cedar (1 h 45 min, toll 22.70) | 4 stops 105min/2270c
+cheapest Hythe to Cedar: Hythe -> Ashby -> Dover -> Cedar (2 h 31 min, toll 0.20) | 4 stops 151min/20c
+fastest Fenn to Birch: Fenn -> Hythe -> Ashby -> Birch (1 h 54 min, toll 3.20) | 4 stops 114min/320c
+cheapest Fenn to Birch: Fenn -> Hythe -> Ashby -> Dover -> Cedar -> Birch (3 h 0 min, toll 0.20) | 6 stops 180min/20c
+fastest Ashby to Ashby: Ashby (0 min, no toll) | 1 stops 0min/0c
+cheapest Ashby to Ashby: Ashby (0 min, no toll) | 1 stops 0min/0c
+fastest Ashby to Isle: no route | none
+cheapest Ashby to Isle: no route | none
+fastest Isle to Jarrow: Isle -> Jarrow (3 min, no toll) | 2 stops 3min/0c
+cheapest Isle to Jarrow: Isle -> Jarrow (3 min, no toll) | 2 stops 3min/0c
+fastest Ashby to Nowhere: no route | none
+cheapest Ashby to Nowhere: no route | none
+fastest Nowhere to Ashby: no route | none
+cheapest Nowhere to Ashby: no route | none
+fastest Cedar to Hythe: Cedar -> Elm -> Fenn -> Hythe (49 min, toll 1.50) | 4 stops 49min/150c
+cheapest Cedar to Hythe: Cedar -> Dover -> Elm -> Fenn -> Hythe (1 h 18 min, no toll) | 5 stops 78min/0c
+fastest Birch to Gale: Birch -> Ashby -> Gale (27 min, toll 13.00) | 3 stops 27min/1300c
+cheapest Birch to Gale: Birch -> Cedar -> Dover -> Ashby -> Gale (1 h 33 min, toll 10.00) | 5 stops 93min/1000c
+== drive cost
+Ashby>Birch>Cedar>Elm: 60min/450c
+Ashby>Gale>Cedar: 15min/2250c
+Elm>Cedar: none
+Ashby: 0min/0c
+(empty): 0min/0c
+Ashby>Cedar: none
+Hythe>Ashby>Gale>Ashby>Birch>Dover: 155min/2325c
+== itineraries and detours
+fastest Ashby,Dover,Elm: Ashby -> Gale -> Cedar -> Dover -> Cedar -> Elm (52 min, toll 24.00)
+cheapest Ashby,Dover,Elm: Ashby -> Dover -> Elm (1 h 23 min, no toll)
+fastest Ashby,Cedar,Ashby: Ashby -> Gale -> Cedar -> Gale -> Ashby (30 min, toll 45.00)
+cheapest Ashby,Cedar,Ashby: Ashby -> Dover -> Cedar -> Dover -> Ashby (2 h 2 min, no toll)
+fastest Birch,Fenn,Birch: Birch -> Cedar -> Elm -> Fenn -> Hythe -> Ashby -> Birch (3 h 4 min, toll 4.70)
+cheapest Birch,Fenn,Birch: Birch -> Cedar -> Dover -> Elm -> Fenn -> Hythe -> Ashby -> Dover -> Cedar -> Birch (4 h 39 min, toll 0.20)
+fastest Ashby: Ashby (0 min, no toll)
+cheapest Ashby: Ashby (0 min, no toll)
+fastest Ashby,Isle: no route
+cheapest Ashby,Isle: no route
+fastest Gale,Elm,Hythe,Dover: Gale -> Cedar -> Elm -> Fenn -> Hythe -> Ashby -> Gale -> Cedar -> Dover (2 h 53 min, toll 36.70)
+cheapest Gale,Elm,Hythe,Dover: Gale -> Ashby -> Dover -> Elm -> Fenn -> Hythe -> Ashby -> Dover (4 h 24 min, toll 10.20)
+fastest Dover,Dover,Cedar: Dover -> Cedar (11 min, no toll)
+cheapest Dover,Dover,Cedar: Dover -> Cedar (11 min, no toll)
+empty itinerary: no route
+detour Ashby via Dover to Cedar: fastest 22min/0c, cheapest 0min/0c
+detour Ashby via Gale to Cedar: fastest 0min/0c, cheapest 14min/2000c
+detour Ashby via Birch to Elm: fastest 30min/-1950c, cheapest 72min/0c
+detour Ashby via Isle to Cedar: fastest none, cheapest none
+detour Cedar via Fenn to Ashby: fastest 124min/-2080c, cheapest 107min/20c
+detour Birch via Birch to Cedar: fastest 0min/0c, cheapest 0min/0c
+== reach and nearest
+within 15 min of Ashby: Ashby 0, Cedar 15, Gale 7
+within 45 min of Ashby: Ashby 0, Birch 20, Cedar 15, Dover 26, Elm 30, Gale 7
+within 14 min of Ashby: Ashby 0, Gale 7
+within 34 min of Elm: Elm 0, Fenn 30, Hythe 34
+within 16 h 40 min of Isle: Isle 0, Jarrow 3
+within 1 h 37 min of Hythe: Ashby 90, Elm 34, Fenn 4, Gale 97, Hythe 0
+within 1 h 38 min of Hythe: Ashby 90, Elm 34, Fenn 4, Gale 97, Hythe 0
+reach pairs: Ashby=15 Birch=25 Cedar=0 Dover=11 Elm=15 Gale=8
+Cedar Dover none none Gale Ashby
+== road works
+slow Ashby>Birch: true; no such road: false
+Ashby>Birch 50min/300c, Birch>Ashby 20min/300c
+Gale>Cedar 11min/1250c, Cedar>Gale 4min/1250c
+Ashby to Cedar: Ashby -> Gale -> Cedar (18 min, toll 22.50) | Ashby to Cedar: Ashby -> Dover -> Cedar (1 h 1 min, no toll)
+Cedar to Ashby: Cedar -> Gale -> Ashby (11 min, toll 22.50) | Cedar to Ashby: Cedar -> Dover -> Ashby (1 h 1 min, no toll)
+Birch to Ashby: Birch -> Ashby (20 min, toll 3.00) | Birch to Ashby: Birch -> Cedar -> Dover -> Ashby (1 h 26 min, no toll)
+Ashby to Birch: Ashby -> Gale -> Cedar -> Birch (43 min, toll 22.50) | Ashby to Birch: Ashby -> Dover -> Cedar -> Birch (1 h 26 min, no toll)
+close: true false false
+Birch to Cedar: Birch -> Dover -> Cedar (42 min, toll 0.05) | Cedar to Birch: Cedar -> Birch (25 min, no toll)
+10 places, 22 roads, 8 h 40 min of road, longest Hythe -> Ashby (1 h 30 min)
+original untouched: 20min/300c 8min/1250c
+== built by hand
+15min/40c 10min/40c shared 10min/40c
+P to R: P -> Q -> R (20 min, toll 0.40)
+no route | 59 min | 1 h 0 min | 2 h 5 min
+A to B: A -> B (1 min, toll 0.05) | A to C: A -> B -> C (2 min, toll 1.00) | A to D: A -> B -> C -> D (3 min, toll 11.00) | A to E: A -> B -> C -> D -> E (4 min, toll 11.00) | D to E: D -> E (1 min, no toll)
+== invalid
+1: refused
+2: refused
+3: refused
+4: refused
+5: refused
+6: refused
+7: refused
+8: refused
+9: refused
+10: refused
+11: refused
+12: refused
+13: refused
+toll 0 accepted: 5min/0c

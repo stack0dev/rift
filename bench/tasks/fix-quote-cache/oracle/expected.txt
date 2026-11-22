@@ -1,0 +1,36 @@
+== prices equal the uncached price
+wrong prices: 0
+size=45 hits=45 misses=45 computations=45
+distinct requests: 45
+== least recently used
+[A>B 100g standard | B>C 100g standard | C>D 100g standard] size=3 hits=0 misses=3 evictions=0 computations=3
+[B>C 100g standard | C>D 100g standard | A>B 100g standard] size=3 hits=1 misses=3 evictions=0 computations=3
+[C>D 100g standard | A>B 100g standard | D>E 100g standard] size=3 hits=1 misses=4 evictions=1 computations=4
+has a=true b=false c=true d=true
+[C>D 100g standard | A>B 100g standard | E>F 100g standard] size=3 hits=3 misses=5 evictions=2 computations=5
+[A>B 100g standard | E>F 100g standard | D>E 100g standard] size=3 hits=3 misses=6 evictions=3 computations=6
+[D>E 100g standard | B>C 100g standard | A>B 100g standard] size=3 hits=4 misses=8 evictions=5 computations=8
+== refresh
+refresh a: true
+[B>C 100g standard | C>D 100g standard | A>B 100g standard] size=3 hits=0 misses=3 evictions=0 computations=4
+[C>D 100g standard | A>B 100g standard | B>C 100g standard] size=3 hits=0 misses=3 evictions=0 computations=5
+[A>B 100g standard | B>C 100g standard | D>E 100g standard] size=3 hits=0 misses=3 evictions=1 computations=6
+[B>C 100g standard | D>E 100g standard | A>B 100g standard] size=3 hits=1 misses=3 evictions=1 computations=6
+[D>E 100g standard | A>B 100g standard | E>F 100g standard] size=3 hits=1 misses=3 evictions=2 computations=9
+== capacity 1
+[A>B 100g standard] size=1 hits=2 misses=3 evictions=2 computations=5
+== has does not change the order
+[B>C 100g standard | C>D 100g standard] size=2 hits=0 misses=3 evictions=1 computations=3
+== returned entries are copies
+[M>N 300g standard] size=1 hits=0 misses=1 evictions=0 computations=1
+has original: true
+== invalid
+1: refused
+2: refused
+3: refused
+4: refused
+5: refused
+6: refused
+7: refused
+8: refused
+9: refused

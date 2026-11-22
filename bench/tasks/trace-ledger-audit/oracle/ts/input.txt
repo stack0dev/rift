@@ -1,0 +1,4201 @@
+open acct01
+open acct02
+open acct03
+open acct04
+open acct05
+open acct06
+open acct07
+open acct08
+deposit acct01 3800
+deposit acct02 3800
+deposit acct03 5800
+deposit acct04 5600
+deposit acct05 6900
+deposit acct06 3300
+deposit acct07 5700
+deposit acct08 3300
+hold H0001 acct01 1779
+balance acct05
+transfer T0002 acct05 acct04 5097
+balance acct19
+deposit acct03 400
+hold H0003 acct07 3355
+deposit acct05 75
+reverse T0002
+transfer T0004 acct04 acct07 3286
+hold H0005 acct06 317
+hold H0006 acct05 5458
+audit
+transfer T0007 acct07 acct01 4150
+audit
+transfer T0008 acct02 acct07 1585
+transfer T0009 acct08 acct04 2590
+hold H0010 acct05 804
+balance acct07
+deposit acct05 2050
+transfer T0011 acct05 acct07 2792
+release H0010
+transfer T0012 acct03 acct08 5901
+transfer T0013 acct03 acct04 178
+withdraw acct01 5297
+release H0001
+transfer T0014 acct08 acct06 4327
+hold H0015 acct02 1248
+transfer T0016 acct01 acct07 301
+deposit acct07 550
+balance acct01
+withdraw acct07 1691
+deposit acct03 2900
+close acct07
+deposit acct04 300
+audit
+deposit acct07 2800
+transfer T0017 acct04 acct07 2740
+hold H0018 acct01 2353
+audit
+deposit acct08 2000
+transfer T0019 acct03 acct05 3089
+hold H0020 acct02 669
+transfer T0021 acct05 acct01 3035
+transfer T0022 acct01 acct03 1510
+withdraw acct03 3721
+reverse T0022
+balance acct03
+withdraw acct04 2224
+transfer T0023 acct06 acct03 7494
+deposit acct02 550
+deposit acct06 2650
+transfer T0024 acct02 acct05 587
+audit
+withdraw acct02 256
+release H0020
+withdraw acct08 4691
+withdraw acct02 335
+capture H0015
+hold H0025 acct07 2454
+withdraw acct03 649
+open acct18
+audit
+transfer T0026 acct06 acct05 3084
+audit
+withdraw acct05 1256
+withdraw acct03 29
+capture H0025
+reverse T0013
+reverse T0021
+deposit acct06 2100
+hold H0027 acct02 239
+transfer T0028 acct08 acct18 255
+withdraw acct01 828
+capture H0005
+capture H0027
+deposit acct01 2500
+hold H0029 acct08 1140
+withdraw acct05 2103
+hold H0030 acct18 193
+close acct08
+release H0030
+reverse T0002
+withdraw acct03 237
+transfer T0031 acct05 acct04 2735
+withdraw acct18 255
+close acct18
+transfer T0032 acct04 acct07 3206
+transfer T0033 acct07 acct05 1788
+capture H0006
+release H0029
+transfer T0034 acct03 acct04 4
+withdraw acct08 3897
+withdraw acct06 8976
+close acct06
+withdraw acct02 17
+capture H0003
+deposit acct03 1691
+reverse T0022
+transfer T0035 acct01 acct04 4241
+hold H0036 acct07 2978
+withdraw acct01 1500
+transfer T0037 acct05 acct01 3138
+withdraw acct04 2656
+reverse T0034
+withdraw acct01 2524
+close acct01
+transfer T0038 acct07 acct04 547
+deposit acct04 500
+withdraw acct04 753
+withdraw acct08 601
+withdraw acct08 91
+hold H0039 acct07 318
+withdraw acct05 3063
+transfer T0040 acct05 acct04 1404
+transfer T0041 acct07 acct08 198
+reverse T0014
+hold H0042 acct02 83
+release H0036
+balance acct02
+open acct21
+deposit acct05 600
+deposit acct05 275
+hold H0043 acct04 1281
+deposit acct04 1250
+balance acct05
+balance acct05
+balance acct21
+withdraw acct21 1
+withdraw acct03 141
+reverse T0016
+balance acct05
+reverse T0040
+withdraw acct03 44
+hold H0044 acct08 188
+transfer T0045 acct08 acct02 3
+release H0039
+withdraw acct21 1
+balance acct21
+deposit acct21 700
+withdraw acct08 14
+balance acct05
+deposit acct03 800
+open acct24
+deposit acct08 1250
+withdraw acct03 410
+capture H0044
+withdraw acct24 1
+reverse T0004
+deposit acct05 925
+deposit acct24 2200
+withdraw acct08 410
+reverse T0040
+withdraw acct08 1174
+transfer T0046 acct07 acct08 28
+balance acct02
+deposit acct05 575
+deposit acct07 1100
+hold H0047 acct24 2082
+withdraw acct02 2
+withdraw acct03 32
+deposit acct24 1250
+hold H0048 acct24 1064
+withdraw acct05 4968
+withdraw acct08 902
+close acct08
+transfer T0049 acct05 acct24 35
+deposit acct05 875
+withdraw acct21 440
+deposit acct04 2700
+deposit acct04 550
+reverse T0049
+transfer T0050 acct24 acct07 41
+transfer T0051 acct04 acct05 1803
+transfer T0052 acct05 acct21 1263
+hold H0053 acct03 207
+release H0042
+deposit acct07 675
+withdraw acct03 149
+deposit acct05 1350
+capture H0047
+capture H0048
+transfer T0054 acct03 acct05 15
+capture H0043
+capture H0053
+withdraw acct02 39
+close acct05
+open acct16
+withdraw acct03 244
+withdraw acct05 3119
+close acct05
+release H0048
+transfer T0055 acct04 acct02 4522
+withdraw acct24 159
+open acct16
+capture H0010
+withdraw acct02 653
+hold H0056 acct07 183
+withdraw acct04 163
+balance acct02
+transfer T0057 acct21 acct16 213
+withdraw acct24 72
+deposit acct16 2400
+reverse T0007
+balance acct04
+audit
+hold H0058 acct03 20
+withdraw acct21 1807
+withdraw acct16 2343
+transfer T1 acct01
+withdraw acct04 31
+hold H0059 acct03 11
+balance acct21
+reverse T0051
+withdraw acct24 32
+close acct24
+deposit acct21 2550
+deposit acct01 12.50
+transfer T0060 acct16 acct21 221
+reverse T9999
+withdraw acct21 2334
+transfer T0061 acct02 acct07 1511
+deposit acct07 2600
+deposit acct02 800
+capture H0058
+transfer T0062 acct02 acct04 672
+transfer T0001 acct07 acct04 5
+withdraw acct03 13
+deposit acct03 50
+withdraw acct02 1531
+hold H0063 acct04 203
+balance acct04
+reverse T0034
+transfer T0064 acct03 acct02 23
+transfer T0065 acct21 acct07 355
+close acct04
+balance acct16
+hold H0066 acct21 96
+transfer T0067 acct21 acct07 1293
+reverse T0034
+transfer T0068 acct16 acct03 5
+transfer T0069 acct02 acct16 86
+withdraw acct02 706
+balance acct04
+hold H0070 acct03 41
+hold H0071 acct02 95
+deposit acct04 2700
+transfer T0001 acct21 acct03 5
+deposit acct03 2500
+capture H0070
+transfer T0072 acct16 acct07 13
+withdraw acct07 4107
+transfer T0073 acct16 acct07 12
+hold H0074 acct16 18
+deposit acct07 2250
+transfer T0075 acct04 acct02 1099
+capture H0063
+transfer T0076 acct02 acct05 1048
+deposit acct02 1600
+audit
+withdraw acct21 3
+transfer T0077 acct16 acct21 48
+deposit acct03 1550
+withdraw acct21 321
+deposit acct01 12.50
+deposit acct03 550
+deposit acct16 1350
+hold H0078 acct07 5398
+deposit acct03 850
+withdraw acct21 17
+close acct02
+close acct03
+transfer T0079 acct07 acct16 35
+release H0074
+hold H0080 acct04 1104
+balance acct03
+close acct16
+deposit acct07 1650
+capture H0066
+audit
+close acct02
+deposit acct04 2950
+deposit acct02 300
+release H0056
+capture H0059
+withdraw acct21 1
+open acct10
+transfer T0081 acct03 acct07 4020
+transfer T0082 acct03 acct02 23
+transfer T0083 acct10 acct07 1
+transfer T0084 acct07 acct03 6147
+reverse T0068
+transfer T0085 acct16 acct07 1222
+balance acct07
+hold H0086 acct10 1
+withdraw acct02 107
+withdraw acct07 3638
+deposit acct10 1350
+withdraw acct03 355
+open acct23
+transfer T0087 acct23 acct21 1
+withdraw acct10 1310
+deposit acct16 1850
+withdraw acct16 2173
+hold H0088 acct03 143
+hold H0089 acct07 607
+deposit acct02 450
+balance acct06
+transfer T0090 acct02 acct16 1609
+withdraw acct16 2827
+reverse T0090
+capture H0088
+capture H0071
+transfer T0091 acct21 acct03 24
+reverse T0008
+withdraw acct10 129
+balance acct10
+open acct05
+release H0078
+deposit acct23 550
+transfer T0092 acct16 acct23 111
+withdraw acct05 371
+hold H0093 acct23 333
+transfer T0094 acct10 acct04 28
+withdraw acct16 349
+deposit acct16 1280
+reverse T0090
+withdraw acct05 72
+open acct22
+deposit acct22 1600
+deposit acct21 300
+deposit acct04 600
+reverse T0050
+transfer T0095 acct03 acct10 505
+deposit acct10 1550
+deposit acct16 1000
+deposit acct16 2650
+withdraw acct02 1095
+withdraw acct05 1
+withdraw acct04 4961
+open acct08
+transfer T0096 acct08 acct16 1
+hold H0097 acct10 1499
+deposit acct10 600
+withdraw acct22 255
+withdraw acct08 1
+deposit acct07 150
+open acct10
+deposit acct02 1000
+audit
+deposit acct23 2050
+deposit acct10 3000
+transfer T0098 acct23 acct21 2052
+deposit acct03 2400
+transfer T0099 acct23 acct10 394
+release H0097
+deposit acct07 1000
+audit
+reverse T0045
+transfer T0100 acct23 acct10 224
+transfer T0101 acct22 acct08 247
+reverse T0034
+withdraw acct04 2299
+deposit acct05 2200
+transfer T0102 acct05 acct23 2452
+transfer T0103 acct07 acct05 1016
+audit
+close acct23
+release H0080
+transfer T0104 acct05 acct03 918
+transfer T0105 acct21 acct02 2042
+capture H0089
+balance acct05
+close acct21
+reverse T0091
+withdraw acct04 3037
+transfer T0106 acct22 acct05 534
+deposit acct03 375
+transfer T0107 acct07 acct04 1933
+deposit acct21 1800
+withdraw acct03 585
+transfer T0108 acct21 acct22 1025
+balance acct22
+audit
+hold H0109 acct08 16
+deposit acct10 2950
+withdraw acct23 102
+transfer T0001 acct16 acct21 5
+balance acct23
+open acct08
+withdraw acct05 3170
+withdraw acct23 1
+capture H0109
+deposit acct10 850
+deposit acct22 200
+release H0093
+hold H0110 acct03 61
+balance acct03
+deposit acct08 1150
+transfer T0111 acct02 acct22 2553
+reverse T0008
+deposit acct16 75
+pay acct01 5
+deposit acct07 1900
+capture H0110
+release H0010
+withdraw acct21 61
+transfer T0112 acct22 acct05 3839
+transfer T0113 acct07 acct21 1369
+transfer T0114 acct23 acct10 96
+withdraw acct22 503
+close acct22
+balance acct16
+hold H0115 acct21 671
+withdraw acct23 237
+close acct23
+deposit acct07 650
+transfer T0116 acct07 acct03 3019
+transfer T0117 acct10 acct16 406
+withdraw acct16 3590
+deposit acct05 1250
+balance acct03
+open acct11
+balance acct08
+capture H0115
+capture H0010
+deposit acct07 3000
+transfer T0118 acct08 acct16 1142
+deposit acct01 12.50
+deposit acct04 2000
+hold H0119 acct11 1
+deposit acct05 2600
+open acct13
+balance acct07
+release H0059
+deposit acct02 500
+transfer T0120 acct11 acct21 1
+deposit acct21 250
+deposit acct11 250
+hold H0121 acct16 602
+balance acct10
+deposit acct11 1800
+balance acct02
+deposit acct08 1850
+withdraw acct16 1330
+transfer T0122 acct21 acct10 870
+hold H0123 acct02 1053
+capture H0121
+transfer T0124 acct21 acct10 1078
+deposit acct02 1550
+hold H0125 acct04 423
+hold H0126 acct11 1367
+withdraw acct07 4328
+withdraw acct02 3236
+transfer T0127 acct05 acct11 1883
+withdraw acct07 117
+transfer T0128 acct11 acct04 1845
+withdraw acct21 23
+deposit acct10 200
+close acct07
+hold H0129 acct11 415
+deposit acct11 2800
+capture H0129
+transfer T0130 acct21 acct05 8
+hold H0131 acct16 1150
+open acct11
+deposit acct11 2000
+deposit acct10 1050
+transfer T0132 acct08 acct10 1328
+hold H0133 acct11 2214
+withdraw acct03 2778
+withdraw acct07 1903
+withdraw acct21 23
+close acct21
+hold H0134 acct05 4487
+transfer T0135 acct08 acct02 668
+hold H0136 acct02 932
+withdraw acct16 1149
+close acct16
+withdraw acct07 1695
+close acct07
+transfer T0137 acct11 acct03 562
+deposit acct08 900
+balance acct05
+transfer T0138 acct02 acct08 1841
+hold H0139 acct11 936
+deposit acct02 2200
+transfer T0140 acct13 acct03 1
+reverse T0008
+deposit acct10 2950
+open acct04
+withdraw acct10 3426
+hold H0141 acct10 13262
+open acct08
+withdraw acct03 1596
+release H0133
+deposit acct13 250
+balance acct02
+deposit acct05 800
+hold H0142 acct02 1473
+withdraw acct04 3887
+deposit acct02 2150
+balance acct13
+withdraw acct02 0
+deposit acct13 2700
+capture H0141
+withdraw acct02 929
+release H0030
+transfer T0143 acct10 acct08 429
+deposit acct03 550
+open acct19
+deposit acct04 875
+withdraw acct10 126
+withdraw acct02 1187
+withdraw acct03 1713
+hold H0144 acct19 2
+deposit acct19 100
+transfer T0145 acct08 acct02 2789
+deposit acct04 2000
+capture H0139
+transfer T0146 acct03 acct05 1289
+withdraw acct19 9
+hold H0147 acct11 3609
+transfer T0148 acct11 acct13 1618
+transfer T0149 acct05 acct19 150
+transfer T0150 acct13 acct19 1518
+withdraw acct19 464
+reverse T0150
+capture H0123
+transfer T0151 acct10 acct11 41
+deposit acct11 2750
+deposit acct10 550
+withdraw acct04 145
+withdraw acct05 1887
+transfer T0152 acct04 acct14 2841
+withdraw acct11 3083
+transfer T0153 acct02 acct08 3953
+transfer T0154 acct04 acct19 1263
+transfer T0155 acct05 acct19 50
+release H0136
+deposit acct05 600
+transfer T0156 acct10 acct05 538
+release H0126
+balance acct02
+hold H0157 acct11 2917
+hold H0158 acct04 3017
+transfer T0159 acct02 acct13 3469
+hold H0160 acct04 167
+withdraw acct10 11
+transfer T0161 acct19 acct02 1952
+withdraw acct02 854
+deposit acct03 1950
+audit
+capture H0157
+withdraw acct02 2229
+reverse T0022
+deposit acct02 700
+withdraw acct08 30
+withdraw acct10 1
+hold H0162 acct08 15
+transfer T0163 acct19 acct08 154
+hold H0164 acct11 131
+hold H0165 acct03 422
+transfer T0166 acct08 acct13 39
+withdraw acct03 1472
+balance acct08
+close acct04
+withdraw acct19 184
+transfer T0167 acct05 acct11 2578
+close acct08
+capture H0165
+capture H0160
+deposit acct19 1490
+reverse T0150
+capture H0139
+deposit acct10 2550
+capture H0162
+transfer T0168 acct13 acct11 8128
+transfer T0169 acct05 acct10 583
+deposit acct03 1900
+deposit acct08 400
+deposit acct10 1350
+deposit acct13 2600
+deposit acct11 350
+hold H0170 acct08 33
+transfer T0171 acct04 acct19 44
+deposit acct04 650
+transfer T0172 acct04 acct19 908
+balance acct19
+balance acct13
+deposit acct19 2700
+deposit acct11 2450
+deposit acct10 1900
+deposit acct02 100
+deposit acct11 1000
+withdraw acct03 437
+reverse T0061
+deposit acct03 3000
+reverse T0117
+deposit acct05 1100
+deposit acct19 2600
+withdraw acct04 677
+reverse T9999
+deposit acct03 850
+transfer T0173 acct11 acct04 6001
+withdraw acct02 157
+withdraw acct08 907
+withdraw acct10 5982
+release H0164
+transfer T0174 acct13 acct02 8922
+release H0170
+reverse T0101
+deposit acct13 750
+withdraw acct02 566
+transfer T0175 acct13 acct03 821
+transfer T0176 acct10 acct23 206
+audit
+deposit acct19 100
+open acct12
+transfer T0177 acct04 acct13 3064
+transfer T0178 acct19 acct05 4490
+withdraw acct12 1
+close acct10
+withdraw acct12 1
+deposit acct02 2750
+reverse T0040
+audit
+reverse T0135
+withdraw acct04 1616
+audit
+release H0158
+balance acct12
+transfer T0179 acct04 acct11 1567
+deposit acct11 2750
+reverse T0098
+transfer T0180 acct11 acct12 1904
+transfer T0181 acct08 acct12 258
+withdraw acct12 1091
+transfer T0182 acct13 acct11 516
+transfer T0183 acct12 acct05 866
+withdraw acct19 770
+balance acct11
+open acct05
+open acct13
+deposit acct05 400
+open acct23
+deposit acct10 2950
+deposit acct01 12.50
+transfer T0184 acct12 acct08 75
+transfer T0185 acct12 acct23 125
+balance acct05
+deposit acct23 600
+open acct18
+withdraw acct19 329
+balance acct13
+withdraw acct23 755
+release H0125
+transfer T0186 acct19 acct10 4
+transfer T0187 acct18 acct11 1
+hold H0188 acct02 8936
+withdraw acct13 3292
+transfer T0189 acct02 acct11 37
+release H0188
+release H0142
+transfer T0190 acct23 acct02 8
+balance acct18
+deposit acct08 1400
+hold H0191 acct13 73
+release H0191
+transfer T0192 acct04 acct11 711
+deposit acct13 250
+hold H0193 acct19 19
+release H0134
+transfer T0194 acct23 acct19 81
+reverse T0034
+transfer T0195 acct23 acct05 323
+transfer T0196 acct02 acct11 12128
+withdraw acct02 0
+capture H0193
+transfer T0197 acct04 acct23 1424
+deposit acct03 800
+transfer T0198 acct08 acct12 968
+deposit acct11 300
+deposit acct18 1150
+withdraw acct10 1920
+hold H0199 acct13 674
+deposit acct13 925
+withdraw acct13 28
+withdraw acct03 7516
+deposit acct19 2550
+transfer T0200 acct03 acct04 1848
+withdraw acct18 111
+balance acct11
+withdraw acct05 9030
+deposit acct05 2100
+reverse T0196
+withdraw acct08 384
+transfer T0201 acct18 acct11 57
+deposit acct12 3000
+release H0199
+open acct17
+transfer T0202 acct17 acct11 1
+deposit acct04 1300
+open acct21
+deposit acct12 50
+balance acct18
+deposit acct17 1650
+transfer T0203 acct05 acct12 3894
+transfer T0204 acct18 acct17 168
+withdraw acct13 1674
+withdraw acct18 671
+capture H0010
+deposit acct10 1400
+hold H0205 acct23 86
+transfer T0206 acct02 acct03 9289
+deposit acct02 1650
+hold H0207 acct05 1414
+hold H0208 acct23 762
+deposit acct02 1200
+hold H0209 acct18 89
+hold H0210 acct02 2463
+transfer T0211 acct10 acct04 3065
+deposit acct10 650
+transfer T0212 acct18 acct10 28
+open acct10
+deposit acct03 2100
+deposit acct03 2350
+deposit acct10 2550
+transfer T0213 acct21 acct03 1
+open acct01
+open acct23
+deposit acct08 250
+deposit acct03 2650
+transfer T0214 acct21 acct17 1
+reverse T0085
+balance acct10
+open acct19
+deposit acct03 750
+withdraw acct23 217
+audit
+deposit acct23 2450
+hold H0215 acct05 1386
+transfer T0216 acct21 acct02 203
+open acct10
+open acct12
+reverse T0040
+balance acct19
+capture H0207
+withdraw acct11 1830
+withdraw acct17 921
+transfer T0217 acct02 acct18 3222
+deposit acct13 1950
+withdraw acct10 2718
+hold H0218 acct21 1
+withdraw acct12 5620
+transfer T0219 acct11 acct19 1206
+release H9999
+balance acct17
+deposit acct17 950
+open acct12
+withdraw acct03 5798
+audit
+deposit acct23 2000
+hold H0220 acct17 1359
+withdraw acct21 1
+transfer T0221 acct13 acct02 543
+open acct11
+transfer T1 acct01
+withdraw acct18 721
+deposit acct21 2200
+release H0208
+transfer T0222 acct13 acct01 109
+withdraw acct11 1676
+withdraw acct05 74
+transfer T0223 acct12 acct02 643
+audit
+transfer T0224 acct08 acct04 863
+balance acct23
+balance acct05
+deposit acct21 800
+release H0205
+deposit acct23 2500
+deposit acct02 2650
+deposit acct18 1000
+withdraw acct03 3109
+reverse T0151
+withdraw acct13 653
+transfer T0225 acct04 acct01 3248
+withdraw acct19 1334
+reverse T0073
+release H0209
+withdraw acct23 8929
+transfer T0226 acct10 acct23 798
+withdraw acct01 2475
+capture H0215
+withdraw acct08 397
+balance acct08
+transfer T0227 acct05 acct19 12
+withdraw acct23 2836
+withdraw acct21 3000
+close acct21
+reverse T0223
+withdraw acct13 944
+open acct11
+deposit acct12 2700
+reverse T0122
+deposit acct05 1650
+withdraw acct18 2104
+transfer T0228 acct04 acct11 818
+deposit acct01 925
+open acct04
+release H0210
+deposit acct13 1400
+withdraw acct10 383
+withdraw acct19 131
+hold H0229 acct19 1739
+deposit acct23 1350
+withdraw acct12 1410
+open acct05
+withdraw acct03 3720
+deposit acct01 1250
+transfer T0230 acct02 acct01 1437
+deposit acct01 1950
+hold H0231 acct03 6681
+withdraw acct02 3212
+transfer T0232 acct11 acct02 30
+transfer T0233 acct05 acct10 1303
+balance acct23
+withdraw acct02 617
+open acct03
+transfer T0234 acct13 acct01 454
+deposit acct17 2650
+deposit acct01 2350
+deposit acct03 1450
+balance acct13
+transfer T0235 acct03 acct17 3365
+hold H0236 acct02 709
+hold H0237 acct05 330
+transfer T0238 acct19 acct03 449
+withdraw acct19 195
+audit
+withdraw acct05 27
+deposit acct01 200
+close acct02
+open acct13
+deposit acct17 2800
+release H0229
+withdraw acct02 114
+transfer T0239 acct05 acct18 70
+deposit acct08 675
+withdraw acct03 948
+balance acct12
+release H9999
+hold H0240 acct13 15
+withdraw acct18 1706
+hold H0241 acct12 2207
+transfer T0242 acct04 acct19 1337
+capture H0220
+hold H0243 acct18 1583
+hold H0244 acct13 716
+withdraw acct11 24
+capture H0231
+deposit acct17 550
+deposit acct13 1050
+balance acct18
+release H0244
+withdraw acct18 1582
+close acct18
+balance acct17
+deposit acct17 175
+deposit acct10 650
+withdraw acct04 717
+deposit acct23 2200
+withdraw acct11 2246
+close acct11
+deposit acct08 1950
+hold H0245 acct05 12
+withdraw acct19 2057
+transfer T0246 acct13 acct04 638
+release H0240
+release H0236
+deposit acct03 1850
+capture H0245
+reverse T0234
+transfer T0247 acct04 acct02 333
+transfer T0248 acct13 acct14 2010
+transfer T0249 acct10 acct19 3503
+reverse T0190
+transfer T0250 acct05 acct03 68
+deposit acct12 2600
+balance acct12
+hold H0251 acct23 5741
+withdraw acct02 1092
+reverse T0137
+withdraw acct05 1
+deposit acct02 100
+deposit acct10 1500
+release H0237
+balance acct13
+balance acct13
+deposit acct08 650
+release H0241
+release H0251
+deposit acct12 1850
+reverse T0069
+hold H0252 acct13 660
+transfer T0253 acct23 acct05 1614
+hold H0254 acct05 417
+reverse T0090
+transfer T0255 acct23 acct01 6044
+balance acct17
+deposit acct05 1250
+hold H0256 acct13 1118
+balance acct01
+reverse T0192
+transfer T0257 acct17 acct12 9125
+capture H0254
+reverse T0094
+transfer T0258 acct13 acct03 64
+transfer T0259 acct19 acct23 2196
+release H0252
+withdraw acct23 395
+open acct01
+reverse T0022
+balance acct23
+withdraw acct19 2417
+hold H0260 acct03 2462
+release H0256
+reverse T0073
+hold H0261 acct04 470
+pay acct01 5
+transfer T0262 acct23 acct02 4359
+deposit acct02 2050
+deposit acct04 550
+withdraw acct04 604
+deposit acct02 300
+balance acct19
+audit
+transfer T0263 acct01 acct02 1213
+withdraw acct02 3981
+reverse T0263
+hold H0264 acct08 2087
+open acct23
+close acct08
+release H0264
+transfer T0265 acct02 acct03 606
+audit
+withdraw acct19 168
+deposit acct19 950
+hold H0266 acct03 227
+transfer T0267 acct13 acct04 3
+deposit acct19 700
+transfer T0268 acct02 acct10 93
+deposit acct04 2000
+transfer T0269 acct17 acct12 8
+balance acct10
+capture H0260
+deposit acct03 1900
+capture H0266
+deposit acct23 450
+transfer T0270 acct02 acct13 14
+deposit acct17 1800
+transfer T0271 acct23 acct02 646
+withdraw acct04 338
+balance acct04
+deposit acct17 425
+balance acct05
+balance acct12
+withdraw acct19 743
+deposit acct02 1100
+release H0261
+transfer T0272 acct13 acct03 1230
+deposit acct10 1650
+deposit acct12 2500
+release H0010
+hold H0273 acct12 11741
+transfer T0274 acct23 acct12 3751
+withdraw acct02 1001
+deposit acct23 1900
+transfer T0275 acct10 acct05 1799
+withdraw acct01 10863
+hold H0276 acct23 2087
+balance acct02
+hold H0277 acct13 643
+transfer T0278 acct17 acct23 2702
+open acct16
+deposit acct19 1700
+transfer T0279 acct05 acct19 1181
+release H0273
+capture H0256
+deposit acct02 1200
+deposit acct19 175
+withdraw acct05 209
+transfer T0280 acct19 acct20 4737
+deposit acct17 300
+reverse T0268
+reverse T0263
+release H0188
+hold H0281 acct23 3833
+reverse T0114
+deposit acct03 2550
+release H0281
+release H0126
+hold H0282 acct05 2709
+open acct23
+capture H0282
+balance acct02
+hold H0283 acct13 212
+transfer T0284 acct04 acct05 1426
+transfer T0285 acct10 acct23 1150
+deposit acct17 1500
+withdraw acct04 124
+withdraw acct19 4809
+withdraw acct12 548
+close acct02
+reverse T0077
+withdraw acct08 2882
+deposit acct04 1450
+open acct12
+deposit acct12 1200
+withdraw acct19 3060
+withdraw acct03 5218
+audit
+hold H0286 acct02 159
+transfer T0287 acct16 acct01 162
+deposit acct16 1250
+withdraw acct08 4
+deposit acct05 2000
+hold H0288 acct23 5918
+transfer T0289 acct03 acct05 5
+transfer T0290 acct13 acct01 366
+withdraw acct19 1487
+close acct19
+hold H0291 acct12 18578
+withdraw acct17 931
+hold H0292 acct23 14
+hold H0293 acct17 1082
+hold H0294 acct12 3349
+transfer T0295 acct13 acct16 17
+withdraw acct13 40
+transfer T0296 acct05 acct13 1105
+deposit acct03 400
+deposit acct05 2750
+deposit acct03 400
+release H0292
+hold H0297 acct01 3554
+capture H0294
+hold H0298 acct08 148
+open acct13
+transfer T0299 acct13 acct16 1046
+balance acct04
+transfer T0300 acct08 acct13 10
+balance acct10
+deposit acct03 2700
+deposit acct02 1550
+balance acct17
+balance acct02
+deposit acct10 100
+transfer T0301 acct17 acct12 6
+withdraw acct16 2313
+close acct16
+withdraw acct10 986
+close acct10
+capture H0288
+deposit acct12 1100
+withdraw acct23 19
+deposit acct23 2900
+deposit acct04 1650
+hold H0302 acct08 255
+transfer T0303 acct04 acct02 2538
+hold H0304 acct13 77
+deposit acct03 2000
+withdraw acct23 2050
+withdraw acct23 593
+deposit acct01 550
+withdraw acct03 4525
+withdraw acct13 51
+transfer T0305 acct05 acct04 1298
+deposit acct05 2200
+withdraw acct23 166
+balance acct03
+transfer T0306 acct12 acct08 2239
+withdraw acct13 15
+hold H0307 acct03 1270
+transfer T0308 acct13 acct12 3
+close acct01
+withdraw acct13 3
+hold H0309 acct03 687
+transfer T0310 acct02 acct05 2137
+transfer T0311 acct08 acct12 1891
+capture H0047
+hold H0312 acct02 215
+withdraw acct04 2534
+close acct04
+withdraw acct01 1003
+deposit acct12 1600
+transfer T0313 acct05 acct13 6985
+transfer T0314 acct13 acct23 7243
+transfer T0315 acct01 acct13 475
+deposit acct02 1400
+withdraw acct12 543
+deposit acct08 2150
+transfer T0316 acct03 acct05 29
+open acct22
+hold H0317 acct13 408
+reverse T0263
+withdraw acct03 16
+transfer T0318 acct02 acct23 41
+transfer T0319 acct17 acct02 56
+withdraw acct01 20
+reverse T0016
+transfer T0320 acct23 acct02 83
+transfer T0321 acct02 acct12 246
+capture H0291
+release H0312
+capture H0302
+transfer T0322 acct12 acct03 3769
+transfer T0323 acct13 acct23 1029
+deposit acct08 350
+balance acct23
+deposit acct03 2450
+hold H0324 acct13 3543
+release H0324
+transfer T0325 acct22 acct05 1
+withdraw acct12 290
+withdraw acct23 359
+withdraw acct22 1
+reverse T0177
+open acct13
+transfer T0326 acct12 acct08 22
+transfer T0327 acct23 acct02 203
+capture H0293
+transfer T0328 acct17 acct13 18
+reverse T0090
+withdraw acct22 1
+hold H0329 acct03 4057
+deposit acct12 2250
+transfer T0330 acct08 acct02 456
+release H0286
+transfer T0331 acct13 acct17 1332
+balance acct02
+transfer T0332 acct03 acct08 729
+deposit acct03 250
+balance acct13
+transfer T0333 acct22 acct08 1
+withdraw acct13 3138
+transfer T0334 acct02 acct05 4911
+reverse T0065
+balance acct17
+transfer T0335 acct12 acct05 2188
+reverse T0008
+transfer T0336 acct13 acct05 767
+withdraw acct22 1
+open acct17
+capture H0302
+hold H0337 acct17 551
+reverse T0009
+reverse T0052
+close acct01
+deposit acct01 750
+hold H0338 acct12 104
+transfer T0339 acct05 acct12 2512
+withdraw acct12 720
+transfer T0340 acct23 acct02 97
+balance acct17
+release H0298
+withdraw acct05 151
+withdraw acct05 1929
+close acct05
+balance acct03
+deposit acct17 400
+balance acct22
+balance acct23
+transfer T0341 acct08 acct22 1992
+deposit acct22 200
+transfer T0342 acct22 acct13 2138
+withdraw acct03 1593
+reverse T0148
+open acct09
+transfer T0343 acct03 acct13 15
+hold H0344 acct01 516
+transfer T0345 acct13 acct12 500
+hold H0346 acct22 4
+withdraw acct12 1798
+transfer T0347 acct01 acct12 138
+withdraw acct02 80
+capture H0338
+release H0344
+transfer T0348 acct12 acct01 670
+withdraw acct09 1
+withdraw acct23 353
+audit
+transfer T0349 acct22 acct03 5
+transfer T0350 acct09 acct08 1
+transfer T0351 acct09 acct17 1
+close acct13
+release H0346
+deposit acct01 750
+close acct13
+capture H0283
+withdraw acct23 441
+balance acct22
+deposit acct03 775
+open acct20
+open acct01
+balance acct22
+transfer T0352 acct12 acct01 1
+transfer T0353 acct20 acct13 1
+reverse T0085
+transfer T0354 acct01 acct13 1081
+transfer T0355 acct17 acct23 1241
+withdraw acct08 525
+deposit acct03 450
+deposit acct01 50
+withdraw acct01 61
+hold H0356 acct02 3434
+release H0317
+transfer T0357 acct13 acct08 130
+transfer T0358 acct01 acct08 484
+reverse T0137
+balance acct01
+withdraw acct13 3820
+close acct13
+deposit acct20 1200
+deposit acct01 2150
+deposit acct08 1400
+withdraw acct01 2675
+hold H0359 acct20 338
+release H0109
+transfer T0360 acct20 acct01 141
+deposit acct17 2350
+balance acct02
+hold H0361 acct08 2803
+deposit acct01 500
+transfer T0362 acct01 acct12 1893
+reverse T0182
+transfer T0363 acct17 acct23 533
+transfer T0364 acct12 acct17 912
+hold H0365 acct22 25
+capture H0307
+deposit acct01 50
+deposit acct23 1600
+balance acct08
+open acct17
+transfer T0366 acct23 acct03 2963
+withdraw acct17 2890
+balance acct09
+transfer T0367 acct20 acct01 793
+transfer T0368 acct01 acct09 969
+hold H0369 acct09 276
+withdraw acct08 2494
+deposit acct01 2400
+balance acct23
+balance acct09
+balance acct09
+transfer T0370 acct17 acct02 2276
+deposit acct03 1700
+deposit acct02 1900
+withdraw acct22 11
+withdraw acct22 12
+release H0297
+deposit acct22 1600
+withdraw acct17 195
+transfer T0371 acct23 acct20 75
+withdraw acct01 3475
+balance acct12
+release H0359
+transfer T0372 acct20 acct03 38
+transfer T0373 acct09 acct03 70
+audit
+transfer T0374 acct02 acct23 1410
+transfer T0375 acct08 acct23 55
+withdraw acct01 3154
+deposit acct23 2650
+balance acct02
+hold H0376 acct22 743
+deposit acct17 725
+withdraw acct12 193
+hold H0377 acct09 235
+open acct20
+transfer T0378 acct17 acct22 289
+reverse T0228
+balance acct20
+transfer T0379 acct01 acct17 2257
+balance acct20
+withdraw acct20 1096
+close acct20
+balance acct03
+hold H0380 acct22 227
+withdraw acct08 11
+withdraw acct23 2827
+deposit acct22 650
+release H0337
+transfer T0381 acct03 acct17 6316
+balance acct17
+deposit acct02 2450
+withdraw acct02 6538
+withdraw acct02 1266
+deposit acct01 1200
+withdraw acct03 6450
+deposit acct08 2450
+hold H0382 acct23 889
+withdraw acct01 41
+deposit acct03 325
+deposit acct03 1750
+hold H0383 acct22 665
+open acct03
+transfer T0384 acct01 acct22 1119
+balance acct23
+transfer T0385 acct12 acct09 711
+transfer T0386 acct01 acct23 466
+release H0383
+release H0377
+deposit acct22 700
+release H0382
+deposit acct22 1050
+transfer T0387 acct02 acct12 155
+reverse T0332
+release H0369
+transfer T0388 acct23 acct22 1
+transfer T0389 acct09 acct08 950
+balance acct03
+open acct20
+hold H0390 acct01 207
+hold H0391 acct20 2
+transfer T0392 acct17 acct22 2868
+deposit acct20 3000
+reverse T0175
+transfer T0393 acct09 acct19 62
+release H0380
+reverse T0182
+transfer T0001 acct22 acct08 5
+open acct07
+balance acct23
+transfer T0394 acct17 acct07 51
+withdraw acct02 0
+withdraw acct09 185
+transfer T0395 acct23 acct08 530
+withdraw acct08 2999
+reverse T0395
+transfer T0396 acct09 acct03 227
+withdraw acct17 254
+withdraw acct20 1331
+open acct15
+hold H0397 acct17 105
+transfer T0398 acct08 acct23 240
+release H0365
+withdraw acct15 1
+audit
+deposit acct07 100
+reverse T0355
+deposit acct09 225
+withdraw acct08 113
+transfer T0399 acct17 acct15 888
+withdraw acct09 617
+deposit acct01 100
+withdraw acct17 314
+deposit acct03 2450
+withdraw acct01 161
+withdraw acct07 70
+open acct18
+deposit acct15 1150
+withdraw acct20 979
+transfer T0400 acct09 acct03 448
+hold H0401 acct20 143
+withdraw acct15 2038
+close acct15
+deposit acct12 375
+transfer T0402 acct17 acct01 255
+hold H0403 acct01 165
+transfer T0404 acct23 acct18 157
+deposit acct02 2250
+deposit acct22 150
+deposit acct01 850
+audit
+reverse T0077
+balance acct12
+hold H0405 acct03 12030
+reverse T0116
+reverse T0348
+deposit acct02 2850
+hold H0406 acct01 66
+withdraw acct09 15
+transfer T0407 acct02 acct22 4895
+deposit acct01 200
+withdraw acct03 2413
+withdraw acct18 68
+release H0356
+deposit acct22 1400
+audit
+balance acct01
+deposit acct03 450
+withdraw acct08 32
+withdraw acct20 10
+deposit acct01 1000
+transfer T0408 acct03 acct12 9722
+deposit acct08 580
+reverse T0395
+withdraw acct22 2298
+capture H0397
+audit
+deposit acct23 1100
+deposit acct20 300
+withdraw acct08 259
+hold H0409 acct02 8165
+deposit acct17 750
+withdraw acct09 10
+deposit acct03 750
+open acct18
+withdraw acct18 298
+transfer T0410 acct03 acct18 229
+withdraw acct18 238
+deposit acct03 350
+balance acct18
+balance acct22
+withdraw acct17 1116
+withdraw acct22 12020
+transfer T0411 acct12 acct09 8398
+capture H0406
+transfer T0412 acct02 acct12 241
+transfer T0413 acct08 acct03 96
+capture H0309
+withdraw acct08 12
+hold H0414 acct08 1
+withdraw acct07 40
+open acct22
+deposit acct09 850
+release H0390
+transfer T1 acct01
+capture H0403
+balance acct08
+deposit acct23 250
+hold H0415 acct12 2891
+transfer T0416 acct22 acct01 4529
+deposit acct23 500
+hold H0417 acct22 4373
+deposit acct03 2650
+hold H0418 acct08 1
+deposit acct23 1700
+release H0401
+balance acct03
+deposit acct09 2950
+deposit acct08 2250
+withdraw acct20 522
+deposit acct18 1050
+reverse T0249
+hold H0419 acct22 381
+balance acct07
+withdraw acct02 9
+withdraw acct08 397
+withdraw acct03 4237
+transfer T0420 acct01 acct23 1987
+capture H0414
+withdraw acct08 2307
+withdraw acct07 17
+transfer T0421 acct02 acct08 280
+deposit acct07 1400
+deposit acct09 400
+balance acct23
+release H0329
+hold H0422 acct01 3606
+transfer T0423 acct22 acct09 1437
+close acct02
+transfer T0424 acct20 acct12 189
+transfer T0425 acct12 acct09 2595
+transfer T0426 acct07 acct23 1496
+deposit acct09 1600
+hold H0427 acct03 4555
+withdraw acct12 363
+withdraw acct22 232
+withdraw acct18 68
+hold H0428 acct08 431
+withdraw acct09 10848
+release H0409
+hold H0429 acct09 1709
+deposit acct09 2800
+transfer T0430 acct22 acct03 546
+withdraw acct08 1527
+hold H0431 acct09 6187
+withdraw acct23 2816
+transfer T0432 acct17 acct03 869
+deposit acct07 2700
+withdraw acct08 24
+deposit acct09 850
+open acct01
+balance acct23
+hold H0433 acct18 83
+withdraw acct17 403
+transfer T0434 acct03 acct20 4292
+deposit acct02 1950
+transfer T0435 acct20 acct09 16
+deposit acct12 2850
+deposit acct17 2100
+balance acct12
+hold H0436 acct01 432
+capture H0121
+deposit acct09 200
+hold H0437 acct23 2805
+withdraw acct22 192
+withdraw acct01 32
+hold H0438 acct08 77
+reverse T0223
+reverse T0379
+deposit acct18 50
+withdraw acct17 263
+close acct17
+transfer T0439 acct23 acct07 216
+withdraw acct18 413
+reverse T0270
+audit
+withdraw acct12 1825
+open acct09
+deposit acct03 2050
+transfer T0440 acct08 acct07 59
+deposit acct09 500
+transfer T0441 acct02 acct18 6941
+hold H0442 acct20 147
+reverse T0034
+deposit acct18 2600
+capture H0141
+deposit acct12 850
+withdraw acct22 1
+hold H0443 acct02 2528
+transfer T0444 acct07 acct08 3885
+withdraw acct12 490
+open acct08
+balance acct08
+hold H0445 acct09 2834
+withdraw acct09 936
+withdraw acct23 22
+open acct02
+hold H0446 acct09 3
+transfer T0447 acct08 acct20 1431
+withdraw acct08 2279
+release H0429
+transfer T0448 acct01 acct20 2636
+deposit acct02 750
+capture H0417
+withdraw acct08 79
+transfer T0449 acct18 acct02 6147
+hold H0450 acct09 899
+withdraw acct02 5617
+deposit acct01 1150
+transfer T0451 acct08 acct07 25
+deposit acct12 2750
+hold H0452 acct03 5582
+open acct07
+reverse T0258
+transfer T0453 acct18 acct09 4206
+deposit acct12 850
+deposit acct07 150
+release H0428
+transfer T0454 acct02 acct09 1113
+withdraw acct23 555
+close acct03
+deposit acct03 1500
+audit
+withdraw acct08 513
+deposit acct03 2400
+deposit acct07 2650
+deposit acct08 2100
+withdraw acct08 2448
+withdraw acct07 497
+withdraw acct22 11
+balance acct18
+transfer T0455 acct18 acct09 1391
+open acct23
+hold H0456 acct02 520
+transfer T0457 acct22 acct23 3
+transfer T0458 acct20 acct09 513
+transfer T0459 acct12 acct01 4606
+close acct01
+withdraw acct02 308
+transfer T0460 acct08 acct03 1026
+deposit acct23 450
+reverse T0219
+transfer T0461 acct23 acct07 210
+transfer T0462 acct07 acct02 107
+hold H0463 acct07 1690
+hold H0464 acct20 945
+capture H0438
+hold H0465 acct23 6
+withdraw acct01 8084
+transfer T0466 acct18 acct02 1871
+withdraw acct01 13
+release H0376
+withdraw acct02 0
+open acct08
+withdraw acct01 392
+withdraw acct23 102
+withdraw acct08 417
+capture H0427
+deposit acct07 2900
+hold H0467 acct09 3569
+withdraw acct20 22
+deposit acct08 750
+release H0431
+capture H0464
+hold H0468 acct20 43
+open acct11
+withdraw acct01 2
+transfer T0469 acct07 acct23 2402
+transfer T0470 acct23 acct20 1809
+reverse T0320
+release H0456
+withdraw acct20 359
+transfer T0471 acct03 acct18 2662
+withdraw acct20 1357
+reverse T0033
+withdraw acct02 0
+withdraw acct22 89
+withdraw acct03 3053
+deposit acct02 400
+transfer T0472 acct12 acct20 88
+deposit acct02 2850
+deposit acct11 2200
+deposit acct11 550
+withdraw acct03 1624
+close acct01
+deposit acct18 700
+transfer T0473 acct23 acct11 341
+withdraw acct01 1
+withdraw acct22 828
+balance acct23
+withdraw acct20 185
+pay acct01 5
+deposit acct12 1550
+balance acct07
+transfer T1 acct01
+capture H0436
+deposit acct03 700
+hold H0474 acct18 3369
+hold H0475 acct02 393
+withdraw acct01 1
+capture H0465
+transfer T0476 acct11 acct03 1265
+withdraw acct07 948
+withdraw acct11 987
+release H0445
+capture H0442
+capture H0433
+transfer T0477 acct11 acct20 328
+balance acct20
+deposit acct08 1600
+deposit acct08 2500
+transfer T0478 acct01 acct09 1
+deposit acct08 1200
+transfer T0479 acct22 acct18 315
+deposit acct18 2450
+deposit acct20 2150
+withdraw acct18 997
+transfer T0480 acct02 acct12 2719
+hold H0481 acct18 2510
+release H0463
+deposit acct11 400
+balance acct09
+release H0443
+deposit acct09 1250
+release H0446
+hold H0482 acct02 1143
+transfer T0483 acct11 acct09 473
+release H0401
+deposit acct22 2400
+transfer T0484 acct12 acct20 2341
+audit
+transfer T0485 acct08 acct07 3373
+withdraw acct11 438
+deposit acct03 2300
+balance acct03
+withdraw acct01 1
+balance acct07
+transfer T0486 acct11 acct08 1
+withdraw acct02 2601
+deposit acct07 1550
+deposit acct08 950
+transfer T0487 acct03 acct02 5202
+deposit acct02 2400
+hold H0488 acct23 451
+transfer T0489 acct12 acct08 1566
+withdraw acct20 888
+hold H0490 acct02 5227
+audit
+open acct02
+reverse T9999
+transfer T0491 acct09 acct23 11301
+transfer T0492 acct12 acct23 554
+transfer T0493 acct01 acct07 1
+transfer T0494 acct09 acct12 270
+capture H0482
+withdraw acct23 1126
+transfer T0495 acct02 acct18 3483
+withdraw acct02 0
+withdraw acct02 628
+transfer T0496 acct23 acct08 550
+hold H0497 acct23 18
+release H0490
+withdraw acct23 76
+release H0422
+hold H0498 acct20 2735
+withdraw acct18 333
+close acct03
+withdraw acct09 2951
+capture H0467
+withdraw acct22 2646
+deposit acct11 100
+hold H0499 acct09 109
+balance acct03
+transfer T0500 acct01 acct02 3712
+capture H0158
+transfer T0501 acct23 acct03 46
+deposit acct22 1050
+close acct12
+release H0475
+deposit acct12 1050
+deposit acct03 50
+balance acct08
+hold H0502 acct08 5471
+withdraw acct07 5829
+transfer T0503 acct03 acct08 92
+deposit acct20 150
+deposit acct23 150
+withdraw acct09 6438
+deposit acct03 1350
+balance acct09
+transfer T0504 acct02 acct11 4129
+open acct18
+withdraw acct22 205
+deposit acct18 950
+balance acct22
+withdraw acct20 695
+hold H0505 acct02 899
+balance acct11
+capture H0474
+deposit acct03 1050
+transfer T0506 acct01 acct24 2460
+open acct13
+balance acct03
+transfer T0507 acct12 acct22 958
+transfer T0508 acct22 acct07 2129
+close acct09
+release H0450
+deposit acct07 1950
+audit
+transfer T0509 acct18 acct12 919
+withdraw acct12 1094
+reverse T0509
+transfer T0510 acct12 acct07 143
+withdraw acct20 518
+transfer T0511 acct02 acct20 287
+deposit acct11 2600
+hold H0512 acct18 2797
+hold H0513 acct11 6272
+transfer T0514 acct11 acct02 147
+audit
+transfer T0515 acct23 acct21 77
+transfer T0516 acct23 acct18 1
+close acct08
+transfer T0517 acct09 acct14 392
+hold H0518 acct03 875
+transfer T0519 acct02 acct07 409
+close acct20
+balance acct22
+withdraw acct09 421
+capture H0452
+deposit acct12 325
+transfer T0520 acct22 acct07 20
+deposit acct12 353
+reverse T0509
+hold H0521 acct03 548
+hold H0522 acct01 2062
+withdraw acct23 134
+withdraw acct20 268
+close acct13
+open acct01
+deposit acct08 1550
+release H0437
+balance acct18
+withdraw acct08 851
+deposit acct20 150
+release H0468
+transfer T0523 acct20 acct03 327
+open acct01
+capture H0512
+release H0488
+withdraw acct08 862
+transfer T0524 acct02 acct10 13
+deposit acct02 250
+withdraw acct12 13
+release H0499
+deposit acct12 50
+capture H0502
+transfer T0525 acct07 acct02 3233
+withdraw acct12 45
+withdraw acct11 17
+balance acct07
+release H0260
+capture H0433
+deposit acct12 2000
+capture H0497
+withdraw acct20 24
+capture H0518
+hold H0526 acct08 799
+transfer T0527 acct09 acct23 1792
+transfer T0528 acct02 acct16 2363
+hold H0529 acct12 831
+hold H0530 acct03 1213
+withdraw acct09 62
+transfer T0531 acct09 acct08 46
+transfer T0532 acct18 acct12 4013
+withdraw acct22 1004
+transfer T0533 acct22 acct20 572
+release H0530
+close acct23
+deposit acct18 800
+deposit acct11 600
+hold H0534 acct18 1484
+withdraw acct01 1149
+withdraw acct02 2559
+transfer T0535 acct03 acct07 1364
+balance acct03
+release H0498
+balance acct01
+withdraw acct07 1069
+transfer T0536 acct07 acct22 910
+withdraw acct09 3
+balance acct01
+withdraw acct07 45
+balance acct02
+deposit acct23 500
+capture H0419
+deposit acct01 1300
+transfer T0537 acct18 acct01 1470
+withdraw acct18 429
+close acct11
+transfer T0538 acct01 acct03 1834
+deposit acct11 1200
+deposit acct12 950
+transfer T0539 acct08 acct23 207
+hold H0540 acct12 423
+withdraw acct07 133
+close acct07
+capture H0513
+deposit acct07 1750
+release H0529
+hold H0541 acct20 914
+balance acct01
+transfer T0542 acct07 acct23 857
+deposit acct08 200
+deposit acct22 150
+deposit acct08 1500
+deposit acct22 900
+withdraw acct23 6424
+close acct23
+hold H0543 acct22 1479
+release H0521
+deposit acct03 200
+deposit acct11 100
+deposit acct08 100
+capture H0534
+deposit acct08 1250
+withdraw acct08 569
+balance acct22
+reverse T9999
+transfer T0544 acct18 acct20 743
+withdraw acct20 190
+withdraw acct01 436
+open acct01
+deposit acct18 2450
+withdraw acct08 522
+transfer T0545 acct01 acct09 590
+deposit acct11 200
+withdraw acct11 2416
+release H0442
+hold H0546 acct03 901
+open acct08
+hold H0547 acct11 44
+deposit acct20 3000
+transfer T0548 acct09 acct01 168
+transfer T0549 acct01 acct08 396
+open acct10
+reverse T0316
+deposit acct08 350
+deposit acct08 775
+transfer T0550 acct09 acct18 198
+withdraw acct20 2268
+hold H0551 acct12 404
+withdraw acct09 17
+transfer T0552 acct18 acct20 2913
+hold H0553 acct12 421
+transfer T0554 acct12 acct20 358
+audit
+reverse T0272
+release H9999
+transfer T0555 acct11 acct20 154
+withdraw acct09 119
+withdraw acct18 206
+withdraw acct10 1
+withdraw acct08 3611
+deposit acct03 2150
+deposit acct12 1600
+close acct22
+reverse T0358
+withdraw acct03 4125
+transfer T0556 acct09 acct12 13
+hold H0557 acct20 6954
+withdraw acct18 108
+close acct12
+close acct10
+deposit acct01 1400
+withdraw acct09 61
+withdraw acct09 10
+close acct08
+transfer T0558 acct18 acct20 16
+release H0505
+withdraw acct12 3076
+capture H0547
+withdraw acct22 658
+release H9999
+deposit acct12 50
+transfer T0559 acct03 acct02 675
+release H0551
+transfer T0560 acct08 acct09 3102
+close acct18
+reverse T0135
+deposit acct12 750
+hold H0561 acct01 967
+transfer T0562 acct02 acct12 333
+deposit acct22 2200
+withdraw acct22 1044
+hold H0563 acct02 2214
+withdraw acct11 21
+transfer T0564 acct11 acct01 11
+withdraw acct11 1
+reverse T0203
+deposit acct12 2250
+balance acct22
+deposit acct12 3000
+release H0526
+deposit acct03 200
+withdraw acct11 1
+deposit acct03 1750
+hold H0565 acct08 803
+transfer T0566 acct09 acct03 2815
+hold H0567 acct20 6970
+close acct09
+deposit acct07 50
+transfer T0568 acct12 acct22 917
+withdraw acct01 323
+transfer T0569 acct01 acct08 687
+hold H0570 acct12 2523
+deposit acct03 800
+hold H0571 acct20 443
+transfer T0572 acct22 acct01 39
+deposit acct08 2400
+deposit acct20 2050
+transfer T0573 acct11 acct02 1
+audit
+deposit acct01 1700
+transfer T0574 acct03 acct01 2058
+deposit acct09 1700
+withdraw acct03 4448
+transfer T0575 acct01 acct12 4628
+deposit acct01 800
+reverse T0175
+withdraw acct12 983
+transfer T0576 acct22 acct11 719
+transfer T0577 acct01 acct08 1217
+deposit acct03 1500
+capture H0540
+deposit acct20 2750
+deposit acct09 825
+transfer T0578 acct20 acct11 7618
+withdraw acct03 632
+deposit acct12 2000
+deposit acct12 1300
+transfer T0579 acct09 acct03 144
+deposit acct07 350
+transfer T0580 acct22 acct02 1324
+hold H0581 acct01 1225
+transfer T0582 acct07 acct12 181
+hold H0583 acct02 1267
+audit
+transfer T0584 acct02 acct09 128
+open acct19
+deposit acct02 250
+withdraw acct09 2892
+open acct24
+deposit acct02 1150
+balance acct09
+reverse T0366
+audit
+withdraw acct08 3950
+release H0546
+reverse T0226
+withdraw acct08 133
+deposit acct24 2600
+withdraw acct07 1197
+close acct07
+deposit acct09 2750
+transfer T0585 acct09 acct24 1096
+withdraw acct20 1523
+withdraw acct09 565
+balance acct22
+open acct15
+transfer T0586 acct03 acct11 2188
+transfer T0587 acct24 acct17 13
+capture H0541
+deposit acct15 325
+withdraw acct09 3479
+transfer T0588 acct24 acct09 2846
+hold H0589 acct12 3648
+transfer T0590 acct22 acct09 104
+transfer T0591 acct12 acct09 1105
+withdraw acct09 3571
+reverse T0591
+deposit acct20 2400
+deposit acct24 300
+deposit acct03 650
+deposit acct15 1200
+transfer T0592 acct12 acct07 2533
+capture H0570
+open acct23
+withdraw acct09 318
+deposit acct01 700
+balance acct03
+deposit acct02 1100
+transfer T0593 acct11 acct03 781
+release H0522
+release H0025
+reverse T0370
+reverse T0049
+deposit acct01 2100
+hold H0594 acct09 399
+hold H0595 acct12 3245
+capture H0595
+withdraw acct01 2592
+hold H0596 acct20 3081
+capture H0583
+deposit acct03 500
+transfer T0597 acct23 acct01 1
+hold H0598 acct12 454
+withdraw acct11 7343
+withdraw acct23 1
+balance acct08
+transfer T0599 acct11 acct22 2150
+withdraw acct12 432
+transfer T0600 acct09 acct23 70
+audit
+release H0596
+hold H0601 acct15 73
+close acct01
+deposit acct08 300
+transfer T0602 acct11 acct19 108
+deposit acct01 2850
+withdraw acct24 587
+reverse T0263
+transfer T0603 acct11 acct23 3
+withdraw acct24 653
+withdraw acct19 73
+release H0445
+hold H0604 acct02 2666
+close acct03
+deposit acct23 825
+deposit acct15 2650
+hold H0605 acct15 1758
+balance acct15
+withdraw acct03 876
+capture H0571
+audit
+withdraw acct01 5791
+balance acct19
+transfer T0606 acct20 acct09 1802
+reverse T0591
+deposit acct23 1550
+transfer T0607 acct11 acct22 76
+withdraw acct12 258
+transfer T0608 acct23 acct03 662
+open acct13
+transfer T0609 acct24 acct03 101
+withdraw acct01 2662
+hold H0610 acct08 576
+reverse T0591
+transfer T0611 acct20 acct09 3014
+transfer T0612 acct23 acct24 1505
+deposit acct22 2950
+deposit acct23 350
+balance acct11
+deposit acct24 1200
+transfer T0613 acct15 acct11 2050
+deposit acct02 1400
+transfer T0614 acct24 acct12 3351
+transfer T0615 acct23 acct12 630
+withdraw acct09 376
+withdraw acct24 3167
+close acct24
+withdraw acct01 2398
+transfer T0616 acct22 acct13 467
+transfer T0617 acct08 acct19 15
+deposit acct20 850
+capture H0047
+open acct16
+withdraw acct15 100
+balance acct22
+transfer T0618 acct13 acct09 207
+reverse T0507
+deposit acct22 700
+transfer T0619 acct02 acct19 2283
+transfer T0620 acct23 acct08 1
+withdraw acct13 75
+deposit acct23 1600
+withdraw acct19 517
+deposit acct13 900
+hold H0621 acct11 1099
+capture H0610
+capture H0543
+transfer T0622 acct08 acct02 20
+deposit acct01 1250
+deposit acct15 2000
+deposit acct08 300
+withdraw acct23 1940
+withdraw acct15 1486
+hold H0623 acct13 412
+transfer T0624 acct12 acct22 305
+withdraw acct16 1
+withdraw acct02 0
+deposit acct09 300
+hold H0625 acct12 2027
+transfer T1 acct01
+hold H0626 acct11 117
+withdraw acct20 1282
+transfer T0627 acct08 acct02 77
+transfer T0628 acct22 acct15 2942
+open acct01
+release H0581
+balance acct23
+transfer T0629 acct01 acct19 4067
+withdraw acct16 1
+transfer T0630 acct11 acct22 431
+audit
+deposit acct16 2750
+transfer T0631 acct19 acct22 4273
+release H0623
+release H0601
+transfer T0632 acct23 acct22 318
+hold H0633 acct09 134
+reverse T0402
+transfer T0634 acct13 acct01 1028
+withdraw acct20 69
+hold H0635 acct16 2276
+release H0625
+transfer T0636 acct20 acct09 908
+balance acct02
+deposit acct01 350
+withdraw acct19 1064
+balance acct01
+withdraw acct12 1338
+balance acct08
+hold H0637 acct22 5481
+deposit acct15 1100
+hold H0638 acct02 836
+withdraw acct02 906
+withdraw acct20 862
+capture H0594
+withdraw acct12 1292
+deposit acct13 900
+withdraw acct08 11
+transfer T0639 acct03 acct23 3354
+transfer T0640 acct08 acct20 74
+close acct09
+withdraw acct11 636
+hold H0641 acct22 298
+withdraw acct22 879
+transfer T0642 acct02 acct16 63
+transfer T0643 acct20 acct01 684
+transfer T0644 acct22 acct04 49
+transfer T0645 acct13 acct08 608
+hold H0646 acct11 104
+deposit acct01 600
+withdraw acct20 719
+balance acct12
+close acct15
+deposit acct09 700
+withdraw acct15 4224
+transfer T0647 acct20 acct16 427
+reverse T0556
+withdraw acct20 81
+transfer T0648 acct20 acct16 11
+withdraw acct01 645
+hold H0649 acct20 66
+transfer T0650 acct20 acct12 1
+balance acct02
+capture H0589
+transfer T0651 acct13 acct02 79
+transfer T0652 acct22 acct08 277
+balance acct16
+deposit acct03 2950
+open acct12
+transfer T0653 acct22 acct15 122
+hold H0654 acct13 117
+withdraw acct23 3072
+balance acct23
+hold H0655 acct13 80
+deposit acct11 350
+transfer T0656 acct15 acct08 648
+deposit acct01 300
+hold H0657 acct15 25
+hold H0658 acct22 9
+withdraw acct13 26
+transfer T0659 acct09 acct03 788
+deposit acct13 1950
+transfer T0660 acct13 acct02 897
+transfer T0661 acct03 acct22 2717
+withdraw acct22 2857
+balance acct22
+deposit acct19 950
+withdraw acct20 428
+deposit acct22 200
+open acct01
+withdraw acct19 1079
+audit
+balance acct16
+hold H0662 acct03 1070
+hold H0663 acct20 1
+balance acct03
+audit
+balance acct19
+release H0553
+open acct21
+close acct16
+close acct16
+withdraw acct19 34
+deposit acct08 525
+balance acct22
+release H0626
+transfer T0664 acct09 acct15 1415
+transfer T0665 acct03 acct21 444
+withdraw acct11 188
+deposit acct22 225
+balance acct23
+hold H0666 acct09 212
+transfer T0667 acct09 acct01 2
+transfer T0668 acct02 acct23 216
+balance acct21
+transfer T0669 acct09 acct16 4
+hold H0670 acct15 72
+deposit acct03 650
+deposit acct08 125
+reverse T0072
+transfer T0001 acct12 acct19 5
+hold H0671 acct15 860
+deposit acct08 2450
+withdraw acct08 3672
+deposit acct19 700
+transfer T0672 acct19 acct23 532
+deposit acct13 1950
+transfer T0673 acct15 acct22 440
+transfer T0674 acct09 acct03 1
+transfer T0675 acct03 acct20 410
+deposit acct12 1450
+transfer T0676 acct12 acct15 503
+withdraw acct19 520
+deposit acct20 1600
+deposit acct02 2650
+balance acct21
+transfer T0677 acct01 acct03 2245
+transfer T0678 acct03 acct19 101
+withdraw acct23 2548
+deposit acct09 150
+open acct22
+transfer T0679 acct20 acct23 255
+transfer T0680 acct13 acct12 3125
+withdraw acct19 62
+open acct04
+deposit acct02 200
+transfer T0681 acct02 acct20 2210
+withdraw acct12 949
+open acct16
+deposit acct20 1800
+transfer T0682 acct13 acct04 826
+hold H0683 acct23 1776
+hold H0684 acct23 401
+deposit acct16 2950
+transfer T0685 acct02 acct20 601
+transfer T0686 acct08 acct16 1066
+release H0670
+deposit acct19 550
+hold H0687 acct15 9
+hold H0688 acct20 1756
+hold H0689 acct20 3433
+deposit acct15 1650
+audit
+transfer T0690 acct12 acct03 1281
+transfer T0691 acct20 acct04 510
+audit
+transfer T0692 acct23 acct04 469
+transfer T0693 acct03 acct08 1561
+transfer T0694 acct15 acct13 2491
+transfer T0695 acct21 acct12 30
+audit
+deposit acct21 1350
+hold H0696 acct23 391
+hold H0697 acct20 417
+withdraw acct12 185
+open acct02
+transfer T0698 acct20 acct23 172
+reverse T0640
+deposit acct02 850
+balance acct01
+withdraw acct11 109
+release H0654
+transfer T0699 acct03 acct22 1129
+hold H0700 acct13 2146
+transfer T0701 acct16 acct15 3952
+deposit acct08 825
+withdraw acct08 1213
+deposit acct13 2000
+deposit acct22 350
+deposit acct16 1950
+hold H0702 acct20 5
+withdraw acct12 118
+withdraw acct02 369
+withdraw acct20 3
+transfer T0703 acct22 acct21 4013
+hold H0704 acct11 258
+open acct13
+transfer T0705 acct13 acct22 2239
+transfer T0706 acct23 acct15 183
+open acct24
+transfer T0707 acct23 acct12 364
+withdraw acct09 132
+transfer T0708 acct15 acct18 1694
+hold H0709 acct13 1897
+transfer T0710 acct20 acct24 1
+transfer T0001 acct22 acct12 5
+deposit acct15 2400
+transfer T0711 acct11 acct13 422
+audit
+transfer T0712 acct20 acct24 1
+close acct23
+deposit acct22 2050
+balance acct09
+transfer T0713 acct09 acct19 14
+hold H0714 acct20 2
+withdraw acct20 1
+balance acct01
+deposit acct12 1500
+transfer T0715 acct13 acct01 168
+withdraw acct20 394
+deposit acct04 750
+deposit acct04 1050
+balance acct21
+transfer T0716 acct23 acct04 14
+balance acct13
+withdraw acct03 284
+deposit acct01 2600
+withdraw acct12 1710
+withdraw acct11 44
+hold H0717 acct09 1
+withdraw acct03 14
+capture H0649
+withdraw acct09 1
+deposit acct11 2300
+open acct06
+transfer T0718 acct22 acct19 2888
+withdraw acct04 1993
+balance acct11
+transfer T0719 acct04 acct12 521
+transfer T0720 acct15 acct06 1486
+withdraw acct06 1435
+reverse T0720
+hold H0721 acct13 121
+transfer T0722 acct11 acct23 1789
+balance acct06
+transfer T0723 acct11 acct02 686
+balance acct06
+deposit acct03 2850
+transfer T0724 acct13 acct03 8
+hold H0725 acct06 9
+deposit acct11 3000
+withdraw acct16 6284
+balance acct06
+deposit acct09 50
+transfer T0726 acct22 acct04 159
+balance acct01
+audit
+balance acct20
+transfer T0727 acct12 acct04 483
+deposit acct20 1300
+transfer T0728 acct15 acct16 1102
+transfer T0729 acct13 acct24 69
+transfer T0730 acct24 acct21 1
+deposit acct15 2400
+withdraw acct22 13
+withdraw acct03 1958
+hold H0731 acct23 97
+hold H0732 acct01 4755
+release H0709
+release H0029
+deposit acct24 2200
+transfer T0733 acct12 acct22 151
+capture H0563
+transfer T0734 acct13 acct19 1039
+withdraw acct12 22
+balance acct02
+withdraw acct13 287
+transfer T0735 acct24 acct22 2144
+deposit acct02 2400
+deposit acct02 175
+deposit acct06 1743
+reverse T0720
+reverse T0336
+transfer T0736 acct19 acct15 2003
+withdraw acct15 5341
+withdraw acct02 4972
+hold H0737 acct01 123
+transfer T0738 acct21 acct16 4016
+capture H0731
+balance acct04
+balance acct15
+hold H0739 acct19 1245
+transfer T0740 acct09 acct08 51
+hold H0741 acct20 1256
+withdraw acct04 283
+transfer T0742 acct23 acct07 1060
+deposit acct13 2800
+transfer T0743 acct23 acct08 1384
+balance acct22
+transfer T0744 acct06 acct16 447
+transfer T0745 acct13 acct02 994
+withdraw acct02 5073
+deposit acct19 2550
+transfer T0746 acct23 acct15 507
+reverse T0265
+transfer T0747 acct04 acct16 63
+deposit acct19 2000
+deposit acct06 1650
+reverse T0268
+capture H0598
+open acct20
+transfer T0748 acct24 acct16 40
+open acct03
+withdraw acct20 21
+balance acct23
+deposit acct16 1950
+transfer T0749 acct20 acct21 1
+hold H0750 acct12 9
+transfer T0751 acct21 acct24 268
+deposit acct06 1650
+withdraw acct01 69
+deposit acct24 375
+deposit acct09 700
+capture H0657
+close acct08
+release H0662
+deposit acct16 1950
+withdraw acct20 4
+reverse T0710
+close acct02
+reverse T0461
+deposit acct12 1600
+balance acct03
+release H0704
+withdraw acct19 1272
+hold H0752 acct02 254
+balance acct16
+open acct11
+hold H0753 acct06 792
+close acct06
+deposit acct15 2450
+withdraw acct08 1886
+balance acct19
+deposit acct03 350
+withdraw acct16 14020
+deposit acct11 1900
+balance acct22
+transfer T0754 acct09 acct02 78
+pay acct01 5
+withdraw acct23 117
+balance acct16
+deposit acct19 1350
+withdraw acct16 487
+withdraw acct08 9
+transfer T0755 acct23 acct01 355
+release H9999
+withdraw acct23 55
+hold H0756 acct11 1880
+release H9999
+deposit acct21 475
+transfer T0757 acct04 acct19 580
+withdraw acct08 39
+open acct08
+withdraw acct22 1501
+transfer T0001 acct01 acct22 5
+transfer T0758 acct13 acct19 226
+transfer T0759 acct21 acct15 127
+transfer T0760 acct01 acct21 30
+deposit acct23 2450
+balance acct16
+withdraw acct09 362
+transfer T0761 acct16 acct06 17
+capture H0020
+close acct23
+deposit acct01 12.50
+open acct07
+transfer T0762 acct15 acct20 5617
+deposit acct12 1700
+open acct02
+withdraw acct24 104
+withdraw acct06 2924
+capture H0658
+release H0721
+deposit acct01 12.50
+withdraw acct09 214
+deposit acct06 1400
+reverse T0068
+deposit acct02 75
+release H0633
+deposit acct11 2950
+deposit acct04 1400
+deposit acct02 1850
+deposit acct20 1550
+balance acct21
+deposit acct13 800
+withdraw acct04 2154
+hold H0763 acct08 22
+capture H0756
+release H0763
+transfer T0764 acct16 acct19 85
+deposit acct07 2650
+withdraw acct20 658
+close acct24
+balance acct21
+deposit acct08 850
+hold H0765 acct01 1
+withdraw acct23 2092
+deposit acct19 1350
+hold H0766 acct12 370
+open acct21
+deposit acct19 100
+transfer T0767 acct16 acct08 324
+close acct15
+deposit acct19 350
+hold H0768 acct04 1753
+deposit acct08 2000
+withdraw acct06 3907
+hold H0769 acct19 7649
+deposit acct13 500
+transfer T0770 acct03 acct08 1452
+release H0732
+close acct01
+deposit acct07 1350
+deposit acct13 850
+capture H0741
+deposit acct09 750
+hold H0771 acct13 2467
+reverse T0586
+deposit acct04 50
+balance acct13
+hold H0772 acct12 2928
+transfer T0773 acct11 acct24 4207
+deposit acct13 575
+withdraw acct03 1379
+transfer T0774 acct24 acct08 394
+hold H0775 acct21 1086
+withdraw acct08 3981
+deposit acct08 1000
+balance acct21
+withdraw acct13 69
+capture H0700
+balance acct20
+release H0737
+transfer T0776 acct22 acct09 541
+deposit acct01 1400
+reverse T0537
+open acct07
+deposit acct06 300
+hold H0777 acct08 772
+deposit acct24 1000
+withdraw acct02 0
+withdraw acct23 461
+transfer T0778 acct03 acct19 50
+withdraw acct13 625
+transfer T0779 acct19 acct01 1332
+hold H0780 acct19 806
+withdraw acct07 4000
+close acct07
+transfer T0781 acct23 acct03 33
+release H9999
+withdraw acct23 1
+deposit acct08 650
+deposit acct11 450
+withdraw acct02 43
+audit
+deposit acct15 200
+hold H0782 acct09 1473
+deposit acct02 1500
+balance acct22
+open acct02
+deposit acct02 1750
+balance acct01
+deposit acct08 2750
+capture H0775
+withdraw acct15 5074
+deposit acct24 750
+reverse T0460
+release H0646
+withdraw acct13 2015
+withdraw acct12 19
+deposit acct01 2550
+hold H0783 acct12 2
+transfer T0784 acct11 acct03 2899
+release H0637
+transfer T0785 acct04 acct12 1042
+withdraw acct01 612
+release H0783
+transfer T0786 acct02 acct23 6323
+capture H0561
+deposit acct19 3000
+release H0655
+capture H0621
+transfer T0787 acct02 acct16 340
+deposit acct09 2050
+release H0753
+deposit acct01 2100
+withdraw acct06 465
+hold H0788 acct19 1670
+capture H0788
+withdraw acct04 433
+release H9999
+capture H0772
+open acct21
+release H0641
+withdraw acct02 1920
+withdraw acct09 1696
+transfer T0789 acct09 acct16 1592
+transfer T0790 acct06 acct24 7
+withdraw acct11 1720
+deposit acct01 750
+withdraw acct16 1167
+deposit acct22 1850
+reverse T0378
+release H0752
+withdraw acct12 1014
+close acct13
+deposit acct09 1200
+transfer T0791 acct22 acct23 5485
+balance acct23
+withdraw acct06 891
+hold H0792 acct23 1851
+withdraw acct09 1148
+transfer T0793 acct23 acct19 747
+open acct11
+deposit acct24 1600
+withdraw acct01 7894
+audit
+deposit acct12 2650
+deposit acct03 2100
+withdraw acct22 1532
+hold H0794 acct01 548
+deposit acct15 2550
+withdraw acct16 96
+balance acct24
+transfer T0795 acct23 acct16 2870
+hold H0796 acct15 1255
+deposit acct21 2650
+audit
+transfer T0797 acct11 acct04 17
+deposit acct19 2350
+hold H0798 acct02 2649
+balance acct12
+deposit acct24 1750
+transfer T0799 acct06 acct22 39
+transfer T0800 acct23 acct08 10
+deposit acct03 2600
+deposit acct12 175
+hold H0801 acct02 1357
+transfer T0802 acct20 acct08 798
+withdraw acct16 786
+transfer T0803 acct03 acct07 7410
+deposit acct23 1950
+deposit acct24 2950
+reverse T0754
+audit
+transfer T0804 acct11 acct01 269
+hold H0805 acct15 151
+reverse T0073
+transfer T0806 acct04 acct22 53
+deposit acct19 200
+deposit acct06 200
+open acct16
+transfer T0807 acct12 acct01 400
+deposit acct16 3000
+withdraw acct16 2442
+withdraw acct12 2541
+deposit acct15 2550
+open acct24
+withdraw acct11 273
+transfer T0808 acct03 acct04 3743
+open acct22
+release H0215
+hold H0809 acct02 5
+deposit acct19 1850
+withdraw acct15 930
+deposit acct03 650
+balance acct22
+balance acct04
+transfer T0810 acct24 acct15 5089
+transfer T0811 acct13 acct19 348
+reverse T0348
+transfer T0812 acct11 acct21 9
+deposit acct13 2450
+deposit acct12 2000
+withdraw acct12 3162
+reverse T0523
+deposit acct13 275
+close acct12
+open acct19
+deposit acct04 1300
+deposit acct15 2550
+withdraw acct13 2159
+open acct03
+capture H0794
+hold H0813 acct22 1055
+transfer T0814 acct16 acct15 3443
+withdraw acct24 2679
+withdraw acct22 282
+reverse T0812
+transfer T0815 acct13 acct09 104
+balance acct09
+transfer T0816 acct12 acct24 169
+balance acct02
+transfer T0817 acct03 acct09 3735
+deposit acct23 650
+deposit acct24 1400
+deposit acct22 550
+deposit acct20 2300
+balance acct03
+transfer T0818 acct12 acct15 708
+deposit acct06 2900
+withdraw acct16 3091
+transfer T0819 acct12 acct24 323
+release H0777
+reverse T9999
+transfer T0820 acct04 acct13 1293
+withdraw acct01 1053
+deposit acct20 1700
+hold H0821 acct20 1377
+transfer T0822 acct20 acct03 190
+transfer T0001 acct16 acct06 5
+deposit acct11 2800
+open acct17
+hold H0823 acct16 65
+withdraw acct01 1660
+withdraw acct09 3815
+withdraw acct19 627
+withdraw acct01 55
+open acct18
+withdraw acct19 4851
+deposit acct13 150
+transfer T0824 acct04 acct21 3394
+hold H0825 acct12 77
+withdraw acct13 838
+deposit acct08 1950
+deposit acct02 1550
+transfer T0826 acct16 acct24 114
+withdraw acct01 256
+close acct01
+hold H0827 acct15 11665
+audit
+open acct01
+transfer T0828 acct15 acct19 7042
+deposit acct21 2900
+deposit acct23 2700
+hold H0829 acct21 1097
+transfer T0830 acct09 acct01 601
+transfer T0831 acct16 acct01 221
+withdraw acct23 3848
+hold H0832 acct24 1363
+transfer T0833 acct13 acct02 2713
+transfer T0834 acct19 acct20 763
+balance acct20
+hold H0835 acct08 1546
+deposit acct21 350
+deposit acct13 2500
+hold H0836 acct24 501
+transfer T0837 acct21 acct03 779
+withdraw acct03 949
+reverse T0837
+release H0771
+deposit acct02 2950
+capture H0832
+withdraw acct12 13
+transfer T0838 acct04 acct02 65
+withdraw acct02 1187
+transfer T0839 acct13 acct06 7778
+open acct05
+hold H0840 acct15 1943
+withdraw acct06 2933
+transfer T0841 acct20 acct08 3026
+close acct08
+balance acct24
+withdraw acct11 2814
+close acct11
+deposit acct20 1100
+balance acct01
+deposit acct19 2250
+deposit acct01 12.50
+withdraw acct02 1117
+transfer T0842 acct24 acct15 15
+deposit acct15 2300
+capture H0638
+withdraw acct03 265
+release H0717
+deposit acct04 2050
+open acct02
+deposit acct02 2900
+withdraw acct09 613
+release H0769
+withdraw acct13 1362
+balance acct15
+withdraw acct13 1352
+transfer T0843 acct01 acct05 1
+deposit acct05 50
+audit
+deposit acct02 725
+close acct24
+deposit acct19 1600
+deposit acct23 250
+deposit acct09 825
+withdraw acct08 7023
+transfer T0844 acct03 acct18 197
+open acct19
+hold H0845 acct22 744
+withdraw acct15 1782
+transfer T0846 acct06 acct04 423
+deposit acct03 799
+reverse T0837
+deposit acct03 400
+hold H0847 acct24 357
+transfer T0848 acct02 acct12 4480
+reverse T0378
+withdraw acct22 1063
+deposit acct09 2800
+transfer T0849 acct24 acct15 172
+deposit acct19 300
+release H0766
+transfer T0850 acct17 acct16 1
+transfer T0851 acct15 acct24 2705
+transfer T0852 acct23 acct01 1384
+hold H0853 acct22 347
+hold H0854 acct12 3415
+withdraw acct24 2341
+capture H0809
+close acct06
+transfer T0855 acct21 acct18 1668
+deposit acct17 2200
+deposit acct24 1300
+deposit acct08 2750
+capture H0684
+hold H0856 acct18 1008
+deposit acct22 1950
+transfer T0857 acct06 acct03 16
+balance acct21
+balance acct20
+open acct18
+transfer T0858 acct23 acct02 181
+transfer T0859 acct02 acct13 1696
+deposit acct03 1350
+transfer T0860 acct17 acct22 689
+deposit acct05 400
+transfer T0861 acct12 acct15 325
+deposit acct15 800
+transfer T0862 acct05 acct06 439
+deposit acct01 300
+withdraw acct09 998
+deposit acct01 2600
+deposit acct20 1350
+deposit acct01 1350
+deposit acct18 1400
+deposit acct13 1450
+transfer T0863 acct03 acct08 457
+transfer T0864 acct02 acct12 1507
+deposit acct24 1600
+withdraw acct18 1733
+capture H0821
+withdraw acct01 1453
+capture H0796
+withdraw acct01 1768
+deposit acct22 725
+withdraw acct23 4
+withdraw acct03 1053
+hold H0865 acct20 3061
+balance acct24
+balance acct12
+deposit acct22 800
+open acct11
+hold H0866 acct02 30
+release H0845
+balance acct12
+deposit acct20 2000
+transfer T0867 acct04 acct01 1966
+deposit acct04 2350
+hold H0868 acct15 191
+withdraw acct23 390
+withdraw acct01 1232
+capture H0823
+deposit acct23 1950
+balance acct15
+deposit acct11 700
+transfer T0869 acct05 acct18 9
+transfer T0870 acct05 acct09 1
+deposit acct18 1100
+deposit acct18 600
+transfer T0871 acct09 acct18 1882
+withdraw acct02 480
+release H0688
+transfer T0872 acct05 acct13 1
+withdraw acct18 4184
+transfer T0873 acct01 acct24 316
+transfer T0874 acct09 acct13 473
+hold H0875 acct21 6111
+transfer T0876 acct24 acct13 3636
+transfer T0877 acct19 acct24 7440
+withdraw acct09 100
+deposit acct01 1800
+open acct19
+transfer T0878 acct24 acct01 11223
+open acct20
+pay acct01 5
+transfer T0879 acct22 acct09 3387
+withdraw acct17 973
+transfer T0880 acct09 acct12 3905
+withdraw acct16 4
+deposit acct05 350
+deposit acct24 1450
+hold H0881 acct11 144
+deposit acct06 1650
+balance acct08
+deposit acct15 1600
+hold H0882 acct13 6736
+release H0835
+open acct10
+transfer T0883 acct02 acct06 36
+withdraw acct13 11
+withdraw acct19 5123
+release H0605
+capture H0840
+withdraw acct08 6067
+deposit acct08 1050
+deposit acct22 1500
+transfer T0884 acct02 acct06 7
+capture H0829
+withdraw acct03 21
+balance acct13
+hold H0885 acct12 6527
+transfer T0886 acct21 acct05 187
+transfer T0887 acct23 acct18 2080
+deposit acct08 500
+transfer T0888 acct10 acct22 1
+deposit acct15 900
+audit
+hold H0889 acct02 9
+hold H0890 acct13 35
+withdraw acct02 1
+capture H0725
+release H0889
+reverse T0754
+open acct15
+close acct03
+transfer T0891 acct12 acct06 750
+withdraw acct01 1890
+deposit acct15 2550
+hold H0892 acct01 1397
+release H0792
+capture H0825
+deposit acct06 800
+hold H0893 acct13 12
+release H0739
+open acct16
+deposit acct22 2150
+reverse T0203
+deposit acct19 900
+balance acct08
+deposit acct01 2450
+hold H0894 acct21 801
+deposit acct15 2600
+release H0892
+audit
+withdraw acct09 447
+deposit acct21 850
+transfer T0895 acct23 acct22 46
+hold H0896 acct03 55
+audit
+transfer T0897 acct06 acct22 3701
+balance acct02
+balance acct19
+release H0868
+deposit acct01 150
+transfer T0898 acct03 acct17 29
+deposit acct19 725
+deposit acct17 2850
+deposit acct24 2100
+hold H0899 acct20 2509
+hold H0900 acct06 13
+transfer T0901 acct15 acct24 7134
+withdraw acct18 744
+hold H0902 acct04 2514
+balance acct19
+release H0794
+transfer T0903 acct09 acct06 44
+transfer T0904 acct04 acct05 440
+withdraw acct15 1425
+close acct23
+reverse T0326
+transfer T0905 acct24 acct09 11340
+deposit acct17 325
+close acct16
+transfer T0906 acct09 acct24 11622
+reverse T0577
+balance acct15
+open acct20
+hold H0907 acct22 3827
+transfer T0908 acct09 acct21 10465
+balance acct11
+open acct11
+deposit acct06 200
+deposit acct15 1650
+transfer T0909 acct06 acct22 82
+transfer T0910 acct04 acct21 13
+open acct09
+withdraw acct21 3820
+balance acct19
+deposit acct24 750
+transfer T0911 acct02 acct03 1
+transfer T0912 acct23 acct08 593
+deposit acct03 650
+transfer T0913 acct19 acct02 1748
+hold H0914 acct04 22
+capture H0853
+transfer T0915 acct01 acct16 924
+transfer T0916 acct04 acct22 26
+reverse T0826
+deposit acct13 375
+transfer T0917 acct12 acct04 651
+withdraw acct12 4637
+open acct04
+transfer T0918 acct03 acct22 193
+deposit acct22 2000
+capture H0657
+hold H0919 acct15 19
+withdraw acct03 725
+transfer T0920 acct12 acct02 156
+release H0894
+withdraw acct12 96
+balance acct11
+close acct22
+open acct09
+balance acct19
+release H0671
+transfer T0921 acct03 acct24 534
+deposit acct13 1550
+deposit acct15 2350
+hold H0922 acct18 3411
+deposit acct13 1550
+transfer T0923 acct24 acct05 11595
+open acct07
+deposit acct23 1050
+transfer T0924 acct06 acct03 250
+withdraw acct05 841
+withdraw acct24 7034
+withdraw acct04 804
+transfer T0925 acct19 acct12 408
+transfer T0926 acct16 acct04 285
+hold H0927 acct05 74
+withdraw acct03 198
+withdraw acct06 23
+transfer T0928 acct24 acct03 3726
+withdraw acct07 1
+transfer T0929 acct09 acct05 694
+deposit acct02 100
+transfer T0930 acct20 acct24 816
+deposit acct09 50
+transfer T0931 acct11 acct06 851
+deposit acct01 2800
+hold H0932 acct20 3175
+hold H0933 acct09 176
+hold H0934 acct19 2465
+open acct10
+deposit acct12 2950
+hold H0935 acct03 2963
+hold H0936 acct22 384
+hold H0937 acct09 14
+deposit acct12 2800
+deposit acct08 1250
+withdraw acct22 7602
+hold H0938 acct03 2
+withdraw acct17 1543
+transfer T0939 acct07 acct19 1
+withdraw acct03 188
+deposit acct22 2950
+hold H0940 acct17 1850
+transfer T0941 acct20 acct02 239
+deposit acct23 2700
+withdraw acct06 12
+transfer T0942 acct11 acct24 452
+withdraw acct04 729
+transfer T0943 acct02 acct07 710
+deposit acct12 1000
+hold H0944 acct02 1441
+transfer T0945 acct24 acct04 2004
+capture H0856
+release H0934
+balance acct10
+balance acct10
+hold H0946 acct22 9698
+hold H0947 acct06 1
+withdraw acct21 2150
+deposit acct21 1000
+withdraw acct04 896
+transfer T0948 acct01 acct11 5049
+deposit acct05 1700
+deposit acct24 1500
+close acct24
+deposit acct11 2300
+deposit acct16 2850
+transfer T0949 acct16 acct12 3232
+capture H0947
+hold H0950 acct05 1841
+hold H0951 acct03 319
+withdraw acct16 188
+transfer T0952 acct16 acct23 79
+hold H0953 acct08 2406
+transfer T0954 acct02 acct22 95
+balance acct02
+hold H0955 acct05 594
+balance acct22
+open acct06
+close acct10
+balance acct22
+close acct13
+deposit acct05 1700
+transfer T0956 acct01 acct06 784
+withdraw acct11 6202
+transfer T0957 acct07 acct01 66
+transfer T0958 acct21 acct02 4097
+transfer T0959 acct19 acct22 2814
+open acct08
+capture H0944
+transfer T0960 acct18 acct08 879
+capture H0955
+capture H0922
+transfer T0961 acct03 acct22 358
+reverse T0132
+transfer T0962 acct07 acct01 274
+open acct20
+release H0946
+deposit acct18 1400
+close acct17
+withdraw acct21 2927
+transfer T0963 acct06 acct18 632
+audit
+release H0875
+release H0893
+transfer T0964 acct16 acct12 187
+withdraw acct08 2360
+transfer T0965 acct23 acct21 800
+withdraw acct21 6513
+reverse T0965
+withdraw acct06 90
+hold H0966 acct04 59
+transfer T0967 acct19 acct12 4110
+capture H0689
+balance acct12
+transfer T0968 acct06 acct12 83
+capture H0966
+transfer T0969 acct13 acct21 3311
+deposit acct02 1750
+deposit acct24 2650
+withdraw acct19 364
+capture H0914
+deposit acct20 2600
+withdraw acct05 1319
+audit
+withdraw acct01 92
+deposit acct03 2550
+withdraw acct23 2968
+transfer T0001 acct07 acct02 5
+capture H0936
+withdraw acct15 7742
+transfer T0970 acct03 acct16 552
+balance acct04
+hold H0971 acct24 4068
+deposit acct18 300
+transfer T0972 acct21 acct06 2383
+hold H0973 acct22 9106
+transfer T1 acct01
+release H0950
+deposit acct16 200
+transfer T0974 acct17 acct24 185
+withdraw acct06 307
+deposit acct04 1350
+transfer T0975 acct18 acct17 459
+withdraw acct15 55
+reverse T0965
+reverse T0965
+hold H0976 acct03 379
+capture H0973
+hold H0977 acct15 3592
+deposit acct05 2350
+deposit acct08 200
+balance acct16
+withdraw acct11 443
+transfer T0978 acct17 acct12 516
+transfer T0979 acct05 acct17 4676
+withdraw acct01 1614
+capture H0938
+transfer T0980 acct15 acct17 696
+withdraw acct04 146
+hold H0981 acct09 36
+capture H0780
+withdraw acct07 75
+close acct11
+transfer T0982 acct01 acct17 12
+reverse T0101
+withdraw acct19 444
+balance acct06
+transfer T0983 acct24 acct10 128
+withdraw acct19 71
+close acct19
+capture H0907
+transfer T0984 acct22 acct24 4199
+open acct01
+deposit acct13 700
+transfer T0985 acct05 acct13 2704
+withdraw acct18 194
+hold H0986 acct09 3
+deposit acct06 800
+balance acct11
+transfer T0987 acct09 acct20 1
+release H0919
+open acct03
+reverse T0799
+hold H0988 acct03 393
+transfer T0989 acct11 acct12 268
+hold H0990 acct21 111
+audit
+deposit acct15 2700
+transfer T0991 acct11 acct20 463
+withdraw acct15 5907
+audit
+hold H0992 acct20 1028
+capture H0750
+withdraw acct21 692
+deposit acct17 50
+withdraw acct01 6
+close acct01
+release H0977
+capture H0900
+transfer T0993 acct22 acct09 30
+hold H0994 acct23 537
+capture H0992
+hold H0995 acct07 250
+deposit acct12 1400
+transfer T0996 acct24 acct16 4706
+deposit acct05 125
+transfer T0997 acct16 acct02 614
+balance acct13
+reverse T0984
+deposit acct05 2950
+withdraw acct05 645
+transfer T0998 acct15 acct07 8098
+transfer T0999 acct06 acct11 49
+deposit acct17 2700
+audit
+transfer T1000 acct22 acct20 4372
+hold H1001 acct09 20
+withdraw acct23 1939
+withdraw acct24 224
+withdraw acct21 47
+balance acct05
+open acct24
+deposit acct04 1300
+balance acct04
+deposit acct23 450
+deposit acct12 1150
+balance acct15
+deposit acct24 1700
+deposit acct12 750
+deposit acct02 1450
+open acct24
+transfer T1002 acct16 acct05 69
+capture H0990
+balance acct05
+hold H1003 acct08 894
+deposit acct13 1600
+withdraw acct23 935
+balance acct18
+withdraw acct02 0
+release H0882
+deposit acct09 1200
+withdraw acct03 197
+deposit acct13 375
+transfer T1004 acct23 acct17 1185
+withdraw acct07 805
+transfer T1005 acct07 acct15 3041
+audit
+withdraw acct12 4551
+withdraw acct24 925
+deposit acct08 2100
+capture H1001
+deposit acct15 425
+deposit acct03 50
+withdraw acct22 4731
+hold H1006 acct22 1909
+deposit acct01 12.50
+transfer T1007 acct21 acct03 4
+withdraw acct04 1744
+hold H1008 acct18 2841
+transfer T1009 acct18 acct16 2935
+withdraw acct11 108
+transfer T1010 acct23 acct02 1087
+transfer T1011 acct20 acct23 2201
+withdraw acct23 214
+release H0947
+capture H0927
+reverse T0858
+transfer T1012 acct08 acct21 1234
+deposit acct05 1300
+close acct15
+transfer T1013 acct15 acct04 3749
+withdraw acct18 2112
+open acct23
+transfer T1014 acct04 acct17 1642
+deposit acct07 2400
+hold H1015 acct07 6698
+transfer T1016 acct20 acct21 1611
+deposit acct03 450
+balance acct20
+transfer T1017 acct24 acct05 10
+balance acct20
+deposit acct04 550
+withdraw acct07 6424
+balance acct06
+release H0805
+capture H0994
+transfer T1018 acct23 acct01 416
+hold H1019 acct04 2123
+deposit acct08 1800
+transfer T1020 acct15 acct08 404
+audit
+transfer T1021 acct11 acct12 4
+deposit acct11 2450
+balance acct23
+release H0902
+capture H0935
+hold H1022 acct02 4003
+hold H1023 acct07 206
+transfer T1024 acct15 acct21 684
+balance acct02
+transfer T1025 acct17 acct21 253
+withdraw acct02 2395
+deposit acct13 400
+close acct03
+open acct19
+transfer T1026 acct16 acct03 59
+hold H1027 acct12 6130
+withdraw acct20 429
+transfer T1028 acct11 acct20 2505
+withdraw acct18 45
+withdraw acct09 1292
+audit
+audit
+withdraw acct24 412
+capture H1022
+close acct03
+transfer T1029 acct18 acct16 98
+capture H0798
+hold H1030 acct03 977
+audit
+deposit acct05 1150
+withdraw acct12 3620
+reverse T0909
+hold H1031 acct17 3546
+audit
+balance acct03
+open acct04
+reverse T0357
+audit
+reverse T0656
+hold H1032 acct13 11967
+deposit acct24 2100
+reverse T0660
+hold H1033 acct16 51
+open acct18
+audit
+withdraw acct13 1709
+balance acct21
+transfer T1034 acct21 acct18 242
+capture H0986
+withdraw acct07 61
+transfer T1035 acct24 acct16 1986
+capture H0836
+transfer T1036 acct13 acct14 842
+balance acct16
+withdraw acct17 574
+transfer T1037 acct09 acct18 663
+transfer T1038 acct05 acct11 6534
+open acct08
+withdraw acct22 2195
+deposit acct24 800
+transfer T1039 acct11 acct17 9021
+deposit acct16 2350
+deposit acct11 1450
+open acct15
+hold H1040 acct03 538
+transfer T1041 acct08 acct05 3516
+transfer T1042 acct11 acct16 10727
+transfer T1043 acct05 acct18 1490
+withdraw acct18 1870
+reverse T1043
+transfer T1044 acct23 acct09 1003
+balance acct13
+hold H1045 acct23 4
+deposit acct24 700
+deposit acct20 500
+open acct13
+hold H1046 acct15 355
+reverse T0586
+balance acct06
+hold H1047 acct12 2241
+withdraw acct24 521
+transfer T1048 acct04 acct09 4692
+transfer T1049 acct11 acct21 6867
+withdraw acct04 243
+audit
+transfer T1050 acct22 acct24 65
+transfer T1051 acct16 acct21 2851
+capture H0933
+transfer T1052 acct19 acct22 1
+close acct07
+transfer T1053 acct08 acct21 26
+transfer T1054 acct19 acct20 1
+transfer T1055 acct20 acct24 203
+hold H1056 acct16 120
+transfer T1057 acct21 acct11 4269
+deposit acct18 451
+reverse T1043
+reverse T1043
+withdraw acct05 4238
+balance acct24
+balance acct18
+capture H1033
+balance acct02
+open acct10
+transfer T1058 acct24 acct05 1662
+capture H0940
+transfer T1059 acct12 acct10 1467
+hold H1060 acct05 2524
+balance acct15
+transfer T1061 acct20 acct24 136
+hold H1062 acct19 1
+withdraw acct24 99
+hold H1063 acct12 261
+deposit acct05 2000
+transfer T1064 acct10 acct15 1568
+hold H1065 acct19 1
+deposit acct08 800
+hold H1066 acct06 3013
+deposit acct20 875
+deposit acct15 550
+deposit acct06 525
+withdraw acct18 30
+deposit acct23 1750
+close acct12
+transfer T1067 acct22 acct03 6
+deposit acct15 2050
+transfer T1068 acct03 acct16 174
+balance acct21
+deposit acct22 2550
+transfer T1069 acct04 acct18 130
+withdraw acct16 1827
+withdraw acct02 0
+close acct07
+release H0890
+deposit acct10 800
+deposit acct07 2450
+withdraw acct02 251
+close acct03
+hold H1070 acct03 11
+transfer T1071 acct11 acct12 7173
+withdraw acct21 7000
+deposit acct16 700
+deposit acct19 2550
+deposit acct02 2000
+withdraw acct17 24
+hold H1072 acct06 1129
+audit
+withdraw acct06 772
+withdraw acct23 2153
+audit
+audit
+withdraw acct07 1757
+withdraw acct03 1
+hold H1073 acct23 269
+transfer T1074 acct03 acct24 1
+transfer T1075 acct09 acct03 6541
+audit
+deposit acct03 1000
+transfer T1076 acct08 acct20 199
+withdraw acct17 532
+close acct11
+withdraw acct22 779
+hold H1077 acct18 51
+release H0683
+balance acct19
+deposit acct08 2950
+deposit acct05 950
+capture H0497
+balance acct15
+pay acct01 5
+deposit acct17 1400
+hold H1078 acct24 161
+hold H1079 acct12 3269
+withdraw acct02 678
+withdraw acct03 995
+deposit acct17 850
+transfer T1080 acct23 acct17 1454
+balance acct10
+withdraw acct13 938
+withdraw acct24 41
+withdraw acct07 177
+balance acct22
+transfer T1081 acct04 acct13 1
+withdraw acct20 1365
+withdraw acct13 642
+open acct14
+reverse T1021
+release H1079
+deposit acct24 2800
+withdraw acct20 998
+transfer T1082 acct03 acct23 3
+transfer T1083 acct22 acct10 137
+balance acct09
+withdraw acct18 67
+transfer T1084 acct18 acct05 42
+capture H1003
+open acct06
+open acct17
+hold H1085 acct15 3038
+balance acct15
+transfer T1086 acct23 acct02 481
+capture H1032
+transfer T1087 acct03 acct08 1
+close acct02
+withdraw acct02 0
+audit
+transfer T1088 acct20 acct08 21
+transfer T1089 acct23 acct18 564
+deposit acct10 175
+transfer T1090 acct15 acct07 3216
+hold H1091 acct21 1849
+hold H1092 acct12 1400
+transfer T1093 acct22 acct07 65
+withdraw acct05 2207
+withdraw acct17 1408
+capture H1060
+capture H0623
+deposit acct09 1600
+deposit acct21 550
+hold H1094 acct18 476
+deposit acct24 2550
+transfer T1095 acct10 acct14 1968
+deposit acct15 1400
+hold H1096 acct24 1644
+transfer T1097 acct18 acct02 50
+deposit acct14 875
+withdraw acct04 1
+transfer T1098 acct14 acct19 1640
+release H1040
+withdraw acct03 109
+deposit acct01 12.50
+open acct05
+withdraw acct21 526
+deposit acct15 950
+reverse T0247
+deposit acct08 2700
+transfer T1099 acct15 acct02 5005
+transfer T1100 acct19 acct14 1333
+balance acct08
+open acct05
+reverse T0536
+transfer T1101 acct08 acct02 4179
+withdraw acct02 6072
+release H0986
+transfer T1102 acct03 acct19 320
+transfer T1103 acct05 acct13 3454
+hold H1104 acct18 43
+transfer T1105 acct17 acct02 2437
+release H0687
+withdraw acct16 617
+transfer T1106 acct22 acct06 610
+withdraw acct14 2536
+close acct14
+transfer T1107 acct07 acct23 94
+release H1094
+balance acct20
+deposit acct06 2500
+deposit acct07 675
+deposit acct22 250
+balance acct22
+hold H1108 acct07 339
+close acct16
+withdraw acct05 274
+transfer T1109 acct18 acct23 105
+release H0847
+open acct02
+audit
+hold H1110 acct12 2280
+hold H1111 acct05 26
+hold H1112 acct19 2983
+transfer T1113 acct07 acct23 1077
+transfer T1114 acct08 acct05 1176
+withdraw acct05 109
+reverse T1114
+deposit acct19 2150
+deposit acct24 400
+open acct17
+hold H1115 acct08 634
+transfer T1116 acct17 acct13 128
+open acct13
+transfer T1117 acct17 acct22 2
+balance acct22
+transfer T1118 acct19 acct08 837
+transfer T1119 acct22 acct20 740
+close acct16
+transfer T1120 acct05 acct08 1208
+transfer T1121 acct23 acct12 21
+balance acct04
+release H1112
+deposit acct24 625
+transfer T1122 acct24 acct22 2910
+hold H1123 acct15 286
+withdraw acct15 47
+open acct09
+transfer T1124 acct23 acct17 723
+transfer T1125 acct15 acct09 36
+balance acct06
+close acct10
+deposit acct02 1650
+deposit acct04 600
+deposit acct08 450
+capture H0899
+open acct07
+transfer T1126 acct22 acct17 3504
+balance acct08
+deposit acct06 2500
+release H0896
+release H0976
+close acct20
+deposit acct04 100
+close acct06
+open acct17
+deposit acct16 600
+transfer T1127 acct22 acct24 3151
+deposit acct23 2250
+balance acct19
+reverse T0726
+deposit acct05 356
+reverse T1114
+reverse T1114
+balance acct13
+hold H1128 acct03 131
+deposit acct20 2700
+balance acct19
+deposit acct12 3000
+withdraw acct22 208
+open acct09
+close acct10
+deposit acct02 1100
+transfer T1129 acct03 acct19 184
+transfer T1130 acct20 acct11 3312
+withdraw acct08 5
+capture H1110
+release H0697
+open acct03
+transfer T1131 acct21 acct08 52
+withdraw acct06 562
+transfer T1132 acct10 acct22 133
+hold H1133 acct05 83
+deposit acct19 2650
+withdraw acct10 697
+transfer T1134 acct20 acct23 700
+withdraw acct09 4561
+transfer T1135 acct17 acct18 133
+deposit acct06 1350
+capture H1019
+transfer T1136 acct19 acct10 1120
+open acct10
+reverse T0075
+hold H1137 acct23 3188
+balance acct22
+hold H1138 acct10 1252
+withdraw acct19 3644
+transfer T1139 acct05 acct22 144
+capture H0932
+reverse T0622
+balance acct02
+deposit acct17 2700
+deposit acct22 350
+deposit acct23 2850
+withdraw acct17 2448
+withdraw acct18 177
+reverse T0388
+capture H1138
+deposit acct20 450
+release H1104
+transfer T1140 acct23 acct10 2277
+deposit acct19 1150
+balance acct24
+hold H1141 acct15 17
+open acct17
+deposit acct20 925
+balance acct16
+transfer T1142 acct10 acct19 2547
+withdraw acct19 3199
+deposit acct22 700
+transfer T1143 acct06 acct24 7957
+transfer T1144 acct22 acct10 16
+transfer T1145 acct12 acct18 7571
+transfer T1146 acct17 acct21 6
+withdraw acct20 1509
+close acct20
+withdraw acct11 2894
+hold H1147 acct04 201
+transfer T1148 acct19 acct16 319
+reverse T0974
+deposit acct24 2650
+capture H1045
+capture H1030
+capture H1023
+capture H0801
+reverse T0348
+hold H1149 acct22 427
+transfer T1150 acct05 acct07 48
+balance acct16
+transfer T1 acct01
+deposit acct10 2900
+close acct16
+hold H1151 acct11 328
+reverse T0180
+withdraw acct12 582
+transfer T1152 acct05 acct07 40
+deposit acct16 1300
+transfer T1153 acct12 acct22 6780
+deposit acct12 1050
+deposit acct15 2700
+transfer T1154 acct05 acct21 4
+balance acct13
+deposit acct10 2300
+balance acct19
+deposit acct22 1400
+hold H1155 acct07 157
+release H1115
+withdraw acct21 123
+withdraw acct07 707
+deposit acct03 500
+reverse T0710
+audit
+audit
+reverse T0639
+withdraw acct17 763
+transfer T1156 acct19 acct02 2252
+close acct23
+balance acct18
+balance acct15
+deposit acct24 450
+release H0988
+transfer T1 acct01
+withdraw acct05 497
+deposit acct21 1550
+open acct07
+balance acct02
+deposit acct03 1700
+balance acct07
+deposit acct15 375
+deposit acct23 2000
+deposit acct21 150
+hold H1157 acct12 5401
+capture H0971
+transfer T1158 acct18 acct09 131
+transfer T1159 acct03 acct24 5298
+hold H1160 acct19 199
+withdraw acct05 1
+release H1151
+withdraw acct24 1432
+balance acct23
+balance acct22
+withdraw acct11 509
+withdraw acct12 1752
+audit
+transfer T1161 acct06 acct17 32
+withdraw acct03 607
+balance acct17
+deposit acct05 1050
+balance acct09
+transfer T0001 acct19 acct08 5
+hold H1162 acct21 348
+balance acct11
+capture H0981
+deposit acct15 2300
+transfer T1163 acct10 acct21 5516
+balance acct14
+withdraw acct11 63
+close acct03
+deposit acct19 350
+deposit acct05 1800
+transfer T1164 acct11 acct15 390
+deposit acct23 850
+withdraw acct03 231
+release H1056
+transfer T1165 acct08 acct05 1540
+hold H1166 acct03 15
+withdraw acct21 1647
+open acct05
+deposit acct04 2800
+audit
+deposit acct12 1750
+balance acct13
+transfer T1167 acct12 acct19 682
+deposit acct06 100
+transfer T1168 acct02 acct17 2882
+withdraw acct07 2
+transfer T1169 acct05 acct08 4663
+deposit acct15 350
+transfer T1170 acct24 acct06 19941
+audit
+withdraw acct13 2981
+release H1006
+transfer T1171 acct13 acct05 37
+hold H1172 acct18 22
+withdraw acct08 1866
+deposit acct09 200
+withdraw acct07 3
+reverse T9999
+transfer T1173 acct22 acct02 2492
+close acct18
+hold H1174 acct21 692
+open acct07
+withdraw acct07 1
+deposit acct21 700
+transfer T1175 acct04 acct08 1400
+withdraw acct19 1820
+withdraw acct10 3634
+open acct09
+transfer T1176 acct09 acct17 176
+withdraw acct09 479
+deposit acct04 2750
+balance acct07
+withdraw acct23 1772
+withdraw acct12 160
+hold H1177 acct08 221
+deposit acct09 650
+withdraw acct03 12
+withdraw acct05 3050
+hold H1178 acct09 2840
+balance acct18
+deposit acct06 800
+transfer T1179 acct23 acct09 460
+withdraw acct03 12
+hold H1180 acct15 2716
+balance acct24
+deposit acct08 1250
+release H0953
+capture H1046
+transfer T1181 acct19 acct15 436
+withdraw acct02 12557
+close acct16
+transfer T1182 acct03 acct17 1
+hold H1183 acct24 129
+withdraw acct12 968
+balance acct18
+deposit acct18 1150
+transfer T1184 acct17 acct18 2971
+deposit acct18 400
+audit
+deposit acct23 2400
+transfer T1185 acct22 acct08 1832
+capture H1078
+reverse T0582
+transfer T1186 acct17 acct10 385
+close acct24
+balance acct13
+deposit acct15 550
+deposit acct08 2150
+withdraw acct22 51
+deposit acct16 75
+transfer T1187 acct10 acct05 2190
+deposit acct08 2000
+transfer T1188 acct18 acct23 989
+balance acct21
+reverse T1179
+transfer T1189 acct04 acct23 507
+transfer T1190 acct13 acct23 326
+hold H1191 acct04 2109
+transfer T1192 acct06 acct10 1708
+withdraw acct10 2555
+reverse T1192
+transfer T1193 acct22 acct16 3
+withdraw acct19 859
+capture H1092
+deposit acct12 225
+deposit acct19 600
+transfer T1194 acct02 acct17 3389
+deposit acct06 1250
+withdraw acct16 4028
+transfer T1195 acct05 acct03 706
+hold H1196 acct22 9
+close acct15
+hold H1197 acct12 186
+close acct05
+transfer T1198 acct17 acct13 725
+withdraw acct02 3866
+deposit acct24 1650
+deposit acct10 808
+reverse T1192
+hold H1199 acct24 904
+balance acct09
+deposit acct18 450
+deposit acct02 625
+deposit acct04 150
+deposit acct21 2000
+deposit acct24 1850
+deposit acct17 2300
+open acct24
+transfer T1200 acct12 acct16 313
+deposit acct03 1800
+deposit acct06 800
+deposit acct17 2600
+balance acct07
+open acct19
+reverse T0960
+close acct06
+transfer T1201 acct24 acct13 543
+deposit acct10 750
+deposit acct02 2050
+withdraw acct16 367
+transfer T1202 acct02 acct19 3138
+hold H1203 acct11 110
+deposit acct15 2150
+hold H1204 acct15 6541
+balance acct22
+withdraw acct07 1
+withdraw acct17 5296
+hold H1205 acct11 20
+deposit acct22 225
+deposit acct05 500
+withdraw acct17 780
+withdraw acct18 426
+transfer T1206 acct07 acct06 1
+transfer T1207 acct04 acct22 1884
+capture H1133
+hold H1208 acct21 545
+release H1108
+transfer T1209 acct04 acct12 100
+withdraw acct17 516
+transfer T1210 acct18 acct02 360
+capture H0666
+capture H1128
+transfer T1211 acct24 acct09 1750
+transfer T1212 acct07 acct17 324
+deposit acct12 600
+close acct24
+transfer T1213 acct24 acct22 310
+withdraw acct05 637
+transfer T1214 acct23 acct24 4531
+deposit acct24 950
+withdraw acct11 3
+hold H1215 acct03 2507
+hold H1216 acct24 4875
+release H1157
+deposit acct22 2350
+deposit acct02 850
+hold H1217 acct23 250
+reverse T0724
+deposit acct03 1750
+balance acct13
+deposit acct11 350
+withdraw acct16 20
+deposit acct05 200
+reverse T0082
+transfer T1218 acct08 acct23 8151
+withdraw acct08 1525
+balance acct16
+transfer T1219 acct09 acct10 1752
+transfer T1220 acct09 acct08 181
+deposit acct23 925
+transfer T1221 acct02 acct21 3048
+withdraw acct04 11
+transfer T1222 acct04 acct23 12
+reverse T1135
+release H1217
+transfer T1223 acct07 acct22 5
+transfer T1224 acct18 acct15 573
+withdraw acct09 120
+withdraw acct22 4522
+withdraw acct21 3489
+deposit acct15 550
+balance acct05
+deposit acct18 1350
+transfer T1225 acct17 acct15 1309
+reverse T0639
+transfer T1226 acct24 acct17 493
+transfer T1227 acct12 acct09 1443
+withdraw acct05 503
+hold H1228 acct13 622
+hold H1229 acct07 5
+deposit acct12 850
+reverse T0949
+withdraw acct15 181
+withdraw acct07 4
+deposit acct17 950
+balance acct16
+withdraw acct07 1
+close acct23
+hold H1230 acct18 2084
+transfer T1231 acct15 acct12 6006
+reverse T0421
+deposit acct05 1000
+transfer T1232 acct05 acct15 632
+deposit acct06 2350
+transfer T1233 acct17 acct08 525
+balance acct18
+deposit acct11 2150
+transfer T1234 acct13 acct21 354
+transfer T1235 acct06 acct03 18662
+deposit acct10 2500
+deposit acct15 2050
+capture H1177
+balance acct15
+transfer T1236 acct05 acct03 12
+withdraw acct07 1
+balance acct19
+reverse T0754
+capture H1183
+release H0854
+transfer T1237 acct11 acct05 64
+withdraw acct08 1213
+deposit acct04 600
+hold H1238 acct12 11952
+withdraw acct10 4003
+capture H0937
+hold H1239 acct18 587
+transfer T1240 acct02 acct09 1511
+capture H1123
+deposit acct18 1400
+deposit acct10 150
+deposit acct06 1400
+release H1162
+transfer T1241 acct18 acct17 3804
+reverse T0454
+transfer T1242 acct24 acct02 64
+balance acct03
+transfer T1243 acct17 acct10 272
+balance acct16
+withdraw acct22 158
+transfer T1244 acct17 acct02 618
+release H1149
+transfer T1245 acct10 acct19 727
+hold H1246 acct22 194
+hold H1247 acct21 2078
+deposit acct03 100
+balance acct05
+transfer T1248 acct12 acct18 7561
+audit
+withdraw acct16 2476
+deposit acct07 100
+transfer T1249 acct04 acct18 207
+transfer T1250 acct13 acct10 269
+reverse T1249
+open acct21
+open acct24
+withdraw acct06 3954
+withdraw acct16 311
+hold H1251 acct23 9595
+deposit acct10 3000
+open acct13
+balance acct16
+deposit acct12 2500
+deposit acct13 2400
+transfer T1252 acct24 acct17 286
+release H1027
+hold H1253 acct09 2343
+transfer T1254 acct24 acct10 3
+deposit acct03 1600
+deposit acct07 2250
+transfer T1255 acct17 acct05 357
+reverse T1139
+close acct16
+deposit acct04 700
+release H1001
+audit
+deposit acct16 1500
+transfer T1256 acct10 acct05 2062
+reverse T0656
+deposit acct07 2950
+withdraw acct17 29
+withdraw acct11 495
+transfer T1257 acct03 acct21 17703
+release H1155
+transfer T1258 acct18 acct24 3293
+hold H1259 acct05 1240
+withdraw acct05 892
+hold H1260 acct22 13
+deposit acct09 75
+transfer T1261 acct22 acct24 42
+deposit acct12 2850
+balance acct17
+withdraw acct06 2207
+transfer T1262 acct07 acct15 5626
+deposit acct10 2950
+transfer T1263 acct11 acct13 1254
+deposit acct07 2750
+balance acct06
+withdraw acct07 6447
+deposit acct22 750
+deposit acct15 1750
+withdraw acct22 179
+transfer T1264 acct07 acct22 351
+withdraw acct04 1240
+transfer T1265 acct16 acct03 1828
+deposit acct21 50
+withdraw acct23 68
+hold H1266 acct11 469
+balance acct09
+release H1191
+reverse T1254
+capture H1047
+release H1260
+reverse T0357
+audit
+close acct13
+withdraw acct04 745
+deposit acct05 2500
+hold H1267 acct03 6403
+transfer T1268 acct03 acct04 231
+capture H1073
+transfer T1269 acct04 acct07 532
+withdraw acct05 3138
+withdraw acct10 1353
+deposit acct10 2950
+withdraw acct04 117
+transfer T1270 acct02 acct15 2418
+reverse T1213
+transfer T1271 acct03 acct24 1739
+withdraw acct05 44
+release H1147
+transfer T1272 acct24 acct13 1407
+withdraw acct18 6876
+deposit acct23 25
+deposit acct09 2700
+balance acct03
+transfer T1273 acct10 acct12 6954
+transfer T1274 acct03 acct24 161
+deposit acct24 1300
+balance acct09
+hold H1275 acct16 23
+transfer T1276 acct02 acct16 86
+hold H1277 acct15 6334
+open acct10
+withdraw acct07 391
+release H1205
+transfer T1278 acct11 acct13 111
+balance acct07
+transfer T1279 acct15 acct07 2260
+withdraw acct06 939
+hold H1280 acct11 69
+withdraw acct06 851
+capture H1063
+deposit acct17 2700
+withdraw acct22 146
+close acct24
+transfer T1281 acct07 acct22 1245
+transfer T1282 acct09 acct01 850
+transfer T1283 acct13 acct04 1779
+withdraw acct04 2849
+reverse T1283

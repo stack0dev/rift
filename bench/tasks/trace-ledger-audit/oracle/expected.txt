@@ -1,0 +1,1151 @@
+18: balance acct05 6900 6900
+20: refused unknown_account
+28: audit ok 8 38675
+30: audit ok 8 38675
+34: balance acct07 6421 3066
+36: refused insufficient_funds
+46: balance acct01 2352 2352
+49: refused not_empty
+51: audit ok 8 37487
+54: refused insufficient_funds
+55: audit ok 8 40287
+57: refused insufficient_funds
+62: refused insufficient_funds
+63: balance acct03 810 810
+65: refused insufficient_funds
+69: audit ok 8 39542
+72: refused insufficient_funds
+78: audit ok 9 37054
+80: audit ok 9 37054
+96: refused not_empty
+98: refused already_reversed
+103: refused insufficient_funds
+115: refused insufficient_funds
+118: refused insufficient_funds
+123: refused insufficient_funds
+126: refused insufficient_funds
+129: refused insufficient_funds
+132: refused unknown_account
+135: balance acct02 83 0
+141: balance acct05 2403 2403
+142: balance acct05 2403 2403
+143: balance acct21 0 0
+144: refused insufficient_funds
+146: refused unknown_account
+147: balance acct05 2403 2403
+153: refused insufficient_funds
+154: balance acct21 0 0
+157: balance acct05 3807 3807
+163: refused insufficient_funds
+168: refused already_reversed
+169: refused insufficient_funds
+171: balance acct02 86 3
+202: refused not_empty
+204: refused insufficient_funds
+207: refused hold_ended
+210: refused account_exists
+211: refused hold_ended
+215: balance acct02 3914 3914
+219: refused unknown_account
+220: balance acct04 83 83
+221: audit ok 7 9836
+223: refused insufficient_funds
+225: refused bad_command
+228: balance acct21 1310 1310
+229: refused unknown_account
+233: refused unknown_account
+235: refused unknown_ref
+247: balance acct04 729 526
+248: refused already_reversed
+251: refused not_empty
+252: balance acct16 49 49
+255: refused already_reversed
+259: balance acct04 729 526
+263: refused duplicate_ref
+273: refused unknown_account
+275: audit ok 6 13525
+279: refused insufficient_funds
+280: refused unknown_account
+286: refused not_empty
+287: refused not_empty
+291: balance acct03 5464 5453
+292: refused not_empty
+295: audit ok 6 19359
+296: refused not_empty
+305: refused insufficient_funds
+306: refused insufficient_funds
+309: balance acct07 12607 7209
+310: refused insufficient_funds
+316: refused insufficient_funds
+319: refused insufficient_funds
+323: refused unknown_account
+326: refused insufficient_funds
+331: refused insufficient_funds
+332: balance acct10 40 40
+337: refused insufficient_funds
+343: refused insufficient_funds
+348: refused unknown_account
+354: refused insufficient_funds
+355: refused insufficient_funds
+357: refused insufficient_funds
+361: refused insufficient_funds
+363: refused account_exists
+365: audit ok 11 27353
+370: refused insufficient_funds
+373: audit ok 11 35803
+374: refused unknown_account
+377: refused already_reversed
+380: refused insufficient_funds
+382: audit ok 11 35704
+383: refused not_empty
+388: balance acct05 2298 2298
+389: refused not_empty
+398: balance acct22 1589 1589
+399: audit ok 11 33650
+403: refused duplicate_ref
+404: balance acct23 333 0
+405: refused account_exists
+406: refused insufficient_funds
+407: refused insufficient_funds
+413: balance acct03 3510 3449
+416: refused already_reversed
+418: refused bad_command
+421: refused hold_ended
+428: balance acct16 3793 3793
+437: balance acct03 6468 6468
+439: balance acct08 1381 1381
+441: refused hold_ended
+444: refused unknown_account
+446: refused insufficient_funds
+449: balance acct07 6140 6140
+450: refused hold_ended
+452: refused insufficient_funds
+456: balance acct10 9381 9381
+458: balance acct02 4980 4980
+460: refused insufficient_funds
+475: refused not_empty
+480: refused insufficient_funds
+481: refused account_exists
+487: refused insufficient_funds
+499: balance acct05 8646 4159
+503: refused insufficient_funds
+504: refused unknown_account
+506: refused account_exists
+509: refused account_exists
+513: balance acct02 4321 2336
+518: balance acct13 250 250
+519: refused bad_amount
+523: refused hold_ended
+524: refused insufficient_funds
+531: refused insufficient_funds
+538: refused insufficient_funds
+543: refused insufficient_funds
+550: refused unknown_account
+552: refused insufficient_funds
+559: balance acct02 6091 4618
+568: audit ok 9 29675
+571: refused unknown_account
+581: balance acct08 130 115
+582: refused not_empty
+585: refused not_empty
+590: refused hold_ended
+593: refused insufficient_funds
+603: refused insufficient_funds
+604: balance acct19 334 334
+605: balance acct13 10676 10676
+612: refused unknown_account
+614: refused unknown_account
+618: refused unknown_ref
+622: refused insufficient_funds
+627: refused unknown_account
+631: refused unknown_account
+632: audit ok 9 42859
+637: refused insufficient_funds
+638: refused not_empty
+639: refused insufficient_funds
+641: refused unknown_account
+642: audit ok 10 45709
+645: audit ok 10 44093
+647: balance acct12 0 0
+650: refused unknown_account
+657: balance acct11 3454 3454
+658: refused account_exists
+659: refused account_exists
+663: refused unknown_account
+666: balance acct05 13481 8994
+670: balance acct13 4231 4231
+671: refused insufficient_funds
+674: refused insufficient_funds
+681: balance acct18 0 0
+690: refused already_reversed
+693: refused bad_amount
+704: refused insufficient_funds
+708: balance acct11 16630 16630
+717: refused insufficient_funds
+721: balance acct18 982 982
+727: refused hold_ended
+737: refused insufficient_funds
+740: refused account_exists
+744: refused insufficient_funds
+746: refused account_exists
+749: refused insufficient_funds
+750: refused unknown_account
+751: balance acct10 6065 6065
+752: refused account_exists
+755: audit ok 15 62282
+758: refused insufficient_funds
+759: refused account_exists
+760: refused account_exists
+761: refused unknown_account
+762: balance acct19 2753 2753
+769: refused insufficient_funds
+772: refused unknown_ref
+773: balance acct17 897 897
+775: refused account_exists
+777: audit ok 15 49331
+780: refused insufficient_funds
+782: refused account_exists
+783: refused bad_command
+788: refused insufficient_funds
+791: audit ok 15 52736
+793: balance acct23 5970 5884
+794: balance acct05 1492 106
+805: refused unknown_account
+807: refused insufficient_funds
+812: balance acct08 38 38
+819: refused account_exists
+821: refused unknown_account
+826: refused account_exists
+834: refused account_exists
+843: balance acct23 7782 7782
+845: refused account_exists
+850: balance acct13 1059 1059
+856: audit ok 14 49455
+859: refused not_empty
+860: refused account_exists
+867: balance acct12 3587 3587
+868: refused unknown_ref
+870: refused insufficient_funds
+872: refused insufficient_funds
+874: refused insufficient_funds
+880: balance acct18 1582 1582
+884: balance acct17 9853 9853
+893: refused insufficient_funds
+901: refused unknown_account
+904: refused insufficient_funds
+906: balance acct12 6187 3980
+908: refused insufficient_funds
+909: refused unknown_account
+914: balance acct13 1925 1925
+915: balance acct13 1925 1925
+920: refused unknown_account
+924: refused unknown_account
+926: balance acct17 10028 10028
+929: balance acct01 15038 15038
+930: refused unknown_account
+938: refused account_exists
+939: refused unknown_account
+940: balance acct23 4133 4133
+944: refused unknown_account
+946: refused bad_command
+947: refused insufficient_funds
+952: balance acct19 752 752
+953: audit ok 12 54861
+956: refused insufficient_funds
+958: refused account_exists
+959: refused not_empty
+962: audit ok 12 50880
+971: balance acct10 2278 2278
+980: balance acct04 2224 1754
+982: balance acct05 2778 2778
+983: balance acct12 17170 17170
+990: refused hold_ended
+997: refused insufficient_funds
+998: balance acct02 764 764
+999: refused insufficient_funds
+1005: refused hold_ended
+1009: refused unknown_account
+1013: refused hold_ended
+1015: refused unknown_account
+1018: refused hold_ended
+1020: refused account_exists
+1022: balance acct02 844 844
+1028: refused insufficient_funds
+1030: refused not_empty
+1031: refused unknown_account
+1034: refused account_exists
+1038: audit ok 13 45778
+1040: refused insufficient_funds
+1064: refused account_exists
+1066: balance acct04 2124 2124
+1068: balance acct10 886 886
+1071: balance acct17 1287 205
+1072: balance acct02 2394 2235
+1086: refused insufficient_funds
+1096: balance acct03 2026 2026
+1101: refused not_empty
+1106: refused hold_ended
+1113: refused insufficient_funds
+1121: refused already_reversed
+1126: refused unknown_account
+1135: balance acct23 1079 1079
+1139: refused insufficient_funds
+1142: refused insufficient_funds
+1143: refused unknown_account
+1144: refused account_exists
+1149: refused unknown_account
+1150: refused insufficient_funds
+1156: balance acct02 4706 4706
+1159: balance acct13 5333 4713
+1160: refused insufficient_funds
+1162: refused insufficient_funds
+1163: refused unknown_account
+1164: balance acct17 1457 1457
+1166: refused unknown_account
+1168: refused insufficient_funds
+1169: refused account_exists
+1170: refused hold_ended
+1172: refused unknown_account
+1173: refused unknown_account
+1174: refused not_empty
+1180: balance acct17 1457 906
+1185: balance acct03 7721 1707
+1187: balance acct22 0 0
+1188: balance acct23 420 420
+1193: refused unknown_account
+1205: refused insufficient_funds
+1207: audit ok 10 22132
+1209: refused insufficient_funds
+1210: refused insufficient_funds
+1211: refused not_empty
+1214: refused not_empty
+1216: refused insufficient_funds
+1217: balance acct22 49 49
+1220: refused account_exists
+1221: balance acct22 49 49
+1223: refused insufficient_funds
+1224: refused unknown_account
+1235: refused unknown_account
+1236: balance acct01 4050 496
+1242: refused insufficient_funds
+1244: refused hold_ended
+1247: balance acct02 4723 1289
+1248: refused insufficient_funds
+1251: refused unknown_account
+1258: balance acct08 2802 2802
+1259: refused account_exists
+1261: refused insufficient_funds
+1262: balance acct09 0 0
+1263: refused insufficient_funds
+1268: balance acct23 478 478
+1269: balance acct09 969 693
+1270: balance acct09 969 693
+1281: balance acct12 1029 1029
+1285: audit ok 10 28932
+1288: refused insufficient_funds
+1290: balance acct02 7489 4055
+1295: refused account_exists
+1297: refused unknown_account
+1298: balance acct20 1096 1096
+1300: balance acct20 1096 1096
+1303: balance acct03 10844 6100
+1309: refused insufficient_funds
+1310: balance acct17 3567 3567
+1312: refused insufficient_funds
+1315: refused insufficient_funds
+1322: refused account_exists
+1324: balance acct23 1691 802
+1337: balance acct03 13648 8904
+1340: refused insufficient_funds
+1343: refused unknown_account
+1344: refused unknown_account
+1346: refused unknown_account
+1347: refused duplicate_ref
+1349: balance acct23 2156 2156
+1351: refused bad_amount
+1355: refused insufficient_funds
+1363: refused insufficient_funds
+1364: audit ok 12 35679
+1370: refused insufficient_funds
+1390: audit ok 12 39654
+1391: refused unknown_account
+1392: balance acct12 655 655
+1393: refused insufficient_funds
+1394: refused unknown_account
+1405: audit ok 12 41608
+1406: balance acct01 845 407
+1416: audit ok 12 41193
+1419: refused insufficient_funds
+1424: refused account_exists
+1425: refused insufficient_funds
+1429: balance acct18 80 80
+1430: balance acct22 12450 11707
+1431: refused insufficient_funds
+1432: refused insufficient_funds
+1441: refused account_exists
+1444: refused bad_command
+1446: balance acct08 1 0
+1448: refused insufficient_funds
+1453: refused insufficient_funds
+1456: balance acct03 8018 3961
+1461: refused unknown_account
+1463: balance acct07 41 41
+1466: refused insufficient_funds
+1469: refused insufficient_funds
+1474: balance acct23 6535 6535
+1478: refused not_empty
+1481: refused insufficient_funds
+1496: refused insufficient_funds
+1500: refused account_exists
+1501: balance acct23 3719 3719
+1504: refused insufficient_funds
+1509: balance acct12 2971 2971
+1511: refused hold_ended
+1517: refused already_reversed
+1524: refused unknown_account
+1525: audit ok 11 54198
+1527: refused account_exists
+1533: refused unknown_account
+1535: refused hold_ended
+1541: refused account_exists
+1542: balance acct08 4408 3900
+1546: refused account_exists
+1551: refused insufficient_funds
+1562: refused account_exists
+1563: refused unknown_account
+1564: refused insufficient_funds
+1570: refused not_empty
+1572: audit ok 11 51171
+1577: refused insufficient_funds
+1580: balance acct18 4093 4010
+1582: refused account_exists
+1587: refused not_empty
+1591: refused unknown_account
+1602: refused bad_amount
+1603: refused account_exists
+1604: refused insufficient_funds
+1624: refused unknown_account
+1625: refused bad_amount
+1627: refused insufficient_funds
+1634: refused not_empty
+1637: refused insufficient_funds
+1638: refused insufficient_funds
+1639: balance acct23 3402 591
+1641: refused bad_command
+1643: balance acct07 3443 1753
+1644: refused bad_command
+1649: refused insufficient_funds
+1658: balance acct20 381 338
+1661: refused insufficient_funds
+1668: refused insufficient_funds
+1671: balance acct09 13829 9358
+1677: refused hold_ended
+1680: audit ok 12 62561
+1684: balance acct03 10964 5382
+1685: refused insufficient_funds
+1686: balance acct07 5868 5868
+1687: refused insufficient_funds
+1697: audit ok 12 65834
+1698: refused account_exists
+1699: refused unknown_ref
+1700: refused insufficient_funds
+1702: refused insufficient_funds
+1705: refused insufficient_funds
+1707: refused bad_amount
+1708: refused insufficient_funds
+1716: refused not_empty
+1722: balance acct03 5762 180
+1723: refused insufficient_funds
+1724: refused hold_ended
+1727: refused not_empty
+1731: balance acct08 6404 6404
+1739: balance acct09 2324 1316
+1741: refused account_exists
+1744: balance acct22 1321 940
+1747: balance acct11 4229 4229
+1750: refused unknown_account
+1752: balance acct03 8166 2584
+1754: refused insufficient_funds
+1755: refused not_empty
+1758: audit ok 13 46430
+1761: refused insufficient_funds
+1769: audit ok 13 47418
+1770: refused unknown_account
+1772: refused not_empty
+1773: refused unknown_account
+1776: refused not_empty
+1777: balance acct22 2279 1898
+1789: refused account_exists
+1792: balance acct18 6610 3813
+1797: refused account_exists
+1801: refused unknown_account
+1810: balance acct07 878 878
+1811: refused hold_ended
+1812: refused hold_ended
+1819: refused unknown_account
+1824: refused insufficient_funds
+1828: refused not_empty
+1835: balance acct03 672 124
+1837: balance acct01 2457 395
+1841: balance acct01 2457 395
+1843: balance acct02 2108 1209
+1849: refused not_empty
+1853: refused insufficient_funds
+1856: refused not_empty
+1861: balance acct01 3393 1331
+1877: balance acct22 2262 783
+1878: refused unknown_ref
+1882: refused account_exists
+1888: refused hold_ended
+1890: refused account_exists
+1896: refused unknown_account
+1906: audit ok 12 25561
+1907: refused unknown_account
+1908: refused unknown_ref
+1909: refused insufficient_funds
+1912: refused insufficient_funds
+1913: refused insufficient_funds
+1916: refused not_empty
+1918: refused insufficient_funds
+1920: refused insufficient_funds
+1921: refused insufficient_funds
+1922: refused not_empty
+1927: refused not_empty
+1930: refused insufficient_funds
+1933: refused unknown_ref
+1939: refused already_reversed
+1949: refused unknown_account
+1951: balance acct22 2760 1281
+1955: refused insufficient_funds
+1957: refused insufficient_funds
+1959: refused insufficient_funds
+1960: refused not_empty
+1964: refused insufficient_funds
+1971: refused insufficient_funds
+1972: audit ok 10 43724
+1977: refused insufficient_funds
+1979: refused unknown_account
+1997: audit ok 10 50163
+2001: refused insufficient_funds
+2004: balance acct09 2800 2800
+2005: refused unknown_account
+2006: audit ok 12 51563
+2009: refused unknown_account
+2018: balance acct22 1595 116
+2021: refused unknown_account
+2030: refused insufficient_funds
+2035: refused unknown_account
+2040: balance acct03 2714 2714
+2044: refused hold_ended
+2045: refused unknown_account
+2046: refused unknown_account
+2055: refused insufficient_funds
+2058: refused insufficient_funds
+2059: balance acct08 336 336
+2061: refused insufficient_funds
+2063: audit ok 13 33568
+2066: refused not_empty
+2071: refused already_reversed
+2073: refused insufficient_funds
+2075: refused hold_ended
+2076: refused insufficient_funds
+2077: refused not_empty
+2081: balance acct15 4175 2344
+2084: audit ok 13 38214
+2086: balance acct19 35 35
+2095: refused insufficient_funds
+2097: refused already_reversed
+2098: refused insufficient_funds
+2102: balance acct11 64 64
+2106: refused insufficient_funds
+2111: refused insufficient_funds
+2115: refused hold_ended
+2118: balance acct22 6200 4721
+2135: refused insufficient_funds
+2139: refused insufficient_funds
+2140: refused bad_amount
+2143: refused bad_command
+2148: refused account_exists
+2150: balance acct23 1600 1600
+2152: refused insufficient_funds
+2154: audit ok 14 38457
+2161: refused unknown_account
+2167: balance acct02 4093 1879
+2170: balance acct01 2919 1952
+2172: balance acct08 249 249
+2179: refused insufficient_funds
+2184: refused not_empty
+2185: refused insufficient_funds
+2189: refused insufficient_funds
+2190: refused unknown_account
+2194: refused insufficient_funds
+2195: balance acct12 5680 1157
+2196: refused not_empty
+2206: balance acct02 3124 74
+2209: refused insufficient_funds
+2210: balance acct16 3251 975
+2212: refused account_exists
+2216: balance acct23 1564 1564
+2228: refused insufficient_funds
+2229: balance acct22 8564 2776
+2231: refused insufficient_funds
+2233: refused account_exists
+2235: audit ok 14 33254
+2236: balance acct16 3251 975
+2238: refused insufficient_funds
+2239: balance acct03 1549 479
+2240: audit ok 14 33254
+2241: balance acct19 417 417
+2244: refused not_empty
+2245: refused not_empty
+2248: balance acct22 8764 2976
+2254: balance acct23 1564 1564
+2258: balance acct21 444 444
+2263: refused unknown_account
+2264: refused duplicate_ref
+2279: balance acct21 444 444
+2280: refused insufficient_funds
+2282: refused insufficient_funds
+2284: refused account_exists
+2286: refused insufficient_funds
+2292: refused account_exists
+2299: refused insufficient_funds
+2306: audit ok 16 47454
+2309: audit ok 16 47454
+2310: refused insufficient_funds
+2311: refused insufficient_funds
+2312: refused insufficient_funds
+2314: audit ok 16 47454
+2316: refused insufficient_funds
+2319: refused account_exists
+2323: balance acct01 3176 2209
+2328: refused insufficient_funds
+2334: refused insufficient_funds
+2340: refused account_exists
+2341: refused insufficient_funds
+2346: refused unknown_account
+2349: refused duplicate_ref
+2351: refused insufficient_funds
+2352: audit ok 17 55050
+2353: refused insufficient_funds
+2354: refused not_empty
+2356: balance acct09 364 18
+2358: refused insufficient_funds
+2359: refused insufficient_funds
+2360: balance acct01 3176 2209
+2363: refused insufficient_funds
+2366: balance acct21 5777 5777
+2368: balance acct13 4253 130
+2381: balance acct11 3992 2531
+2385: refused insufficient_funds
+2388: balance acct06 51 51
+2390: balance acct06 51 51
+2395: refused insufficient_funds
+2396: balance acct06 51 42
+2399: balance acct01 5944 4977
+2400: audit ok 18 65653
+2401: balance acct20 5606 0
+2405: refused insufficient_funds
+2413: refused hold_ended
+2419: balance acct02 2876 2040
+2426: refused unknown_account
+2429: refused insufficient_funds
+2433: balance acct04 1278 1278
+2434: balance acct15 5502 2850
+2439: refused unknown_account
+2442: balance acct22 8180 2392
+2443: refused insufficient_funds
+2447: refused insufficient_funds
+2452: refused unknown_account
+2454: refused account_exists
+2456: refused account_exists
+2458: balance acct23 2486 309
+2468: refused not_empty
+2473: refused not_empty
+2474: refused unknown_account
+2476: balance acct03 1393 1393
+2480: balance acct16 17276 15000
+2481: refused account_exists
+2483: refused not_empty
+2486: balance acct19 5836 4591
+2490: balance acct22 8180 2392
+2492: refused bad_command
+2494: balance acct16 3256 980
+2498: refused insufficient_funds
+2499: refused unknown_ref
+2502: refused unknown_ref
+2506: refused account_exists
+2508: refused duplicate_ref
+2513: balance acct16 2769 493
+2516: refused hold_ended
+2517: refused not_empty
+2518: refused bad_amount
+2520: refused insufficient_funds
+2522: refused account_exists
+2524: refused insufficient_funds
+2527: refused bad_amount
+2530: refused unknown_account
+2537: balance acct21 1873 1873
+2539: refused insufficient_funds
+2546: refused not_empty
+2547: balance acct21 1873 1873
+2549: refused insufficient_funds
+2553: refused account_exists
+2556: refused not_empty
+2558: refused insufficient_funds
+2565: refused not_empty
+2573: balance acct13 6649 1956
+2575: refused insufficient_funds
+2582: balance acct21 1873 787
+2585: balance acct20 6517 911
+2589: refused unknown_account
+2590: refused account_exists
+2594: refused bad_amount
+2598: refused insufficient_funds
+2603: refused unknown_ref
+2608: audit ok 18 71537
+2610: refused insufficient_funds
+2612: balance acct22 6129 350
+2613: refused account_exists
+2615: balance acct01 7245 6278
+2622: refused insufficient_funds
+2631: refused insufficient_funds
+2644: refused unknown_ref
+2646: refused account_exists
+2656: refused unknown_account
+2659: refused not_empty
+2662: balance acct23 7662 5485
+2667: refused account_exists
+2670: audit ok 18 61784
+2677: balance acct24 3517 3517
+2681: audit ok 18 70106
+2685: balance acct12 3060 2681
+2694: refused unknown_account
+2698: audit ok 18 81095
+2699: refused insufficient_funds
+2701: refused unknown_account
+2705: refused account_exists
+2709: refused insufficient_funds
+2711: refused account_exists
+2712: refused insufficient_funds
+2714: refused account_exists
+2715: refused hold_ended
+2720: balance acct22 1054 1054
+2721: balance acct04 4034 4034
+2724: refused already_reversed
+2731: refused not_empty
+2732: refused account_exists
+2736: refused account_exists
+2738: refused insufficient_funds
+2739: refused insufficient_funds
+2744: balance acct09 681 468
+2746: balance acct02 4850 3
+2752: balance acct03 501 501
+2758: refused unknown_ref
+2764: refused duplicate_ref
+2783: refused insufficient_funds
+2784: audit ok 19 85622
+2790: refused insufficient_funds
+2791: refused insufficient_funds
+2794: refused insufficient_funds
+2796: balance acct20 10619 3636
+2803: refused insufficient_funds
+2810: refused insufficient_funds
+2815: refused not_empty
+2816: balance acct24 1092 591
+2820: balance acct01 0 0
+2822: refused bad_amount
+2830: refused account_exists
+2832: refused insufficient_funds
+2835: balance acct15 10970 4994
+2837: refused insufficient_funds
+2839: audit ok 20 89633
+2841: refused not_empty
+2847: refused account_exists
+2850: refused insufficient_funds
+2856: refused unknown_account
+2857: refused insufficient_funds
+2862: refused insufficient_funds
+2869: refused not_empty
+2878: balance acct21 8413 7316
+2879: balance acct20 8693 1710
+2880: refused account_exists
+2882: refused insufficient_funds
+2907: refused insufficient_funds
+2908: balance acct24 4169 3311
+2909: balance acct12 6122 2621
+2914: balance acct12 6122 2621
+2919: refused insufficient_funds
+2923: balance acct15 6525 1613
+2930: refused insufficient_funds
+2933: refused insufficient_funds
+2937: refused insufficient_funds
+2941: refused account_exists
+2942: refused insufficient_funds
+2943: refused account_exists
+2944: refused bad_command
+2953: balance acct08 8468 6922
+2969: balance acct13 6802 66
+2970: refused insufficient_funds
+2974: refused insufficient_funds
+2976: audit ok 22 101328
+2982: refused already_reversed
+2983: refused account_exists
+2984: refused not_empty
+2994: refused account_exists
+2996: refused unknown_account
+2998: balance acct08 3951 3951
+3003: audit ok 22 110801
+3004: refused insufficient_funds
+3008: audit ok 22 111651
+3010: balance acct02 4045 9
+3011: balance acct19 10040 9234
+3023: balance acct19 10765 9959
+3024: refused hold_ended
+3028: refused not_empty
+3032: refused not_empty
+3033: refused insufficient_funds
+3034: refused unknown_account
+3035: balance acct15 3673 2653
+3036: refused account_exists
+3039: balance acct11 700 556
+3040: refused account_exists
+3045: refused account_exists
+3047: balance acct19 10765 9959
+3061: refused account_exists
+3064: refused hold_ended
+3066: refused insufficient_funds
+3070: balance acct11 700 556
+3071: refused not_empty
+3072: refused account_exists
+3073: balance acct19 9017 8211
+3080: refused insufficient_funds
+3086: refused insufficient_funds
+3093: refused insufficient_funds
+3098: refused insufficient_funds
+3103: refused account_exists
+3110: refused insufficient_funds
+3113: refused insufficient_funds
+3128: balance acct10 0 0
+3129: balance acct10 0 0
+3138: refused not_empty
+3149: balance acct02 5482 5
+3151: balance acct22 14495 586
+3152: refused account_exists
+3154: balance acct22 14495 586
+3155: refused not_empty
+3162: refused account_exists
+3168: refused unknown_account
+3170: refused account_exists
+3173: refused not_empty
+3176: audit ok 22 118521
+3183: refused insufficient_funds
+3188: balance acct12 18369 14945
+3189: refused insufficient_funds
+3198: audit ok 22 111361
+3202: refused duplicate_ref
+3204: refused insufficient_funds
+3206: balance acct04 3771 1257
+3211: refused bad_command
+3220: refused already_reversed
+3226: balance acct16 3049 773
+3229: refused insufficient_funds
+3237: refused not_empty
+3239: refused unknown_account
+3241: balance acct06 2153 2140
+3242: refused unknown_account
+3247: refused account_exists
+3253: balance acct11 952 808
+3256: refused account_exists
+3261: audit ok 21 99277
+3264: refused insufficient_funds
+3265: audit ok 21 101977
+3279: refused insufficient_funds
+3282: balance acct13 10370 3599
+3289: audit ok 20 106809
+3290: refused insufficient_funds
+3292: refused insufficient_funds
+3295: balance acct05 4393 4319
+3296: refused account_exists
+3298: balance acct04 6275 3761
+3301: balance acct15 1524 1364
+3305: refused account_exists
+3308: balance acct05 4462 4388
+3312: balance acct18 2840 2840
+3313: refused bad_amount
+3318: refused insufficient_funds
+3321: audit ok 20 114465
+3328: refused insufficient_funds
+3330: refused unknown_account
+3333: refused insufficient_funds
+3334: refused insufficient_funds
+3336: refused insufficient_funds
+3337: refused insufficient_funds
+3339: refused hold_ended
+3344: refused not_empty
+3347: refused account_exists
+3350: refused insufficient_funds
+3353: balance acct20 6603 502
+3355: balance acct20 6603 502
+3358: balance acct06 2930 2930
+3361: refused unknown_account
+3365: audit ok 20 106831
+3368: balance acct23 2804 1028
+3374: balance acct02 11771 3732
+3378: refused not_empty
+3383: refused insufficient_funds
+3385: refused insufficient_funds
+3386: audit ok 21 103849
+3387: audit ok 21 103849
+3390: refused not_empty
+3394: audit ok 21 96785
+3399: audit ok 21 94315
+3400: balance acct03 2840 717
+3401: refused account_exists
+3402: refused unknown_account
+3403: audit ok 21 94315
+3409: refused account_exists
+3410: audit ok 21 96415
+3411: refused insufficient_funds
+3412: balance acct21 3806 3806
+3418: refused unknown_account
+3419: balance acct16 4391 2064
+3423: refused account_exists
+3426: refused insufficient_funds
+3429: refused account_exists
+3432: refused insufficient_funds
+3435: refused insufficient_funds
+3437: balance acct13 13642 1640
+3441: refused account_exists
+3443: refused unknown_account
+3444: balance acct06 3012 3012
+3450: audit ok 21 96247
+3454: refused insufficient_funds
+3455: refused not_empty
+3457: refused insufficient_funds
+3463: refused already_reversed
+3464: refused insufficient_funds
+3465: balance acct24 6267 1842
+3466: balance acct18 71 71
+3468: balance acct02 1827 440
+3474: balance acct15 801 437
+3476: refused insufficient_funds
+3480: refused insufficient_funds
+3481: refused insufficient_funds
+3483: refused insufficient_funds
+3489: refused not_empty
+3493: balance acct21 9039 9039
+3496: refused insufficient_funds
+3497: refused bad_amount
+3498: refused not_empty
+3503: refused not_empty
+3512: audit ok 22 106817
+3514: refused insufficient_funds
+3515: audit ok 22 106045
+3516: audit ok 22 106045
+3518: refused insufficient_funds
+3520: refused insufficient_funds
+3521: refused insufficient_funds
+3522: audit ok 22 104288
+3526: refused not_empty
+3530: balance acct19 2550 2550
+3533: refused hold_ended
+3534: balance acct15 3401 3037
+3535: refused bad_command
+3543: balance acct10 2267 2267
+3547: balance acct22 3704 1795
+3548: refused insufficient_funds
+3549: refused insufficient_funds
+3558: balance acct09 6505 6243
+3562: refused account_exists
+3563: refused account_exists
+3564: refused insufficient_funds
+3565: balance acct15 3401 3037
+3569: refused not_empty
+3570: refused bad_amount
+3571: audit ok 23 95530
+3575: refused insufficient_funds
+3582: refused hold_ended
+3592: refused insufficient_funds
+3596: refused unknown_account
+3597: refused account_exists
+3600: refused unknown_account
+3604: balance acct08 8750 6344
+3605: refused account_exists
+3606: refused unknown_account
+3609: refused hold_ended
+3621: balance acct20 6390 289
+3625: balance acct22 3142 1233
+3627: refused not_empty
+3631: refused account_exists
+3632: audit ok 22 93482
+3634: refused insufficient_funds
+3636: refused insufficient_funds
+3639: refused insufficient_funds
+3642: refused account_exists
+3645: refused account_exists
+3647: balance acct22 3144 1235
+3650: refused not_empty
+3651: refused insufficient_funds
+3653: balance acct04 2123 0
+3659: refused account_exists
+3662: balance acct06 5875 4746
+3663: refused not_empty
+3668: refused account_exists
+3669: refused insufficient_funds
+3670: balance acct08 4682 1642
+3674: refused not_empty
+3676: refused not_empty
+3677: refused account_exists
+3681: balance acct19 4490 4490
+3685: refused already_reversed
+3686: balance acct13 3677 3677
+3689: balance acct19 4490 4490
+3692: refused account_exists
+3693: refused not_empty
+3700: refused account_exists
+3706: refused insufficient_funds
+3713: refused account_exists
+3714: refused unknown_account
+3715: refused insufficient_funds
+3716: balance acct22 2247 338
+3722: balance acct02 11708 10321
+3728: refused unknown_account
+3734: balance acct24 11217 5344
+3736: refused account_exists
+3738: balance acct16 4696 2300
+3744: refused insufficient_funds
+3757: refused unknown_account
+3759: refused insufficient_funds
+3760: balance acct16 5015 2619
+3761: refused bad_command
+3763: refused not_empty
+3765: refused unknown_account
+3769: refused insufficient_funds
+3773: balance acct13 3677 3677
+3775: balance acct19 2739 2739
+3782: refused unknown_account
+3783: audit ok 21 105230
+3784: audit ok 21 105230
+3788: refused not_empty
+3789: balance acct18 427 376
+3790: balance acct15 3363 2705
+3793: refused bad_command
+3794: refused insufficient_funds
+3796: refused account_exists
+3797: balance acct02 12603 12573
+3799: balance acct07 751 5
+3811: balance acct23 2675 2406
+3812: balance acct22 4825 2489
+3815: audit ok 21 102930
+3818: balance acct17 3843 297
+3820: balance acct09 3711 3449
+3821: refused duplicate_ref
+3823: balance acct11 734 590
+3826: refused insufficient_funds
+3827: refused unknown_account
+3829: refused not_empty
+3838: refused insufficient_funds
+3839: refused account_exists
+3841: audit ok 21 111143
+3843: balance acct13 3677 3677
+3848: refused insufficient_funds
+3851: audit ok 21 113341
+3859: refused unknown_ref
+3861: refused not_empty
+3863: refused account_exists
+3864: refused insufficient_funds
+3867: refused insufficient_funds
+3869: refused account_exists
+3873: balance acct07 746 0
+3881: balance acct18 296 223
+3886: balance acct24 1946 141
+3891: refused insufficient_funds
+3892: refused not_empty
+3896: balance acct18 296 223
+3900: audit ok 21 105949
+3904: refused unknown_account
+3906: refused not_empty
+3907: balance acct13 659 659
+3912: refused insufficient_funds
+3915: balance acct21 4298 1409
+3922: refused insufficient_funds
+3933: refused not_empty
+3935: refused not_empty
+3942: balance acct09 3870 804
+3949: refused account_exists
+3954: balance acct07 746 0
+3955: refused account_exists
+3957: refused not_empty
+3965: refused insufficient_funds
+3966: balance acct22 447 11
+3967: refused insufficient_funds
+3974: refused insufficient_funds
+3987: refused not_empty
+3993: refused insufficient_funds
+4001: balance acct13 1609 1609
+4008: balance acct16 2291 15
+4023: balance acct05 734 734
+4026: refused already_reversed
+4037: balance acct16 5523 3247
+4039: refused not_empty
+4047: balance acct18 5015 2858
+4054: balance acct15 8486 5467
+4056: refused insufficient_funds
+4057: balance acct19 3962 3763
+4058: refused already_reversed
+4062: refused insufficient_funds
+4064: refused insufficient_funds
+4074: refused insufficient_funds
+4077: balance acct03 23290 22945
+4079: balance acct16 5523 3247
+4087: balance acct05 651 651
+4089: audit ok 21 124724
+4095: refused account_exists
+4096: refused account_exists
+4101: refused account_exists
+4102: balance acct16 2736 460
+4105: refused insufficient_funds
+4107: refused insufficient_funds
+4111: refused insufficient_funds
+4113: refused not_empty
+4115: refused hold_ended
+4116: audit ok 21 130533
+4119: refused already_reversed
+4132: balance acct17 3665 119
+4134: refused insufficient_funds
+4138: balance acct06 2992 1863
+4149: balance acct09 5257 2417
+4154: refused unknown_account
+4155: audit ok 21 132360
+4156: refused not_empty
+4176: balance acct03 7145 397
+4177: refused insufficient_funds
+4180: balance acct09 7957 5117
+4184: refused account_exists
+4188: balance acct07 1805 1550
+4196: refused not_empty
+4198: refused unknown_account
+4201: refused insufficient_funds
+acct02 694
+acct03 6984
+acct04 154
+acct05 1283
+acct06 1202
+acct07 2820
+acct08 801
+acct09 7957
+acct10 6744
+acct11 854
+acct12 16056
+acct13 4379
+acct15 10108
+acct16 2494
+acct17 6365
+acct18 3807
+acct19 4689
+acct21 23964
+acct22 2066
+acct23 10220
+acct24 12915
+total 126556

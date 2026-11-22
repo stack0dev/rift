@@ -1,0 +1,135 @@
+== times
+00:00 -> 0 -> 00:00
+00:05 -> 5 -> 00:05
+09:00 -> 540 -> 09:00
+09:30 -> 570 -> 09:30
+12:00 -> 720 -> 12:00
+17:45 -> 1065 -> 17:45
+23:59 -> 1439 -> 23:59
+00:00 00:01 00:59 01:00 01:01 09:00 10:05 23:59
+"24:00": refused (valid false)
+"9:00": refused (valid false)
+"09:60": refused (valid false)
+"0900": refused (valid false)
+"09:0": refused (valid false)
+"": refused (valid false)
+"ab:cd": refused (valid false)
+"09:00 ": refused (valid false)
+"-1:00": refused (valid false)
+"12:30:00": refused (valid false)
+== shifts
+S1 ana mon 09:00-17:30 cashier | start 540 end 1050 minutes 510 break true
+S2 ben mon 12:00-20:00 stock | start 720 end 1200 minutes 480 break true
+S3 cho mon 09:00-13:00 cashier | start 540 end 780 minutes 240 break false
+S4 ana tue 08:00-12:00 cashier | start 480 end 720 minutes 240 break false
+S5 ana tue 11:30-15:00 stock | start 690 end 900 minutes 210 break false
+S6 ben tue 16:00-21:00 cashier | start 960 end 1260 minutes 300 break false
+S7 dee wed 00:00-06:05 night | start 0 end 365 minutes 365 break true
+S8 dee wed 06:05-12:10 night | start 365 end 730 minutes 365 break true
+S9 eve wed 05:00-07:00 clean | start 300 end 420 minutes 120 break false
+S10 cho wed 14:00-14:01 audit | start 840 end 841 minutes 1 break false
+S11 ana wed 20:00-23:59 close | start 1200 end 1439 minutes 239 break false
+S12 ben sun 09:05-10:00 stock | start 545 end 600 minutes 55 break false
+S13 ben sun 09:00-09:55 stock | start 540 end 595 minutes 55 break false
+S14 cho sun 10:00-18:01 cashier | start 600 end 1081 minutes 481 break true
+S15 eve sun 09:05-10:00 clean | start 545 end 600 minutes 55 break false
+S16 fay sat 07:00-13:00 cashier | start 420 end 780 minutes 360 break false
+S17 fay sat 13:00-19:01 cashier | start 780 end 1141 minutes 361 break true
+S18 fay sat 02:00-03:00 cashier | start 120 end 180 minutes 60 break false
+numbers: true
+S1 ana mon 17:30-09:00 cashier: refused
+S1 ana mon 09:00-09:00 cashier: refused
+S1 ana mon 9:00-17:00 cashier: refused
+S1 ana mon 09:00-24:00 cashier: refused
+S1 ana mon 09:00 cashier: refused
+S1 ana funday 09:00-10:00 cashier: refused
+S1 ana mon 09:00-10:00: refused
+S1 ana mon 09:00-10:00-11:00 cashier: refused
+== overlaps
+S1/S2:true S1/S3:true S7/S8:false S8/S7:false S7/S9:true S8/S9:true S1/S4:false S12/S13:true S12/S14:false S16/S17:false S10/S8:false S12/S15:true
+conflicts: S4/S5 S12/S13
+ana=1199 ben=890 cho=722 dee=730 eve=175 fay=781
+S1@18:00:0 S2@18:00:120 S2@20:00:0 S2@19:59:1 S2@12:00:480 S2@06:00:480 S11@22:00:119 S6@16:30:270 S7@00:00:365 S10@14:00:1
+== roster
+mon: S3 S1 S2 | span 540..1200
+tue: S4 S5 S6 | span 480..1260
+wed: S7 S9 S8 S10 S11 | span 0..1439
+thu: - | span none
+sat: S18 S16 S17 | span 120..1141
+sun: S13 S12 S15 S14 | span 540..1081
+mon@08:59:- mon@09:00:ana,cho mon@12:00:ana,ben,cho mon@13:00:ana,ben mon@17:30:ben mon@19:59:ben mon@20:00:- wed@06:05:dee,eve wed@06:04:dee,eve wed@00:00:dee wed@14:00:cho wed@14:01:- sun@09:59:ben,eve thu@12:00:-
+mon 08:00-21:00: 08:00-09:00(60) 20:00-21:00(60)
+mon 09:00-20:00: none
+mon 10:00-11:00: none
+tue 08:00-21:00: 15:00-16:00(60)
+tue 15:00-16:00: 15:00-16:00(60)
+tue 15:30-15:45: 15:30-15:45(15)
+wed 00:00-23:59: 12:10-14:00(110) 14:01-20:00(359)
+wed 06:00-14:00: 12:10-14:00(110)
+thu 09:00-17:00: 09:00-17:00(480)
+sat 00:00-20:00: 00:00-02:00(120) 03:00-07:00(240) 19:01-20:00(59)
+sat 07:00-19:01: none
+sun 08:00-19:00: 08:00-09:00(60) 18:01-19:00(59)
+sun 09:55-10:00: none
+mon 21:00-23:00: 21:00-23:00(120)
+mon 02:00-08:00: 02:00-08:00(360)
+shared: mon@09:00 S3,S1; sun@09:05 S12,S15
+mon (09:00 to 20:00)
+  09:00-13:00 cho (cashier) 4h00
+  09:00-17:30 ana (cashier) 8h30 +break
+  12:00-20:00 ben (stock) 8h00 +break
+  no cover 08:00-09:00 (60 min)
+  no cover 20:00-21:00 (60 min)
+tue (08:00 to 21:00)
+  08:00-12:00 ana (cashier) 4h00
+  11:30-15:00 ana (stock) 3h30
+  16:00-21:00 ben (cashier) 5h00
+  no cover 15:00-16:00 (60 min)
+wed (00:00 to 23:59)
+  00:00-06:05 dee (night) 6h05 +break
+  05:00-07:00 eve (clean) 2h00
+  06:05-12:10 dee (night) 6h05 +break
+  14:00-14:01 cho (audit) 0h01
+  20:00-23:59 ana (close) 3h59
+  no cover 12:10-14:00 (110 min)
+  no cover 14:01-20:00 (359 min)
+sat (02:00 to 19:01)
+  02:00-03:00 fay (cashier) 1h00
+  07:00-13:00 fay (cashier) 6h00
+  13:00-19:01 fay (cashier) 6h01 +break
+  no cover 19:01-21:00 (119 min)
+sun (09:00 to 18:01)
+  09:00-09:55 ben (stock) 0h55
+  09:05-10:00 ben (stock) 0h55
+  09:05-10:00 eve (clean) 0h55
+  10:00-18:01 cho (cashier) 8h01 +break
+  no cover 08:00-09:00 (60 min)
+  no cover 18:01-21:00 (179 min)
+hours
+  ana 19h59
+  ben 14h50
+  cho 12h02
+  dee 12h10
+  eve 2h55
+  fay 13h01
+hours
+S3 cho mon 09:00-13:00 cashier
+S1 ana mon 09:00-17:30 cashier
+S2 ben mon 12:00-20:00 stock
+S4 ana tue 08:00-12:00 cashier
+S5 ana tue 11:30-15:00 stock
+S6 ben tue 16:00-21:00 cashier
+S7 dee wed 00:00-06:05 night
+S9 eve wed 05:00-07:00 clean
+S8 dee wed 06:05-12:10 night
+S10 cho wed 14:00-14:01 audit
+S11 ana wed 20:00-23:59 close
+S18 fay sat 02:00-03:00 cashier
+S16 fay sat 07:00-13:00 cashier
+S17 fay sat 13:00-19:01 cashier
+S13 ben sun 09:00-09:55 stock
+S12 ben sun 09:05-10:00 stock
+S15 eve sun 09:05-10:00 clean
+S14 cho sun 10:00-18:01 cashier
+round trip: true
+X1 gus fri 00:05-01:05 bake | fri (00:05 to 01:05) /   00:05-01:05 gus (bake) 1h00 /   no cover 00:00-00:05 (5 min) /   no cover 01:05-02:00 (55 min) / hours /   gus 1h00

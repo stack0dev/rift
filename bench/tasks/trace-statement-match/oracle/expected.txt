@@ -1,0 +1,634 @@
+exceptions
+  P-0003 mismatch book 31075 bank 4400 2024-03-01/9001
+  P-0003 double_payment 31075 2024-03-05/1
+  P-0003 double_payment 31075 2024-03-08/1
+  P-0011 double_payment 4150 2024-03-27/1
+  P-0014 missing_at_bank 22250 2024-03-16
+  P-0016 mismatch book 24800 bank 23800 2024-03-10/1
+  P-0019 missing_at_bank 41250 2024-03-16
+  P-0021 paid_but_void 5849 2024-03-11/2
+  P-0022 mismatch book 27000 bank 27050 2024-03-16/2
+  P-0042 missing_at_bank 21150 2024-03-24
+  P-0043 double_payment 27900 2024-03-09/3
+  P-0045 double_payment 2500 2024-03-11/4
+  P-0046 mismatch book 6650 bank 5650 2024-03-18/2
+  P-0058 double_payment 29800 2024-03-14/1
+  P-0072 missing_at_bank 13500 2024-03-20
+  P-0076 mismatch book 11225 bank 11224 2024-03-22/2
+  P-0078 mismatch book 12649 bank 13549 2024-03-07/5
+  P-0079 paid_but_void 14749 2024-03-07/6
+  P-0080 paid_but_void 31300 2024-03-22/3
+  P-0086 mismatch book 6800 bank 6801 2024-03-15/1
+  P-0088 missing_at_bank 12850 2024-03-17
+  P-0100 mismatch book 35899 bank 36799 2024-03-14/3
+  P-0104 mismatch book 40750 bank 39750 2024-03-16/7
+  P-0116 missing_at_bank 44200 2024-03-10
+  P-0120 missing_at_bank 7800 2024-03-06
+  P-0130 missing_at_bank 14350 2024-03-19
+  P-0133 double_payment 39275 2024-03-13/2
+  P-0135 paid_but_void 39350 2024-03-08/6
+  P-0138 missing_at_bank 900 2024-03-05
+  P-0141 mismatch book 28699 bank 28749 2024-03-20/8
+  P-0146 double_payment 15325 2024-03-21/6
+  P-0158 mismatch book 14750 bank 13750 2024-03-17/4
+  P-0166 double_payment 13499 2024-03-11/14
+  P-0172 double_payment 1449 2024-03-14/7
+  P-0174 missing_at_bank 21800 2024-03-03
+  P-0182 paid_but_void 28449 2024-03-06/4
+  P-0195 missing_at_bank 2550 2024-03-21
+  P-0196 missing_at_bank 15399 2024-03-12
+  P-0198 missing_at_bank 8400 2024-03-01
+  P-0202 mismatch book 14500 bank 13500 2024-03-12/14
+  P-0203 double_payment 7499 2024-03-15/6
+  P-0206 missing_at_bank 15475 2024-03-05
+  P-0212 double_payment 29250 2024-03-16/9
+  P-0216 double_payment 29050 2024-03-09/12
+  P-0231 mismatch book 20400 bank 19400 2024-03-04/15
+  P-0235 mismatch book 41150 bank 40150 2024-03-05/10
+  P-0238 missing_at_bank 19949 2024-03-04
+  P-0242 mismatch book 43850 bank 43900 2024-03-17/8
+  P-0244 double_payment 2200 2024-03-05/11
+  P-0248 missing_at_bank 1725 2024-03-22
+  P-0249 paid_but_void 5150 2024-03-11/20
+  P-0254 mismatch book 30149 bank 29149 2024-03-04/16
+  P-0256 double_payment 9475 2024-03-05/13
+  P-0258 double_payment 19925 2024-03-24/8
+  P-0268 mismatch book 8900 bank 8950 2024-03-05/16
+  P-0276 paid_but_void 35300 2024-03-15/9
+  P-0281 double_payment 4750 2024-03-04/17
+  P-0283 mismatch book 250 bank 249 2024-03-06/8
+  P-0284 double_payment 27100 2024-03-23/6
+  P-0300 missing_at_bank 38600 2024-03-22
+  P-0312 missing_at_bank 36700 2024-03-13
+  P-0314 double_payment 14925 2024-03-14/13
+  P-0325 double_payment 32649 2024-03-05/19
+  P-0326 double_payment 6950 2024-03-16/13
+  P-0327 missing_at_bank 37400 2024-03-01
+  P-0330 missing_at_bank 32000 2024-03-24
+  P-0332 double_payment 3700 2024-03-05/20
+  P-0337 paid_but_void 950 2024-03-07/11
+  P-0346 missing_at_bank 27450 2024-03-15
+  P-0352 paid_but_void 26400 2024-03-12/19
+  P-0354 mismatch book 22650 bank 23550 2024-03-05/22
+  P-0358 mismatch book 3825 bank 3875 2024-03-04/20
+  P-0360 double_payment 44775 2024-03-10/13
+  P-0361 mismatch book 30525 bank 29525 2024-03-26/6
+  P-0366 paid_but_void 27100 2024-03-24/12
+  P-0367 missing_at_bank 42699 2024-03-24
+  P-0371 double_payment 20300 2024-03-15/15
+  P-0374 mismatch book 18950 bank 18951 2024-03-03/10
+  P-0376 mismatch book 43250 bank 43300 2024-03-26/7
+  P-0385 double_payment 12349 2024-03-12/21
+  P-0390 missing_at_bank 25950 2024-03-08
+  P-0395 missing_at_bank 40150 2024-03-10
+  P-0404 paid_but_void 9850 2024-03-08/14
+  P-0408 paid_but_void 40725 2024-03-05/24
+  P-0416 paid_but_void 6249 2024-03-14/19
+  P-0425 mismatch book 38150 bank 37150 2024-03-22/21
+  P-0435 missing_at_bank 34475 2024-03-23
+  P-0436 paid_but_void 15150 2024-03-23/14
+  P-0442 missing_at_bank 28350 2024-03-01
+  P-0446 paid_but_void 15750 2024-03-14/20
+  P-0449 missing_at_bank 37400 2024-03-23
+  P-0452 mismatch book 18550 bank 18551 2024-03-11/31
+  P-0459 missing_at_bank 28900 2024-03-24
+  P-0461 double_payment 35400 2024-03-26/10
+  P-0466 mismatch book 22400 bank 22450 2024-03-08/18
+  P-0480 mismatch book 34200 bank 34201 2024-03-04/22
+  P-0482 mismatch book 15450 bank 15449 2024-03-20/21
+  P-0490 missing_at_bank 31349 2024-03-19
+  P-0496 double_payment 15299 2024-03-04/23
+  P-0512 double_payment 1749 2024-03-17/21
+  P-0514 missing_at_bank 25250 2024-03-11
+  P-0518 double_payment 11600 2024-03-14/23
+  P-0524 missing_at_bank 32850 2024-03-04
+  P-0527 paid_but_void 22925 2024-03-22/26
+  P-0535 missing_at_bank 38299 2024-03-04
+  P-0542 missing_at_bank 2650 2024-03-08
+  P-0543 missing_at_bank 16775 2024-03-01
+  P-0548 double_payment 300 2024-03-18/16
+  P-0549 missing_at_bank 31349 2024-03-13
+  P-0551 double_payment 44050 2024-03-17/23
+  P-0552 double_payment 26649 2024-03-17/24
+  P-0562 double_payment 8450 2024-03-27/4
+  P-0564 double_payment 4450 2024-03-23/20
+  P-0569 double_payment 14800 2024-03-04/27
+  P-0575 mismatch book 14650 bank 14700 2024-03-02/18
+  P-0576 paid_but_void 30200 2024-03-24/20
+  P-0580 missing_at_bank 22750 2024-03-23
+  P-0581 missing_at_bank 30949 2024-03-08
+  P-0584 mismatch book 28950 bank 29850 2024-03-16/19
+  P-0591 missing_at_bank 32650 2024-03-16
+  P-0600 missing_at_bank 27799 2024-03-05
+  P-0602 missing_at_bank 16650 2024-03-13
+  P-0605 paid_but_void 450 2024-03-22/30
+  P-0608 missing_at_bank 11700 2024-03-23
+  P-0629 mismatch book 26900 bank 27800 2024-03-06/23
+  P-0635 double_payment 24399 2024-03-14/30
+  P-0638 mismatch book 5475 bank 4475 2024-03-09/25
+  P-0648 double_payment 7000 2024-03-22/35
+  P-0652 mismatch book 32125 bank 32175 2024-03-18/20
+  P-0659 missing_at_bank 23599 2024-03-24
+  P-0666 mismatch book 22975 bank 23025 2024-03-08/25
+  P-0699 mismatch book 31100 bank 30100 2024-03-07/23
+  P-0700 paid_but_void 8750 2024-03-02/22
+  P-0703 double_payment 21350 2024-03-19/27
+  P-0709 double_payment 16600 2024-03-24/24
+  P-0713 double_payment 23925 2024-03-05/40
+  P-0714 double_payment 14350 2024-03-07/24
+  P-0718 missing_at_bank 24449 2024-03-20
+  P-0723 double_payment 15100 2024-03-06/25
+  P-0726 double_payment 6825 2024-03-25/19
+  P-0727 missing_at_bank 27649 2024-03-15
+  P-0728 paid_but_void 21875 2024-03-05/42
+  P-0729 missing_at_bank 7200 2024-03-08
+  P-0733 mismatch book 13949 bank 14849 2024-03-22/37
+  P-0742 mismatch book 26150 bank 26151 2024-03-25/21
+  P-0758 mismatch book 19550 bank 20450 2024-03-26/11
+  P-0765 double_payment 36200 2024-03-11/43
+  P-0767 mismatch book 12450 bank 12500 2024-03-26/13
+  P-0771 mismatch book 16700 bank 16699 2024-03-20/31
+  P-0779 mismatch book 27850 bank 27900 2024-03-02/26
+  P-0781 double_payment 5975 2024-03-22/41
+  P-0789 missing_at_bank 7000 2024-03-02
+  P-0797 paid_but_void 10750 2024-03-24/29
+  P-0803 double_payment 40200 2024-03-11/45
+  P-0804 missing_at_bank 15900 2024-03-12
+  P-0810 missing_at_bank 33100 2024-03-06
+  P-0812 mismatch book 5350 bank 4350 2024-03-20/33
+  P-0813 paid_but_void 14600 2024-03-15/35
+  P-0827 missing_at_bank 40700 2024-03-02
+  P-0829 double_payment 16575 2024-03-20/35
+  P-0833 double_payment 43050 2024-03-19/33
+  P-0840 mismatch book 29449 bank 29450 2024-03-14/39
+  P-0842 missing_at_bank 9850 2024-03-12
+  P-0843 missing_at_bank 43500 2024-03-18
+  P-0851 double_payment 2300 2024-03-24/33
+  P-0853 paid_but_void 14399 2024-03-11/47
+  P-0854 paid_but_void 32575 2024-03-24/34
+  P-0867 double_payment 21950 2024-03-06/32
+  P-0881 double_payment 39600 2024-03-05/49
+  P-0882 mismatch book 35000 bank 35001 2024-03-14/40
+  P-0883 double_payment 44300 2024-03-20/38
+  P-0884 mismatch book 38250 bank 37250 2024-03-09/36
+  P-0889 paid_but_void 11675 2024-03-04/40
+  P-0892 double_payment 16650 2024-03-20/39
+  P-0900 paid_but_void 35499 2024-03-17/41
+  P-0902 missing_at_bank 37999 2024-03-10
+  P-0905 mismatch book 15925 bank 16825 2024-03-14/41
+  P-0908 double_payment 34500 2024-03-04/42
+  P-0910 mismatch book 33350 bank 33349 2024-03-02/30
+  P-0911 missing_at_bank 18450 2024-03-23
+  P-0916 missing_at_bank 5749 2024-03-05
+  P-0918 mismatch book 29475 bank 29525 2024-03-22/45
+  P-0920 mismatch book 4050 bank 4049 2024-03-25/26
+  P-0931 mismatch book 42025 bank 42024 2024-03-26/15
+  P-0944 missing_at_bank 35500 2024-03-06
+  P-0945 paid_but_void 21150 2024-03-13/31
+  P-0950 double_payment 4525 2024-03-13/32
+  P-0952 mismatch book 18600 bank 18601 2024-03-04/44
+  P-0978 mismatch book 25700 bank 24700 2024-03-20/41
+  P-0984 paid_but_void 27050 2024-03-14/47
+  P-0986 mismatch book 23350 bank 22350 2024-03-21/30
+  P-0987 mismatch book 21600 bank 20600 2024-03-23/40
+  P-0996 double_payment 10700 2024-03-14/48
+  P-1006 missing_at_bank 31100 2024-03-13
+  P-1010 missing_at_bank 33849 2024-03-02
+  P-1011 mismatch book 31450 bank 31449 2024-03-08/38
+  P-1022 missing_at_bank 44700 2024-03-08
+  P-1029 missing_at_bank 14700 2024-03-01
+  P-1033 mismatch book 6350 bank 6349 2024-03-23/42
+  P-1034 double_payment 9899 2024-03-12/44
+  P-1036 double_payment 23225 2024-03-18/32
+  P-1038 double_payment 7425 2024-03-18/33
+  P-1044 paid_but_void 12175 2024-03-07/39
+  P-1048 missing_at_bank 44875 2024-03-08
+  P-1052 paid_but_void 19100 2024-03-05/55
+  P-1068 paid_but_void 31300 2024-03-03/33
+  P-1074 missing_at_bank 32850 2024-03-21
+  P-1078 double_payment 450 2024-03-23/46
+  P-1084 mismatch book 13550 bank 13549 2024-03-19/45
+  P-1087 mismatch book 29250 bank 30150 2024-03-14/53
+  P-1100 mismatch book 15150 bank 15200 2024-03-21/36
+  P-1102 paid_but_void 29875 2024-03-12/47
+  P-1107 paid_but_void 24849 2024-03-25/29
+  P-1110 mismatch book 7400 bank 8300 2024-03-16/35
+  P-1126 double_payment 25950 2024-03-12/50
+  P-1129 paid_but_void 32599 2024-03-15/47
+  P-1130 missing_at_bank 12375 2024-03-04
+  P-1131 mismatch book 34400 bank 35300 2024-03-07/43
+  P-1132 missing_at_bank 9549 2024-03-23
+  P-1138 mismatch book 2549 bank 2599 2024-03-21/38
+  P-1141 missing_at_bank 39800 2024-03-09
+  P-1142 mismatch book 11799 bank 12699 2024-03-24/44
+  P-1150 mismatch book 34200 bank 33200 2024-03-18/39
+  P-1154 missing_at_bank 36950 2024-03-09
+  P-1160 missing_at_bank 12150 2024-03-22
+  P-1164 missing_at_bank 9100 2024-03-14
+  P-1165 missing_at_bank 12400 2024-03-21
+  P-1170 double_payment 3500 2024-03-11/65
+  P-1171 mismatch book 34850 bank 33850 2024-03-07/45
+  P-1173 paid_but_void 20999 2024-03-22/54
+  P-1179 missing_at_bank 10825 2024-03-22
+  P-1183 missing_at_bank 27150 2024-03-19
+  P-1192 paid_but_void 2350 2024-03-14/56
+  P-1193 paid_but_void 13650 2024-03-09/44
+  P-1201 mismatch book 15200 bank 16100 2024-03-11/67
+  P-1205 double_payment 44749 2024-03-25/31
+  P-1208 paid_but_void 275 2024-03-02/35
+  P-1214 mismatch book 44925 bank 43925 2024-03-17/54
+  P-1215 paid_but_void 25950 2024-03-22/56
+  P-1217 double_payment 42099 2024-03-18/40
+  P-1219 mismatch book 3325 bank 3324 2024-03-15/52
+  P-1221 double_payment 16075 2024-03-03/40
+  P-1224 double_payment 14299 2024-03-07/47
+  P-1234 double_payment 43900 2024-03-03/41
+  P-1237 paid_but_void 23825 2024-03-02/36
+  P-1238 double_payment 23925 2024-03-12/54
+  P-1239 double_payment 3700 2024-03-13/42
+  P-1243 double_payment 2449 2024-03-12/55
+  P-1252 mismatch book 6550 bank 7450 2024-03-19/51
+  P-1264 double_payment 22725 2024-03-23/53
+  P-1269 double_payment 19600 2024-03-22/57
+  P-1276 missing_at_bank 36350 2024-03-24
+  P-1285 missing_at_bank 6300 2024-03-07
+  P-1302 mismatch book 23525 bank 23526 2024-03-04/62
+  P-1306 double_payment 8825 2024-03-09/48
+  P-1317 missing_at_bank 325 2024-03-13
+  P-1319 double_payment 17849 2024-03-03/46
+  P-1326 missing_at_bank 2525 2024-03-18
+  P-1327 mismatch book 17700 bank 16700 2024-03-26/22
+  P-1335 missing_at_bank 19699 2024-03-02
+  P-1339 missing_at_bank 7600 2024-03-24
+  P-1342 mismatch book 4400 bank 4450 2024-03-05/61
+  P-1357 missing_at_bank 41199 2024-03-22
+  P-1362 mismatch book 16649 bank 16650 2024-03-05/62
+  P-1368 mismatch book 24075 bank 23075 2024-03-13/44
+  P-1370 missing_at_bank 5725 2024-03-12
+  P-1383 missing_at_bank 22850 2024-03-07
+  P-1386 paid_but_void 34125 2024-03-14/63
+  P-1389 double_payment 34599 2024-03-17/64
+  P-1394 paid_but_void 38575 2024-03-05/64
+  P-1405 mismatch book 5650 bank 5649 2024-03-21/49
+  P-1421 double_payment 25950 2024-03-18/48
+  P-1422 double_payment 37949 2024-03-22/68
+  P-1423 mismatch book 11650 bank 12550 2024-03-18/49
+  P-1425 mismatch book 10750 bank 9750 2024-03-24/51
+  P-1430 double_payment 7649 2024-03-14/66
+  P-1435 mismatch book 5450 bank 5449 2024-03-12/70
+  P-1436 mismatch book 34175 bank 34225 2024-03-17/66
+  P-1448 mismatch book 20550 bank 20600 2024-03-25/36
+  P-1449 missing_at_bank 3450 2024-03-19
+  P-1451 mismatch book 18075 bank 18975 2024-03-08/50
+  P-1453 double_payment 10825 2024-03-05/66
+  P-1458 mismatch book 6600 bank 7500 2024-03-17/67
+  P-1465 double_payment 44150 2024-03-15/63
+  P-1483 mismatch book 26525 bank 26526 2024-03-07/59
+  P-1487 double_payment 30050 2024-03-26/26
+  P-1488 double_payment 17350 2024-03-04/66
+  P-1490 double_payment 26649 2024-03-10/55
+  P-1495 mismatch book 2425 bank 2475 2024-03-21/56
+  P-1499 double_payment 19250 2024-03-17/69
+  P-1510 mismatch book 41499 bank 41549 2024-03-14/67
+  P-1518 double_payment 3500 2024-03-12/75
+  P-1521 missing_at_bank 28900 2024-03-14
+  P-1522 paid_but_void 13950 2024-03-09/56
+  P-1524 double_payment 20825 2024-03-10/56
+  P-1529 double_payment 37050 2024-03-07/62
+  P-1533 missing_at_bank 31850 2024-03-20
+  P-1536 missing_at_bank 34649 2024-03-04
+  P-1537 double_payment 29825 2024-03-22/73
+  P-1538 missing_at_bank 12899 2024-03-03
+  P-1549 mismatch book 2900 bank 2899 2024-03-19/60
+  P-1550 mismatch book 5500 bank 4500 2024-03-15/66
+  P-1559 double_payment 37550 2024-03-21/59
+  P-1560 double_payment 3299 2024-03-10/59
+  P-1562 double_payment 13600 2024-03-10/60
+  P-1565 missing_at_bank 6150 2024-03-24
+  P-1566 paid_but_void 30450 2024-03-22/75
+  P-1570 mismatch book 5050 bank 5051 2024-03-06/57
+  P-1573 double_payment 17750 2024-03-25/39
+  P-1576 missing_at_bank 37050 2024-03-24
+  P-1587 mismatch book 21750 bank 21751 2024-03-25/40
+  P-1603 paid_but_void 16900 2024-03-19/62
+  P-1606 missing_at_bank 34550 2024-03-03
+  P-1609 double_payment 20949 2024-03-19/64
+  P-1619 paid_but_void 18700 2024-03-15/71
+  P-1622 mismatch book 25225 bank 25224 2024-03-23/69
+  P-1627 paid_but_void 38749 2024-03-02/44
+  P-1629 missing_at_bank 5849 2024-03-02
+  P-1632 missing_at_bank 16675 2024-03-06
+  P-1635 double_payment 43000 2024-03-12/79
+  P-1650 missing_at_bank 2950 2024-03-07
+  P-1661 double_payment 23650 2024-03-25/41
+  P-1669 double_payment 37025 2024-03-05/77
+  P-1670 missing_at_bank 11299 2024-03-06
+  P-1674 double_payment 42250 2024-03-18/54
+  P-1677 double_payment 19200 2024-03-10/66
+  P-1678 missing_at_bank 34299 2024-03-15
+  P-1685 double_payment 39250 2024-03-14/74
+  P-1687 paid_but_void 12350 2024-03-10/68
+  P-1690 missing_at_bank 33875 2024-03-13
+  P-1696 mismatch book 7275 bank 6275 2024-03-15/76
+  P-1705 double_payment 16500 2024-03-10/69
+  P-1706 mismatch book 26350 bank 26400 2024-03-07/73
+  P-1708 mismatch book 37850 bank 37849 2024-03-13/52
+  P-1715 double_payment 32800 2024-03-17/76
+  P-1716 double_payment 1225 2024-03-19/66
+  P-1718 double_payment 25525 2024-03-21/64
+  P-1719 double_payment 8200 2024-03-25/42
+  P-1726 mismatch book 37050 bank 37950 2024-03-06/66
+  P-1730 missing_at_bank 16149 2024-03-04
+  P-1732 mismatch book 25249 bank 24249 2024-03-17/77
+  P-1734 double_payment 25699 2024-03-07/75
+  P-1740 mismatch book 10700 bank 9700 2024-03-09/59
+  P-1742 mismatch book 26750 bank 26751 2024-03-21/66
+  P-1746 double_payment 38350 2024-03-16/58
+  P-1749 missing_at_bank 30950 2024-03-09
+  P-1758 mismatch book 39550 bank 39600 2024-03-25/43
+  P-1764 missing_at_bank 29125 2024-03-21
+  P-1765 mismatch book 4375 bank 3375 2024-03-16/60
+  P-1767 paid_but_void 38599 2024-03-20/74
+  P-1769 mismatch book 42425 bank 42426 2024-03-24/63
+  P-1771 mismatch book 10650 bank 10649 2024-03-12/82
+  P-1775 double_payment 38400 2024-03-27/11
+  P-1776 mismatch book 30750 bank 30800 2024-03-08/66
+  P-1786 paid_but_void 39249 2024-03-09/60
+  P-1815 mismatch book 13300 bank 13301 2024-03-13/57
+  P-1830 missing_at_bank 42050 2024-03-06
+  P-1834 missing_at_bank 20400 2024-03-21
+  P-1835 mismatch book 13849 bank 14749 2024-03-18/59
+  P-1841 mismatch book 38550 bank 37550 2024-03-08/69
+  P-1843 missing_at_bank 5950 2024-03-24
+  P-1862 double_payment 6149 2024-03-20/79
+  P-1863 mismatch book 44450 bank 44449 2024-03-17/80
+  P-1869 double_payment 4750 2024-03-08/70
+  P-1872 double_payment 28350 2024-03-08/71
+  P-1877 mismatch book 4799 bank 5699 2024-03-13/58
+  P-1878 double_payment 32050 2024-03-18/60
+  P-1884 double_payment 15749 2024-03-17/81
+  P-1885 double_payment 10225 2024-03-09/66
+  P-1887 double_payment 29175 2024-03-24/67
+  P-1892 mismatch book 36500 bank 35500 2024-03-15/79
+  P-1895 mismatch book 16750 bank 15750 2024-03-13/60
+  P-1896 double_payment 32799 2024-03-23/76
+  P-1897 double_payment 19900 2024-03-19/72
+  P-1902 missing_at_bank 27349 2024-03-19
+  P-1903 mismatch book 34200 bank 33200 2024-03-23/78
+  P-1905 mismatch book 4650 bank 4649 2024-03-12/93
+  P-1920 missing_at_bank 38699 2024-03-22
+  P-1923 paid_but_void 28650 2024-03-10/75
+  P-1925 mismatch book 31750 bank 31800 2024-03-16/66
+  P-1932 mismatch book 34450 bank 34449 2024-03-24/68
+  P-1941 double_payment 40700 2024-03-17/82
+  P-1945 double_payment 9075 2024-03-23/79
+  P-1947 mismatch book 23899 bank 24799 2024-03-06/74
+  P-1948 double_payment 22050 2024-03-09/70
+  P-1949 double_payment 1400 2024-03-17/83
+  P-1953 paid_but_void 5725 2024-03-11/97
+  P-1956 double_payment 16300 2024-03-05/87
+  P-1968 missing_at_bank 33850 2024-03-13
+  P-1972 double_payment 37400 2024-03-20/86
+  P-1973 mismatch book 22400 bank 23300 2024-03-09/71
+  P-1984 missing_at_bank 27775 2024-03-15
+  P-1988 mismatch book 33549 bank 32549 2024-03-06/76
+  P-1989 missing_at_bank 27175 2024-03-21
+  P-2005 paid_but_void 33200 2024-03-22/96
+  P-2006 missing_at_bank 44600 2024-03-08
+  P-2010 mismatch book 30950 bank 29950 2024-03-26/33
+  P-2011 missing_at_bank 44900 2024-03-07
+  P-2026 double_payment 40950 2024-03-10/81
+  P-2038 paid_but_void 22699 2024-03-09/73
+  P-2046 missing_at_bank 15400 2024-03-17
+  P-2047 mismatch book 42850 bank 42849 2024-03-19/76
+  P-2051 mismatch book 2100 bank 1100 2024-03-23/80
+  P-2053 paid_but_void 25050 2024-03-05/91
+  P-2054 mismatch book 36499 bank 37399 2024-03-25/53
+  P-2058 double_payment 27050 2024-03-17/88
+  P-2062 double_payment 34850 2024-03-21/82
+  P-2066 mismatch book 35050 bank 35950 2024-03-11/102
+  P-2067 mismatch book 43875 bank 43925 2024-03-19/77
+  P-2069 mismatch book 36300 bank 35300 2024-03-11/103
+  P-2071 missing_at_bank 38549 2024-03-11
+  P-2077 double_payment 15450 2024-03-04/90
+  P-2078 mismatch book 21800 bank 20800 2024-03-20/92
+  P-2079 mismatch book 18149 bank 17149 2024-03-04/91
+  P-2092 paid_but_void 16100 2024-03-16/71
+  P-2099 mismatch book 9100 bank 9099 2024-03-22/105
+  P-2116 mismatch book 1375 bank 1425 2024-03-04/93
+  P-2122 mismatch book 15199 bank 15200 2024-03-16/74
+  P-2124 missing_at_bank 16050 2024-03-04
+  P-2127 mismatch book 8800 bank 8850 2024-03-09/76
+  P-2135 mismatch book 26000 bank 26050 2024-03-04/94
+  P-2138 mismatch book 40775 bank 39775 2024-03-11/106
+  P-2139 missing_at_bank 27875 2024-03-08
+  P-2144 double_payment 8350 2024-03-13/71
+  P-2147 double_payment 14199 2024-03-08/82
+  P-2150 missing_at_bank 12050 2024-03-22
+  P-2156 missing_at_bank 28100 2024-03-08
+  P-2157 double_payment 14400 2024-03-20/95
+  P-2163 mismatch book 35425 bank 35426 2024-03-17/95
+  P-2164 mismatch book 15949 bank 15948 2024-03-11/109
+  P-2167 double_payment 12075 2024-03-11/110
+  P-2174 missing_at_bank 10625 2024-03-14
+  P-2197 mismatch book 19800 bank 19799 2024-03-18/72
+  P-2199 missing_at_bank 24775 2024-03-06
+  P-2202 missing_at_bank 11000 2024-03-16
+  P-2209 missing_at_bank 2399 2024-03-03
+  P-2211 mismatch book 5750 bank 5800 2024-03-26/35
+  P-2212 mismatch book 38750 bank 38800 2024-03-25/60
+  P-2213 paid_but_void 13000 2024-03-24/75
+  P-2216 double_payment 39050 2024-03-14/98
+  P-2218 mismatch book 3849 bank 3899 2024-03-09/82
+  P-2233 double_payment 5525 2024-03-26/36
+  P-2239 mismatch book 33199 bank 32199 2024-03-05/95
+  P-2243 mismatch book 44850 bank 43850 2024-03-11/115
+  P-2247 missing_at_bank 31100 2024-03-23
+  P-2255 double_payment 15849 2024-03-06/82
+  P-2259 mismatch book 19500 bank 19550 2024-03-08/85
+  P-2264 paid_but_void 36850 2024-03-04/101
+  P-2279 paid_but_void 38425 2024-03-10/94
+  P-2280 missing_at_bank 35450 2024-03-12
+  P-2293 missing_at_bank 38899 2024-03-21
+  P-2295 mismatch book 8749 bank 8750 2024-03-23/86
+  P-2308 missing_at_bank 6200 2024-03-13
+  P-2310 mismatch book 21749 bank 20749 2024-03-23/88
+  P-2324 double_payment 30550 2024-03-16/83
+  P-2332 double_payment 20700 2024-03-23/90
+  P-2339 missing_at_bank 21950 2024-03-22
+  P-2357 missing_at_bank 599 2024-03-01
+  P-2358 double_payment 5349 2024-03-23/91
+  P-2363 paid_but_void 13349 2024-03-11/124
+  P-2364 mismatch book 38150 bank 38200 2024-03-19/89
+  P-2365 missing_at_bank 13275 2024-03-12
+  P-2373 mismatch book 24675 bank 25575 2024-03-18/83
+  P-2376 missing_at_bank 31250 2024-03-18
+  P-2380 paid_but_void 12400 2024-03-05/102
+  P-2382 mismatch book 6400 bank 6401 2024-03-06/87
+  P-2383 mismatch book 18049 bank 18949 2024-03-20/106
+  P-2388 mismatch book 22200 bank 21200 2024-03-14/101
+  P-2395 double_payment 31700 2024-03-17/102
+  P-2396 missing_at_bank 40250 2024-03-10
+  P-2397 mismatch book 33675 bank 33674 2024-03-18/85
+  X-0031 unknown_at_bank 800 2024-03-24/3
+  X-0033 unknown_at_bank 11650 2024-03-02/2
+  X-0034 unknown_at_bank 34449 2024-03-07/3
+  X-0044 unknown_at_bank 34650 2024-03-04/5
+  X-0057 unknown_at_bank 28849 2024-03-17/1
+  X-0066 unknown_at_bank 40300 2024-03-09/5
+  X-0099 unknown_at_bank 12575 2024-03-11/9
+  X-0142 unknown_at_bank 44449 2024-03-22/6
+  X-0177 unknown_at_bank 42550 2024-03-15/4
+  X-0223 unknown_at_bank 17450 2024-03-17/7
+  X-0230 unknown_at_bank 17200 2024-03-12/15
+  X-0240 unknown_at_bank 17200 2024-03-19/8
+  X-0250 unknown_at_bank 12900 2024-03-23/5
+  X-0251 unknown_at_bank 20699 2024-03-18/9
+  X-0265 unknown_at_bank 13450 2024-03-17/9
+  X-0331 unknown_at_bank 23700 2024-03-07/9
+  X-0334 unknown_at_bank 17200 2024-03-15/13
+  X-0342 unknown_at_bank 42350 2024-03-13/10
+  X-0362 unknown_at_bank 6749 2024-03-06/12
+  X-0373 unknown_at_bank 18050 2024-03-18/11
+  X-0384 unknown_at_bank 449 2024-03-20/17
+  X-0399 unknown_at_bank 21749 2024-03-24/14
+  X-0402 unknown_at_bank 34750 2024-03-17/15
+  X-0410 unknown_at_bank 19850 2024-03-08/15
+  X-0422 unknown_at_bank 6300 2024-03-18/12
+  X-0431 unknown_at_bank 23450 2024-03-03/11
+  X-0455 unknown_at_bank 19275 2024-03-02/15
+  X-0475 unknown_at_bank 24925 2024-03-13/13
+  X-0476 unknown_at_bank 33599 2024-03-06/17
+  X-0528 unknown_at_bank 749 2024-03-07/19
+  X-0533 unknown_at_bank 32000 2024-03-06/20
+  X-0541 unknown_at_bank 43600 2024-03-18/15
+  X-0550 unknown_at_bank 6925 2024-03-09/23
+  X-0578 unknown_at_bank 3999 2024-03-13/20
+  X-0599 unknown_at_bank 5250 2024-03-02/19
+  X-0630 unknown_at_bank 35950 2024-03-18/18
+  X-0662 unknown_at_bank 6400 2024-03-11/38
+  X-0663 unknown_at_bank 11125 2024-03-08/24
+  X-0712 unknown_at_bank 7400 2024-03-02/24
+  X-0736 unknown_at_bank 13350 2024-03-07/26
+  X-0738 unknown_at_bank 925 2024-03-20/29
+  X-0741 unknown_at_bank 31899 2024-03-21/23
+  X-0753 unknown_at_bank 21500 2024-03-15/34
+  X-0776 unknown_at_bank 43500 2024-03-24/28
+  X-0782 unknown_at_bank 23500 2024-03-13/26
+  X-0815 unknown_at_bank 10599 2024-03-11/46
+  X-0841 unknown_at_bank 17700 2024-03-06/31
+  X-0849 unknown_at_bank 37675 2024-03-02/27
+  X-0885 unknown_at_bank 28950 2024-03-19/35
+  X-0924 unknown_at_bank 18075 2024-03-08/33
+  X-0929 unknown_at_bank 15650 2024-03-15/40
+  X-0933 unknown_at_bank 10775 2024-03-08/34
+  X-0938 unknown_at_bank 6050 2024-03-18/30
+  X-0942 unknown_at_bank 27900 2024-03-06/34
+  X-0958 unknown_at_bank 20625 2024-03-11/51
+  X-0976 unknown_at_bank 19250 2024-03-05/53
+  X-0979 unknown_at_bank 22100 2024-03-17/43
+  X-1039 unknown_at_bank 27200 2024-03-20/43
+  X-1041 unknown_at_bank 1699 2024-03-13/35
+  X-1054 unknown_at_bank 30299 2024-03-18/34
+  X-1060 unknown_at_bank 14600 2024-03-21/34
+  X-1064 unknown_at_bank 31500 2024-03-14/51
+  X-1075 unknown_at_bank 15250 2024-03-23/45
+  X-1125 unknown_at_bank 4300 2024-03-17/50
+  X-1143 unknown_at_bank 15575 2024-03-24/45
+  X-1168 unknown_at_bank 24100 2024-03-06/40
+  X-1172 unknown_at_bank 29525 2024-03-08/43
+  X-1175 unknown_at_bank 22050 2024-03-10/43
+  X-1184 unknown_at_bank 28349 2024-03-09/42
+  X-1274 unknown_at_bank 23225 2024-03-03/44
+  X-1278 unknown_at_bank 32400 2024-03-19/54
+  X-1322 unknown_at_bank 26900 2024-03-20/55
+  X-1325 unknown_at_bank 33999 2024-03-22/62
+  X-1330 unknown_at_bank 2049 2024-03-04/63
+  X-1371 unknown_at_bank 42199 2024-03-12/63
+  X-1374 unknown_at_bank 13049 2024-03-22/67
+  X-1403 unknown_at_bank 23900 2024-03-15/58
+  X-1415 unknown_at_bank 12850 2024-03-09/50
+  X-1416 unknown_at_bank 550 2024-03-02/39
+  X-1432 unknown_at_bank 21500 2024-03-11/74
+  X-1464 unknown_at_bank 44349 2024-03-12/72
+  X-1469 unknown_at_bank 10000 2024-03-12/74
+  X-1470 unknown_at_bank 22450 2024-03-02/42
+  X-1493 unknown_at_bank 17450 2024-03-15/64
+  X-1497 unknown_at_bank 8050 2024-03-23/62
+  X-1545 unknown_at_bank 33550 2024-03-04/69
+  X-1561 unknown_at_bank 28425 2024-03-04/71
+  X-1599 unknown_at_bank 38100 2024-03-12/77
+  X-1604 unknown_at_bank 5450 2024-03-04/74
+  X-1608 unknown_at_bank 28175 2024-03-22/77
+  X-1616 unknown_at_bank 17099 2024-03-24/57
+  X-1641 unknown_at_bank 27900 2024-03-14/72
+  X-1645 unknown_at_bank 17049 2024-03-07/69
+  X-1672 unknown_at_bank 24950 2024-03-23/71
+  X-1693 unknown_at_bank 18200 2024-03-07/71
+  X-1722 unknown_at_bank 44300 2024-03-01/33
+  X-1770 unknown_at_bank 40975 2024-03-21/68
+  X-1824 unknown_at_bank 475 2024-03-14/83
+  X-1828 unknown_at_bank 9800 2024-03-24/65
+  X-1845 unknown_at_bank 19899 2024-03-11/95
+  X-1852 unknown_at_bank 24799 2024-03-19/70
+  X-1868 unknown_at_bank 11300 2024-03-20/80
+  X-1879 unknown_at_bank 39649 2024-03-12/91
+  X-1899 unknown_at_bank 34300 2024-03-07/84
+  X-1909 unknown_at_bank 8775 2024-03-20/81
+  X-1942 unknown_at_bank 16725 2024-03-14/87
+  X-1957 unknown_at_bank 24175 2024-03-15/84
+  X-1960 unknown_at_bank 500 2024-03-08/76
+  X-2022 unknown_at_bank 27575 2024-03-05/88
+  X-2102 unknown_at_bank 21400 2024-03-07/92
+  X-2151 unknown_at_bank 33275 2024-03-17/94
+  X-2159 unknown_at_bank 30400 2024-03-15/93
+  X-2208 unknown_at_bank 29700 2024-03-16/80
+  X-2221 unknown_at_bank 28300 2024-03-01/45
+  X-2228 unknown_at_bank 33600 2024-03-11/112
+  X-2232 unknown_at_bank 2549 2024-03-19/81
+  X-2261 unknown_at_bank 21500 2024-03-11/117
+  X-2304 unknown_at_bank 25600 2024-03-11/119
+  X-2325 unknown_at_bank 37950 2024-03-06/84
+  X-2345 unknown_at_bank 37600 2024-03-16/84
+  X-2355 unknown_at_bank 21000 2024-03-11/123
+  X-2361 unknown_at_bank 43775 2024-03-18/81
+  X-2377 unknown_at_bank 13050 2024-03-05/101
+  X-2389 unknown_at_bank 38949 2024-03-10/100
+summary
+  book records 2276 void 145 amended 163
+  bank lines 2328 replays 399
+  matched 1858 41860145
+  mismatch 148 -44630
+  double_payment 137 2852372
+  paid_but_void 61 1318261
+  missing_at_bank 125 2929446
+  unknown_at_bank 124 2705148
+  skipped 73
+daily
+  2024-03-01 matched 49 1101894
+  2024-03-02 matched 40 897618
+  2024-03-03 matched 68 1570612
+  2024-03-04 matched 84 1895205
+  2024-03-05 matched 77 1871382
+  2024-03-06 matched 69 1437409
+  2024-03-07 matched 76 1582782
+  2024-03-08 matched 73 1691237
+  2024-03-09 matched 70 1465090
+  2024-03-10 matched 86 1996013
+  2024-03-11 matched 98 2195553
+  2024-03-12 matched 82 1906132
+  2024-03-13 matched 63 1410917
+  2024-03-14 matched 75 1636587
+  2024-03-15 matched 84 1862083
+  2024-03-16 matched 72 1587513
+  2024-03-17 matched 75 1761383
+  2024-03-18 matched 62 1509514
+  2024-03-19 matched 73 1720265
+  2024-03-20 matched 86 2149832
+  2024-03-21 matched 79 1891513
+  2024-03-22 matched 91 1973635
+  2024-03-23 matched 75 1595608
+  2024-03-24 matched 60 1418311
+  2024-03-25 matched 53 1029291
+  2024-03-26 matched 28 532143
+  2024-03-27 matched 10 170623

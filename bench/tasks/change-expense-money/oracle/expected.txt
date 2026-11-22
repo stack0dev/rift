@@ -1,0 +1,142 @@
+imported 15, rejected 0
+E1 12050 EUR 120.50 EUR
+E2 1820 EUR 18.20 EUR
+E3 6400 EUR 64.00 EUR
+E4 4999 USD 49.99 USD
+E5 1820 EUR 18.20 EUR
+E6 1820 USD 18.20 USD
+E7 90000 SEK 900.00 SEK
+E8 6400 USD 64.00 USD
+E9 5100 EUR 51.00 EUR
+E10 12050 GBP 120.50 GBP
+E11 1820 USD 18.20 USD
+E12 5000 EUR 50.00 EUR
+E13 500000 SEK 5000.00 SEK
+E14 500001 SEK 5000.01 SEK
+E15 50 EUR 0.50 EUR
+== totals
+total [322.40 EUR; 120.50 GBP; 10900.01 SEK; 150.39 USD]
+total of nothing []
+category meals [201.90 EUR; 100.40 USD]
+category software [49.99 USD]
+category travel [120.50 EUR; 120.50 GBP; 10900.01 SEK]
+employee ana [157.40 EUR; 36.40 USD] due [156.90 EUR; 36.40 USD]
+employee ben [64.00 EUR; 120.50 GBP; 49.99 USD] due [64.00 EUR; 120.50 GBP]
+employee cho [51.00 EUR; 900.00 SEK; 64.00 USD] due [900.00 SEK]
+employee dee [50.00 EUR; 10000.01 SEK] due [10000.01 SEK]
+due nobody []
+== limits
+limit meals 50.00 EUR
+limit travel 5000.00 SEK
+limit software 10.00 EUR
+E3 meals limit 50.00 EUR over 14.00 EUR
+E9 meals limit 50.00 EUR over 1.00 EUR
+E14 travel limit 5000.00 SEK over 0.01 SEK
+E6:1USD E8:4581USD E11:1USD
+no limits: 0
+== duplicates
+E2+E5 E6+E11
+== top
+EUR: E1=120.50 EUR E3=64.00 EUR E9=51.00 EUR
+USD: E8=64.00 USD E4=49.99 USD E6=18.20 USD
+SEK: E14=5000.01 SEK E13=5000.00 SEK E7=900.00 SEK
+GBP: E10=120.50 GBP
+JPY: 
+EUR top 1: E1
+input order kept: true
+== split
+D1-1 ana meals 33.34 SEK 2024-03-09 true
+D1-2 ben meals 33.33 SEK 2024-03-09 true
+D1-3 cho meals 33.33 SEK 2024-03-09 true
+original unchanged: 100.00 SEK
+[100.00 SEK]
+== import rejections
+1:amount 2:amount 3:amount 4:amount 5:amount 6:amount 7:zero 8:date 9:flag 10:fields 12:duplicate_id 13:amount 15:amount 16:zero
+A11=10.00 EUR A13=7.00 CHF
+limits "meals,50.00": refused
+limits "meals,50.00 eur": refused
+limits "meals": refused
+limits "meals,x EUR": refused
+== report
+Expenses
+  E1 2024-03-01 ana travel 120.50 EUR reimbursable
+  E2 2024-03-01 ana meals 18.20 EUR reimbursable
+  E3 2024-03-02 ben meals 64.00 EUR reimbursable
+  E4 2024-03-02 ben software 49.99 USD
+  E5 2024-03-01 ana meals 18.20 EUR reimbursable
+  E6 2024-03-01 ana meals 18.20 USD reimbursable
+  E7 2024-03-04 cho travel 900.00 SEK reimbursable
+  E8 2024-03-04 cho meals 64.00 USD
+  E9 2024-03-05 cho meals 51.00 EUR
+  E10 2024-03-06 ben travel 120.50 GBP reimbursable
+  E11 2024-03-01 ana meals 18.20 USD reimbursable
+  E12 2024-03-07 dee meals 50.00 EUR
+  E13 2024-03-07 dee travel 5000.00 SEK reimbursable
+  E14 2024-03-07 dee travel 5000.01 SEK reimbursable
+  E15 2024-03-08 ana meals 0.50 EUR
+By category
+  meals: 201.90 EUR, 100.40 USD
+  software: 49.99 USD
+  travel: 120.50 EUR, 120.50 GBP, 10900.01 SEK
+By employee
+  ana: 157.40 EUR, 36.40 USD (to reimburse 156.90 EUR, 36.40 USD)
+  ben: 64.00 EUR, 120.50 GBP, 49.99 USD (to reimburse 64.00 EUR, 120.50 GBP)
+  cho: 51.00 EUR, 900.00 SEK, 64.00 USD (to reimburse 900.00 SEK)
+  dee: 50.00 EUR, 10000.01 SEK (to reimburse 10000.01 SEK)
+Total: 322.40 EUR, 120.50 GBP, 10900.01 SEK, 150.39 USD
+Highest
+  EUR
+    E1 120.50 EUR
+    E3 64.00 EUR
+    E9 51.00 EUR
+  GBP
+    E10 120.50 GBP
+  SEK
+    E14 5000.01 SEK
+    E13 5000.00 SEK
+    E7 900.00 SEK
+  USD
+    E8 64.00 USD
+    E4 49.99 USD
+    E6 18.20 USD
+Over the limit
+  E3 meals: limit 50.00 EUR, over by 14.00 EUR
+  E9 meals: limit 50.00 EUR, over by 1.00 EUR
+  E14 travel: limit 5000.00 SEK, over by 0.01 SEK
+Possible duplicates
+  E2 E5
+  E6 E11
+== report, one currency
+Expenses
+  S1 2024-04-01 ana meals 12.00 EUR
+  S2 2024-04-01 ana meals 12.00 EUR
+  S3 2024-04-02 ben taxi 30.10 EUR reimbursable
+By category
+  meals: 24.00 EUR
+  taxi: 30.10 EUR
+By employee
+  ana: 24.00 EUR (to reimburse none)
+  ben: 30.10 EUR (to reimburse 30.10 EUR)
+Total: 54.10 EUR
+Highest
+  EUR
+    S3 30.10 EUR
+    S1 12.00 EUR
+    S2 12.00 EUR
+Over the limit
+  none
+Possible duplicates
+  S1 S2
+== report, empty
+Expenses
+By category
+By employee
+Total: none
+Highest
+Over the limit
+  none
+Possible duplicates
+  none
+== unchanged helpers
+-0.05 12.34 700 50 34,33,33
+0.05 JPY -10.50 EUR

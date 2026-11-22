@@ -1,0 +1,246 @@
+== duplicate lines
+B: filled
+  pick milk 10 from L2 (north)
+  pick milk 5 from L1 (north)
+remaining:
+  L1 milk north 5
+  L2 milk north 0
+  L3 milk south 20
+  L4 salt north 50
+  L5 salt south 5
+  L6 salt south 8
+  L7 salt north 4
+left: milk=25 salt=67
+== duplicate lines, not partial, exactly all
+B: filled
+  pick milk 10 from L2 (north)
+  pick milk 10 from L1 (north)
+  pick milk 20 from L3 (south)
+  pick salt 1 from L7 (north)
+remaining:
+  L1 milk north 0
+  L2 milk north 0
+  L3 milk south 0
+  L4 salt north 50
+  L5 salt south 5
+  L6 salt south 8
+  L7 salt north 3
+left: milk=0 salt=66
+== duplicate lines, not partial, one too many
+B: rejected
+  short milk 41
+  short salt 1
+C: filled
+  pick milk 1 from L2 (north)
+remaining:
+  L1 milk north 10
+  L2 milk north 9
+  L3 milk south 20
+  L4 salt north 50
+  L5 salt south 5
+  L6 salt south 8
+  L7 salt north 4
+to order:
+  milk 41
+  salt 1
+left: milk=39 salt=67
+== dated lots before undated
+A: filled
+  pick salt 4 from L7 (north)
+  pick salt 2 from L5 (south)
+B: filled
+  pick salt 3 from L5 (south)
+  pick salt 1 from L4 (north)
+C: filled
+  pick salt 49 from L4 (north)
+  pick salt 6 from L6 (south)
+remaining:
+  L1 milk north 10
+  L2 milk north 10
+  L3 milk south 20
+  L4 salt north 0
+  L5 salt south 0
+  L6 salt south 2
+  L7 salt north 0
+left: milk=40 salt=2
+== preferred warehouse
+A: filled
+  pick milk 20 from L3 (south)
+  pick milk 5 from L2 (north)
+  pick salt 5 from L5 (south)
+  pick salt 8 from L6 (south)
+  pick salt 1 from L7 (north)
+B: filled
+  pick salt 3 from L7 (north)
+  pick salt 2 from L4 (north)
+C: filled
+  pick milk 3 from L2 (north)
+remaining:
+  L1 milk north 10
+  L2 milk north 2
+  L3 milk south 0
+  L4 salt north 48
+  L5 salt south 0
+  L6 salt south 0
+  L7 salt north 0
+left: milk=12 salt=48
+== rejected order leaves the stock alone
+BIG: rejected
+  short apple 15
+  short bread 5
+  short corn 7
+S1: filled
+  pick apple 10 from A1 (east)
+  pick apple 10 from A2 (east)
+S2: filled
+  pick bread 3 from B1 (east)
+  pick corn 7 from C1 (east)
+remaining:
+  A1 apple east 0
+  A2 apple east 0
+  B1 bread east 0
+  C1 corn east 0
+to order:
+  apple 15
+  bread 5
+  corn 7
+left: apple=0 bread=0 corn=0
+== rejected on the first sku and on the last sku
+FIRST: rejected
+  short apple 5
+  short bread 1
+  short corn 1
+LAST: rejected
+  short apple 1
+  short bread 1
+  short corn 5
+MID: rejected
+  short apple 4
+  short bread 5
+  short corn 4
+OK: filled
+  pick apple 4 from A1 (east)
+  pick bread 4 from B1 (east)
+  pick corn 4 from C1 (east)
+LATE: rejected
+  short apple 1
+remaining:
+  A1 apple east 0
+  B1 bread east 0
+  C1 corn east 0
+to order:
+  apple 11
+  bread 7
+  corn 10
+left: apple=0 bread=0 corn=0
+== partial orders
+P1: partial
+  pick apple 3 from A1 (east)
+  pick bread 2 from B1 (east)
+  short bread 3
+  short corn 2
+P2: rejected
+  short bread 1
+  short corn 1
+P3: filled
+  pick apple 1 from A1 (east)
+P4: rejected
+  short apple 1
+  short bread 1
+remaining:
+  A1 apple east 0
+  B1 bread east 0
+to order:
+  apple 1
+  bread 5
+  corn 3
+left: apple=0 bread=0
+== priority and placing order
+HIGH: filled
+  pick apple 2 from A1 (east)
+MID-1: filled
+  pick apple 2 from A1 (east)
+MID-2: rejected
+  short apple 2
+LOW: rejected
+  short apple 3
+remaining:
+  A1 apple east 1
+to order:
+  apple 5
+left: apple=1
+== expiry on and around today
+A: filled
+  pick eggs 5 from E3 (east)
+  pick eggs 5 from E5 (west)
+  pick eggs 2 from E4 (east)
+B: partial
+  pick eggs 3 from E4 (east)
+  short eggs 9
+remaining:
+  E1 eggs east 5
+  E2 eggs east 5
+  E3 eggs east 0
+  E4 eggs east 0
+  E5 eggs west 0
+to order:
+  eggs 9
+left: eggs=10
+== expiry order with ties and gaps
+A: filled
+  pick tea 2 from T8 (east)
+  pick tea 1 from T7 (west)
+B: filled
+  pick tea 1 from T7 (west)
+  pick tea 2 from T3 (west)
+  pick tea 2 from T4 (west)
+C: partial
+  pick tea 2 from T1 (east)
+  pick tea 2 from T2 (east)
+  pick tea 2 from T6 (east)
+  short tea 3
+remaining:
+  T1 tea east 0
+  T2 tea east 0
+  T3 tea west 0
+  T4 tea west 0
+  T5 tea east 0
+  T6 tea east 0
+  T7 tea west 0
+  T8 tea east 0
+to order:
+  tea 3
+left: tea=0
+== no orders
+remaining:
+  L1 milk north 10
+  L2 milk north 10
+  L3 milk south 20
+  L4 salt north 50
+  L5 salt south 5
+  L6 salt south 8
+  L7 salt north 4
+left: milk=40 salt=67
+== no stock
+A: rejected
+  short milk 1
+B: rejected
+  short milk 1
+remaining:
+to order:
+  milk 2
+left: 
+== parts
+[{"sku":"apple","quantity":2},{"sku":"fig","quantity":1},{"sku":"pear","quantity":7}]
+Y X
+L7 L5 L4 L6
+L5 L6 L4
+L3 L1
+== invalid
+1: refused
+2: refused
+3: refused
+4: refused
+5: refused
+6: refused
+7: refused
